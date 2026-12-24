@@ -49,6 +49,12 @@ test('real release tarball loads fleet-jobs and executes its named-wrapper depen
     expect(result.status, result.stderr).toBe(0);
     const resultData = JSON.parse(result.stdout);
     expect(resultData.jobs).toEqual(['worktree-sweeper']);
+    // launchd starts the disk keeper from the installed release: it and what it starts must be in there, and it must run.
+    for (const file of ['scripts/fleet/disk-keeper.py', 'scripts/guarded-remove', 'scripts/lib/worktree-gc-state.py', 'scripts/lib/trim-build-output-names.txt']) {
+      expect(manifest.files.some(shippedFile => shippedFile.path === file), file).toBe(true);
+    }
+    const keeper = spawnSync('python3', ['-B', join(payload, 'scripts/fleet/disk-keeper.py'), '--interval-seconds'], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    expect(keeper.stdout, keeper.stderr).toBe('1800\n');
     expect(readFileSync(resultData.wrapper, 'utf8')).toBe(`#!/bin/sh\nset -eu\nexec '/bin/sh' "$@"\n`);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }, 30000);

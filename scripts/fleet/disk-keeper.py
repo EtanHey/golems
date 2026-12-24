@@ -5,7 +5,7 @@
   disk-keeper.py --dry-run   # list the candidates and the remover's verdicts, whatever the free space; removes nothing
 
 It deletes nothing itself. Each removal goes through scripts/guarded-remove (kinds cache and build-output only), or is
-uv's or pnpm's own prune command. Lines, targets, the inbox line and the config: scripts/fleet/README.md § Disk keeper.
+uv's own prune command. Lines, targets, the inbox line and the config: scripts/fleet/README.md § Disk keeper.
 """
 from __future__ import annotations
 
@@ -31,18 +31,19 @@ LARGE_DISK = 1000 * GIB
 WORK_GIB = {'large': 60, 'small': 45}
 ALARM_GIB = {'large': 40, 'small': 25}
 INTERVAL_MINUTES = 30
+LEAST_INTERVAL_MINUTES = 5
 HEADROOM = 10 * GIB           # clearing stops this far above the work line
-CLEAN_SECONDS = 10 * 60       # nothing new starts after this
-PRUNE_SECONDS = 3 * 60        # of which at most this long goes to each prune, waiting for the tool's own lock included
-LOOK_SECONDS = 3 * 60         # and at most this long to finding candidates
-RUN_SECONDS = 20 * 60         # a removal that is still going after this is stopped
+CLEAN_SECONDS = 10 * 60       # nothing new starts after this; a removal that has started is never stopped
+LOOK_SECONDS = 3 * 60         # of which at most this long goes to finding candidates
+CALL_SECONDS = 60             # at most, for one git or gh question
 UV_LOCK_SECONDS = 30
 QUIET_SECONDS = 24 * 3600     # a worktree changed more recently than this keeps its build output
 POST_FREED = GIB
-ALARM_REPEAT_SECONDS = 6 * 3600
-ALARM_REPEAT_DROP = 5 * GIB
+REPEAT_SECONDS = 6 * 3600     # an alarm, or a clearing that freed less than POST_FREED, is repeated after this
+REPEAT_DROP = 5 * GIB         # or once this much more space is gone
 FOLDER_SECONDS = 45           # for the five largest folders, all of them together
 KEEP_PENDING = 20
+LOG_BYTES = 1024 ** 2
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 PYTHON = [sys.executable, '-B']
@@ -52,11 +53,12 @@ OUTPUT_NAMES = frozenset((SCRIPTS / 'lib/trim-build-output-names.txt').read_text
 NOINDEX = '.build.noindex'
 
 # Offered to the remover, which accepts or refuses each one itself: a cache its closed list does not know yet stays.
-# uv and pnpm are not here, because their own prune command keeps what is still in use.
-CACHES = ('.npm/_cacache', '.bun/install/cache', '.cache/pip', 'Library/Caches/pip', 'Library/Caches/Yarn',
-          'Library/Caches/node-gyp', 'Library/Caches/ms-playwright', 'Library/Developer/Xcode/DerivedData',
-          '.t3/caches/worktree-checkouts', '.t3/caches/pull-requests')
-PRUNES = {'uv': ['uv', 'cache', 'prune'], 'pnpm': ['pnpm', 'store', 'prune']}
+# Not here: uv, whose own prune keeps what is in use; pnpm, whose prune takes no lock in v10; and bun, which takes a
+# package folder that was only half removed for a complete one.
+CACHES = ('.npm/_cacache', '.cache/pip', 'Library/Caches/pip', 'Library/Caches/Yarn', 'Library/Caches/node-gyp',
+          'Library/Caches/ms-playwright', 'Library/Developer/Xcode/DerivedData', '.t3/caches/worktree-checkouts',
+          '.t3/caches/pull-requests')
+UV_PRUNE = ['uv', 'cache', 'prune']
 CHECKOUTS = 'Gits'
 NEVER_REPOS = frozenset(('brainlayer', 'voicelayer'))
 # Reading these from a background job makes macOS ask the owner for access, so they are not measured.
@@ -89,6 +91,14 @@ def gib(size):
     return f'{size / GIB:.1f} GiB'
 
 
+def left(until, most=float('inf')):
+    """The seconds until then, for a timeout. Raises when there are none."""
+    seconds = until - time.monotonic()
+    if seconds <= 0:
+        raise TimeoutError('out of time')
+    return min(seconds, most)
+
+
 def disk(home):
     """(free, total) bytes. Purgeable space is not counted as free."""
     fs = os.statvfs(home)
@@ -119,24 +129,58 @@ def config(home):
     return {}
 
 
-def setting(settings, key, default):
-    value = settings.get('diskKeeper', {}).get(key, default)
-    if type(value) not in (int, float) or not 0 < value < 100_000:
-        raise ValueError(f'diskKeeper.{key} must be a positive number')
-    return value
+def setting(settings, key, default, least=0, say=log):
+    """A number from the config. A bad one is named once, and the default is used."""
+    keeper = settings.get('diskKeeper', {})
+    value = keeper.get(key, default) if isinstance(keeper, dict) else None
+    if type(value) in (int, float) and value > 0 and least <= value < 100_000:  # false for NaN and infinity too
+        return value
+    say(f'config: diskKeeper.{key} must be a number above 0' + (f', at least {least}' if least else '')
+        + f'; using {default}')
+    return default
 
 
 def lines(settings, total):
     size = 'large' if total > LARGE_DISK else 'small'
-    return (setting(settings, 'workGiB', WORK_GIB[size]) * GIB, setting(settings, 'alarmGiB', ALARM_GIB[size]) * GIB)
+    work, alarm = setting(settings, 'workGiB', WORK_GIB[size]), setting(settings, 'alarmGiB', ALARM_GIB[size])
+    if alarm > work:
+        log(f'config: the alarm line ({alarm} GiB) is above the work line ({work} GiB); using {ALARM_GIB[size]} and '
+            f'{WORK_GIB[size]}')
+        work, alarm = WORK_GIB[size], ALARM_GIB[size]
+    return work * GIB, alarm * GIB
+
+
+def interval_seconds(home):
+    """For the installer, which reads the number from stdout. Anything wrong is said on stderr."""
+    def say(text):
+        print(f'disk-keeper: {text}', file=sys.stderr)
+    try:
+        settings = config(home)
+    except (OSError, ValueError) as error:
+        say(f'config: {type(error).__name__}; using {INTERVAL_MINUTES} minutes')
+        settings = {}
+    return int(setting(settings, 'intervalMinutes', INTERVAL_MINUTES, LEAST_INTERVAL_MINUTES, say) * 60)
+
+
+def cap_log(path):
+    """launchd appends this job's output to one file. Past LOG_BYTES it becomes the one older copy."""
+    if not path.exists() or path.stat().st_size <= LOG_BYTES:
+        return
+    full = path.stat()
+    path.replace(path.with_name(path.name + '.1'))
+    for output in (1, 2):
+        if os.path.samestat(os.fstat(output), full):  # this run's own output moves to the new file too
+            fresh = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+            os.dup2(fresh, output)
+            os.close(fresh)
 
 
 # ---------------------------------------------------------------- candidates
 
-def git(folder, *args, codes=(0,)):
+def git(until, folder, *args, codes=(0,)):
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     result = subprocess.run(['git', '--no-optional-locks', '-C', str(folder), '-c', 'core.fsmonitor=false', *args],
-                            capture_output=True, timeout=60, env=env)
+                            capture_output=True, timeout=left(until, CALL_SECONDS), env=env)
     if result.returncode not in codes:
         raise ValueError(f'git {args[0]} failed (exit {result.returncode})')
     return os.fsdecode(result.stdout)
@@ -150,14 +194,14 @@ def linked_worktrees(home, until, missed):
     for repo in sorted(checkouts.iterdir()) if checkouts.is_dir() else ():
         if not (repo / '.git').is_dir() or repo.is_symlink() or repo.name.casefold() in NEVER_REPOS:
             continue
-        if time.monotonic() >= until:
-            missed.append(f'repository {repo.name}')
-            continue
         try:
-            origin = git(repo, 'config', '--get', 'remote.origin.url', codes=(0, 1)).strip()
+            origin = git(until, repo, 'config', '--get', 'remote.origin.url', codes=(0, 1)).strip()
             if re.split('[/:]', origin.removesuffix('.git'))[-1].casefold() in NEVER_REPOS:
                 continue
-            blocks = git(repo, 'worktree', 'list', '--porcelain', '-z').split('\0\0')[1:]
+            blocks = git(until, repo, 'worktree', 'list', '--porcelain', '-z').split('\0\0')[1:]
+        except (TimeoutError, subprocess.TimeoutExpired):
+            missed.append(f'repository {repo.name}')
+            continue
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             log(f'skipped repository {repo.name}: {error}')
             continue
@@ -169,22 +213,35 @@ def linked_worktrees(home, until, missed):
                 yield repo, path, fields['branch'].removeprefix('refs/heads/')
 
 
-def merged(tree, branch):
+def merged(tree, branch, until):
     """Whether the branch's own work is on the default branch: brought in by a merge commit, or the head of a merged
     pull request. A HEAD on the default branch's own line proves nothing: a branch with no commits yet is there too."""
-    head = git(tree, 'rev-parse', 'HEAD').strip()
-    base = git(tree, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip()
-    if (git(tree, 'merge-base', head, base, codes=(0, 1)).strip() == head
-            and head not in git(tree, 'rev-list', '--first-parent', base).split()):
+    head = git(until, tree, 'rev-parse', 'HEAD').strip()
+    base = git(until, tree, 'symbolic-ref', 'refs/remotes/origin/HEAD').strip()
+    if (git(until, tree, 'merge-base', head, base, codes=(0, 1)).strip() == head
+            and head not in git(until, tree, 'rev-list', '--first-parent', base).split()):
         return True
     result = subprocess.run(['gh', 'pr', 'list', '--state', 'merged', '--head', branch, '--json', 'headRefOid'],
-                            cwd=tree, capture_output=True, text=True, timeout=60)
+                            cwd=tree, capture_output=True, text=True, timeout=left(until, CALL_SECONDS))
     if result.returncode:
         raise ValueError('gh could not list the merged pull requests')
     return any(row['headRefOid'] == head for row in json.loads(result.stdout))
 
 
-def quiet_outputs(tree, admin, deadline):
+def admin_folder(tree, until):
+    return Path(git(until, tree, 'rev-parse', '--absolute-git-dir').strip())
+
+
+def held(tree, until):
+    """How somebody says that this worktree is to be left alone, or ''."""
+    admin = admin_folder(tree, until)
+    if (admin / 'locked').exists():
+        return 'is locked'
+    marker = subprocess.run([*KEEP_MARKER, str(admin)], capture_output=True, timeout=left(until, CALL_SECONDS))
+    return 'has a KEEP marker' if marker.returncode else ''
+
+
+def quiet_outputs(tree, admin, until):
     """The build folders in a worktree, or None when anything in it changed in the last 24 hours."""
     cutoff, found = time.time() - QUIET_SECONDS, []
     if tree.stat().st_mtime > cutoff:
@@ -194,13 +251,15 @@ def quiet_outputs(tree, admin, deadline):
             return None
 
     def visit(folder, offered):
-        if time.monotonic() > deadline:
-            raise TimeoutError('no time left to read the worktree')
-        with os.scandir(folder) as entries:
-            entries = list(entries)
+        entries = []
+        with os.scandir(folder) as listed:
+            for entry in listed:
+                left(until)
+                entries.append(entry)
         if folder != str(tree) and any(entry.name == '.git' for entry in entries):
             offered = True  # another checkout inside this one: not this worktree's output
         for entry in entries:
+            left(until)
             if entry.stat(follow_symlinks=False).st_mtime > cutoff:
                 return False
             if not entry.is_dir(follow_symlinks=False):
@@ -215,21 +274,21 @@ def quiet_outputs(tree, admin, deadline):
     return found if visit(str(tree), False) else None
 
 
-def worktree_outputs(tree, branch, deadline):
+def worktree_outputs(tree, branch, until):
     """(build folders, why there are none)"""
-    admin = Path(git(tree, 'rev-parse', '--absolute-git-dir').strip())
-    if subprocess.run([*KEEP_MARKER, str(admin)], capture_output=True, timeout=30).returncode:
-        return [], 'has a KEEP marker'
-    if git(tree, 'status', '--porcelain', '--untracked-files=all'):
+    why = held(tree, until)
+    if why:
+        return [], why
+    if git(until, tree, 'status', '--porcelain', '--untracked-files=all'):
         return [], 'not clean'
-    if any(re.match('[a-zS] ', line) for line in git(tree, 'ls-files', '-v').split('\n')):
+    if any(re.match('[a-zS] ', line) for line in git(until, tree, 'ls-files', '-v').split('\n')):
         return [], 'hides files from git status'
-    found = quiet_outputs(tree, admin, deadline)
+    found = quiet_outputs(tree, admin_folder(tree, until), until)
     if found is None:
         return [], 'changed in the last 24 hours'
     if not found:
         return [], 'no build output'
-    return (found, '') if merged(tree, branch) else ([], 'branch not merged')
+    return (found, '') if merged(tree, branch, until) else ([], 'branch not merged')
 
 
 # ---------------------------------------------------------------- the remover
@@ -238,27 +297,61 @@ class Kept(Exception):
     """The remover refused, so nothing was removed. An ordinary answer, not a failed step."""
 
 
+def finish(command, folder, lock, **options):
+    """(exit code, output) of a command that removes files. Once started it is never stopped: it has no time limit, and
+    its own session keeps a signal or a reload meant for this job away from it. It holds this job's lock, so no second
+    run starts while it works, and it writes to a file, so it does not need this job to be there."""
+    output = folder / 'disk-keeper.removal.log'
+    with open(output, 'w') as out:
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                   start_new_session=True, pass_fds=(lock.fileno(),), **options)
+    return process.wait(), output.read_text(errors='replace').strip()
+
+
+class Receipts:
+    """The remover's own record of what it did."""
+
+    def __init__(self, home):
+        self.file = home / '.golems/guarded-remove/receipts.jsonl'
+
+    def end(self):
+        return self.file.stat().st_size if self.file.exists() else 0
+
+    def applied(self, path, start):
+        """The last receipt after start for an apply on this path, or None."""
+        found = None
+        if self.file.exists():
+            with open(self.file, 'rb') as rows:
+                rows.seek(start)
+                for line in rows:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:  # a line that another remover is still writing
+                        continue
+                    if row.get('mode') == 'apply' and row.get('path') == path:
+                        found = row
+        return found
+
+
 class Remover:
     """Two manifests: what was found (previewed once), then one ELIGIBLE row at a time (previewed again, then
     applied). One row, because apply refuses its whole manifest when one row changed, and caches change often."""
 
-    def __init__(self, folder):
-        self.folder = folder
+    def __init__(self, home, folder, lock):
+        self.folder, self.lock, self.receipts = folder, lock, Receipts(home)
 
-    def call(self, name, rows, *args, timeout=None):
-        path = self.folder / f'disk-keeper.{name}.json'
-        path.write_text(json.dumps([{'path': row['path'], 'kind': row['kind'], 'reason': 'free space below the work line',
-                                     'authority': 'scripts/fleet/README.md, Disk keeper'} for row in rows], indent=1))
-        result = subprocess.run([*REMOVER, '--manifest', str(path), *args], capture_output=True, text=True,
-                                timeout=timeout)
+    def command(self, name, *args):
+        return [*REMOVER, '--manifest', str(self.folder / f'disk-keeper.{name}.json'), *args]
+
+    def preview(self, name, rows, until):
+        """(preview id, the rows with the remover's verdict, bytes and reason)"""
+        manifest = [{'path': row['path'], 'kind': row['kind'], 'reason': 'free space below the work line',
+                     'authority': 'scripts/fleet/README.md, Disk keeper'} for row in rows]
+        (self.folder / f'disk-keeper.{name}.json').write_text(json.dumps(manifest, indent=1))
+        result = subprocess.run(self.command(name), capture_output=True, text=True, timeout=left(until))
         if result.returncode == 2:
             raise Kept(result.stderr.strip()[:500])
-        return result
-
-    def preview(self, name, rows, timeout):
-        """(preview id, the rows with the remover's verdict, bytes and reason)"""
-        out = self.call(name, rows, timeout=timeout).stdout
-        verdicts = {}
+        out, verdicts = result.stdout, {}
         for line in out.splitlines():
             fields = line.split('\t', 4)
             if len(fields) == 5 and fields[0] in ('ELIGIBLE', 'REFUSED'):
@@ -270,59 +363,59 @@ class Remover:
         return preview[1], [{**row, **verdicts[row['path']]} for row in rows]
 
     def remove(self, row, until):
-        """The bytes removed, or None when the remover kept it."""
-        def left():
-            return max(1, until - time.monotonic())
+        """The bytes the remover's receipt says it removed, or None when it was kept."""
         try:
-            preview, checked = self.preview('remove', [row], left())
+            preview, checked = self.preview('remove', [row], until)
             if checked[0]['verdict'] != 'ELIGIBLE':
                 raise Kept(checked[0]['why'])
-            result = self.call('remove', [row], '--apply', '--preview', preview, timeout=left())
+            why = held(row['tree'], until) if row.get('tree') else ''  # last: somebody may have claimed it since
+            if why:
+                raise Kept(f'its worktree {why}')
+            left(until)
+            start = self.receipts.end()
+            code, output = finish(self.command('remove', '--apply', '--preview', preview), self.folder, self.lock)
+            receipt = self.receipts.applied(row['path'], start) or {}
+            if receipt.get('verdict') == 'REMOVED':
+                return receipt['bytes'] or 0
+            if code == 2:
+                raise Kept(output[:500])
         except Kept as why:
             log(f'kept {row["path"]}: {why}')
             return None
-        if result.returncode or not result.stdout.startswith('REMOVED\t'):
-            raise ValueError(result.stderr.strip()[:500] or 'the remover did not confirm the removal')
-        return checked[0]['bytes']
+        raise ValueError(receipt.get('why') or output[:500] or f'exit {code} and no receipt')
 
 
 # ---------------------------------------------------------------- one clearing pass
 
-def prune(tool, home, timeout):
-    """The tool's own prune takes the tool's own lock, so a running install decides. It is never forced."""
-    if not shutil.which(tool):
-        return 0
-    before = disk(home)[0]
-    result = subprocess.run(PRUNES[tool], cwd=home, stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                            timeout=timeout, env={**os.environ, 'UV_LOCK_TIMEOUT': str(UV_LOCK_SECONDS)})
-    if result.returncode and re.search(r'\block\b', result.stderr, re.I):
-        log(f'{tool}: not pruned, a running {tool} holds its lock')
-        return 0
-    if result.returncode:
-        raise ValueError(f'exit {result.returncode}: {result.stderr.strip()[-300:]}')
-    freed = max(0, disk(home)[0] - before)
-    log(f'{tool}: pruned with its own command, free space changed by {gib(freed)}')
-    return freed
+def prune_uv(home, folder, lock):
+    """uv takes its own lock for this, so a running uv decides. It is never forced."""
+    code, output = finish(UV_PRUNE, folder, lock, cwd=home,
+                          env={**os.environ, 'UV_LOCK_TIMEOUT': str(UV_LOCK_SECONDS)})
+    if code and re.search(r'\block\b', output, re.I):
+        log('uv: not pruned, a running uv holds its lock')
+        return False
+    if code:
+        raise ValueError(f'exit {code}: {output[-300:]}')
+    log('uv: pruned with its own command')
+    return True
 
 
 def short(path, home):
     return '~/' + os.path.relpath(path, home)
 
 
-def clean(home, folder, target, dry_run, steps, removed):
-    """Clear until free space reaches target or the time is up. What went is added to removed."""
-    remover, missed, eligible = Remover(folder), [], []
+def clean(home, folder, target, dry_run, steps, lock, free_now, progress, record):
+    """Clear until free space reaches target or the time is up. progress is written down before each removal and after
+    it, so that the next run can still report what this one removed when this one is ended early."""
+    remover, missed, eligible = Remover(home, folder, lock), [], []
     start = time.monotonic()
     deadline = start + CLEAN_SECONDS
-
-    def left(until):
-        return max(1, until - time.monotonic())
 
     def late(until=deadline):
         return time.monotonic() >= until
 
     def enough():
-        return not dry_run and disk(home)[0] >= target
+        return not dry_run and free_now() >= target
 
     def limited(name, step, *args, default=None):
         """Run a step. One that ran out of time is not a failure: it goes on the missed list."""
@@ -334,22 +427,35 @@ def clean(home, folder, target, dry_run, steps, removed):
                 return default
         return steps.run(name, call, default=default)
 
-    for tool in PRUNES:
-        if dry_run:
-            log(f'{tool}: would run "{shlex.join(PRUNES[tool])}"' if shutil.which(tool) else f'{tool}: not found')
-        elif late():
-            missed.append(f'{tool} prune')
-        elif not enough():
-            size = limited(f'{tool} prune', prune, tool, home, min(left(deadline), PRUNE_SECONDS), default=0)
-            if size:
-                removed.append({'name': f'{tool} prune', 'bytes': size})
+    def removal(name, path, step, *args):
+        """Run one removal and note what it did. The space it freed is read from the disk."""
+        free = free_now()
+        progress['step'] = {'name': name, 'path': path, 'receipts': remover.receipts.end(), 'free': free}
+        record()
+        size = limited(name if path is None else f'removal of {name}', step, *args)
+        gained = max(0, free_now() - free)
+        progress['gained'] += gained
+        if size is not None and size is not False:
+            progress['removed'].append({'name': name, 'bytes': gained if path is None else size})
+            log(f'{name}: done, free space went up by {gib(gained)}')
+        progress['step'] = None
+        record()
+
+    if not shutil.which('uv'):
+        log('uv: not found')
+    elif dry_run:
+        log(f'uv: would run "{shlex.join(UV_PRUNE)}"')
+    elif late():
+        missed.append('uv prune')
+    elif not enough():
+        removal('uv prune', None, prune_uv, home, folder, lock)
     look_until = min(deadline, time.monotonic() + LOOK_SECONDS)
 
-    def look(name, paths, kind):
+    def look(name, paths, kind, tree=None):
         """Ask the remover about these paths. The eligible ones wait in line with the size it measured."""
         began = time.monotonic()
         rows = limited(f'preview of {name}', lambda: remover.preview(
-            'found', [{'path': str(path), 'kind': kind} for path in paths], left(look_until))[1], default=[])
+            'found', [{'path': str(path), 'kind': kind, 'tree': tree} for path in paths], look_until)[1], default=[])
         for row in rows:
             size = gib(row['bytes']) if row['verdict'] == 'ELIGIBLE' else '(not measured)'
             log(f'{row["verdict"]} {size} {kind} {short(row["path"], home)}: {row["why"]}')
@@ -374,7 +480,7 @@ def clean(home, folder, target, dry_run, steps, removed):
             break
         found, why = limited(name, worktree_outputs, tree, branch, look_until, default=([], 'could not be read'))
         if found:
-            look(name, found, 'build-output')
+            look(name, found, 'build-output', tree)
         else:
             skipped[why] = skipped.get(why, 0) + 1
     log(f'{len(trees)} worktrees on a branch' + ''.join(f', {count} {why}' for why, count in sorted(skipped.items())))
@@ -388,10 +494,7 @@ def clean(home, folder, target, dry_run, steps, removed):
         if late():
             missed.append(f'removal of {name} ({gib(row["bytes"])})')
             continue
-        size = limited(f'removal of {name}', remover.remove, row, start + RUN_SECONDS)
-        if size is not None:
-            log(f'removed {gib(size)} {name}')
-            removed.append({'name': name, 'bytes': size})
+        removal(name, row['path'], remover.remove, row, deadline)
     if missed:
         log(f'cut short by the time limit after {time.monotonic() - start:.0f} s, not done: {", ".join(missed)}')
 
@@ -409,7 +512,9 @@ def largest_folders(home):
             folder = waiting.pop()
             try:
                 with os.scandir(folder) as entries:
-                    for entry in entries:
+                    for count, entry in enumerate(entries, 1):
+                        if count % 100 == 0:
+                            yield  # one huge folder must not outlast the time either
                         info = entry.stat(follow_symlinks=False)
                         if info.st_dev != device or (info.st_nlink > 1 and not entry.is_dir(follow_symlinks=False)
                                                      and (info.st_ino in seen or seen.add(info.st_ino))):
@@ -430,7 +535,7 @@ def largest_folders(home):
     deadline = time.monotonic() + FOLDER_SECONDS
     while walks and time.monotonic() < deadline:
         for top in list(walks):
-            turn = time.monotonic() + 0.05
+            turn = min(deadline, time.monotonic() + 0.05)
             while time.monotonic() < turn:
                 if next(walks[top], 'done') == 'done':
                     del walks[top]
@@ -446,15 +551,13 @@ def swap_used():
     return f'{float(re.search(r"used = ([0-9.]+)M", text)[1]) / 1024:.1f} GiB'
 
 
-def alarm_due(state, free, alarm, now):
-    """Below the alarm line: at once, then again after 6 hours or when another 5 GiB is gone."""
-    last = state.get('alarm')
-    return free < alarm and (not last or now - last['time'] >= ALARM_REPEAT_SECONDS
-                             or free <= last['free'] - ALARM_REPEAT_DROP)
+def due(last, free, now):
+    """Whether to do something again that was last done at this time and free space: after 6 hours, or once another
+    5 GiB is gone."""
+    return not last or now - last['time'] >= REPEAT_SECONDS or free <= last['free'] - REPEAT_DROP
 
 
-def inbox_line(home, steps, before, after, alarm, removed, now):
-    freed = sum(row['bytes'] for row in removed)
+def inbox_line(home, steps, before, after, alarm, freed, removed, now):
     top = heapq.nlargest(5, removed, key=lambda row: row['bytes'])
     names = ', '.join(f'{row["name"]} {gib(row["bytes"])}' for row in top)
     if len(removed) > len(top):
@@ -486,29 +589,72 @@ def deliver(text, settings):
 
 # ---------------------------------------------------------------- one run
 
-def run(home, folder, dry_run):
+def resume(home, state, free):
+    """What this run has to report: nothing yet, or what a run that was ended early had removed. Its last removal went
+    on without it, and is over now, because this run has the lock. The receipt says how it went."""
+    progress = state.get('run')
+    if not progress:
+        return {'before': free, 'gained': 0, 'removed': [], 'step': None}
+    log('the run before this one was ended early; what it removed is reported now')
+    step, progress['step'] = progress['step'], None
+    if step:
+        gained = max(0, free - step['free'])
+        receipt = Receipts(home).applied(step['path'], step['receipts']) if step['path'] else None
+        if receipt and receipt['verdict'] == 'REMOVED':
+            progress['removed'].append({'name': step['name'], 'bytes': receipt['bytes'] or 0})
+        if not step['path'] or (receipt and receipt['verdict'] != 'REFUSED'):
+            progress['gained'] += gained
+    return progress
+
+
+def run(home, folder, dry_run, lock):
     steps, state_file = Steps(), folder / 'disk-keeper.json'
     before, total = disk(home)
     settings = steps.run('config', config, home, default={})
-    work, alarm = steps.run('config lines', lines, settings, total) or lines({}, total)
-    state = steps.run('state', load, state_file, default={})
+    work, alarm = lines(settings, total)
+    nothing = {'before': before, 'gained': 0, 'removed': [], 'step': None}
     if dry_run:
         log(f'dry run: {gib(before)} free, work line {gib(work)}, alarm line {gib(alarm)}')
-        steps.run('clearing', clean, home, folder, 0, True, steps, [])
+        steps.run('clearing', clean, home, folder, 0, True, steps, lock, lambda: before, nothing, lambda: None)
         return int(bool(steps.failed))
-    after, removed = before, []
-    if before >= work:
-        log(f'{gib(before)} free, at or above the work line ({gib(work)})')
-        state.pop('alarm', None)  # recovered: the next time below the alarm line is a new alarm
-    else:
+    steps.run('log', cap_log, folder / 'disk-keeper.log')
+    state = steps.run('state', load, state_file, default={})
+    progress = steps.run('last run', resume, home, state, before, default=nothing)
+    state.pop('run', None)
+    readings = [before]
+
+    def free_now():
+        readings.append(disk(home)[0])
+        return readings[-1]
+
+    def record():
+        steps.run('state', save, state_file, {**state, 'run': progress})
+
+    cleaning = before < work and due(state.get('cleaned'), before, time.time())
+    if cleaning:
         log(f'{gib(before)} free, below the work line ({gib(work)})')
-        steps.run('clearing', clean, home, folder, int(work + HEADROOM), False, steps, removed)
-        after = disk(home)[0]
-        log(f'{gib(after)} free after the run, {gib(sum(row["bytes"] for row in removed))} freed')
-    now, pending = time.time(), state.get('pending', [])
-    alarming = alarm_due(state, after, alarm, now)
-    if alarming or sum(row['bytes'] for row in removed) >= POST_FREED:
-        text = inbox_line(home, steps, before, after, alarm, removed, now)
+        record()
+        steps.run('clearing', clean, home, folder, int(work + HEADROOM), False, steps, lock, free_now, progress, record)
+    elif before >= work:
+        log(f'{gib(before)} free, at or above the work line ({gib(work)})')
+    else:
+        log(f'{gib(before)} free, below the work line ({gib(work)}); not cleaning, the last time freed less than '
+            f'{gib(POST_FREED)}. Next at {gib(state["cleaned"]["free"] - REPEAT_DROP)}, or 6 hours after it')
+    now, after = time.time(), free_now()
+    # The disk decides what was freed: what the removals gained one by one, or the whole way, when space came back late.
+    freed = 0
+    if progress['removed'] or progress['gained']:
+        freed = max(progress['gained'], after - progress['before'])
+    if cleaning:
+        log(f'{gib(after)} free after the run, {gib(freed)} freed')
+        state.pop('cleaned', None)
+        if freed < POST_FREED:
+            state['cleaned'] = {'time': now, 'free': after}
+    if max(readings) > alarm:
+        state.pop('alarm', None)  # recovered: the next time below the alarm line is a new alarm
+    pending = state.get('pending', [])
+    if (after < alarm and due(state.get('alarm'), after, now)) or freed >= POST_FREED:
+        text = inbox_line(home, steps, progress['before'], after, alarm, freed, progress['removed'], now)
         log('inbox line: ' + text.strip())
         if settings.get('escalate') or settings.get('remoteInbox'):
             pending = [*pending, text][-KEEP_PENDING:]
@@ -531,19 +677,19 @@ def main(argv=None):
     args = parser.parse_args(argv)
     home = Path.home()
     if args.interval_seconds:
-        print(int(setting(config(home), 'intervalMinutes', INTERVAL_MINUTES) * 60))
+        print(interval_seconds(home))
         return 0
     folder = home / '.golems/fleet'
     folder.mkdir(parents=True, exist_ok=True)
-    # The kernel drops this lock when its owner ends, however it ends. No child gets the open file, so a child that
-    # outlives a killed run does not hold it either.
+    # The kernel drops this lock when the last process that has the file open ends, however it ends: this run, or a
+    # removal that it started (finish). Previews and questions do not get the file.
     with open(folder / 'disk-keeper.lock', 'w') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             log('another run is still going; nothing done')
             return 0
-        return run(home, folder, args.dry_run)
+        return run(home, folder, args.dry_run, lock)
 
 
 if __name__ == '__main__':

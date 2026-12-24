@@ -5,8 +5,8 @@ gui-path retired 2026-10-31; T3 providers use absolute binaryPath.
 `install.sh` installs worktree cleanup, marketplace cleanup, the
 [disk keeper](../scripts/fleet/README.md#disk-keeper) and the Drive OAuth guard.
 `install.sh --status` changes nothing and exits 1 when one of the first three is missing, not
-loaded, differs from what this checkout would install, or starts a file that is not there.
-It ignores the program path and app association, which the installer swaps. Design skill
+loaded, differs from what this checkout would install, or starts a file that is not there, and
+when a retired job is still there. It shows each job's last log time and last exit status. It ignores the program path and app association, which the installer swaps. Design skill
 updates and the morning digest have dedicated installers. To install an adopted
 stream watcher/guard, ComfyUI, or the ratchet relay explicitly, run from the
 persistent root checkout (`~/Gits/golems`), never a scratch worktree. The stream

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+import time
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 FIXTURE = Path(os.environ['DISK_KEEPER_FIXTURE'])
@@ -28,6 +29,16 @@ def remover(argv):
     stale = FIXTURE / 'change-before-apply'  # a file that gets new content between the preview and the apply
     if '--apply' in argv and stale.exists():
         Path(stale.read_text()).write_text('changed after the preview')
+    hold = FIXTURE / 'hold-apply'  # an apply waits here, about to unlink, for as long as this file exists
+    if '--apply' in argv and hold.exists():
+        remove_entry = module.remove_entry
+
+        def held_back(*args, **options):
+            (FIXTURE / 'applying').write_text(str(os.getpid()))
+            while hold.exists():
+                time.sleep(0.05)
+            return remove_entry(*args, **options)
+        module.remove_entry = held_back
     return module.main(argv)
 
 

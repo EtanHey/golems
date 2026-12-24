@@ -2,7 +2,7 @@
 // does launchd know it?   node launchd/job-status.mjs LABEL RENDERED.plist   (exit 0 ok, 1 not)
 // The program and AssociatedBundleIdentifiers are left out of the comparison, because the installer swaps the program
 // for the job's named app or wrapper (job-app-program.mjs). That program must exist and be executable instead.
-import { accessSync, constants, readFileSync } from 'node:fs';
+import { accessSync, constants, readFileSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -50,9 +50,20 @@ export function jobProblem(label, rendered, { home = homedir(), uid = process.ge
   return run('launchctl', ['print', `gui/${uid}/${label}`], { stdio: 'ignore' }).status === 0 ? undefined : 'not loaded';
 }
 
+/** When the job last wrote to its log, and the exit status launchd kept. `launchctl list` prints no environment. */
+export function lastRun(label, { home = homedir(), run = spawnSync } = {}) {
+  let when = 'no log yet';
+  try {
+    const log = readPlist(readFileSync(path.join(home, 'Library/LaunchAgents', `${label}.plist`), 'utf8')).StandardOutPath;
+    when = `last log ${statSync(log).mtime.toISOString().slice(0, 16)}Z`;
+  } catch { /* not installed, or it has not run */ }
+  const row = (run('launchctl', ['list'], { encoding: 'utf8' }).stdout ?? '').split('\n').map(line => line.split('\t')).find(cells => cells[2] === label);
+  return `${when}, ${row ? `last exit ${row[1]}` : 'no exit status'}`;
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [label, rendered] = process.argv.slice(2);
   const problem = jobProblem(label, rendered);
-  console.log(`${label}: ${problem ?? 'ok'}`);
+  console.log(`${label}: ${problem ?? 'ok'}${problem === 'not installed' ? '' : ` (${lastRun(label)})`}`);
   process.exitCode = problem ? 1 : 0;
 }

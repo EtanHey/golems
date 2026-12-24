@@ -2,7 +2,8 @@
 # Install the golems launchd agents
 #
 # Usage: ./install.sh [--uninstall | --status]
-# --status changes nothing: it names each job that is missing, not loaded or differs from this checkout (exit 1).
+# --status changes nothing: it names each job that is missing, not loaded or differs from this checkout, and each
+# retired job that is still there (exit 1).
 
 set -euo pipefail
 
@@ -15,7 +16,7 @@ PLISTS=(
     "com.golems.marketplace-gc.plist"
     "com.golems.disk-keeper.plist"
 )
-RETIRED=("com.golemszikaron.briefing.plist" "com.golems.agent-browser-reap.plist")
+RETIRED=("com.golemszikaron.briefing.plist" "com.golems.agent-browser-reap.plist" "com.golems.disk-guard.plist")
 
 domain="gui/$(id -u)"
 
@@ -52,6 +53,12 @@ if [[ "${1:-}" == "--status" ]]; then
         "$SCRIPT_DIR/render-plist.sh" "$SCRIPT_DIR/$plist" "$rendered/$plist"
         "$NODE_BIN" "$SCRIPT_DIR/job-status.mjs" "${plist%.plist}" "$rendered/$plist" || problems=1
     done
+    for plist in "${RETIRED[@]}"; do
+        if [[ -e "$LAUNCH_AGENTS/$plist" ]] || launchctl print "$domain/${plist%.plist}" >/dev/null 2>&1; then
+            echo "${plist%.plist}: retired, but still installed or loaded (install.sh removes it)"
+            problems=1
+        fi
+    done
     exit "$problems"
 fi
 
@@ -85,11 +92,13 @@ for plist in "${PLISTS[@]}"; do
     fi
 done
 
+keeper_seconds="$(python3 -B "$SCRIPT_DIR/../scripts/fleet/disk-keeper.py" --interval-seconds 2>/dev/null)"
+
 echo ""
 echo "✅ Installed! Schedules:"
 echo "  - Worktree prune (scripts/worktree-gc-nightly.sh, under the heavy-suite lock): 6:00 AM daily"
 echo "  - Marketplace backup prune: hourly"
-echo "  - Disk keeper (~/.golems/current/scripts/fleet/disk-keeper.py): every 30 minutes"
+echo "  - Disk keeper (~/.golems/current/scripts/fleet/disk-keeper.py): every $((keeper_seconds / 60)) minutes"
 echo "  - Google Drive OAuth guard: login + every 5 minutes"
 echo ""
 echo "📋 Commands:"

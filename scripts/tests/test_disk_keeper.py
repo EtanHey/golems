@@ -1,4 +1,7 @@
 """scripts/fleet/disk-keeper.py in a synthetic home, with the real guarded-remove."""
+import importlib.machinery
+import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -7,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -126,11 +130,34 @@ class DiskKeeperTests(unittest.TestCase):
             time.sleep(0.05)
         return first, int(started.read_text())
 
-    def rewind(self, hours):
-        """Make the last alarm this many hours older."""
+    def wait_for(self, happened):
+        deadline = time.monotonic() + 30
+        while not happened():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+
+    def receipts(self, verdict):
+        path = self.home / '.golems/guarded-remove/receipts.jsonl'
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        return [row['path'] for row in rows if row['mode'] == 'apply' and row['verdict'] == verdict]
+
+    def start_applying(self):
+        """A run whose remover stands still in an apply, about to unlink. Returns the run and what lets it go on."""
+        applying, hold = self.base / 'applying', self.base / 'hold-apply'
+        applying.unlink(missing_ok=True)
+        hold.touch()
+        run = subprocess.Popen(self.command(), env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               text=True, start_new_session=True)
+        self.addCleanup(run.stdout.close)
+        self.addCleanup(hold.unlink, missing_ok=True)
+        self.wait_for(applying.exists)
+        return run, hold.unlink
+
+    def rewind(self, hours, what='alarm'):
+        """Make the last alarm, or the last clearing, this many hours older."""
         path = self.home / '.golems/fleet/disk-keeper.json'
         state = json.loads(path.read_text())
-        state['alarm']['time'] -= hours * 3600
+        state[what]['time'] -= hours * 3600
         path.write_text(json.dumps(state))
 
     # ------------------------------------------------------------ lines
@@ -149,25 +176,30 @@ class DiskKeeperTests(unittest.TestCase):
     def test_config_moves_the_lines_and_a_broken_one_falls_back(self):
         self.config(workGiB=40, alarmGiB=10)
         self.assertIn('at or above the work line (40.0 GiB)', self.keep())
-        self.config(workGiB='lots')
         self.free(70)
-        out = self.keep(code=1)
-        self.assertIn('step failed: config lines', out)
-        self.assertIn('70.0 GiB free, at or above the work line (60.0 GiB)', out)
+        for bad in ({'workGiB': 'lots'}, {'workGiB': -1}, {'workGiB': True}, {'workGiB': float('nan')},
+                    {'alarmGiB': float('inf')}, {'alarmGiB': 0}, {'alarmGiB': 61}, {'workGiB': 80, 'alarmGiB': 90}):
+            with self.subTest(bad):
+                self.config(**bad)
+                out = self.keep()
+                self.assertEqual(out.count('config: '), 1, out)
+                self.assertIn('70.0 GiB free, at or above the work line (60.0 GiB)', out)
 
     # ------------------------------------------------------------ clearing
     def test_below_the_line_eligible_rows_go_and_refused_rows_stay(self):
         npm, yarn = self.cache(), self.cache('Library/Caches/Yarn')  # Yarn is not on the remover's closed list
         secret = self.cache('Library/Caches/pip')
         (secret / '.env').write_text('KEY=1')
+        bun = self.cache('.bun/install/cache')
         tree = self.worktree()
         out = self.keep()
+        self.assertTrue(bun.exists() and '.bun' not in out, out)
         self.assertFalse(npm.exists(), out)
         self.assertFalse((tree / 'node_modules').exists(), out)
         self.assertTrue((tree / 'feat.txt').exists())
         self.assertTrue(yarn.exists() and secret.exists(), out)
         self.assertRegex(out, r'REFUSED \(not measured\) cache ~/Library/Caches/Yarn: cache path is not on the closed cache list')
-        self.assertEqual(self.tools.read_text().splitlines(), ['uv cache prune', 'pnpm store prune'])
+        self.assertEqual(self.tools.read_text().splitlines(), ['uv cache prune'])  # never pnpm
         receipts = [json.loads(line) for line in
                     (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
         self.assertEqual({row['kind'] for row in receipts}, {'cache', 'build-output'})
@@ -205,12 +237,29 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertFalse((tree / 'node_modules').exists())
 
     def test_largest_first_and_stops_ten_gib_above_the_line(self):
-        small, large = self.cache(size=4096), self.cache('.bun/install/cache', size=400_000)
-        self.free(50, gains={large: 20, small: 5})
+        small, middle = self.cache('.cache/pip', size=4096), self.cache('Library/Caches/pip', size=200_000)
+        large = self.cache(size=400_000)
+        self.free(50, gains={large: 19, middle: 1, small: 5})
         out = self.keep()
         self.assertFalse(large.exists(), out)
+        self.assertFalse(middle.exists(), out)  # 69 GiB was above the line, but not yet 10 above it
         self.assertTrue(small.exists(), out)
-        self.assertIn('70.0 GiB free after the run', out)
+        self.assertIn('70.0 GiB free after the run, 20.0 GiB freed', out)
+
+    def test_a_worktree_claimed_during_the_run_keeps_its_build_output(self):
+        second = self.home / '.golems/fleet/disk-keeper.remove.json'  # written once a removal begins
+        until = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() + 86400))
+        marker = json.dumps({'who': 'a', 'why': 'b', 'expires': until})
+        for branch, claim, why in (('one', 'locked', 'is locked'), ('two', 'golems-keep.json', 'has a KEEP marker')):
+            with self.subTest(why):
+                tree = self.worktree(branch=branch)
+                admin = Path(self.git(tree, 'rev-parse', '--absolute-git-dir').strip())
+                self.stub('lsof', f"[ -e '{second}' ] && echo '{marker}' > '{admin / claim}'\nexit 1")
+                second.unlink(missing_ok=True)
+                self.free(50 if branch == 'one' else 45)
+                out = self.keep()
+                self.assertIn(f'its worktree {why}', out)
+                self.assertTrue((tree / 'node_modules').exists())
 
     def test_a_preview_that_turns_stale_removes_nothing(self):
         cache = self.cache()
@@ -220,15 +269,35 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertIn('tree or verdict changed since preview', out)
         self.assertEqual(self.posts(), [])
 
-    def test_a_running_install_decides_through_the_tools_own_lock(self):
+    def test_a_running_uv_decides_through_its_own_lock(self):
         self.stub('uv', f'echo "uv $* after $UV_LOCK_TIMEOUT" >> "{self.tools}"\n'
                         'echo "error: Timeout (30s) when waiting for lock on the cache" >&2; exit 2')
-        self.constants(POST_FREED=1, FOLDER_SECONDS=2, PRUNE_SECONDS=3)
-        self.stub('pnpm', f'echo "pnpm $*" >> "{self.tools}"; exec sleep 30')  # waits for its lock without an end
-        out = self.keep()
-        self.assertIn('uv: not pruned, a running uv holds its lock', out)
-        self.assertRegex(out, r'cut short by the time limit after \d+ s, not done: pnpm prune')
-        self.assertEqual(self.tools.read_text().splitlines(), ['uv cache prune after 30', 'pnpm store prune'])
+        self.assertIn('uv: not pruned, a running uv holds its lock', self.keep())
+        self.assertEqual(self.tools.read_text().splitlines(), ['uv cache prune after 30'])
+
+    def test_a_clearing_that_freed_little_is_tried_again_after_six_hours_or_five_gib(self):
+        def cleaned(free):
+            before = len(self.tools.read_text().splitlines()) if self.tools.exists() else 0
+            self.free(free)
+            out = self.keep()
+            self.assertIn(f'{free}.0 GiB free, below the work line', out)  # the number is read every time
+            now = len(self.tools.read_text().splitlines()) - before
+            self.assertEqual('not cleaning' in out, not now, out)
+            return now
+        self.constants(FOLDER_SECONDS=1)
+        self.assertEqual(cleaned(55), 1)
+        self.assertEqual(cleaned(55), 0)
+        self.assertEqual(cleaned(51), 0)
+        self.assertEqual(cleaned(50), 1)  # 5 GiB lower
+        self.rewind(5.9, 'cleaned')
+        self.assertEqual(cleaned(50), 0)
+        self.rewind(0.2, 'cleaned')
+        self.assertEqual(cleaned(50), 1)
+        cache = self.cache()
+        self.free(45, gains={cache: 2})   # freed 2 GiB, so the next run goes on
+        self.keep()
+        self.assertFalse(cache.exists())
+        self.assertEqual(cleaned(47), 1)
 
     def test_dry_run_stops_after_the_preview(self):
         cache, tree = self.cache(), self.worktree()
@@ -261,17 +330,75 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertIn('BELOW THE ALARM LINE', self.posts()[0])
         self.constants(FOLDER_SECONDS=1, CLEAN_SECONDS=0)
         out = self.keep()
-        self.assertRegex(out, r'not done: uv prune, pnpm prune, caches, repository app\n')
+        self.assertIn('not cleaning', out)
+        self.free(10)
+        out = self.keep()
+        self.assertRegex(out, r'not done: uv prune, caches, repository app\n')
         self.assertTrue(cache.exists())
 
-    def test_a_removal_that_hangs_is_stopped_and_named(self):
-        cache = self.cache()
-        second = self.home / '.golems/fleet/disk-keeper.remove.json'  # written once the removal begins
-        self.stub('lsof', f'[ -e "{second}" ] && exec sleep 30\nexit 1')
-        self.constants(FOLDER_SECONDS=1, RUN_SECONDS=1)
-        out = self.keep()
-        self.assertRegex(out, r'cut short by the time limit after \d+ s, not done: removal of ~/\.npm/_cacache\n')
-        self.assertTrue(cache.exists())
+    def test_a_hanging_git_or_gh_gets_only_the_time_that_is_left(self):
+        for tool, missed in (('gh', r'worktree ~/Gits/app/\.worktrees/feat'), ('git', 'repository app')):
+            with self.subTest(tool):
+                if tool == 'gh':
+                    self.worktree(merge=False)
+                self.stub(tool, 'exec sleep 50')
+                self.constants(FOLDER_SECONDS=1, LOOK_SECONDS=6)
+                self.free(50 if tool == 'gh' else 44)
+                began = time.monotonic()
+                self.assertRegex(self.keep(), f'not done: {missed}\n')
+                self.assertLess(time.monotonic() - began, 40)
+
+    def test_one_huge_folder_cannot_outlast_the_time(self):
+        loader = importlib.machinery.SourceFileLoader('disk_keeper', str(KEEPER))
+        keeper = importlib.util.module_from_spec(importlib.util.spec_from_loader('disk_keeper', loader))
+        loader.exec_module(keeper)
+        ticks = itertools.count()
+        keeper.time = types.SimpleNamespace(monotonic=lambda: next(ticks) / 100, time=time.time)  # 0.01 s per look
+        keeper.FOLDER_SECONDS = 0.1
+        huge = self.home / 'huge'
+        huge.mkdir()
+        for number in range(3000):
+            (huge / str(number)).touch()
+        self.assertRegex(keeper.largest_folders(self.home)[0] + ' '.join(keeper.largest_folders(self.home)),
+                         '~/huge at least')
+        self.age(huge)
+        with self.assertRaises(TimeoutError):
+            keeper.quiet_outputs(huge, self.base, keeper.time.monotonic() + 1)
+
+    def test_a_removal_that_has_started_is_never_stopped(self):
+        large, small = self.cache(size=400_000), self.cache('Library/Caches/pip')
+        self.constants(FOLDER_SECONDS=1, CLEAN_SECONDS=10)
+        run, go_on = self.start_applying()
+        time.sleep(11)  # past the end of the ten seconds
+        self.assertTrue(large.exists() and run.poll() is None)
+        go_on()
+        out = run.communicate(timeout=60)[0]
+        self.assertFalse(large.exists(), out)
+        self.assertTrue(small.exists(), out)  # nothing new starts any more
+        self.assertRegex(out, r'not done: removal of ~/Library/Caches/pip \(0\.0 GiB\)\n')
+
+    def test_a_removal_outlives_its_run_and_is_reported_by_the_next(self):
+        self.constants(FOLDER_SECONDS=1)
+        for sent in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(sent):
+                cache = self.cache()
+                self.free(50, gains={cache: 5})
+                removed, posted = len(self.receipts('REMOVED')) if self.posts() else 0, len(self.posts())
+                run, go_on = self.start_applying()
+                os.killpg(run.pid, sent)  # as launchd does: the whole process group of the job
+                run.wait(30)
+                out = self.keep()
+                self.assertEqual(len(out.splitlines()), 1, out)
+                self.assertIn('another run is still going; nothing done', out)
+                self.assertTrue(cache.exists())
+                go_on()
+                self.wait_for(lambda: len(self.receipts('REMOVED')) == removed + 1)
+                self.assertFalse(cache.exists())
+                self.wait_for(lambda: 'another run' not in self.keep())
+                self.assertEqual(len(self.posts()), posted + 1)
+                self.assertIn('free 50.0 GiB before, 55.0 GiB after; freed 5.0 GiB (~/.npm/_cacache', self.posts()[-1])
+                self.keep()
+                self.assertEqual(len(self.posts()), posted + 1)
 
     def test_two_runs_at_once_one_works_and_one_leaves_cleanly(self):
         cache, go = self.cache(), self.base / 'go'
@@ -288,11 +415,12 @@ class DiskKeeperTests(unittest.TestCase):
     def test_a_lock_left_by_a_dead_run_does_not_block(self):
         for sent in (signal.SIGTERM, signal.SIGKILL):
             cache = self.cache()
+            self.free(50, gains={cache: 1})
             first, remover = self.start_stalled('exec sleep 60')
             os.kill(first.pid, sent)
             first.wait(30)
             self.assertTrue(cache.exists() and (self.home / '.golems/fleet/disk-keeper.lock').exists())
-            if sent == signal.SIGKILL:  # the remover it had started outlives it, and does not block either
+            if sent == signal.SIGKILL:  # the preview it had started outlives it, and does not block either
                 self.addCleanup(os.kill, remover, signal.SIGKILL)
                 os.kill(remover, 0)
             out = self.keep()
@@ -300,17 +428,31 @@ class DiskKeeperTests(unittest.TestCase):
 
     # ------------------------------------------------------------ the inbox line
     def test_the_line_names_what_was_freed_and_is_not_sent_for_less(self):
-        self.cache()
+        self.constants(FOLDER_SECONDS=2)
+        self.free(50, gains={self.cache(): 1})
         self.keep()
         (line,) = self.posts()
-        for part in ('### disk-keeper → @orc', 'free 50.0 GiB before, 50.0 GiB after', '~/.npm/_cacache',
+        for part in ('### disk-keeper → @orc', 'free 50.0 GiB before, 51.0 GiB after', 'freed 1.0 GiB (~/.npm/_cacache',
                      'swap in use 1.5 GiB', 'largest folders: ~/'):
             self.assertIn(part, line)
         self.assertNotIn('ALARM', line)
-        self.cache()
-        self.constants(POST_FREED=1024 ** 3)
+        self.free(50, gains={self.cache(): 0.9})
         self.keep()
         self.assertEqual(len(self.posts()), 1)
+
+    def test_an_alarm_after_a_recovery_in_the_same_run_is_a_new_one(self):
+        self.constants(FOLDER_SECONDS=1)
+        self.free(39)
+        self.keep()
+        self.assertEqual(len(self.posts()), 1)
+        self.rewind(6, 'cleaned')
+        self.free(38, gains={self.cache(): 32})
+        self.assertIn('70.0 GiB free after the run', self.keep())
+        self.assertEqual(len(self.posts()), 2)
+        self.free(39)
+        self.keep()
+        self.assertEqual(len(self.posts()), 3)
+        self.assertIn('BELOW THE ALARM LINE', self.posts()[2])
 
     def test_the_alarm_repeats_only_after_six_hours_or_another_five_gib(self):
         def posted(free, total=1800):
@@ -326,9 +468,9 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertEqual(posted(34), 0)
         self.rewind(0.2)
         self.assertEqual(posted(34), 1)
-        self.assertEqual(posted(50), 0)   # above the alarm line, still below the work line: not recovered
+        self.assertEqual(posted(40), 0)   # at the line: not recovered
         self.assertEqual(posted(39), 0)
-        self.assertEqual(posted(61), 0)   # recovered
+        self.assertEqual(posted(41), 0)   # recovered
         self.assertEqual(posted(39), 1)
         self.assertEqual(posted(61), 0)
         self.assertEqual(posted(25, 900), 0)
@@ -368,8 +510,33 @@ class DiskKeeperTests(unittest.TestCase):
     def test_interval_is_thirty_minutes_unless_the_config_says_otherwise(self):
         ask = [sys.executable, '-B', str(KEEPER), '--interval-seconds']
         self.assertEqual(subprocess.check_output(ask, env=self.env, text=True), '1800\n')
-        self.config(intervalMinutes=60)
-        self.assertEqual(subprocess.check_output(ask, env=self.env, text=True), '3600\n')
+        for minutes, seconds in ((60, 3600), (5, 300)):
+            self.config(intervalMinutes=minutes)
+            self.assertEqual(subprocess.check_output(ask, env=self.env, text=True), f'{seconds}\n')
+        for bad in (4.9, -60, 'often', float('nan')):
+            with self.subTest(bad):
+                self.config(intervalMinutes=bad)
+                result = subprocess.run(ask, env=self.env, capture_output=True, text=True)
+                self.assertEqual((result.stdout, result.stderr.count('intervalMinutes')), ('1800\n', 1), result.stderr)
+
+    def test_the_log_is_capped_with_one_older_copy(self):
+        log = self.home / '.golems/fleet/disk-keeper.log'
+        older = log.with_name('disk-keeper.log.1')
+        log.parent.mkdir(parents=True)
+        self.free(100)
+
+        def run():  # launchd appends the job's output to the log
+            with open(log, 'a') as out:
+                subprocess.run(self.command(), env=self.env, stdout=out, stderr=out, check=True, timeout=60)
+        log.write_text('x' * 1024 ** 2)
+        run()
+        self.assertFalse(older.exists())  # exactly at the cap before the run
+        run()
+        self.assertGreater(older.stat().st_size, 1024 ** 2)
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        self.assertIn('100.0 GiB free', log.read_text())
+        run()
+        self.assertEqual(len(log.read_text().splitlines()), 2)
 
 
 if __name__ == '__main__':

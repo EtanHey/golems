@@ -95,17 +95,26 @@ At or above the work line it logs one line and stops. Free space is `statvfs` `f
 which leaves out purgeable space. Below the line it does this until free space is 10 GiB above the
 work line or 10 minutes have passed:
 
-1. It runs `uv cache prune` and `pnpm store prune`, at most 3 minutes each. A running install
-   decides through the tool's own lock: nothing is forced, and the prune is left to the next run.
+1. It runs `uv cache prune`. A running uv decides through its own lock: the prune waits 30 seconds
+   for it, is never forced, and is otherwise left to the next run.
 2. It writes the candidates to a manifest and previews them with `scripts/guarded-remove`.
    Caches go in one manifest, and each worktree's build output in its own. At most 3 of the
    10 minutes go to looking.
 3. It takes the ELIGIBLE rows, largest first. Each row gets a second manifest of its own,
    a preview, and an apply with that preview's id. One row at a time, because apply
-   refuses its whole manifest when one row changed.
+   refuses its whole manifest when one row changed. A worktree's lock and KEEP marker are read
+   once more right before the apply.
 
-A removal that has started is not cut off at 10 minutes, but is stopped after 20. A run that ran
-out of time says so in its log and names what it did not get to.
+Nothing new starts after the 10 minutes, and every `git`, `gh` and preview gets only the time that
+is left. A run that ran out of time says so in its log and names what it did not get to.
+
+A removal that has started is never stopped. It has no time limit, and it runs in its own session,
+so ending or reloading the job leaves it alone. It holds the job's lock until it is done, so no
+other run starts beside it. The next run reads its receipt and reports it.
+
+What was freed is read from the disk, not added up from the sizes. After a run that freed less
+than 1 GiB, the next cleaning is 6 hours later, or when another 5 GiB is gone. Free space is still
+read every 30 minutes.
 
 A removal is not a heavy job: the run takes no `heavy-run` slot and has no load limit, so a
 busy Mac is cleaned too. launchd runs it at background priority instead (`ProcessType`
@@ -113,9 +122,10 @@ Background, `LowPriorityIO` and `Nice` in the plist).
 
 The remover decides what goes. The job offers only kinds `cache` and `build-output`:
 
-- **Caches:** npm, bun, pip, Yarn, node-gyp, Playwright's browsers, Xcode's DerivedData, and
+- **Caches:** npm, pip, Yarn, node-gyp, Playwright's browsers, Xcode's DerivedData, and
   `worktree-checkouts` and `pull-requests` under `~/.t3/caches`. The remover's closed list does not have Yarn, node-gyp,
   Playwright or the two T3 folders today, so it refuses those and they stay.
+  Bun's cache is not offered: a removal that stopped halfway leaves a package folder that bun takes for complete.
 - **Build output:** folders named in `scripts/lib/trim-build-output-names.txt`, and folders
   directly inside `.build.noindex`, in a registered linked worktree under `~/Gits`. The
   worktree must be on a branch, clean, unlocked and without a KEEP marker. Nothing in it changed
@@ -124,9 +134,9 @@ The remover decides what goes. The job offers only kinds `cache` and `build-outp
   because the remover refuses build output there. The repositories `brainlayer` and `voicelayer`
   and anything in a `docs.local` are never offered.
 
-It sends one inbox line when a run removed 1 GiB or more, or when free space is below the
-alarm line after the run. The alarm line repeats after 6 hours, or when another 5 GiB is
-gone. It starts afresh once free space has been back at the work line. The line names the
+It sends one inbox line when a run freed 1 GiB or more, or when free space is below the
+alarm line after the run. The alarm repeats after 6 hours, or when another 5 GiB is
+gone. It starts afresh once free space was above the alarm line at any point in a run. The line names the
 Mac, free space before and after, what was freed, swap in use and the five largest folders
 of the home. Those folders get 45 seconds in all, and a size reads "at least" when it was cut
 off or left something out. Folders that make macOS ask for access (Desktop, Documents,
@@ -141,23 +151,28 @@ be sent goes out with the next run. The same file can change the constants on th
 { "diskKeeper": { "workGiB": 60, "alarmGiB": 40, "intervalMinutes": 30 } }
 ```
 
-`intervalMinutes` is read by the installer, so install the job again after changing it.
+Each is a number above 0. The alarm line may not be above the work line, and the interval is at
+least 5 minutes. A value that breaks a rule is named in the log, and the default is used.
+`intervalMinutes` is read by the installer, which prints the interval it used. Install the job again
+after changing it.
 
 A step that fails is logged by name, and the free-space line still comes. Log, state, lock and
-manifests are `~/.golems/fleet/disk-keeper*`. The lock lets one run work at a time. The kernel
-drops it when its owner ends, so a dead run never blocks the next one.
+manifests are `~/.golems/fleet/disk-keeper*`. Past 1 MiB the log becomes `disk-keeper.log.1`, the one
+older copy. The lock lets one run work at a time. The kernel drops it when the run and any removal it
+started have ended, so a dead run never blocks the next one.
 
 ```sh
 ~/.golems/current/scripts/fleet/disk-keeper.py --dry-run   # previews only, whatever the free space
 launchd/install-job.sh com.golems.disk-keeper              # or launchd/install.sh, from the root checkout
-launchd/install.sh --status                                # installed, current, loaded?
+launchd/install.sh --status                                # installed, current, loaded? last run and exit status
 ```
 
 The release must carry the script before the job is installed. `--status` says
-`its script is missing` when it does not.
+`its script is missing` when it does not. Both installers remove `com.golems.disk-guard`, the job
+this one replaces, and `--status` names it while it is still there.
 
-Tests: `python3 -m pytest scripts/tests/test_disk_keeper.py`, a synthetic home with the real
-remover.
+Tests: `python -m pytest scripts/tests/test_disk_keeper.py -q`, as CI runs them, or without pytest
+`python3 scripts/tests/test_disk_keeper.py`. They use a synthetic home and the real remover.
 
 ## Worktree sweeper
 
