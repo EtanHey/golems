@@ -50,9 +50,10 @@ except ImportError:
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
-         'drive-verified-raw', 'hub-model')
+         'drive-verified-raw', 'hub-model', 'archive-work-copy')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
-RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model'}
+RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy'}
+RECEIPT_KINDS = {'verified-archive', 'archive-work-copy'}
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
@@ -61,7 +62,8 @@ KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'releas
              'retired-checkout': {'bundles', 'patches'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
-             'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'}}
+             'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'},
+             'archive-work-copy': {'ruling_file', 'receipt_dir'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -201,6 +203,8 @@ MAX_SCRATCH_BYTES = 100 * 1024 * 1024
 MAX_SCRATCH_ENTRIES = 10_000
 MAX_RULED_BYTES = 512 * 1024 * 1024
 MAX_RULED_ENTRIES = 10_000
+MAX_COPY_BYTES = 4 * 1024 ** 3
+MAX_COPY_ENTRIES = 20_000
 RULED_WEB_SUFFIXES = ('.js', '.js.map', '.mjs', '.css')
 RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
 RULED_CERT_SUFFIXES = ('.cer', '.crt', '.cert', '.der', '.p7b', '.p7c', '.p7s')
@@ -1093,14 +1097,14 @@ def validate_entry(entry, home):
         if f'{org}/{name}'.casefold() in kept_models():
             raise Refused(f'hub-model: {org}/{name} is on scripts/lib/kept-models.txt (a live service uses it); '
                           'take it off that list in a reviewed change first')
-    if kind == 'verified-archive':
+    if kind in RECEIPT_KINDS:
         folder = entry['receipt_dir']
         if (not Path(folder).is_relative_to(home) or str(Path(folder)) != folder or
                 '..' in Path(folder).parts or any(c in folder for c in '\0\n\r\t$') or set(folder) & GLOB_CHARS):
-            raise Refused('verified-archive: receipt_dir must be a literal absolute path under the home')
+            raise Refused(f'{kind}: receipt_dir must be a literal absolute path under the home')
         if target.is_relative_to(folder):
-            raise Refused('verified-archive: cannot remove a receipt')
-        if 'docs.local' not in rel.parts[1:-1]:
+            raise Refused(f'{kind}: cannot remove a receipt')
+        if kind == 'verified-archive' and 'docs.local' not in rel.parts[1:-1]:
             raise Refused('verified-archive: expected a file inside a repository docs.local')
     if kind == 'release-asset-copy':
         release = entry.get('release')
@@ -1279,18 +1283,20 @@ def open_parent(target, *, mount_root=None):
         raise
 
 
-def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False):
+def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False,
+               work_copy=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
-    The caller closes the parent and target fds."""
+    The caller closes the parent and target fds. work_copy judges no name here: every file in it is
+    proven by its bytes (inspect_work_copy)."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled or raw else None)
+    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled or raw or work_copy else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        is_file = archive_file or raw or (scratch and stat.S_ISREG(info.st_mode))
-        file_kind = 'drive-verified-raw' if raw else 'verified-archive'
+        is_file = archive_file or raw or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
+        file_kind = 'drive-verified-raw' if raw else 'archive-work-copy' if work_copy else 'verified-archive'
         if is_file:
             if not stat.S_ISREG(info.st_mode):
                 raise Refused(f'{file_kind}: expected one regular file')
@@ -1309,7 +1315,7 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        if (ruled or raw) and bound.info.st_uid != os.getuid():
+        if (ruled or raw or work_copy) and bound.info.st_uid != os.getuid():
             kind = 'ruled-folder' if ruled else file_kind
             raise Refused(f'{kind}: other owner (.)')
         if is_file:
@@ -1326,6 +1332,8 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
             except FileNotFoundError:
                 if retired:
                     raise Refused('retired-checkout: missing .git directory') from None
+        if work_copy:
+            return bound
         label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, is_file)
         if scratch or ruled:
             label = never_exempt(target.name, is_file) or label
@@ -2303,11 +2311,26 @@ def archive_members(rows, label):
     return members
 
 
+def recorded_repo(source, folder):
+    """The repository a recorded source belongs to, read from its path alone (an archive-work-copy's originals and
+    their checkout may be gone): the one folder named like the receipt folder that holds a docs.local above it."""
+    parts = Path(source).parts
+    repos = [Path(*parts[:at]) for at in range(1, len(parts)) if parts[at] == 'docs.local'
+             and parts[at - 1] == folder.name]
+    archive_require(clean_absolute(source) and len(repos) == 1, 'receipt unit does not match the repository source')
+    return repos[0]
+
+
 def archive_index(folder, repo):
+    """repo None (archive-work-copy): the originals may be gone, so the repository comes from the recorded path and
+    a staged receipt binds neither the source nor a stage that is gone. Every other check is the same."""
     records, pin, pins = read_archive_records(folder)
     verify, recovery = records['verify.json'], records['recovery.json']
     manifest, pack = records['MANIFEST.json'], records['pack.json']
     scans = records['receipt.json']
+    work_copy = repo is None
+    if work_copy:
+        repo = recorded_repo(manifest['source'], folder)
     archive_require(isinstance(scans, list) and len(scans) == 1, 'expected one scanner result in receipt.json')
     scan = scans[0]
     archive_require(verify['step'] == 'verify' and verify['status'] == 'ok'
@@ -2366,8 +2389,17 @@ def archive_index(folder, repo):
     units = None
     if staged:
         units = StagedUnits(folder, manifest, pack, recovery, pins, source, packed, archive, download, members,
-                            repo)
-    return source, members, pin, units
+                            repo, work_copy=work_copy)
+    return source, members, pin, units, records
+
+
+def load_archive_index(folder, repo):
+    try:
+        return archive_index(folder, repo)
+    except KeyError as error:
+        raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
+    except (TypeError, ValueError, IndexError):
+        raise Refused('verified-archive: malformed receipt fields') from None
 
 
 # ---------------------------------------------------------------- staged receipts (verified-archive)
@@ -2451,15 +2483,19 @@ class StagedUnits:
     """The staged-shape index of one receipt folder: every link that holds for the receipt as a whole,
     checked once, and each unit's verdict, computed the first time a target in it is checked."""
 
-    def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members, repo):
+    def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members, repo, *,
+                 work_copy=False):
         self.source, self.stage, self.members, self.verdicts = source, stage, members, {}
+        # An archive-work-copy row reads no original, and its own apply may already have removed the stage: a stage
+        # that is gone is not bound. One that is there must still be the directory the pack read.
+        self.stage_gone = work_copy and not os.path.lexists(stage)
         # (st_dev, st_ino) of the stage and the source, from this run's binding open. Every later member
         # read opens the root again and must land on this same pair (open_bound): two stats from one
         # run, so a reboot's new st_dev never matters.
         self.bound_ids = {}
         self.bind_pack_manifest(manifest, pack, pins, archive, members)
         for role, path in (('stage', stage), ('source', source)):
-            if role not in self.bound_ids:
+            if role not in self.bound_ids and not (work_copy if role == 'source' else self.stage_gone):
                 self.bind(role, path)
         listing = pack['listing']
         staged_require(all(clean_absolute(p) for p in (listing, recovery['download'], str(archive))),
@@ -2483,7 +2519,7 @@ class StagedUnits:
         expected = pack['manifest_sha256']
         staged_require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
                        'pack.json has no manifest_sha256')
-        self.pack_manifest = None
+        self.pack_manifest, self.packed_folders = None, set()
         if pins['MANIFEST.json'] == expected:
             return
         path = pack['manifest']
@@ -2507,6 +2543,10 @@ class StagedUnits:
                 staged_require(row['rel'] not in files, 'the pack manifest lists a file twice')
                 files[row['rel']] = row['size'], row['sha256']
         staged_require(files == members, 'MANIFEST.json disagrees with the pack manifest')
+        self.packed_folders = {row['rel'] for row in packed['entries'] if row['kind'] == 'd'}
+        self.pack_manifest = Path(path)
+        if self.stage_gone:
+            return
         info = self.bind('stage', self.stage)
         # The stage is the directory the pack read: the same path (local_path == stage, above) and the
         # same inode. The recorded dev is not compared: macOS numbers a volume's st_dev at mount time,
@@ -2514,7 +2554,6 @@ class StagedUnits:
         root = packed['root']
         staged_require(isinstance(root, dict) and type(root.get('ino')) is int and root['ino'] == info.st_ino,
                        'the stage is not the directory the pack read')
-        self.pack_manifest = Path(path)
 
     def bind(self, role, path):
         """Open the root once, without symlinks, and record its (st_dev, st_ino) for this run."""
@@ -2706,13 +2745,8 @@ def inspect_archive(bound, entry, cache, *, whole_units=True):
     folder = Path(entry['receipt_dir'])
     key = folder, repo
     if key not in cache:
-        try:
-            cache[key] = archive_index(folder, repo)
-        except KeyError as error:
-            raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
-        except (TypeError, ValueError, IndexError):
-            raise Refused('verified-archive: malformed receipt fields') from None
-    source, members, pin, units = cache[key]
+        cache[key] = load_archive_index(folder, repo)
+    source, members, pin, units, _ = cache[key]
     if units is not None:
         units.check_target(bound)
     archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
@@ -3387,9 +3421,25 @@ def drive_metadata(file_id):
                                 env={'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']})
         return json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
     except subprocess.TimeoutExpired:
-        raise Refused('drive-verified-raw: Drive request timed out') from None
+        raise Refused('Drive request timed out') from None
     except (OSError, subprocess.SubprocessError, ValueError):
-        raise Refused('drive-verified-raw: Drive lookup failed or returned invalid metadata') from None
+        raise Refused('Drive lookup failed or returned invalid metadata') from None
+
+
+def check_drive_copy(kind, file_id, name, size, md5, parent):
+    """A fresh GET by id: Drive holds this exact file, in this one folder, and it is not in the trash."""
+    try:
+        metadata = drive_metadata(file_id)
+    except Refused as error:
+        raise Refused(f'{kind}: {error}') from None
+    if not isinstance(metadata, dict) or 'error' in metadata:
+        raise Refused(f'{kind}: invalid Drive response')
+    expected = {'id': file_id, 'name': name, 'size': str(size), 'md5Checksum': md5, 'parents': [parent]}
+    for key, value in expected.items():
+        if metadata.get(key) != value:
+            raise Refused(f'{kind}: missing or mismatched Drive {key}')
+    if metadata.get('trashed') is not False:
+        raise Refused(f'{kind}: Drive trashed must be false')
 
 
 @contextmanager
@@ -3419,16 +3469,7 @@ def verified_raw(entry, home, *, plan=None, idents=None, index=None):
         if file_identity(os.fstat(bound.root_fd)) != identity:
             raise Refused('drive-verified-raw: file changed during hashing')
 
-    metadata = drive_metadata(entry['drive_id'])
-    if not isinstance(metadata, dict) or 'error' in metadata:
-        raise Refused('drive-verified-raw: invalid Drive response')
-    expected = {'id': entry['drive_id'], 'name': target.name, 'size': str(size),
-                'md5Checksum': entry['md5'], 'parents': [entry['parent_id']]}
-    for key, value in expected.items():
-        if metadata.get(key) != value:
-            raise Refused(f'drive-verified-raw: missing or mismatched Drive {key}')
-    if metadata.get('trashed') is not False:
-        raise Refused('drive-verified-raw: Drive trashed must be false')
+    check_drive_copy(entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
     outside_every_repo(target.parent, role='drive-verified-raw target')
     check_lsof(['--', str(target)])
     with check_path(target, home, raw=True) as bound:
@@ -3439,6 +3480,215 @@ def verified_raw(entry, home, *, plan=None, idents=None, index=None):
         if file_identity(bound.info) != identity or file_identity(now) != identity:
             raise Refused('drive-verified-raw: file changed during verification')
         yield bound, digest, ruling
+
+
+# ---------------------------------------------------------------- archive-work-copy
+# What an archive job leaves behind: the stage it packed, the pack files, and the download it fetched back to
+# check, with the tree extracted from it. The receipts are the ones verified-archive reads. Every byte removed is
+# a manifest member at its own path, or the archive itself, and Drive holds that archive now.
+
+def copy_require(ok, message):
+    if not ok:
+        raise Refused('archive-work-copy: ' + message)
+
+
+class WorkCopy:
+    """One target placed among its receipt's copies. files: the only files it may hold, {rel: (size, sha256)};
+    tree: the folder in it that holds the members ('' the target itself); role: which copy it is."""
+
+    def __init__(self, target, folder):
+        try:
+            source, self.members, self.pin, units, records = load_archive_index(folder, None)
+        except Refused as error:
+            raise Refused(str(error).replace('verified-archive:', 'archive-work-copy:', 1)) from None
+        pack, verify = records['pack.json'], records['verify.json']
+        self.unit, self.packed_folders = source.name, units.packed_folders if units else set()
+        self.archive, self.size, self.sha256 = Path(pack['archive']), pack['bytes'], pack['sha256']
+        self.md5, self.drive_id, self.parent = pack.get('md5'), verify['drive_id'], verify.get('drive_folder_id')
+        copy_require(isinstance(self.md5, str) and re.fullmatch('[0-9a-f]{32}', self.md5)
+                     and verify.get('md5') == self.md5, 'pack md5 is missing or mismatched')
+        for name, value in (('drive_id', self.drive_id), ('drive_folder_id', self.parent)):
+            copy_require(isinstance(value, str) and re.fullmatch('[A-Za-z0-9_-]+', value), f'invalid {name}')
+        download = Path(records['recovery.json']['download'])
+        places = [('pack', self.archive), ('sha256', self.beside('.sha256')), ('download', download.parent)]
+        if pack.get('listing') == str(self.beside('.listing.txt')):
+            places.append(('listing', self.beside('.listing.txt')))
+        if units:
+            places += [('stage', units.stage), ('stage parent', units.stage.parent)]
+        roles = [role for role, path in places if path == target]
+        copy_require(len(roles) == 1, 'target is not the stage, its parent, the verification download folder or a '
+                                      'pack file of this receipt')
+        self.role, self.is_file = roles[0], roles[0] in ('pack', 'sha256', 'listing')
+        self.tree = {'stage parent': self.unit, 'download': f'extracted/{self.unit}'}.get(self.role, '')
+        prefix = self.tree + '/' if self.tree else ''
+        self.files = {prefix + rel: proof for rel, proof in self.members.items()}
+        if self.role == 'download':
+            self.files[download.name] = self.size, self.sha256
+        held = os.stat(target, follow_symlinks=False)
+        for role, path in (('receipt folder', folder), ('pack manifest', units and units.pack_manifest),
+                           ('original', source)):
+            info = present(path) if path else None
+            copy_require(not path or not path.is_relative_to(target) and not (info and (
+                os.path.samestat(info, held) or inside_by_identity(os.path.realpath(path), held))),
+                f'target is or holds the {role}')
+
+    def beside(self, suffix):
+        return self.archive.with_name(self.archive.name + suffix)
+
+    def allows_folder(self, rel):
+        """The folders above the tree, the tree, and any folder in it (an empty one holds no bytes)."""
+        return not self.tree or (self.tree + '/').startswith(rel + '/') or rel.startswith(self.tree + '/')
+
+    def check_listing(self, data):
+        """The listing the pack wrote: one '<unit>/<path>' line per entry, folders ending in '/'. Its files are
+        exactly the members, and each folder is above a member or one the pack manifest lists."""
+        lines = data.split(b'\n')
+        copy_require(lines.pop() == b'' and len(lines) == len(set(lines)), 'listing is malformed')
+        names = {os.fsdecode(line) for line in lines}
+        folders = {f'{self.unit}/{rel}/' for rel in self.packed_folders} | {self.unit + '/'}
+        for rel in self.members:
+            parts = rel.split('/')
+            folders |= {'/'.join((self.unit, *parts[:n])) + '/' for n in range(1, len(parts))}
+        listed = {name for name in names if name.endswith('/')}
+        copy_require(names - listed == {f'{self.unit}/{rel}' for rel in self.members} and listed <= folders,
+                     'listing disagrees with MANIFEST.json')
+
+
+def copy_digests(fd, name, info, rel):
+    """(sha256, md5) of the regular file name in fd, which must stay the file info describes throughout."""
+    changed = Refused(f'archive-work-copy: file changed while it was read ({rel})')
+    handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    with os.fdopen(handle_fd, 'rb') as handle:
+        if unlink_key(os.fstat(handle_fd)) != unlink_key(info):
+            raise changed
+        sha256, md5 = hashlib.sha256(), hashlib.md5()
+        while chunk := handle.read(1 << 20):
+            sha256.update(chunk)
+            md5.update(chunk)
+        if unlink_key(os.fstat(handle_fd)) != unlink_key(info):
+            raise changed
+    return sha256.hexdigest(), md5.hexdigest()
+
+
+def copy_rows(bound):
+    """(rel, stat, dir fd, name) for the target ('.') and everything below it, checked for shape and caps."""
+    entries, size = 0, 0
+    below = walk_fd(bound.root_fd) if stat.S_ISDIR(bound.info.st_mode) else ()
+    for rows in ([('.', bound.info, bound.parent_fd, bound.name)], below):
+        for rel, info, fd, name in rows:
+            is_file = stat.S_ISREG(info.st_mode)
+            copy_require(is_file or stat.S_ISDIR(info.st_mode), f'symlink or special file ({rel})')
+            copy_require(info.st_dev == bound.info.st_dev, f'contains a mount point ({rel})')
+            copy_require(info.st_uid == os.getuid(), f'other owner ({rel})')
+            copy_require(not is_file or info.st_nlink == 1, f'hard link ({rel})')
+            copy_require(fold(name) != '.git', f'contains Git metadata ({rel})')
+            entries += 1
+            size += info.st_size if is_file else 0
+            copy_require(entries <= MAX_COPY_ENTRIES, 'entry limit exceeded')
+            copy_require(size <= MAX_COPY_BYTES, 'size limit exceeded')
+            yield rel, info, fd, name
+
+
+def copy_identity(bound):
+    """The stat-only identity of the target: any write, rename, addition or removal below it changes it."""
+    return [[rel, *unlink_key(info)] for rel, info, _, _ in copy_rows(bound)]
+
+
+def inspect_work_copy(bound, home, copy):
+    """Prove every file by its bytes. Returns (bytes, identity, ids for remove_bound, {deny class: files})."""
+    copy_require(stat.S_ISREG(bound.info.st_mode) == copy.is_file, 'target has the wrong type')
+    ancestors = bound.target.relative_to(home).parts
+    blocks, identity, ids, lifted = 0, [], {}, {}
+    for rel, info, fd, name in copy_rows(bound):
+        blocks += info.st_blocks * 512
+        identity.append([rel, *unlink_key(info)])
+        if stat.S_ISDIR(info.st_mode):
+            if rel != '.':
+                copy_require(copy.allows_folder(rel), f'unexpected folder ({rel})')
+                ids[rel] = entry_id(info)
+            continue
+        if copy.role in ('sha256', 'listing'):
+            copy_require(info.st_size <= MAX_RECEIPT_BYTES, f'{copy.role} file is too large')
+            data = read_regular(fd, name, info, MAX_RECEIPT_BYTES, stable=True)
+            if copy.role == 'listing':
+                copy.check_listing(data)
+            else:
+                copy_require(data == os.fsencode(f'{copy.sha256}  {copy.archive.name}\n'),
+                             'sha256 file disagrees with the pack')
+        else:
+            proof = (copy.size, copy.sha256) if copy.role == 'pack' else copy.files.get(rel)
+            copy_require(proof, f'file is not in the archive ({rel})')
+            copy_require(info.st_size == proof[0], f'size differs from the archive ({rel})')
+            sha256, md5 = copy_digests(fd, name, info, rel)
+            copy_require(sha256 == proof[1], f'sha256 differs from the archive ({rel})')
+            is_archive = copy.role == 'pack' or (copy.role == 'download' and rel == copy.archive.name)
+            copy_require(not is_archive or md5 == copy.md5, f'md5 differs from the pack ({rel})')
+        above = ancestors if rel != '.' else ancestors[:-1]
+        for label in sorted(DENY_CLASSES):
+            if deny_class(name, above + tuple(rel.split('/')[:-1]), info.st_size, True, {label}):
+                lifted[label] = lifted.get(label, 0) + 1
+        ids[rel] = (*entry_id(info), (unlink_key(info), None))
+    return blocks, identity, ids, lifted
+
+
+def work_copy_git(target):
+    """In a checkout, Git must ignore the target and track nothing in it. Asked from the actual parent, so a nested
+    checkout cannot borrow an outer ignore rule. Outside every checkout there is nothing tracked."""
+    def git(*args):
+        try:
+            return subprocess.run(['git', '-C', str(target.parent), '-c', 'core.fsmonitor=false', *args],
+                                  capture_output=True, timeout=60, env=git_env())
+        except (OSError, subprocess.SubprocessError):
+            raise Refused('archive-work-copy: cannot run git') from None
+
+    top = git('rev-parse', '--show-toplevel')
+    if top.returncode == 128 and not top.stdout and os.fsdecode(top.stderr).startswith(NOT_A_REPO):
+        return
+    copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
+    tracked = git('ls-files', '-z', '--', ':(literal,icase)' + target.name)
+    copy_require(tracked.returncode == 0 and not tracked.stderr, 'git ls-files failed')
+    copy_require(not tracked.stdout, 'Git tracks the target or a file in it')
+    ignored = git('check-ignore', '-q', '--', './' + target.name)
+    copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
+
+
+@contextmanager
+def proven_work_copy(entry, home, *, plan=None, idents=None, index=None):
+    """The whole proof, for preview and again right before removal. Our own descriptors are closed for lsof; the
+    target is then bound again and must still be, entry by entry, what was hashed."""
+    target, folder = validate_entry(entry, home), Path(entry['receipt_dir'])
+    with check_path(target, home, work_copy=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        ruling = check_eval_ruling(entry, bound)
+        copy = WorkCopy(target, folder)
+        work_copy_git(target)
+        blocks, identity, ids, lifted = inspect_work_copy(bound, home, copy)
+        digest = sha256_bytes(canonical_json([identity, copy.pin]))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest
+                                 or plan['ruling_sha256'] != ruling):
+            raise Refused('archive-work-copy: target, receipts or ruling changed since preview')
+    if copy.is_file:
+        check_lsof(['--', str(target)])
+    else:
+        unused(target)
+    check_drive_copy(entry['kind'], copy.drive_id, copy.archive.name, copy.size, copy.md5, copy.parent)
+    with check_path(target, home, work_copy=True) as bound:
+        copy_require(check_eval_ruling(entry, bound) == ruling, 'ruling_file changed during verification')
+        copy_require(read_archive_records(folder)[1] == copy.pin, 'receipts changed during verification')
+        copy_require(copy_identity(bound) == identity, 'target changed during verification')
+        confirm_root(bound)
+        yield bound, blocks, digest, ruling, ids, lifted, copy
+
+
+def work_copy_note(copy, target, ids, lifted):
+    files = sum(len(ident) > 3 for ident in ids.values())
+    names = ', '.join(f'{label} {count}' for label, count in sorted(lifted.items())) or 'none'
+    own = [label for label in sorted(DENY_CLASSES)
+           if not copy.is_file and deny_class(target.name, (), labels={label})]
+    return (f'all checks passed: {copy.role}, {count_of(files, "file", "files")} proven by the archive on Drive; '
+            f'proven files a deny class would have matched: {names}'
+            + (f'; the target folder name matches {", ".join(own)}' if own else ''))
 
 
 def ruled_acceptances(data):
@@ -3710,6 +3960,14 @@ def manifest_proofs(entries, targets):
                 blind.append((index, folder))
         elif entry['kind'] == 'unreleased-bundle':
             proofs.append((index, 'authority file', entry['authority_file']))
+        elif entry['kind'] == 'archive-work-copy':
+            folder = entry['receipt_dir']
+            folders.append((index, 'receipt_dir', folder))
+            proofs += [(index, 'receipt', os.path.join(folder, name)) for name in RECEIPT_FILES]
+            proofs.append((index, 'ruling file', entry['ruling_file']))
+            pack = readable_records(Path(folder)).get('pack.json')
+            if isinstance(pack, dict) and clean_absolute(pack.get('manifest')):
+                proofs.append((index, 'pack manifest', pack['manifest']))
         elif entry['kind'] in RULING_KINDS:
             proofs.append((index, 'ruling file', entry['ruling_file']))
     return proofs, folders, blind
@@ -3918,6 +4176,13 @@ def evaluate(entries, home, releases):
                 with verified_raw(entry, home, idents=idents, index=index) as (bound, digest, ruling):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
                                   root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
+                continue
+            if entry['kind'] == 'archive-work-copy':
+                with proven_work_copy(entry, home, idents=idents, index=index) as (
+                        bound, size, digest, ruling, ids, lifted, copy):
+                    result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling, root=bound.root_id(),
+                                  drive_id=copy.drive_id, verdict='ELIGIBLE',
+                                  why=work_copy_note(copy, target, ids, lifted))
                 continue
             if entry['kind'] == 'verified-archive':
                 with check_path(target, home, archive_file=True) as bound:
@@ -4163,6 +4428,14 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     file only while it still matches unlink_keys, the stat its content proof read during this apply."""
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, plan=plan) as (bound, _, _):
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'archive-work-copy':
+        with proven_work_copy(entry, home, plan=plan) as (bound, _, _, _, ids, _, copy):
+            if not copy.is_file:
+                return remove_bound(bound, ids)
+            now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+            copy_require(unlink_key(now) == ids['.'][3][0], 'file changed before unlink')
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'verified-archive':
@@ -5038,6 +5311,8 @@ def row(mode, entry, result, preview_id):
               if result.get('kind') in RULING_KINDS else {})
     if result.get('kind') == 'drive-verified-raw':
         ruling.update(drive_id=entry.get('drive_id'), md5=entry.get('md5'))
+    if result.get('kind') == 'archive-work-copy':
+        ruling.update(receipt_dir=entry.get('receipt_dir'), drive_id=result.get('drive_id'))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -5148,7 +5423,8 @@ def apply(raw, entries, home, state, preview_id):
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
-                    if result['kind'] in ('ruled-folder', 'drive-verified-raw') and result['path'] in drift:
+                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy')
+                            and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
                         elif result.get('ruling_sha256') != plan.get('ruling_sha256'):

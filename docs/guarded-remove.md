@@ -52,7 +52,7 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 ## Manifest
 
 A JSON list. Each entry names one directory, except for `verified-archive` and `drive-verified-raw` (one file each) and
-`worktree-scratch` and `ignored-eval-run` (one directory or one regular file each).
+`worktree-scratch`, `ignored-eval-run` and `archive-work-copy` (one directory or one regular file each).
 
 ```json
 [{
@@ -75,9 +75,9 @@ duplicate of, or nests inside, another entry is refused, compared the way APFS c
 names (case-folded, NFC), so a parent folder can never sweep the entries below it.
 
 A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
-patches, a `verified-archive` row's six receipt files and its `receipt_dir`, an
+patches, a `verified-archive` or `archive-work-copy` row's six receipt files and its `receipt_dir`, an
 `unreleased-bundle` row's `authority_file`, and the `ruling_file` of any `ruled-folder`, `ignored-eval-run`,
-`drive-verified-raw` or `hub-model` row.
+`drive-verified-raw`, `hub-model` or `archive-work-copy` row.
 Before any row's own checks, one pass over the whole
 manifest compares every target with every other row's proofs: a target that is another row's
 proof file (the same device and inode, so a hard link counts), contains one or that row's
@@ -100,6 +100,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 | `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
+| `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -752,6 +753,61 @@ target path on a line by itself. The preview record and receipt store its SHA-25
 `ruling_sha256`. Apply refuses if the ruling bytes change. Reports omit the ruling's
 contents.
 
+## `archive-work-copy`
+
+An archive job leaves its own copies behind. Once the originals are gone, `verified-archive`
+has nothing left to check, and this kind clears the copies. One row names one copy, its
+`receipt_dir` and a `ruling_file` with the exact target path on its own line.
+
+```json
+[{
+  "kind": "archive-work-copy",
+  "path": "/Users/<you>/Gits/lab/docs.local/job/verify/sample",
+  "receipt_dir": "/Users/<you>/Gits/lab/docs.local/job/receipts/sample",
+  "ruling_file": "/Users/<you>/decisions/archive-copies.txt",
+  "reason": "The archive is on Drive and was read back",
+  "authority": "Example owner decision, row 2"
+}]
+```
+
+The target must be exactly one of these, as the receipts name them:
+
+- the `stage` in `MANIFEST.json`, or its parent when that holds nothing but the stage;
+- the folder of the `download` in `recovery.json`, holding only the archive and
+  `extracted/<last folder of source>`;
+- the archive in `pack.json`, or the `.listing.txt` or `.sha256` file beside it.
+
+Preview, apply's first pass and the last step before removal each check that:
+
+- **The receipts agree.** These are the [`verified-archive`](#verified-archive-files) receipt
+  checks, staged or direct, with an equal MD5 in the pack and verify records. Three of them
+  change because the originals are gone. The repository comes from the recorded source path.
+  The source is not opened, so no original is compared. A stage that is gone is not opened
+  either; one that exists must still be the directory the pack read.
+- **Drive has the archive now.** A fresh GET by the receipt's Drive id must return that id,
+  the archive's name, size and MD5, exactly the recorded folder as parent and
+  `trashed: false`. Any error, timeout or missing field refuses.
+- **Every byte is accounted for.** Each file must be in the manifest at its own path with the
+  same size and SHA-256, or be the archive itself. One extra, changed or moved file refuses
+  the row, including a `.DS_Store`. A missing file or an empty folder inside the tree does not.
+  Only folders and single-link files of the current user on one device are allowed, with no
+  symlinks and no Git metadata.
+- **The pack's two text files are proven.** The listing must name exactly the manifest's
+  files, and only folders above them or in the pack manifest. The `.sha256` file must be the
+  one line for this archive.
+- **Git does not hold it.** Inside a checkout, the target must be ignored, with no tracked
+  file in it. A target outside every checkout passes.
+- **Nothing has it open**, as for the other kinds.
+
+The deny lists do not refuse a proven file, because its exact bytes are in the archive just
+seen on Drive. Preview prints how many proven files each deny class would have matched. The
+caps are 4 GiB of file data and 20,000 entries including the root for each row.
+
+A target that is or holds the receipt folder, the pack manifest or the recorded source is
+refused. The receipts, ruling file and pack manifest also join the manifest-conflict proofs.
+One manifest can hold all of a job's copies, but not a staged `verified-archive` row that
+still needs them.
+
 ## `ruled-folder`
 
 Set `ruling_file` to the absolute path of a regular file outside all removal targets, as
@@ -1016,7 +1072,8 @@ refusals below still apply.
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
-- Any name inside (and the entry's own name) matching a deny list, compared case-insensitively:
+- Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
+  [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content):
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
@@ -1238,7 +1295,8 @@ previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set,
 parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
 `authority_sha256` and `checks` (each of the five checks and its result).
-`drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`. A
+`drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
+`archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`. A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
 
