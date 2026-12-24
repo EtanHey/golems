@@ -29,6 +29,36 @@ function parseComment(body) {
   return { kind, head: head.toLowerCase(), reviewer, round };
 }
 
+const allowance = /^Same-vendor-allowance: pr=([1-9]\d*) allowed-by=(?:owner|orc) evidence=(\S+) reason=(.*)$/;
+const refusal = /^Vendor-refusal: pr=([1-9]\d*) vendor=([\w-]+) category=[\w-]+$/;
+
+// A same-vendor review needs one allowance line for this PR, linked to the other vendor's refusal
+// of this PR's diff. Return a corrective sentence, or null when the allowance holds.
+// It cannot prove who allowed it (see the header).
+function allowanceProblem(body, comments, implementer) {
+  const lines = body.split(/\r?\n/).filter(line => line.startsWith('Same-vendor-allowance:'));
+  if (!lines.length) return 'The reviewer shares the implementer’s vendor, so route an independent review.';
+  if (lines.length > 1) return 'Keep exactly one Same-vendor-allowance line in the PR body.';
+  const match = allowance.exec(lines[0].trimEnd());
+  if (!match) return 'Write the Same-vendor-allowance line as pr=<N> allowed-by=<owner|orc> evidence=<URL> reason=<text>.';
+  const [, pr, evidence, reason] = match;
+  if (!reason.trim() || /^\s*(?:<.*>$|(?:TODO|TBD)\b)/i.test(reason)) return 'Give a real reason on the Same-vendor-allowance line.';
+  // Both callers fetch this PR's comments only, so a link found among them names this PR.
+  const comment = comments.find(entry => entry?.html_url === evidence);
+  if (!comment) return 'Link the Same-vendor-allowance evidence to a Vendor-refusal comment on this PR.';
+  if (!evidence.startsWith(`https://github.com/EtanHey/golems/pull/${pr}#issuecomment-`))
+    return 'The Same-vendor-allowance names another PR, so get one for this PR.';
+  if (!['OWNER', 'COLLABORATOR'].includes(comment.author_association))
+    return 'Ask the owner or a collaborator to post the Vendor-refusal comment.';
+  const refused = refusal.exec(String(comment.body).split(/\r?\n/)[0]);
+  if (!refused) return 'Start the evidence comment with Vendor-refusal: pr=<N> vendor=<vendor> category=<word>.';
+  if (refused[1] !== pr) return 'The Vendor-refusal names another PR, so link a refusal of this PR’s own diff.';
+  const refuser = vendor(refused[2]);
+  if (!refuser) return 'Unknown vendor in Vendor-refusal, so name a recognized vendor.';
+  if (refuser === implementer) return 'The Vendor-refusal must come from a vendor other than the implementer’s.';
+  return null;
+}
+
 // Return a corrective sentence on failure, null on success. Git is injected for replay.
 export function reviewHead({ body, comments, head, base, author }, compare) {
   if (author === 'dependabot[bot]') return null;
@@ -41,7 +71,10 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
   const implementer = record.vendor === 'automation' ? 'automation' : vendor(record.vendor);
   const reviewerVendor = vendor(reviewer);
   if (!implementer || !reviewerVendor) return 'Unknown vendor in Loop-record, so use a recognized implementer and reviewer.';
-  if (implementer === reviewerVendor) return 'The reviewer shares the implementer’s vendor, so route an independent review.';
+  if (implementer === reviewerVendor) {
+    const problem = allowanceProblem(body, comments, implementer);
+    if (problem) return problem;
+  }
   if (!Array.isArray(comments)) return unreadable;
   const history = [];
   for (const comment of comments) {

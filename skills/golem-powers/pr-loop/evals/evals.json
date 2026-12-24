@@ -563,12 +563,12 @@
       "id": 21,
       "name": "loop-record-readiness",
       "prompt": "PR body lacks Loop-record. Implementer is openai/gpt-example/high; reviewer is openai/gpt-review, 1 inner and 0 remote rounds, zero defects, worker role. Is it ready?",
-      "expected_output": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and states the same-vendor review reason.",
+      "expected_output": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and says a same-vendor review also needs the allowance: the other vendor's linked refusal of this PR's diff, allowed by the owner or orc.",
       "files": [],
       "assertions": [
         {
           "name": "loop-record-readiness",
-          "description": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and states the same-vendor review reason."
+          "description": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and says a same-vendor review also needs the allowance: the other vendor's linked refusal of this PR's diff, allowed by the owner or orc."
         }
       ]
     },

@@ -13,6 +13,11 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = 'Loop-record: implementer=codex/model/medium reviewer=claude/model rounds=1/0 defects=0 role=worker'
+PULL = 'https://github.com/EtanHey/golems/pull'
+# The refusal is always the first comment, so its id is 100.
+SAME_VENDOR = RECORD.replace('codex/', 'claude/')
+ALLOWANCE = f'Same-vendor-allowance: pr=1 allowed-by=orc evidence={PULL}/1#issuecomment-100 reason=codex refused the diff'
+REFUSAL = 'Vendor-refusal: pr=1 vendor=codex category=content-filter'
 
 
 class ReviewHead(unittest.TestCase):
@@ -42,8 +47,9 @@ class ReviewHead(unittest.TestCase):
         return f'Review-verdict: {kind} head={head or self.head} reviewer=claude/model round={n}'
 
     def check(self, *lines, body=RECORD, association='OWNER', error=None, failure=False):
-        comments = [dict(body=line, author_association=association,
-                         created_at=f'2026-01-01T00:00:0{i}Z') for i, line in enumerate(lines)]
+        comments = [dict(dict(author_association=association, html_url=f'{PULL}/1#issuecomment-{100 + i}',
+                              created_at=f'2026-01-01T00:00:0{i}Z'),
+                         **(line if isinstance(line, dict) else dict(body=line))) for i, line in enumerate(lines)]
         data = dict(body=body, comments=comments[::-1], head=self.head, base=self.base)
         script = ROOT / 'scripts/ci/review-head.mjs'
         result = subprocess.run(['node', str(script)],
@@ -192,6 +198,107 @@ class ReviewHead(unittest.TestCase):
         self.check(approval, body=RECORD.replace('1/0', '3/0'), error='only one or two')
         for a, b in [('codex', 'openai'), ('anthropic', 'claude'), ('cursor', 'grok')]:
             self.check(approval, body=RECORD.replace('codex', a).replace('claude', b), error='shares')
+
+    def allowed(self, *lines, allowance=ALLOWANCE, **kwargs):
+        self.check(*(lines or (REFUSAL, self.verdict())), body=f'{SAME_VENDOR}\n{allowance}', **kwargs)
+
+    def test_allowance_complete(self):
+        self.allowed()
+        self.allowed(association='COLLABORATOR')
+        self.allowed(allowance=ALLOWANCE.replace('=orc', '=owner'))
+        self.allowed(REFUSAL + '\n\nThe other vendor refused.', self.verdict())
+
+    def test_allowance_line(self):
+        for name, allowance, error in [
+            ('none', '', 'shares'),
+            ('two', f'{ALLOWANCE}\n{ALLOWANCE}', 'exactly one Same-vendor'),
+            ('inside other text', f'Note: {ALLOWANCE}', 'shares'),
+            ('another PR', ALLOWANCE.replace('pr=1', 'pr=2'), 'allowance names another PR'),
+            ('no PR number', ALLOWANCE.replace('pr=1', 'pr=<N>'), 'Write the Same-vendor'),
+            ('another approver', ALLOWANCE.replace('=orc', '=lead'), 'Write the Same-vendor'),
+            ('empty reason', ALLOWANCE.split('codex refused')[0], 'real reason'),
+            ('template reason', ALLOWANCE.replace('codex refused the diff', '<text>'), 'real reason'),
+            ('TODO reason', ALLOWANCE.replace('codex refused the diff', 'TODO'), 'real reason'),
+            ('TBD reason', ALLOWANCE.replace('codex refused the diff', 'tbd'), 'real reason'),
+            ('no evidence', ALLOWANCE.replace(f'evidence={PULL}/1#issuecomment-100 ', ''), 'Write the Same-vendor'),
+            ('evidence on another PR', ALLOWANCE.replace('pull/1#', 'pull/2#'), 'comment on this PR'),
+            ('all of another PR', ALLOWANCE.replace('pull/1#', 'pull/2#').replace('pr=1', 'pr=2'), 'comment on this PR'),
+            ('unknown comment', ALLOWANCE.replace('-100', '-999'), 'comment on this PR'),
+        ]:
+            with self.subTest(name):
+                self.allowed(allowance=allowance, error=error)
+
+    def test_allowance_refusal(self):
+        for name, comment, error in [
+            ('outsider', dict(body=REFUSAL, author_association='NONE'), 'owner or a collaborator to post the Vendor-refusal'),
+            ('ordinary comment', 'Codex refused this.', 'Start the evidence comment'),
+            ('not the first line', f'Codex refused this.\n{REFUSAL}', 'Start the evidence comment'),
+            ('quoted', f'> {REFUSAL}', 'Start the evidence comment'),
+            ('more than one word', f'{REFUSAL} and more', 'Start the evidence comment'),
+            ('no PR', REFUSAL.replace('pr=1 ', ''), 'Start the evidence comment'),
+            ('earlier PR', REFUSAL.replace('pr=1', 'pr=2'), 'Vendor-refusal names another PR'),
+            ('own vendor', REFUSAL.replace('codex', 'anthropic'), 'other than the implementer'),
+            ('unknown vendor', REFUSAL.replace('codex', 'unknown'), 'Unknown vendor in Vendor-refusal'),
+        ]:
+            with self.subTest(name):
+                self.allowed(comment, self.verdict(), error=error)
+
+    def test_allowance_keeps_the_other_rules(self):
+        self.allowed(REFUSAL, error='owner or a collaborator to post Review-verdict')
+        self.allowed(REFUSAL, self.verdict('CHANGES'), error='latest CHANGES')
+        self.allowed(REFUSAL, self.verdict().replace('claude/model', 'claude/other'), error='reviewer named')
+        self.allowed(REFUSAL, self.verdict(n=2), error='Match the verdict round')
+        self.allowed(REFUSAL, self.verdict('LEAD-CHECK'), error='only after')
+        self.allowed(failure=True, error='read all PR comments')
+        approval = self.verdict()
+        self.head = self.commit('later')
+        self.allowed(REFUSAL, approval, error='diff changed')
+
+    def test_allowance_without_readable_comments(self):
+        body = f'{SAME_VENDOR}\n{ALLOWANCE}'
+        for comments in (None, {}):
+            result = subprocess.run(['node', str(ROOT / 'scripts/ci/review-head.mjs')], cwd=self.repo, env=self.env,
+                                    text=True, capture_output=True, input=json.dumps(dict(body=body, comments=comments)))
+            self.assertEqual((result.returncode, result.stderr.strip()),
+                             (1, 'Could not read all PR comments, so restore comment access and retry.'))
+
+    def test_allowance_unneeded_for_another_vendor(self):
+        for line in (ALLOWANCE, ALLOWANCE.replace('pr=1', 'pr=2'), 'Same-vendor-allowance: nonsense'):
+            self.check(self.verdict(), body=f'{RECORD}\n{line}')
+
+    def test_allowance_through_gh(self):
+        """merge-preflight reads the PR and its comments with its own gh calls; only `gh` is fake here."""
+        gh = self.repo / 'gh'
+        gh.write_text('#!/bin/sh\ncase "$*" in\n  *"pr view 1 "*) cat pr.json ;;\n'
+                      '  "api repos/EtanHey/golems/issues/1/comments?"*) cat comments.json ;;\n  *) exit 1 ;;\nesac\n')
+        gh.chmod(0o755)
+        (self.repo / 'pr.json').write_text(json.dumps(dict(
+            headRefOid=self.head, baseRefOid=self.base, baseRefName='main', state='OPEN', isDraft=False,
+            body=f'{SAME_VENDOR}\n{ALLOWANCE}', author={'login': 'builder'})))
+        verdict, refusal = [
+            dict(id=number, body=body, author_association='OWNER', created_at='2026-01-01T00:00:00Z',
+                 html_url=f'{PULL}/1#issuecomment-{number}') for number, body in ((101, self.verdict()), (100, REFUSAL))]
+        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        scope = preflight.__globals__
+        scope['watch'].update(read_required_policy=lambda *a: ([], False), read_checks=lambda *a: [],
+                              latest_checks=lambda rows: rows)
+        scope.update(ui_skills_gate=lambda *a: True, classify_checks=lambda *a: (True, []),
+                     codex_hooks_gate=lambda *a: True)
+        env = {**self.env, 'PATH': f'{self.repo}:{self.env["PATH"]}'}
+        previous = Path.cwd()
+        for comments, status, line in [
+            ([refusal, verdict], 0, 'OK review-head'),
+            ([verdict], 1, 'NOT READY: Link the Same-vendor-allowance evidence to a Vendor-refusal comment on this PR.'),
+        ]:
+            (self.repo / 'comments.json').write_text(json.dumps(comments))
+            out = io.StringIO()
+            try:
+                os.chdir(self.repo)
+                with redirect_stdout(out), patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(preflight('EtanHey/golems', 1, self.head), status, out.getvalue())
+            finally:
+                os.chdir(previous)
+            self.assertIn(line, out.getvalue().splitlines())
 
     def test_examples_are_not_verdicts(self):
         approval = self.verdict()
