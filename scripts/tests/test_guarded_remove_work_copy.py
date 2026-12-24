@@ -704,6 +704,35 @@ class WorkCopyTests(unittest.TestCase):
         self.refuse('pack', tracked, 'Git tracks the target or a file in it')
         self.refuse('stage', lambda _: (self.lab / '.gitignore').write_text(''), 'target is not ignored')
 
+    def test_git_index_with_another_spelling_of_the_target(self):
+        """The volume finds these names as the target's. Git is told them directly, and lists them as they are."""
+        def spelled(old, new):
+            def track(target):
+                self.assertTrue(Path(str(target).replace(old, new)).samefile(target))
+                path = target / 'notes/a.txt' if target.is_dir() else target
+                name = str(path.relative_to(self.lab)).replace(old, new)
+                run = dict(check=True, env=self.module.git_env(), capture_output=True, text=True)
+                blob = subprocess.run(['git', '-C', str(self.lab), 'hash-object', '-w', str(path)], **run).stdout.strip()
+                subprocess.run(['git', '-C', str(self.lab), 'update-index', '--add', '--cacheinfo',
+                                f'100644,{blob},{name}'], **run)
+            return track
+        for role, old, new in (('stage', 'sample/docs', 'sample/doc\u017f'), ('pack', '-sample-', '-\u017fample-'),
+                               ('pack', '-sample-', '-Sample-'), ('pack', '/job/', '/Job/')):
+            self.refuse(role, spelled(old, new), 'Git tracks the target or a file in it')
+
+    def test_a_git_file_that_leads_nowhere(self):
+        for role in ('stage', 'pack'):
+            self.refuse(role, lambda _: (self.work / '.git').write_text('gitdir: nowhere\n'),
+                        'cannot establish the Git repository root')
+
+    def test_a_checkout_that_points_elsewhere(self):
+        def point(_):
+            other = self.home / 'other'
+            other.mkdir()
+            subprocess.run(['git', '-C', str(self.lab), 'config', 'core.worktree', str(other)], check=True,
+                           env=self.module.git_env())
+        self.refuse('pack', point, 'target is not inside the Git checkout at its parent')
+
     def test_ruling_must_name_the_exact_target(self):
         self.refuse('stage', lambda target: self.write_ruling(target.parent, f'{target}2', f'{target}/notes'),
                     'ruling_file must name the exact target')
@@ -721,6 +750,7 @@ class WorkCopyTests(unittest.TestCase):
                 self.fixture()
                 output = self.home / 'project' / 'dist'
                 output.mkdir(parents=True)
+                subprocess.run(['git', 'init', '-q', str(output.parent)], check=True, env=self.module.git_env())
                 other = dict(path=str(output), kind='build-output', reason='fixture', authority='fixture')
                 self.preview(self.row(self.targets['pack']), other)
                 setattr(self, proof, getattr(self, proof).rename(output / getattr(self, proof).name))
@@ -835,6 +865,77 @@ class WorkCopyTests(unittest.TestCase):
                         self.assertEqual(result.returncode, 1, result.text)
                         self.assertIn(needle, result.stderr)
                         self.assertEqual(self.snapshot(), before)
+
+    def test_new_file_during_the_last_git_question(self):
+        """The walk over the target is the last read: a file that appears before it leaves every other file in place."""
+        self.fixture()
+        real, calls = self.module.work_copy_git, []
+
+        def ask(target):
+            real(target)
+            calls.append(target)
+            if len(calls) == 4:  # twice in apply's own first pass, twice in the removal
+                (self.stage / 'weave/new.txt').write_bytes(b'x')
+        before = self.snapshot()
+        result = self.apply(self.row(self.stage), patches=[mock.patch.object(self.module, 'work_copy_git', ask)])
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertEqual(self.snapshot(), sorted([*before, str(self.stage / 'weave/new.txt')]))
+        self.assertIn('target changed during verification', result.stderr)
+
+    def test_ruling_is_read_after_the_last_git_question(self):
+        for role in ('stage', 'pack'):
+            with self.subTest(role=role):
+                self.fixture()
+                real, calls = self.module.work_copy_git, []
+
+                def ask(target):
+                    real(target)
+                    calls.append(target)
+                    if len(calls) == 4:  # twice in apply's own first pass, twice in the removal
+                        self.ruling.write_text('withdrawn\n')
+                before = self.snapshot()
+                patches = [mock.patch.object(self.module, 'work_copy_git', ask)]
+                result = self.apply(self.row(self.targets[role]), patches=patches)
+                self.assertEqual(result.returncode, 1, result.text)
+                self.assertEqual(self.snapshot(), before)
+                self.assertIn('ruling_file must name the exact target', result.stderr)
+
+    def test_only_quick_questions_after_the_last_binding(self):
+        """What apply does after it last binds the target, up to the removal. A hash, an open-file check or a Drive
+        lookup there would show up in the list and fail the test."""
+        for role in ('stage', 'pack'):
+            with self.subTest(role=role):
+                self.fixture()
+                steps = []
+
+                def note(owner, step):
+                    real = getattr(owner, step)
+
+                    def noted(*args, **options):
+                        steps.append(step)
+                        return real(*args, **options)
+                    return mock.patch.object(owner, step, noted)
+                patches = [note(self.module, step) for step in (
+                    'remove_entry', 'check_path', 'remove_bound', 'copy_digests', 'inspect_tree', 'inspect_work_copy',
+                    'check_lsof', 'check_drive_copy', 'check_eval_ruling', 'WorkCopy', 'work_copy_git', 'copy_identity')]
+                patches += [note(hashlib, 'file_digest'), note(hashlib, 'md5'), note(os, 'unlink')]
+                # The quick questions hash receipts and the ruling whole. A hash fed in pieces, or one of the target's
+                # own bytes, is a file being hashed.
+                target, real_sha256 = self.targets[role], hashlib.sha256
+                held = {path.read_bytes() for path in (target, *target.rglob('*')) if path.is_file()}
+
+                def hashed(*data, **options):
+                    if not data or data[0] in held:
+                        steps.append('sha256 of a file')
+                    return real_sha256(*data, **options)
+                patches.append(mock.patch.object(hashlib, 'sha256', hashed))
+                result = self.apply(self.row(target), patches=patches)
+                self.assertEqual(result.returncode, 0, result.text)
+                last = steps[steps.index('remove_entry'):]
+                last = last[:min(last.index(end) for end in ('remove_bound', 'unlink') if end in last)]
+                last = last[len(last) - last[::-1].index('check_path'):]
+                self.assertEqual(last, ['check_eval_ruling', 'WorkCopy', 'work_copy_git', 'copy_identity',
+                                        'check_eval_ruling'])
 
     def test_write_after_the_last_check(self):
         """Each file is still the hashed one at its unlink: a rewrite with the size and mtime put back stops it."""
