@@ -53,6 +53,8 @@ EOF
   bash "$SCRIPTS/run-step.sh" "$WORKDIR" coverage -- bash "$SCRIPTS/coverage.sh" "$VIDEO" "$WORKDIR"
   bash "$SCRIPTS/run-step.sh" "$WORKDIR" scene -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
   (read the SRT; write cues.tsv from transcript hotspots + logs/scene.log)
+  If scene.log has only a # notice, report "No visual change was detected. This does not prove nothing happened."
+  Keep checking transcript, click logs and interval frames. Mark unverified interactions NOT DETERMINED.
   python3 "$SCRIPTS/must-read.py" plan "$WORKDIR"
   python3 "$SCRIPTS/narration-evidence.py" plan "$WORKDIR"
   python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"

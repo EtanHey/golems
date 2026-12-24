@@ -140,6 +140,42 @@ click as a row in `cues.tsv` (3d) instead of relying on the single click frame.
 
 ### 3d. Dense Hotspot Windows (QA — mandatory)
 
+`scene-cues.sh VIDEO [threshold]` emits point cues for isolated cuts and intervals
+for sustained motion. Comparing only adjacent frames missed every frame of a
+synthetic 60 fps swipe (peak FFmpeg scene score 0.001353) and a four-second
+scroll (0.012258), both below the default 0.02. The script still scores every
+frame for cuts. In the same decode it compares small grayscale samples about
+50 ms apart, including cut candidates at their original timestamps. The
+threshold applies to the native cut score and the noise-filtered mean change.
+Three confirmed changes in a run with gaps up to 0.3 s form a motion window.
+
+Slow scrolling or a page dissolve may barely change adjacent samples. A
+second comparison looks back 0.5 s in the same decode. Across a run lasting
+at least 0.4 s, three steps with correlation below 0.90 against that older
+sample confirm gradual motion. Each step normally shifts the picture by at
+least one luma level on average before noise filtering. Faint or sparse
+text can move by as little as 0.05 levels per step when adjacent samples
+are similar but still changing (correlation ≥ 0.90 and < 0.999).
+These smaller steps count only for gradual motion. A single cut
+keeps its own timestamp and a pause can separate two scrolls.
+Threshold 1 disables both kinds of motion and point cues.
+
+Compression can make fine text pulse on a keyframe while leaving the layout
+intact. FFmpeg's `corr` filter compares the structure of consecutive samples
+after averaging roughly 11×11 pixels per cell. Correlation below 0.98 confirms
+a change even on dark, low-contrast pages. A brightness shift across at least
+90% of cells also counts, so flat screens can still produce cuts. Strong
+local changes such as badges can trigger a cue at the sample time even below
+the native cut threshold. Small cursor blinks and clock ticks are intentionally
+ignored. Short, faint or widely spaced changes, colour-only changes and pans
+across smooth gradients can escape detection. Severe compression and heavy
+grain can mimic movement.
+
+On success with no rows, carry the `#` notice from the log into the report:
+**No visual change was detected. This does not prove nothing happened.**
+Keep the transcript, click and coverage passes. If no usable cues remain after
+planning, report the gap as NOT DETERMINED before attempting dense extraction.
+
 Build `cues.tsv` (`start_s<TAB>end_s<TAB>label`) from transcript hotspots
 (QA action-language), `scripts/scene-cues.sh` output and click logs (SKILL.md Key Design
 Decision #2), then:

@@ -63,6 +63,8 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    first, then `scene-cues.sh` and `dense-windows.sh` over visual changes; for a
    short silent clip sample the whole duration at 2 fps initially. Plan from
    metadata, not image loading. List every extracted frame in ordered batches.
+   If scene cues are empty, keep sampling and report “No visual change was
+   detected. This does not prove nothing happened.”
 3. Split across gatherer batches (debrief/review) or at least two image-reading helpers (gems), **at most six full-size
    frames per helper task, including adjacent-boundary overlap**. Create more
    tasks, never larger batches; schedule waves within the parent's concurrency
