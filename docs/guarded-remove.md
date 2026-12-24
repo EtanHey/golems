@@ -288,14 +288,32 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
     exactly its parent), which lists no unignored file in the folder and ignores it, and no checkout around the
     folder tracks a file in it.
-- **Name lists inside a proven build folder.** Every deny list stays on, with two exceptions for files whose
+- **Name lists inside a proven build folder.** Every deny list stays on, with three exceptions for files whose
   whole path is one SwiftPM writes:
   - `build.db` at the folder top, in `index-build/`, or in `…/Intermediates.noindex/XCBuildData/` is not a
     database for the database list;
   - an index-store record `…/v5/records/<BB>/<source name>-<hash>` (the hash 8–16 upper-case letters and digits,
     `<BB>` its last two characters) or unit `…/v5/units/<name>-<hash>` is exempt from the database, backup and
     secret name lists. Those files are named after the SDK headers the compiler indexed
-    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`).
+    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`);
+  - a compiler product, named after its source file (`GlyphTokenTests.swift` gives `GlyphTokenTests.o`), is exempt
+    from the same three name lists when all of these hold:
+    - it is a regular file directly in
+      `out/Intermediates.noindex/<project>.build/<Debug or Release>/<target>.build/Objects-normal/<arm64 or x86_64>/`,
+      where the Swift Build backend writes it;
+    - Git tracks, in the checkout around the folder, a regular source file with that name and an ending that
+      compiles to this one. A `.swift` file gives `.d`, `.dia`, `.o`, `.swiftconstvalues` and `.swiftdeps`; a `.c`,
+      `.cc`, `.cpp`, `.cxx`, `.m` or `.mm` file gives `.d`, `.dia`, `.o` and `.o.scan`.
+      Names and endings match in exact case. An untracked source, a tracked link and a source with an unresolved
+      merge conflict do not count, and a Git error refuses the row;
+    - it is not a never-exempt name (`.env*`, `id_rsa*`, … [below](#names-judged-by-place-build-output-and-cache)).
+
+    Such a file also gets the credential scan of the name rules and is bound from preview to unlink like any file
+    they clear. Right before the removal Git is asked again whether it tracks the source. Sources in package checkouts
+    inside the folder do not count: a clone there has a `.git`, which refuses the row by itself.
+
+  A plain `.build` outside `.build.noindex` has none of these three exceptions, only the
+  [index records](#names-judged-by-place-build-output-and-cache) its own rules clear.
 
   The model and session-history lists are never lifted, and every structural refusal still applies, so a
   build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.

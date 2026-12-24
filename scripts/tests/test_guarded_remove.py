@@ -6910,6 +6910,198 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         nested.mkdir(parents=True)
         self.assert_refused(self.entry(nested), 'not a folder directly inside .build.noindex')
 
+    # A Swift build named each compiled file after its source, VoiceBarNotchGlyphTokenTests.swift, and seven real build
+    # folders were refused for the word. The shapes below are the real ones; every byte is invented.
+    PRODUCTS = 'out/Intermediates.noindex/VoiceBar.build/Debug/VoiceBarUITests-p.build/Objects-normal/arm64'
+    SWIFT_ENDINGS = ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps')
+
+    def compiled_folder(self, sources=('GlyphTokenTests.swift',), products=None):
+        """A Swift Build folder in the .build.noindex of a checkout that tracks sources, holding products (all five
+        files of GlyphTokenTests.swift unless given) in the compiler's own folder."""
+        folder = self.swiftpm_folder('swift', 'swiftbuild')
+        repo = self.noindex_repo()
+        for source in sources:
+            self.put_tree(repo, {f'flow-bar/Tests/{source}': 'code'})
+            self.fixture_git('-C', repo, 'add', f'flow-bar/Tests/{source}')
+        if products is None:
+            products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
+        return self.put_tree(folder, dict.fromkeys(products, 'product'))
+
+    def test_compiler_products_of_a_tracked_source_go(self):
+        release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
+        cases = [
+            ('the real case', {}),
+            ('a release build for Intel', {'products': [f'{release}/GlyphTokenTests.o']}),
+            ('a C source', {'sources': ('id_token.c',),
+                            'products': [f'{self.PRODUCTS}/id_token{end}' for end in ('.d', '.dia', '.o', '.o.scan')]}),
+            ('a backup and a database word', {'sources': ('CloudBackup.swift', 'Store.sqlite.swift'),
+                                              'products': [f'{self.PRODUCTS}/CloudBackup.o',
+                                                           f'{self.PRODUCTS}/Store.sqlite.o']}),
+        ]
+        for index, (label, options) in enumerate(cases):
+            with self.subTest(label):
+                self.new_home(f'compiled{index}')
+                folder = self.compiled_folder(**options)
+                applied = self.apply_with([self.entry(folder)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(folder.exists())
+                self.assertTrue((self.noindex_repo() / 'flow-bar/Tests').is_dir(), 'the sources must stay')
+
+    def test_compiler_product_twins_refuse(self):
+        at, name = self.PRODUCTS, 'GlyphTokenTests'
+        cases = [
+            # The same name anywhere the compiler does not write it.
+            ('beside the folder', f'out/Products/Debug/{name}.o', None),
+            ('deeper', f'{at}/copied/{name}.o', None),
+            ('another first folder', at.replace('out/', 'plugins/', 1) + f'/{name}.o', None),
+            ('another configuration', at.replace('/Debug/', '/Mine/') + f'/{name}.o', None),
+            ('a project folder without .build', at.replace('VoiceBar.build', 'VoiceBar') + f'/{name}.o', None),
+            ('a target folder without .build',at.replace('-p.build', '-p') + f'/{name}.o', None),
+            ('another architecture', at.replace('arm64', 'notes') + f'/{name}.o', None),
+            # A name no tracked source has, and a wrong ending.
+            ('no such source', f'{at}/OtherTokenTests.o', None),
+            ('another case', f'{at}/glyphTokenTests.o', None),
+            ('a longer name', f'{at}/{name}-2.o', None),
+            ('an unknown ending', f'{at}/{name}.json', None),
+            ('no ending', f'{at}/{name}', None),
+            ('the ending of another language', f'{at}/{name}.o.scan', None),
+            ('a copied key file', f'{at}/{name}.pem', None),
+            ('a tracked file that is not source', f'{at}/api-token.o', ('api-token.json',)),
+            # Names no proof clears, even with a tracked source.
+            ('an environment file', f'{at}/.env.o', ('.env.swift',)),
+            ('a key name', f'{at}/id_rsa.o', ('id_rsa.swift',)),
+        ]
+        for index, (label, rel, sources) in enumerate(cases):
+            with self.subTest(label):
+                self.new_home(f'twin{index}')
+                folder = self.compiled_folder(sources=(f'{name}.swift', *(sources or ())), products=[rel])
+                self.assert_refused(self.entry(folder), f'contains secret ({rel})')
+
+    def unfinished_merge(self):
+        """GlyphTokenTests.swift as an unresolved conflict: a regular file in the merge base (stage 1), a link on our
+        side (stage 2) and in the checkout, and no stage 0."""
+        repo, source = self.noindex_repo(), 'flow-bar/Tests/GlyphTokenTests.swift'
+
+        def git(*args, text=None):
+            return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True, input=text,
+                                  env=self.module.git_env()).stdout
+        base = git('hash-object', '-w', source).strip()
+        ours = git('hash-object', '-w', '--stdin', text='Other.swift').strip()
+        git('rm', '-q', '--cached', source)
+        (repo / source).unlink()
+        os.symlink('Other.swift', repo / source)
+        git('update-index', '--index-info', text=f'100644 {base} 1\t{source}\n120000 {ours} 2\t{source}\n')
+        self.assertEqual([row.split()[::2] for row in git('ls-files', '--stage', source).splitlines()],
+                         [['100644', '1'], ['120000', '2']])
+
+    def test_compiler_product_must_be_a_file_with_a_source_git_tracks(self):
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        certificate = 'out/Products/Debug/cacert.pem'
+
+        def link(folder, repo):
+            (folder / product).unlink()
+            os.symlink('GlyphTokenTests.d', folder / product)
+
+        def directory(folder, repo):
+            (folder / product).unlink()
+            (folder / product).mkdir()
+
+        def untracked(folder, repo):
+            self.fixture_git('-C', repo, 'rm', '-q', '--cached', 'flow-bar/Tests/GlyphTokenTests.swift')
+
+        def tracked_link(folder, repo):
+            source = repo / 'flow-bar/Tests/GlyphTokenTests.swift'
+            source.unlink()
+            os.symlink('Other.swift', source)
+            self.fixture_git('-C', repo, 'add', source)
+
+        def model(folder, repo):
+            (folder / self.PRODUCTS / 'GlyphTokenTests.onnx').write_bytes(b'model')
+
+        def session(folder, repo):
+            self.put_tree(folder, {'out/sessions/rollout.jsonl': '{}'})
+
+        def credential(folder, repo):
+            (folder / product).write_bytes(b'\0' + self.KEY_PEM)
+
+        def conflict(folder, repo):
+            self.unfinished_merge()
+
+        def cleared_by_another_rule(folder, repo):  # certificates alone pass in a .build, never here
+            self.put_tree(folder, {certificate: self.pem(self.certificate_der())})
+
+        cases = [
+            (conflict, f'contains secret ({product})'),
+            (cleared_by_another_rule, f'contains secret ({certificate})'),
+            (link, f'contains secret ({product})'), (directory, f'contains secret ({product})'),
+            (untracked, f'contains secret ({product})'), (tracked_link, f'contains secret ({product})'),
+            (model, f'contains model ({self.PRODUCTS}/GlyphTokenTests.onnx)'),
+            (session, 'contains session history (out/sessions/rollout.jsonl)'),
+            (credential, f'contains PEM private key ({product})'),
+        ]
+        for change, needle in cases:
+            with self.subTest(change.__name__):
+                self.new_home(change.__name__)
+                folder = self.compiled_folder(products=[product])
+                entry = self.entry(folder)
+                self.eligible(entry)
+                change(folder, self.noindex_repo())
+                self.assert_refused(entry, needle)
+
+    def test_compiler_product_in_a_plain_build_still_refuses(self):
+        # A plain .build has no exception for the build database beside these files either: it keeps its own rules.
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        folder = self.compiled_folder(products=[product])
+        (folder / 'out/Intermediates.noindex/XCBuildData/build.db').unlink()
+        shutil.rmtree(folder / 'out/v5')
+        self.eligible(self.entry(folder))
+        plain = folder.rename(self.noindex_repo() / 'flow-bar/.build')
+        self.assert_refused(self.entry(plain), f'contains secret ({product})')
+
+    def test_compiler_product_refuses_when_git_cannot_say(self):
+        real = self.module.ask_git
+
+        def failing(folder, *args, **options):
+            if '--stage' in args:
+                raise self.module.Refused('git ls-files failed or warned (exit 128)')
+            return real(folder, *args, **options)
+        folder = self.compiled_folder()
+        result = self.run_tool([self.entry(folder)], patches=[mock.patch.object(self.module, 'ask_git', failing)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        self.assertIn('git ls-files failed or warned (exit 128), asked because', result.stdout)
+
+    def test_compiler_product_is_checked_again_at_apply(self):
+        source = 'flow-bar/Tests/GlyphTokenTests.swift'
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+
+        def untrack():
+            self.fixture_git('-C', self.noindex_repo(), 'rm', '-q', '--cached', source)
+
+        def rewrite():
+            path = self.noindex_repo() / '.build.noindex/swift' / product
+            before = path.stat()
+            path.write_text('PRODUCT')  # same size, and the time stamp is put back
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        for change, late in ((untrack, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (self.unfinished_merge, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (rewrite, f'{product} is not the entry that was checked')):
+            with self.subTest(change.__name__):
+                self.new_home(f'again-{change.__name__}')
+                folder = self.compiled_folder()
+                manifest = [self.entry(folder)]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                change()
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('nothing removed', applied.stderr)
+                self.assertTrue((folder / product).exists())
+            with self.subTest(change.__name__, late=True):  # after apply's own first pass, right before the removal
+                self.new_home(f'late-{change.__name__}')
+                folder = self.compiled_folder()
+                self.assert_kept(self.entry(folder), self.during_removal(self.module, 'unused', 1, change), late)
+                self.assertTrue((folder / product).exists())
+
     def test_noindex_name_stays_off_the_shared_trim_list(self):
         # trim-builds and worktree-archive read this list; worktree-archive's strict close would drop a listed
         # .build.noindex whole, evidence included. The remover keeps its own rule (docs/guarded-remove.md).

@@ -21,6 +21,7 @@ from datetime import datetime
 import errno
 import fcntl
 import fnmatch
+import functools
 import getpass
 import hashlib
 import http.client
@@ -139,6 +140,13 @@ INDEX_FILE = re.compile(r'.+-([0-9A-Z]{8,16})')
 # The name classes compiler output trips (SDK header names such as NSURLCredential.h in index records, and the
 # build database). Model and session-history classes are never lifted.
 SWIFTPM_LIFT = frozenset(('database', 'backup', 'secret'))
+# Where the Swift Build backend writes what it compiles from one source file: <source name><ending>, directly in this
+# folder. Read from real builds; closed lists, exact depth (compiler_products says which names count there).
+PRODUCT_PLACE = re.compile(r'out/Intermediates\.noindex/[^/]+\.build/(?:Debug|Release)/[^/]+\.build/Objects-normal/'
+                           r'(?:arm64|x86_64)/[^/]+')
+# The endings of those files, by the ending of the source file they are compiled from.
+SOURCE_PRODUCTS = {'.swift': ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps'),
+                   **dict.fromkeys(('.c', '.cc', '.cpp', '.cxx', '.m', '.mm'), ('.d', '.dia', '.o', '.o.scan'))}
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
@@ -743,10 +751,15 @@ class NameRules:
     *.crt, *.cer) passes only when it holds certificates alone. Every cleared file is read in full and gets the
     credential scan (plus CLEARED_TOKENS); its sha512 goes into the preview (digest) and its unlink key binds it at
     removal, with every other name of the same inode in the tree. Folder parts are relative to the walked root; base
-    (the root's home-relative parts) only shows the structure above it."""
+    (the root's home-relative parts) only shows the structure above it.
+    products, given for a proven SwiftPM build folder in .build.noindex, returns the names compiler_products allows,
+    and is asked only when a listed name sits in PRODUCT_PLACE. It turns every other rule here off: swiftpm_lift
+    decides the rest there."""
 
-    def __init__(self, root_fd, base, kind, homebrew=False):
+    def __init__(self, root_fd, base, kind, homebrew=False, products=None):
         self.root_fd, self.base, self.kind, self.homebrew = root_fd, tuple(base), kind, homebrew
+        self.products = products
+        self.compiled = set()  # names cleared as compiler products: the removal asks Git about their sources again
         self.files, self.listings = {}, {}
         self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
         self.below = set()  # package folders cleared by name: every file below is scanned, whatever its name
@@ -906,6 +919,14 @@ class NameRules:
         if stat.S_ISREG(mode) and info.st_nlink > 1:
             self.inode_names.setdefault((info.st_dev, info.st_ino), []).append(rel)
         if never_exempt(name, stat.S_ISREG(mode)):
+            return frozenset(), None
+        if self.products is not None:
+            hits = frozenset(pattern for label in SWIFTPM_LIFT for pattern in DENY_PATTERNS[label]
+                             if fnmatch.fnmatchcase(folded, pattern))
+            if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel) and name in self.products():
+                self.compiled.add(name)
+                self.cleared.add(rel)
+                return hits, 'credentials'
             return frozenset(), None
         words = frozenset(pattern for pattern in PLACE_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
         if stat.S_ISDIR(mode):
@@ -1842,7 +1863,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1855,15 +1876,19 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     scratch_ids and check the scratch caps, credentials and link destinations in that same walk.
     A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings. name_rules (a kind
     in NAME_RULE_KINDS) judges secret-looking names by place and file kind (NameRules), except where a uv RECORD,
-    the pnpm store proof or a SwiftPM lift already decides; name_out, when given, receives what its scan read:
-    'proofs' ({rel: (unlink_key, sha512)}), 'digest' (NameRules.finish) and 'cleared' (the rels it newly clears)."""
+    the pnpm store proof or a SwiftPM lift already decides; products, given beside that lift, clears the build's
+    compiler products alone (compiler_products). name_out, when given, receives what the scan read: 'proofs' ({rel:
+    (unlink_key, sha512)}), 'digest' (NameRules.finish), 'cleared' (the rels it newly clears) and 'compiled' (the names
+    of the compiler products among them)."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
     packages = PackageRecords(bound.root_fd, depth) if depth else None
     names = None
-    if name_rules in NAME_RULE_KINDS and packages is None and store_proof is None and lift is None:
-        names = NameRules(bound.root_fd, ancestors, name_rules, homebrew='/'.join(ancestors) == HOMEBREW_CACHE)
+    if (name_rules in NAME_RULE_KINDS and packages is None and store_proof is None
+            and (lift is None or products is not None)):
+        names = NameRules(bound.root_fd, ancestors, name_rules, homebrew='/'.join(ancestors) == HOMEBREW_CACHE,
+                          products=products)
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     ruled = ruled_accepts is not None
     if ruled:
@@ -1943,7 +1968,7 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     if packages is not None:
         packages.finish()
     if names is not None and name_out is not None:
-        name_out.update(digest=names.finish(), proofs=names.proofs, cleared=names.cleared)
+        name_out.update(digest=names.finish(), proofs=names.proofs, cleared=names.cleared, compiled=names.compiled)
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -2178,6 +2203,27 @@ def tracked_inside(target):
         if root == root.parent:
             return nearest, tracked
         folder = root.parent
+
+
+def compiler_products(target):
+    """The names the compiler gives its files (SOURCE_PRODUCTS) for the source files Git tracks in the checkout around
+    target, a folder in a .build.noindex that sits at the checkout's top (decide_build_output). A name counts only
+    through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
+    refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
+    try:
+        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage').stdout
+    except Refused as error:
+        raise Refused(f'build-output: {error}, asked because a compiler product is named like a secret, backup or '
+                      'database') from None
+    names = set()
+    for row in os.fsdecode(listed).split('\0')[:-1]:
+        about, path = row.split('\t', 1)
+        # A regular file's mode is 100...; stages 1 to 3 are an unfinished merge's versions, maybe of a file now gone.
+        mode, _, stage = about.split(' ')
+        source, ending = os.path.splitext(path.rsplit('/', 1)[-1])
+        if mode.startswith('100') and stage == '0':
+            names.update(source + product for product in SOURCE_PRODUCTS.get(ending, ()))
+    return names
 
 
 def decide_build_output(target):
@@ -4674,14 +4720,14 @@ def evaluate(entries, home, releases, drive_host=None):
             retired = entry['kind'] == 'retired-checkout'
             with check_path(target, home, retired=retired) as bound:
                 require_bound_as_checked(bound, idents, index)
-                release_tree, deny_labels, deny_skip, lift = None, None, frozenset(), None
+                release_tree, deny_labels, deny_skip, lift, products = None, None, frozenset(), None, None
                 if entry['kind'] == 'build-output' and target.name == NOINDEX:
                     noindex_parent(bound, home)
                 if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
                     why = swiftpm_layout(bound.root_fd)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
-                    lift = swiftpm_lift
+                    lift, products = swiftpm_lift, functools.cache(functools.partial(compiler_products, target))
                 if entry['kind'] == 'build-output':
                     decide_build_output(target)
                 if entry['kind'] == 'app-bundle-with-release':
@@ -4704,7 +4750,8 @@ def evaluate(entries, home, releases, drive_host=None):
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
                     own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
-                    name_rules=entry['kind'], name_out=name_out)
+                    name_rules=entry['kind'], name_out=name_out, products=products)
+                result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
                 if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
                 if name_out.get('digest'):
@@ -4850,7 +4897,8 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
+                 compiled=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -4933,6 +4981,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         elif scan_proofs:  # a file the name rules cleared goes only while it is still the file their scan read
             ids = {rel: ident + (scan_proofs[rel],) if rel in scan_proofs else ident for rel, ident in ids.items()}
         if entry['kind'] == 'build-output':
+            if compiled and (lost := compiled - compiler_products(target)):
+                raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
             decide_build_output(target)
         if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
             if unlink_keys is None or entry_keys(bound) != unlink_keys:
@@ -5887,7 +5937,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             try:
                 note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                     hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                    drive_host=drive_host)
+                                    drive_host=drive_host, compiled=result.get('compiled'))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
