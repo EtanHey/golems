@@ -70,7 +70,7 @@ test("refuses a Codex child with no service tier", () => {
 test("refuses a brief that is not on this Mac, naming its path", () => {
   refuses({ task: `Read and follow ${GONE}. ${REPORT}` }, "task names a brief", GONE, "target.environmentId");
   refuses({ task: `You are the builder.\n- First read and follow \`${GONE}\`` }, GONE);
-  refuses({ task: `Read and follow "${dir}/not here.md", then stop.` }, `${dir}/not here.md`);
+  refuses({ task: `Read and follow "${dir}/not here.md". Then stop.` }, `${dir}/not here.md`);
   const both = refuses({ target: codex({}), task: `Read and follow ${GONE}` }, USE_DEFAULT, GONE);
   expect(both.match(/DISPATCH-CHECK/g)).toHaveLength(1);
 });
@@ -99,6 +99,27 @@ test("allows a path it cannot be sure is an existing brief", () => {
   ]) allows({ task: `${REPORT}\n${task}` });
 });
 
+test("allows when words follow the path in the same sentence", () => {
+  for (const rest of [", if it exists.", ", then stop.", "; skip it when absent.", " and report back.", "\nif it exists."]) {
+    allows({ task: `${REPORT}\nRead and follow ${GONE}${rest}` });
+    allows({ task: `${REPORT}\nRead and follow \`${GONE}\`${rest}` });
+  }
+});
+
+test("allows a path the task names twice", () => {
+  allows({ task: `${REPORT}\nPut the plan in ${GONE}. Read and follow ${GONE}.` });
+  allows({ task: `${REPORT}\nRead and follow ${GONE}. Keep ${GONE} up to date.` });
+});
+
+test("allows when the worker is told to make a file first", () => {
+  allows({ task: `${REPORT}\nCreate ${GONE}. Read and follow ${GONE}.` });
+  for (const make of ["Create", "Write", "Save", "Generate", "Start by writing"]) {
+    allows({ task: `${REPORT}\n${make} the plan as gone.md. Read and follow ${GONE}.` });
+  }
+  // Only words before the phrase count.
+  refuses({ task: `Read and follow ${GONE}. Write your findings down. ${REPORT}` }, GONE);
+});
+
 test("a brief it is not permitted to look at is not called missing", () => {
   const locked = path.join(dir, "locked");
   mkdirSync(locked);
@@ -122,7 +143,22 @@ test("notes a missing report line or seat prefix without refusing", () => {
 });
 
 test("a call it cannot read is allowed with a note", () => {
-  expect(notes({ target: "{broken" })).toContain("allowed unchecked");
+  expect(notes({ target: "{broken" })).toContain("its rules were not checked");
+});
+
+test("a refusal still shows a failed model check and the notes", () => {
+  const refused = (transcript_path) => hook({ tool_name: "mcp__t3-code__delegate_task", transcript_path,
+    tool_input: { target: { ...CLAUDE, options: { fastMode: true } }, task: "Count files" } });
+  const out = refused(GONE);
+  expect(out.decision).toBe("block");
+  expect(out.reason).toContain("target.options.fastMode"); // the agent sees the reason
+  expect(out.reason).toContain("the model safety check could not run");
+  expect(out.reason).toContain("no seat prefix");
+  expect(out.reason).toContain("where to report");
+  expect(out.systemMessage).toContain("the model safety check could not run"); // the user sees this
+  expect(JSON.stringify(out)).not.toContain("allowing this action");
+  // A model check that ran is not reported as failed.
+  expect(JSON.stringify(refused(""))).not.toContain("could not run");
 });
 
 test("a failure in one check does not hide the other", () => {

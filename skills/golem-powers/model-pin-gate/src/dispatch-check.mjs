@@ -15,11 +15,15 @@ const SEAT_PREFIX = /^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]/;
 const FOLLOW = new RegExp(
   "(?:^[ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)?|[.!?][ \\t]+)" + // line, list item or sentence start
   "(?:Read|First,? read) and follow[ \\t]+" +
-  "(?:([`\"'])(/[^`\"'\\n]+)\\1|(/[^\\s`\"']+))" + // a quoted path whole, else one word
-  "(?=[ \\t]*(?:[.,;]|$))", // "<path> if it exists" is unclear
+  "(?:([`\"'])(/[^`\"'\\n]+\\.md)\\1|(/[^\\s`\"']+?\\.md))" + // a quoted path whole, else one word
+  // The sentence must end right here: a full stop, or a line end the next line
+  // does not continue. "<path>, if it exists" is unclear.
+  "(?=\\.(?:\\s|$)|[ \\t\\r]*$(?!\\r?\\n[ \\t]*[a-z(]))",
   "gm",
 );
 const PLACEHOLDER = /[<>{}$*?\\|]|\.\.\./;
+// Only ever turns a refusal into an allow: the worker may make the file first.
+const MAKES_A_FILE = /\b(?:creat|writ|wrote|sav(?:e|ing)|generat)/i;
 
 function isObject(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -36,14 +40,18 @@ function optionEntries(options) {
   return isObject(options) ? Object.entries(options) : [];
 }
 
+// [{ path, mustExist }]. mustExist: named once, and nothing before it tells the
+// worker to make a file.
 export function followedBriefs(task) {
   const text = task.split(/```|~~~/, 1)[0]; // a fenced block may be an example
-  const paths = [];
-  for (const [, , quoted, bare] of text.matchAll(FOLLOW)) {
-    const path = quoted ?? bare.replace(/[.,;:!?)]+$/, "");
-    if (path.endsWith(".md") && !PLACEHOLDER.test(path) && !paths.includes(path)) paths.push(path);
+  const briefs = [];
+  for (const match of text.matchAll(FOLLOW)) {
+    const path = match[2] ?? match[3];
+    if (PLACEHOLDER.test(path) || briefs.some((brief) => brief.path === path)) continue;
+    const once = task.split(path).length === 2;
+    briefs.push({ path, mustExist: once && !MAKES_A_FILE.test(text.slice(0, match.index)) });
   }
-  return paths;
+  return briefs;
 }
 
 // Only a definite "no such file" counts; a permission or other error does not.
@@ -106,7 +114,7 @@ export function checkDispatch(payload) {
   const local = target.environmentId == null;
   const briefs = followedBriefs(task);
   if (local) {
-    for (const path of briefs.filter(isMissing)) {
+    for (const { path } of briefs.filter((brief) => brief.mustExist && isMissing(brief.path))) {
       result.refusals.push(
         `task names a brief that does not exist on this Mac: ${path}. Write that file first or correct the path in task; for a brief on the other Mac, pass its id as target.environmentId.`,
       );
@@ -117,10 +125,10 @@ export function checkDispatch(payload) {
     result.notes.push("title has no seat prefix (such as skillcreator-w93)");
   }
   if (!saysWhereToReport(task)) {
-    // A file this check cannot read may hold the report line, so it stays quiet.
-    const texts = local ? briefs.map(readBrief) : [];
-    const unread = texts.includes(null) || (briefs.length === 0 || !local ? /\.md\b/.test(task) : false);
-    if (!unread && !texts.some(saysWhereToReport)) {
+    // Any .md file this check does not read may hold the report line, so it stays quiet.
+    const texts = local ? briefs.map(({ path }) => readBrief(path)) : [];
+    const rest = local ? briefs.reduce((text, { path }) => text.replaceAll(path, ""), task) : task;
+    if (!texts.includes(null) && !/\.md\b/.test(rest) && !texts.some(saysWhereToReport)) {
       result.notes.push("neither the task nor its brief says where to report");
     }
   }

@@ -7,6 +7,7 @@
 //   advisory: {"systemMessage":"..."}
 //   dispatch note: {"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}
 //     (additionalContext reaches the calling agent; systemMessage only the user)
+//   A block carries notes and a failed model check in its reason, plus the failure in systemMessage.
 //
 // Hang-safety contract: no network, no BrainLayer, no subprocesses, bounded
 // stdin/transcript reads. Errors allow with a {"systemMessage":"..."} failure advisory.
@@ -20,6 +21,7 @@ const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MAX_JSONL_LINES = 240;
 const PIN_CHECK_FAILED = "MODEL-PIN-GATE advisory: the model safety check could not run; allowing this action. Ask the lead to check the hook installation and transcript input.";
+const PIN_CHECK_FAILED_BLOCKED = "MODEL-PIN-GATE advisory: the model safety check could not run either, so this call's model was not checked. Ask the lead to check the hook installation and transcript input.";
 
 function emit(output) {
   process.stdout.write(JSON.stringify(output));
@@ -109,7 +111,7 @@ function runDispatchCheck(parsed) {
   try {
     return checkDispatch(parsed);
   } catch {
-    return { refusals: [], notes: ["the dispatch check could not read this call, so it is allowed unchecked"] };
+    return { refusals: [], notes: ["the dispatch check could not read this call, so its rules were not checked"] };
   }
 }
 
@@ -122,7 +124,7 @@ function runPinCheck(parsed) {
     if (result.verdict === "ADVISORY") return { message: pinAdvisory(result) };
     return {};
   } catch {
-    return { message: PIN_CHECK_FAILED };
+    return { failed: true, message: PIN_CHECK_FAILED };
   }
 }
 
@@ -135,15 +137,18 @@ function main() {
     const pin = runPinCheck(parsed);
     const reasons = pin.reason ? [pin.reason] : [];
     if (dispatch.refusals.length) reasons.push(`DISPATCH-CHECK refused this delegate_task: ${dispatch.refusals.join(" ")}`);
-    if (reasons.length) return emit({ decision: "block", reason: reasons.join(" ") });
+    const note = dispatch.notes.length ? `DISPATCH-CHECK note, not a refusal: ${dispatch.notes.join("; ")}.` : "";
+    if (reasons.length) {
+      // On a blocked call only the reason is documented to reach the agent, so
+      // everything it needs goes there. systemMessage still reaches the user.
+      if (pin.failed) reasons.push(PIN_CHECK_FAILED_BLOCKED);
+      if (note) reasons.push(note);
+      const message = pin.failed ? PIN_CHECK_FAILED_BLOCKED : pin.message;
+      return emit({ decision: "block", reason: reasons.join(" "), ...(message ? { systemMessage: message } : {}) });
+    }
     const output = {};
     if (pin.message) output.systemMessage = pin.message;
-    if (dispatch.notes.length) {
-      output.hookSpecificOutput = {
-        hookEventName: "PreToolUse",
-        additionalContext: `DISPATCH-CHECK note, not a refusal: ${dispatch.notes.join("; ")}.`,
-      };
-    }
+    if (note) output.hookSpecificOutput = { hookEventName: "PreToolUse", additionalContext: note };
     return emit(output);
   } catch {
     return emit({ systemMessage: PIN_CHECK_FAILED });
