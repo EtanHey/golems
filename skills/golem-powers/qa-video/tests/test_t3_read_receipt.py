@@ -450,6 +450,86 @@ def test_a_foreign_threads_attachment_message_is_refused(tmp_path):
         record(tmp_path, window, message=MESSAGE + 'x')
 
 
+# T3 names an attachment send `message:mcp:attachments:<sha256>` when the call carried a
+# clientRequestId and `mcp:<uuid>` when it did not (the nine windows of 2026-12-24).
+UNKEYED = 'mcp:00000000-0000-4000-8000-000000000001'
+
+
+def unkeyed_window(tmp_path, message=UNKEYED):
+    """A window shaped like that run: eight images on a send without a clientRequestId."""
+    window = fixture(tmp_path, images=8)
+    edit_t3(tmp_path, lambda s: s['state']['child']['messages'][2].update(messageId=message))
+    return window
+
+
+@pytest.mark.parametrize('message', [UNKEYED, MESSAGE, 'a-form-t3-has-not-used-yet:1'])
+def test_an_attachment_send_is_proved_by_id_equality_whatever_t3_names_it(tmp_path, message):
+    window = unkeyed_window(tmp_path, message)
+    assert json.loads(record(tmp_path, window, message=message).read_text())['read_count'] == 8
+    assert check(tmp_path)['verified_reads'] == 8
+
+
+@pytest.mark.parametrize('sent', [UNKEYED[:-1] + '2', MESSAGE, 'child-m0', 'any text a hand-made note holds'])
+def test_a_send_id_that_is_not_the_state_id_is_refused_without_printing_either(tmp_path, sent):
+    window = unkeyed_window(tmp_path)
+    with pytest.raises(ValueError, match='not the T3 attachment send') as refusal:
+        record(tmp_path, window, message=sent)
+    assert "messageId in the window's send.json" in str(refusal.value) and "T3's state" in str(refusal.value)
+    assert sent not in str(refusal.value) and UNKEYED not in str(refusal.value)
+    assert not (tmp_path/'helper-receipts').exists()
+
+
+@pytest.mark.parametrize('blank', ['', ' '])
+@pytest.mark.parametrize('field', ['child', 'run', 'message'])
+def test_a_blank_id_is_refused_even_when_t3_holds_the_same_blank(tmp_path, field, blank):
+    window = fixture(tmp_path)
+    ids = {'child': 'child', 'run': 'r', 'message': UNKEYED, field: blank}
+    child, state = child_state(window, **ids)
+    for n, stored in enumerate(state['messages'][2]['attachments']):
+        stored['id'] = attachment_id('child', n)  # a stored file name T3 could have made
+    def change(value):
+        for part, own in (('threads', child), ('state', state)):
+            del value[part]['child']
+            value[part][ids['child']] = own
+    edit_t3(tmp_path, change)
+    with pytest.raises(ValueError, match='send must name the child thread, run and message'):
+        record(tmp_path, window, **ids)
+    assert not (tmp_path/'helper-receipts').exists()
+
+
+def test_the_id_comparison_itself_refuses_two_empty_ids(tmp_path):
+    window = unkeyed_window(tmp_path, message='')
+    t3 = FakeT3(tmp_path)
+    send = {'threadId': 'child', 'runId': 'r', 'messageId': ''}
+    with pytest.raises(ValueError, match='not the T3 attachment send'):
+        receipt.check_activity(t3.activity('child'), t3.thread('child'), send, window, MODEL,
+                               {'reader_provider': 'claudeAgent'})
+
+
+@pytest.mark.parametrize('holder', [0, 1, 3], ids=['task', 'ready', 'answer'])
+@pytest.mark.parametrize('moved', [True, False], ids=['moved', 'copied'])
+def test_an_unkeyed_send_must_alone_carry_the_attachments(tmp_path, holder, moved):
+    window = unkeyed_window(tmp_path)
+    def change(state):
+        messages = state['state']['child']['messages']
+        messages[holder]['attachments'] = list(messages[2]['attachments'])
+        if moved:
+            messages[2]['attachments'] = []
+    edit_t3(tmp_path, change)
+    with pytest.raises(ValueError, match='only in the attachment message'):
+        record(tmp_path, window, message=UNKEYED)
+
+
+def test_an_unkeyed_send_with_changed_bytes_is_refused(tmp_path):
+    window = unkeyed_window(tmp_path)
+    def change(state):
+        last = state['state']['child']['messages'][2]['attachments'][-1]
+        last['content'] = 'x' * last['sizeBytes']
+    edit_t3(tmp_path, change)
+    with pytest.raises(ValueError, match='differs from the admitted image at its position'):
+        record(tmp_path, window, message=UNKEYED)
+
+
 SCHEMA_DRIFT = {
     'missing_table': ['DROP TABLE orchestration_v2_projection_provider_turns'],
     'missing_column': ['ALTER TABLE orchestration_v2_projection_runs DROP COLUMN completed_at'],
