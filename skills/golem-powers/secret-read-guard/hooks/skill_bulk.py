@@ -15,10 +15,13 @@ import re
 
 NAME = "SKILL.md"
 LIMIT = 30000
+_COUNT_MAX = 4 * 1024 * 1024
 RULE = "skill-bulk-read"
 WHOLE = frozenset("cat gcat tac nl bat batcat more less".split())
 _FILE_OUT = re.compile(r"^1?(>|>>|>\||&>|&>>)$")
-_STDOUT = re.compile(r"^(-|/dev/(stdout|stderr|tty|fd/[12]))$")
+_STDOUT = re.compile(r"^/dev/(stdout|stderr|tty|fd/[12])$")
+
+_STDERR_NULL = re.compile(r"(?<![^\s;)}])2>>?[ \t]*/dev/null(?![^\s;)&|])")
 
 
 class BulkRead(str):
@@ -49,10 +52,10 @@ def compound_output(ctx, tokens):
 
 def _stderr_to_null(ctx, target):
     """`2>/dev/null` hides errors, not the files. The shared reader drops the 2,
-    so read it from the command text: every /dev/null redirect there must be the
-    stderr one, else the reading stays unsure."""
-    found = re.findall(r"(\S*)>\|?\s*/dev/null\b", getattr(ctx, "raw", None) or "")
-    return target == "/dev/null" and bool(found) and all(before in ("2", "2>") for before in found)
+    so read it from the command text: with every plain `2>/dev/null` taken out,
+    no other `>` may be left, else the reading stays unsure."""
+    rest, count = _STDERR_NULL.subn(" ", getattr(ctx, "raw", None) or "")
+    return target == "/dev/null" and count > 0 and ">" not in rest
 
 
 def _lines(data):
@@ -140,11 +143,13 @@ def note(ctx, cmd, args, files, paths_of, redirects, depth):
         return
     if cmd in ("bat", "batcat") and any(isinstance(a, str) and a.startswith(("-r", "--line-range")) for a in args):
         return
-    real = []
+    real, others = [], False
     for word in files:
         for path in paths_of(word) or []:
             if os.path.basename(path) == NAME and os.path.isfile(path):
                 real.append(os.path.realpath(path))
+            elif os.path.isfile(path):
+                others = True
     if not real:
         return
     if cmd in WHOLE:
@@ -156,10 +161,9 @@ def note(ctx, cmd, args, files, paths_of, redirects, depth):
         kind, count, from_start = shape
         whole = []
         for path in real:
-            data = _read(path)
-            if data is None:
+            size = _size(path) if kind == "bytes" else _line_count(path)
+            if size is None:
                 continue
-            size = len(data) if kind == "bytes" else _lines(data)
             if (from_start and count <= 1) or (not from_start and size <= count):
                 whole.append(path)
     elif cmd in ("sed", "gsed"):
@@ -167,12 +171,14 @@ def note(ctx, cmd, args, files, paths_of, redirects, depth):
         if shape is None:
             return
         end, separate = shape
+        if others and end is not None and not separate:
+            return  # one line range runs over all inputs, and not all are known
         whole, used = [], 0
         for path in real:
-            data = _read(path)
-            if data is None:
-                continue
-            used = _lines(data) if separate else used + _lines(data)
+            lines = _line_count(path)
+            if lines is None:
+                return
+            used = lines if separate else used + lines
             if end is None or used <= end:
                 whole.append(path)
     else:
@@ -184,12 +190,21 @@ def note(ctx, cmd, args, files, paths_of, redirects, depth):
             pass
 
 
-def _read(path):
+def _size(path):
     try:
-        with open(path, "rb") as handle:
-            return handle.read(4 * 1024 * 1024)
+        return os.path.getsize(path)
     except OSError:
         return None
+
+
+def _line_count(path):
+    """Lines of the whole file, or None when it can't be read or is too large to count here."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read(_COUNT_MAX + 1)
+    except OSError:
+        return None
+    return None if len(data) > _COUNT_MAX else _lines(data)
 
 
 def reason(ctx):

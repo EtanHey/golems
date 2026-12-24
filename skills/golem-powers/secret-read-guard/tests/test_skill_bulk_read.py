@@ -30,6 +30,9 @@ def world():
             (skills / name).mkdir(parents=True)
             (skills / name / "SKILL.md").write_text(LINE * lines)  # 200 lines = 20,000 bytes
         (skills / "big-a" / "notes.md").write_text(LINE * 200)
+        for name in ("vast-a", "vast-b"):
+            (skills / name).mkdir()
+            (skills / name / "SKILL.md").write_bytes(b"x" * 4194306)
         (home / "linked").mkdir()
         (home / "linked" / "big-b").symlink_to(skills / "big-b")
         (home / "repo").mkdir()
@@ -66,6 +69,8 @@ REFUSED = {
     "head-covering": f"head -n 500 {A} {B}",
     "head-dash-count": f"head -1000 {A} {B}",
     "tail-from-one": f"tail -n +1 {A} {B}",
+    "head-bytes-covering": f"head -c 20000 {A} {B}",
+    "sed-separate-after-other-file": f"sed -s -n '1,200p' ~/skills/big-a/notes.md {A} {B}",
     "sed-whole": f"sed -n '1,400p' {A} {B}",
     "sed-p": f"sed -n p {A} {B}",
     "sed-dollar": f"sed -n '1,$p' {A} {B}",
@@ -96,6 +101,11 @@ ALLOWED = {
     "redirect": f"cat {A} {B} > ~/repo/out.txt",
     "append-redirect": f"cat {A} {B} >> ~/repo/out.txt",
     "stdout-to-null": f"cat {A} {B} >/dev/null",
+    "quoted-stdout-to-null": f"cat {A} {B} >\"/dev/null\" 2>/dev/null",
+    "file-named-dash": f"cat {A} {B} > -",
+    "sed-range-other-file-first": f"sed -n '1,400p' ~/skills/big-a/notes.md {A} {B}",
+    "sed-range-stdin-first": f"echo hi | sed -n '1,400p' - {A} {B}",
+    "head-bytes-one-short": "head -c 4194304 ~/skills/vast-a/SKILL.md ~/skills/vast-b/SKILL.md",
     "both-to-null": f"cat {A} {B} >/dev/null 2>&1",
     "stdout-to-null-beside-stderr": f"cat {A} {B} >/dev/null; ls 2>/dev/null",
     "pipe-head": f"cat {A} {B} | head -50",
