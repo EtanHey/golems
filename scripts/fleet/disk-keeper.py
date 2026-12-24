@@ -41,9 +41,13 @@ QUIET_SECONDS = 24 * 3600     # a worktree changed more recently than this keeps
 POST_FREED = GIB
 REPEAT_SECONDS = 6 * 3600     # an alarm, or a clearing that freed less than POST_FREED, is repeated after this
 REPEAT_DROP = 5 * GIB         # or once this much more space is gone
+ALARM_CLEAR = 2 * GIB         # an alarm is over once free space was this far above the alarm line
+HELD_SECONDS = 3 * 3600       # a run that has had the lock for longer than this is reported as stuck,
+HELD_REPEAT_SECONDS = 24 * 3600  # at most this often
 FOLDER_SECONDS = 45           # for the five largest folders, all of them together
 KEEP_PENDING = 20
 LOG_BYTES = 1024 ** 2
+HOLDER = 'disk-keeper.holder.json'
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 PYTHON = [sys.executable, '-B']
@@ -557,6 +561,11 @@ def due(last, free, now):
     return not last or now - last['time'] >= REPEAT_SECONDS or free <= last['free'] - REPEAT_DROP
 
 
+def headed(text, now):
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
+    return f'\n### disk-keeper → @orc — {stamp} {socket.gethostname().split(".")[0]}: {text}\n'
+
+
 def inbox_line(home, steps, before, after, alarm, freed, removed, now):
     top = heapq.nlargest(5, removed, key=lambda row: row['bytes'])
     names = ', '.join(f'{row["name"]} {gib(row["bytes"])}' for row in top)
@@ -568,8 +577,11 @@ def inbox_line(home, steps, before, after, alarm, freed, removed, now):
                                     or 'unknown')]
     if after < alarm:
         parts.insert(0, f'BELOW THE ALARM LINE ({gib(alarm)})')
-    stamp = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(now))
-    return f'\n### disk-keeper → @orc — {stamp} {socket.gethostname().split(".")[0]}: {"; ".join(parts)}\n'
+    return headed('; '.join(parts), now)
+
+
+def routed(settings):
+    return bool(settings.get('escalate') or settings.get('remoteInbox'))
 
 
 def deliver(text, settings):
@@ -607,8 +619,46 @@ def resume(home, state, free):
     return progress
 
 
+def note_holder(folder, started, step=None):
+    """Who has the lock, for a run that finds it taken. Not the lock file's own time: each attempt changes that."""
+    save(folder / HOLDER, {'time': started, 'removing': step and step['name']})
+
+
+def locked_out(home, folder, dry_run, now):
+    """Another run has the lock. It is never stopped, but one that has had it for hours is reported, once a day."""
+    busy, sent_file = 'another run is still going; nothing done', folder / 'disk-keeper.held.json'
+    try:
+        holder, last = load(folder / HOLDER), load(sent_file)
+        held, since_last = now - holder['time'], now - last.get('time', 0)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        log(f'{busy}; how long it has been going is not known ({type(error).__name__})')
+        return 0
+    log(busy)
+    if dry_run or held <= HELD_SECONDS or since_last < HELD_REPEAT_SECONDS:
+        return 0
+    text = headed(f'STUCK: one run has had the lock for {held / 3600:.1f} hours, removing '
+                  f'{holder.get("removing") or "nothing right now"}; the job does nothing until somebody looks', now)
+    log('inbox line: ' + text.strip())
+
+    def send():
+        settings = config(home)
+        save(sent_file, {'time': now})  # first: a line that cannot be noted would go out every 30 minutes
+        try:
+            if routed(settings):
+                deliver(text, settings)
+        except Exception:
+            save(sent_file, last)  # not sent: the next run tries again
+            raise
+
+    steps = Steps()
+    steps.run('inbox', send)
+    return int(bool(steps.failed))
+
+
 def run(home, folder, dry_run, lock):
-    steps, state_file = Steps(), folder / 'disk-keeper.json'
+    steps, state_file, started = Steps(), folder / 'disk-keeper.json', time.time()
+    (folder / HOLDER).unlink(missing_ok=True)  # if this run's note cannot be written, an older one must not pass for it
+    steps.run('holder', note_holder, folder, started)
     before, total = disk(home)
     settings = steps.run('config', config, home, default={})
     work, alarm = lines(settings, total)
@@ -628,6 +678,7 @@ def run(home, folder, dry_run, lock):
         return readings[-1]
 
     def record():
+        steps.run('holder', note_holder, folder, started, progress['step'])
         steps.run('state', save, state_file, {**state, 'run': progress})
 
     cleaning = before < work and due(state.get('cleaned'), before, time.time())
@@ -650,13 +701,13 @@ def run(home, folder, dry_run, lock):
         state.pop('cleaned', None)
         if freed < POST_FREED:
             state['cleaned'] = {'time': now, 'free': after}
-    if max(readings) > alarm:
+    if max(readings) >= alarm + ALARM_CLEAR:
         state.pop('alarm', None)  # recovered: the next time below the alarm line is a new alarm
     pending = state.get('pending', [])
     if (after < alarm and due(state.get('alarm'), after, now)) or freed >= POST_FREED:
         text = inbox_line(home, steps, progress['before'], after, alarm, freed, progress['removed'], now)
         log('inbox line: ' + text.strip())
-        if settings.get('escalate') or settings.get('remoteInbox'):
+        if routed(settings):
             pending = [*pending, text][-KEEP_PENDING:]
         if after < alarm:
             state['alarm'] = {'time': now, 'free': after}
@@ -687,8 +738,7 @@ def main(argv=None):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            log('another run is still going; nothing done')
-            return 0
+            return locked_out(home, folder, args.dry_run, time.time())
         return run(home, folder, args.dry_run, lock)
 
 

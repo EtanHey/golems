@@ -1,4 +1,5 @@
 """scripts/fleet/disk-keeper.py in a synthetic home, with the real guarded-remove."""
+import fcntl
 import importlib.machinery
 import importlib.util
 import itertools
@@ -426,6 +427,59 @@ class DiskKeeperTests(unittest.TestCase):
             out = self.keep()
             self.assertFalse(cache.exists(), out)
 
+    def test_a_removal_that_hangs_for_hours_is_reported_once_a_day_and_never_stopped(self):
+        fleet, cache = self.home / '.golems/fleet', self.cache()
+
+        def older(name, hours):
+            state = json.loads((fleet / name).read_text())
+            state['time'] -= hours * 3600
+            (fleet / name).write_text(json.dumps(state))
+
+        run, go_on = self.start_applying()
+        older('disk-keeper.holder.json', 2.9)
+        self.assertEqual(len(self.keep().splitlines()), 1)
+        self.assertEqual(self.posts(), [])
+        older('disk-keeper.holder.json', 0.2)
+        self.keep('--dry-run')
+        self.assertEqual(self.posts(), [])
+        self.inbox.rename(self.base / 'away')
+        self.inbox.mkdir()
+        self.assertIn('step failed: inbox', self.keep(code=1))  # not sent, so the next run tries again
+        self.inbox.rmdir()
+        (self.base / 'away').rename(self.inbox)
+        self.keep()
+        (line,) = self.posts()
+        self.assertRegex(line, r'^### disk-keeper → @orc — \S+ \S+: STUCK: one run has had the lock for 3\.1 hours, '
+                               r'removing ~/\.npm/_cacache; the job does nothing until somebody looks$')
+        older('disk-keeper.held.json', 23.9)
+        self.keep()
+        self.assertEqual(len(self.posts()), 1)
+        older('disk-keeper.held.json', 0.2)
+        self.keep()
+        self.assertEqual(len(self.posts()), 2)
+        self.assertTrue(cache.exists() and run.poll() is None)
+        go_on()
+        out = run.communicate(timeout=60)[0]
+        self.assertEqual((run.returncode, cache.exists()), (0, False), out)
+
+    def test_a_holder_without_a_known_start_is_one_log_line_and_no_alarm(self):
+        fleet, long_ago = self.home / '.golems/fleet', json.dumps({'time': OLD, 'removing': 'uv prune'})
+        fleet.mkdir(parents=True)
+        with open(fleet / 'disk-keeper.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            for holder, sent in ((None, None), ('{', None), ('{"time": "x"}', None), (long_ago, '{')):
+                with self.subTest(holder=holder, sent=sent):
+                    for name, text in (('holder', holder), ('held', sent)):
+                        (fleet / f'disk-keeper.{name}.json').unlink(missing_ok=True)
+                        if text:
+                            (fleet / f'disk-keeper.{name}.json').write_text(text)
+                    self.assertRegex(self.keep(), r'^\S+ disk-keeper: another run is still going; nothing done; '
+                                                  r'how long it has been going is not known \(\w+\)\n$')
+                    self.assertEqual(self.posts(), [])
+            (fleet / 'disk-keeper.held.json').unlink()
+            self.keep()  # the same holder with a readable state is an alarm
+            self.assertIn('for 72.0 hours, removing uv prune;', self.posts()[0])
+
     # ------------------------------------------------------------ the inbox line
     def test_the_line_names_what_was_freed_and_is_not_sent_for_less(self):
         self.constants(FOLDER_SECONDS=2)
@@ -470,7 +524,9 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertEqual(posted(34), 1)
         self.assertEqual(posted(40), 0)   # at the line: not recovered
         self.assertEqual(posted(39), 0)
-        self.assertEqual(posted(41), 0)   # recovered
+        self.assertEqual(posted(41), 0)   # 1 GiB above the line: not recovered either
+        self.assertEqual(posted(39), 0)
+        self.assertEqual(posted(42), 0)   # recovered
         self.assertEqual(posted(39), 1)
         self.assertEqual(posted(61), 0)
         self.assertEqual(posted(25, 900), 0)

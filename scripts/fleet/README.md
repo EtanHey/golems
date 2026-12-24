@@ -110,7 +110,8 @@ is left. A run that ran out of time says so in its log and names what it did not
 
 A removal that has started is never stopped. It has no time limit, and it runs in its own session,
 so ending or reloading the job leaves it alone. It holds the job's lock until it is done, so no
-other run starts beside it. The next run reads its receipt and reports it.
+other run starts beside it. The next run reads its receipt and reports it. When one run has held the
+lock for more than 3 hours, the runs it keeps out send one inbox line a day that names what it is removing.
 
 What was freed is read from the disk, not added up from the sizes. After a run that freed less
 than 1 GiB, the next cleaning is 6 hours later, or when another 5 GiB is gone. Free space is still
@@ -136,7 +137,7 @@ The remover decides what goes. The job offers only kinds `cache` and `build-outp
 
 It sends one inbox line when a run freed 1 GiB or more, or when free space is below the
 alarm line after the run. The alarm repeats after 6 hours, or when another 5 GiB is
-gone. It starts afresh once free space was above the alarm line at any point in a run. The line names the
+gone. It starts afresh once free space was at least 2 GiB above the alarm line at any point in a run. The line names the
 Mac, free space before and after, what was freed, swap in use and the five largest folders
 of the home. Those folders get 45 seconds in all, and a size reads "at least" when it was cut
 off or left something out. Folders that make macOS ask for access (Desktop, Documents,
