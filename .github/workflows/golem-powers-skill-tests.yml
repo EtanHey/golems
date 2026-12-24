@@ -168,6 +168,7 @@ jobs:
           python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q
           python -m pytest scripts/tests/test_guarded_remove.py -q
           python -m pytest scripts/tests/test_guarded_remove_hub_model.py -q
+          python -m pytest scripts/tests/test_guarded_remove_moved_aside.py -q
           python -m pytest scripts/tests/test_guarded_remove_work_copy.py -q
           python -m pytest scripts/tests/test_heavy_suite_lock.py -q
           python -m pytest scripts/tests/test_heavy_suite_nested_records.py -q
