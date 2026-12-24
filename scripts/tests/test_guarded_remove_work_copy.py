@@ -244,7 +244,9 @@ class WorkCopyTests(unittest.TestCase):
                     self.assertFalse(target.exists(), target)
                 for kept in (*self.folder.iterdir(), self.ruling, self.lab / '.gitignore'):
                     self.assertTrue(kept.exists(), kept)
-                self.assertEqual(self.calls.read_text().splitlines(), ['raw-metadata.mjs object_1'] * 3 * len(rows))
+                # Once for the preview, once for apply's own pass, then a fresh one right before each removal.
+                self.assertEqual(self.calls.read_text().splitlines(),
+                                 ['raw-metadata.mjs object_1'] * (2 + len(rows)))
                 log = (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()
                 last = json.loads(log[-1])
                 self.assertEqual((last['verdict'], last['drive_id'], last['receipt_dir'], last['ruling_sha256']),
@@ -501,7 +503,7 @@ class WorkCopyTests(unittest.TestCase):
                 (lambda _: self.serve({'error': 'gone'}), 'invalid Drive response'),
                 (lambda _: self.serve([]), 'invalid Drive response'),
                 (lambda _: self.stub('node', 'exit 1'), 'Drive lookup failed'),
-                (lambda _: self.stub('node', 'echo nonsense'), 'Drive lookup failed')):
+                (lambda _: self.stub('node', 'echo nonsense'), 'Drive lookup returned invalid metadata')):
             self.refuse('stage', change, needle)
         for key in ('id', 'name', 'size', 'md5Checksum', 'parents', 'trashed'):
             self.refuse('pack', lambda _: self.serve({k: v for k, v in self.drive.items() if k != key}), f'Drive {key}')
@@ -517,6 +519,179 @@ class WorkCopyTests(unittest.TestCase):
         with mock.patch.object(subprocess, 'run', run):
             result = self.run_tool([self.row(self.stage)])
         self.assertIn('archive-work-copy: Drive request timed out', result.stdout)
+
+    # ------------------------------------------------------------ --drive-host
+    def far_side(self, *answers, body=None):
+        """A stand-in ssh: it records its arguments and runs the one command it is given in a shell whose home is the
+        far Mac's, with the real node there. The helper in that home prints answers in turn, or runs body."""
+        self.far = self.base / f'far{self.homes}'
+        helper = self.far / 'Gits/golems/scripts/drive/raw-metadata.mjs'
+        shutil.rmtree(self.far, ignore_errors=True)
+        helper.parent.mkdir(parents=True)
+        (self.far / 'answers.json').write_text(json.dumps(answers))
+        helper.write_text(body or (
+            "import { appendFileSync, readFileSync } from 'node:fs';\n"
+            "const home = process.env.HOME, ids = `${home}/ids`;\n"
+            "appendFileSync(ids, process.argv.slice(2).join(' ') + '\\n');\n"
+            "const n = readFileSync(ids, 'utf8').trim().split('\\n').length;\n"
+            "const answers = JSON.parse(readFileSync(`${home}/answers.json`));\n"
+            "console.log(JSON.stringify(answers[Math.min(n, answers.length) - 1]));\n"))
+        self.stub('ssh', f'printf "%s\\0" "$@" >> "{self.far}/argv"; printf "\\0" >> "{self.far}/argv"\n'
+                         'for last; do :; done\n'
+                         f'cd / && HOME="{self.far}" PATH="{os.environ["PATH"]}" exec sh -c "$last"')
+        self.stub('node', f'echo called >> "{self.marker}"; exit 1')  # nothing may ask on this Mac
+
+    def ids(self):
+        return (self.far / 'ids').read_text().splitlines()
+
+    def raw_row(self):
+        """A drive-verified-raw recording with its own Drive id."""
+        clip = self.home / 'qa-inbox' / 'clip.mov'
+        clip.parent.mkdir()
+        clip.write_bytes(b'abc')
+        self.write_ruling(clip, *self.targets.values())
+        md5 = hashlib.md5(b'abc').hexdigest()
+        self.raw_answer = dict(id='clip_1', name='clip.mov', size='3', md5Checksum=md5, parents=['folder-3'],
+                               trashed=False)
+        return dict(path=str(clip), kind='drive-verified-raw', reason='fixture', authority='fixture', md5=md5,
+                    ruling_file=str(self.ruling), drive_id='clip_1', parent_id='folder-3', size=3, sha256=sha256(b'abc'))
+
+    def test_drive_host_answers_for_both_kinds(self):
+        self.fixture()
+        raw = self.raw_row()
+        rows = [raw, self.row(self.stage), self.row(self.targets['pack'])]
+        self.far_side(self.raw_answer, self.drive, self.raw_answer, self.drive, self.raw_answer, self.drive)
+        preview = self.run_tool(rows, '--drive-host', 'far-mac')
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * 3, preview.text)
+        self.assertEqual(self.ids(), ['clip_1', 'object_1'])
+        hint = preview.stdout.split('<same file> ')[-1].split()
+        self.assertEqual(hint[:3], ['--drive-host', 'far-mac', '--apply'])
+        result = self.run_tool(rows, *hint)
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertEqual(self.ids(), ['clip_1', 'object_1'] * 3 + ['object_1'])
+        log = [json.loads(line) for line in (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
+        self.assertEqual([(line['verdict'], line['drive_host']) for line in log],
+                         [('ELIGIBLE', 'far-mac')] * 3 + [('REMOVED', 'far-mac')] * 3)
+        for call in (self.far / 'argv').read_text().split('\0\0')[:-1]:
+            *options, end, host, command = call.split('\0')
+            self.assertEqual((end, host), ('--', 'far-mac'))
+            for option in ('BatchMode=yes', 'ConnectTimeout=10', 'ForwardAgent=no', '-n'):
+                self.assertIn(option, options)
+            self.assertNotIn(str(self.home), command)
+            self.assertNotIn(str(SCRIPT.parent), command)
+
+    def test_drive_host_answer_gets_the_same_checks(self):
+        for wrong, needle in ((dict(md5Checksum='0' * 32), 'Drive md5Checksum'), (dict(trashed=True), 'Drive trashed'),
+                              (dict(id='other'), 'Drive id'), (dict(parents=[]), 'Drive parents')):
+            with self.subTest(needle=needle):
+                self.fixture()
+                self.far_side(dict(self.drive, **wrong))
+                result = self.run_tool([self.row(self.stage)], '--drive-host', 'far-mac')
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.text)
+                self.assertIn(needle, result.stdout)
+        # Fresh right before removal, from the host too.
+        self.fixture()
+        self.far_side(self.drive, self.drive, dict(self.drive, trashed=True))
+        _, preview_id = self.preview_on('far-mac')
+        result = self.run_tool([self.row(self.stage)], '--drive-host', 'far-mac', '--apply', '--preview', preview_id)
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertIn('Drive trashed must be false', result.stderr)
+        self.assertTrue((self.stage / 'notes/a.txt').exists())
+
+    def preview_on(self, *host):
+        result = self.run_tool([self.row(self.stage)], *(('--drive-host', *host) if host else ()))
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.text)
+        return result, result.stdout.split('--preview ')[-1].strip()
+
+    def test_drive_host_failures_say_what_is_wrong(self):
+        private = 'synthetic-private-text'
+        for case, body, needle in (
+                ('sign-in', 'process.exitCode = 3;', 'no usable Drive sign-in on far-mac'),
+                ('lookup', f"console.log('{private}'); console.error('{private}'); process.exitCode = 1;",
+                 'Drive lookup failed on far-mac'),
+                ('answer', f"console.log('{private}');", 'Drive lookup returned invalid metadata on far-mac'),
+                ('checkout', None, 'no ~/Gits/golems checkout on far-mac'),
+                ('unreachable', None, 'cannot reach or log in to far-mac over ssh')):
+            with self.subTest(case=case):
+                self.fixture()
+                self.far_side(body=body or 'process.exitCode = 1;')
+                if case == 'checkout':
+                    shutil.rmtree(self.far / 'Gits')
+                if case == 'unreachable':
+                    self.stub('ssh', f'echo {private} >&2; exit 255')
+                result = self.run_tool([self.row(self.stage)], '--drive-host', 'far-mac')
+                self.assertEqual(self.verdicts(result), ['REFUSED'], result.text)
+                self.assertIn('archive-work-copy: ' + needle, result.stdout)
+                log = (self.home / '.golems/guarded-remove/receipts.jsonl').read_text()
+                self.assertNotIn(private, result.text + log)
+
+    def test_drive_host_timeout(self):
+        self.fixture()
+        self.far_side(self.drive)
+        real, seen = subprocess.run, []
+
+        def run(command, **options):
+            if command[0] == 'ssh':
+                seen.append((options['timeout'], options['stdin']))
+                raise subprocess.TimeoutExpired('ssh', options['timeout'])
+            return real(command, **options)
+        with mock.patch.object(subprocess, 'run', run):
+            result = self.run_tool([self.row(self.stage), self.row(self.targets['pack'])], '--drive-host', 'far-mac')
+        self.assertEqual(result.stdout.count('archive-work-copy: Drive request timed out on far-mac'), 2, result.text)
+        self.assertEqual(seen, [(45, subprocess.DEVNULL)])  # a refusal is not asked for again in the same pass
+
+    def test_drive_host_and_id_are_never_options_or_shell_text(self):
+        self.fixture()
+        self.far_side(self.drive)
+        for host in ('-oProxyCommand=x', '-lroot', 'user@far-mac', 'far mac', 'far;x', '$(x)', 'far\nmac', 'far\n', '',
+                     'f\u00e4r', 'ssh://far', '~'):
+            with self.subTest(host=host):
+                result = self.run_tool([self.row(self.stage)], f'--drive-host={host}')
+                self.assertEqual(result.returncode, 2, result.text)
+                self.assertIn('--drive-host must be a plain ssh host name', result.stderr)
+        for text in ('x; y', '$(x)', '`x`', 'a b', '../x', "'", 'x\n'):
+            with self.subTest(drive_id=text):
+                self.proof['verify']['drive_id'] = self.proof['recovery']['drive_id'] = text
+                self.write_proof()
+                result = self.run_tool([self.row(self.stage)], '--drive-host', 'far-mac')
+                self.assertIn('invalid drive_id', result.stdout)
+                with self.assertRaisesRegex(self.module.Refused, 'invalid Drive host or id'):
+                    self.module.remote_drive_metadata('far-mac', text)
+        with self.assertRaisesRegex(self.module.Refused, 'invalid Drive host or id'):
+            self.module.remote_drive_metadata('-oProxyCommand=x', 'object_1')
+        self.assertFalse((self.far / 'argv').exists(), 'ssh was run')
+        # A real id may start with a dash: it must reach the helper as its argument, not node as an option.
+        self.proof['verify']['drive_id'] = self.proof['recovery']['drive_id'] = '-e'
+        self.write_proof()
+        self.far_side(dict(self.drive, id='-e'))
+        self.preview_on('far-mac')
+        self.assertEqual(self.ids(), ['-e'])
+
+    def test_drive_host_is_bound_by_the_preview(self):
+        self.fixture()
+        self.far_side(self.drive)
+        _, remote = self.preview_on('far-mac')
+        self.serve(self.drive)
+        _, local = self.preview_on()
+        for preview_id, host in ((remote, ('--drive-host', 'other-mac')), (remote, ()), (local, ('--drive-host', 'far-mac'))):
+            with self.subTest(host=host):
+                result = self.run_tool([self.row(self.stage)], *host, '--apply', '--preview', preview_id)
+                self.assertEqual(result.returncode, 2, result.text)
+                self.assertIn('preview was made with --drive-host', result.stderr)
+                self.assertTrue((self.stage / 'notes/a.txt').exists())
+
+    def test_no_sign_in_on_this_mac(self):
+        """The real helper with the real node, and a token guard that reports no token: no network is reached."""
+        self.fixture()
+        (self.bin / 'node').unlink()
+        guard = self.home / 'Gits/orchestrator/vendor/google-drive-mcp/oauth-token-guard.mjs'
+        guard.parent.mkdir(parents=True)
+        guard.write_text("export const preflightRefresh = async () => ({ status: 'no-token' });\n")
+        result = self.run_tool([self.row(self.stage), self.raw_row()])
+        needle = 'no usable Drive sign-in on this Mac; pass --drive-host <ssh host>'
+        self.assertEqual(self.verdicts(result), ['REFUSED'] * 2, result.text)
+        for kind in ('archive-work-copy', 'drive-verified-raw'):
+            self.assertIn(f'{kind}: {needle}', result.stdout)
 
     def test_git(self):
         def git(*args):

@@ -4,6 +4,7 @@
 Usage:
   guarded-remove --manifest FILE                  # preview: verdict per entry + preview id
   guarded-remove --manifest FILE --apply --preview ID
+  Add --drive-host HOST to both when this Mac has no Drive sign-in: HOST answers the Drive lookups over ssh.
 
 Needs Python 3.11+. See docs/guarded-remove.md. Exit 0 = every entry ELIGIBLE (preview) or
 REMOVED (apply); 1 = at least one entry refused, skipped or failed; 2 = the manifest or the
@@ -205,6 +206,11 @@ MAX_RULED_BYTES = 512 * 1024 * 1024
 MAX_RULED_ENTRIES = 10_000
 MAX_COPY_BYTES = 4 * 1024 ** 3
 MAX_COPY_ENTRIES = 20_000
+# The kinds that read Drive, and --drive-host: a plain ssh host name, never an option, a user or shell text.
+DRIVE_KINDS = {'drive-verified-raw', 'archive-work-copy'}
+DRIVE_HOST = re.compile(r'[A-Za-z0-9._][A-Za-z0-9._-]*')
+# Exit codes of the lookup: raw-metadata.mjs found no usable sign-in; the far side has no golems checkout.
+NO_SIGN_IN, NO_CHECKOUT = 3, 4
 RULED_WEB_SUFFIXES = ('.js', '.js.map', '.mjs', '.css')
 RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
 RULED_CERT_SUFFIXES = ('.cer', '.crt', '.cert', '.der', '.p7b', '.p7c', '.p7s')
@@ -3414,22 +3420,68 @@ def check_eval_ruling(entry, bound):
     return sha256_bytes(read_ruling(entry, bound))
 
 
+def drive_answer(command, reasons, where='', keep=()):
+    """The metadata JSON the helper printed. reasons: {exit code: refusal}. Its raw output is never repeated."""
+    env = {key: os.environ[key] for key in ('HOME', 'PATH', *keep) if key in os.environ}
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, env=env)
+    except subprocess.TimeoutExpired:
+        raise Refused(f'Drive request timed out{where}') from None
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f'cannot run {command[0]} for the Drive lookup') from None
+    if result.returncode:
+        raise Refused(reasons.get(result.returncode, f'Drive lookup failed{where}'))
+    try:
+        return json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        raise Refused(f'Drive lookup returned invalid metadata{where}') from None
+
+
 def drive_metadata(file_id):
     helper = Path(__file__).resolve().parent / 'drive/raw-metadata.mjs'
-    try:
-        result = subprocess.run(['node', str(helper), file_id], capture_output=True, check=True, timeout=45,
-                                env={'HOME': os.environ['HOME'], 'PATH': os.environ['PATH']})
-        return json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
-    except subprocess.TimeoutExpired:
-        raise Refused('Drive request timed out') from None
-    except (OSError, subprocess.SubprocessError, ValueError):
-        raise Refused('Drive lookup failed or returned invalid metadata') from None
+    return drive_answer(['node', str(helper), file_id], {
+        NO_SIGN_IN: 'no usable Drive sign-in on this Mac; pass --drive-host <ssh host> to ask a Mac that has one'})
 
 
-def check_drive_copy(kind, file_id, name, size, md5, parent):
-    """A fresh GET by id: Drive holds this exact file, in this one folder, and it is not in the trash."""
+def remote_drive_metadata(host, file_id):
+    """The same helper, from the golems checkout in host's own home. ssh gets the host after '--', and the one
+    command string holds nothing of ours but the id, whose pattern has no character a shell reads."""
+    if not DRIVE_HOST.fullmatch(host) or not re.fullmatch('[A-Za-z0-9_-]+', file_id):
+        raise Refused('invalid Drive host or id')
+    remote = (f'cd ~/Gits/golems || exit {NO_CHECKOUT}; '
+              f'PATH=/opt/homebrew/bin:$PATH node scripts/drive/raw-metadata.mjs {file_id}')
+    options = [part for option in ('BatchMode=yes', 'ConnectTimeout=10', 'ForwardAgent=no', 'ForwardX11=no',
+                                   'ClearAllForwardings=yes', 'ControlMaster=no') for part in ('-o', option)]
+    return drive_answer(['ssh', '-n', '-T', *options, '--', host, remote],
+                        {NO_SIGN_IN: f'no usable Drive sign-in on {host}',
+                         NO_CHECKOUT: f'no ~/Gits/golems checkout on {host}',
+                         127: f'node was not found on {host}',
+                         255: f'cannot reach or log in to {host} over ssh'}, f' on {host}', keep=('SSH_AUTH_SOCK',))
+
+
+class DriveLookups:
+    """Drive metadata by id, read on this Mac or on host. Each id is asked once in one instance's life, and a refusal
+    is kept too: evaluate uses one instance for its whole pass, a removal a new one for its own fresh answer."""
+
+    def __init__(self, host=None):
+        self.host, self.answers = host, {}
+
+    def metadata(self, file_id):
+        if file_id not in self.answers:
+            try:
+                answer = drive_metadata(file_id) if self.host is None else remote_drive_metadata(self.host, file_id)
+            except Refused as error:
+                answer = error
+            self.answers[file_id] = answer
+        if isinstance(self.answers[file_id], Refused):
+            raise Refused(str(self.answers[file_id]))
+        return self.answers[file_id]
+
+
+def check_drive_copy(drive, kind, file_id, name, size, md5, parent):
+    """Drive holds this exact file, in this one folder, and it is not in the trash."""
     try:
-        metadata = drive_metadata(file_id)
+        metadata = drive.metadata(file_id)
     except Refused as error:
         raise Refused(f'{kind}: {error}') from None
     if not isinstance(metadata, dict) or 'error' in metadata:
@@ -3443,7 +3495,7 @@ def check_drive_copy(kind, file_id, name, size, md5, parent):
 
 
 @contextmanager
-def verified_raw(entry, home, *, plan=None, idents=None, index=None):
+def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
     """Close our own file before lsof. Rebind the hashed identity after every slow check."""
     target = validate_entry(entry, home)
     with check_path(target, home, raw=True) as bound:
@@ -3469,7 +3521,7 @@ def verified_raw(entry, home, *, plan=None, idents=None, index=None):
         if file_identity(os.fstat(bound.root_fd)) != identity:
             raise Refused('drive-verified-raw: file changed during hashing')
 
-    check_drive_copy(entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
+    check_drive_copy(drive, entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
     outside_every_repo(target.parent, role='drive-verified-raw target')
     check_lsof(['--', str(target)])
     with check_path(target, home, raw=True) as bound:
@@ -3653,7 +3705,7 @@ def work_copy_git(target):
 
 
 @contextmanager
-def proven_work_copy(entry, home, *, plan=None, idents=None, index=None):
+def proven_work_copy(entry, home, drive, *, plan=None, idents=None, index=None):
     """The whole proof, for preview and again right before removal. Our own descriptors are closed for lsof; the
     target is then bound again and must still be, entry by entry, what was hashed."""
     target, folder = validate_entry(entry, home), Path(entry['receipt_dir'])
@@ -3672,7 +3724,7 @@ def proven_work_copy(entry, home, *, plan=None, idents=None, index=None):
         check_lsof(['--', str(target)])
     else:
         unused(target)
-    check_drive_copy(entry['kind'], copy.drive_id, copy.archive.name, copy.size, copy.md5, copy.parent)
+    check_drive_copy(drive, entry['kind'], copy.drive_id, copy.archive.name, copy.size, copy.md5, copy.parent)
     with check_path(target, home, work_copy=True) as bound:
         copy_require(check_eval_ruling(entry, bound) == ruling, 'ruling_file changed during verification')
         copy_require(read_archive_records(folder)[1] == copy.pin, 'receipts changed during verification')
@@ -4148,14 +4200,15 @@ def require_bound_as_checked(bound, idents, index):
         raise Refused('path changed after the manifest conflict check')
 
 
-def evaluate(entries, home, releases):
+def evaluate(entries, home, releases, drive_host=None):
     """Return one result dict per manifest entry. Never deletes."""
-    results, targets = [], {}
+    results, targets, drive = [], {}, DriveLookups(drive_host)
     archive_cache, files = {}, []
     hub_cache, hub_rows = {'hash': {}, 'listing': {}, 'access': {}}, []
     for index, entry in enumerate(entries):
         result = {'index': index, 'path': entry.get('path') if isinstance(entry, dict) else None,
-                  'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None}
+                  'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None,
+                  'drive_host': drive_host}
         try:
             targets[index] = str(validate_entry(entry, home))
         except Refused as error:
@@ -4173,12 +4226,12 @@ def evaluate(entries, home, releases):
         entry, target = entries[index], Path(path)
         try:
             if entry['kind'] == 'drive-verified-raw':
-                with verified_raw(entry, home, idents=idents, index=index) as (bound, digest, ruling):
+                with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
                                   root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
                 continue
             if entry['kind'] == 'archive-work-copy':
-                with proven_work_copy(entry, home, idents=idents, index=index) as (
+                with proven_work_copy(entry, home, drive, idents=idents, index=index) as (
                         bound, size, digest, ruling, ids, lifted, copy):
                     result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling, root=bound.root_id(),
                                   drive_id=copy.drive_id, verdict='ELIGIBLE',
@@ -4418,7 +4471,7 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -4427,11 +4480,11 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
     file only while it still matches unlink_keys, the stat its content proof read during this apply."""
     if entry['kind'] == 'drive-verified-raw':
-        with verified_raw(entry, home, plan=plan) as (bound, _, _):
+        with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'archive-work-copy':
-        with proven_work_copy(entry, home, plan=plan) as (bound, _, _, _, ids, _, copy):
+        with proven_work_copy(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _, _, ids, _, copy):
             if not copy.is_file:
                 return remove_bound(bound, ids)
             now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
@@ -5313,6 +5366,8 @@ def row(mode, entry, result, preview_id):
         ruling.update(drive_id=entry.get('drive_id'), md5=entry.get('md5'))
     if result.get('kind') == 'archive-work-copy':
         ruling.update(receipt_dir=entry.get('receipt_dir'), drive_id=result.get('drive_id'))
+    if result.get('drive_host') and result.get('kind') in DRIVE_KINDS:
+        ruling.update(drive_host=result['drive_host'])
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -5348,10 +5403,11 @@ def print_results(results):
         print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{r["why"]}')
 
 
-def preview(raw, entries, home, state):
-    results = evaluate(entries, home, ReleaseCache(state / 'work'))
+def preview(raw, entries, home, state, drive_host=None):
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host)
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
+              'drive_host': drive_host,
               'manifest_sha256': manifest_sha, 'script_sha256': script_sha256(),
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
@@ -5375,11 +5431,12 @@ def preview(raw, entries, home, state):
     eligible = [r for r in results if r['verdict'] == 'ELIGIBLE']
     print(f'preview {preview_id}: {len(eligible)} eligible, {len(results) - len(eligible)} refused, '
           f'{sum(r["bytes"] or 0 for r in eligible)} bytes eligible')
-    print(f'apply with: guarded-remove --manifest <same file> --apply --preview {preview_id}')
+    print('apply with: guarded-remove --manifest <same file>' + (f' --drive-host {drive_host}' if drive_host else '')
+          + f' --apply --preview {preview_id}')
     return 0 if len(eligible) == len(results) else 1
 
 
-def load_preview(state, preview_id, raw, count):
+def load_preview(state, preview_id, raw, count, drive_host=None):
     if not all(c in '0123456789abcdef' for c in preview_id) or len(preview_id) != 32:
         raise Refused('preview id must be 32 lowercase hex characters')
     preview_path = state / 'previews' / f'{preview_id}.json'
@@ -5392,6 +5449,9 @@ def load_preview(state, preview_id, raw, count):
         raise Refused('preview was made by another version of this tool; preview again')
     if record.get('host') != socket.gethostname():
         raise Refused('preview was made on another host')
+    if record.get('drive_host') != drive_host:
+        raise Refused(f'preview was made with --drive-host {record.get("drive_host") or "unset"}, this apply with '
+                      f'{drive_host or "unset"}; use the same one or preview again')
     if time.time() - float(record.get('created', 0)) > PREVIEW_MAX_AGE:
         raise Refused('preview is older than 24 hours; preview again')
     if record.get('manifest_sha256') != sha256_bytes(raw):
@@ -5406,9 +5466,9 @@ def load_preview(state, preview_id, raw, count):
     return planned
 
 
-def apply(raw, entries, home, state, preview_id):
-    planned = load_preview(state, preview_id, raw, len(entries))
-    results = evaluate(entries, home, ReleaseCache(state / 'work'))
+def apply(raw, entries, home, state, preview_id, drive_host=None):
+    planned = load_preview(state, preview_id, raw, len(entries), drive_host)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host)
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')
@@ -5446,7 +5506,8 @@ def apply(raw, entries, home, state, preview_id):
                 continue
             try:
                 note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
-                                    hub=result.get('hub'), scan_proofs=result.get('scan_proofs'))
+                                    hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
+                                    drive_host=drive_host)
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
@@ -5464,18 +5525,22 @@ def main(argv=None):
     parser.add_argument('--manifest', required=True)
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--preview', metavar='ID')
+    parser.add_argument('--drive-host', metavar='HOST', help='ssh host whose golems checkout reads Drive for this run')
     args = parser.parse_args(argv)
     if args.apply != bool(args.preview):
         parser.error('--apply and --preview <id> go together')
     try:
         if sys.version_info < (3, 11):
             raise Refused('guarded-remove needs Python 3.11+ (fd-bound removal)')
+        if args.drive_host is not None and not DRIVE_HOST.fullmatch(args.drive_host):
+            raise Refused('--drive-host must be a plain ssh host name: letters, digits, dots, dashes and underscores, '
+                          'with no leading dash and no user')
         home = home_dir()
         state = home / '.golems' / 'guarded-remove'
         raw, entries = load_manifest(args.manifest)
         if args.apply:
-            return apply(raw, entries, home, state, args.preview)
-        return preview(raw, entries, home, state)
+            return apply(raw, entries, home, state, args.preview, args.drive_host)
+        return preview(raw, entries, home, state, args.drive_host)
     except Exception as error:
         why = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
         print(f'REFUSED\t{why}', file=sys.stderr)

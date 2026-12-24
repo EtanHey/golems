@@ -482,6 +482,13 @@ entry can substitute for this check. The tool closes its read handle before runn
 inode, size, mode, modification and change times and link count again. The [limits](#limits)
 on concurrent changes still apply. Drive is read only.
 
+### Reading Drive from another Mac
+
+On a Mac with no Drive sign-in, pass `--drive-host <ssh host>` to both preview and apply. The lookup then runs
+over ssh in that Mac's own `~/Gits/golems` checkout. Only the metadata comes back, and it gets the same checks.
+The preview binds the host and each receipt records it. With or without a host, preview and apply's first pass
+ask once per Drive id; the check right before each removal always asks again.
+
 ## `verified-archive` files
 
 Give the original file in `path` and the absolute receipt folder in `receipt_dir`.
@@ -787,6 +794,8 @@ Preview, apply's first pass and the last step before removal each check that:
 - **Drive has the archive now.** A fresh GET by the receipt's Drive id must return that id,
   the archive's name, size and MD5, exactly the recorded folder as parent and
   `trashed: false`. Any error, timeout or missing field refuses.
+  See [reading Drive from another Mac](#reading-drive-from-another-mac) when this one has no
+  Drive sign-in.
 - **Every byte is accounted for.** Each file must be in the manifest at its own path with the
   same size and SHA-256, or be the archive itself. One extra, changed or moved file refuses
   the row, including a `.DS_Store`. A missing file or an empty folder inside the tree does not.
