@@ -25,6 +25,17 @@
       "command": "bun test ./scripts/tests/thread-settle.test.mjs"
     },
     {
+      "id": "mac-display-power",
+      "metric": "Claude and Codex shell hooks refuse display locks and power changes while allowing diagnostics and plain text",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "53e02e6c576c368ea203bd7b1b433cdcc69c0046",
+      "command": "python3 -B skills/golem-powers/m1-window-gate/tests/test_display_power.py"
+    },
+    {
       "id": "guards-daily-refusal-accounting",
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",
