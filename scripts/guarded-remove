@@ -21,6 +21,7 @@ import fcntl
 import fnmatch
 import getpass
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -30,12 +31,16 @@ import posixpath
 import pwd
 import re
 import socket
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 try:  # CPython's keyed source hash for hash-based pycs; without it those pycs stay unproven
@@ -45,9 +50,9 @@ except ImportError:
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
-         'drive-verified-raw')
+         'drive-verified-raw', 'hub-model')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
-RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw'}
+RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model'}
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
@@ -682,6 +687,11 @@ def validate_entry(entry, home):
                       f'folder directly inside {NOINDEX}')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
+    if kind == 'hub-model':
+        org, name = hub_repo_id(rel)
+        if f'{org}/{name}'.casefold() in kept_models():
+            raise Refused(f'hub-model: {org}/{name} is on scripts/lib/kept-models.txt (a live service uses it); '
+                          'take it off that list in a reviewed change first')
     if kind == 'verified-archive':
         folder = entry['receipt_dir']
         if (not Path(folder).is_relative_to(home) or str(Path(folder)) != folder or
@@ -3370,6 +3380,7 @@ def evaluate(entries, home, releases):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets = [], {}
     archive_cache, files = {}, []
+    hub_cache, hub_rows = {'hash': {}, 'listing': {}, 'access': {}}, []
     for index, entry in enumerate(entries):
         result = {'index': index, 'path': entry.get('path') if isinstance(entry, dict) else None,
                   'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None}
@@ -3432,6 +3443,19 @@ def evaluate(entries, home, releases):
                                   'links stay inside, protected path and name and size checks passed '
                                   f'(including entry count), unused{cache_note}')
                 continue
+            if entry['kind'] == 'hub-model':
+                with check_path(target, home) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    ruling_sha = check_eval_ruling(entry, bound)
+                    hub = inspect_hub_model(bound, home, hub_cache)
+                    if check_eval_ruling(entry, bound) != ruling_sha:
+                        raise Refused('hub-model: ruling_file changed during verification')
+                    result.update(bytes=hub['bytes'], tree_sha256=hub['tree'], root=bound.root_id(),
+                                  ruling_sha256=ruling_sha, hub=hub)
+                hub_busy(target, hub, home)
+                result.update(verdict='ELIGIBLE', why='all checks passed')
+                hub_rows.append(index)
+                continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
@@ -3482,6 +3506,7 @@ def evaluate(entries, home, releases):
             result.update(verdict='REFUSED', why=f'unexpected error: {type(error).__name__}: {error}')
     for start in range(0, len(files), 128):
         check_archive_busy(files[start:start + 128])
+    settle_hub_shares(results, entries, targets, hub_rows, home)
     return results
 
 
@@ -3602,7 +3627,7 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root, unlink_keys=None):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -3654,6 +3679,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
                 raise Refused('ruled-folder: tree changed right before deletion')
             remove_bound(bound, ids)
         return
+    if entry['kind'] == 'hub-model':
+        return remove_hub_model(entry, home, plan, hub)
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
@@ -3687,6 +3714,736 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
             ids = {rel: ident + (unlink_keys.get(rel),) if ident[2] == stat.S_IFREG else ident
                    for rel, ident in ids.items()}
         remove_bound(bound, ids)
+
+
+# ---------------------------------------------------------------- hub-model: a downloaded Hugging Face model
+
+# The one place a hub-model lives, relative to the home: <hub>/models--<org>--<name>. A hub repo name holds
+# letters, digits, '.', '_' and '-', never '--' or '..'.
+HUB_DIR = ('.cache', 'huggingface', 'hub')
+HUB_NAME_PART = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?')
+# Folders under the hub whose links can use a shared file (<hub>/blobs/<2 hex>/<64 hex>), compared case-folded.
+HUB_USER_PREFIXES = ('models--', 'datasets--', 'spaces--')
+# The public listing. Tests point HUB_API at a local stand-in; it is never read from the environment, and no
+# token, cookie or login header is ever sent, so only what anyone can download counts as public.
+HUB_API = 'https://huggingface.co'
+HUB_TIMEOUT = 30
+HUB_MAX_PAGES = 100
+HUB_MAX_HOPS = 5
+HUB_MAX_LISTING_BYTES = 64 * 1024 * 1024
+HUB_HASH_BLOCK = 8 * 1024 * 1024
+HUB_HEX40 = re.compile('[0-9a-f]{40}')
+HUB_HEX64 = re.compile('[0-9a-f]{64}')
+# A model's blobs/<name> that is a link to a shared file: exactly this text, the bucket being the first two hex.
+HUB_SHARED_LINK = re.compile(r'\.\./\.\./blobs/([0-9a-f]{2})/([0-9a-f]{64})')
+HUB_TOP = ('blobs', 'snapshots', 'refs', 'trees', '.no_exist')
+# One line of a shared file's .refs, as the client writes it: <folder>/blobs/<blob name>.
+HUB_REFS_LINE = re.compile(rb'(?:models|datasets|spaces)--[A-Za-z0-9._-]+/blobs/(?:[0-9a-f]{40}|[0-9a-f]{64})')
+HUB_SIDECARS = ('.lock', '.refs')
+MAX_HUB_REF_BYTES = 256
+MAX_HUB_TREE_BYTES = 16 * 1024 * 1024
+MAX_HUB_SIDECAR_BYTES = 64 * 1024
+MAX_HUB_SCAN_ENTRIES = 2_000_000
+HUB_STATUS_HINTS = {
+    401: 'the model is gated, private or gone, so it cannot be proven public',
+    403: 'the model is gated, private or gone, so it cannot be proven public',
+    404: 'no such public model or commit; a local, renamed or deleted model cannot be proven public',
+}
+
+
+def hub_repo_id(rel):
+    """(org, name) for a home-relative path that is exactly <hub>/models--<org>--<name>; else Refused."""
+    parts = rel.parts
+    pieces = parts[3].split('--') if len(parts) == 4 and parts[:3] == HUB_DIR else ()
+    if len(pieces) != 3 or pieces[0] != 'models' or not all(
+            HUB_NAME_PART.fullmatch(piece) and '..' not in piece for piece in pieces[1:]):
+        raise Refused('hub-model: path must be exactly ~/.cache/huggingface/hub/models--<org>--<name>')
+    return pieces[1], pieces[2]
+
+
+def kept_models():
+    """The org/name pairs on the tracked keep list, case-folded: a live service uses them."""
+    listed = Path(__file__).resolve().parent / 'lib/kept-models.txt'
+    return {line.partition('#')[0].strip().casefold() for line in listed.read_text().splitlines()} - {''}
+
+
+def hub_digest(dir_fd, name, info, algo, hashes):
+    """sha256 hex, or the git blob sha1 hex (sha1 of 'blob <size>\\0' + bytes), of the regular file name, which
+    must stay the file info describes. Read in large blocks, once per run per file and algorithm (hashes)."""
+    key = unlink_key(info), algo
+    if key in hashes:
+        return hashes[key]
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb', buffering=0) as handle:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'hub-model: {name} changed while it was read')
+        digest = hashlib.sha256() if algo == 'sha256' else hashlib.sha1(b'blob %d\0' % info.st_size)
+        while chunk := handle.read(HUB_HASH_BLOCK):
+            digest.update(chunk)
+        if unlink_key(os.fstat(fd)) != unlink_key(info):
+            raise Refused(f'hub-model: {name} changed while it was read')
+    hashes[key] = digest.hexdigest()
+    return hashes[key]
+
+
+def blob_algo(blob):
+    """The hub names a large (LFS) file's blob by its sha256 and a small file's by its git blob sha1."""
+    return 'sha256' if len(blob) == 64 else 'git-sha1'
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect (a renamed or moved model) is answered as the HTTP error it is, never followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def hub_listing_row(item, rows, where):
+    if not isinstance(item, dict) or not isinstance(item.get('path'), str) or not item['path']:
+        raise Refused(f'hub-model: {where} has a row with no path')
+    path, kind = item['path'], item.get('type')
+    if kind == 'directory':
+        return
+    if kind != 'file':
+        raise Refused(f'hub-model: {where} has a row of an unknown type ({path})')
+    size, oid, lfs, xet = item.get('size'), item.get('oid'), item.get('lfs'), item.get('xetHash')
+    if '*' * 64 in (xet, lfs.get('oid') if isinstance(lfs, dict) else None):
+        raise Refused(f'hub-model: {where} hides the hash of {path}, as it does for a gated model; a copy only a '
+                      'login can fetch again stays')
+    ok = (isinstance(size, int) and not isinstance(size, bool) and size >= 0
+          and isinstance(oid, str) and HUB_HEX40.fullmatch(oid) is not None)
+    if lfs is not None:
+        ok = ok and isinstance(lfs, dict) and isinstance(lfs.get('oid'), str) and bool(
+            HUB_HEX64.fullmatch(lfs['oid'])) and lfs.get('size') == size
+    if xet is not None:
+        ok = ok and isinstance(xet, str) and HUB_HEX64.fullmatch(xet) is not None
+    if not ok:
+        raise Refused(f'hub-model: {where} has a malformed file row ({path})')
+    if path in rows:
+        raise Refused(f'hub-model: {where} lists {path} twice')
+    rows[path] = {'blob': lfs['oid'] if lfs else oid, 'size': size, 'xet': xet, 'oid': oid,
+                  'lfs': lfs['oid'] if lfs else None}
+
+
+def hub_next_page(links, base, where):
+    """The next page's URL from the Link headers, or None. A next page this run cannot read refuses."""
+    for header in links:
+        for match in re.finditer(r'<([^>]*)>\s*;([^,]*)', header):
+            if re.search(r'(?:^|;)\s*rel\s*=\s*"?next"?\s*(?:;|$)', match.group(2)):
+                url = urllib.parse.urljoin(base, match.group(1))
+                if not url.startswith(base + '?'):
+                    raise Refused(f'hub-model: {where} has a next page that was not read (it points elsewhere)')
+                return url
+    return None
+
+
+def hub_open(url, where, ranged=False):
+    """(status, headers, body) of one GET with no token, cookie or login header and no redirect followed (a
+    3xx comes back as its status). ranged asks for the first byte only and reads no body. A network failure
+    refuses."""
+    opener = urllib.request.build_opener(_RefuseRedirect)
+    headers = {'Accept': '*/*' if ranged else 'application/json', 'User-Agent': 'golems-guarded-remove'}
+    if ranged:
+        headers['Range'] = 'bytes=0-0'
+    request = urllib.request.Request(url, method='GET', headers=headers)
+    try:
+        with opener.open(request, timeout=HUB_TIMEOUT) as response:
+            data = b'' if ranged else response.read(HUB_MAX_LISTING_BYTES + 1)
+            return response.status, response.headers, data
+    except urllib.error.HTTPError as error:
+        error.close()
+        return error.code, error.headers, b''
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+        reason = getattr(error, 'reason', None) or error
+        if isinstance(reason, ssl.SSLCertVerificationError) or isinstance(error, ssl.SSLCertVerificationError):
+            raise Refused(f'hub-model: cannot verify the TLS certificate of {where} with the Python at '
+                          f'{sys.executable} (its CA file is {ssl.get_default_verify_paths().cafile}); run the '
+                          'remover with Homebrew\'s /opt/homebrew/bin/python3') from None
+        raise Refused(f'hub-model: cannot read {where} ({reason or type(error).__name__}); nothing is proven '
+                      'public') from None
+
+
+def hub_json(url, where):
+    """The JSON body of a 200 answer. Any other answer refuses with what it means."""
+    status, headers, data = hub_open(url, where)
+    if status != 200:
+        hint = HUB_STATUS_HINTS.get(status, 'the answer proves nothing; try again later')
+        if 300 <= status < 400:
+            hint = 'the model moved or was renamed; name the folder of the model as it is now'
+        raise Refused(f'hub-model: {where} answered HTTP {status}: {hint}')
+    if len(data) > HUB_MAX_LISTING_BYTES:
+        raise Refused(f'hub-model: {where} is larger than {HUB_MAX_LISTING_BYTES} bytes a page')
+    try:
+        return json.loads(data), headers
+    except ValueError:
+        raise Refused(f'hub-model: {where} is not JSON') from None
+
+
+def hub_quote(part, safe=''):
+    return urllib.parse.quote(part, safe=safe)
+
+
+def hub_listing(org, name, commit, cache):
+    """{path: {'blob', 'size', 'xet', 'oid', 'lfs'}} for every file at exactly this commit, from the public tree
+    listing, read with no token or login header, every page followed. Any answer but a readable 200 refuses."""
+    if (org, name, commit) in cache:
+        return cache[org, name, commit]
+    base = f'{HUB_API}/api/models/{hub_quote(org)}/{hub_quote(name)}/tree/{commit}'
+    where = f'the public listing of {org}/{name} at {commit[:12]}'
+    url, rows, pages = base + '?recursive=true', {}, 0
+    while url is not None:
+        pages += 1
+        if pages > HUB_MAX_PAGES:
+            raise Refused(f'hub-model: {where} has more than {HUB_MAX_PAGES} pages; a next page was not read')
+        page, headers = hub_json(url, where)
+        if not isinstance(page, list):
+            raise Refused(f'hub-model: {where} is not a list of rows')
+        for item in page:
+            hub_listing_row(item, rows, where)
+        url = hub_next_page(headers.get_all('Link') or [], base, where)
+    cache[org, name, commit] = rows
+    return rows
+
+
+def hub_etag(headers, key):
+    """The value of an ETag-like header with any W/ prefix and quotes removed, or None."""
+    value = (headers.get(key) or '').strip()
+    value = value[2:] if value.startswith('W/') else value
+    return value.strip('"') or None
+
+
+def hub_full_size(status, headers):
+    """The whole file's size an answer states: the total of Content-Range (bytes a-b/total, or bytes */total
+    on a 416), or Content-Length on a 200. None when it states none."""
+    match = re.fullmatch(r'bytes (?:\d+-\d+|\*)/(\d+)', (headers.get('Content-Range') or '').strip())
+    if match and status in (206, 416):
+        return int(match.group(1))
+    length = (headers.get('Content-Length') or '').strip()
+    return int(length) if status == 200 and length.isdigit() else None
+
+
+def hub_download(org, name, commit, path, row):
+    """Prove anyone can fetch exactly this file at exactly this commit: a GET of its resolve URL for byte 0,
+    with no login header, redirects followed here (at most HUB_MAX_HOPS, https only, each Location required).
+    The hub's own first answer must name the commit (X-Repo-Commit) and the file's blob id (X-Linked-Etag, or
+    ETag when it serves the file itself); the last answer must be 200 or 206 and state the file's full size.
+    An empty file is settled by the hub's etag and a stated size of 0 (a 416 for byte 0 then is right)."""
+    where = f'the download of {path} at {commit[:12]}'
+    hub = urllib.parse.urlsplit(HUB_API)
+    url = f'{HUB_API}/{hub_quote(org)}/{hub_quote(name)}/resolve/{commit}/{hub_quote(path, safe="/")}'
+    for hop in range(HUB_MAX_HOPS + 1):
+        status, headers, _ = hub_open(url, where, ranged=True)
+        if hop == 0:
+            if status not in (200, 206, 301, 302, 303, 307, 308) and not (status == 416 and row['size'] == 0):
+                raise Refused(f'hub-model: {where} answered HTTP {status} with no login; a copy only a login can '
+                              'fetch again stays')
+            if (headers.get('X-Repo-Commit') or '').strip() != commit:
+                raise Refused(f'hub-model: {where} does not answer for commit {commit[:12]} (X-Repo-Commit)')
+            etag = hub_etag(headers, 'X-Linked-Etag') or hub_etag(headers, 'ETag')
+            if etag != row['blob']:
+                raise Refused(f'hub-model: {where} names another file (etag {etag}, the listing says '
+                              f'{row["blob"]})')
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get('Location')
+            if not location:
+                raise Refused(f'hub-model: {where} redirects ({status}) with no Location')
+            url = urllib.parse.urljoin(url, location.strip())
+            target = urllib.parse.urlsplit(url)
+            if target.scheme != 'https' and (target.scheme, target.netloc) != (hub.scheme, hub.netloc):
+                raise Refused(f'hub-model: {where} redirects to an address that is not https ({target.scheme})')
+            continue
+        if status not in (200, 206) and not (status == 416 and row['size'] == 0):
+            raise Refused(f'hub-model: {where} ends at HTTP {status} with no login; a copy only a login can fetch '
+                          'again stays')
+        size = hub_full_size(status, headers)
+        if size != row['size']:
+            raise Refused(f'hub-model: {where} ends at an answer that does not state {row["size"]} bytes (it '
+                          f'states {size}); a login page or another page proves nothing')
+        return
+    raise Refused(f'hub-model: {where} redirects more than {HUB_MAX_HOPS} times')
+
+
+def hub_access(org, name, commit, rows, cache):
+    """Anyone can download these files at exactly this commit, with no login: the revision says private,
+    gated and disabled are each exactly false (anything else, or missing, refuses), and each file (rows maps
+    path to its listing row) passes hub_download."""
+    where = f'the public page of {org}/{name} at {commit[:12]}'
+    if (org, name, commit) not in cache:
+        info, _ = hub_json(f'{HUB_API}/api/models/{hub_quote(org)}/{hub_quote(name)}/revision/{commit}', where)
+        if not isinstance(info, dict):
+            raise Refused(f'hub-model: {where} is not a JSON object')
+        for key in ('private', 'gated', 'disabled'):
+            if info.get(key) is not False:
+                raise Refused(f'hub-model: {org}/{name} is not downloadable by anyone ({key} is '
+                              f'{json.dumps(info.get(key))}, not false); a copy only a login can fetch again stays')
+        if info.get('sha', commit) != commit:
+            raise Refused(f'hub-model: {where} answers for another commit')
+        cache[org, name, commit] = set()
+    for path in sorted(set(rows) - cache[org, name, commit]):
+        hub_download(org, name, commit, path, rows[path])
+        cache[org, name, commit].add(path)
+
+
+def hub_tree_cache(raw, rel, rows):
+    """trees/<commit>.json, the client's copy of a listing: format_version 1 and only rows that match the public
+    listing for that commit by path, size, oid and (for a large file) sha256, size and xet hash. Every held row
+    is an object for a listed path; a key twice in any object refuses (a reader could take either copy)."""
+    def unique(pairs):
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise Refused(f'hub-model: {rel} holds a key twice in one object')
+        return dict(pairs)
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, UnicodeDecodeError):
+        raise Refused(f'hub-model: {rel} is not JSON') from None
+    if not isinstance(data, dict) or set(data) != {'format_version', 'files'} \
+            or type(data['format_version']) is not int or data['format_version'] != 1 \
+            or not isinstance(data['files'], dict):
+        raise Refused(f'hub-model: {rel} is not a format_version 1 tree cache')
+    for path, held in data['files'].items():
+        row = rows.get(path)
+        if row is None or not isinstance(held, dict):
+            raise Refused(f'hub-model: {rel} holds a row that does not match the public listing ({path})')
+        want = {'blob_id': row['oid'], 'size': row['size']}
+        if row['lfs']:
+            want.update(lfs_sha256=row['lfs'], lfs_size=row['size'], xet_hash=row['xet'])
+        if json.dumps(held, sort_keys=True) != json.dumps(want, sort_keys=True):  # true is not 1, 1.0 is not 1
+            raise Refused(f'hub-model: {rel} holds a row that does not match the public listing ({path})')
+
+
+def hub_shared_file(blobs_fd, shared, blob, root_dev, hashes):
+    """Bind and prove <hub>/blobs/<2 hex>/<shared>: a regular file whose content hashes to blob (the model's
+    name for it), plus its .lock and .refs when present. Never follows a link."""
+    label = f'shared file {shared[:12]} (blobs/{blob[:12]})'
+    try:
+        bucket = os.open(shared[:2], DIR_FLAGS, dir_fd=blobs_fd)
+    except FileNotFoundError:
+        raise Refused(f'hub-model: {label} is missing; the link dangles') from None
+    except OSError:
+        raise Refused(f'hub-model: the folder of {label} is not a plain folder') from None
+    try:
+        if os.fstat(bucket).st_dev != root_dev:
+            raise Refused(f'hub-model: the folder of {label} is on another device')
+        try:
+            info = os.stat(shared, dir_fd=bucket, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Refused(f'hub-model: {label} is missing; the link dangles') from None
+        if not stat.S_ISREG(info.st_mode) or info.st_dev != root_dev:
+            raise Refused(f'hub-model: {label} is not a regular file on the hub device')
+        if hub_digest(bucket, shared, info, blob_algo(blob), hashes) != blob:
+            raise Refused(f'hub-model: {label} differs by content from what the model names; '
+                          'it was changed after download')
+        sidecars = {}
+        for suffix in HUB_SIDECARS:
+            try:
+                side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(side.st_mode) or side.st_size > MAX_HUB_SIDECAR_BYTES or side.st_nlink != 1:
+                raise Refused(f'hub-model: unknown entry beside {label} ({shared[:12]}{suffix})')
+            data = read_regular(bucket, shared + suffix, side, MAX_HUB_SIDECAR_BYTES, stable=True)
+            if suffix == '.lock' and data:
+                raise Refused(f'hub-model: {shared[:12]}.lock is not empty')
+            if suffix == '.refs' and not (data == b'' or (data.endswith(b'\n') and all(
+                    HUB_REFS_LINE.fullmatch(line) for line in data[:-1].split(b'\n')))):
+                raise Refused(f'hub-model: {shared[:12]}.refs holds a line that is not <folder>/blobs/<name>')
+            sidecars[suffix] = unlink_key(side), side.st_blocks * 512
+    finally:
+        os.close(bucket)
+    return {'key': unlink_key(info), 'id': (info.st_dev, info.st_ino), 'nlink': info.st_nlink, 'size': info.st_size,
+            'bytes': info.st_blocks * 512 if info.st_nlink == 1 else 0, 'sidecars': sidecars,
+            'sidecar_bytes': sum(blocks for _, blocks in sidecars.values())}
+
+
+def hub_fits(row, blob, held):
+    """Why the listing row does not describe this blob, or None when it does."""
+    if row['blob'] != blob:
+        return 'the listing names another file at that path'
+    if row['size'] != held['size']:
+        return f'the listing says {row["size"]} bytes, the file has {held["size"]}'
+    if held['shared'] and row['xet'] != held['shared']:
+        return 'its shared file is not the one the listing names'
+    return None
+
+
+def inspect_hub_model(bound, home, cache):
+    """Prove every byte of a hub model folder public, read through the bound descriptors.
+
+    Every blob's content hashes to its own name (sha256 for a large file, git blob sha1 for a small one), a
+    shared one through its <hub>/blobs file. Every snapshot link is a relative link to a blob of this folder
+    and its path is a row of the public listing for exactly that snapshot's commit, naming that blob, its size
+    and its shared file. A blob no snapshot reaches must fit a row of a listed commit. refs, trees and
+    .no_exist hold only what the hub client writes there. Anything else refuses."""
+    org, name = hub_repo_id(bound.target.relative_to(home))
+    root_info, hashes = bound.info, cache['hash']
+    identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
+    blobs, links, commits, unlink_keys, seen, trees = {}, [], set(), {}, {}, {}
+    owned_ids = {(root_info.st_dev, root_info.st_ino)}  # the folder and every name in it: all of it goes
+    for rel, info, fd, entry_name in walk_fd(bound.root_fd):
+        identity.append(identity_row(rel, info))
+        owned_ids.add((info.st_dev, info.st_ino))
+        previous = seen.get((info.st_dev, info.st_ino), (info, 0))
+        seen[info.st_dev, info.st_ino] = (info, previous[1] + 1)
+        mode, parts = info.st_mode, rel.split('/')
+        is_dir, is_file, is_link = stat.S_ISDIR(mode), stat.S_ISREG(mode), stat.S_ISLNK(mode)
+        if not (is_dir or is_file or is_link):
+            raise Refused(f'contains a special file: {rel}')
+        if info.st_dev != root_info.st_dev:
+            raise Refused(f'contains a mount point: {rel}')
+        if fold(entry_name) == '.git':
+            raise Refused(f'contains Git metadata: {rel}')
+        if label := never_exempt(entry_name, not is_dir):
+            raise Refused(f'hub-model: contains {label} ({rel}); key and login names are never lifted')
+        unknown = f'hub-model: unknown entry ({rel})'
+        top = parts[0]
+        if len(parts) == 1:
+            if top not in HUB_TOP or not is_dir:
+                raise Refused(f'{unknown}; a model folder holds only the folders {", ".join(HUB_TOP)}')
+            continue
+        if is_file:
+            unlink_keys[rel] = unlink_key(info), None
+        if top == 'blobs':
+            if entry_name.endswith('.incomplete'):
+                raise Refused(f'hub-model: partial download ({rel}); finish or delete the download first')
+            if len(parts) != 2 or not (HUB_HEX40.fullmatch(entry_name) or HUB_HEX64.fullmatch(entry_name)):
+                raise Refused(unknown)
+            if is_file:
+                if hub_digest(fd, entry_name, info, blob_algo(entry_name), hashes) != entry_name:
+                    raise Refused(f'hub-model: content differs from its name ({rel}); it was changed after download')
+                blobs[entry_name] = {'size': info.st_size, 'shared': None}
+            elif is_link:
+                text = os.readlink(entry_name, dir_fd=fd)
+                match = HUB_SHARED_LINK.fullmatch(text)
+                if match is None or match.group(2)[:2] != match.group(1):
+                    raise Refused(f'hub-model: link leaves the hub or is not a shared-file link ({rel} -> {text})')
+                blobs[entry_name] = {'size': None, 'shared': match.group(2)}
+            else:
+                raise Refused(unknown)
+        elif top == 'snapshots':
+            if len(parts) == 2:
+                if not (is_dir and HUB_HEX40.fullmatch(entry_name)):
+                    raise Refused(f'{unknown}; snapshots holds only <commit> folders')
+                commits.add(entry_name)
+            elif is_link:
+                text = os.readlink(entry_name, dir_fd=fd)
+                prefix = '../' * (len(parts) - 1) + 'blobs/'
+                blob = text[len(prefix):] if text.startswith(prefix) else ''
+                if not (HUB_HEX40.fullmatch(blob) or HUB_HEX64.fullmatch(blob)):
+                    raise Refused(f'hub-model: link leaves the model folder ({rel} -> {text})')
+                links.append((parts[1], '/'.join(parts[2:]), blob, rel))
+            elif not is_dir:
+                raise Refused(f'{unknown}; a snapshot holds only links to downloaded blobs')
+        elif top == 'refs':
+            if label := deny_class(entry_name, (), info.st_size, is_file):
+                raise Refused(f'hub-model: contains {label} ({rel})')
+            if is_dir:
+                continue
+            if not is_file or info.st_size > MAX_HUB_REF_BYTES:
+                raise Refused(unknown)
+            data = read_regular(fd, entry_name, info, MAX_HUB_REF_BYTES, stable=True)
+            if not HUB_HEX40.fullmatch(data.decode('ascii', 'replace').strip()):
+                raise Refused(f'hub-model: {rel} does not hold a commit')
+        elif top == 'trees':
+            if (len(parts) != 2 or not is_file or not entry_name.endswith('.json')
+                    or not HUB_HEX40.fullmatch(entry_name[:-5]) or info.st_size > MAX_HUB_TREE_BYTES):
+                raise Refused(f'{unknown}; trees holds only <commit>.json files')
+            trees[entry_name[:-5]] = rel, read_regular(fd, entry_name, info, MAX_HUB_TREE_BYTES, stable=True)
+        else:  # .no_exist/<commit>/...: empty markers for files the hub said do not exist
+            if len(parts) == 2 and not (is_dir and HUB_HEX40.fullmatch(entry_name)):
+                raise Refused(f'{unknown}; .no_exist holds only <commit> folders')
+            if is_link or (is_file and info.st_size):
+                raise Refused(f'{unknown}; .no_exist holds only empty marker files')
+    for _, _, blob, rel in links:
+        if blob not in blobs:
+            raise Refused(f'hub-model: snapshot link to a missing blob ({rel})')
+    shared = {}
+    if any(held['shared'] for held in blobs.values()):
+        try:
+            blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=bound.parent_fd)
+        except OSError:
+            raise Refused('hub-model: the hub blobs folder is missing or is not a plain folder') from None
+        try:
+            if os.fstat(blobs_fd).st_dev != root_info.st_dev:
+                raise Refused('hub-model: the hub blobs folder is on another device')
+            for blob, held in sorted(blobs.items()):
+                if held['shared']:
+                    proof = shared.get(held['shared']) or hub_shared_file(blobs_fd, held['shared'], blob,
+                                                                          root_info.st_dev, hashes)
+                    shared[held['shared']] = proof
+                    held['size'] = proof['size']
+        finally:
+            os.close(blobs_fd)
+    for commit in sorted(commits | set(trees)):  # gated, private or disabled refuses before any listing row is read
+        hub_access(org, name, commit, {}, cache['access'])
+    listings = {commit: hub_listing(org, name, commit, cache['listing']) for commit in sorted(commits | set(trees))}
+    reached, downloads = set(), {}
+    for commit, path, blob, rel in links:
+        row = listings[commit].get(path)
+        if row is None:
+            raise Refused(f'hub-model: {path} is not in the public listing of {org}/{name} at {commit[:12]}; '
+                          'a local file (a fine-tune, an edit) cannot be proven public')
+        if why := hub_fits(row, blob, blobs[blob]):
+            raise Refused(f'hub-model: {rel} differs from the public listing: {why}')
+        reached.add(blob)
+        downloads.setdefault(commit, {})[path] = row
+    for blob in sorted(set(blobs) - reached):
+        fits = [(commit, path) for commit, rows in sorted(listings.items()) for path, row in sorted(rows.items())
+                if hub_fits(row, blob, blobs[blob]) is None]
+        if not fits:
+            raise Refused(f'hub-model: blobs/{blob} is reached by no snapshot and fits no row of a listed commit')
+        downloads.setdefault(fits[0][0], {})[fits[0][1]] = listings[fits[0][0]][fits[0][1]]
+    for commit, (rel, raw) in sorted(trees.items()):
+        hub_tree_cache(raw, rel, listings[commit])
+    for commit, rows in sorted(downloads.items()):
+        hub_access(org, name, commit, rows, cache['access'])
+    digest = sha256_bytes(canonical_json(identity))
+    if tree_identity(bound)[0] != digest:
+        raise Refused('hub-model: tree changed during verification')
+    confirm_root(bound)
+    size = root_info.st_blocks * 512 + sum(info.st_blocks * 512 for info, count in seen.values()
+                                           if stat.S_ISDIR(info.st_mode) or info.st_nlink <= count)
+    hub_info = os.fstat(bound.parent_fd)
+    proof = [sorted([c, p, b] for c, p, b, _ in links), sorted([b, h['size'], h['shared']] for b, h in blobs.items())]
+    return {'bytes': size, 'tree': digest, 'shared': shared, 'unlink_keys': unlink_keys, 'folder': bound.name,
+            'hub_id': (hub_info.st_dev, hub_info.st_ino), 'proof': proof, 'files': len(links), 'owned_ids': owned_ids,
+            'blobs': len(blobs), 'commits': sorted(commits)}
+
+
+def hub_shared_paths(hub, home):
+    """Every shared file of the row and its sidecars, as absolute paths, for the busy check."""
+    folder = home.joinpath(*HUB_DIR, 'blobs')
+    paths = []
+    for shared, proof in sorted(hub['shared'].items()):
+        paths.append(str(folder / shared[:2] / shared))
+        paths += [str(folder / shared[:2] / (shared + suffix)) for suffix in proof['sidecars']]
+    return paths
+
+
+def hub_busy(target, hub, home):
+    """The model folder and every shared file it links (going or staying) must be closed: a process that uses
+    this model through a shared file has that file open, not anything under the folder."""
+    unused(target)
+    paths = hub_shared_paths(hub, home)
+    try:
+        if paths:
+            check_lsof(['--', *paths])
+    except Busy:
+        raise Busy('hub-model: busy: a process has a shared file of this model open') from None
+
+
+def hub_link_hops(directory, text):
+    """lstat of every name the kernel passes resolving the link text read in directory (a path with no link in
+    it), name by name: each link met is spliced in (at most MAX_SYMLINK_HOPS), and '..' steps back from the
+    real folder reached, as the kernel does. Read only; stops where the chain leaves existing names."""
+    current, pending, hops = ('/' if text.startswith('/') else directory), text.split('/'), 0
+    while pending:
+        part = pending.pop(0)
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            current = os.path.dirname(current)
+            continue
+        path = os.path.join(current, part)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return
+        yield info
+        if not stat.S_ISLNK(info.st_mode):
+            current = path
+            continue
+        hops += 1
+        try:
+            link = os.readlink(path)
+        except OSError:
+            return
+        if hops > MAX_SYMLINK_HOPS:
+            return
+        current, pending = ('/' if link.startswith('/') else current), link.split('/') + pending
+
+
+def hub_scan(hub_fd, users, owned=None, hub_path=None):
+    """Add to users[(st_dev, st_ino)] every models--*, datasets--* or spaces--* folder under the hub with a link
+    that resolves (the kernel resolving it from the link's own folder) to that file. Links are never opened;
+    a link that resolves nowhere uses nothing. owned maps (st_dev, st_ino) of a row's folder and of every name in
+    it (folders, links, files) to that row's folder; a link from any other folder whose chain passes one is
+    returned as {owner folder: ['<folder>/<link>', ...]}: it would dangle once the row goes. hub_path is the
+    hub's real path (no link in it). A link to a shared file in the hub's blobs/ passes no owned name."""
+    count, into = 0, {}
+    for folder in sorted(os.listdir(hub_fd)):
+        if not fold(folder).startswith(HUB_USER_PREFIXES):
+            continue
+        info = os.stat(folder, dir_fd=hub_fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            raise Refused(f'hub folder {folder} is a symlink, so the folders that use a shared file cannot all be '
+                          'found')
+        if not stat.S_ISDIR(info.st_mode):
+            continue
+        fd = os.open(folder, DIR_FLAGS, dir_fd=hub_fd)
+        try:
+            for rel, entry, dir_fd, entry_name in walk_fd(fd):
+                count += 1
+                if count > MAX_HUB_SCAN_ENTRIES:
+                    raise Refused(f'the hub holds more than {MAX_HUB_SCAN_ENTRIES} entries to scan for users')
+                if not stat.S_ISLNK(entry.st_mode):
+                    continue
+                if owned:
+                    text = os.readlink(entry_name, dir_fd=dir_fd)
+                    for hop in hub_link_hops(os.path.join(hub_path, folder, os.path.dirname(rel)), text):
+                        owner = owned.get((hop.st_dev, hop.st_ino))
+                        if owner is not None and fold(owner) != fold(folder):
+                            into.setdefault(owner, []).append(f'{folder}/{rel}')
+                            break
+                try:
+                    reached = os.stat(entry_name, dir_fd=dir_fd)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as error:
+                    if error.errno == errno.ELOOP:
+                        continue
+                    raise Refused(f'cannot resolve the link {folder}/{rel}: {error.strerror}') from None
+                key = reached.st_dev, reached.st_ino
+                if key in users:
+                    users[key].add(folder)
+        finally:
+            os.close(fd)
+    return into
+
+
+def settle_hub_shares(results, entries, targets, hub_rows, home):
+    """Decide, after every row's own checks, which shared files go with which hub-model row.
+
+    A shared file goes only when no folder outside the manifest's hub-model targets links it and it has one
+    link (its own name). When several rows link it, it goes with the last of them, and only when all of them
+    are eligible. The row's bytes then count it and its .lock and .refs; proof_sha256 binds which files go,
+    so a change between preview and apply refuses the apply."""
+    if not hub_rows:
+        return
+    manifest = {fold(Path(targets[i]).name): i for i in targets if entries[i]['kind'] == 'hub-model'}
+    wanted = {proof['id'] for i in hub_rows for proof in results[i]['hub']['shared'].values()}
+    owned = {key: results[i]['hub']['folder'] for i in hub_rows for key in results[i]['hub']['owned_ids']}
+    try:
+        users = {key: set() for key in wanted}
+        hub_fd = open_root(home.joinpath(*HUB_DIR))
+        try:
+            into = hub_scan(hub_fd, users, owned, os.path.realpath(home.joinpath(*HUB_DIR)))
+        finally:
+            os.close(hub_fd)
+    except (Refused, OSError) as error:
+        why = str(error) if isinstance(error, Refused) else error.strerror
+        for i in hub_rows:
+            results[i].update(verdict='REFUSED', bytes=None, why=f'hub-model: cannot tell which folders use its '
+                                                                 f'files: {why}')
+        return
+    for i in list(hub_rows):
+        if links := into.get(results[i]['hub']['folder']):
+            results[i].update(verdict='REFUSED', bytes=None, why=f'hub-model: {listing(sorted(links), 3)} links into '
+                                                                 "this model's folder and would dangle")
+            hub_rows.remove(i)
+    for i in hub_rows:
+        result, hub = results[i], results[i]['hub']
+        own = fold(hub['folder'])
+        go, later, stay = {}, [], []
+        for shared, proof in sorted(hub['shared'].items()):
+            others = sorted(folder for folder in users[proof['id']] if fold(folder) != own)
+            outside = [folder for folder in others if fold(folder) not in manifest]
+            rows = sorted(manifest[fold(folder)] for folder in others if fold(folder) in manifest)
+            if proof['nlink'] > 1:
+                outside.append('another hard link')
+            outside += [f'row {j} (refused)' for j in rows if results[j].get('verdict') != 'ELIGIBLE']
+            if outside:
+                stay.append((shared, proof, outside))
+            elif rows and rows[-1] > i:
+                later.append(rows[-1])
+            else:
+                go[shared] = proof
+        hub['go'] = go
+        go_bytes = sum(proof['bytes'] + proof['sidecar_bytes'] for proof in go.values())
+        result['bytes'] = hub['bytes'] + go_bytes
+        result['proof_sha256'] = sha256_bytes(canonical_json(
+            [hub['proof'], sorted(go), sorted(shared for shared, _, _ in stay), later]))
+        commits = hub['commits']
+        why = [f'all checks passed: {count_of(hub["files"], "snapshot file", "snapshot files")} and '
+               f'{count_of(hub["blobs"], "blob", "blobs")} proven public by content against '
+               f'{count_of(len(commits), "listing", "listings")}'
+               + (f' ({", ".join(c[:12] for c in commits)})' if commits else '')
+               + ', every file downloadable with no login',
+               f'{count_of(len(go), "shared file", "shared files")} ({go_bytes} bytes) go with this row']
+        if later:
+            why.append(f'{count_of(len(later), "shared file", "shared files")} go with row {max(later)}')
+        if stay:
+            kept = sum(proof['bytes'] for _, proof, _ in stay)
+            names = sorted({user for _, _, users_of in stay for user in users_of})
+            why.append(f'{count_of(len(stay), "shared file", "shared files")} ({kept} bytes) stay, used by '
+                       f'{listing(names)}')
+        result['why'] = '; '.join(why)
+
+
+def remove_hub_model(entry, home, plan, hub):
+    """Busy check, the bound folder against the preview, the folder's removal, then its shared files."""
+    if hub is None:
+        raise Refused('hub-model: the proof did not run in this apply; nothing removed')
+    target = validate_entry(entry, home)
+    hub_busy(target, hub, home)
+    with check_path(target, home) as bound:
+        if bound.root_id() != plan.get('root'):
+            raise Refused('the directory at the path is not the one previewed')
+        if check_eval_ruling(entry, bound) != plan.get('ruling_sha256'):
+            raise Refused('hub-model: ruling_file changed since the preview')
+        hub_info = os.fstat(bound.parent_fd)
+        if (hub_info.st_dev, hub_info.st_ino) != hub['hub_id']:
+            raise Refused('hub-model: the hub folder is not the one checked; nothing removed')
+        digest, ids = tree_identity(bound)
+        if digest != plan['tree_sha256']:
+            raise Refused('tree changed right before deletion')
+        keys = hub['unlink_keys']  # a regular file the proof did not read gets None, which no stat matches
+        ids = {rel: ident + (keys.get(rel),) if ident[2] == stat.S_IFREG else ident for rel, ident in ids.items()}
+        remove_bound(bound, ids)
+        return remove_hub_shared(bound.parent_fd, hub)
+
+
+def remove_hub_shared(hub_fd, hub):
+    """Unlink each shared file planned to go (and its .lock and .refs) through held descriptors, after one more
+    scan for users: a folder that started to link it, a new hard link or a rewrite since the proof keeps it.
+    Returns a note for the receipt."""
+    go = hub.get('go') or {}
+    if not go:
+        return ''
+    users = {proof['id']: set() for proof in go.values()}
+    hub_scan(hub_fd, users)
+    kept, removed = [], 0
+    blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=hub_fd)
+    try:
+        for shared, proof in sorted(go.items()):
+            if users[proof['id']]:
+                kept.append(f'{shared[:12]} (now used by {listing(sorted(users[proof["id"]]))})')
+                continue
+            bucket = os.open(shared[:2], DIR_FLAGS, dir_fd=blobs_fd)
+            try:
+                try:
+                    now = os.stat(shared, dir_fd=bucket, follow_symlinks=False)
+                except FileNotFoundError:
+                    kept.append(f'{shared[:12]} (already gone)')
+                    continue
+                if unlink_key(now) != proof['key']:
+                    kept.append(f'{shared[:12]} (changed or linked again since its proof)')
+                    continue
+                os.unlink(shared, dir_fd=bucket)
+                removed += 1
+                for suffix, (key, _) in proof['sidecars'].items():
+                    try:
+                        side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if unlink_key(side) == key:
+                        os.unlink(shared + suffix, dir_fd=bucket)
+            finally:
+                os.close(bucket)
+    finally:
+        os.close(blobs_fd)
+    note = f'; {count_of(removed, "shared file", "shared files")} removed'
+    return note + (f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}' if kept else '')
 
 
 # ---------------------------------------------------------------- receipts
@@ -3884,8 +4641,8 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'))
-                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
+                note = remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'), result.get('hub'))
+                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
                 Receipts.write(log, row('apply', entry, result, preview_id))
