@@ -162,7 +162,7 @@ On golems the review check refuses a reviewer from the implementer's vendor. The
 1. The first line of a PR conversation comment by an owner or collaborator. Name the refusal's category in one word and never quote its text:
 
    `Vendor-refusal: pr=<N> vendor=<vendor> category=<word>`
-2. One line in the PR body, below Loop-record, once the owner or orc has allowed it for this PR:
+2. One visible line in the PR body (not in a code fence or HTML comment), below Loop-record, once the owner or orc has allowed it for this PR:
 
    `Same-vendor-allowance: pr=<N> allowed-by=<owner|orc> evidence=<link to that comment> reason=<text>`
 

@@ -3,6 +3,23 @@
 import { pathToFileURL } from 'node:url';
 import { existsSync, realpathSync } from 'node:fs';
 
+// Drop HTML comments and fenced code so an unfilled template or a quoted example never passes.
+// Shared from here because ratchet.yml copies only this file beside review-head.mjs.
+export function visibleText(markdown) {
+  const out = [];
+  let fence = null;
+  for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/\r\n?/g, '\n').split('\n')) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (fence) {
+      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !line.slice(marker[0].length).trim()) fence = null;
+      continue;
+    }
+    if (marker) { fence = marker[1]; continue; }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 export function parseRecord(body) {
   const lines = body.split(/\r?\n/).filter(line => /^Loop-record:/.test(line));
   const token = '[A-Za-z0-9][A-Za-z0-9._+-]*';

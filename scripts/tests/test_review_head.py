@@ -207,6 +207,8 @@ class ReviewHead(unittest.TestCase):
         self.allowed(association='COLLABORATOR')
         self.allowed(allowance=ALLOWANCE.replace('=orc', '=owner'))
         self.allowed(REFUSAL + '\n\nThe other vendor refused.', self.verdict())
+        self.allowed(allowance=ALLOWANCE.replace('codex refused', 'none of the text was read: codex refused'))
+        self.allowed(allowance=f'```\n{ALLOWANCE}\n```\n<!-- {ALLOWANCE} -->\n{ALLOWANCE}')
 
     def test_allowance_line(self):
         for name, allowance, error in [
@@ -218,8 +220,10 @@ class ReviewHead(unittest.TestCase):
             ('another approver', ALLOWANCE.replace('=orc', '=lead'), 'Write the Same-vendor'),
             ('empty reason', ALLOWANCE.split('codex refused')[0], 'real reason'),
             ('template reason', ALLOWANCE.replace('codex refused the diff', '<text>'), 'real reason'),
-            ('TODO reason', ALLOWANCE.replace('codex refused the diff', 'TODO'), 'real reason'),
-            ('TBD reason', ALLOWANCE.replace('codex refused the diff', 'tbd'), 'real reason'),
+            *[(f'reason {word}', ALLOWANCE.replace('codex refused the diff', word), 'real reason') for word in
+              ('placeholder', 'Placeholder', 'TODO', 'tbd', 'reason', 'text', 'None', 'N/A', '...', '[why]')],
+            *[(f'hidden by {start!r}', f'{start}\n{ALLOWANCE}\n{end}', 'shares') for start, end in
+              (('```', '```'), ('~~~text', '~~~'), ('<!--', '-->'), ('```', ''), ('<!--', ''))],
             ('no evidence', ALLOWANCE.replace(f'evidence={PULL}/1#issuecomment-100 ', ''), 'Write the Same-vendor'),
             ('evidence on another PR', ALLOWANCE.replace('pull/1#', 'pull/2#'), 'comment on this PR'),
             ('all of another PR', ALLOWANCE.replace('pull/1#', 'pull/2#').replace('pr=1', 'pr=2'), 'comment on this PR'),
@@ -255,12 +259,15 @@ class ReviewHead(unittest.TestCase):
         self.allowed(REFUSAL, approval, error='diff changed')
 
     def test_allowance_without_readable_comments(self):
-        body = f'{SAME_VENDOR}\n{ALLOWANCE}'
-        for comments in (None, {}):
-            result = subprocess.run(['node', str(ROOT / 'scripts/ci/review-head.mjs')], cwd=self.repo, env=self.env,
-                                    text=True, capture_output=True, input=json.dumps(dict(body=body, comments=comments)))
-            self.assertEqual((result.returncode, result.stderr.strip()),
-                             (1, 'Could not read all PR comments, so restore comment access and retry.'))
+        # Call the function itself: the command line turns any thrown error into the same sentence.
+        code = ('import(process.argv[1]).then(({ reviewHead }) => '
+                'console.log(reviewHead(JSON.parse(process.argv[2]), () => null)))')
+        for comments in (None, {}, 'text'):
+            data = json.dumps(dict(body=f'{SAME_VENDOR}\n{ALLOWANCE}', comments=comments))
+            result = subprocess.run(['node', '-e', code, (ROOT / 'scripts/ci/review-head.mjs').as_uri(), data],
+                                    cwd=self.repo, env=self.env, text=True, capture_output=True)
+            self.assertEqual(result.stdout.strip(), 'Could not read all PR comments, so restore comment access and retry.',
+                             result.stderr)
 
     def test_allowance_unneeded_for_another_vendor(self):
         for line in (ALLOWANCE, ALLOWANCE.replace('pr=1', 'pr=2'), 'Same-vendor-allowance: nonsense'):

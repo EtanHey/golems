@@ -5,7 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseRecord } from './pr-loop-record.mjs';
+import { parseRecord, visibleText } from './pr-loop-record.mjs';
 
 function vendor(name) {
   const id = name.split('/')[0].toLowerCase();
@@ -31,18 +31,21 @@ function parseComment(body) {
 
 const allowance = /^Same-vendor-allowance: pr=([1-9]\d*) allowed-by=(?:owner|orc) evidence=(\S+) reason=(.*)$/;
 const refusal = /^Vendor-refusal: pr=([1-9]\d*) vendor=([\w-]+) category=[\w-]+$/;
+const placeholders = ['', 'placeholder', 'todo', 'tbd', 'reason', 'text', 'none', 'n/a'];
 
 // A same-vendor review needs one allowance line for this PR, linked to the other vendor's refusal
 // of this PR's diff. Return a corrective sentence, or null when the allowance holds.
 // It cannot prove who allowed it (see the header).
 function allowanceProblem(body, comments, implementer) {
-  const lines = body.split(/\r?\n/).filter(line => line.startsWith('Same-vendor-allowance:'));
+  const lines = visibleText(body).split('\n').filter(line => line.startsWith('Same-vendor-allowance:'));
   if (!lines.length) return 'The reviewer shares the implementer’s vendor, so route an independent review.';
   if (lines.length > 1) return 'Keep exactly one Same-vendor-allowance line in the PR body.';
   const match = allowance.exec(lines[0].trimEnd());
   if (!match) return 'Write the Same-vendor-allowance line as pr=<N> allowed-by=<owner|orc> evidence=<URL> reason=<text>.';
-  const [, pr, evidence, reason] = match;
-  if (!reason.trim() || /^\s*(?:<.*>$|(?:TODO|TBD)\b)/i.test(reason)) return 'Give a real reason on the Same-vendor-allowance line.';
+  const [, pr, evidence] = match;
+  const reason = match[3].trim();
+  if (placeholders.includes(reason.toLowerCase()) || /^(?:<.*>|\[.*\]|\.+)$/.test(reason))
+    return 'Give a real reason on the Same-vendor-allowance line.';
   // Both callers fetch this PR's comments only, so a link found among them names this PR.
   const comment = comments.find(entry => entry?.html_url === evidence);
   if (!comment) return 'Link the Same-vendor-allowance evidence to a Vendor-refusal comment on this PR.';
@@ -71,11 +74,11 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
   const implementer = record.vendor === 'automation' ? 'automation' : vendor(record.vendor);
   const reviewerVendor = vendor(reviewer);
   if (!implementer || !reviewerVendor) return 'Unknown vendor in Loop-record, so use a recognized implementer and reviewer.';
+  if (!Array.isArray(comments)) return unreadable;
   if (implementer === reviewerVendor) {
     const problem = allowanceProblem(body, comments, implementer);
     if (problem) return problem;
   }
-  if (!Array.isArray(comments)) return unreadable;
   const history = [];
   for (const comment of comments) {
     if (typeof comment?.body !== 'string' || typeof comment.author_association !== 'string' ||
