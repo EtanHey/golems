@@ -208,6 +208,12 @@ class ReviewHead(unittest.TestCase):
         self.allowed(allowance=ALLOWANCE.replace('=orc', '=owner'))
         self.allowed(REFUSAL + '\n\nThe other vendor refused.', self.verdict())
         self.allowed(allowance=ALLOWANCE.replace('codex refused', 'none of the text was read: codex refused'))
+        for reason in ('codex refused it, not a TODO', 'todos app diff refused by codex', 'text filter refused the diff'):
+            self.allowed(allowance=ALLOWANCE.replace('codex refused the diff', reason))
+        for before in ('Write `<!--` first.', 'Write ``a ` <!--`` first.', r'Write \<!-- first.', '<!-- one line -->',
+                       '<!--\n```\n-->', '```\n<!--\n```', '~~~\n```\n~~~'):
+            with self.subTest(before):
+                self.allowed(allowance=f'{before}\n{ALLOWANCE}')
         self.allowed(allowance=f'```\n{ALLOWANCE}\n```\n<!-- {ALLOWANCE} -->\n{ALLOWANCE}')
 
     def test_allowance_line(self):
@@ -221,9 +227,16 @@ class ReviewHead(unittest.TestCase):
             ('empty reason', ALLOWANCE.split('codex refused')[0], 'real reason'),
             ('template reason', ALLOWANCE.replace('codex refused the diff', '<text>'), 'real reason'),
             *[(f'reason {word}', ALLOWANCE.replace('codex refused the diff', word), 'real reason') for word in
-              ('placeholder', 'Placeholder', 'TODO', 'tbd', 'reason', 'text', 'None', 'N/A', '...', '[why]')],
+              ('placeholder', 'Placeholder', 'TODO', 'tbd', 'reason', 'text', 'None', 'N/A', '...', '[why]',
+               'TODO fill this in', 'todo: later', 'TBD, ask the lead', 'tbd-later')],
             *[(f'hidden by {start!r}', f'{start}\n{ALLOWANCE}\n{end}', 'shares') for start, end in
-              (('```', '```'), ('~~~text', '~~~'), ('<!--', '-->'), ('```', ''), ('<!--', ''))],
+              (('```', '```'), ('~~~text', '~~~'), ('<!--', '-->'), ('```', ''), ('<!--', ''),
+               # Comment marks inside a fence are text, and so are fence marks inside a comment.
+               ('```\n<!--\n```\n-->\n```', '```'), ('<!--\n```\n', '```\n-->'),
+               ('```a```\n```', '```'), ('<!-->\n```\n-->', '```'),
+               # Unclear: the comment starts inside a line or an open code span, so the rest is not visible.
+               ('text <!--\n```\n-->', '```'), ('    <!--\n```\n-->', '```'),
+               ('`a\n` <!-- `', '-->'), (r'\` <!-- \`', '-->'))],
             ('no evidence', ALLOWANCE.replace(f'evidence={PULL}/1#issuecomment-100 ', ''), 'Write the Same-vendor'),
             ('evidence on another PR', ALLOWANCE.replace('pull/1#', 'pull/2#'), 'comment on this PR'),
             ('all of another PR', ALLOWANCE.replace('pull/1#', 'pull/2#').replace('pr=1', 'pr=2'), 'comment on this PR'),

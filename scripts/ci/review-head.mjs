@@ -31,7 +31,7 @@ function parseComment(body) {
 
 const allowance = /^Same-vendor-allowance: pr=([1-9]\d*) allowed-by=(?:owner|orc) evidence=(\S+) reason=(.*)$/;
 const refusal = /^Vendor-refusal: pr=([1-9]\d*) vendor=([\w-]+) category=[\w-]+$/;
-const placeholders = ['', 'placeholder', 'todo', 'tbd', 'reason', 'text', 'none', 'n/a'];
+const placeholders = ['', 'placeholder', 'reason', 'text', 'none', 'n/a'];
 
 // A same-vendor review needs one allowance line for this PR, linked to the other vendor's refusal
 // of this PR's diff. Return a corrective sentence, or null when the allowance holds.
@@ -44,7 +44,7 @@ function allowanceProblem(body, comments, implementer) {
   if (!match) return 'Write the Same-vendor-allowance line as pr=<N> allowed-by=<owner|orc> evidence=<URL> reason=<text>.';
   const [, pr, evidence] = match;
   const reason = match[3].trim();
-  if (placeholders.includes(reason.toLowerCase()) || /^(?:<.*>|\[.*\]|\.+)$/.test(reason))
+  if (placeholders.includes(reason.toLowerCase()) || /^(?:<.*>|\[.*\]|\.+)$|^(?:todo|tbd)(?![a-z\d])/i.test(reason))
     return 'Give a real reason on the Same-vendor-allowance line.';
   // Both callers fetch this PR's comments only, so a link found among them names this PR.
   const comment = comments.find(entry => entry?.html_url === evidence);
