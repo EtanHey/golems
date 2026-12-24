@@ -296,16 +296,21 @@ function saveCopy(c, kind, expected) {
  *   reprogram.pending  the exchange has not settled; rollback uses it (a crash left it, or the old app is displaced)
  *   reprogram.backup   the exchange succeeded; an ordinary backup
  *   reprogram.failed   the old app is back; kept for a human, never chosen by rollback
- * The plist is written last, so a pending plist always has its complete archive.
+ * Archive and plist are written and synced first, the plist as `reprogram.writing`, which rollback never selects; the
+ * rename to pending comes last. So a pending plist is always complete, and so is its archive.
  */
 function savePending(c, expected) {
-  const plist = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.reprogram.pending.plist`);
+  const plist = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}${PENDING}`);
+  const writing = settledName(plist, 'writing');
   try {
     archiveApp(c.app, appArchive(plist));
-    writePrivate(plist, expected);
+    const fd = openSync(appArchive(plist), 'r');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    writePrivate(writing, expected);
     if (!readFileSync(c.plist).equals(expected)) throw conflict(`${c.plist} changed since it was checked; the newer file was left in place and nothing was replaced`);
+    renameSync(writing, plist);
   } catch (error) {
-    for (const file of [plist, appArchive(plist)]) if (lstatOrUndefined(file)) unlinkSync(file);
+    for (const file of [writing, appArchive(plist)]) if (lstatOrUndefined(file)) unlinkSync(file);
     throw error;
   }
   return plist;
@@ -350,6 +355,7 @@ function swapAndReload(c, next, restore, log, bundle) {
       bundle.publish();
       // Last look before the job starts (or is left as it is): a writer during the exchange must not decide what runs.
       if (!readFileSync(c.plist).equals(nextBytes)) throw Error(`${c.plist} changed while the app was exchanged`);
+      bundle.checkProgram();
     }
     if (!wasLoaded) { log(`${c.job.label} was not loaded; ${bundle ? 'app' : 'plist'} replaced, left unloaded`); return; }
     if (!bootstrap(c)) throw Error(`bootstrap failed for ${c.job.label}`);
@@ -402,6 +408,11 @@ function bundleSwap(c, app, staged) {
       renameSync(staged, app); placed = true;
       if (!verifiedJobApp(app, c.id, c.host)) throw Error(`${app} does not verify after the swap`);
       command(c.lsregister, ['-f', app]);
+    },
+    /** The target was checked before the exchange, but it is a path: it may lead somewhere else by now. */
+    checkProgram() {
+      const why = whyNotStartable(c, readAppInfo(app).program, [app, held]);
+      if (why) throw Error(`the program changed while the app was exchanged: ${why}`);
     },
     restore() {
       if (placed) { renameSync(app, staged); placed = false; }
@@ -687,18 +698,29 @@ function relocateLocked(c, options, log) {
   return state;
 }
 
-/** The program a reprogrammed app may start: a real executable, spelled exactly as recorded, never a job app itself. */
+/**
+ * Why this job's app must not start `program`, or undefined if it may: it has to be an existing executable file,
+ * outside the jobs app folders, and not the launcher of any of `apps` (this job's bundles; a missing one is skipped).
+ * The one rule for a new target, an archived one, and either of them again right before the job starts.
+ */
+function whyNotStartable(c, program, apps) {
+  if (!isExecutableFile(program)) return `${program} is not an existing executable file on this host`;
+  const real = realpathSync(program);
+  const folders = [c.appsDir, ...c.formerAppsDirs].flatMap(dir => [dir, canonical(dir)]).map(dir => dir.toLowerCase() + path.sep);
+  if ([program, real].some(file => folders.some(dir => file.toLowerCase().startsWith(dir)))) return `${program} is inside a jobs app folder (a launcher would start a launcher)`;
+  // A hard link has neither the launcher's path nor a symlink to follow: only the file itself gives it away.
+  const target = lstatSync(real, { bigint: true });
+  for (const app of apps) {
+    const launcher = lstatSync(path.join(app, LAUNCHER_TAIL.slice(1)), { bigint: true, throwIfNoEntry: false });
+    if (launcher && target.dev === launcher.dev && target.ino === launcher.ino) return `${program} is a hard link to this job's own launcher`;
+  }
+  return undefined;
+}
 function assertReprogramTarget(c, program) {
   // The builder records path.resolve(program): anything it would respell is refused, so the record is the path given.
   if (!path.isAbsolute(program) || path.resolve(program) !== program || /[\x00-\x1f]/.test(program)) throw Error(`--reprogram needs a plain absolute path (no .., no // or trailing slash, no control characters): ${program}`);
-  if (!isExecutableFile(program)) throw Error(`${program} is not an existing executable file on this host; nothing changed`);
-  const folders = [c.appsDir, ...c.formerAppsDirs].flatMap(dir => [dir, canonical(dir)]).map(dir => dir.toLowerCase() + path.sep);
-  for (const file of [program, realpathSync(program)]) {
-    if (folders.some(dir => file.toLowerCase().startsWith(dir))) throw Error(`${program} is inside a jobs app folder (a launcher would start a launcher); nothing changed`);
-  }
-  // A hard link has neither the launcher's path nor a symlink to follow: only the file itself gives it away.
-  const [target, launcher] = [realpathSync(program), c.launcher].map(file => lstatSync(file, { bigint: true }));
-  if (target.dev === launcher.dev && target.ino === launcher.ino) throw Error(`${program} is a hard link to this job's own launcher; nothing changed`);
+  const why = whyNotStartable(c, program, [c.app]);
+  if (why) throw Error(`${why}; nothing changed`);
 }
 /**
  * Change the program an adopted job's app starts. The program is compiled into the signed launcher, so this builds a
@@ -804,10 +826,10 @@ function rollbackLocked(c, options, log) {
       catch { return false; }
     })();
     const program = fits ? readAppInfo(archived).program : undefined;
-    const runnable = !reprogrammed || !fits || isExecutableFile(program);
-    if (!fits || !runnable || options['dry-run']) removeTree(restore.staging);
+    const why = reprogrammed && fits ? whyNotStartable(c, program, [oldApp, archived]) : undefined;
+    if (!fits || why || options['dry-run']) removeTree(restore.staging);
     if (!fits) throw Error(`${restore.archive} does not hold a complete, signed ${c.id} for host ${c.host}; nothing changed`);
-    if (!runnable) throw Error(`${restore.archive} starts ${program}, which is not an existing executable file; nothing changed`);
+    if (why) throw Error(`the app in ${restore.archive} must not be started: ${why}; nothing changed`);
     if (reprogrammed) log(`program: ${verifiedJobApp(oldApp, c.id) ? readAppInfo(oldApp).program : 'none (the app is missing or incomplete)'} -> ${program}`);
   } else if (!oldApp) {
     try { accessSync(target, constants.X_OK); } catch { throw Error(`${newest} runs ${target}, which is not an executable file; nothing changed`); }

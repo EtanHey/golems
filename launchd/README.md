@@ -286,10 +286,15 @@ is never rewritten. Two failures leave the job stopped, with that in the message
 The old app and the plist are saved first in the backups folder, as
 `<label>.<stamp>.reprogram.app.zip` and `<label>.<stamp>.reprogram.<state>.plist`.
 The state is `pending` until the exchange settles, then `backup` if it succeeded,
-or `failed` if the old app came back. `--rollback` never chooses a `failed` pair.
+or `failed` if the old app came back. `--rollback` never chooses a `failed` pair,
+nor a `writing` one, which a crash during the save can leave (delete it by hand).
 
 `--rollback` afterwards restores the app saved by the newest reprogram. It prints
-both programs, and refuses if the archive is missing or the old program is gone.
+both programs, and refuses if the archive is missing. The old program must pass the
+same rules as a new one: an existing executable file, outside the jobs app folders,
+and not this job's own launcher. Both directions check the program again after the
+exchange, just before the job is started or left unloaded. If it fails, the exchange
+is undone.
 The replaced app, if there was one, is archived beside the replaced plist.
 Rollback keeps the load state it finds, says which it is, and prints the
 `launchctl bootstrap` command if the job is not loaded.

@@ -509,7 +509,13 @@ test('rollback after a reprogram refuses a missing archive or a program that is 
   refused(/app archive .* is missing; nothing changed/);
   renameSync(`${archive}.aside`, archive);
   renameSync(t.program, `${t.program}.aside`);
-  refused(/starts .*job program, which is not an existing executable file; nothing changed/);
+  refused(/job program.* is not an existing executable file.*; nothing changed/);
+  // Round 2 of #1773: the old path is back, but it leads to the installed launcher, which would start itself.
+  symlinkSync(t.launcher, t.program);
+  refused(/must not be started: .*job program is inside a jobs app folder .*nothing changed/);
+  unlinkSync(t.program); linkSync(t.launcher, t.program);
+  refused(/must not be started: .*job program is a hard link to this job's own launcher; nothing changed/);
+  unlinkSync(t.program);
   renameSync(`${t.program}.aside`, t.program);
   // A crash between the two renames leaves no app in place.
   cleanup(t.app);
@@ -627,6 +633,71 @@ test('rollback after a crash in a reprogram finds the pending pair, says so, use
     assert.equal(t.run(['--rollback']).status, 0);
     assert.equal(t.recorded(), t.program, `${name}: a second rollback goes further back`);
   }
+});
+
+/**
+ * Point `program` at a launcher during the run: `how` is symlinkSync or linkSync, `when` is 'saved' (the plist copy is
+ * opened, so the plan has passed and the exchange has not begun) or 'placed' (the staged app has just taken its place).
+ */
+const redirect = (t, program, how, when) => preload(t, 'redirect', `const [open, rename] = [fs.openSync, fs.renameSync];
+const swap = () => { fs.unlinkSync(${JSON.stringify(program)}); fs.${how}(${JSON.stringify(t.launcher)}, ${JSON.stringify(program)}); };
+let done = false;
+fs.openSync = (file, ...rest) => { if ('${when}' === 'saved' && !done && /\\.(?:reprogram\\.(?:pending|writing)|replaced)\\.plist$/.test(file)) { done = true; swap(); } return open(file, ...rest); };
+fs.renameSync = (a, b) => { rename(a, b); if ('${when}' === 'placed' && !done && /\\.(?:reprogram|restore)-[0-9a-f]+\\/Example Adopt\\.app$/.test(a)) { done = true; swap(); } };`);
+const redirects = [
+  ['symlinkSync', 'saved', /inside a jobs app folder/],
+  ['linkSync', 'saved', /hard link to this job's own launcher/], // the old launcher, held aside after the exchange
+  ['linkSync', 'placed', /hard link to this job's own launcher/], // the new launcher, in place
+];
+
+test('reprogram: a program redirected to a launcher during the run is caught before the job starts, and the old app comes back', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [i, [how, when, reason]] of redirects.entries()) {
+    const t = adoptedJob();
+    if (i === 0) t.unload();
+    const [app, before] = [snapshot(t.app), bootstraps(t)];
+    const r = t.reprogram(t.other, [], redirect(t, t.other, how, when));
+    assert.equal(r.status, 1, `${how} ${when}: ${r.stdout}`);
+    assert.match(r.stderr, /the program changed while the app was exchanged/);
+    assert.match(r.stderr, reason);
+    assert.match(r.stderr, i === 0 ? /restored; the job was not loaded and stays unloaded/ : /previous app and definition restored and reloaded/);
+    assert.deepEqual(snapshot(t.app), app, 'the old app, byte for byte');
+    assert.equal(t.isLoaded(), i !== 0);
+    assert.equal(bootstraps(t) - before, i === 0 ? 0 : 1, 'only the old app is started');
+    assert.deepEqual([pairs(t, 'pending'), pairs(t, 'failed'), pairs(t, 'backup')], [0, 1, 0]);
+  }
+});
+
+test('rollback after a reprogram: an old program redirected to a launcher during the run is caught, and the new app stays', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [how, when, reason] of redirects) {
+    const t = adoptedJob();
+    assert.equal(t.reprogram(t.other).status, 0);
+    const [app, before] = [snapshot(t.app), bootstraps(t)];
+    const r = t.run(['--rollback'], redirect(t, t.program, how, when));
+    assert.equal(r.status, 1, `${how} ${when}: ${r.stdout}`);
+    assert.match(r.stderr, /the program changed while the app was exchanged/);
+    assert.match(r.stderr, reason);
+    assert.deepEqual(snapshot(t.app), app);
+    assert.ok(t.isLoaded());
+    assert.equal(bootstraps(t) - before, 1, 'only the app that was there is started');
+  }
+});
+
+test('rollback after a reprogram killed while saving its plist ignores the empty file and uses the earlier backup', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = adoptedJob();
+  const third = path.join(t.home, 'bin/third'); writeFileSync(third, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.equal(t.reprogram(t.other).status, 0);
+  const crashed = t.reprogram(third, [], preload(t, 'crash-open', `const open = fs.openSync;
+fs.openSync = (file, ...rest) => { const fd = open(file, ...rest); if (/\\.reprogram\\.(?:pending|writing)\\.plist$/.test(file)) process.kill(process.pid, 'SIGKILL'); return fd; };`));
+  assert.equal(crashed.signal, 'SIGKILL');
+  const left = readdirSync(t.backups).filter(f => /\.reprogram\.(?:pending|writing)\.plist$/.test(f));
+  assert.equal(left.length, 1);
+  assert.equal(lstatSync(path.join(t.backups, left[0])).size, 0, 'the empty leftover');
+  unlinkSync(path.join(t.backups, `${LABEL}.lock`));
+  const back = t.run(['--rollback']);
+  assert.equal(back.status, 0, back.stderr);
+  assert.doesNotMatch(back.stdout, /did not finish/);
+  assert.equal(t.recorded(), t.program);
+  assert.ok(t.isLoaded());
 });
 
 test('reprogram refuses a hard link to the installed launcher', { skip: nativeReason, timeout: 60000 }, () => {
