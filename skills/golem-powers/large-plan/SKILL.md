@@ -48,6 +48,7 @@ Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agen
    - Pass the plan and `collab.md` by absolute path. Keep each `taskId`, accepted brief path and artifact destination in the plan. A brief without an accepted task is `not-dispatched`.
    - Accepted, queued, submitted, read and acted-on are different states; record which one the receipt proves, with its message/run ID. Unknown stays unknown. A successful return or queued text proves neither submission nor acknowledgement; advance only on the state the dependency needs.
    - With a collab, every brief says `Report to <collab path>, not to the lead thread, then end your task.`
+   - A child that edits gets `isolation: "worktree"`, made from your committed HEAD. A worktree made by hand follows the [worktree launch guard](../agent-routing/references/worktree-launch.md).
    - Work for the other Mac dispatches directly with `environmentId`: [cross-machine.md](../agent-routing/references/cross-machine.md).
 2. **Wait:** the completion notification is the liveness guard (canon #7), so end the turn.
    - With a collab, the lead's one name waiter also watches it for lines addressed to the lead. It is for awareness only: dispatch the next step on the child's completion wake, never from a waiter-woken turn, where T3 can refuse `delegate_task` (`parent_not_active`; `/collab-monitor` § Lanes with a collab).
