@@ -883,14 +883,16 @@ class LaneTests(unittest.TestCase):
         self.cancel_while_printing(' took ')
         self.assertFalse((self.home/'.m1-heavy.lock').exists())
 
-    def cancel_at_mask(self, *gates, every=False, sig=signal.SIGTERM, host='m1', withheld=False, foreign=False):
+    def cancel_at_mask(self, *gates, every=False, sig=signal.SIGTERM, host='m1', withheld=False, foreign=False, teardown=None):
         """Run a lane job that gets `sig` at an exact step of a real pthread_sigmask call in LaneSlot.
 
         A gate is (method, step). 'early': the signal lands before the block. 'entering': CPython noticed it just
         before the block and runs its handler as pthread_sigmask returns, with the signals already blocked.
         'pending': it lands inside the blocked part, so its handler runs at the restore. The first arrival at a gate
         sends one signal, with `every` each arrival does. `foreign` puts another holder's directory at the slot path
-        at the first gate. The slot must end free (or still foreign). Returns the stderr and whether the job ran.
+        at the first gate. `teardown` sends a SIGHUP too as run() ends: just before it blocks signals ('block') or puts
+        back handler number n; 'both' sends SIGINT and SIGHUP together. The slot must end free (or still foreign),
+        with the caller's handlers and signal mask back. Returns the stderr and whether the job ran.
         """
         slot,ran,reached=self.home/f'.{host}-heavy.lock',self.home/'ran',self.home/'gates'
         for path in (slot/'owner',ran,reached): path.unlink(missing_ok=True)
@@ -903,6 +905,8 @@ class LaneTests(unittest.TestCase):
             set_mask = signal.pthread_sigmask
             def gated(how, signals):
                 method = sys._getframe(1).f_code.co_name
+                if method == 'run' and how == signal.SIG_BLOCK and signals and sent and {teardown == 'block'}:
+                    signal.raise_signal(signal.SIGHUP)
                 steps = ('early', 'entering') if how == signal.SIG_BLOCK else ('pending',)
                 step = next((step for step in steps if (method, step) in {gates!r}), None)
                 if step is None or sent and not {every!r}: return set_mask(how, signals)
@@ -919,6 +923,23 @@ class LaneTests(unittest.TestCase):
                 signal.raise_signal(sig)
                 return set_mask(how, signals)
             signal.pthread_sigmask = gated
+            run, set_handler, restored = heavy_lane.run, signal.signal, []
+            def handlers(): return [signal.getsignal(each) for each in heavy_lane.SIGNALS]
+            def checked_run(*args):
+                before = handlers()
+                def restore(signum, handler):
+                    if handler in before and sys._getframe(1).f_code is run.__code__:
+                        restored.append(signum)
+                        if len(restored) - 1 == {teardown!r}: signal.raise_signal(signal.SIGHUP)
+                        if len(restored) == 1 and {teardown == 'both'}:
+                            for each in (signal.SIGINT, signal.SIGHUP): signal.raise_signal(each)
+                    return set_handler(signum, handler)
+                signal.signal = restore
+                try: return run(*args)
+                finally:
+                    blocked = set_mask(signal.SIG_BLOCK, ()).intersection(heavy_lane.SIGNALS)
+                    (home/'after').write_text(f'handlers back: {{handlers() == before}}, blocked: {{len(blocked)}}')
+            heavy_lane.run = checked_run
             if {withheld!r}:
                 reasons = iter([None])
                 heavy_lane.primary_withhold_reason = lambda *_: next(reasons, 'withheld by the fixture')
@@ -928,10 +949,18 @@ class LaneTests(unittest.TestCase):
         if foreign: self.assertEqual((slot/'owner').read_text(),'foreign')
         else: self.assertFalse(slot.exists(),'the slot is still held by a process that ended')
         self.assertEqual(len(reached.read_text().splitlines()),2 if every else 1)
-        self.assertEqual(status,128+sig,err)
+        last={None:(sig,),'both':(signal.SIGINT,signal.SIGHUP)}.get(teardown,(signal.SIGHUP,))
+        self.assertIn(status,[128+each for each in last],err)
         self.assertNotIn('Traceback',err)
         self.assertEqual([path.name for path in (self.home/f'.{host}-heavy.queue').iterdir()],['guard'])
+        self.assertEqual((self.home/'after').read_text(),'handlers back: True, blocked: 0')
         return err,ran.exists()
+
+    def test_cancel_while_the_handlers_are_put_back(self):
+        for teardown in ('block',0,1,2,'both'):
+            with self.subTest(teardown=teardown):
+                err,_=self.cancel_at_mask(('release','early'),teardown=teardown)
+                self.assertEqual(err.count('fixture released '),1,err)
 
     def test_cancel_as_the_job_ends_releases_own_slot(self):
         for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):

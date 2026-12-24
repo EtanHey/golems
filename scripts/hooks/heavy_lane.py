@@ -638,35 +638,43 @@ class LaneSlot:
 
 
 def run(lane, command, poll, deadline, execute, notice):
-    slot, last, unwinding = None, None, False
+    slot, last, result, leaving = None, None, None, False
 
     def cancel(signum, frame):
-        # While the slot is held only one cancel may raise: it already leads to the release; a second could only skip it.
-        nonlocal last, unwinding
+        # Raise only while there is something to stop. A cancel already on its way out (exc_info) leads to the release
+        # and the exit by itself; another raise could only skip part of that.
+        nonlocal last
         last = signum
-        if slot is not None and slot.path is not None:
-            if unwinding: return
-            unwinding = True
-        interrupted(signum, frame)
+        if not leaving and not isinstance(sys.exc_info()[1], Cancelled): interrupted(signum, frame)
 
-    previous = {sig: signal.signal(sig, cancel) for sig in SIGNALS}
+    entry_mask = signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    previous = {sig: signal.getsignal(sig) for sig in SIGNALS}
     try:
         try:
             try:
-                slot = LaneSlot(lane, command, notice)
-                notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
-                return execute(slot.acquire(poll, deadline))
-            finally:
                 try:
-                    if slot is not None: slot.release()
+                    signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)  # All three handlers change as one step.
+                    for sig in SIGNALS: signal.signal(sig, cancel)
+                    signal.pthread_sigmask(signal.SIG_SETMASK, entry_mask)
+                    slot = LaneSlot(lane, command, notice)
+                    notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
+                    result = execute(slot.acquire(poll, deadline))
                 finally:
-                    # That one cancel can land before release() has blocked signals. After a finished release this does
-                    # nothing, even if the next holder already owns the path.
                     if slot is not None: slot.release()
+            finally:
+                # A cancel can cut the first release short before it has blocked signals. After a finished release
+                # this does nothing, even if the next holder already owns the path.
+                if slot is not None: slot.release()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             notice(f'lane admission failed: {error}')  # Inside the outer try: a cancel can land in this print too.
-            return 75
+            result = 75
+        finally:
+            leaving = True
     except Cancelled:
-        return 128 + last
+        leaving = True
     finally:
+        # A cancel no longer raises here. Once blocked, it waits for the caller's own handler, at the last line.
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         for sig, handler in previous.items(): signal.signal(sig, handler)
+        signal.pthread_sigmask(signal.SIG_SETMASK, entry_mask)
+    return result if last is None else 128 + last
