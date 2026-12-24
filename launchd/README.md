@@ -254,6 +254,58 @@ not loaded gets its plist adopted and stays unloaded. On the M4 every job withou
 an owner installer was adopted this way (Dec 2026), except the `needs-loader` ones
 and the deferred `com.tokenlayer.ship`.
 
+### Change the program an adopted job starts
+
+The program is compiled into the signed launcher, so an owner's plist template
+that names a new program does not reach an adopted job. `--reprogram` does it:
+
+```sh
+node launchd/adopt-job-app.mjs com.example.worker --reprogram /opt/homebrew/bin/bun --dry-run
+node launchd/adopt-job-app.mjs com.example.worker --reprogram /opt/homebrew/bin/bun
+```
+
+It works only on a job whose plist already starts its own verified app. The path
+must be absolute and name an existing executable file outside the jobs app
+folders. A symlink is fine and is recorded as given. The dry run prints the old
+program, the new program and whether the job would restart. The same program again
+changes nothing.
+
+The new app is built, signed and checked in a staging folder beside the old one.
+Then the apps are exchanged in the same transaction as an adoption: a loaded job is
+reloaded, an unloaded one stays unloaded, and a failure puts the old app and the
+old loaded state back and says so. The launcher path does not change, so the plist
+is never rewritten. Two failures leave the job stopped, with that in the message:
+
+- Another writer changed the plist after the run first read it and before the job
+  was started again. The old app comes back and the newer plist stays. (If the
+  edit is seen before the job is stopped, nothing changes at all.)
+- The old app could not be put back. The job is not started with an app that was
+  just rejected. The message names where the old app is and the `--rollback`
+  command that restores it.
+
+The old app and the plist are saved first in the backups folder, as
+`<label>.<stamp>.reprogram.app.zip` and `<label>.<stamp>.reprogram.<state>.plist`.
+The state is `pending` until the exchange settles, then `backup` if it succeeded,
+or `failed` if the old app came back. `--rollback` never chooses a `failed` pair,
+nor a `writing` one, which a crash during the save can leave (delete it by hand).
+
+`--rollback` afterwards restores the app saved by the newest reprogram. It prints
+both programs, and refuses if the archive is missing. The old program must pass the
+same rules as a new one: an existing executable file, outside the jobs app folders,
+and not this job's own launcher. Both directions check the program again after the
+exchange, just before the job is started or left unloaded. If it fails, the exchange
+is undone.
+The replaced app, if there was one, is archived beside the replaced plist.
+Rollback keeps the load state it finds, says which it is, and prints the
+`launchctl bootstrap` command if the job is not loaded.
+
+If the Mac dies during the exchange, the app can be missing and the job stopped.
+Remove the stale lock by hand and run `--rollback`: it finds the `pending` pair,
+says the reprogram did not finish, restores it and removes the pair. Start the job
+with the printed command, then remove the leftover `.reprogram-*` folder in the
+apps folder. The same applies after the "could not be put back" failure, which
+leaves no lock.
+
 ### Retire a job's launcher app
 
 VoiceBar supervises its speech daemon on port 8880, so
