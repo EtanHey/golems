@@ -152,9 +152,12 @@ Three confirmed changes in a run with gaps up to 0.3 s form a motion window.
 Slow scrolling or a page dissolve may barely change adjacent samples. A
 second comparison looks back 0.5 s in the same decode. Across a run lasting
 at least 0.4 s, three steps with correlation below 0.90 against that older
-sample confirm gradual motion. Each step must change the current picture by
-at least one luma level on average before noise filtering. This keeps a
-single cut at its own timestamp and leaves pauses between scrolls intact.
+sample confirm gradual motion. Each step normally shifts the picture by at
+least one luma level on average before noise filtering. Faint or sparse
+text can move by as little as 0.05 levels per step when adjacent samples
+are similar but still changing (correlation ≥ 0.90 and < 0.999).
+These smaller steps count only for gradual motion. A single cut
+keeps its own timestamp and a pause can separate two scrolls.
 Threshold 1 disables both kinds of motion and point cues.
 
 Compression can make fine text pulse on a keyframe while leaving the layout

@@ -145,6 +145,29 @@ def test_gradual_change(tmp_path, phone_page, effect, expected):
     assert detect(video, '1', empty=True) == []
 
 
+@pytest.mark.parametrize('page,rate,speed', [
+    ('faint', 30, 20), ('sparse', 60, 25), ('caret', 30, 20),
+])
+def test_small_scroll_steps(tmp_path, page, rate, speed):
+    image = tmp_path / 'page.png'
+    if page == 'sparse':
+        graph = ("color=white:s=1170x2700,format=gray,"
+                 "geq=lum='if(lt(mod(Y,900),40)*between(X,60,500)*lt(mod(X,31),20),40,250)'")
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', graph,
+                        '-frames:v', '1', str(image)], check=True, env=CHILD_ENV)
+    else:
+        draw_page(image, '1170x2700', 52, 30)
+    effect = f"crop=1170:2532:0:'{speed}*clip(t-1,0,2)',format=yuv420p"
+    if page == 'caret':
+        effect += ",drawbox=x=60:y=120:w=3:h=32:c=white:t=fill:enable='lt(mod(t+0.2,1),0.4)'"
+    video = tmp_path / 'phone.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', str(rate), '-i', str(image),
+                    '-t', '4', '-vf', effect, '-c:v', 'libx264', '-preset', 'veryfast',
+                    '-threads', '2', str(video)], check=True, env=CHILD_ENV)
+    [row] = detect(video)
+    assert row == pytest.approx((1, 3), abs=0.25)
+
+
 @pytest.mark.parametrize('ink', [45, 52, 70])
 def test_cut_between_similar_dark_pages(tmp_path, ink):
     page = draw_page(tmp_path / 'dark.png', '720x2250', ink, 30)

@@ -58,7 +58,8 @@ class Change(NamedTuple):
     end: float
     cut: bool
     immediate: bool
-    step: float
+    above_floor: bool
+    moving: bool
     past: float
 
 
@@ -79,24 +80,28 @@ def cues(frames, threshold):
         # change must cover at least 0.5% of the frame to count alone.
         local = low == 0 and peak >= 64 and motion > 16 * threshold
         changed = motion > threshold and (correlation < 0.98 or low > 0 or local)
-        # Admit a mean step of one luma level even if the per-cell noise
-        # floor erased it. Lag alone would extend every cut by half a second.
-        if threshold < 1 and (motion > threshold or step >= 1):
+        # Sparse text can shift average luma by less than one level. Require
+        # similar neighbours to reject grain, and some drift to reject tiny
+        # changes as the encoder settles. Lag alone would extend every cut.
+        moving = step >= 1 or (step >= 0.05 and 0.9 <= correlation < 0.999)
+        above_floor = motion > threshold or step >= 1
+        if threshold < 1 and (above_floor or moving):
             cut = local or (changed and scene > threshold)
             # Don't extend a window through a long VFR freeze.
-            changes.append(Change(max(previous, t - 0.1), t, cut, changed, step, past))
+            changes.append(Change(max(previous, t - 0.1), t, cut, changed, above_floor, moving, past))
         previous = t
     yield from summarize(changes)
 
 
 def summarize(changes):
-    # Keep the gentler leading and trailing samples of a confirmed swipe.
+    # Only gradual motion can use steps below the original noise floor.
     if sum(c.immediate for c in changes) >= 3:
-        yield changes[0].start, changes[-1].end
+        swipe = [c for c in changes if c.above_floor]
+        yield swipe[0].start, swipe[-1].end
         return
     # Only sustained steps qualify for the longer comparison. Encoder
     # sharpening can briefly change a still, especially at low bitrates.
-    steps = [c for c in changes if c.step >= 1]
+    steps = [c for c in changes if c.moving]
     if sum(c.past < 0.9 for c in steps) >= 3 and steps[-1].end - steps[0].start >= 0.4:
         yield steps[0].start, steps[-1].end
     else:
