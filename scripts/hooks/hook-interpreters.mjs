@@ -1,6 +1,7 @@
 // Host interpreter resolution and the persisted owner hook Node choice.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 
 // AIDEV-NOTE: every hook command carries an ABSOLUTE interpreter, never a bare
@@ -47,11 +48,19 @@ export function pythonProblem(python) {
   return pythonOk(v) ? null : `${v.join(".")} is below ${MIN_HOOK_PYTHON.join(".")}`;
 }
 
+// Clone wrappers need a recorded Node even on a profile with no {node} commands.
+export function resolveCheckoutNode(entries, hooksDir, settingsPath, { status, node }) {
+  const root = path.join(homedir(), "Gits");
+  const hasClones = existsSync(root) && readdirSync(root).some(name => existsSync(path.join(root, name, ".git")));
+  const hookNode = resolveHookNode(entries, hooksDir, settingsPath, status, node, hasClones);
+  return { hookNode, cloneRoot: hasClones ? root : null };
+}
+
 // Retain the stable PATH spelling (e.g. ~/.local/bin/node), not process.execPath's
 // versioned realpath. Once installed, PATH never selects the hook runtime again.
-export function resolveHookNode(entries, hooksDir, settingsPath, status, override) {
+export function resolveHookNode(entries, hooksDir, settingsPath, status, override, hasClones = false) {
   const managed = entries.filter(e => e.command?.includes("{node}"));
-  if (!managed.length && !override) return null;
+  if (!managed.length && !override && !hasClones) return null;
   const recordPath = path.join(hooksDir, "golems-hook-node.json");
   let recorded;
   if (!override && existsSync(recordPath)) {
@@ -87,6 +96,16 @@ export function resolveHookNode(entries, hooksDir, settingsPath, status, overrid
   if (!/^v\d+\.\d+\.\d+$/.test(version)) return { ...result, problem: `${node} version unknown` };
   if (status && recorded && version !== recorded.version) {
     return { ...result, problem: `${node} version changed: recorded ${recorded.version}, actual ${version} (re-run --apply to acknowledge)` };
+  }
+  if (hasClones) {
+    // Clone wrappers pin process.execPath, which can differ from the registered
+    // symlink or version manager shim. Ask the validated Node before any writes.
+    const executable = spawnSync(node, ["-p", "process.execPath"], { encoding: "utf8", timeout: 10_000 });
+    const resolved = executable.stdout?.trim();
+    if (executable.status !== 0 || !resolved || !path.isAbsolute(resolved) || /[\r\n\0]/.test(resolved)) {
+      return { ...result, problem: "cannot resolve the registered Node executable" };
+    }
+    result.cloneNode = resolved;
   }
   return { ...result, version };
 }
