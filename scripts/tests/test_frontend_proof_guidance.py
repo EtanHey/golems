@@ -1,11 +1,11 @@
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SKILLS = ROOT / 'skills/golem-powers'
-QUOTE = 'the cloud reviewers get actual proof of changes when codexes are done so they can approve it on actual proof and not just hope that the code is correct ... spacing ... GIFs for each animation and stuff in PRs for verification.'
+PROOF_RULE = 'Every visual PR carries, before merge: before/after screenshots at desktop and 390 px, one GIF per animation or interaction, and e2e screenshot diffs'
 
 def test_proof_and_review_contract():
     skill = (SKILLS / 'pr-loop/SKILL.md').read_text()
-    assert QUOTE in skill
+    assert PROOF_RULE in skill
     for name in ['Desktop before', 'Desktop after', '390 px before', '390 px after', 'GIF', 'E2E screenshot diffs']:
         assert name in (SKILLS / 'pr-loop/references/pr-creation.md').read_text()
     assert 'cites only code is INVALID' in (SKILLS / 'pr-loop/references/review-loop.md').read_text()

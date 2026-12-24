@@ -35,12 +35,7 @@ Choose the endpoint before the loop below: [full stop](full-stop.md) overrides i
 8. REVIEW    Fetch + read review comments (see [Reading Review Comments](review-loop.md#reading-review-comments))
              ↳ Every comment/reply you POST ends with the signature line
 9. FIX       Address real bugs from review
-10. MERGE    ~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>
-             gh pr merge `<N>` --merge --match-head-commit `<green head>`
-             ↳ No admin by default. See Merge Authority for the up-to-date-only exception.
-             ↳ `--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description.
-               If the receipt is meant to be read by a human, `gh pr edit <N> --body-file` it onto
-               the PR **before** merging.
+10. MERGE    Follow [Hard Gates](../SKILL.md#hard-gates) (preflight, exact head, `--admin`).
 11. CLEANUP  git checkout main && git pull
 
 <a id="merge-authority"></a>
@@ -51,21 +46,16 @@ Choose the endpoint before the loop below: [full stop](full-stop.md) overrides i
 > full permission to merge when they see something is really good. It's not GitHub's approval
 > you're waiting for, it's my approval, and it's stupid."*
 
-1. **Merge authority does not waive required checks.** Default: `gh pr merge <N> --merge --match-head-commit <green head>` after `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>` passes. Read the base branch's ruleset `required_status_checks`, not only the checks that happened to report. Use the latest run per source (app/name/workflow for checks, context for statuses) at the exact head SHA; every surviving source for a required context must pass. SKIPPED, NEUTRAL, queued, pending, cancelled and missing required checks are NOT passed.
-2. **`--admin` is allowed only to skip the up-to-date rule**, and only when every required check is reported and green at that exact head. The DONE report carries the preflight OK lines and `ADMIN-ELIGIBLE: BEHIND only`; without that marker admin is not allowed. The marker also requires a strict up-to-date policy on the base (ruleset strict_required_status_checks_policy or classic strict); BEHIND alone is insufficient. Never use it for a review protection, failing suite or an absent run. After `gh pr ready`, wait for ready-triggered suites using the parent-owned watch and rerun preflight; draft skips do not count. Other protection blockers go to the lead with evidence.
+1. **Merge authority does not waive required checks.** The preflight, exact-head and `--admin` rules are in [Hard Gates](../SKILL.md#hard-gates). Preflight reads the base branch's required checks, not only the ones that happened to report, and takes the latest run per source.
+2. **Other protection blockers go to the lead with evidence.** `--admin` never covers a review protection, a failing suite or an absent run.
 3. **The review step above still happens** (independent reviewer ACCEPT per lane contract —
    rules 1–5). What is abolished is the *post-review* stop: once the lane's review is clean,
    MERGE. Do not wait for a human, GitHub, or a permission that already exists.
 4. **Never fabricate a missing authority.** "Etan has NOT granted merge" without a verbatim
    Etan statement for THIS lane is the fabricated-authority class (weave-verified specimen).
    Absence of a grant is not a revocation — the standing grant above is the default.
-6. **The grant runs past the merge.** Tags, releases, installs, deploys and upgrades ship without
-   asking; only one-way doors wait for Etan, and the `human-confirm-gate` token still guards remote
-   deletes and force pushes (Etan 2026-10-19, via orc; canonical: [Hard Gates](../SKILL.md#hard-gates)).
-5. **Why this is a gate, not advice — measured cost of the opposite:** nine brainlayer PRs sat
-   unmerged on the label (one 9 days old; six merged within 15 minutes of using `--admin`), and
-   unreleased merge #638 meant enrichment restarted against a 15-day-old binary and **overwrote
-   `provenance_class` on 5,137 rows.** Unmerged reviewed work is not neutral; it costs data.
+5. **The grant runs past the merge.** Tags, releases, installs, deploys and upgrades ship without
+   asking; only one-way doors wait for Etan (Etan 2026-10-19, via orc; canonical: [Hard Gates](../SKILL.md#hard-gates)).
 
 > [!IMPORTANT]
 > **R-010 interim merge law (2026-07-10):** merge commits are the default.
@@ -170,7 +160,7 @@ Only the owner or orc may allow it, per PR, never per repo, path or author. With
 
 #### Loop-record values
 
-Replace the Loop-record placeholders with observed values: rounds and defects are non-negative integers; reviewer is `none` until a review has occurred. The lane-approved Loop-record effort field supersedes the older public-effort restriction for this line only; identity signatures and commit trailers keep their existing schema. Model IDs use letters, digits, dots, underscores, plus or hyphen; no `[`, `:` or `@`. For example, write `claude/model-id`, not `claude-model-id[context]`. No Cursor in the fleet.
+Replace the Loop-record placeholders with observed values; reviewer is `none` until a review has occurred. Write `claude/model-id`, not `claude-model-id[context]`. Effort goes on this line only, never in a signature or commit trailer. Golems CI checks the format and prints the line it expects.
 
 Keep a compact finding ledger beside Loop-record: root finding id/link, reviewer, original head,
 BLOCKING/NON-BLOCKING classification, disposition, fix or refutation evidence, and rechecked head.
@@ -179,9 +169,6 @@ back to the same finding id; it does not count as another closed defect. No find
 ledger rows; the review-round cap still applies.
 
 ### Size label (canon 9) — apply it at open, not later
-
-The scheme is **colon**: `size:XS` `size:S` `size:M` `size:L`. `size/XS` (slash)
-is retired; `ensure` renames it in place so old PRs keep their label.
 
 Immediately after `gh pr create` returns the PR number:
 
@@ -194,25 +181,11 @@ scripts/ci/pr-size-labels.sh ensure <owner/repo>
 scripts/ci/pr-size-labels.sh compute <pr> --repo <owner/repo>
 ```
 
-Sizing is additions over non-generated files (locks, `dist/`,
-`node_modules/`, snapshots, fixtures and `testdata/` are excluded — the full
-glob list is in the script header). Deletions never count, so a big deletion
-stays small:
+The script counts added hand-written lines; deletions and generated files never count. CI corrects a
+label that is too small, fails on two labels, and only **warns** on a missing one, so apply it yourself.
 
-| label | hand-written lines |
-|---|---|
-| `size:XS` | 0–50 |
-| `size:S` | 51–150 |
-| `size:M` | 151–400 |
-| `size:L` | over 400 |
-
-Size is information only. Follow canon rule 9: one PR per behaviour the owner
-or a real client can try, including its tests, proof and docs. Line and commit
-counts do not require a split or a size justification. Fix same-behaviour defects
-in the open PR; put unrelated defects in a new PR.
-
-CI (`.github/workflows/pr-size-label.yml`) **fails** on a lying or conflicting
-label and **warns** on a missing label. A large PR needs no size justification.
+Size is information only and needs no justification. Canon rule 9 sets the boundary: one PR per behaviour
+the owner or a real client can try, with its tests, proof and docs.
 
 The signature line goes **last** in the body, and the same line ends every PR
 comment, review, and issue comment ([Agent Identity Signature](github-identity.md)). Commits use
@@ -226,7 +199,6 @@ evidence you meant to preserve — including the attribution line.
 
 - **On main/dev/master**: Don't create PR. Switch to a branch first.
 - **Uncommitted changes**: Commit first.
-- **PR already exists**: Use `gh pr view` to check, don't create duplicate.
 - **Custom base branch**: `gh pr create --base dev`
 
 ---
@@ -252,24 +224,36 @@ E2E screenshot diffs: [diffs](https://github.com/OWNER/REPO/blob/HEAD_SHA/artifa
 If applicable, replace the GIF line with exactly:
 `GIF: none: no animation or interaction changed`.
 
+### Capture rules
+
+- Record the actual viewport and image dimensions, and check that no capture is blank. DOM presence or a
+  requested phone width does not prove either.
+- For a new screen or a sign-in change, go through the normal entry path as well as any direct URL, including the
+  empty-data and signed-out states that apply and the signed-in result. A direct URL alone is enough only when the
+  product contract says so.
+- For a menu or state machine, drive each documented event through the real app binding. A code trace nobody ran
+  stays `UNVERIFIED`.
+- Before native e2e, identify the app bundle and process this run owns, and use an isolated artifact. Stop if it
+  targets a protected resident app or another lane's process, unless the mission explicitly allows that restart.
+- **Close the browser you opened.** No background job does it for you, and a window must never stay open on
+  Etan's screen. Agent browser: `page.close()`, then `agent-browser release <lease>`. Headless or Playwright:
+  `browser.close()`. T3 preview: `t3_preview_close`. cmux browser pane: `close_surface`. Temporary profile: quit
+  that instance.
+
+The check runs on the `visual` label or on paths in `scripts/visual-proof-globs.json`. Another repo wires the same
+validator in one line and adapts the glob list to its own surfaces:
+`PR_BODY="$PR_BODY" PR_LABELS="$PR_LABELS" PR_CHANGED_FILES="$PR_CHANGED_FILES" node <pr-loop>/scripts/visual-proof-check.mjs`
+(labels are a JSON string array; files are newline or NUL separated).
+
 ### Four-picture table
 
 Below the field lines, give each capture a bold title and a four-picture table. A
 capture is one viewport at one state, for example desktop light or 390 px dark.
-The desktop + 390 px rule stays: every PR has at least a desktop table and a
-390 px table, plus one table for each state the change is about. The field
-lines stay, because `visual-proof-check.mjs` reads only those lines. Link each
-field to the matching picture in the tables. `E2E screenshot diffs` links the
-diff pictures.
-
-Merge preflight uses the same UI diff detection as the design-skills check.
-Under `## Visual proof`, it looks for a bold caption starting with `Desktop` and
-one starting with `390 px`. Follow each caption with the table shown below.
-Use a numeric tolerance in the fourth header and an inline Markdown image or
-link in each cell of the first row. Use GitHub attachments or image files
-linked at a full commit SHA. Each table needs four distinct picture URLs. Use
-separate picture URLs for desktop and 390 px captures. The reviewer opens the
-artifacts and checks the captures, states and commit attribution.
+Every PR has at least a table captioned `Desktop ...` and one captioned `390 px ...`,
+plus one for each state the change is about. Use different picture URLs in every
+cell. Keep the field lines above too, each linked to its picture;
+`E2E screenshot diffs` links the diff pictures. Merge preflight checks the
+tables and names what is wrong.
 
 ```markdown
 **Desktop 1440×900 light: <what this capture shows>**
@@ -288,21 +272,12 @@ pixel, and `magick compare -metric AE -fuzz N% before.png after.png diff-N.png`
 ignores changes smaller than N%, so only real changes show. `compare` exits 1
 when the images differ; that is expected here and is not an error.
 
-Merge preflight also checks added and removed hunk lines in those same UI paths.
-It looks for CSS `@keyframes` rules and `animation` and `transition` properties,
-JSX `animate`, `transition`, `whileTap`, `whileHover` and `drag` props, and drag,
-drop, scroll, gesture, pointer and touch handlers. It also checks Swift
-`withAnimation`, common animation, gesture and scroll calls, and named SwiftUI,
-AppKit and UIKit gesture recognizers. The heuristic reads changed lines, so an
-edit inside a keyframe with no matching line depends on reviewer inspection.
-Preflight also asks for evidence when the patch omits changed lines.
-For either case, put the recording under `## Visual proof` as an inline Markdown
-link on a `GIF:` or `Recording:` line. Preflight accepts GitHub attachments,
-direct GIF or video file URLs, and share links from Loom, YouTube, Vimeo or Google
-Drive. If the heuristic flagged a change that leaves motion and gestures intact,
-add `Gesture/transition: no gesture/transition change — <specific reason>` on its
-own line in the same section. The specific reason must have at least six words.
-The reviewer checks the explanation against the diff.
+Merge preflight also flags changed lines about motion or gestures in UI files, and
+patches that omit changed lines. Add a `GIF:` or `Recording:` link under
+`## Visual proof`. If motion and gestures did not change, add
+`Gesture/transition: no gesture/transition change — <specific reason, 6+ words>`
+on its own line there instead. The check reads changed lines only, so the
+reviewer still looks for an edit inside a keyframe.
 
 ## Design skills template
 
@@ -318,39 +293,10 @@ UI PR without it is NOT READY.
 - `emil-design-eng`: <where it shaped a choice, for example: gave the copy button in Panel.tsx a 150ms ease-out press and exit>
 ```
 
-Accepted shape, exactly:
-- A level-2 heading `## Design skills`. The section runs to the next `#` or `##` heading.
-- One bullet per skill (`-` or `*`). The skill name may be in backticks and is followed by `:` or a
-  spaced dash, then a sentence of at least 6 words saying where the skill shaped a choice. A Codex
-  builder may write `frontend-design`, which is its route to the same skill.
-- Each sentence names something a reviewer can check: a changed UI file (its path or file name; a
-  capitalised component name such as `BrainBarDriveRetention` may drop the extension), or a concrete
-  value (`150ms`, `8px`, `1.5rem`, `cubic-bezier(...)`, `ease-out`, `#1a1a1a`, `oklch(...)`).
-- Refused: a bare mention, a placeholder (`<...>`, `[...]`, TODO, TBD), a sentence that says the skill
-  was not used, a generic line with no file or value, and anything inside an HTML comment or a code fence.
-- The check proves the section's shape and that each line points at something real. It cannot prove a
-  skill was loaded at session start or that it caused the choice: the reviewer still judges that.
+Not sure whether the diff counts as UI, or whether the section will pass? Run this before opening the PR:
+`node <golems>/scripts/ci/ui-skills-check.mjs --base origin/<base> --head HEAD --body-file <body file>`.
+It exits 0 (pass, or not a UI diff), 1 (names each missing or refused bullet) or 2 (bad input).
 
-UI files:
-- `.tsx .jsx .vue .svelte .astro .css .scss .sass .less .html .htm`, including `*.stories.*`.
-- `tailwind.config.*` and `postcss.config.*` anywhere, and everything under `.storybook/`.
-- Any file under a directory named `app`, `site`, `web`, `ui`, `components`, `views`, `pages`,
-  `screens` or `dashboard` (an `.mdx` file counts only here: a page, not prose docs).
-- Swift: files named `*View.swift` or `*Views.swift` or under a directory whose name ends in `UI` count
-  by path. Any other `.swift` file is decided by its source: `import SwiftUI` or `import UIKit`, a
-  `: View` conformance, `some View`, or an AppKit/UIKit view, window, colour or font type
-  (`NSHostingView`, `NSViewRepresentable`, `NSColor`, `UIViewController`, ...). A modified file is
-  read on BOTH sides and counts if either side is UI, so removing the last view from a surviving file
-  is a UI change. An added file is read at head, a deleted one at base, and a renamed one under its new
-  name at head and its old name at base. merge-preflight and `--repo/--pr` read from GitHub (base = the
-  PR's base tip); git mode reads from git (base = the merge base). An unreadable side fails closed.
-- Deleted or renamed-away paths count.
-
-Never UI: lock files, generated or vendored output (`dist/`, `build/`, `.next/`, `vendor/`, `*.min.*`,
-`*.map`, `*.d.ts`, `*.generated.*`), tests and fixtures (`*.test.*`, `*.spec.*`, `*Tests.swift`, `test/`,
-`tests/`, `__tests__/`, any `*Tests/` directory, `fixtures/`, `evals/`), and prose docs (`.md`, `.txt`,
-`.rst`, and `.mdx` outside the directories above). The lists live at the top of the checker; the
-checker's tests pin them.
-
-Run it before opening the PR: `node <golems>/scripts/ci/ui-skills-check.mjs --base origin/<base> --head HEAD --body-file <body file>`.
-It exits 0 (pass or not a UI diff), 1 (names what is missing) or 2 (bad input).
+Each bullet is a sentence of at least 6 words that names a changed UI file or a concrete value (`150ms`, `8px`,
+`ease-out`). A Codex builder may write `frontend-design`, its route to the same skill. The check cannot prove that
+a skill was loaded or caused the choice: the reviewer judges that.

@@ -9,7 +9,7 @@ Read this when a PR loop starts, stops early, runs autonomously, or has separate
 **End state, precisely:** done = required checks GREEN and the routed review clean on the **LATEST**
 commit. Not "a green run exists" — green on the commit that is actually at the head of the PR. Review
 bots are advisory: answer a bot that flags something important, but a silent or rate-limited bot is
-recorded as unavailable in the PR body only if actually requested or a real usage notice was posted; No Cursor or Bugbot in the fleet; never request them. Bots are never awaited ([Merge Cadence](../SKILL.md#merge-cadence-risk-sized)).
+recorded as unavailable in the PR body only if actually requested or a real usage notice was posted. Bots are never awaited ([Merge Cadence](../SKILL.md#merge-cadence-risk-sized)).
 
 **The four explicit turns**, in order, none skipped and none merged into a neighbour:
 1. fix
@@ -26,11 +26,9 @@ an early stop legible instead of a stall.
 
 If you are running autonomously (no human in the loop), these rules are mandatory:
 
-1. **Never merge with 0 reviews.** Wait or invoke bots. No exceptions.
-2. **Waiting for reviews:** after invoking reviewers, wait per the [waiting policy](review-loop.md#waiting-policy-no-polling-turns): the T3 parent watch first, bounded reads for a decision, or one cheap watcher only outside T3, never a timed polling turn. Fifteen minutes with no response does not waive the review gate: a lead may merge only after at least one review and all required comment/review conditions pass; a worker hands off unmerged.
+1. **The [Hard Gates](../SKILL.md#hard-gates) hold with nobody watching:** a routed review at the head, at most two rounds, a reply to every CRITICAL/MAJOR/HIGH finding before handoff or merge.
+2. **Wait** per the [waiting policy](review-loop.md#waiting-policy-no-polling-turns), never in a timed polling turn. No response, however long, does not waive the review.
 3. **Post to collab** with PR number immediately after creation and after worker handoff or lead merge (with test counts).
-4. **CRITICAL/HIGH comments require reply** before handoff or merge — fix, or explicit "won't fix because X." Zero replies = cannot advance.
-5. **Max 2 review rounds.** One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; NON-BLOCKING findings are rowed as follow-ups and never open a round. There is no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the PR is split or parked. A worker hands off unmerged.
 
 ## Hierarchical Worker Mode
 
@@ -77,10 +75,7 @@ at dispatch. The gate (`model-pin-gate`) is the backstop, not the decision.
 
 ## Draft First, Ready Once
 
-The inner loop runs on a draft PR, so review bots stay quiet while the implementer and the
-other-vendor reviewer iterate (Etan, 2026-11-01). Run CI locally during that loop: the repo's
-pre-push hooks and suites. Flip to ready only when the inner reviewer APPROVEs and the local
-checks pass; the flip starts the bots, once. Never merge a draft.
+The rule is step 6 of the [Required Sequence](../SKILL.md#required-sequence):
 
 ```
 WRONG: open a ready PR, then iterate with the inner reviewer while bots re-review every push
@@ -88,21 +83,7 @@ WRONG: leave the PR in draft and call it "review without merge"
 RIGHT: gh pr create --draft → inner loop on the draft → gh pr ready <N> → bot loop → merge
 ```
 
-Draft handling depends on effective bot settings. Bots are configured to skip drafts; a bot that
-still reviews a draft is a config bug for ci-hygiene, who owns the bot config.
-
 ## Lead Merge-Timing
 
-LEAD (or any merger) must **never merge a worker's PR mid-review-fix**:
-
-```bash
-# BEFORE gh pr merge — confirm head matches worker's latest push
-gh pr view <N> --json headRefOid,commits,reviewDecision
-```
-
-Checklist:
-
-- [ ] `headRefOid` matches the worker's latest pushed commit (not an earlier SHA
-      mid-fix)
-- [ ] No open CRITICAL/HIGH review threads awaiting a fix push
-- [ ] Re-review requested after the final fix commit
+Merge only at the head the latest verdict names, with `--match-head-commit`. Never merge while the worker is still
+pushing fixes, or a CRITICAL/HIGH thread still waits for one.
