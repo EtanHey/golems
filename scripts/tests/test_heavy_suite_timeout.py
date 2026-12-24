@@ -394,3 +394,85 @@ def test_rereads_are_capped_per_scan(monkeypatch):
     tree.scan(markers=False, cleanup=True)
     assert len(calls) == m.SuiteTree.REREAD_LIMIT * 2
     assert len(tree.incomplete) == 1400
+
+
+def _spy_cleanup(monkeypatch, m, before):
+    # Both cleanups: the plain one and the memory watchdog's. `before(child)` runs as cleanup starts.
+    import heavy_watchdog
+    children = []
+    for owner, name in ((m, 'cleanup_tree'), (heavy_watchdog, 'cleanup_group')):
+        def spy(tree, child, *args, native=getattr(owner, name)):
+            children.append(child); before(child)
+            return native(tree, child, *args)
+        monkeypatch.setattr(owner, name, spy)
+    return children
+
+
+def _receipts(home):
+    return {path.name.partition('.')[2]: json.loads(path.read_text())
+            for path in (home / '.local/state/golems/runs').glob('*.json')}
+
+
+@pytest.mark.parametrize('limit_gb', [None, 8])
+@pytest.mark.parametrize('failures', [1, 2])
+def test_unanswered_leader_look_is_retried_and_the_job_finishes(monkeypatch, tmp_path, limit_gb, failures):
+    m = load_module(); native, looks = m.proc.same_process, []
+    def look(snapshot):
+        looks.append(snapshot)
+        if len(looks) <= failures: raise m.proc.ProcIdentityUnavailable('injected')
+        return native(snapshot)
+    monkeypatch.setattr(m.proc, 'same_process', look)
+    done = tmp_path / 'done'
+    command = [sys.executable, '-c', f'open({str(done)!r}, "w").close()']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 0
+    assert done.exists() and len(looks) > failures
+    receipt = _receipts(tmp_path)['cleanup.json']
+    assert (receipt['reason'], receipt['cleanup'], receipt['incomplete']) == ('child-exit', 'ok', [])
+
+
+@pytest.mark.parametrize('limit_gb', [None, 8])
+def test_leader_look_unanswered_to_the_limit_still_stops_the_job(monkeypatch, tmp_path, capfd, limit_gb):
+    m = load_module(); native, looks, at_cleanup = m.proc.same_process, [], []
+    def look(snapshot):
+        looks.append(snapshot)
+        if not at_cleanup: raise m.proc.ProcIdentityUnavailable('injected')
+        return native(snapshot)
+    monkeypatch.setattr(m.proc, 'same_process', look)
+    children = _spy_cleanup(monkeypatch, m, lambda child: at_cleanup.append(len(looks)))
+    command = [sys.executable, '-c', 'import time; time.sleep(60)']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 70
+    assert at_cleanup == [3], 'one look and two retries, then the job stops'
+    assert children[0].returncode is not None
+    receipt = _receipts(tmp_path)['json']
+    assert (receipt['reason'], receipt['cleanup']) == ('supervision-unavailable', 'failed')
+    assert receipt['incomplete'] == ['supervision-unavailable'] and receipt['survivors'] == []
+    assert 'CLEANUP FAILED; supervision unavailable' in capfd.readouterr().err
+
+
+@pytest.mark.parametrize('limit_gb', [None, 8])
+def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, limit_gb):
+    m = load_module(); native_popen, native_write, gate = subprocess.Popen, os.write, []
+    trace = tmp_path / 'trace'
+    def popen(*args, **kwargs):
+        suite_child = kwargs.get('start_new_session')
+        # The watchdog's child ignores TERM once it has started. Start it that way, so the cleanup result does not
+        # depend on whether TERM comes before or after its handlers are set.
+        if suite_child and limit_gb: kwargs['preexec_fn'] = lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        child = native_popen(*args, **kwargs)
+        if suite_child: os.kill(os.getpid(), signal.SIGTERM)
+        return child
+    def write(fd, data):
+        if data == b'1': gate.append(fd)
+        return native_write(fd, data)
+    monkeypatch.setattr(m.subprocess, 'Popen', popen)
+    monkeypatch.setattr(m.os, 'write', write)
+    # With the gate open the command does run: let it, so its trace never depends on who is faster.
+    children = _spy_cleanup(monkeypatch, m, lambda child: gate and wait_for(trace))
+    command = [sys.executable, '-c', f'open({str(trace)!r}, "w").close()']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 128 + signal.SIGTERM
+    assert not trace.exists() and not gate
+    assert len(children) == 1 and children[0].returncode is not None
+    receipts = _receipts(tmp_path)
+    assert set(receipts) == {'cleanup.json'}, 'a clean cancel leaves only its cleanup receipt'
+    receipt = receipts['cleanup.json']
+    assert (receipt['reason'], receipt['cleanup'], receipt['survivors']) == ('cancelled', 'ok', [])

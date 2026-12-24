@@ -287,6 +287,16 @@ class SuiteTree:
             return observed
         return None
 
+    @staticmethod
+    def leader_alive(leader, rereads=2):
+        # AIDEV-NOTE: one look that cannot be answered is retried, as for other known members. The last one still
+        # raises: "unknown" must never read as "gone" (that would drop the leader's group from this scan, and a
+        # child that detaches meanwhile could be lost), so the job stops instead.
+        for _ in range(rereads):
+            try: return proc.same_process(leader)
+            except proc.ProcIdentityUnavailable: runtime_wait(.005)
+        return proc.same_process(leader)
+
     def scan(self, markers=True, cleanup=False):
         snapshot = proc.children_snapshot()
         # A verified foreign incarnation blocks cleanup while alive. Unknown
@@ -295,7 +305,7 @@ class SuiteTree:
         self.uid_filtered.clear()
         rows = {pid: proc.ProcIdentity(pid, *row[:2], row[3], row[4], row[2]) for pid, row in snapshot.items()}
         leader = rows.get(self.leader.pid) if self.leader else None
-        group_live = leader is not None and leader.key == self.leader.key and proc.same_process(leader)
+        group_live = leader is not None and leader.key == self.leader.key and self.leader_alive(leader)
         rereads = 0
         for pid, error in snapshot.unavailable.items():
             scoped_unknown = cleanup and ((group_live and error.pgid == leader.pgid) or
@@ -531,7 +541,9 @@ os.read(control, 1)
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path: outer_record(save_run, path, record)
         deadline = time.monotonic() + timeout
-        os.write(gate_write, b"1")
+        # A job cancelled while its child was being made never runs: the gate stays shut, and the loop below
+        # reports the cancel and cleans up the waiting child.
+        if not pending: os.write(gate_write, b"1")
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:
@@ -540,7 +552,7 @@ os.read(control, 1)
                 # by measure or below) still stops the job: scan is the only lineage capture, so a gap can lose a
                 # child that detaches while its parent exits, and cleanup could then report ok with an escapee alive.
                 # Per-PID inspection failures never raise from scan (they are retried or marked incomplete); only a
-                # whole enumeration or leader check failing does, and that needs no new process.
+                # whole enumeration failing, or the leader check failing on every retry, does, and that needs no new process.
                 try:
                     total, memory = watchdog.measure(tree)
                     failure = None
