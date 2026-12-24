@@ -23,11 +23,13 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
   that receipt; skipped checks never certify application. The aggregator validates
   recorded fields, not live state; live `rescore` checks receipts. Receipt reuse
   across distinct deduped findings is reported separately.
-- **Skill text alone does not close a finding.** An applied `SKILL-EDIT` or
-  `SKILL-NEW` stays open unless its `applied_receipt` holds exactly one of:
+- **Skill text alone does not close a finding.** An applied row that has ever been
+  labelled `SKILL-EDIT` or `SKILL-NEW` (first label, final label, or one an update
+  replaced) stays open unless its `applied_receipt` holds exactly one of:
   - `guard`: `{"kind": "test|ratchet|gate|lint", "artifact": "<merged PR URL or
     repo path>", "failed_before": true, "passes_after": true}`, a check that now
-    guards the rule. The receipt's own `check` only says the edit was applied.
+    guards the rule. A `.md` path is refused: text cannot fail, so name the test that
+    runs it. The receipt's own `check` only says the edit was applied.
   - `no_guard`: `{"reason": "...", "date": "YYYY-MM-DD", "by": "..."}`, why no
     check is possible.
 
@@ -36,7 +38,8 @@ Read this after mining, when aggregating the ledger, re-scoring prior work, fact
   PR changed only `.md` files. **Gaps:** the ledger checks a guard's fields, not that
   its PR merged or its test ran. The aggregator and `--offline` cannot see a PR's
   files. A file list `gh` cut off, or an installed receipt under another label, lands
-  and is listed as unknown. There is no exemption for old weaves: one scored before
+  and is listed as unknown. The aggregator does not fold update rows: score a ledger
+  with updates through `rescore`. There is no exemption for old weaves: one scored before
   this rule reads lower when re-scored.
 - **token cost per acted-on finding** = weave tokens ÷ converged (`--tokens N`).
   Report **tok/converted WITH the verification machinery in the denominator** —

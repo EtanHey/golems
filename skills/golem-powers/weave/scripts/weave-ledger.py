@@ -30,13 +30,15 @@ Convergence also requires `applied_receipt`: {"kind": "merged-pr",
   Missing, skipped or failed checks leave the finding open. A verified receipt
   certifies every deduped finding citing it; receipt reuse is reported separately.
   FOLLOW-UP or DEEP-RESEARCH rows convert when their follow-up landed, not when proposed.
-Skill text alone does not close a finding. For SKILL-EDIT and SKILL-NEW the receipt
-  must also hold exactly one of (otherwise the row stays open, with the reason):
-    "guard": {"kind": "test|ratchet|gate|lint", "artifact": "<merged PR URL or repo path>",
+Skill text alone does not close a finding. When any label a row has carried (first,
+  final, or replaced by an update) is SKILL-EDIT or SKILL-NEW, the receipt must also
+  hold exactly one of (otherwise the row stays open, with the reason):
+    "guard": {"kind": "test|ratchet|gate|lint", "artifact": "<merged PR URL or repo path, not .md>",
               "failed_before": true, "passes_after": true}
     "no_guard": {"reason": "<why no check is possible>", "date": "YYYY-MM-DD", "by": "<who>"}
   Live rescore holds any other label to this too when its merged PR changed only
   .md files. The aggregator and --offline cannot see a PR's files, and say so.
+  The aggregator does not fold update rows: score a ledger with updates through rescore.
 
 Usage:
   python3 weave-ledger.py --findings-dir DIR [--out-dir DIR]
@@ -97,6 +99,15 @@ TRACKS = [
 ]
 
 
+def drop_derived(row):
+    """Remove fields only this script may set, so an input row cannot state its own result."""
+    for field in ("closed_by", "held_open", "files_scope"):
+        row.pop(field, None)
+    if isinstance(row.get("applied_receipt"), dict):
+        row["applied_receipt"].pop("files_scope", None)
+    return row
+
+
 def load_findings(find_dir: str):
     rows, malformed, files, empty = [], 0, 0, 0
     for fp in sorted(glob.glob(os.path.join(find_dir, "*.jsonl"))):
@@ -118,8 +129,10 @@ def load_findings(find_dir: str):
                 o.setdefault("importance", 5)
                 o.setdefault("type", "unknown")
                 o.setdefault("recurring", False)
+                if isinstance(o["disposition"], (list, dict)):
+                    o["disposition"] = json.dumps(o["disposition"])  # reported as unknown
                 o["_src_file"] = os.path.basename(fp)
-                rows.append(o)
+                rows.append(drop_derived(o))
         if not had_content:
             empty += 1
     return rows, malformed, files, empty
@@ -127,18 +140,23 @@ def load_findings(find_dir: str):
 
 def dedup(rows):
     """Dedup by track/title; prefer proved application, then highest importance.
-    A skill-text winner that cannot close yields to a skill-text copy that can."""
+    A skill-text winner that cannot close yields to a copy that can, if the whole title matches."""
     seen, closing = {}, {}
+
+    def same_finding(key, r):
+        return key, r.get("title", "").strip().casefold()
+
     for r in rows:
         key = (r.get("track"), (r.get("title", "")[:50]).lower().strip())
         rank = (applied_receipt_key(r) is not None, r.get("importance", 0))
         if key not in seen or rank > (
                 applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
-        if final_label(r) in SKILL_TEXT and settle(r)[0] and (
-                key not in closing or r.get("importance", 0) > closing[key].get("importance", 0)):
-            closing[key] = r
-    return [closing.get(key, r) if final_label(r) in SKILL_TEXT and not settle(r)[0] else r
+        same = same_finding(key, r)
+        if is_skill_text(r) and settle(r)[0] and (
+                same not in closing or r.get("importance", 0) > closing[same].get("importance", 0)):
+            closing[same] = r
+    return [closing.get(same_finding(key, r), r) if is_skill_text(r) and not settle(r)[0] else r
             for key, r in seen.items()]
 
 
@@ -165,12 +183,16 @@ def applied_receipt_key(row):
     return kind, receipt["artifact"].strip()
 
 
-def final_label(row):
-    """The label rescore scores: the final disposition, unless it is not one that converts."""
-    final = row.get("fable_final_disposition")
-    if isinstance(final, str) and DISPOSITION_CLASS.get(final) in ("converged", "open"):
-        return final
-    return row.get("disposition")
+def labels_carried(row):
+    """Every label the row has had: first, final, and those fold_updates saw replaced."""
+    prior = row.get("prior_labels")
+    labels = [*(prior if isinstance(prior, list) else []),
+              row.get("disposition"), row.get("fable_final_disposition")]
+    return list(dict.fromkeys(label for label in labels if isinstance(label, str)))
+
+
+def is_skill_text(row):
+    return not SKILL_TEXT.isdisjoint(labels_carried(row))
 
 
 def guard_problem(receipt):
@@ -194,6 +216,8 @@ def guard_problem(receipt):
                 re.fullmatch(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/[0-9]+", artifact) if "://" in artifact
                 else not artifact.startswith(("/", "~")) and ".." not in artifact.split("/")):
             return None, "guard.artifact must be a PR URL or a path inside the repo"
+        if artifact.strip().lower().endswith(".md"):
+            return None, "guard.artifact is a .md file, which cannot fail; name the check that runs"
         for field in ("failed_before", "passes_after"):
             if guard.get(field) is not True:
                 return None, f"guard.{field} must be true"
@@ -222,10 +246,10 @@ def settle(row):
     if applied_receipt_key(row) is None:
         return False, None, None
     receipt = row["applied_receipt"]
-    if final_label(row) not in SKILL_TEXT and receipt.get("files_scope") != "text-only":
+    if not is_skill_text(row) and receipt.get("files_scope") != "text-only":
         return True, None, None
     closed_by, problem = guard_problem(receipt)
-    if problem and final_label(row) not in SKILL_TEXT:
+    if problem and not is_skill_text(row):
         problem = "PR changed only .md files; " + problem
     return closed_by is not None, closed_by, problem
 
@@ -471,7 +495,7 @@ def read_rows(paths, source_dirs=None):
                     item = json.loads(line)
                     if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
                         raise ValueError(f"{path}:{number}: row needs an id")
-                    rows.append(item)
+                    rows.append(drop_derived(item))
                     if source_dirs is not None:
                         source_dirs[item["id"]] = Path(path).resolve().parent
     return rows
@@ -490,8 +514,9 @@ def fold_updates(rows):
         base = update.get("base_row_id")
         if base not in bases:
             raise ValueError(f"update {update['id']} has missing base: {base}")
+        prior = labels_carried(bases[base])
         bases[base].update({k: v for k, v in update.items()
-                            if k not in {"id", "update", "base_row_id"}})
+                            if k not in {"id", "update", "base_row_id"}}, prior_labels=prior)
     return list(bases.values()), len(updates)
 
 

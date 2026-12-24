@@ -47,7 +47,7 @@ BAD_EVIDENCE = [
     *[(dict(guard=dict(GUARD, **{f: v})), f) for f, v in (
         ("kind", "prose"), ("kind", ["test"]), ("artifact", " "), ("artifact", 7),
         ("artifact", "https://example.com/notes"), ("artifact", "../other/check.py"),
-        ("artifact", "/abs/check.py"), ("failed_before", "true"), ("failed_before", False),
+        ("artifact", "/abs/check.py"), ("artifact", "skills/a/SKILL.md"), ("artifact", "docs/a.MD "), ("failed_before", "true"), ("failed_before", False),
         ("failed_before", 1), ("passes_after", "true"), ("passes_after", False))],
     *[(dict(no_guard=dict(NO_GUARD, **{f: v})), f) for f, v in (
         ("reason", "  "), ("reason", ["x"]), ("by", ""), ("by", None), ("date", "2026-02-30"),
@@ -307,9 +307,97 @@ class RescoreCLI(unittest.TestCase):
         rescored = self.score(rows)
         self.assertEqual(built, {r["id"]: r["state"] for r in rescored["rows"]})
         self.assertEqual({k for k, v in built.items() if v == "open"},
-                         {"bare", "no-receipt", "became-skill", "recorded"})
+                         {"bare", "no-receipt", "became-skill", "became-fix"})
         for name in ("closed_with_guard", "closed_with_dated_reason", "skill_text_held_open"):
             self.assertEqual(doc["metrics"][name], rescored["metrics"][name])
+
+    def everywhere(self, rows):
+        """Score one set of rows by build, offline and live: {mode: (states, metrics, report)}."""
+        self.answer(files=[dict(path="a.py")], changedFiles=1)
+        doc = LedgerCLI.ledger(self, rows)
+        out = dict(build=({r["id"]: {"converged": "landed"}.get(r["conversion_class"], r["conversion_class"])
+                           for r in doc["findings"]}, doc["metrics"], self.report))
+        for mode in ("offline", "live"):
+            doc = self.score(rows, offline=mode == "offline")
+            out[mode] = ({r["id"]: r["state"] for r in doc["rows"]}, doc["metrics"], self.report)
+        return out
+
+    def test_skill_edit_relabelled_by_its_final_label_stays_open(self):
+        (self.root / "proof.txt").write_text("ok")
+        for final in ("MERGED-PR", "PR-FIX", "FOLLOW-UP"):
+            for applied in (self.live_receipt(), dict(receipt("installed-artifact"), proof="proof.txt")):
+                bare = row("bare", "SKILL-EDIT", fable_final_disposition=final, applied_receipt=applied)
+                closes = dict(bare, id="closes", title="closes", applied_receipt=dict(applied, guard=GUARD))
+                for mode, (states, metrics, _) in self.everywhere([bare, closes]).items():
+                    with self.subTest(final=final, kind=applied["kind"], mode=mode):
+                        self.assertEqual(states, dict(bare="open", closes="landed"))
+                        self.assertEqual(metrics["skill_text_held_open"], 1)
+
+    def test_update_cannot_drop_the_skill_label(self):
+        self.answer(files=[dict(path="a.py")], changedFiles=1)
+        def update(n, **extra):
+            return dict(id=f"u{n}", update=True, base_row_id="one", **extra)
+        base = row("one", "SKILL-EDIT", applied_receipt=self.live_receipt())
+        final = dict(row("one", fable_final_disposition="SKILL-NEW"), applied_receipt=self.live_receipt())
+        for rows, late in ((base, [update(1, disposition="PR-FIX")]),
+                           (base, [update(1, disposition="PR-FIX"), update(2, disposition="MERGED-PR")]),
+                           (base, [update(1, disposition="PR-FIX", prior_labels=[])]),
+                           (final, [update(1, fable_final_disposition="PR-FIX")])):
+            for offline in (True, False):
+                with self.subTest(late=late, offline=offline):
+                    self.assertEqual(self.score([rows], late=late, offline=offline)["counts"]["open"], 1)
+                    guarded = [*late, update(3, applied_receipt=self.live_receipt(guard=GUARD))]
+                    self.assertEqual(self.score([rows], late=guarded, offline=offline)["counts"]["landed"], 1)
+
+    def test_title_dedup_does_not_hide_a_different_finding(self):
+        def copy(name, title, importance, **extra):
+            return dict(row(name, "SKILL-EDIT", importance=importance,
+                            applied_receipt=self.live_receipt(**extra)), title=title)
+        bare = copy("a", "x" * 50 + " A", 9)
+        for title, built in (("x" * 50 + " B", dict(a="open")), ("X" * 50 + " a ", dict(b="landed"))):
+            closes = copy("b", title, 1, guard=GUARD)
+            for rows in ([bare, closes], [closes, bare]):
+                with self.subTest(title=title, first=rows[0]["id"]):
+                    result = self.everywhere(rows)
+                    self.assertEqual(result["build"][0], built)
+                    for mode in ("offline", "live"):
+                        self.assertEqual(result[mode][0], dict(a="open", b="landed"))
+
+    def test_input_files_scope_is_ignored(self):
+        (self.root / "proof.txt").write_text("ok")
+        for scope in ("other", "text-only"):
+            rows = [row("installed", files_scope=scope, applied_receipt=dict(
+                        receipt("installed-artifact"), proof="proof.txt", files_scope=scope)),
+                    row("merged", files_scope=scope, applied_receipt=self.live_receipt(files_scope=scope))]
+            for mode, (states, metrics, report) in self.everywhere(rows).items():
+                with self.subTest(scope=scope, mode=mode):
+                    self.assertEqual(states, dict(installed="landed", merged="landed"))
+                    if mode == "live":
+                        self.assertEqual(metrics["landed_with_unknown_files"], 1)
+                        self.assertIn("unknown: installed", report)
+            landed = self.score([row("one", files_scope=scope)], [dict(id="one", applied_receipt=rows[0]["applied_receipt"])],
+                                offline=False)
+            self.assertNotIn("files_scope", landed["rows"][0])
+            self.assertEqual((landed["counts"]["landed"], landed["metrics"]["landed_with_unknown_files"]), (1, 1))
+
+    def test_stale_derived_fields_are_cleared(self):
+        for stale in (dict(closed_by="guard"), dict(closed_by="dated-reason"), dict(held_open="old reason")):
+            for applied in (self.live_receipt(), self.live_receipt(guard=GUARD)):
+                rows = [row("keep", "KEEP", applied_receipt=applied, **stale),
+                        row("dropped", "REJECTED", reason="Covered", applied_receipt=applied, **stale),
+                        row("unknown", "MERGED", applied_receipt=applied, **stale),
+                        row("code", applied_receipt=applied, **stale)]
+                for mode, (states, metrics, _) in self.everywhere(rows).items():
+                    with self.subTest(stale=stale, mode=mode):
+                        self.assertEqual((states["code"], states["unknown"]), ("landed", "open"))
+                        self.assertEqual((metrics["closed_with_guard"], metrics["closed_with_dated_reason"],
+                                          metrics["skill_text_held_open"]), (0, 0, 0))
+
+    def test_unhashable_disposition_is_a_violation_in_build(self):
+        for disposition in (["SKILL-EDIT"], {"kind": "PR-FIX"}):
+            with self.subTest(disposition=disposition):
+                doc = LedgerCLI.ledger(self, [row("one", disposition, applied_receipt=receipt())], strict=True)
+                self.assertEqual((doc["metrics"]["open"], doc["violations"][0][0]), (1, "unknown-disposition"))
 
     def test_landing_receipt_carries_the_guard(self):
         rows = [row("one", "SKILL-EDIT", applied_receipt=receipt())]
