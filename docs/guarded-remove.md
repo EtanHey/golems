@@ -864,6 +864,7 @@ row, however old the copy is. Every copy must pass these:
   symlink that leaves the bundle or leads nowhere.
 - **Extended attributes** are only the ones macOS adds itself: `com.apple.quarantine`, `com.apple.provenance`,
   `com.apple.macl` and `com.apple.lastuseddate#PS`. `codesign` does not look at them, so any other name refuses.
+  `com.apple.FinderInfo` is allowed only on a `.DS_Store` file of at most 64 KiB, and only at 32 bytes.
 - **Nothing uses it**: no file open under it and no process running from it.
 
 Then one of two rules lets it go, and the verdict says which:

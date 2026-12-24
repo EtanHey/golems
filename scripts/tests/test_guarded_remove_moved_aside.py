@@ -428,7 +428,7 @@ class MovedAsideTests(unittest.TestCase):
         self.assert_refused(f'holds 1 file the signature does not list: {stores[1]}')
         self.fixture()
         os.mkfifo(self.app / stores[1])
-        self.assert_refused(f'contains a special file: {stores[1]}')
+        self.assert_refused(f'holds 1 file the signature does not list: {stores[1]}')
 
     def test_unknown_extended_attribute(self):
         allowed = ('com.apple.quarantine', 'com.apple.provenance', 'com.apple.macl', 'com.apple.lastuseddate#PS')
@@ -445,6 +445,42 @@ class MovedAsideTests(unittest.TestCase):
                     for name in ('com.example.note', 'com.apple.FinderInfo', 'com.apple.quarantine2'):
                         self.assert_refused(f"extended attribute '{name}' ({rel})", row,
                                             patches=[self.attributes_on(self.app / rel, allowed[0], name)])
+
+    def test_finder_info_only_on_a_small_ds_store(self):
+        store, big = 'Contents/Resources/.DS_Store', 'Contents/.DS_Store'
+        # (where, attribute length, allowed)
+        cases = [(store, 32, True), (store, 31, False), (store, 33, False), (store, 0, False), (big, 32, False),
+                 ('Contents/Resources/token.js', 32, False), ('Contents/Resources', 32, False), ('.', 32, False)]
+        for rel, size, allowed in cases:
+            for route in ('age', 'release'):
+                with self.subTest(rel=rel, size=size, route=route):
+                    self.fixture(unsealed={store: b'x', **({big: bytes(64 * 1024 + 1)} if rel == big else {})})
+                    self.publish()
+                    row = self.row(**({'release': RELEASE} if route == 'release' else {}))
+                    patches = [self.attributes_on(self.app / rel, 'com.apple.FinderInfo'),
+                               mock.patch.object(self.module, 'attribute_size', lambda fd, name, size=size: size)]
+                    if allowed:
+                        self.assert_eligible(row, patches=patches)
+                        patches[0] = self.attributes_on(self.app / rel, 'com.example.note')
+                        self.assert_refused(f"extended attribute 'com.example.note' ({rel})", row, patches=patches)
+                    else:
+                        self.assert_refused(f"extended attribute 'com.apple.FinderInfo' ({rel})", row, patches=patches)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'needs macOS xattr')
+    def test_real_finder_info(self):
+        def write(rel):  # macOS itself takes this attribute at 32 bytes only
+            subprocess.run(['/usr/bin/xattr', '-wx', 'com.apple.FinderInfo', '40' * 32, str(self.app / rel)], check=True,
+                           capture_output=True, env={'PATH': '/usr/bin:/bin'})
+        self.fixture(unsealed={'Contents/Resources/.DS_Store': b'x'})
+        write('Contents/Resources/.DS_Store')
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.text)
+        self.assertFalse(self.app.exists())
+        for rel in ('Contents/Resources/token.js', 'Contents/Resources'):
+            with self.subTest(rel=rel):
+                self.fixture()
+                write(rel)
+                self.assert_refused(f"extended attribute 'com.apple.FinderInfo' ({rel})")
 
     @unittest.skipUnless(sys.platform == 'darwin', 'needs macOS xattr')
     def test_real_extended_attributes(self):

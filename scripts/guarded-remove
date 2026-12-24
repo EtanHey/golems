@@ -102,6 +102,8 @@ MOVED_ASIDE_SIGNER = (f'anchor apple generic and certificate leaf[subject.OU] = 
 MOVED_ASIDE_ATTRIBUTES = frozenset(('com.apple.quarantine', 'com.apple.provenance', 'com.apple.macl',
                                     'com.apple.lastuseddate#PS'))
 MAX_ATTRIBUTE_NAMES = 64 * 1024
+# Finder's own flags, always this long: allowed on a small .DS_Store file alone.
+FINDER_INFO, FINDER_INFO_BYTES = 'com.apple.FinderInfo', 32
 # Apple's signing rules leave Finder's .DS_Store off the file list; one up to this size may stay on the age route.
 MAX_DS_STORE_BYTES = 64 * 1024
 # A signature's own file list (paths relative to Contents), and Apple's notarization ticket: stapled on after signing,
@@ -3316,10 +3318,29 @@ def attribute_names(fd):
     return [os.fsdecode(name) for name in names.raw[:size].split(b'\0') if name]
 
 
-def check_attributes(fd, rel):
+def attribute_size(fd, name):
+    if hasattr(os, 'getxattr'):  # Linux
+        return len(os.getxattr(fd, name))
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.fgetxattr.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+                              ctypes.c_int)
+    lib.fgetxattr.restype = ctypes.c_ssize_t
+    size = lib.fgetxattr(fd, os.fsencode(name), None, 0, 0, 0)
+    if size < 0:
+        raise Refused(f'cannot read an extended attribute ({os.strerror(ctypes.get_errno())})')
+    return size
+
+
+def check_attributes(fd, rel, *, ds_store=False):
     for name in attribute_names(fd):
-        if name not in MOVED_ASIDE_ATTRIBUTES:
-            raise Refused(f'moved-aside-app: extended attribute {name!r} ({rel})')
+        if name in MOVED_ASIDE_ATTRIBUTES or (
+                ds_store and name == FINDER_INFO and attribute_size(fd, name) == FINDER_INFO_BYTES):
+            continue
+        raise Refused(f'moved-aside-app: extended attribute {name!r} ({rel})')
+
+
+def is_small_ds_store(name, info):
+    return name == '.DS_Store' and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_DS_STORE_BYTES
 
 
 def check_entry_attributes(dir_fd, name, info, rel):
@@ -3332,7 +3353,7 @@ def check_entry_attributes(dir_fd, name, info, rel):
     try:
         if not os.path.samestat(info, os.fstat(fd)):
             raise Refused(f'{rel} changed while it was read')
-        check_attributes(fd, rel)
+        check_attributes(fd, rel, ds_store=is_small_ds_store(name, info))
     finally:
         os.close(fd)
 
@@ -3363,7 +3384,7 @@ def unsealed_files(bound, plist):
         elif rel == TICKET_FILE and info.st_size <= MAX_TICKET_BYTES and (
                 read_regular(fd, name, info, MAX_TICKET_BYTES, stable=True).startswith(TICKET_MAGIC)):
             own.add(rel)
-        elif name == '.DS_Store' and info.st_size <= MAX_DS_STORE_BYTES:  # inspect_tree refuses special files
+        elif is_small_ds_store(name, info):
             stores.add(rel)
     try:
         listed = {f'Contents/{rel}' for rel in dict(plistlib.loads(seal)['files2'])}
