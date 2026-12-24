@@ -31,6 +31,7 @@ const NOT_COUNTED = [
   "  m1-window-gate",
   "  collab-guard",
   "  daemon-gate-precheck",
+  "  merge-gate",
   "  thread-group-gate",
   "  thread-settle-gate",
   "  model-pin-gate",
