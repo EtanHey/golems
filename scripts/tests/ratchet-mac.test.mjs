@@ -159,7 +159,6 @@ describe("local-run.sh PR body forwarding", () => {
           echo '{}' > "$2" ;;
         */table.mjs) printf '%s\\n' "$@" > "$FIXTURE/table-args" ;;
         */prune-runs.mjs) printf '%s\\n' "$*" >> "$FIXTURE/prune-calls" ;;
-        */prepush-packages.mjs) ;; # covered by prepush-packages.test.mjs
         *) echo "unexpected node: $*" >&2; exit 1 ;;
       esac`);
     const body = "ratchet-loosen: installed-skill-parity lead ruling: candidate parity metric\n";
