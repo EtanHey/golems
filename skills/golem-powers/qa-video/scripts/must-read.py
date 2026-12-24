@@ -155,20 +155,26 @@ def check(work, report, transcript=None):
             if frame not in reads and crop['frame'] not in reads:
                 raise ValueError('strong cue lacks image-read tool call in judge transcript: '+frame)
 
-def image_reads(path):
-    """Read calls in Claude JSONL and view_image calls in Codex JSONL; no prose/shell matches."""
-    reads = set()
+def image_reads(path, successful=False):
+    """Read calls in Claude JSONL and view_image calls in Codex JSONL; no prose/shell matches.
+    With `successful`, only calls that got a result not marked as an error."""
+    reads, calls, done = set(), [], set()
     def walk(value):
         if isinstance(value, dict):
             kind = value.get('type')
             name = value.get('name', '')
             args = value.get('input', value.get('arguments', {}))
+            if kind == 'tool_result' and not value.get('is_error'):
+                done.add(value.get('tool_use_id'))
+            if kind == 'function_call_output':
+                done.add(value.get('call_id'))
             if kind in ('tool_use', 'function_call') and (name == 'Read' or name.endswith('view_image')):
                 if isinstance(args, str):
                     args = json.loads(args)
                 raw = args.get('file_path', args.get('path')) if isinstance(args, dict) else None
                 if raw:
                     reads.add(str(Path(raw).resolve()))
+                    calls.append((value.get('id', value.get('call_id')), str(Path(raw).resolve())))
             for key in ('message', 'content', 'payload', 'item', 'output'):
                 if key in value and isinstance(value[key], (dict, list)):
                     walk(value[key])
@@ -178,7 +184,7 @@ def image_reads(path):
     for line in path.read_text().splitlines():
         if line.strip():
             walk(json.loads(line))
-    return reads
+    return {frame for call, frame in calls if call and call in done} if successful else reads
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

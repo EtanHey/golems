@@ -11,7 +11,7 @@ if [ "${1:-}" = finalize ]; then
   [ $# -ge 5 ] && [ "$4" = --transcript ] || { echo 'usage: default.sh finalize <workdir> <qa-report.md> --transcript <judge-session.jsonl>' >&2; exit 2; }
   python3 "$SCRIPTS/reader-policy.py" "$2" "$5" "${@:6}"
   bash "$SCRIPTS/must-read-check.sh" "$2" "$3" --transcript "$5"
-  python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3"
+  python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3" "$5"
   exec bun "$SCRIPTS/../../qa-verdict-gate/scripts/qa-verdict-gate-cli.mjs" "$5"
 fi
 

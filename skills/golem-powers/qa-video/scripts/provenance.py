@@ -98,8 +98,15 @@ def crop(frame, x, y, w, h, out):
     out = Path(out).resolve()
     if out.suffix.lower() != '.png':
         raise ValueError('use .png for a lossless full-resolution crop')
+    def unchanged():
+        return hashlib.sha256(Path(frame).read_bytes()).hexdigest() == row['sha256']
+    if not unchanged():
+        raise ValueError('frame digest differs from recorded digest; nothing cropped')
     ffmpeg(['-i', frame, '-vf', f'crop={w}:{h}:{x}:{y}:exact=1',
             '-frames:v', '1', str(out)], out.with_suffix('.log'))
+    if not unchanged():
+        out.unlink()
+        raise ValueError('frame changed while cropping; crop not recorded')
     record(work, [(out, row['pts_s'], 'crop', '', '', str(Path(frame).resolve()))])
 
 def inspect(work, frame, why, finding=''):

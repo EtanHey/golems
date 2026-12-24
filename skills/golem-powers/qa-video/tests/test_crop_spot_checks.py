@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
 import pytest
@@ -63,9 +64,13 @@ class Run:
         self.ok('crop.sh', frame, 5, 5, size, size, out)
         return out
 
-    def read(self, image, why='spot: before', finding='F4'):
-        self.reads.append(image)
+    def log(self, image, why='spot: before', finding='F4'):
+        """Only the ledger row: what a gatherer or a script could write without the judge opening it."""
         self.ok('inspected.sh', self.work, image, why, finding)
+
+    def read(self, image, why='spot: before', finding='F4'):
+        self.reads.append((image, False))
+        self.log(image, why, finding)
 
     def finalize(self, cited, pts='3.000'):
         """Report F4 as FAIL citing one image, then finalize with this run's judge session."""
@@ -74,18 +79,25 @@ class Run:
                                      *self.rows, '## Findings',
                                      f'FINDING\tF4\titem-1\tgrid\t{cited}\t{pts}\t{SEEN}'])+'\n')
 
-        def use(name, **args):
-            return {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
-                {'type': 'tool_use', 'id': 'x', 'name': name, 'input': args}]}}
+        ids = iter(range(1000))
 
-        def result(text):
+        def use(name, **args):
+            call = f'call-{next(ids)}'
+            return call, {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': call, 'name': name, 'input': args}]}}
+
+        def result(call, text, error=False):
             return {'type': 'user', 'message': {'role': 'user', 'content': [
-                {'type': 'tool_result', 'tool_use_id': 'x', 'content': text}]}}
+                {'type': 'tool_result', 'tool_use_id': call, 'is_error': error, 'content': text}]}}
+
+        def tool(name, text, error=False, **args):
+            call, line = use(name, **args)
+            return [line, result(call, text, error)]
         lines = [{'type': 'user', 'message': {'role': 'user', 'content': 'QA the recorded screen.'}}]
-        for image in self.reads:
-            lines += [use('Read', file_path=str(image)), result('one image')]
-        lines += [use('Write', file_path=str(report), content=report.read_text()), result('written'),
-                  use('Bash', command='fail-evidence.sh'), result(self.call('fail-evidence.sh', self.work).stdout),
+        for image, error in self.reads:
+            lines += tool('Read', 'could not read the file' if error else 'one image', error, file_path=str(image))
+        lines += [*tool('Write', 'written', file_path=str(report), content=report.read_text()),
+                  *tool('Bash', self.call('fail-evidence.sh', self.work).stdout, command='fail-evidence.sh'),
                   {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
                       {'type': 'text', 'text': 'F4 FAIL: the grid covers the label.\nVerdict: FAIL'}]}}]
         session = self.work/'judge.jsonl'
@@ -114,7 +126,7 @@ def test_two_spot_checks_finalize_without_a_third_read(run, cropped):
     run.read(before)
     run.read(after, 'spot: after')
     passed(run.finalize(after))
-    assert run.reads == [before, after]
+    assert run.reads == [(before, False), (after, False)]
     assert len((run.work/'inspected.tsv').read_text().splitlines()) == 2
 
 
@@ -123,6 +135,40 @@ def test_judge_label_needs_no_spot_label(run, cropped):
     image = run.crop(run.frames[1]) if cropped else run.frames[1]
     run.read(image, 'judge: after')
     passed(run.finalize(image))
+
+
+def test_judge_crop_without_a_finding_id_counts(run):
+    """The before spot-check carries F4 for the verdict gate; the cited after crop has no id."""
+    crop = run.crop(run.frames[1])
+    run.read(run.frames[0])
+    run.read(crop, 'judge: after', '')
+    passed(run.finalize(crop))
+
+
+def test_crop_sh_refuses_a_swapped_frame_and_records_nothing(run):
+    real = run.frames[1].read_bytes()
+    run.frames[1].write_bytes(run.frames[0].read_bytes())
+    before = (run.work/'frames.tsv').read_text()
+    result = run.call('crop.sh', run.frames[1], 5, 5, 40, 40, run.work/'swapped-crop.png')
+    assert result.returncode != 0 and 'frame digest differs' in result.stderr, result.stderr
+    run.frames[1].write_bytes(real)
+    assert (run.work/'frames.tsv').read_text() == before
+    assert not (run.work/'swapped-crop.png').exists()
+
+
+def test_crop_sh_refuses_a_frame_swapped_while_cutting(run):
+    """An ffmpeg wrapper swaps the frame just as the cut starts; crop.sh must notice afterwards."""
+    swap = run.work.parent/'swap-bin'/'ffmpeg'
+    swap.parent.mkdir()
+    swap.write_text(f'#!/bin/sh\ncp {str(run.frames[0])!r} {str(run.frames[1])!r}\nexec {shutil.which("ffmpeg")!r} "$@"\n')
+    swap.chmod(0o755)
+    before = (run.work/'frames.tsv').read_text()
+    env = {**run.env, 'PATH': f'{swap.parent}{os.pathsep}{run.env["PATH"]}'}
+    result = subprocess.run(['bash', str(S/'crop.sh'), str(run.frames[1]), '5', '5', '40', '40',
+                             str(run.work/'swapped-crop.png')], capture_output=True, text=True, env=env)
+    assert result.returncode != 0 and 'frame changed while cropping' in result.stderr, result.stderr
+    assert (run.work/'frames.tsv').read_text() == before
+    assert not (run.work/'swapped-crop.png').exists()
 
 
 def test_an_over_cap_read_stays_logged_and_does_not_void_the_run(run):
@@ -139,8 +185,9 @@ def test_crop_of_a_crop_is_still_a_crop_of_the_frame(run):
     passed(run.finalize(inner))
 
 
-def forged(run, parent, pts=3):
-    image = run.work/'forged.png'
+def hand_row(run, parent, pts=3):
+    """A crop row written into the ledger by hand, naming `parent`."""
+    image = run.work/'hand-row.png'
     image.write_bytes(b'not cut from a recorded frame')
     p.record(run.work, [(image, pts, 'crop', '', '', parent)])
     run.read(image)
@@ -148,11 +195,23 @@ def forged(run, parent, pts=3):
 
 
 def sheet(run):
-    """A contact sheet recorded at the cited time: never a full-size frame."""
-    image = (run.work/'sheet.png').resolve()
+    """A contact sheet recorded at the cited time with a bare sheet name, as dense extraction does."""
+    image = (run.work/'sheet_001.png').resolve()
     image.write_bytes(run.frames[1].read_bytes())
-    p.record(run.work, [(image, 3, 'refine', str(image), '', '')])
-    return str(image)
+    p.record(run.work, [(image, 3, 'refine', image.name, '', '')])
+    return image
+
+
+def cited_sheet(run):
+    image = sheet(run)
+    run.read(image)
+    return image
+
+
+def crop_of_sheet(run):
+    crop = run.crop(sheet(run))
+    run.read(crop)
+    return crop
 
 
 def unread(run):
@@ -167,6 +226,28 @@ def read_for(why, finding):
     return case
 
 
+def never_opened(cropped):
+    def case(run):
+        image = run.crop(run.frames[1]) if cropped else run.frames[1]
+        run.log(image)
+        return image
+    return case
+
+
+def opened_another_image(run):
+    crop = run.crop(run.frames[1])
+    run.log(crop)
+    run.reads.append((run.frames[0], False))
+    return crop
+
+
+def read_failed(run):
+    crop = run.crop(run.frames[1])
+    run.log(crop)
+    run.reads.append((crop, True))
+    return crop
+
+
 def changed(which):
     def case(run):
         crop = run.crop(run.frames[1])
@@ -179,16 +260,25 @@ def changed(which):
 @pytest.mark.parametrize('case,reason', [
     (unread, 'judge inspection missing'),
     (read_for('spot: after', 'F5'), 'judge inspection missing'),
+    (read_for('judge: after', 'F5'), 'judge inspection missing'),
     (read_for('reader: after', 'F4'), 'judge inspection missing'),
+    (never_opened(True), 'lacks a successful Read'),
+    (never_opened(False), 'lacks a successful Read'),
+    (opened_another_image, 'lacks a successful Read'),
+    (read_failed, 'lacks a successful Read'),
     (changed('crop'), 'cited frame bytes changed'),
     (changed('parent'), 'crop must be cut from'),
-    (lambda run: forged(run, ''), 'crop must be cut from'),
-    (lambda run: forged(run, str(run.work/'never-recorded.png')), 'crop must be cut from'),
-    (lambda run: forged(run, str(run.work/'forged.png')), 'crop must be cut from'),
-    (lambda run: forged(run, str(run.frames[0])), 'crop must be cut from'),
-    (lambda run: forged(run, sheet(run)), 'crop must be cut from'),
-], ids=['never-read', 'read-for-another-finding', 'read-by-a-gatherer', 'crop-changed', 'parent-changed',
-        'no-parent', 'unrecorded-parent', 'own-parent', 'parent-from-another-time', 'parent-is-a-sheet'])
+    (crop_of_sheet, 'crop must be cut from'),
+    (cited_sheet, 'registered full-size judge frame required'),
+    (lambda run: hand_row(run, ''), 'crop must be cut from'),
+    (lambda run: hand_row(run, str(run.work/'never-recorded.png')), 'crop must be cut from'),
+    (lambda run: hand_row(run, str(run.work/'hand-row.png')), 'crop must be cut from'),
+    (lambda run: hand_row(run, str(run.frames[0])), 'crop must be cut from'),
+], ids=['never-read', 'spot-for-another-finding', 'judge-label-for-another-finding', 'read-by-a-gatherer',
+        'crop-logged-never-opened', 'frame-spot-logged-never-opened', 'opened-another-image-only', 'read-failed',
+        'crop-changed', 'parent-changed', 'crop-of-a-sheet', 'sheet-cited-directly',
+        'hand-row-without-parent', 'hand-row-unrecorded-parent', 'hand-row-own-parent',
+        'hand-row-parent-at-another-time'])
 def test_bad_crop_evidence_is_refused(run, case, reason):
     refused(run.finalize(case(run)), reason)
 

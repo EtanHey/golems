@@ -86,11 +86,16 @@ def plan(work):
         old.append(f'{min(s["start_s"] for s in segments):.3f}\t{max(s["end_s"] for s in segments):.3f}\tnarrated-span')
         cues.write_text('\n'.join(old)+'\n')
 
-def judged(work, frame, pts=None, full=False, finding=None):
-    """The ledger row of an image the judge read. With `finding`, that finding's spot-checks count, crops included."""
+def is_sheet(rec):
+    """Dense extraction records a contact sheet's name bare, so resolve it from the frame's own folder."""
+    return bool(rec['sheet_file']) and str((Path(rec['frame']).parent/rec['sheet_file']).resolve()) == rec['frame']
+
+def judged(work, frame, pts=None, full=False, finding=None, reads=()):
+    """The ledger row of an image the judge read. With `finding`, that finding's spot-checks and crops
+    count too, but only with a successful Read of the image in `reads`, the judge session."""
     frame = str(Path(frame).resolve())
     rec = next((r for r in p.rows(work) if r['frame'] == frame), None)
-    if not rec or (full and rec['source'] == 'crop') or rec['sheet_file'] == frame:
+    if not rec or (full and rec['source'] == 'crop') or is_sheet(rec):
         raise ValueError('registered full-size judge frame required: '+frame)
     if pts is not None and number(pts) != number(rec['pts_s']):
         raise ValueError('citation PTS differs from ledger')
@@ -102,11 +107,19 @@ def judged(work, frame, pts=None, full=False, finding=None):
     if ledger.exists():
         with ledger.open() as stream:
             inspected = list(csv.reader(stream, delimiter='\t'))
-    if finding and rec['source'] == 'crop':
-        check_crop(work, rec)
-    if not any(len(r) == 5 and r[1] == frame and r[4] == digest and (r[2].startswith('judge:')
-               or finding and r[2].startswith('spot:') and r[3] == finding) for r in inspected):
+    logged = [r for r in inspected if len(r) == 5 and r[1] == frame and r[4] == digest]
+    crop = rec['source'] == 'crop'
+    if (not finding or not crop) and any(r[2].startswith('judge:') for r in logged):
+        return rec
+    if not finding:
         raise ValueError('judge inspection missing: '+frame)
+    if crop:
+        check_crop(work, rec)
+    if not any(r[2].startswith('judge:') and r[3] in ('', finding)
+               or r[2].startswith('spot:') and r[3] == finding for r in logged):
+        raise ValueError('judge inspection missing: '+frame)
+    if frame not in reads:
+        raise ValueError('judge session lacks a successful Read of the cited image: '+frame)
     return rec
 
 def check_crop(work, rec):
@@ -116,7 +129,7 @@ def check_crop(work, rec):
     while parent['source'] == 'crop':  # crop.sh can also cut a crop from a crop.
         seen.add(parent['frame'])
         parent = recorded.get(parent['crop_of'])
-        if (not parent or parent['frame'] in seen or parent['sheet_file'] == parent['frame']
+        if (not parent or parent['frame'] in seen or is_sheet(parent)
                 or parent['pts_s'] != rec['pts_s']
                 or hashlib.sha256(Path(parent['frame']).read_bytes()).hexdigest() != parent['sha256']):
             raise ValueError('crop must be cut from an unchanged recorded full-size frame: '+rec['frame'])
@@ -227,8 +240,9 @@ def check_levels(work, report):
             raise ValueError('invalid judge claim disposition')
         judged(work, r[3], r[4], full=True)
 
-def check_findings(work, report):
+def check_findings(work, report, transcript=None):
     work = Path(work).resolve()
+    reads = load_module('must-read').image_reads(Path(transcript), successful=True) if transcript else set()
     text = Path(report).read_text()
     if text.splitlines().count('## Findings') != 1:
         raise ValueError('exactly one canonical Findings section required')
@@ -239,16 +253,16 @@ def check_findings(work, report):
     for r in lines(report, 'FINDING'):
         if len(r) != 7 or not all(r[1:]) or 'low confidence' in '\t'.join(r).lower():
             raise ValueError('invalid finding or low-confidence gatherer speculation')
-        judged(work, r[4], r[5], finding=r[1])
+        judged(work, r[4], r[5], finding=r[1], reads=reads)
         if len(r[6].strip()) < 15:
             raise ValueError('judge must describe observed defect in the cited frame')
 
-def check(work, report):
+def check(work, report, transcript=None):
     work = Path(work).resolve()
     if (work/'coverage-downgrades.jsonl').exists():
         load_module('must-read').check(work, report)
         return  # An honestly reported coverage failure is a satisfied integrity check.
-    check_gaps(work); check_levels(work, report); check_findings(work, report)
+    check_gaps(work); check_levels(work, report); check_findings(work, report, transcript)
     _, _, items, _ = source(work)
     refs = read_json(work/'item-references.json', {})
     for item in items:
