@@ -271,21 +271,35 @@ program, the new program and whether the job would restart. The same program aga
 changes nothing.
 
 The new app is built, signed and checked in a staging folder beside the old one.
-The plist and the old app are saved together in the backups folder
-(`<label>.<stamp>.reprogram.backup.plist` and `.app.zip`). Then the apps are
-exchanged in the same transaction as an adoption: a loaded job is reloaded, an
-unloaded one stays unloaded, and a failure puts the old app and the old loaded
-state back and says so. The one exception is another writer changing the plist
-mid-run: the old app comes back, the newer plist stays, and the job is left
-unloaded with that in the message. The launcher path does not change, so the plist
-is never rewritten.
+Then the apps are exchanged in the same transaction as an adoption: a loaded job is
+reloaded, an unloaded one stays unloaded, and a failure puts the old app and the
+old loaded state back and says so. The launcher path does not change, so the plist
+is never rewritten. Two failures leave the job stopped, with that in the message:
+
+- Another writer changed the plist after the run first read it and before the job
+  was started again. The old app comes back and the newer plist stays. (If the
+  edit is seen before the job is stopped, nothing changes at all.)
+- The old app could not be put back. The job is not started with an app that was
+  just rejected. The message names where the old app is and the `--rollback`
+  command that restores it.
+
+The old app and the plist are saved first in the backups folder, as
+`<label>.<stamp>.reprogram.app.zip` and `<label>.<stamp>.reprogram.<state>.plist`.
+The state is `pending` until the exchange settles, then `backup` if it succeeded,
+or `failed` if the old app came back. `--rollback` never chooses a `failed` pair.
 
 `--rollback` afterwards restores the app saved by the newest reprogram. It prints
 both programs, and refuses if the archive is missing or the old program is gone.
-The replaced app is archived beside the replaced plist. The exchange is two
-renames: if the Mac dies between them the app is missing, and `--rollback`
-restores it (first remove the stale lock by hand; afterwards remove the leftover
-`.reprogram-*` folder in the apps folder).
+The replaced app, if there was one, is archived beside the replaced plist.
+Rollback keeps the load state it finds, says which it is, and prints the
+`launchctl bootstrap` command if the job is not loaded.
+
+If the Mac dies during the exchange, the app can be missing and the job stopped.
+Remove the stale lock by hand and run `--rollback`: it finds the `pending` pair,
+says the reprogram did not finish, restores it and removes the pair. Start the job
+with the printed command, then remove the leftover `.reprogram-*` folder in the
+apps folder. The same applies after the "could not be put back" failure, which
+leaves no lock.
 
 ### Retire a job's launcher app
 

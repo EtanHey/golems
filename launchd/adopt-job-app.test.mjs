@@ -1,9 +1,9 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, renameSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
@@ -116,7 +116,10 @@ function setup() {
   //   FAKE_REWRITE_ON_BOOTOUT=f  bootout: another installer copies f over the installed plist
   //   FAKE_FAIL_APP=s        bootstrap exits 5 while the installed app's Info.plist contains s; with
   //                          FAKE_REWRITE_FROM=f another installer first copies f over the plist
-  //   FAKE_LSREGISTER_FAIL_APP=s  lsregister exits 1 while the installed app's Info.plist contains s
+  //   FAKE_LSREGISTER_FAIL_APP=s  lsregister exits 1 while the installed app's Info.plist contains s; with
+  //                          FAKE_LOCK_APPS the apps folder is read-only first, so no app can be renamed back;
+  //                          with FAKE_LIST_STICKY every later list exits 1 (state unknown)
+  //   FAKE_REWRITE_ON_REGISTER=f  lsregister: another installer copies f over the installed plist
   const state = path.join(home, 'loaded'); writeFileSync(state, `${LABEL}\n`);
   const calls = path.join(home, 'calls');
   const listFail = path.join(home, 'list-fail-once');
@@ -149,7 +152,15 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   const lsregister = path.join(bin, 'lsregister');
-  writeFileSync(lsregister, `#!/bin/sh\necho "lsregister $*" >> '${calls}'\nif [ -n "$FAKE_LSREGISTER_FAIL_APP" ] && grep -qF "$FAKE_LSREGISTER_FAIL_APP" '${appInfo}'; then exit 1; fi\n`, { mode: 0o755 });
+  writeFileSync(lsregister, `#!/bin/sh
+echo "lsregister $*" >> '${calls}'
+[ -z "$FAKE_REWRITE_ON_REGISTER" ] || cp "$FAKE_REWRITE_ON_REGISTER" '${agents}/${LABEL}.plist'
+if [ -n "$FAKE_LSREGISTER_FAIL_APP" ] && grep -qF "$FAKE_LSREGISTER_FAIL_APP" '${appInfo}'; then
+  [ -z "$FAKE_LOCK_APPS" ] || chmod 555 '${path.dirname(path.dirname(path.dirname(appInfo)))}'
+  [ -z "$FAKE_LIST_STICKY" ] || : > '${sticky}'
+  exit 1
+fi
+`, { mode: 0o755 });
   const manifest = path.join(home, 'job-apps.json');
   writeFileSync(manifest, JSON.stringify({
     schema: 1, appsDir: '~/Library/Application Support/Golems/Jobs.noindex', formerAppsDirs: ['~/Applications/Golems Jobs'],
@@ -434,8 +445,11 @@ test('reprogram: a failure after the swap leaves an unloaded job unloaded with i
 test('reprogram: a newer plist written mid-run is kept, the old app comes back and the message says the job is not loaded', { skip: nativeReason, timeout: 60000 }, () => {
   for (const env of [t => ({ FAKE_REWRITE_ON_BOOTOUT: t.newer }), t => ({ FAKE_FAIL_APP: t.other, FAKE_REWRITE_FROM: t.newer })]) {
     const t = adoptedJob();
+    const registered = () => t.log().filter(l => l.startsWith('lsregister')).length;
+    const before = registered();
     const r = t.reprogram(t.other, [], env(t));
     assert.equal(r.status, 1);
+    if (env(t).FAKE_REWRITE_ON_BOOTOUT) assert.equal(registered(), before, 'seen before the exchange: the app is never touched');
     assert.match(r.stderr, /the newer file was left in place.*com\.example\.adopt is not loaded/);
     assert.deepEqual(readFileSync(t.plist), readFileSync(t.newer));
     assert.equal(t.recorded(), t.program, 'old app in place');
@@ -455,7 +469,7 @@ test('rollback after a reprogram restores the previous program, says so, and wor
   const back = t.run(['--rollback']);
   assert.equal(back.status, 0, back.stderr);
   assert.ok(back.stdout.includes(`program: ${t.other} -> ${t.program}\n`), back.stdout);
-  assert.match(back.stdout, /restore app: .*\.reprogram\.backup\.app\.zip/);
+  assert.match(back.stdout, /restore app: .*\.reprogram\.app\.zip/);
   assert.deepEqual(snapshot(t.app), app, 'the old app, byte for byte');
   assert.deepEqual(readFileSync(t.plist), t.adopted, 'not the plist from before the adoption');
   assert.ok(t.isLoaded());
@@ -482,7 +496,7 @@ test('rollback after a reprogram: a failed reload keeps the new app; an unloaded
 test('rollback after a reprogram refuses a missing archive or a program that is gone, and recovers a missing app', { skip: nativeReason, timeout: 90000 }, () => {
   const t = adoptedJob();
   assert.equal(t.reprogram(t.other).status, 0);
-  const archive = path.join(t.backups, readdirSync(t.backups).find(f => f.endsWith('.reprogram.backup.app.zip')));
+  const archive = path.join(t.backups, readdirSync(t.backups).find(f => f.endsWith('.reprogram.app.zip')));
   const refused = reason => {
     const [state, changes] = [t.state(), t.changes()];
     const r = t.run(['--rollback']);
@@ -504,6 +518,132 @@ test('rollback after a reprogram refuses a missing archive or a program that is 
   assert.match(r.stdout, /program: none \(the app is missing or incomplete\) -> .*job program/);
   assert.equal(t.recorded(), t.program);
   assert.ok(t.signed() && t.isLoaded());
+});
+
+// Round 1 of #1773. A preload patches one node:fs call of the real CLI, to act at a point the fakes cannot reach.
+function preload(t, name, body) {
+  const file = path.join(t.home, `${name}.mjs`);
+  writeFileSync(file, `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n${body}\nsyncBuiltinESMExports();\n`);
+  return { NODE_OPTIONS: `--import=${pathToFileURL(file).href}` };
+}
+/** SIGKILL the CLI when it is about to rename a path matching `from`: a real crash, lock file and all. */
+const crashAtRename = (t, from) => preload(t, 'crash', `const rename = fs.renameSync;
+fs.renameSync = (a, b) => { if (${from}.test(a)) process.kill(process.pid, 'SIGKILL'); return rename(a, b); };`);
+const pairs = (t, state) => readdirSync(t.backups).filter(f => f.endsWith(`.reprogram.${state}.plist`)).length;
+const bootstraps = t => t.log().filter(l => l.startsWith('bootstrap')).length;
+
+test('reprogram: if the old app cannot be put back the job is not started; the message says where it is and how to recover', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [extra, state] of [[{}, /com\.example\.adopt is not loaded \(stopped\)/], [{ FAKE_LIST_STICKY: '1' }, /com\.example\.adopt is in an unknown state/]]) {
+    const t = adoptedJob();
+    const apps = path.dirname(t.app);
+    const before = bootstraps(t);
+    let r;
+    try { r = t.reprogram(t.other, [], { FAKE_LSREGISTER_FAIL_APP: t.other, FAKE_LOCK_APPS: '1', ...extra }); }
+    finally { chmodSync(apps, 0o755); t.clearSticky(); }
+    assert.equal(r.status, 1);
+    assert.equal(bootstraps(t), before, 'the rejected app is never started');
+    assert.equal(t.isLoaded(), false);
+    assert.match(r.stderr, state);
+    if (extra.FAKE_LIST_STICKY) assert.doesNotMatch(r.stderr, /is not loaded/, 'not claimed when launchctl could not confirm it');
+    const previous = r.stderr.match(/the previous app is at (.*?\/previous);/)?.[1];
+    assert.equal(t.read(path.join(previous, 'Contents/Info.plist')).JobLauncherProgram, t.program);
+    assert.match(r.stderr, /recover with: node '.*adopt-job-app\.mjs' com\.example\.adopt --rollback --host test/);
+    const back = t.run(['--rollback']);
+    assert.equal(back.status, 0, back.stderr);
+    assert.equal(t.recorded(), t.program);
+    assert.ok(t.signed());
+  }
+});
+
+test('reprogram: a plist edited during the build is a conflict, never the new starting point', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = adoptedJob();
+  const app = snapshot(t.app);
+  const changes = t.changes();
+  const env = preload(t, 'edit', `const mkdir = fs.mkdirSync;
+fs.mkdirSync = (dir, ...rest) => { if (/\\.reprogram-[0-9a-f]+$/.test(dir)) fs.copyFileSync(${JSON.stringify(t.newer)}, ${JSON.stringify(t.plist)}); return mkdir(dir, ...rest); };`);
+  const r = t.reprogram(t.other, [], env);
+  assert.equal(r.status, 1, r.stdout);
+  assert.match(r.stderr, /conflict: .* changed since it was checked; the newer file was left in place and nothing was replaced/);
+  assert.deepEqual(readFileSync(t.plist), readFileSync(t.newer), 'the newer file stays');
+  assert.deepEqual(snapshot(t.app), app);
+  assert.equal(t.changes(), changes, 'no reload');
+  assert.deepEqual(readdirSync(t.backups).filter(f => f.includes('.reprogram.')), [], 'no half pair left');
+});
+
+test('reprogram: a plist edited while the new app is registered stops the run before the job starts, loaded or not', { skip: nativeReason, timeout: 60000 }, () => {
+  for (const unloaded of [false, true]) {
+    const t = adoptedJob();
+    if (unloaded) t.unload();
+    const before = bootstraps(t);
+    const r = t.reprogram(t.other, [], { FAKE_REWRITE_ON_REGISTER: t.newer });
+    assert.equal(r.status, 1, r.stdout);
+    assert.match(r.stderr, /changed while the app was exchanged; conflict: .*newer file was left in place.*previous app restored; com\.example\.adopt is not loaded/);
+    assert.equal(bootstraps(t), before, 'the edited definition is not started');
+    assert.deepEqual(readFileSync(t.plist), readFileSync(t.newer));
+    assert.equal(t.recorded(), t.program);
+  }
+});
+
+test('rollback after a failed reprogram goes to the last good change, not to the failed attempt', { skip: nativeReason, timeout: 90000 }, () => {
+  const t = adoptedJob();
+  const third = path.join(t.home, 'bin/third'); writeFileSync(third, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.equal(t.reprogram(t.other).status, 0);
+  const r = t.reprogram(third, [], { FAKE_FAIL_APP: third });
+  assert.equal(r.status, 1);
+  assert.equal(t.recorded(), t.other);
+  const kept = r.stderr.match(/backup kept at (.*\.plist)\)/)?.[1];
+  assert.ok(existsSync(kept), 'the message names a file that exists');
+  assert.deepEqual([pairs(t, 'pending'), pairs(t, 'failed'), pairs(t, 'backup')], [0, 1, 1]);
+  const back = t.run(['--rollback']);
+  assert.equal(back.status, 0, back.stderr);
+  assert.equal(t.recorded(), t.program, 'the program before the change that succeeded');
+});
+
+test('rollback after a crash in a reprogram finds the pending pair, says so, uses it once and says how to start the job', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const [name, from, appMissing] of [
+    ['between the two renames', String.raw`/\.reprogram-[0-9a-f]+\/Example Adopt\.app$/`, true],
+    ['after the exchange, before it is recorded', String.raw`/\.reprogram\.pending\.plist$/`, false],
+  ]) {
+    const t = adoptedJob();
+    const third = path.join(t.home, 'bin/third'); writeFileSync(third, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    assert.equal(t.reprogram(t.other).status, 0);
+    const crashed = t.reprogram(third, [], crashAtRename(t, from));
+    assert.equal(crashed.signal, 'SIGKILL', name);
+    assert.equal(existsSync(t.app), !appMissing, name);
+    unlinkSync(path.join(t.backups, `${LABEL}.lock`));
+    const wasLoaded = t.isLoaded();
+    assert.equal(wasLoaded, !appMissing, name);
+    const back = t.run(['--rollback']);
+    assert.equal(back.status, 0, back.stderr);
+    assert.match(back.stdout, /a --reprogram did not finish/);
+    assert.equal(t.recorded(), t.other, `${name}: what ran before the crashed run`);
+    assert.equal(t.isLoaded(), wasLoaded, 'the load state it found');
+    if (appMissing) {
+      assert.ok(back.stdout.includes(`com.example.adopt is not loaded (stopped); to start it: launchctl bootstrap gui/${process.getuid()} '${t.plist}'`), back.stdout);
+      assert.match(back.stdout, /there was no app to keep/);
+      assert.doesNotMatch(back.stdout, /replaced\.app\.zip/, 'no archive claimed that was not made');
+    } else assert.match(back.stdout, /com\.example\.adopt is loaded\n/);
+    assert.equal(pairs(t, 'pending'), 0, 'used once');
+    assert.equal(t.run(['--rollback']).status, 0);
+    assert.equal(t.recorded(), t.program, `${name}: a second rollback goes further back`);
+  }
+});
+
+test('reprogram refuses a hard link to the installed launcher', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = adoptedJob();
+  const hard = path.join(t.home, 'bin/hard'); linkSync(t.launcher, hard);
+  refusesReprogram(t, hard, /hard link to this job's own launcher; nothing changed/);
+});
+
+test('a rollback without a saved app still rewrites the plist when the bytes are equal (as before --reprogram existed)', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = adoptedJob();
+  assert.equal(t.run(['--rollback']).status, 0);
+  const inode = lstatSync(t.plist).ino;
+  const acl = 'everyone allow read';
+  assert.equal(spawnSync('/bin/chmod', ['+a', acl, t.plist]).status, 0);
+  assert.equal(t.run(['--rollback']).status, 0);
+  assert.notEqual(lstatSync(t.plist).ino, inode);
+  assert.deepEqual(aclLines(t.plist), []);
 });
 
 /** An adoption from before the relocation: an app in the former apps folder under an older name, plist pointing at it. */
