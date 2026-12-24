@@ -1013,12 +1013,29 @@ def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
 
 # ---------------------------------------------------------------- manifest shape
 
-def t3_scratch_checkout(home, relative):
+def in_t3_worktrees(relative):
     """The only eligible path shape in ~/.t3. Filesystem and Git checks follow."""
-    parts = relative.parts
-    if len(parts) > 4 and parts[:2] == ('.t3', 'worktrees'):
-        return home.joinpath(*parts[:4])
-    return None
+    return len(relative.parts) > 4 and relative.parts[:2] == ('.t3', 'worktrees')
+
+
+def t3_scratch_checkout(home, relative):
+    """The checkout that holds a path in ~/.t3/worktrees, or None for a path elsewhere. T3 puts it at
+    <project>/<id> or <project>/<id>/<repo>. The first folder with a .git entry of any kind is the only
+    candidate: t3_scratch_main proves it, and a fake one refuses instead of being passed over."""
+    if not in_t3_worktrees(relative):
+        return None
+    for depth in range(3, min(6, len(relative.parts))):
+        folder = home.joinpath(*relative.parts[:depth])
+        try:
+            os.lstat(folder / '.git')
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Refused(f'worktree-scratch: cannot read a .git entry ({type(error).__name__})') from None
+        if depth == 3:
+            raise Refused('worktree-scratch: a checkout directly in ~/.t3/worktrees is not a T3 worktree layout')
+        return folder
+    raise Refused('worktree-scratch: expected a readable linked worktree .git file')
 
 
 def require_listed_path(kind, relative, listed):
@@ -1065,7 +1082,7 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
-            if root == '.t3' and kind in SCRATCH_KINDS and t3_scratch_checkout(home, rel) is not None:
+            if root == '.t3' and kind in SCRATCH_KINDS and in_t3_worktrees(rel):
                 continue
             raise Refused(f'path is inside protected root ~/{root}')
     if kind == 'ignored-eval-run':
@@ -3344,7 +3361,13 @@ def t3_scratch_main(repo):
     return main, gitdir
 
 
-def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
+def one_bytecode_file(bound):
+    """A single .pyc directly inside __pycache__. check_path already required one regular file with one link."""
+    return (stat.S_ISREG(bound.info.st_mode) and bound.target.suffix == '.pyc'
+            and bound.target.parent.name == '__pycache__')
+
+
+def scratch_git(target, ids, t3_repo=None, ignored_eval=False, bytecode=False):
     """Confirm registration, index/status and ancestry using only local Git metadata."""
     if t3_repo is None:
         top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
@@ -3415,6 +3438,10 @@ def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
     status = retirement_git(repo, '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
                             '--untracked-files=all', '--ignored=matching', '--no-renames',
                             '--ignore-submodules=none', '--', relative).split(b'\0')[:-1]
+    # Git names the ignored __pycache__ itself, not the file in it. Any other row takes the rules below.
+    # None, not a count: the target itself is the ignored entry.
+    if bytecode and status == [b'!! ' + os.fsencode(relative_path.parent.as_posix()) + b'/']:
+        return short_ref, None
     untracked, ignored_count = False, 0
     prefix = relative + '/'
     for row in status:
@@ -3439,7 +3466,7 @@ def inspect_worktree_scratch(bound, home, *, ignored_eval=False):
     ids = {}
     size, digest = inspect_tree(bound, home, None, scratch_ids=ids)
     t3_repo = t3_scratch_checkout(home, bound.target.relative_to(home))
-    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval)
+    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval, one_bytecode_file(bound))
     confirm_root(bound)
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('worktree-scratch: target changed during verification')
@@ -4378,6 +4405,9 @@ def evaluate(entries, home, releases, drive_host=None):
                     result['root'] = bound.root_id()
                 if ignored_eval:
                     git_status = 'ignored with no tracked or staged paths, exact target named by ruling_file'
+                    cache_note = ''
+                elif ignored is None:
+                    git_status = 'one bytecode file in an ignored __pycache__ with no tracked or staged path'
                     cache_note = ''
                 else:
                     git_status = 'untracked with no tracked children'

@@ -714,17 +714,25 @@ For example:
 
 - Git must list the containing checkout as a linked worktree. Its root and the main
   checkout are refused.
-- Under protected `~/.t3`, this kind accepts only paths strictly inside
-  `~/.t3/worktrees/<project>/<worktree>`. The worktree's regular `.git` file must point
-  to a worktree record in a real main checkout's `.git/worktrees` directory. The record
-  must point back to the worktree, and the main checkout must list it. Symlinks in the
-  path and targets belonging to a nested checkout refuse.
+- Under protected `~/.t3`, this kind (and `ignored-eval-run`) accepts only paths strictly
+  inside a worktree at one of T3's two places: `~/.t3/worktrees/<project>/<t3-id>` or
+  `~/.t3/worktrees/<project>/<t3-id>/<repo>`. Walking down from `~/.t3/worktrees`, the
+  first folder with a `.git` entry is the only candidate, and a fake `.git` refuses. A
+  checkout directly in `~/.t3/worktrees`, or deeper than these two places, refuses. The worktree's
+  regular `.git` file must point to a worktree record in a real main checkout's
+  `.git/worktrees` directory. The record must point back to the worktree, and the main
+  checkout must list it. Symlinks in the path and targets belonging to a nested checkout
+  refuse.
 - Git's index must have no tracked or staged path at or below the target, including a
   clean tracked child. Git status must report an untracked path (`??`). The only
   ignored entries (`!!`) allowed are real directories strictly below the target whose
   names are in the shared `scripts/lib/trim-build-output-names.txt` list, such as
   `__pycache__`. Their contents must pass the same checks as the rest of the scratch.
   A refusal names any ignored path outside this rule.
+- One ignored file may be the target itself: a `.pyc` directly inside a `__pycache__` that
+  Git ignores as a folder. It must be a regular file with one hard link and no tracked or
+  staged path, and its contents are read like any other scratch. A `__pycache__` folder
+  as the target still refuses.
 - Local `origin/HEAD` must select `origin/main` or `origin/master`, and the worktree's
   commit must be reachable from that ref. The preview names the ref it used. It uses
   the tracking ref already on disk and makes no fetch.
