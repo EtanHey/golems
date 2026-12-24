@@ -434,6 +434,18 @@
       "timeout_s": 60
     },
     {
+      "id": "secret-write-in-repo",
+      "metric": "Real Claude hook and Codex adapter refuse every covered secret write inside a Git working tree and allow placeholders, references, hashes, invented keys and writes outside repos",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "d70e36dedc49c759405348d0802711cdecb2905c",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_secret_repo_writes.py",
+      "timeout_s": 120
+    },
+    {
       "id": "owner-catalog-skill-links",
       "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
       "kind": "real",
