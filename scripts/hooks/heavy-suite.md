@@ -197,16 +197,28 @@ A slot goes to the next job only when nothing of the last one is known to be run
 cleanup the wrapper looks once more at every process it had recorded for the job, by PID and birth, and at
 any other process in the job's session or with its marker. If nothing is left, the slot is freed as usual.
 Otherwise the wrapper exits with its normal status and leaves the slot **held**, with the PID and birth of
-every such process stored for it, however many there are (lane slot: a file `held` beside `owner`; flock
-slot: `heavy-suite.slotN.held` beside its lock file). It writes one `HELD slot=... pids=...` line to stderr,
-and for a lane slot also to the heavy log. A process that cannot be verified counts as running. If the
+every such process stored for it, however many fit in 16 MiB, about 200,000 (lane slot: a file `held`
+beside `owner`; flock slot: the whole name of its lock file plus `.held`, such as `heavy-suite.slot0.lock.held`,
+so no two `GOLEMS_HEAVY_LOCK` values share a note; a `GOLEMS_HEAVY_LOCK` that contains `.held` or `.first` is
+refused with exit 75, so no lock file can bear a note's name). It writes one `HELD slot=... pids=...` line to
+stderr, and for a lane slot also to the heavy log. A process that cannot be verified counts as running. In the
+last look, a process the system lists but cannot describe counts only if its session or group is the job's; if
+neither can be read, it does not count, so an unreadable process of another user never holds a slot. If the
 cleanup itself breaks, every process the wrapper knew of goes into the hold.
+
+Only a missing hold file means that nothing is held. A hold that cannot be read keeps the slot for that look,
+and the `WAIT` line says why; the next look reads it again. A hold that was read but is damaged keeps the slot
+too, and the `WAIT` line prints the release command, which gives it up without checking anything in it.
+
+A `heavy-run` job does not start when its run record cannot be saved, for example on a full disk: that record
+is what lets `--release-dead` free a slot the job leaves dead. The wrapper prints `REFUSED START: the run
+record could not be saved`, gives the slot back and exits 75.
 
 The hold is on disk before a second cancel can act. If it cannot be written, for example on a full disk, the
 wrapper prints `HOLD NOT WRITTEN` with the PIDs instead of `HELD`:
 
 - A lane slot stays taken as a dead slot. Free it with `--release-dead` once those processes are gone.
-- For a flock slot, a note written before the job started (`heavy-suite.slotN.first`) takes the hold's place.
+- For a flock slot, a note written before the job started (`heavy-suite.slotN.lock.first`) takes the hold's place.
   It keeps the slot for processes in the job's session or with its marker. For any other one the line says
   `The slot is NOT kept for pids=...`.
 
@@ -227,8 +239,8 @@ A long-lived server started inside a heavy job is stopped with the job, so start
 On macOS the marker of Apple's own programs, such as `/bin/sh` and `/bin/sleep`, cannot be read. One of
 those that left the job's session before any scan saw it is therefore missed, and the slot is freed.
 
-A held lane slot also gets the dead-slot alarm after an hour. If its `held` file is missing or unreadable, it
-is an ordinary dead slot, which `--release-dead` frees through the run receipt. An older installed release
+A held lane slot also gets the dead-slot alarm after an hour. If its `held` file is missing, it is an
+ordinary dead slot, which `--release-dead` frees through the run receipt. An older installed release
 sees a held lane slot as occupied, but does not know a held flock slot. SIGKILL of the wrapper leaves no hold:
 the flock slot is free at once and the lane slot stays dead until `--release-dead`. Worktree GC does not
 look at holds.
@@ -320,8 +332,8 @@ keeps every record while any slot owner is unreadable.
 `heavy-run --release-dead SLOT` accepts a local slot name. It requires a dead
 wrapper, exactly one readable run receipt matching the owner and slot, an exited
 workload leader, and no process in the recorded group or session or with the
-readable suite marker. The best-effort receipt records the workload group before
-the command can start. The release locks the slot directory, checks ownership
+readable suite marker. The receipt records the workload group before the
+command can start; without it the command does not start ([Held slots](#held-slots)). The release locks the slot directory, checks ownership
 again, then writes the owner record to the heavy log before freeing the slot.
 Release is manual because the killed wrapper's workload can keep running.
 A process that left the session and hides its marker cannot be seen.

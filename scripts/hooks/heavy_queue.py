@@ -85,8 +85,21 @@ def related_processes(held, ignore=()):
     # its number as a session or group ID means this job.
     leader_gone = (isinstance(leader, list) and len(leader) == 2 and type(leader[0]) is int and leader[0] > 1
                    and process_identity_status(*leader) == "gone")
-    found = {}
-    for pid, (_, pgid, start, uid, _) in proc.children_snapshot().items():
+    found, snapshot = {}, proc.children_snapshot()
+    for pid, error in snapshot.unavailable.items() if leader_gone else ():
+        # Listed but not described: only its session or group can still name it the job's. When neither can be
+        # read, it is not counted, so that an unreadable process of somebody else never holds a slot for good.
+        if pid in ignore or error.reason == "gone":
+            continue
+        try:
+            session = os.getsid(pid)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            session = None
+        if leader[0] in (error.pgid, session):
+            found[pid] = None  # Its birth could not be read either.
+    for pid, (_, pgid, start, uid, _) in snapshot.items():
         if pid in ignore or pid == os.getpid():
             continue
         try:
@@ -120,7 +133,7 @@ def still_running(held, command, ignore=()):
     if not found:
         # The full look costs a process snapshot, so it runs only once the recorded ones are gone.
         try:
-            found = dict.fromkeys(related_processes(held, ignore), "live")
+            found = {pid: "live" if birth else "unverified" for pid, birth in related_processes(held, ignore).items()}
         except proc.ProcIdentityUnavailable:
             return f"the process list is unavailable. {way_out(command, ignore)}"
     listed = ", ".join(f"{pid} ({status})" for pid, status in list(found.items())[:10])
@@ -146,17 +159,38 @@ def write_held(directory, name, held):
         raise
 
 
+class UnreadableHold(ValueError):
+    """A hold is there but cannot be used, so the slot stays held. `damaged`: it was read and makes no sense, which
+    no later look can change, so the release command gives it up. Otherwise the next look reads it again."""
+    def __init__(self, reason, damaged):
+        super().__init__(reason)
+        self.damaged = damaged
+
+
 def read_held(directory, name):
-    """The hold stored there, or None without a readable one."""
+    """The hold stored there, or None when there is none. Only a missing file means no hold."""
     try:
         with open_fd(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode) or info.st_size > HELD_BYTES:
-                return None
-            held = json.loads(os.pread(fd, info.st_size, 0))
-    except (OSError, ValueError, RecursionError):
+                raise UnreadableHold("the hold is not a file of at most 16 MiB", True)
+            data = os.pread(fd, info.st_size, 0)
+    except FileNotFoundError:
         return None
-    return held if isinstance(held, dict) and isinstance(held.get("processes"), list) else None
+    except OSError as error:
+        if error.errno == errno.ELOOP: raise UnreadableHold("the hold is a symlink", True) from error
+        raise UnreadableHold(f"the hold cannot be read now ({errno.errorcode.get(error.errno, error.errno)})", False) from error
+    try: held = json.loads(data)
+    except (ValueError, RecursionError) as error: raise UnreadableHold("the hold is damaged", True) from error
+    if not isinstance(held, dict) or not isinstance(held.get("processes"), list):
+        raise UnreadableHold("the hold is damaged", True)
+    return held
+
+
+def unreadable_line(error, command):
+    """What keeps a slot whose hold cannot be used, and the way out, in words."""
+    if error.damaged: return f"{error}. Once its job is gone, give the slot up: {command}"
+    return f"{error}; the next look tries again"
 
 
 def shown_pids(pids):

@@ -202,12 +202,14 @@ class Tool:
             slot.mkdir()
             (slot / 'owner').write_text(f'lane=old\nstart=2026-01-01T00:00:00+00:00\npid={gone.pid}\ntoken={"b" * 32}\n'
                                         f'pid_start={birth}\n')
-            (slot / 'held').write_text(json.dumps(held))
+            note = slot / 'held'
         else:
             slot = self.home / '.local/state/golems/heavy-suite.slot0.lock'
             slot.parent.mkdir(parents=True)
             slot.write_text(json.dumps(dict(pid=gone.pid, pid_start=birth, slot=0, state='running')))
-            slot.with_suffix('.held').write_text(json.dumps(held))
+            note = slot.with_name(slot.name + '.held')
+        note.write_text(json.dumps(held))
+        return note
 
     def close(self):
         for child in self.started:
@@ -261,9 +263,17 @@ def test_next_job_starts_after_the_detached_child_is_stopped(tool, ending):
 
 
 def test_an_unreaped_child_is_gone(tmp_path):
-    zombie = subprocess.Popen([sys.executable, '-c', 'pass'])
+    zombie = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.read()'], stdin=subprocess.PIPE)
     try:
-        os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
+        if sys.platform == 'darwin':  # Python before 3.13 has no os.waitid on macOS.
+            import select
+            exits = select.kqueue()
+            exits.control([select.kevent(zombie.pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)], 0)
+            zombie.stdin.close()
+            assert exits.control(None, 1, 20), 'the child did not exit'
+        else:
+            zombie.stdin.close()
+            os.waitid(os.P_PID, zombie.pid, os.WEXITED | os.WNOWAIT)
         (tmp_path / 'detached').write_text(str(zombie.pid))
         subprocess.run([sys.executable, '-c', NEXT], env={**os.environ, 'HOME': str(tmp_path)}, check=True, timeout=20)
         assert (tmp_path / 'next').read_text() == 'gone'
@@ -399,7 +409,7 @@ def test_wrapper_killed_while_it_writes_its_hold(tool):
     first.kill()
     first.wait(timeout=25)
     if tool.path == 'flock':
-        (tool.home / '.local/state/golems/heavy-suite.slot0.held.new').write_text('{')
+        (tool.home / '.local/state/golems/heavy-suite.slot0.lock.held.new').write_text('{')
         status, waited = tool.finish(tool.start(NEXT))
         (tool.home / 'end').touch()
         assert status == 0 and 'WAIT' not in waited and (tool.home / 'next').read_text() == 'alive', waited
@@ -559,3 +569,162 @@ def test_stop_still_reaches_known_members_without_a_process_list(monkeypatch, st
     ok, _ = heavy_watchdog.cleanup_group(tree, child, .1)
     assert not ok and stranger.wait(timeout=5) == -signal.SIGTERM
     assert suite.left_running(tree, child, 'f' * 32) is not None, 'nobody could look, so the next waiter must'
+
+
+UNTIL_END = ('import time; from pathlib import Path; (Path.home()/"running").touch(); began=time.monotonic()\n'
+             'while not (Path.home()/"end").exists() and time.monotonic() < 60 + began: time.sleep(.02)')
+
+
+def test_two_locks_in_one_directory_keep_their_own_holds(tmp_path):
+    """Same stem, other suffix: the clean end of one lock's job must not take away the other lock's hold."""
+    tool, locks = Tool(tmp_path, 'flock'), tmp_path / 'locks'
+    try:
+        tool.env['GOLEMS_HEAVY_LOCK'] = str(locks / 'build.other')
+        other = tool.start(UNTIL_END)
+        tool.wait_for('running', other)
+        tool.env['GOLEMS_HEAVY_LOCK'] = str(locks / 'build.lock')
+        first = tool.start(job(), prelude=CANNOT_SIGNAL)
+        tool.wait_for('scanned', first)
+        first.terminate()
+        status, error = tool.finish(first)
+        assert status == 143 and 'HELD' in error, error
+        (tmp_path / 'end').touch()
+        assert tool.finish(other)[0] == 0
+        tool.next_job_waits_for(tool.detached())
+    finally: tool.close()
+
+
+@pytest.mark.parametrize('name', ['build.held', 'build.first'])
+def test_a_lock_named_like_a_note_is_refused(tmp_path, name):
+    """Its slot lock would be `build.slot0.held`: the note of a lock named `build`, and once the note of its own slot."""
+    tool = Tool(tmp_path, 'flock')
+    tool.env['GOLEMS_HEAVY_LOCK'] = str(tmp_path / name)
+    try:
+        status, error = tool.finish(tool.start('from pathlib import Path; (Path.home()/"ran").touch()'))
+        assert status == 75 and 'GOLEMS_HEAVY_LOCK may not contain .held or .first' in error, error
+        assert not (tmp_path / 'ran').exists()
+    finally: tool.close()
+
+
+UNREADABLE = '''
+import errno, os
+real_open = os.open
+def unreadable(path, *args, **kw):
+    if str(path).endswith('held'): raise OSError(errno.EIO, 'injected')
+    return real_open(path, *args, **kw)
+os.open = unreadable
+'''
+
+
+def test_a_hold_that_cannot_be_read_now_keeps_the_slot(tool, stranger):
+    note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+    status, waited = tool.finish(tool.start('pass', prelude=UNREADABLE, wait='.3'))
+    assert status == 75 and 'the hold cannot be read now (EIO); the next look tries again' in waited, waited
+    assert note.exists()
+    status, waited = tool.finish(tool.start('pass', wait='.3'))
+    assert status == 75 and f'{stranger.pid} (live)' in waited, waited
+
+
+def test_a_damaged_hold_keeps_the_slot_until_it_is_released(tool):
+    note = tool.hold([])
+    note.write_text('{"processes": ')
+    status, waited = tool.finish(tool.start('pass', wait='.3'))
+    assert status == 75 and 'the hold is damaged. Once its job is gone, give the slot up: ' in waited, waited
+    assert note.exists()
+    if tool.path == 'lane': released = tool.release()
+    else:
+        command = re.search(r'give the slot up: (.+)$', next(line for line in waited.splitlines() if 'WAIT' in line))[1]
+        fresh_shell = {'HOME': str(tool.home), 'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1'}
+        released = subprocess.run(command, shell=True, cwd='/', env=fresh_shell, capture_output=True, text=True, timeout=20)
+    assert released.returncode == 0, released.stderr
+    status, waited = tool.finish(tool.start('pass', wait='5'))
+    assert status == 0 and 'WAIT' not in waited, waited
+
+
+def record_unsaved(nth):
+    """From the nth file this wrapper opens in the run records' directory on, the disk is full."""
+    return f'''
+import errno, os
+real_open, opened = os.open, []
+def full(path, *args, **kw):
+    if '/runs/' in str(path):
+        opened.append(path)
+        if len(opened) >= {nth}: raise OSError(errno.ENOSPC, 'injected')
+    return real_open(path, *args, **kw)
+os.open = full
+'''
+
+
+@pytest.mark.parametrize('nth', [1, 2], ids=['before-the-leader', 'with-the-leader'])
+def test_a_heavy_run_job_does_not_start_without_its_run_record(tmp_path, nth):
+    """Only that record lets `--release-dead` free a lane slot that a job left dead."""
+    tool = Tool(tmp_path, 'lane')
+    try:
+        status, error = tool.finish(tool.start('from pathlib import Path; (Path.home()/"ran").touch()',
+                                               prelude=record_unsaved(nth)))
+        assert status == 75 and 'REFUSED START: the run record could not be saved: OSError(ENOSPC)' in error, error
+        assert not (tmp_path / 'ran').exists() and not (tmp_path / '.m1-heavy.lock').exists()
+        assert not list((tmp_path / '.local/state/golems/runs').glob('*.json'))
+        status, waited = tool.finish(tool.start('pass', wait='5'))
+        assert status == 0 and 'WAIT' not in waited, waited
+    finally: tool.close()
+
+
+def test_an_unreadable_process_holds_only_by_its_session_or_group(monkeypatch):
+    """In the last look, a listed process that cannot be described is the job's only by its session or group."""
+    source = 'import os,sys,time; os.setpgid(0,0); print(os.getpid(),flush=True); time.sleep(60)'
+    leader = subprocess.Popen([sys.executable, '-c', f'import subprocess,sys; subprocess.Popen([sys.executable,"-c",{source!r}])'],
+                              start_new_session=True, stdout=subprocess.PIPE, text=True)
+    member = int(leader.stdout.readline())
+    birth = proc.start_token(member)
+    try:
+        leader.wait(timeout=10)
+        held, hint = dict(suite_id='d' * 32, leader=[leader.pid, 'v2:darwin:1.000000'], processes=[]), {}
+        look, getsid = proc.children_snapshot, os.getsid
+        def unreadable():
+            rows = look()
+            rows.pop(member, None)
+            rows.unavailable[member] = proc.ProcIdentityUnavailable('injected', **hint)
+            return rows
+        monkeypatch.setattr(proc, 'children_snapshot', unreadable)
+        assert heavy_queue.still_running(held, 'release').startswith(f'pid {member} (unverified). '), 'its session'
+        def unknown(pid):
+            if pid == member: raise PermissionError(1, 'injected')
+            return getsid(pid)
+        monkeypatch.setattr(heavy_queue.os, 'getsid', unknown)
+        assert heavy_queue.still_running(held, 'release') == '', 'neither its session nor its group can be read'
+        hint['pgid'] = leader.pid
+        assert heavy_queue.still_running(held, 'release').startswith(f'pid {member} (unverified). '), 'its group'
+    finally:
+        monkeypatch.undo()
+        if proc.start_token(member) == birth: os.kill(member, signal.SIGKILL)
+        leader.stdout.close()
+
+
+# No note of this job can be written, and an older job's start note cannot be removed.
+NO_ROOM_FOR_NOTES = CANNOT_SIGNAL + '''
+import errno, os
+real_open, real_unlink = os.open, os.unlink
+def no_room(path, *args, **kw):
+    if str(path).endswith('.new'): raise OSError(errno.ENOSPC, 'injected')
+    return real_open(path, *args, **kw)
+def stuck(path, *args, **kw):
+    if str(path).endswith('.first'): raise PermissionError(1, 'injected')
+    return real_unlink(path, *args, **kw)
+os.open, os.unlink = no_room, stuck
+'''
+
+
+def test_an_earlier_jobs_start_note_never_becomes_the_hold(tmp_path, stranger):
+    tool = Tool(tmp_path, 'flock')
+    try:
+        note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+        note.rename(note.with_suffix('.first'))  # Left by an earlier job, and it names a process of somebody else.
+        first = tool.start(job(marked=False), prelude=NO_ROOM_FOR_NOTES)
+        tool.wait_for('scanned', first)
+        first.terminate()
+        status, error = tool.finish(first)
+        assert status == 143 and 'HOLD NOT WRITTEN' in error and 'first note of the job not written' in error, error
+        status, waited = tool.finish(tool.start('pass', wait='.3'))
+        assert status == 0 and str(stranger.pid) not in waited, waited
+    finally: tool.close()

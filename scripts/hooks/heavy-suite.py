@@ -153,7 +153,10 @@ def holder_status(fd):
 
 
 def lock_base():
-    return Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
+    base = Path(os.environ.get("GOLEMS_HEAVY_LOCK") or Path.home() / ".local/state/golems/heavy-suite.lock")
+    if {".held", ".first"} & set(base.suffixes):  # Its lock files could bear the name of another lock's note.
+        raise ValueError("GOLEMS_HEAVY_LOCK may not contain .held or .first; refusing START")
+    return base
 
 
 def try_slot(base, lease):
@@ -173,8 +176,12 @@ def try_slot(base, lease):
                 except BlockingIOError:
                     holders.append(f"slot={index}: {holder_status(fd)}")
                 else:
-                    held = heavy_queue.read_held(None, held_path(index))
-                    running = heavy_queue.still_running(held, release_command(index)) if held else ""
+                    try:
+                        held = heavy_queue.read_held(None, held_path(index))
+                        running = heavy_queue.still_running(held, release_command(index)) if held else ""
+                    except heavy_queue.UnreadableHold as error:
+                        holders.append(f"slot={index}: held, {heavy_queue.unreadable_line(error, release_command(index))}")
+                        continue
                     if running:
                         holders.append(f"slot={index}: held, its last job is not fully gone: {running}")
                         continue
@@ -247,8 +254,9 @@ def write_record(fd, record):
 
 
 def held_path(index):
+    """Named after the whole name of its slot's lock file: a note of no other lock, and no lock file, has this name."""
     base = lock_base()
-    return base.with_name(f"{base.stem}.slot{index}.held")
+    return base.with_name(f"{base.stem}.slot{index}{base.suffix}.held")
 
 
 def release_command(index):
@@ -266,7 +274,7 @@ class SlotHold:
     """
     def __init__(self, index):
         self.index, self.path, self.left = index, held_path(index), None
-        self.first = self.path.with_suffix(".first")
+        self.first, self.noted = self.path.with_suffix(".first"), False
 
     def __call__(self, held, final=True):
         self.left = held
@@ -275,7 +283,7 @@ class SlotHold:
                 for path in (self.path, self.first): path.unlink(missing_ok=True)
             except OSError as error: notice(f"WARNING old hold not removed; the next waiter clears it{short_cause(error, ': ')}")
         elif not final:
-            try: heavy_queue.write_held(None, self.first, held)
+            try: heavy_queue.write_held(None, self.first, held); self.noted = True
             except (OSError, ValueError) as error:
                 with suppress(OSError): self.first.unlink(missing_ok=True)  # Never the note of an earlier job.
                 notice(f"WARNING first note of the job not written{short_cause(error, ': ')}")
@@ -290,6 +298,7 @@ class SlotHold:
     def fall_back(self, held):
         """Put the first note in place, and say what the slot is kept for now."""
         try:
+            if not self.noted: raise FileNotFoundError("no first note of this job")  # One left by an earlier job is not.
             os.rename(self.first, self.path)
             noted = set(heavy_queue.related_processes(held))
         except (OSError, proc.ProcIdentityUnavailable): noted = set()
@@ -308,9 +317,13 @@ def release_held(index, ignore):
         with heavy_queue.open_fd(base.with_name(f"{base.stem}.slot{index}{base.suffix}"), os.O_RDWR) as fd:
             try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error: raise ValueError("the slot is in use") from error
-            held = heavy_queue.read_held(None, held_path(index))
-            if held is None: raise ValueError("the slot is not held")
-            running = heavy_queue.still_running(held, release_command(index), ignore)
+            try:
+                held = heavy_queue.read_held(None, held_path(index))
+                if held is None: raise ValueError("the slot is not held")
+                running = heavy_queue.still_running(held, release_command(index), ignore)
+            except heavy_queue.UnreadableHold as error:
+                if not error.damaged: raise
+                running = ""  # Nothing in it can be checked: the person who runs this gives it up.
             if running: raise ValueError(f"not fully gone: {running}")
             held_path(index).unlink()
             notice(f"released held slot {index}; ignored pids: {','.join(map(str, sorted(ignore))) or 'none'}")
@@ -620,7 +633,11 @@ def verified_nested_admission():
     return False
 
 
-def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None):
+def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None,
+                record_required=False):
+    # AIDEV-NOTE: `record_required` (heavy-run): once a job has left a lane slot dead, only this run record lets
+    # `--release-dead` free it, so the job does not start without one. Its first save comes before the job's leader,
+    # the second, with the leader's group, while the gate is still shut.
     # AIDEV-NOTE: `keep(hold, final)` stores what holds the caller's slot. It is only called while the handlers below
     # are in place, where a cancel just waits in `pending`: nothing can come between "this job left something" and
     # the hold on disk. Never move that step to the caller, who gets its own raising handlers back.
@@ -652,6 +669,19 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
             held = job_hold(members, child, suite_id)
         keep(held)
 
+    def unsaved():
+        """Save the run record. True when it is required and could not be saved: the caller then gives the slot back."""
+        if not record_required:
+            outer_record(save_run, path, record)
+            return False
+        try: save_run(path, record)
+        except Exception as error:
+            notice(f"REFUSED START: the run record could not be saved{short_cause(error, ': ')}; the disk may be full. "
+                   f"The job did not start and its slot is given back (suite_id={suite_id})")
+            outer_record(lambda: path.unlink(missing_ok=True))
+            return True
+        return False
+
     settled = False
     child, pending, tree, path = None, [], None, None
     gate_read = gate_write = status_read = status_write = None
@@ -674,7 +704,8 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
                 directory.mkdir(parents=True, exist_ok=True, mode=0o700)
                 directory.chmod(0o700)
             outer_record(prepare_directory)
-            path = directory / (suite_id + ".json"); outer_record(save_run, path, record)
+            path = directory / (suite_id + ".json")
+            if unsaved(): return 75
             notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         if pending: raise InterruptedError()
         gate_read, gate_write = private_pipe()
@@ -708,7 +739,11 @@ os.read(control, 1)
         tree = SuiteTree(leader, suite_id, nested)
         if keep is not None: keep(job_hold(tree, child, suite_id), final=False)  # Before the job itself may start.
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
-        if path: outer_record(save_run, path, record)
+        if path and unsaved():
+            os.write(gate_write, b"0")  # Anything but "1": the waiting leader exits 125 without starting the job.
+            child.wait()
+            settle(True)
+            return 75
         deadline = time.monotonic() + timeout
         # AIDEV-NOTE: a job cancelled before this check never runs: the gate stays shut, and the loop below reports
         # the cancel and cleans up the waiting child. The signals are held across the check and the write, so no
@@ -859,7 +894,8 @@ def main(argv=None):
     if args.limit_gb is not None and (not math.isfinite(args.limit_gb) or args.limit_gb <= 0):
         parser.error("limit-gb must be finite and positive")
     def run(slot=None, keep=None):
-        return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep)
+        return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
+                           record_required=args.lane_slots)
     if (os.environ.get("GOLEMS_HEAVY_PRE_PUSH") == "1"
             and sys.stdin is not None and not sys.stdin.isatty()):
         updates = [line.split() for line in sys.stdin.buffer]

@@ -71,12 +71,16 @@ def holder_status(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
             data = regular_read(directory, 'owner', 4096)
-            held = heavy_queue.read_held(directory, HELD)
+            try: held = heavy_queue.read_held(directory, HELD)
+            except heavy_queue.UnreadableHold as error: held = error
         record = read_owner(io.StringIO(data.decode()))
         pid = int(record.get('pid', ''))
         status = heavy_queue.identity_status(pid, record.get('pid_start'))
+        command = heavy_queue.release_command('heavy-run', path.name)
+        if status != 'live' and isinstance(held, heavy_queue.UnreadableHold):
+            return f'held, {heavy_queue.unreadable_line(held, command)}'
         if status != 'live' and held is not None:
-            running = heavy_queue.still_running(held, heavy_queue.release_command('heavy-run', path.name))
+            running = heavy_queue.still_running(held, command)
             return f"held, its last job is not fully gone: {running or 'clearing now'}"
         return f'pid={pid}' if status == 'live' else f'{status} owner'
     except (OSError, ValueError):
@@ -187,7 +191,10 @@ def verify_dead_workload(home, name, owner, ignore=()):
     if wrapper != 'stale':
         raise RetryLater(f'wrapper identity is {wrapper}')
     with heavy_queue.open_fd(home / name, os.O_RDONLY | os.O_DIRECTORY) as directory:
-        held = heavy_queue.read_held(directory, HELD)
+        try: held = heavy_queue.read_held(directory, HELD)
+        except heavy_queue.UnreadableHold as error:
+            if error.damaged: return  # Nothing in it can be checked: the person who runs the release gives it up.
+            raise RetryLater(str(error)) from error
     if held is not None:
         running = heavy_queue.still_running(held, heavy_queue.release_command('heavy-run', name), ignore)
         if running:
