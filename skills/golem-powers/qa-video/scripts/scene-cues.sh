@@ -25,8 +25,14 @@ command -v ffmpeg >/dev/null 2>&1 || { echo "scene-cues: ffmpeg not found on PAT
 # while pixels keep changing, so MAFD catches that motion. scdet's score
 # times 0.0256, clipped to 1, is select's scene score; a second select pass
 # would double the run time.
+# scdet prints 3 decimals, so a printed 0 can hide a score up to 0.0000128.
+# Below that threshold select picks the frames itself, at full precision.
 # Use integer microsecond PTS, even on long recordings.
 # Stream the measurements and publish only the cue rows after a clean decode.
+PICK=""
+if awk -v threshold="$THRESHOLD" 'BEGIN { exit !(threshold < 0.0000128) }'; then
+  PICK="select=gt(scene\\,$THRESHOLD),"
+fi
 rows="$(
   {
     # FD 3 feeds only measurements and the success markers to the parser.
@@ -38,12 +44,12 @@ rows="$(
     # complete comment lines since run-step combines stderr and the TSV.
     {
       ffmpeg -v repeat+error -nostats -nostdin -xerror -i "$VIDEO" -an \
-        -vf "metadata=delete,scdet=100,settb=AVTB,metadata=print:file=-" \
+        -vf "metadata=delete,${PICK}scdet=100,settb=AVTB,metadata=print:file=-" \
         -f null - 2>&1 >&3 && echo complete >&3
     } | awk '!/^\[(out#|null|vost#)/ { bad = 1 } { print }
              END { if (!bad) print "clean" > "/dev/fd/3" }' \
       | tail -n 5 | awk '{ gsub(/[[:cntrl:]]/, " "); print "# ffmpeg: " $0 }' >&2
-  } 3>&1 | awk -F '[ =:]+' -v threshold="$THRESHOLD" '
+  } 3>&1 | awk -F '[ =:]+' -v threshold="$THRESHOLD" -v picked="$PICK" '
     /^frame:/ { t = $4 / 1000000; frames++ }
     /^lavfi.scd.mafd=/ { mafd = $2 + 0; measures++ }
     /^lavfi.scd.score=/ {
@@ -51,8 +57,8 @@ rows="$(
       if (t < 0) next
       # Keep the changed frames of the last second (a rolling second), so a
       # slow 30 px/s scroll adds up while a blinking cursor or spinner stays
-      # far below. A lone changed frame needs no rule of its own: its cut
-      # score is 2.56 times its share here, so it passes as a cut first.
+      # far below. Motion takes at least two changed frames: a lone one is a
+      # cut or nothing.
       if (mafd > 0) { at[tail] = t; diff[tail] = mafd / 100; total += diff[tail]; tail++ }
       while (head < tail && t - at[head] > 1) {
         total -= diff[head]; delete at[head]; delete diff[head]; head++
@@ -62,10 +68,11 @@ rows="$(
       # Thin motion cues only; a nearby cut still gets its exact PTS.
       # scdet prints its score to 3 decimals, so compare the highest score
       # that prints as this one: a cut up to 0.00003 below the threshold may
-      # be listed, and none above it is missed. A printed 0 is never a cut.
+      # be listed, and none above it is missed. A printed 0 is a cut only
+      # when select picked the frame.
       score = ($2 + 0.0005) * 0.0256
-      cut = $2 > 0 && (score > 1 ? 1 : score) > threshold
-      motion = mafd > 0 && threshold < 1 && total > threshold
+      cut = picked != "" || ($2 > 0 && (score > 1 ? 1 : score) > threshold)
+      motion = mafd > 0 && tail - head >= 2 && threshold < 1 && total > threshold
       if (cut || (motion && (!emitted || t - last >= 1))) {
         printf "%.3f\t%.3f\tscene\n", t, t
         emitted = 1; last = t
@@ -75,7 +82,7 @@ rows="$(
     }
     /^complete$/ { ok = 1 }
     /^clean$/ { clean = 1 }
-    END { if (!ok || !clean || !frames || frames != scores || frames != measures) exit 1 }
+    END { if (!ok || !clean || (!frames && picked == "") || frames != scores || frames != measures) exit 1 }
   '
 )" || { echo "scene-cues: ffmpeg failed or missing frame measurements: $VIDEO" >&2; exit 1; }
 

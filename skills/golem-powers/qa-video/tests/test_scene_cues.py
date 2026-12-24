@@ -167,6 +167,35 @@ def test_sparse_faint_changes_stay_quiet(tmp_path):
     assert result.returncode == 0 and result.stdout == ""
 
 
+def lossless(work, name, source):
+    video = work / name
+    made = run(work, "ffmpeg", "-v", "error", "-f", "lavfi", "-i", source,
+               "-c:v", "ffv1", "-threads", "1", video)
+    assert made.returncode == 0, made.stderr
+    return video
+
+
+def test_lone_change_below_the_cut_threshold_stays_quiet(tmp_path):
+    # Brightness steps by the same amount every two seconds. Only the first
+    # step scores as a cut; the later ones are lone changes, not motion.
+    steps = lossless(tmp_path, "steps.mkv",
+                     "color=s=96x64:d=8:r=1/2,geq=lum='30+20*N':cb=128:cr=128")
+    for threshold in ([], ["0.05"]):
+        result = run(tmp_path, SCENE, steps, *threshold)
+        assert result.returncode == 0 and result.stdout == "2.000\t2.000\tscene\n"
+
+
+@pytest.mark.parametrize("threshold", ["0", "0.000001"])
+def test_smallest_change_at_a_near_zero_threshold(tmp_path, threshold):
+    # One pixel rises by one level at 1 s. scdet prints that as 0.000, but
+    # ffmpeg's scene score is over both thresholds.
+    tiny = lossless(tmp_path, "tiny.mkv",
+                    "color=s=64x64:d=2:r=10,"
+                    "geq=lum='30+eq(X,0)*eq(Y,0)*gte(N,10)':cb=128:cr=128")
+    result = run(tmp_path, SCENE, tiny, threshold)
+    assert result.returncode == 0 and result.stdout == "1.000\t1.000\tscene\n"
+
+
 def test_rate_switch_with_repeated_muxer_notes_is_healthy(tmp_path):
     # 30 fps for 4 s, then 60 fps from a cut. Every timestamp increases, but
     # the null muxer repeats one dts note; that is not damage.
