@@ -311,7 +311,10 @@ worker ran `ls`, `find` and a `python3 -c` read under
   path: `print((a+b)/2**10)` is allowed. The guard parses the code to tell
   (`hooks/python_division.py`). Code that does not parse, builds a path with
   `/`, defines a class or names a listed file or `.claude`/`.codex` is judged
-  as text, as is a division where a string or a pathlib value takes part.
+  as text, as is a division where a string or a pathlib value takes part. So
+  is code the shell may change on its way to Python: a heredoc whose
+  delimiter is not quoted, a word with `$`, a backtick or a backslash outside
+  single quotes, or a program piped in. Write `<<'PY'` to have it parsed.
 - **A named script** (`python3 script.py`, `node x.js`, `bun run x.js`,
   `deno run x.ts`): the guard reads the script once, read-only, at most
   256 KB, and applies the same code check to its text. It follows no imports.

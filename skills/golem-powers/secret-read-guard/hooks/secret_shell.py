@@ -324,6 +324,8 @@ class Context:
         self.alias_dirs = set()
         self.generated_docs = defaultdict(list)
         self.heredocs = {}
+        # Here-document texts the shell passes on unchanged (quoted delimiter).
+        self.literal_docs = frozenset()
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
@@ -1231,7 +1233,7 @@ def _named_script_texts(ctx, cmd, args, cwds):
         except OSError:
             continue
         if len(data) <= SCRIPT_CAP:
-            texts.append(_inline(data.decode("utf-8", errors="replace"), cmd))
+            texts.append(_inline(data.decode("utf-8", errors="replace"), cmd, exact=True))
     return texts
 
 
@@ -1427,26 +1429,41 @@ def _qx_bodies(text):
 class _InlineCode(str):
     """Inline code with the interpreter that runs it (for backtick meaning)."""
     lang = ""
-    python = None  # (offset, program) of the Python program in this text
+    python = None  # (offset, program) of the program in this text, when Python gets it exactly so
     divisions = None  # offsets of the `/` that divide numbers in it, once asked
 
 
-def _inline(code, cmd):
+def _inline(code, cmd, exact=False):
+    """`exact`: the interpreter gets this very text, so it may be parsed."""
     code = _InlineCode(code)
     code.lang = cmd
-    if _entry_family(cmd) == "python":
+    if exact and _entry_family(cmd) == "python":
         code.python = (0, str(code))
     return code
 
 
-def _inline_argv(args, cmd):
+def _passed_unchanged(ctx, word):
+    """Does the program get this argv or here-string word as it is written?
+
+    Not when a wrapper fills it in (`find -exec`, `xargs -I`), and outside single
+    quotes not when it is unquoted or holds `$`, a backtick or a backslash.
+    """
+    if ctx.runtime_marks:
+        return False
+    if isinstance(word, ctx.parser._tokens._SingleQuotedWord):
+        return True
+    text = _unmark_braces(ctx, word)
+    return not re.search(r"[$`\\]", text) and any(q + text + q in (ctx.raw or "") for q in "'\"")
+
+
+def _inline_argv(ctx, args, cmd):
     """An interpreter's argv as code. Only the program itself is Python: an
     option before it or a script argument after it is not."""
     code = _inline(" ".join(a for a in args if isinstance(a, str)), cmd)
-    if code.python:
+    if _entry_family(cmd) == "python":
         kind, program = _entry_point(cmd, args)
-        found = kind == "code" and program and code.count(program) == 1
-        code.python = (code.find(program), program) if found else None
+        if kind == "code" and program and code.count(program) == 1 and _passed_unchanged(ctx, program):
+            code.python = (code.find(program), program)
     return code
 
 
@@ -1644,15 +1661,16 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
     """
     codes = []
     if _inline_mode(cmd, args):
-        codes.append(_inline_argv(args, cmd))
+        codes.append(_inline_argv(ctx, args, cmd))
     positional = [a for a in args if isinstance(a, str) and not a.startswith("-")]
     script = any(os.path.isfile(p) for word in positional[:1] for p in (resolve(ctx, word, list(cwds)) or []))
     for op, target in redirects:
         op = op.lstrip("0123456789")
         if op in HEREDOC_OPS and not script:
-            codes.append(_inline(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd), cmd))
+            body = _heredoc_body(getattr(ctx, "raw", "") or "", target, cmd)
+            codes.append(_inline(body, cmd, exact=body + "\n" in ctx.literal_docs))
         elif op == "<<<" and not script:
-            codes.append(_inline(str(target), cmd))
+            codes.append(_inline(str(target), cmd, exact=_passed_unchanged(ctx, target)))
     return [code for code in codes if code]
 
 
@@ -1719,11 +1737,13 @@ def judge(ctx, command, cwds, depth=0):
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     outer_docs, ctx.heredocs = ctx.heredocs, defaultdict(deque)
+    outer_literal, ctx.literal_docs = ctx.literal_docs, frozenset()
     try:
         return _judge_command(ctx, command, cwds, depth)
     finally:
         ctx.raw = outer_raw
         ctx.heredocs = outer_docs
+        ctx.literal_docs = outer_literal
 
 
 def _judge_command(ctx, command, cwds, depth):
@@ -1732,7 +1752,9 @@ def _judge_command(ctx, command, cwds, depth):
     active = parser._strip_heredoc_bodies(command, documents=docs)
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
-    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    ctx.literal_docs = (frozenset(text for _, expands, text in docs if not expands)
+                        - {text for _, expands, text in docs if expands})
+    tokens =parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
         return reason

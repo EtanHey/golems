@@ -5,14 +5,17 @@
 folder. The guard now parses the code and asks what each `/` divides.
 Shell text reaches the hook as JSON on stdin and never runs.
 """
+import json
+import subprocess
 import sys
 
 import pytest
 
 from test_private_dirs import SKILL, fill, payload, run, verdict, why, world  # noqa: F401 (fixture)
 
-sys.path.insert(0, str(SKILL / "hooks"))
+sys.path[:0] = [str(SKILL / "hooks"), str(SKILL.parent / "_shared")]
 from python_division import division_offsets  # noqa: E402
+import shell_parse  # noqa: E402
 
 
 def bash(world, command, codex=False, cwd=None):
@@ -31,7 +34,12 @@ ARITHMETIC = [
     "python3 -c 'rows=[1,2]; print(sum(rows)/len(rows)**2, [r for r in rows][0]/2**4)'",
     "python3 -c 'é=\"é\"; n=4; print(é, (n)/2**3)'",
     "python3 - <<'PY'\ntotal = 12\nprint((total)\n      /2**3)\nPY",
+    "python3 - <<\"PY\"\nprint((4)/2**3)\nPY",
+    "python3 <<\\PY\nprint((4)/2**3)\nPY",
     "python3 <<< 'print((4)/2**3)'",
+    "python3 <<< \"print((4)/2**3)\"",
+    "python3 -c \"print((4)/2**3)\"",
+    "python3 -c'print((4)/2**3)'",
 ]
 
 
@@ -74,6 +82,84 @@ STAYS_REFUSED = [
 @pytest.mark.parametrize("command", STAYS_REFUSED)
 def test_neighbours_stay_refused(world, command, codex):
     assert verdict(bash(world, command, codex)) == "deny"
+
+
+# The same program, but the shell (or the command around it) may change the text
+# before Python gets it, so nothing is parsed and the old refusal stands.
+CHANGED_ON_THE_WAY = [
+    "python3 - <<PY\nprint((4)/2**3)\nPY",
+    "python3 <<PY\nprint((4)/2**3)\nPY",
+    "n=4; python3 - <<PY\nprint(($n)/2**3)\nPY",
+    "python3 - <<PY\nx=4 \\\\\nprint((4)/2**3)\nPY",
+    "cat <<'PY'\nprint((4)/2**3)\nPY\npython3 - <<PY\nprint((4)/2**3)\nPY",
+    "n=4; python3 <<< \"print(($n)/2**3)\"",
+    "python3 <<< \"print((`date +%d`)/2**3)\"",
+    "python3 <<< \"print((4)/2**3) # \\\\\"",
+    "python3 <<< print\\(\\(4\\)/2**3\\)",
+    "n=4; python3 -c \"print(($n)/2**3)\"",
+    "python3 -c print\\(\\(4\\)/2**3\\)",
+    "ls | xargs -I{} python3 -c 'print((4)/2**3, \"{}\")'",
+    "cat <<'PY' | python3\nprint((4)/2**3)\nPY",
+]
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("command", CHANGED_ON_THE_WAY)
+def test_a_program_the_shell_may_change_stays_refused(world, command, codex):
+    assert verdict(bash(world, command, codex)) == "deny"
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("program,expected", [
+    ("import sys\nprint((len(sys.argv))/2**3)\n", "allow"),
+    ("# -*- coding: utf-8 -*-\nprint((4)/2**3)\n", "allow"),
+    ("# -*- coding: utf-7 -*-\nprint((4)/2**3)\n", "deny"),
+    ("import os\nprint((4)/2**3, os.listdir('{home}/.codex/sessions'))\n", "deny"),
+    ("from pathlib import Path\nprint((4)/2**3, list((Path.home()/'.codex'/'sessions').iterdir()))\n", "deny"),
+    ("print((4)/2**3\n", "deny"),
+])
+def test_a_named_script_is_judged_like_inline_code(world, program, expected, codex):
+    (world["repo"] / "tool.py").write_text(fill(world, program))
+    proc = bash(world, "python3 tool.py --size 4", codex)
+    assert verdict(proc) == expected, why(proc)
+
+
+# Each parameter holds every default and every argument, so their number grows
+# with the square of the program's length. Past the limit nothing is waived.
+@pytest.mark.parametrize("count,slashes", [(20, 1), (400, 0)])
+@pytest.mark.parametrize("shape", ["def f({names}): return 1\nf({ones})\n(a)/2", "def f({defaults}): return 1\n(a)/2",
+                                   "f=lambda {defaults}: 1\n(a)/2"])
+def test_stored_parameters_have_a_limit(shape, count, slashes):
+    names = [f"p{i}" for i in range(count)]
+    code = shape.format(names=",".join(names), ones=",".join("1" * count), defaults=",".join(n + "=1" for n in names))
+    assert len(division_offsets(code)) == slashes
+
+
+def test_running_out_of_time_is_an_error_and_never_an_answer():
+    code = "(a)/2\n" * 40_000
+    with pytest.raises(shell_parse.PolicyEvaluationDeadlineExceeded):
+        with shell_parse.policy_evaluation_deadline(0.05):
+            division_offsets(code)
+
+
+_SHORT_LIMIT = """import runpy, sys
+sys.path.insert(0, sys.argv[1])
+import shell_parse
+shell_parse.policy_evaluation_deadline.__wrapped__.__defaults__ = (float(sys.argv[3]),)
+runpy.run_path(sys.argv[2], run_name="__main__")
+"""
+
+
+def test_a_script_too_slow_to_judge_is_refused(world):
+    # The hook itself, with its time limit cut to less than this script needs.
+    (world["repo"] / "tool.py").write_text("(a)/2**3\n" * 28_000)
+    proc = subprocess.run(
+        [sys.executable, "-B", "-c", _SHORT_LIMIT, str(SKILL.parent / "_shared"),
+         str(SKILL / "hooks/secret-read-guard-pretooluse.py"), "0.1"],
+        input=json.dumps(payload(world, "Bash", {"command": "python3 tool.py"})),
+        capture_output=True, text=True, timeout=30)
+    assert verdict(proc) == "deny"
+    assert "fails closed" in why(proc)
 
 
 def test_a_secret_path_built_with_a_slash_stays_refused(world):

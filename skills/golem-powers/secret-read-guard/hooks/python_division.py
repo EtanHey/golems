@@ -27,6 +27,8 @@ _NUMBER_CALLS = frozenset(("int", "float", "len", "ord"))
 _GAP = re.compile(r"(?:[\s()\\]|#[^\n]*\n)*(//?)(?:[\s()\\]|#[^\n]*\n)*")
 _ADDS = frozenset(("append", "appendleft", "extend", "add", "insert", "update", "setdefault"))
 _PASSES = 20
+_MAX_BINDINGS = 5000  # defaults x parameters and arguments x parameters grow fast
+_CODING = re.compile(r"coding[:=](?![ \t]*utf-?8\b)", re.I)
 
 
 class _Kinds:
@@ -34,6 +36,7 @@ class _Kinds:
 
     def __init__(self, tree):
         self.bound = {}  # name -> [an expression bound to it, or a kind]
+        self.stored = 0  # how many values `bound` and `params` hold
         self.params = {}  # function name -> its parameter names
         nodes = list(ast.walk(tree))
         for node in nodes:
@@ -53,9 +56,15 @@ class _Kinds:
     def _value(self, value):
         return value if isinstance(value, int) else self.of(value)
 
+    def _store(self, table, name, values):
+        self.stored += len(values)
+        if self.stored > _MAX_BINDINGS:
+            raise ValueError("too many bindings")
+        table.setdefault(name, []).extend(values)
+
     def _bind(self, target, value):
         if isinstance(target, ast.Name):
-            self.bound.setdefault(target.id, []).append(value)
+            self._store(self.bound, target.id, [value])
         elif isinstance(target, ast.Starred):
             self._bind(target.value, value)
         elif isinstance(target, (ast.Tuple, ast.List)):
@@ -81,20 +90,20 @@ class _Kinds:
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             returns = [n.value for n in ast.walk(node)
                        if isinstance(n, (ast.Return, ast.Yield, ast.YieldFrom)) and n.value is not None]
-            self.bound.setdefault(node.name, []).extend(returns or [UNKNOWN])
-            self.params.setdefault(node.name, []).extend(self._arguments(node.args))
+            self._store(self.bound, node.name, returns or [UNKNOWN])
+            self._store(self.params, node.name, self._arguments(node.args))
         elif isinstance(node, ast.Lambda):
             self._arguments(node.args)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 kind = TEXT if alias.name in _TEXT_NAMES else UNKNOWN
-                self.bound.setdefault(alias.asname or alias.name.split(".")[0], []).append(kind)
+                self._store(self.bound, alias.asname or alias.name.split(".")[0], [kind])
 
     def _arguments(self, node):
         names = [arg.arg for arg in node.posonlyargs + node.args + node.kwonlyargs + [node.vararg, node.kwarg] if arg]
+        values = [UNKNOWN] + [value for value in node.defaults + node.kw_defaults if value is not None]
         for name in names:
-            self.bound.setdefault(name, []).append(UNKNOWN)
-            self.bound[name].extend(value for value in node.defaults + node.kw_defaults if value is not None)
+            self._store(self.bound, name, values)
         return names
 
     def _collect_call(self, node):
@@ -105,7 +114,7 @@ class _Kinds:
                 self._bind(func.value, value)
             elif isinstance(func, ast.Name):
                 for name in self.params.get(func.id, ()):
-                    self.bound[name].append(value)
+                    self._store(self.bound, name, [value])
 
     def of(self, node):
         kind = self.memo.get(id(node))
@@ -177,6 +186,8 @@ def division_offsets(code):
 
 
 def _offsets(code, tree):
+    if any(_CODING.search(line) for line in re.split(r"\r\n|\r|\n", code, maxsplit=2)[:2]):
+        return frozenset()  # Python reads the file in another encoding than this text
     if "div__" in code or any(isinstance(node, ast.ClassDef) for node in ast.walk(tree)):
         return frozenset()
     kinds = _Kinds(tree)

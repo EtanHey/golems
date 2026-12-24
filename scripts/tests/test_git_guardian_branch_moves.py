@@ -470,6 +470,7 @@ def test_unknown_options_prevent_format_waiver(repo, args):
     "f=notes.txt; grep -c 'a=*' \"$f\"; git branch --list 'train/*'",
     "n=$(wc -l < f)\npython3 -c 'x=[n for n in (1, 2)]'\ngit branch --list 'train/*'",
     "if true; then rg 'x=[1]' f; fi; git branch --list 'train/*'",
+    "f=notes.txt; cat \"$f\"; python3 -c 'import json\nr=[1]; r[0]=[2]'\ngit branch --list 'train/*'",
 ])
 def test_a_list_beside_an_equals_word_is_allowed(repo, command):
     home, root = repo
@@ -517,5 +518,39 @@ _ON = 'shopt -s expand_aliases\n'
     f"python3 -c 'x=[1]'\ngit branch --list train/* HEAD~1",
 ])
 def test_an_alias_beside_a_list_stays_refused(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+
+
+# An alias is also an entry of a table. No word spells the table's name here: a
+# part of it is only known once the command runs.
+_ENTRY = "[peek]=git branch --list * HEAD~1"
+_LATE = [
+    f"T=ases; typeset \"ali${{T}}{_ENTRY}\"",
+    f"H=ali; T=ases; typeset \"$H$T{_ENTRY}\"",
+    f"T=ases; typeset 'ali'$T'{_ENTRY}'",
+    f"set -- ases; typeset \"ali$1{_ENTRY}\"",
+    f"typeset \"`printf 'ali%s' ases`{_ENTRY}\"",
+    f"typeset \"$(printf 'ali%s' ases){_ENTRY}\"",
+    f"T=ases; shopt -s \"expand_ali$T\"\nU=IASES; declare \"BASH_AL${{U}}{_ENTRY}\"",
+    f"T=ases; b='{_ENTRY}'; typeset \"ali$T$b\"",
+    f"T=ases; command typeset -g \"ali$T\"'{_ENTRY}'",
+    "T=ases; typeset -A ali$T=(peek 'git branch --list --format=* HEAD~1')",
+    f"python3() {{ typeset \"$2\"; }}\nT=ases; python3 -c \"ali$T{_ENTRY}\"",
+    f"T=ases; python3() {{ typeset \"ali$T$2\"; }}\npython3 -c '{_ENTRY}'",
+    "r[peek]='git branch --list * HEAD~1'",
+    # `add` is not defined here, so it may be a function that assigns its word.
+    f"T=ases; add \"ali$T{_ENTRY}\"",
+    f"x=1 `cat names` {_PEEK}",
+]
+
+
+@pytest.mark.parametrize('command', [
+    *(f"{late}\npeek{_LIST}" for late in _LATE),
+    f"x=$({_LATE[0]}\npeek{_LIST})",
+    # The program of a shell is judged as its own command.
+    f"zsh -c '{_LATE[0]}\npeek\ngit branch --list \"train/*\"'",
+])
+def test_an_alias_table_named_at_run_time_beside_a_list_stays_refused(repo, command):
     home, root = repo
     assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})

@@ -148,8 +148,8 @@ def literal_listing_patterns(api):
     if any(char in shell_parse._blank_quoted(active) for char in '*?['):
         return False
     # Alias definition quotes protect definition text, not its later execution.
-    tokens, positions, _segments, _scopes = shell_parse._parse_bash(active)
-    if not _may_define_alias(tokens, positions):
+    tokens, positions, segments, _scopes = shell_parse._parse_bash(active)
+    if not _may_define_alias(tokens, positions, segments, _python_programs(active, tokens)):
         return True  # `x=[1]` in inline Python is data, not a definition
     return not any('=' in token and any(char in shell_parse._blank_quoted(token.split('=', 1)[1])
                                        for char in '*?[') for token in tokens)
@@ -159,19 +159,46 @@ def literal_listing_patterns(api):
 _RUNS_WORDS = frozenset(('eval', 'source', 'trap', 'builtin', 'noglob', 'nocorrect'))
 # After these a new command starts, also in a function body nothing calls yet.
 _STARTS_COMMAND = frozenset((';', '&', '|', '(', '{', '!', 'then', 'else', 'elif', 'do', 'if', 'while', 'until'))
+# Commands that give a value to a name, which may be an entry of the alias table.
+_ASSIGNS = frozenset(('declare', 'typeset', 'local', 'export', 'readonly', 'integer', 'float', 'private', 'nameref',
+                      'read', 'mapfile', 'readarray', 'getopts', 'printf', 'print', 'set', 'let', 'vared', 'zparseopts',
+                      'zstyle', 'zformat', 'zstat', 'sysread', 'strftime', 'wait'))
 
 
-def _may_define_alias(tokens, positions):
+def _python_programs(command, tokens):
+    """Indexes of the wholly single-quoted programs in `python3 -c '...'`.
+
+    The shell changes nothing in such a word, so it holds no name built at run time.
+    """
+    quoted = shell_parse._shell_tokens(command, _quote_origin=True)
+    if list(map(str, quoted)) != list(map(str, tokens)):
+        return frozenset()  # the two readings differ: exempt nothing
+    literal = shell_parse._tokens._SingleQuotedWord
+    return frozenset(index for index in range(2, len(tokens))
+                     if isinstance(quoted[index], literal) and tokens[index - 1] == '-c'
+                     and re.fullmatch(r'(?:[\w./-]*/)?python[\d.]*', tokens[index - 2]))
+
+
+def _may_define_alias(tokens, positions, segments, programs=frozenset()):
     """Can this command define an alias, or hide that it does?
 
     It can when a word spells `alias`, when a command name is only known once it
-    runs (a variable, a substitution, a glob), or when a command runs its words
-    as shell text. An alias argument may come from any word, so none is singled out.
+    runs (a variable, a substitution, a glob), when the name a word assigns is not
+    one plain name, when a command that assigns names takes one from a variable or
+    a substitution, or when a command runs its words as shell text. An alias
+    argument may come from any word, so none is singled out.
     """
+    assigning = {segment for token, segment in zip(tokens, segments) if token in _ASSIGNS}
     for index, (token, active) in enumerate(zip(tokens, positions)):
         previous = tokens[index - 1] if index else ';'
         if 'alias' in re.sub(r"['\"\\]", '', token).lower() or token in _RUNS_WORDS:
             return True
+        if index not in programs:
+            name, equals, _value = token.partition('=')
+            if equals and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*\+?', name):
+                return True
+            if segments[index] in assigning and re.search(r'[$`]', token):
+                return True
         if active or previous in _STARTS_COMMAND:
             if token == '.' or previous in (')$', ')`'):
                 return True
