@@ -156,13 +156,25 @@ def reader_conflict(finding):
     return bool(re.search(r'\bCONFLICT\s*[:-]|(?m:^\s*CONFLICT\s*$)', unquoted))
 
 
-def validate(item, tile_count):
+def only_echo(item, question):
+    # Exact match only, with whitespace folded: no paraphrase guessing.
+    sheet = item.get('sheet', '')
+    lines = [line.removeprefix(sheet + ':') if sheet else line
+             for line in item['finding'].splitlines() if not line.startswith('Coverage:')]
+    text, asked = ' '.join(' '.join(lines).split()), ' '.join(question.split())
+    return bool(asked) and not text.replace(asked, ' ', 1).strip()
+
+
+def validate(item, tile_count, question=''):
     if item.get('fatal'):
         return dict(item, state='FAILED', ok=False, cause=item['fatal'], offending_indexes=[])
     try:
-        return validate_citations(item, tile_count)
+        item = validate_citations(item, tile_count)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         return failed(item.get('sheet', ''), 'malformed output: ' + str(error))
+    if item['state'] == 'READ' and only_echo(item, question):
+        return dict(item, state='INVALID', ok=False, cause='reader only repeated the question')
+    return item
 
 
 def validate_citations(item, tile_count):
@@ -298,7 +310,8 @@ def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
         if remaining <= 0:
             break
         try:
-            item = validate(read(bounded_question(question, tile_count), min(timeout, remaining)), tile_count)
+            asked = bounded_question(question, tile_count)
+            item = validate(read(asked, min(timeout, remaining)), tile_count, asked)
         except OSError as error:
             item = failed(previous['sheet'] if previous else '', visual.safe_cause(str(error), '.'))
         history.append({'attempt': attempt, 'state': item['state'], 'cause': item.get('cause', '')})
@@ -429,7 +442,7 @@ def run(args, sheets):
                         item = {'sheet': sheet, 'finding': 'NOT DETERMINED (helper launch failed)', 'fatal': '', 'ok': False,
                                 'cause': visual.safe_cause(str(error), work), 'setup_failure': True}
                     active.pop(future)
-                    item = validate(item, counts.get(sheet))
+                    item = validate(item, counts.get(sheet), bounded_question(args.question, counts.get(sheet)))
                     item['attempts'] = 1
                     item['history'] = [{'attempt': 1, 'state': item['state'], 'cause': item.get('cause', '')}]
                     findings.append(item)

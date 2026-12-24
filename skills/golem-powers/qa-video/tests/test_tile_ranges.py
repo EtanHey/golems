@@ -45,9 +45,9 @@ def test_bad_range_is_refused(finding, cause):
     assert item['state'] == 'INVALID' and item['cause'].startswith(cause), item
 
 
-def test_damaged_sheet_is_refused(tmp_path):
+def test_missing_tile_count_is_refused(tmp_path):
     sheet = tmp_path / 'sheet_000.jpg'
-    sheet.write_bytes(b'\xff\xd8')
+    sheet.write_bytes(PNG)
     # A tile is missing from the ledger and there is no index, so no count.
     (tmp_path / 'frames.tsv').write_text('sheet_000.jpg\t0\nsheet_000.jpg\t1\nsheet_000.jpg\t3\n')
     count = batch.tile_counts(None, [str(sheet.resolve())]).get(str(sheet.resolve()))
@@ -108,3 +108,61 @@ def test_first_question_echo_is_read(tmp_path, monkeypatch):
     for name, count in counts.items():
         assert asked[name] == batch.bounded_question('facts', count)
         assert f'0..{count - 1}.' in asked[name]
+
+
+def run_batch(tmp_path, monkeypatch, replies, image=PNG):
+    # One 20-tile sheet with a valid index and ledger, read through run().
+    sheets = tmp_path / 'sheets'
+    sheets.mkdir()
+    (sheets / 'sheet_000.png').write_bytes(image)
+    (sheets / 'index.tsv').write_text('sheet_000.png\t0\t1\t20\tcue\n')
+    (sheets / 'frames.tsv').write_text(''.join(f'sheet_000.png\t{tile}\n' for tile in range(20)))
+    asked = []
+
+    def read(helper, question, timeout, sheet, model, work, **kwargs):
+        asked.append(question)
+        reply = replies[len(asked) - 1](question)
+        return dict(sheet=sheet, finding=f'Coverage: 1/1; complete;\n{sheet}: {reply}',
+                    fatal='', ok=True)
+
+    monkeypatch.setattr(batch, 'read_sheet', read)
+    work = tmp_path / 'work'
+    args = Namespace(workdir=work, budget_seconds=10, concurrency=1, timeout=90,
+                     helper=SKILL / 'scripts/visual-gather.py', question='facts',
+                     model='fixture-model')
+    code = batch.run(args, [str((sheets / 'sheet_000.png').resolve())])
+    return code, json.loads((work / 'visual/summary.json').read_text()), asked
+
+
+def only_question(question):
+    return question
+
+
+def real_read(question):
+    return question + ' Tile 4 shows the menu open.'
+
+
+def test_echo_only_then_real_read_is_read(tmp_path, monkeypatch):
+    code, summary, asked = run_batch(tmp_path, monkeypatch, [only_question, real_read])
+    assert code == 0 and summary['status'] == 'COMPLETE', summary
+    [sheet] = summary['sheets']
+    assert sheet['state'] == 'READ' and sheet['attempts'] == 2
+    assert sheet['history'][0]['cause'] == 'reader only repeated the question'
+
+
+def test_echo_only_twice_allows_no_verdict(tmp_path, monkeypatch):
+    # Whitespace differences in the echo do not make it a read.
+    code, summary, asked = run_batch(
+        tmp_path, monkeypatch, [only_question, lambda q: '  ' + q.replace(' ', '\n ')])
+    assert len(asked) == 2
+    assert code != 0 and summary['status'] != 'COMPLETE', summary
+    assert summary['verdict_allowed'] is False
+    assert summary['sheets'][0]['cause'] == 'reader only repeated the question'
+
+
+def test_damaged_sheet_is_held_and_never_read(tmp_path, monkeypatch):
+    code, summary, asked = run_batch(tmp_path, monkeypatch, [real_read], image=PNG[:40])
+    assert asked == []
+    assert code != 0 and summary['status'] == 'COST_HOLD', summary
+    assert summary['verdict_allowed'] is False
+    assert 'IMAGE_ADMISSION_FAILED' in summary['cause']
