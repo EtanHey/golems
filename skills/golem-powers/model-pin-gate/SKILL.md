@@ -42,6 +42,24 @@ JavaScript parsing inside a 500ms hook.
 
 Owner-requested advisor routing: see `/agent-routing` § Lead Topology #8.
 
+## Dispatch check
+
+The same hook checks every T3 `delegate_task` call (`src/dispatch-check.mjs`). It reads the tool input and the brief the task names, nothing else.
+
+| The call | Result |
+|---|---|
+| `target.options.serviceTier` is set and not `default`, or `target.options.fastMode` is `true` | refused |
+| the target is Codex (`driverKind` `codex`, or an instance id `codex` or `codex-*`) with no `serviceTier` | refused |
+| the task says `Read and follow <absolute path>.md`, has no `target.environmentId`, and that file does not exist here | refused |
+| neither the task nor its brief has a line saying where to report, or `title` has no seat prefix | one-line note to the calling agent, never refused |
+
+A refusal names the field and the value to pass.
+
+- **Why Codex must state its tier.** T3 passes the parent's options on only when the child has the parent's provider instance and model. This hook runs only in Claude, so a Codex child never inherits one; it gets the tier set in the Codex config.
+- **Which path counts.** Only a `Read and follow` that starts a line or sentence, before any code fence, with a whole path that ends the phrase. A placeholder, a relative path, a quoted example or "if it exists" is allowed. So is a path the hook has no permission to look at.
+- **Errors.** A call the check can't read is allowed with a note. The model check and this one run separately, so one failing never hides the other's refusal.
+- **No owner exception.** No existing gate carries one for a dispatch, so elevated service the owner asked for is refused too.
+
 ## T3 seat identity
 
 T3's Claude adapter supplies `T3CODE_THREAD_ID` in the Claude process environment
@@ -82,6 +100,7 @@ Output schema:
 - allow: `{}`
 - block: `{"decision":"block","reason":"..."}`
 - advisory: `{"systemMessage":"..."}`
+- dispatch note: `{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"..."}}`
 
 The hook is local-only: no network, no BrainLayer, no subprocesses, bounded
 stdin/transcript reads, and fail-open on malformed input or internal errors.
@@ -94,7 +113,7 @@ is still allowed and exception details are omitted.
 ## Run It
 
 ```bash
-bun test skills/golem-powers/model-pin-gate/evals/model-pin-gate.test.mjs
+bun test ./skills/golem-powers/model-pin-gate/evals/
 python3 skills/golem-powers/model-pin-gate/evals/run_suite.py
 ```
 
