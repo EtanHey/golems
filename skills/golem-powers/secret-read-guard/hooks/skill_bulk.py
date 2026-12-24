@@ -41,8 +41,18 @@ def compound_output(ctx, tokens):
                   or (not isinstance(t, ctx.operator) and str(t) in _GROUP_WORDS) for t in tokens)
     if not grouped:
         return False
-    return any(isinstance(t, ctx.operator) and (str(t) in ("|", "|&") or _FILE_OUT.match(str(t)))
-               for t in tokens)
+    return any(isinstance(t, ctx.operator)
+               and (str(t) in ("|", "|&")
+                    or (_FILE_OUT.match(str(t)) and not _stderr_to_null(ctx, "".join(map(str, tokens[i + 1:i + 2])))))
+               for i, t in enumerate(tokens))
+
+
+def _stderr_to_null(ctx, target):
+    """`2>/dev/null` hides errors, not the files. The shared reader drops the 2,
+    so read it from the command text: every /dev/null redirect there must be the
+    stderr one, else the reading stays unsure."""
+    found = re.findall(r"(\S*)>\|?\s*/dev/null\b", getattr(ctx, "raw", None) or "")
+    return target == "/dev/null" and bool(found) and all(before in ("2", "2>") for before in found)
 
 
 def _lines(data):
@@ -119,7 +129,7 @@ def _output_shown(ctx, redirects, depth):
     if depth or getattr(ctx, "skill_piped", False) or getattr(ctx, "skill_unsure", False):
         return False
     for op, target in redirects:
-        if _FILE_OUT.match(str(op)) and not _STDOUT.match(str(target)):
+        if _FILE_OUT.match(str(op)) and not (_STDOUT.match(str(target)) or _stderr_to_null(ctx, str(target))):
             return False
     return True
 

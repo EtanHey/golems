@@ -70,6 +70,9 @@ REFUSED = {
     "sed-p": f"sed -n p {A} {B}",
     "sed-dollar": f"sed -n '1,$p' {A} {B}",
     "stdout-redirect-to-stdout": f"cat {A} {B} > /dev/stdout",
+    "stderr-to-null": f"cat {A} {B} 2>/dev/null",
+    "stderr-appended-to-null": f"cat {A} {B} 2>> /dev/null",
+    "group-stderr-to-null": f"{{{{ cat {A}; cat {B}; }}}} 2>/dev/null",
     "pipe-in-earlier-segment": f"echo hi | wc -l; cat {A} {B}",
 }
 
@@ -92,8 +95,9 @@ ALLOWED = {
     "git-diff": f"git diff -- {A} {B}",
     "redirect": f"cat {A} {B} > ~/repo/out.txt",
     "append-redirect": f"cat {A} {B} >> ~/repo/out.txt",
-    # The shell reader drops the descriptor number, so `2>` reads as `>`: unsure, so it passes.
-    "stderr-redirect": f"cat {A} {B} 2>/dev/null",
+    "stdout-to-null": f"cat {A} {B} >/dev/null",
+    "both-to-null": f"cat {A} {B} >/dev/null 2>&1",
+    "stdout-to-null-beside-stderr": f"cat {A} {B} >/dev/null; ls 2>/dev/null",
     "pipe-head": f"cat {A} {B} | head -50",
     "pipe-wc": f"cat {A} {B} | wc -c",
     "group-pipe": f"{{ cat {A}; cat {B}; }} | head -40",
