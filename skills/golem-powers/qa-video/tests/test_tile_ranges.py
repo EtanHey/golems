@@ -166,3 +166,14 @@ def test_damaged_sheet_is_held_and_never_read(tmp_path, monkeypatch):
     assert code != 0 and summary['status'] == 'COST_HOLD', summary
     assert summary['verdict_allowed'] is False
     assert 'IMAGE_ADMISSION_FAILED' in summary['cause']
+
+
+@pytest.mark.parametrize('question,added,state', [
+    ('What is visible?', '\nCoverage: The red button is visible.', 'READ'),
+    ('What is visible?\nCoverage: list each observation', '', 'INVALID'),
+])
+def test_only_the_helper_coverage_line_is_ignored(question, added, state):
+    asked = batch.bounded_question(question, 20)
+    finding = f'Coverage: 1/1; complete; 0 image findings omitted by output cap.\ns.png: {asked}{added}'
+    item = batch.validate({'sheet': 's.png', 'finding': finding, 'fatal': '', 'ok': True}, 20, asked)
+    assert item['state'] == state, item

@@ -158,10 +158,14 @@ def reader_conflict(finding):
 
 def only_echo(item, question):
     # Exact match only, with whitespace folded: no paraphrase guessing.
+    # Only the helper's own "Coverage: 1/1; ..." header goes, on both sides alike:
+    # other "Coverage:" lines are the reader's words or part of the question.
     sheet = item.get('sheet', '')
-    lines = [line.removeprefix(sheet + ':') if sheet else line
-             for line in item['finding'].splitlines() if not line.startswith('Coverage:')]
-    text, asked = ' '.join(' '.join(lines).split()), ' '.join(question.split())
+    def words(text):
+        lines = [line.removeprefix(sheet + ':') if sheet else line
+                 for line in text.splitlines() if not re.match(r'Coverage: \d+/\d+;', line)]
+        return ' '.join(' '.join(lines).split())
+    text, asked = words(item['finding']), words(question)
     return bool(asked) and not text.replace(asked, ' ', 1).strip()
 
 
