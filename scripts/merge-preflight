@@ -25,7 +25,8 @@ SECURITY_ANALYZER = re.compile(
     r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
     r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep|checkmarx|sonar(?:qube|cloud)?|gitguardian|'
     r'osv(?: scanner)?|bandit|socket|aikido|veracode|grype|anchore|mend|whitesource|black ?duck|fortify|'
-    r'sast|dast|sca|vulnerabilit\w*|security|audit|cve)\b'
+    r'dependency check|owasp|zap|checkov|tfsec|gosec|kics|terrascan|brakeman|zizmor|njsscan|nuclei|prowler|'
+    r'clamav|scorecard|cargo deny|sast|dast|sca|\w*vuln\w*|security|audit|cve)\b'
 )
 # These jobs run on every public Golems PR. Some are not required status
 # contexts, so the rollup alone cannot establish that they all reported.

@@ -90,8 +90,9 @@ blocks when red, pending or missing, and protection that cannot be read blocks.
 Security analyzers always gate readiness and never qualify as advisory. They are
 recognised by check, workflow or app name: known scanners (CodeQL, Snyk,
 Semgrep, Sonar, Trivy, Checkmarx, GitGuardian, Gitleaks, TruffleHog, Dependabot,
-OSV, Bandit, Socket, Aikido, Veracode and others) and the whole words SAST, DAST,
-SCA, secret(s), vulnerability, security, audit and CVE.
+OSV, Bandit, Socket, Aikido, Veracode, Checkov, OWASP Dependency-Check and
+others), any word containing "vuln", and the whole words SAST, DAST, SCA,
+secret(s), security, audit and CVE.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 

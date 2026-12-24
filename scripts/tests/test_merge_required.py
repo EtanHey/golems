@@ -298,6 +298,11 @@ class AdvisoryPreflightTests(unittest.TestCase):
     def test_scanner_names_and_apps_block_and_plain_red_gets_note(self):
         cases = [self.check('SAST', app={'slug': 'checkmarx', 'name': 'Checkmarx One'}),
                  dict(self.check('npm audit'), workflowName='ci'),
+                 # A plain CI workflow run by GitHub Actions: only the check's own name can give it away.
+                 *[dict(self.check(name, app={'slug': 'github-actions', 'name': 'GitHub Actions'}), workflowName='CI')
+                   for name in ('OWASP Dependency-Check', 'Dependency-Check', 'Checkov', 'govulncheck', 'tfsec',
+                                'gosec', 'KICS', 'Terrascan', 'Brakeman', 'zizmor', 'njsscan', 'Nuclei', 'Prowler',
+                                'ClamAV', 'ZAP baseline', 'OpenSSF Scorecard', 'cargo-deny')],
                  *[self.check(f'{word} lane') for word in
                    ('SAST', 'DAST', 'SCA', 'secret', 'secrets', 'vulnerabilities', 'security', 'audit', 'CVE')],
                  *[self.check('lint', app={'slug': vendor}) for vendor in
