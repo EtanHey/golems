@@ -114,6 +114,13 @@ export function buildJobApp(args) {
   const exists = () => Error(`EEXIST: ${app} already exists and may be a partial build; it was left as it is. Inspect it before moving it aside, or choose a fresh --out directory.`);
   if (lstatSync(app, { throwIfNoEntry: false })) throw exists();
   const build = mkdtempSync(path.join(o['--out'], '.job-build-'));
+  const made = lstatSync(build);
+  // Remove only the side folder this run made; if anything else now has its name, leave it alone.
+  const removeOwnBuild = directory => {
+    const now = lstatSync(directory, { throwIfNoEntry: false });
+    if (!now?.isDirectory() || now.dev !== made.dev || now.ino !== made.ino) throw Error(`${directory} is no longer the folder this build made; left it as it is`);
+    removeBuildFiles(directory);
+  };
   return withBuildCleanup(build, () => {
     const staged = path.join(build, path.basename(app));
     const stagedLauncher = path.join(staged, 'Contents/MacOS/JobLauncher');
@@ -145,7 +152,7 @@ export function buildJobApp(args) {
     catch (error) { throw lstatSync(app, { throwIfNoEntry: false }) ? exists() : error; }
     if (o['--for-host']) return `Bundle identifier: ${id}\nTarget host: ${o['--for-host']} (Info.plist JobLauncherTargetHost); fixed target: ${JSON.stringify(o['--program'])}\nBuild only: copy the sealed app to ${o['--for-host']}, then run adopt-job-app.mjs ${o['--label']} --host ${o['--for-host']} there\n`;
     return `Bundle identifier: ${id}\nAdoption: ProgramArguments[0] := ${JSON.stringify(launcher)}; AssociatedBundleIdentifiers += ${JSON.stringify(id)}\n`;
-  });
+  }, removeOwnBuild);
 }
 /** Preserve a failed build's error even when its scratch cleanup also fails. */
 export function withBuildCleanup(directory, build, cleanup = removeBuildFiles) {

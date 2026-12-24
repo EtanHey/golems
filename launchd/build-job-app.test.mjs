@@ -267,7 +267,13 @@ function faultBuild(args, fault, app, appear) {
     cp.spawnSync = (file, args, options) => {
       const stage = file === '/usr/bin/xcrun' && args.some(a => a.endsWith('JobLauncher.c')) ? 'compile'
         : file === '/usr/bin/codesign' ? (args.includes('--sign') ? 'sign' : 'verify') : null;
-      if (stage === fault) return { status: 1, stdout: '', stderr: 'injected ' + fault };
+      if (stage === fault || (fault === 'xcrun' && file === '/usr/bin/xcrun')) return { status: 1, stdout: '', stderr: 'injected ' + fault };
+      if (stage === 'compile' && fault === 'swap') {
+        // Move this run's side folder away and put an unrelated folder in its place, then fail.
+        const side = require('node:path').dirname(args.find(a => a.endsWith('JobLauncher.c')));
+        fs.renameSync(side, side + '.moved'); fs.mkdirSync(side); fs.writeFileSync(side + '/marker', 'keep');
+        return { status: 1, stdout: '', stderr: 'injected swap' };
+      }
       const result = spawn(file, args, options);
       if (stage === 'verify' && fault === 'appear' && result.status === 0) {
         if (appear === 'folder') fs.mkdirSync(app);
@@ -323,8 +329,8 @@ for (const [kind, seed] of Object.entries(existing)) {
     const t = fresh(kind.replace(/ /g, '-'));
     seed(t);
     const before = snapshot(t.app), outside = snapshot(t.dir);
-    // A compile fault proves the refusal comes before any build work.
-    const result = faultBuild(t.args, 'compile', t.app);
+    // Failing every compiler call proves the refusal comes before any build work.
+    const result = faultBuild(t.args, 'xcrun', t.app);
     assert.equal(result.status, 1);
     assert.ok(result.stderr.includes(t.app), result.stderr);
     assert.match(result.stderr, /already exists.*Inspect it.*fresh --out/);
@@ -346,3 +352,14 @@ for (const appear of ['folder', 'file', 'symlink']) {
     assert.deepEqual(readdirSync(t.out), ['Retry Job.app'], 'no side folder left');
   });
 }
+
+test('cleanup removes nothing when the side folder was replaced', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = fresh('swap');
+  const result = faultBuild(t.args, 'swap', t.app);
+  assert.equal(result.status, 1);
+  const [side] = readdirSync(t.out).filter(n => n.startsWith('.job-build-') && !n.endsWith('.moved'));
+  assert.ok(side, 'the replacement folder is still there');
+  assert.equal(readFileSync(path.join(t.out, side, 'marker'), 'utf8'), 'keep');
+  assert.equal(existsSync(t.app), false);
+  assert.match(result.stderr, /cleanup failed: .*no longer the folder this build made.*original build error: .*injected swap/);
+});
