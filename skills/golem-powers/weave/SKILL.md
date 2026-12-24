@@ -22,7 +22,8 @@ and verified change is not convergence.
 - The harness, high-importance routed conclusions, conversion metrics, registry
   transitions, and retro are committed artifacts. Scratch digests and findings
   may be regenerated; conclusions may not live only in `docs.local/`.
-- Gather and judgment routes: `/agent-routing` § Gathering and § Role Matrix; `/agent-routing`
+- Weekly weave readers have their own role, for reading past sessions and reporting findings: `/agent-routing` § Gathering.
+- All other gather and judgment routes: `/agent-routing` § Gathering and § Role Matrix; `/agent-routing`
   `references/model-and-effort.md` § Decide From the Mission owns model/effort choice; quota-probe before launch,
   preserve worker lineage. One pointer brief per child; each reports to the collab.
   No Cursor in the fleet. Cursor is retired; use supported roles through `/agent-routing`.

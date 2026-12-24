@@ -514,23 +514,34 @@ API_ENVELOPE = frozenset({
 API_HASH = re.compile(r"[0-9a-f]{16,128}|sha256:[0-9a-f]{64}")
 API_VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}(?:[-+][0-9A-Za-z.]{1,24})?")
 API_FIELDS = {
-    "api-request-shape": {"shapeHash": API_HASH, "version": API_VERSION, "shape": None},
+    "api-request-shape": {"shapeHash": API_HASH, "version": API_VERSION, "shape": dict},
     "api-request": {"shapeHash": API_HASH, "requestDigest": API_HASH,
-                    "querySource": re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,63}")},
+                    "querySource": re.compile(r"[A-Za-z][A-Za-z0-9_:-]{0,63}")},
 }
 
 
 def validate_api_request(row):
-    fields, texts = API_FIELDS[row["type"]], set()
-    # The selector ignores both bodies. Return shape free text for the unit's coverage check.
-    for key in row.keys() - API_ENVELOPE:
-        need(api_field_failure(fields, key, row[key], texts) is None, "unsupported_record")
+    fields, texts, budget = API_FIELDS[row["type"]], set(), walk_budget()
+    # The selector ignores both bodies. Return (field, free text) pairs for the unit's coverage check.
+    for key in sorted(row.keys() - API_ENVELOPE):  # One budget, so diagnostics must walk in this order.
+        need(api_field_failure(fields, key, row[key], budget, texts) is None, "unsupported_record")
     return texts
+
+
+# A pattern is a string rule. int and bool are exact types. dict and list are walked roots.
+API_TOKEN = re.compile(r"[A-Za-z0-9_-]{16,128}")
+API_FIELDS["api-request"].update({
+    "id": API_TOKEN, "base": API_TOKEN, "version": API_VERSION, "keep": int, "echoWireToolInputs": bool,
+    "cacheControl": list, "tail": list, "params": dict, "thread": dict,
+})
+# The one key outside SHAPE_KEY, and the one field it was seen in. Every other $ key holds.
+WALK_EXTRA_KEYS = {"shape": frozenset({"$schema"})}
 
 
 SHAPE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,63}")
 SHAPE_TEXT = re.compile(r"[A-Za-z0-9_.:/+-]{0,64}")
-# Count containers from the root object and charge compact JSON with ASCII escapes.
+# Count containers from the field's root and charge compact JSON with ASCII escapes.
+# Byte limits cover all walked fields of one record together.
 SHAPE_MAX_DEPTH = 32
 SHAPE_MAX_LIST = 4096
 SHAPE_MAX_BYTES = 1_048_576
@@ -539,36 +550,40 @@ SHAPE_MAX_BYTES = 1_048_576
 SHAPE_MAX_STRUCTURE_BYTES = 65_536
 
 
-def valid_shape(shape, texts=None):
+def walk_budget():
+    """Bytes charged so far to one record. Share it between that record's walked fields."""
+    return SimpleNamespace(used=0, structure=0)
+
+
+def valid_shape(shape, texts=None, *, budget=None, root=dict, extra_keys=frozenset()):
     """Return the first closed failure class without exposing a path or value.
 
     Strings outside SHAPE_TEXT are free text. They go into texts, in memory only, so the unit
     can prove a projected record shows them. Nothing here writes, hashes or reports them.
     """
-    if not isinstance(shape, dict):
-        return "not_object"
+    if not isinstance(shape, root):
+        return "not_object" if root is dict else "not_list"
     texts = set() if texts is None else texts
-    used = structure_bytes = 0
+    budget = walk_budget() if budget is None else budget
 
     def visit(value, depth):
-        nonlocal used, structure_bytes
         if isinstance(value, (dict, list)):
             if depth > SHAPE_MAX_DEPTH:
                 return "depth"
             if isinstance(value, dict):
-                if any(not isinstance(k, str) or not SHAPE_KEY.fullmatch(k) for k in value):
+                if any(not isinstance(k, str) or not (SHAPE_KEY.fullmatch(k) or k in extra_keys) for k in value):
                     return "key_name"
             elif len(value) > SHAPE_MAX_LIST:
                 return "list_length"
             # Delimiters and commas now; keys and scalars as the walk reaches them.
-            used += 2 + max(0, len(value) - 1)
-            if used > SHAPE_MAX_BYTES:
+            budget.used += 2 + max(0, len(value) - 1)
+            if budget.used > SHAPE_MAX_BYTES:
                 return "size"
             for key, child in value.items() if isinstance(value, dict) else enumerate(value):
                 if isinstance(value, dict):
-                    used += len(json.dumps(key)) + 1
-                    structure_bytes += len(key)
-                    if used > SHAPE_MAX_BYTES or structure_bytes > SHAPE_MAX_STRUCTURE_BYTES:
+                    budget.used += len(json.dumps(key)) + 1
+                    budget.structure += len(key)
+                    if budget.used > SHAPE_MAX_BYTES or budget.structure > SHAPE_MAX_STRUCTURE_BYTES:
                         return "size"
                 failure = visit(child, depth + 1)
                 if failure:
@@ -578,15 +593,15 @@ def valid_shape(shape, texts=None):
             return "leaf_type"
         if value is not None and not isinstance(value, (int, float, str)):
             return "leaf_type"
-        if isinstance(value, str) and len(value) > SHAPE_MAX_BYTES - used:
+        if isinstance(value, str) and len(value) > SHAPE_MAX_BYTES - budget.used:
             return "size"
-        used += len(json.dumps(value))
-        if used > SHAPE_MAX_BYTES:
+        budget.used += len(json.dumps(value))
+        if budget.used > SHAPE_MAX_BYTES:
             return "size"
         if isinstance(value, str):
             if SHAPE_TEXT.fullmatch(value):
-                structure_bytes += len(value)
-                if structure_bytes > SHAPE_MAX_STRUCTURE_BYTES:
+                budget.structure += len(value)
+                if budget.structure > SHAPE_MAX_STRUCTURE_BYTES:
                     return "size"
             else:
                 texts.add(value)
@@ -670,7 +685,7 @@ def leaf_classes(values):
 
 
 class Uncovered(Hold):
-    """Carry closed class tokens for uncovered shape text. The text stays in covered()."""
+    """Carry closed class tokens per field for uncovered text. The text stays in covered()."""
 
     def __init__(self, tokens):
         super().__init__("uncovered_text")
@@ -701,21 +716,24 @@ def shown_events(events, shown):
 
 
 def covered(texts, shown, projected):
-    """Return the projection only if every skipped shape string appears in a projected record."""
+    """Return the projection only if every skipped free-text string appears in a projected record."""
     # Leaves without a NUL cannot match across the separator, so one scan settles them.
     joined = "\0".join(shown)
-    missing = [t for t in texts if t not in shown and
-               not (t in joined if "\0" not in t else any(t in s for s in shown))]
+    missing = {t for t in {t for _, t in texts} if t not in shown and
+               not (t in joined if "\0" not in t else any(t in s for s in shown))}
     if missing:
-        raise Uncovered(leaf_classes(missing))
+        raise Uncovered({field: leaf_classes([t for key, t in texts if key == field and t in missing])
+                         for field in {key for key, t in texts if t in missing}})
     return projected
 
 
 FIELD_SHAPES = {
     "shape_leaf": ({"char:" + name for name in LEAF_CHARS.values()}
                    | {"char:control", "char:non_ascii"} | LEAF_LENGTHS | LEAF_COUNTS),
-    "shape_rule": {"not_object", "depth", "size", "key_name", "leaf_type", "list_length", "uncovered_text"},
+    "shape_rule": {"not_object", "not_list", "depth", "size", "key_name", "leaf_type", "list_length", "uncovered_text"},
     "not_string": set(JSON_SHAPES.values()),
+    "not_int": {"string", *JSON_SHAPES.values()} - {"int"},
+    "not_bool": {"string", *JSON_SHAPES.values()} - {"bool"},
     "pattern_mismatch": STRING_SHAPES,
     "unlisted_key": STRING_SHAPES | {None},
 }
@@ -728,24 +746,32 @@ def string_shape(value):
     return f"{name}/{bucket}"
 
 
-def api_field_failure(fields, key, value, texts=None):
+def api_field_failure(fields, key, value, budget, texts=None):
     if key not in fields:
         return "unlisted_key", string_shape(value) if isinstance(value, str) else None
-    if key == "shape":
-        failure = valid_shape(value, texts)
+    rule = fields[key]
+    if rule in (dict, list):
+        found = set()
+        failure = valid_shape(value, found, budget=budget, root=rule,
+                              extra_keys=WALK_EXTRA_KEYS.get(key, frozenset()))
+        if texts is not None:
+            texts.update((key, text) for text in found)
         return ("shape_rule", failure) if failure else None
+    if rule in (int, bool):
+        # An exact type: a bool is an int to isinstance.
+        return None if type(value) is rule else (f"not_{rule.__name__}", JSON_SHAPES.get(type(value), "string"))
     if not isinstance(value, str):
         return "not_string", JSON_SHAPES[type(value)]
-    if not fields[key].fullmatch(value):
+    if not rule.fullmatch(value):
         return "pattern_mismatch", string_shape(value)
     return None
 
 
 def add_api_fields(labels, row):
-    fields = API_FIELDS[row["type"]]
+    fields, budget = API_FIELDS[row["type"]], walk_budget()
     failures = []
-    for key in row.keys() - API_ENVELOPE:
-        failure = api_field_failure(fields, key, row[key])
+    for key in sorted(row.keys() - API_ENVELOPE):
+        failure = api_field_failure(fields, key, row[key], budget)
         if failure is None:
             continue
         kind, shape = failure
@@ -757,11 +783,12 @@ def add_api_fields(labels, row):
 
 def api_labels(labels, row, exc, name_api_fields):
     if isinstance(exc, Uncovered):
-        # Raised after the last row. Only shape records contribute uncovered text.
-        labels["record_type"] = "api-request-shape"
+        # Raised after the last row, so name the type from the fields. Both types: the shape record wins.
+        labels["record_type"] = "api-request-shape" if "shape" in exc.tokens else "api-request"
         if name_api_fields:
-            fields = [dict(key="shape", kind="shape_rule", shape="uncovered_text")]
-            fields.extend(dict(key="shape", kind="shape_leaf", shape=token) for token in exc.tokens)
+            fields = [dict(key=key, kind="shape_rule", shape="uncovered_text") for key in exc.tokens]
+            fields.extend(dict(key=key, kind="shape_leaf", shape=token)
+                          for key, tokens in exc.tokens.items() for token in tokens)
             labels["api_fields"] = sorted(fields, key=lambda f: (f["key"], f["kind"], f["shape"]))
         return labels
     if name_api_fields and labels["at"].startswith("validate_api_request:"):
@@ -777,6 +804,12 @@ def api_field_counts(report):
     need((site, report.get("held")) in (("validate_api_request", "unsupported_record"),
                                          ("covered", "uncovered_text"))
          and report["record_type"] in API_FIELDS and isinstance(fields, list), "scope")
+    rules = API_FIELDS[report["record_type"]]
+    if site == "covered":
+        # One hold can name fields of both types. Its record type follows from them.
+        rules = {key: rule for typ in API_FIELDS.values() for key, rule in typ.items()}
+        named = any(isinstance(field, dict) and field.get("key") == "shape" for field in fields)
+        need(named == (report["record_type"] == "api-request-shape"), "scope")
     for field in fields:
         need(isinstance(field, dict) and field.keys() == {"key", "kind", "shape"}, "scope")
         key, kind, shape = field["key"], field["kind"], field["shape"]
@@ -784,7 +817,9 @@ def api_field_counts(report):
              and kind in FIELD_SHAPES and (shape is None or isinstance(shape, str))
              and shape in FIELD_SHAPES[kind], "scope")
         if kind in ("shape_rule", "shape_leaf"):
-            need(report["record_type"] == "api-request-shape" and key == "shape", "scope")
+            need(rules.get(key) in (dict, list), "scope")
+        for name, rule in (("not_object", dict), ("not_list", list), ("not_int", int), ("not_bool", bool)):
+            need(name not in (kind, shape) or rules.get(key) is rule, "scope")
         # Leaf classes and the uncovered rule come only from the coverage check, and it adds nothing else.
         from_coverage = kind == "shape_leaf" or (kind, shape) == ("shape_rule", "uncovered_text")
         need(from_coverage == (site == "covered"), "scope")

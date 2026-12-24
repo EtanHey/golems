@@ -155,7 +155,22 @@ EOF
 
 For every GitHub issue fully resolved by the PR, put `Fixes #N` (same repo) or `Fixes owner/repo#N` (cross-repo) in the **PR body**, one keyword line per issue. A bare mention does not close an issue. Cross-repo closing keywords work only where GitHub supports them; a non-default base may also leave an issue open. Partial work uses `Refs #N`, never `Fixes`. A change that ships in a released or installed artifact also uses `Refs #N`, because GitHub closes a `Fixes` issue at merge and delivery is proved later; remove an existing closing keyword from the body before merge, and close the issue when the batch receipt proves delivery ([merged and done](merge-and-verification.md#feature-batch-gate)). After merge, verify each issue closed by a `Fixes` line with `gh issue view N --json state` (add `--repo owner/repo` for cross-repo issues); if still open, use `gh issue close N --comment "Resolved by <PR URL>"` with the same repo selector.
 
-A same-vendor review states its reason. Put the reason on its own line below Loop-record. Replace the Loop-record placeholders with observed values: rounds and defects are non-negative integers; reviewer is `none` until a review has occurred. The lane-approved Loop-record effort field supersedes the older public-effort restriction for this line only; identity signatures and commit trailers keep their existing schema. Model IDs use letters, digits, dots, underscores, plus or hyphen; no `[`, `:` or `@`. For example, write `claude/model-id`, not `claude-model-id[context]`. No Cursor in the fleet.
+#### Same-vendor allowance
+
+On golems the review check refuses a reviewer from the implementer's vendor. The one way through is for a PR whose own diff the other vendor refused to review, for example through its content filter. Send the diff to the other vendor once, by the ordinary review route; only a refusal there can be linked, and it is not retried another way. A refusal of an earlier PR does not count, even on the same files. Then both lines must be on the PR:
+
+1. The first line of a PR conversation comment by an owner or collaborator. Name the refusal's category in one word and never quote its text:
+
+   `Vendor-refusal: pr=<N> vendor=<vendor> category=<word>`
+2. One visible line in the PR body (not in a code fence or HTML comment), below Loop-record, once the owner or orc has allowed it for this PR:
+
+   `Same-vendor-allowance: pr=<N> allowed-by=<owner|orc> evidence=<link to that comment> reason=<text>`
+
+Only the owner or orc may allow it, per PR, never per repo, path or author. Without both lines the check refuses; a reason alone is not enough. The verdict, round and head rules stay the same. Known limit: agents share one GitHub account, so the check cannot prove who wrote either line.
+
+#### Loop-record values
+
+Replace the Loop-record placeholders with observed values: rounds and defects are non-negative integers; reviewer is `none` until a review has occurred. The lane-approved Loop-record effort field supersedes the older public-effort restriction for this line only; identity signatures and commit trailers keep their existing schema. Model IDs use letters, digits, dots, underscores, plus or hyphen; no `[`, `:` or `@`. For example, write `claude/model-id`, not `claude-model-id[context]`. No Cursor in the fleet.
 
 Keep a compact finding ledger beside Loop-record: root finding id/link, reviewer, original head,
 BLOCKING/NON-BLOCKING classification, disposition, fix or refutation evidence, and rechecked head.

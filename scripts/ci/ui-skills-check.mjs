@@ -17,6 +17,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { visibleText } from './pr-loop-record.mjs';
 import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
 
 // What counts as a UI file. Matching is on the repo-relative path; deleted and renamed-away
@@ -75,22 +76,6 @@ export function classifyPath(path) {
 export const isUiPath = path => classifyPath(path) === 'ui';
 export const isUiSource = source => NATIVE_UI_SOURCE.test(String(source));
 export const needsContent = files => files.filter(file => classifyPath(file) === 'source');
-
-// Drop HTML comments and fenced code so an unfilled template or a quoted example never passes.
-function visibleText(markdown) {
-  const out = [];
-  let fence = null;
-  for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').replace(/\r\n?/g, '\n').split('\n')) {
-    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !line.slice(marker[0].length).trim()) fence = null;
-      continue;
-    }
-    if (marker) { fence = marker[1]; continue; }
-    out.push(line);
-  }
-  return out.join('\n');
-}
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
