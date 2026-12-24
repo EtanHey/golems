@@ -1,6 +1,7 @@
 """Real nested wrappers, with scoped observation faults; cleanup itself stays native."""
 import json
 import os
+import re
 import subprocess
 import sys
 import uuid
@@ -247,7 +248,7 @@ def test_outer_failure_record_does_not_mask_supervision_error(monkeypatch, tmp_p
 
 MARKER = 'SYNTHETIC-MARKER-5e1c'
 FAULT_DRIVER = f'''
-import importlib.util, os, sys
+import errno, importlib.util, os, signal, sys
 script, fault, limit = sys.argv[1:4]
 spec = importlib.util.spec_from_file_location('heavy_suite', script)
 m = importlib.util.module_from_spec(spec)
@@ -256,9 +257,18 @@ native_snapshot, calls = m.proc.children_snapshot, []
 def broken(*args):
     calls.append(1)
     if fault != 'start' and len(calls) != 3: return native_snapshot()  # Healthy scans first; cleanup scans work.
+    if fault == 'own-file': m.proc.identity(0)  # Raises inside proc_identity.py.
     raise OSError(12, 'denied {MARKER}', '/{MARKER}/python') from KeyError('{MARKER}')  # raised here
 setattr(m.proc, 'identity' if fault == 'start' else 'children_snapshot', broken)
+class Landing:
+    """An `errno` module during whose lookup a cancel lands."""
+    @property
+    def errorcode(self):
+        if fault == 'interrupted': raise KeyboardInterrupt()
+        os.kill(os.getpid(), signal.SIGTERM)
+        return errno.errorcode
 if fault == 'unnameable': m.errno = None  # Naming the cause fails inside the helper.
+if fault in ('interrupted', 'cancelled'): m.errno = Landing()
 sys.exit(m.run_command([sys.executable, '-c', 'import time; time.sleep(30)', '{MARKER}'], timeout=20, grace=.1,
                        limit_gb=float(limit) if limit else None))
 '''
@@ -267,11 +277,11 @@ RAISED_AT = next(i for i, line in enumerate(FAULT_DRIVER.splitlines(), 1) if '# 
 
 @pytest.mark.parametrize('limit', ['', '8'])
 @pytest.mark.parametrize('nested', [False, True])
-@pytest.mark.parametrize('fault', ['start', 'running', 'unnameable'])
+@pytest.mark.parametrize('fault', ['start', 'running', 'own-file', 'unnameable', 'interrupted', 'cancelled'])
 def test_lost_supervision_names_its_cause_and_nothing_private(tmp_path, fault, nested, limit):
-    folder = tmp_path / MARKER  # The directory of the failing file is private too.
+    folder = tmp_path / MARKER  # The directory and the name of the failing file are private too.
     folder.mkdir()
-    driver = folder / 'fault_driver.py'
+    driver = folder / f'{MARKER}.py'
     driver.write_text(FAULT_DRIVER)
     home = tmp_path / 'home'
     home.mkdir()
@@ -279,25 +289,28 @@ def test_lost_supervision_names_its_cause_and_nothing_private(tmp_path, fault, n
     child_env = {**env(home), **({'GOLEMS_HEAVY_SUITE_ID': suite_id} if nested else {})}
     result = subprocess.run([sys.executable, str(driver), str(SCRIPT), fault, limit],
                             env=child_env, capture_output=True, text=True, timeout=30)
-    assert result.returncode == 70, result.stderr
+    assert result.returncode == (143 if fault == 'cancelled' else 70), result.stderr
     lost, = (line for line in result.stderr.splitlines() if 'supervision unavailable' in line)
     old = 'heavy-suite: ' + ('supervision unavailable; refusing START' if fault == 'start'
                              else 'CLEANUP FAILED; supervision unavailable')
     records = [json.loads(path.read_text()) for path in home.glob('.local/state/golems/runs/*.json')]
     assert len(records) == (0 if fault == 'start' else 1)
     if records and not nested: suite_id = records[0]['suite_id']
-    cause = f'OSError(ENOMEM) from KeyError at fault_driver.py:{RAISED_AT}'
-    if fault == 'unnameable':
+    if fault in ('unnameable', 'interrupted'):
         assert lost == old
         assert 'cause' not in records[0]
     else:
-        assert lost.startswith(f'{old}; cause={cause} suite_id=')
-        reported = lost.rsplit('suite_id=', 1)[1]
+        assert lost.startswith(f'{old}; cause=')
+        cause, reported = lost[len(f'{old}; cause='):].split(' suite_id=')
+        if fault == 'own-file':
+            assert re.fullmatch(r'ValueError at proc_identity\.py:\d+', cause)
+        else:
+            assert cause == f'OSError(ENOMEM) from KeyError at other:{RAISED_AT}'
         assert len(reported) == 32 and (fault == 'start' and not nested or reported == suite_id)
+        assert all(record['cause'] == cause for record in records)
     for record in records:
         assert record['reason'] == 'supervision-unavailable' and record['cleanup'] == 'failed'
         assert record['signalled'] and record['survivors'] == []
-        if fault == 'running': assert record['cause'] == cause
     written = [path.read_text() for path in home.rglob('*') if path.is_file()]
     for text in (result.stdout, result.stderr, *written):
         assert MARKER not in text
@@ -329,10 +342,25 @@ def test_record_warnings_name_the_cause_without_its_text(monkeypatch, tmp_path, 
     line, = (line for line in err.splitlines() if 'WARNING' in line)
     expected = f'heavy-suite: WARNING {warning} unavailable'
     if named:
-        at = f'{os.path.basename(__file__)}:{broken.__code__.co_firstlineno + 1}'
-        expected += f': PermissionError(EACCES) at {at}'
+        expected += f': PermissionError(EACCES) at other:{broken.__code__.co_firstlineno + 1}'
     assert line == expected
     assert MARKER not in out + err
+
+
+def test_cancel_while_naming_a_holder_record_error_still_ends_the_wait(monkeypatch):
+    # Outside supervision a signal arrives as an exception; naming a cause must not eat it.
+    m = load_module()
+    def broken(*args):
+        raise PermissionError(13, 'fixture')
+    class Landing:
+        @property
+        def errorcode(self):
+            m.exit_for_signal(m.signal.SIGTERM, None)
+    monkeypatch.setattr(m.os, 'lseek', broken)
+    monkeypatch.setattr(m, 'errno', Landing())
+    with pytest.raises(SystemExit) as ended:
+        m.write_record(-1, {})
+    assert ended.value.code == 143
 
 
 @pytest.mark.parametrize('status', [0, 7])

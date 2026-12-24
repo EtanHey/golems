@@ -177,7 +177,8 @@ When supervision itself fails, its notice ends with
 `; cause=<class>(<errno name>) at <file>:<line> suite_id=<id>`, plus
 `from <class>` for a direct cause; the failure record stores the same text as
 `cause` beside `reason`. Record warnings name their cause the same way. None of
-them prints an error's message, since it can hold a path or a command. If the
+them prints an error's message, since it can hold a path or a command, and
+`<file>` is `other` unless it is one of heavy-suite's own scripts. If the
 cause cannot be named, the notice is printed without it.
 Nested admission now reads the active outer record and refuses reuse when
 the record is missing, unreadable or cannot be corroborated with live ownership

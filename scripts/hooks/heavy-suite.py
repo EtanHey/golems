@@ -54,11 +54,16 @@ def quiet_stderr():
     except Exception: pass
 
 
+# The only file names a cause may print; any other raising file is "other".
+OWN_FILES = frozenset(("heavy-suite.py", "heavy_lane.py", "heavy_queue.py", "heavy_watchdog.py", "proc_identity.py"))
+
+
 def short_cause(error, prefix=""):
     """Class and errno name of an error and its direct cause, then file:line of the innermost frame.
 
-    Never the message, arguments or a directory: they can carry a path, a command or an environment value.
-    Never raises: "" means the cause could not be named, and the caller prints its line without one.
+    Never the message, arguments or a foreign file's name: they can carry a path, a command or an environment value.
+    "" means the cause could not be named, and the caller prints its line without one. A cancel still passes
+    through: outside supervision a signal arrives as an exception, and eating it would lose the cancel.
     """
     try:
         names = []
@@ -68,8 +73,8 @@ def short_cause(error, prefix=""):
             names.append(type(item).__name__ + (f"({code})" if code else ""))
         frame = error.__traceback__
         while frame.tb_next is not None: frame = frame.tb_next
-        place = f"{os.path.basename(frame.tb_frame.f_code.co_filename)}:{frame.tb_lineno}"
-        return f"{prefix}{' from '.join(names)} at {place}"
+        name = os.path.basename(frame.tb_frame.f_code.co_filename)
+        return f"{prefix}{' from '.join(names)} at {name if name in OWN_FILES else 'other'}:{frame.tb_lineno}"
     except Exception:
         return ""
 
@@ -617,7 +622,9 @@ os.read(control, 1)
             if not pending:  # A pending signal returns 128+N, not 70.
                 try: watchdog.write_event(lane, f"SUPERVISION_UNAVAILABLE exit=70 error={watchdog.describe(error)}", log_file)
                 except Exception: pass  # Never let the record of a stop block its cleanup.
-        cause = short_cause(error)
+        # Signals only fill `pending` here, so nothing raised while naming may skip the notice and the cleanup.
+        try: cause = short_cause(error)
+        except BaseException: cause = ""
         notice(("supervision unavailable; refusing START" if child is None else "CLEANUP FAILED; supervision unavailable")
                + (f"; cause={cause} suite_id={suite_id}" if cause else ""))
         if child is not None:
