@@ -73,18 +73,23 @@ def export(scratch):
     tree = Path(scratch) / 'tree'
     tree.mkdir()
     names = subprocess.run(['git', 'ls-files', '-z', '-co', '--exclude-standard'], cwd=REPO, check=True,
-                           capture_output=True).stdout
+                           capture_output=True, env=child_env()).stdout
     pack = subprocess.run(['tar', '--null', '-T', '-', '-cf', '-'], input=names, cwd=REPO, check=True,
-                          capture_output=True).stdout
-    subprocess.run(['tar', '-xf', '-', '-C', str(tree)], input=pack, check=True)
+                          capture_output=True, env=child_env()).stdout
+    subprocess.run(['tar', '-xf', '-', '-C', str(tree)], input=pack, check=True, env=child_env())
     return tree
+
+
+def child_env():
+    """Named keys only: the suite builds its own environment for every hook it runs."""
+    return {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': os.environ.get('HOME', ''),
+            'TMPDIR': tempfile.gettempdir()}
 
 
 def run(tree, source):
     (tree / HOOK_REL).write_text(source)
-    env = {k: v for k, v in os.environ.items() if k != 'MERGE_GATE_HOOK'}
     proc = subprocess.run([sys.executable, '-m', 'pytest', 'scripts/tests/test_merge_gate.py', '-q', '-x', '-n', '4',
-                           '-p', 'no:cacheprovider'], capture_output=True, text=True, env=env, cwd=tree)
+                           '-p', 'no:cacheprovider'], capture_output=True, text=True, env=child_env(), cwd=tree)
     return proc.returncode
 
 

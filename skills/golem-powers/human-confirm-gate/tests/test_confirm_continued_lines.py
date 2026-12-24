@@ -26,7 +26,8 @@ class ContinuedLines(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home, self.work = Path(tmp.name) / 'home', Path(tmp.name) / 'work'
         self.home.mkdir()
-        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.work)], check=True)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(self.work)], check=True,
+                       env={'PATH': '/usr/bin:/bin', 'HOME': str(self.home)})
 
     def test_continued_spellings_are_denied_like_the_plain_command(self):
         groups = [

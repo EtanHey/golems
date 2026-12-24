@@ -19,10 +19,15 @@ def verdict(command, work, home):
     return 'deny' if denied else 'allow'
 
 
+def git_init(work, home):
+    subprocess.run(['git', 'init', '-q', '-b', 'main', str(work)], check=True,
+                   env={'PATH': '/usr/bin:/bin', 'HOME': str(home)})
+
+
 def test_continued_clean_is_denied_like_the_plain_command(tmp_path):
     home, work = tmp_path / 'home', tmp_path / 'work'
     home.mkdir()
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(work)], check=True)
+    git_init(work, home)
     assert verdict('git clean -fdx', work, home) == 'deny'
     for command in ('git' + C + 'clean -fdx', 'git clean' + C + '-fdx'):
         assert verdict(command, work, home) == 'deny', command
@@ -32,6 +37,6 @@ def test_continued_clean_is_denied_like_the_plain_command(tmp_path):
 def test_continued_lines_inside_double_quotes(tmp_path):
     home, work = tmp_path / 'home', tmp_path / 'work'
     home.mkdir()
-    subprocess.run(['git', 'init', '-q', '-b', 'main', str(work)], check=True)
+    git_init(work, home)
     for command in ('bash -c "git clean' + C + '-fdx"', 'bash -c "git' + C + 'clean -fdx"'):
         assert verdict(command, work, home) == 'deny', command
