@@ -25,9 +25,12 @@
   "main": "9ab2bf2470bdf40913cce5fc5e4055047cd95379e63145578654afb9a3142461",
   "checklist round 1": "31cf74435d9065a88507920743d70c80d6e9fc02b6551cd2dbf870449ec69b19",
   "checklist round 2": "1d3b91b51243ed476095ddf083f4edc0a65ebf9db14e2eb7b74d25ad71733a10",
-  "checklist round 3 (shipped)": "6367a0d9922325ae96363814a622b15e26ffe1daba0038cae30dc122bf39219e"
+  "checklist round 3": "6367a0d9922325ae96363814a622b15e26ffe1daba0038cae30dc122bf39219e",
+  "checklist round 4 (final, shipped)": "ea8232e86a82a41be0d3644b8bcd51086b3e714e8ffcc3edb99780fee761e101"
  },
- "usd": { "total": 3.82, "round1": 2.24, "round2": 1.14, "round3": 0.44, "cap": 4 },
+ "arm_files": "../ui-checklist/arms/: main.txt, checklist-round1.txt, checklist-round2.txt, checklist-round3.txt, checklist-final.txt",
+ "verified": "Every judged count below was read back on 2026-12-24 through skill-creator's smoke:replay verifier (hashes, judge pin, verbatim quotes). It trusted every verdict, and the counts for rounds 1 to 3 did not change.",
+ "usd": { "total": 4.58, "round1": 2.24, "round2": 1.14, "round3": 0.44, "round4": 0.76 },
  "rounds": [
   {
    "round": 1,
@@ -67,6 +70,18 @@
     "planted_rows_answered_no": "10/10, read from the review's own table, not judged",
     "all_ten_answered": "5/5"
    }
+  },
+  {
+   "round": 4,
+   "reps": "2 per case, checklist arm only",
+   "checklist": {
+    "planted_found": "19/20",
+    "by_claim": { "P1": "2/2", "P2": "2/2", "P3": "2/2", "P4": "2/2", "P5": "2/2", "P6": "2/2", "P7": "2/2", "P8": "1/2", "P9": "2/2", "P10": "2/2" },
+    "clean": { "F-ten": "0/2", "F-design": "0/2", "K-proof": "2/2" },
+    "design_system": { "F-border": "0/2", "D-names": "2/2" },
+    "all_ten_answered": "8/8"
+   },
+   "note": "The text after code review: items 8 and 9 ask only what a still can show. The P8 miss: that review reported the boxed View button as BLOCKING, but the claim also requires it to say the whole row is not clickable, and the new item 8 tells the reviewer a still cannot show that. The claim was not changed after the score."
   }
  ],
  "screens_sha256": {
@@ -84,9 +99,10 @@
   "design-system/desktop.png": "1c1a971effc1dfa362f707888e42567a4010323d37967f1bfa7c7908f8d59f33"
  },
  "limits": [
-  "The screens and the ten questions have the same author, and each planted fault matches one question, so 30/30 shows the reviewer applies the list, not that it finds faults outside it.",
+  "The screens and the ten questions have the same author, and each planted fault matches one question, so the score shows the reviewer applies the list, not that it finds faults outside it.",
   "The checklist text was handed to the reviewer. Whether a lead puts it in the brief was not measured.",
   "The reviewer ran on Sonnet, without the design skills the red-team reviewer loads. That role runs on Opus.",
+  "The main arm was compared with the round 1 text. The final text was run without a main arm beside it.",
   "The clean case was changed after round 1, so it is no longer a held-out case."
  ]
 }

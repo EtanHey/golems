@@ -20,8 +20,8 @@ The visual reviewer answers all ten on every visual PR and puts the filled-in ta
 | 5 | Does everything on the screen serve the task? | Stat blocks above the content, and details that repeat the same value on every row. |
 | 6 | Are badges kept for exceptions? | The status column. A normal state ("Active", "Healthy") is plain text; only what needs attention gets a badge. |
 | 7 | Does the layout stay still while it loads? | The loading and loaded captures side by side, or the recording. Images and media have their space reserved. |
-| 8 | Is the whole row the link? | Rows that open something: a chevron at the end, not a small boxed "View" button. A still with the chevron is enough for `yes`. |
-| 9 | Does mobile look native? | The 390 px capture: full-width content and a sticky bottom bar for the main action, not a floating web-form card. |
+| 8 | Does a row that opens something look like one link? | A chevron at the end, not a small boxed "View" button. A still cannot show whether the whole row clicks: judge that from a recording if there is one, otherwise leave it to a browser test. A missing recording of it is not a finding by itself. |
+| 9 | Does mobile look native? | The 390 px capture: full-width content and the main action in a bottom bar, not a floating web-form card. Judge whether the bar is sticky only when a scrolled capture or a recording shows it. |
 | 10 | Does the loading placeholder have the shape of the real content? | The loading capture: the same rows, columns and image boxes as the loaded one, not a lone spinner or a grey slab. |
 
 Copy into the review:

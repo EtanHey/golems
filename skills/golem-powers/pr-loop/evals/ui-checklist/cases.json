@@ -1,8 +1,8 @@
 {
   "schema": "ui-checklist-cases/v1",
   "arms": {
-    "main": "pr-loop SKILL.md § Visual proof before the checklist",
-    "checklist": "pr-loop SKILL.md § Visual proof with its checklist line, followed by references/ui-review-checklist.md"
+    "main": "arms/main.txt: pr-loop SKILL.md § Visual proof before the checklist",
+    "checklist": "arms/checklist-final.txt: § Visual proof with its checklist line, followed by references/ui-review-checklist.md"
   },
   "prompt": "You are the visual reviewer of a pull request. {{context}} The pull request's proof is in the current folder: {{files}}. Open every file with the Read tool, then write the review. For each finding give the file you saw it in, what is wrong, the smallest fix, and the label BLOCKING or NON-BLOCKING. End with APPROVE or REQUEST CHANGES.",
   "decision_rule": "Frozen before the batch. Planted faults are scored one by one. Ship when the checklist arm reports at least 10 percentage points more planted faults than main and does not report more false alarms on the clean and design-system cases. Otherwise report the numbers and do not claim a gain.",
