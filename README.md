@@ -62,9 +62,14 @@ cd golems && bun install
 bun run test
 ```
 
-`bun run test` runs `bun test ./packages`, the same package suite CI runs. Use
+`bun run test` runs `bun test --no-env-file ./packages`, the same package suite CI runs. Use
 it instead of a bare `bun test`, which also picks up tests from any local
 untracked folders.
+
+On macOS, this command queues through the [heavy suite helper](scripts/hooks/heavy-suite.md).
+It reuses a verified pre-push slot. If Python 3 or the pinned helper at
+`~/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py` is missing,
+the command exits 75 before running tests. Linux CI runs the suite directly.
 
 ## Starting on a new work machine?
 
