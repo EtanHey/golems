@@ -23,7 +23,8 @@ import unittest
 from unittest import mock
 import zipfile
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'guarded-remove'
+# GUARDED_REMOVE_SCRIPT runs the same cases against another copy of the remover.
+SCRIPT = Path(os.environ.get('GUARDED_REMOVE_SCRIPT') or Path(__file__).resolve().parents[1] / 'guarded-remove')
 BUNDLE_ID = 'com.example.fixture'
 COMMIT = '0123456789abcdef0123456789abcdef01234567'
 STORE = 'VoiceBar-rollback.noindex'
@@ -115,8 +116,18 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * len(manifest), preview.stdout + preview.stderr)
         return self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview), patches=patches)
 
-    def entry(self, path, kind='build-output', **extra):
-        row = {'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
+    def fixture_git(self, *args):
+        subprocess.run(['git', *map(str, args)], check=True, capture_output=True, env=self.module.git_env())
+
+    def entry(self, path, kind='build-output', *, checkout=True, **extra):
+        """One manifest row. A build-output row must sit in a Git checkout, so its top folder in the home becomes one
+        unless it is in one already, or the test says checkout=False."""
+        target = Path(path)
+        if kind == 'build-output' and checkout and target.is_relative_to(self.home):
+            top = self.home.joinpath(*target.relative_to(self.home).parts[:1])
+            if top != target and target.parent.is_dir() and not any((up / '.git').exists() for up in target.parents):
+                self.fixture_git('init', '-q', top)
+        row ={'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
         row.update(extra)
         return row
 
@@ -282,7 +293,7 @@ class GuardedRemoveTests(unittest.TestCase):
         target, ruling, entry = self.raw_fixture()
         def busy(args):
             self.assertEqual(args, ['--', str(target)])
-            if self.reader.call_count == 3:
+            if self.reader.call_count == 2:  # the last open-file check comes right before the third Drive lookup
                 ruling.write_text(f'{target}\nchanged\n')
         with mock.patch.object(self.module, 'check_lsof', busy):
             result = self.apply_with([entry])
@@ -1159,6 +1170,451 @@ class GuardedRemoveTests(unittest.TestCase):
                 got = str(error)
         self.assertNotEqual(got, planned)
         self.assertIn('the target is not inside the bound source', got)
+
+    # ------------------------------------------------------------ the quick questions, again right before the removal
+    def during_removal(self, owner, step, call, action):
+        """Patches that run action right after the call-th call of owner.step inside apply's removal of a row
+        returns. Apply's own first pass over the manifest does not count."""
+        real_remove, real_step, calls = self.module.remove_entry, getattr(owner, step), []
+
+        def remove(*args, **options):
+            calls.append('removal')
+            return real_remove(*args, **options)
+
+        def wrapped(*args, **options):
+            result = real_step(*args, **options)
+            if calls:
+                calls.append(step)
+                if len(calls) == call + 1:
+                    action()
+            return result
+        return [mock.patch.object(self.module, 'remove_entry', remove), mock.patch.object(owner, step, wrapped)]
+
+    def new_home(self, name):
+        self.home = self.base / name
+        self.home.mkdir()
+
+    def assert_kept(self, entry, patches, needle):
+        result = self.apply_with([entry], patches=patches)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(needle, result.stderr)
+        self.assertTrue(Path(entry['path']).exists())
+
+    def test_drive_raw_asks_drive_and_git_after_the_open_file_check(self):
+        cases = [('Drive', 'check_lsof', 'Drive trashed must be false'), ('Git', 'check_lsof', 'inside a Git'),
+                 ('Git', 'drive_metadata', 'inside a Git')]
+        for index, (change, step, needle) in enumerate(cases):
+            with self.subTest(change=change, step=step):
+                self.new_home(f'raw{index}')
+                target, _, entry = self.raw_fixture()
+                action = {'Drive': lambda: self.remote.update(trashed=True),
+                          'Git': lambda: self.fixture_git('init', '-q', target.parent)}[change]
+                self.assert_kept(entry, self.during_removal(self.module, step, 1, action), needle)
+
+    def test_verified_archive_asks_git_and_receipts_after_the_last_hash(self):
+        def tracked():
+            self.fixture_git('-C', self.home / 'sample', 'add', '-f', target)
+
+        def not_ignored():
+            (self.home / 'sample/.gitignore').write_text('')
+
+        def other_repository():
+            self.fixture_git('init', '-q', target.parent)
+
+        def receipt_emptied():
+            (self.folder / 'verify.json').write_text('{}')
+
+        def receipt_rewritten():
+            path = self.folder / 'verify.json'
+            path.write_bytes(path.read_bytes() + b'\n')
+
+        def pack_manifest():
+            self.packed_manifest.write_bytes(b'{}')
+
+        def protected_folder():
+            (self.source / 'collab').symlink_to(target.parent)
+
+        both = [(tracked, 'not ignored by the repository'), (not_ignored, 'not ignored by the repository'),
+                (other_repository, 'outside the repository docs.local'), (receipt_emptied, 'missing receipt key'),
+                (receipt_rewritten, 'receipts changed during verification')]
+        staged = [(pack_manifest, 'the pack manifest differs from pack.json manifest_sha256'),
+                  (protected_folder, 'target is or lies inside the active collab folder')]
+        # The direct shape hashes the original; the staged one hashes the original, then its staged copy.
+        for shape, hashes, changes in (('direct', (1,), both), ('staged', (1, 2), both + staged)):
+            for change, needle in changes:
+                for call in hashes:
+                    with self.subTest(shape=shape, change=change.__name__, hash=call):
+                        self.new_home(f'{shape}-{change.__name__}-{call}')
+                        entry = self.archive_fixture() if shape == 'direct' else self.staged_fixture()[0]
+                        target = Path(entry['path'])
+                        self.assert_kept(entry, self.during_removal(hashlib, 'file_digest', call, change), needle)
+
+    def test_staged_folders_are_the_same_after_the_last_hash(self):
+        """MANIFEST.json bound by its own bytes records no stage inode, so this run's own binding is what holds."""
+        rows = self.staged_fixture()
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256((self.folder / 'MANIFEST.json').read_bytes()).hexdigest()
+        self.write_archive_proof()
+
+        def swap():
+            moved = self.stage.rename(self.stage.with_name('docs.local.old'))
+            shutil.copytree(moved, self.stage)
+        self.assert_kept(rows[0], self.during_removal(hashlib, 'file_digest', 2, swap), 'stage or source changed')
+
+    def test_verified_archive_asks_for_open_files_after_the_hashes(self):
+        for shape, call in (('direct', 1), ('staged', 1), ('staged', 2)):
+            with self.subTest(shape=shape, hash=call):
+                self.new_home(f'open-{shape}-{call}')
+                self.stub('lsof', 'exit 1')
+                entry = self.archive_fixture() if shape == 'direct' else self.staged_fixture()[0]
+                opened = self.during_removal(hashlib, 'file_digest', call, lambda: self.stub('lsof', 'exit 0'))
+                self.assert_kept(entry, opened, 'busy: a process has a file open')
+
+    def test_staged_copy_is_the_hashed_one_after_the_last_git_question(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/a.txt'
+        for name, change in (('same size', lambda: copy.write_bytes(b'ALPHA')), ('gone', copy.unlink)):
+            with self.subTest(name=name):
+                late = self.during_removal(self.module, 'archive_repo', 2, change)
+                self.assert_kept(rows[0], late, "a member's staged copy")
+                copy.write_bytes(b'alpha')
+
+    # What apply does after it last binds the target, up to the removal: only quick questions, in this order. A hash, a
+    # content scan, an open-file check or a Drive lookup there would show up in the list and fail the test.
+    SLOW_STEPS = ('copy_digests', 'inspect_tree', 'check_lsof', 'check_drive_copy')
+
+    def last_steps(self, entry, quick):
+        steps = []
+
+        def note(owner, step):
+            real = getattr(owner, step)
+
+            def noted(*args, **options):
+                steps.append(step)
+                return real(*args, **options)
+            return mock.patch.object(owner, step, noted)
+        patches = [note(self.module, step) for step in ('remove_entry', 'check_path', 'remove_bound', *self.SLOW_STEPS,
+                                                        *quick)]
+        patches += [note(hashlib, step) for step in ('file_digest', 'md5')] + [note(os, 'unlink')]
+        patches.append(note(self.module.StagedUnits, 'check_copy'))
+        # The quick questions hash receipts and rulings whole. A hash fed in pieces, or one of the target's own bytes
+        # (a staged copy has the same ones), is a file being hashed.
+        target, sha256 = Path(entry['path']), hashlib.sha256
+        held = {path.read_bytes() for path in (target, *target.rglob('*')) if path.is_file()}
+
+        def hashed(*data, **options):
+            if not data or data[0] in held:
+                steps.append('sha256 of a file')
+            return sha256(*data, **options)
+        patches.append(mock.patch.object(hashlib, 'sha256', hashed))
+        result = self.apply_with([entry], patches=patches)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = steps[steps.index('remove_entry'):]
+        steps = steps[:min(steps.index(end) for end in ('remove_bound', 'unlink') if end in steps)]
+        return steps[len(steps) - steps[::-1].index('check_path'):]
+
+    def test_only_quick_questions_after_the_last_binding(self):
+        def ruled():
+            target, _, entry = self.ruled_folder()
+            (target / 'a.txt').write_text('x')
+            return entry
+        archive, build = ['decide_archive', 'archive_repo'], ['tree_identity', 'decide_build_output']
+        for index, (name, make, expected) in enumerate((
+                ('raw', lambda: self.raw_fixture()[2], ['outside_every_repo', 'check_eval_ruling']),
+                ('archive', self.archive_fixture, archive),
+                ('staged archive', lambda: self.staged_fixture()[0], [*archive, 'check_copy']),
+                ('ruled folder', ruled, ['outside_every_repo', 'walk_fd', 'check_eval_ruling']),
+                ('dist', lambda: self.entry(self.build_output()), build),
+                ('node_modules', lambda: self.entry(self.node_modules_row()), build),
+                ('.build.noindex', lambda: self.entry(self.swiftpm_folder()), build))):
+            with self.subTest(name=name):
+                self.new_home(f'order{index}')
+                quick = {step for step in expected if step != 'check_copy'}
+                self.assertEqual(self.last_steps(make(), quick), expected)
+
+    def test_ruled_folder_asks_for_open_files_after_the_scan(self):
+        target, _, entry = self.ruled_folder()
+        (target / 'a.txt').write_text('x')
+        opened = self.during_removal(self.module, 'inspect_tree', 1, lambda: self.stub('lsof', 'exit 0'))
+        self.assert_kept(entry, opened, 'busy: a process has a file open')
+        self.assertTrue((target / 'a.txt').exists())
+
+    def test_ruled_folder_decides_again_after_the_last_open_file_check(self):
+        for index, (change, needle) in enumerate((
+                ('new file', 'target changed'), ('rewrite', 'target changed'), ('ruling', 'ruling_file changed'),
+                ('Git', 'inside a Git'))):
+            with self.subTest(change=change):
+                self.new_home(f'ruled{index}')
+                target, ruling, entry = self.ruled_folder()
+                (target / 'a.txt').write_text('x')
+                action = {'new file': lambda: (target / 'z.txt').write_text('x'),
+                          'rewrite': lambda: (target / 'a.txt').write_text('y'),
+                          'ruling': lambda: ruling.write_text(f'{target}\nmore\n'),
+                          'Git': lambda: self.fixture_git('init', '-q', target.parent)}[change]
+                self.assert_kept(entry, self.during_removal(self.module, 'unused', 2, action), needle)
+                self.assertTrue((target / 'a.txt').exists())
+
+    def test_ruled_folder_reads_the_ruling_after_the_last_git_question(self):
+        target, ruling, entry = self.ruled_folder()
+        (target / 'a.txt').write_text('x')
+        late = self.during_removal(self.module, 'outside_every_repo', 2, lambda: ruling.write_text('withdrawn\n'))
+        self.assert_kept(entry, late, 'ruling_file must name the exact target')
+
+    PLAIN_BUILD_NAMES = ('.build', '.pytest_cache', '.venv', 'DerivedData', '__pycache__', 'dist', 'venv')
+
+    def test_build_output_needs_a_checkout_that_tracks_nothing_in_it(self):
+        self.assertEqual(self.module.BUILD_OUTPUT_NAMES - self.module.REGENERABLE_OUTPUT, set(self.PLAIN_BUILD_NAMES))
+        for name in self.PLAIN_BUILD_NAMES:
+            with self.subTest(name=name):
+                target = self.build_output(f'plain-{name}/{name}')
+                (target / 'own.txt').write_text('mine')
+                self.assert_refused(self.entry(target, checkout=False), f'{name} is outside any Git checkout')
+                row, checkout = self.entry(target), target.parent
+                self.fixture_git('-C', checkout, 'add', '-f', target / 'own.txt')
+                self.assert_refused(row, f'Git tracks files in this {name}')
+                self.fixture_git('-C', checkout, 'rm', '-q', '--cached', target / 'own.txt')
+                result = self.apply_with([row])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(target.exists())
+
+    def test_build_output_asks_git_last(self):
+        for name, make in (('dist', lambda: self.build_output('late/dist')),
+                           ('node_modules', lambda: self.node_modules_row('late-modules')),
+                           ('.build.noindex', lambda: self.swiftpm_folder('swift-late'))):
+            for step in ('unused', 'tree_identity'):
+                with self.subTest(name=name, step=step):
+                    self.new_home(f'{step}-{name}')
+                    target = make()
+                    child = next(path for path in sorted(target.rglob('*')) if path.is_file())
+                    checkout = target.parent.parent if name == '.build.noindex' else target.parent
+                    late = self.during_removal(self.module, step, 1,
+                                               lambda: self.fixture_git('-C', checkout, 'add', '-f', child))
+                    self.assert_kept(self.entry(target), late, 'Git tracks files in this')
+                    self.assertTrue(child.exists())
+
+    def commit_all(self, repo):
+        self.fixture_git('-C', repo, 'add', '-A')
+        self.fixture_git('-C', repo, '-c', 'user.name=f', '-c', 'user.email=f@example.invalid', 'commit', '-qm', 'f')
+
+    def test_every_enclosing_checkout_is_asked(self):
+        def nested(target, child, *inner):
+            """home/<first folder> tracks child; each inner folder then becomes a checkout of its own."""
+            outer = self.home / target.relative_to(self.home).parts[0]
+            self.fixture_git('init', '-q', outer)
+            self.fixture_git('-C', outer, 'add', '-f', child)
+            for folder in inner:
+                self.fixture_git('init', '-q', folder)
+            return target
+
+        def dist():
+            target = self.build_output('one/sub/dist')
+            return self.entry(nested(target, target / 'pkg.js', target.parent))
+
+        def dist_two_levels():
+            target = self.build_output('two/a/b/dist')
+            return self.entry(nested(target, target / 'pkg.js', target.parent, target.parent.parent))
+
+        def renamed_parent():
+            target = self.build_output('three/sub/dist')
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('Sub'))
+            return self.entry(self.home / 'three/Sub/dist')
+
+        def noindex():
+            folder = self.swiftpm_folder('swift', repository='four/voicelayer')
+            self.eligible(self.entry(folder))
+            inner, outer = folder.parent.parent / '.git', self.home / folder.relative_to(self.home).parts[0]
+            aside = inner.rename(self.home / 'aside')  # else Git adds the inner checkout as a submodule, not its files
+            self.fixture_git('init', '-q', outer)
+            self.fixture_git('-C', outer, 'add', '-f', folder / 'workspace-state.json')
+            aside.rename(inner)
+            return self.entry(folder)
+
+        def sparse_index():
+            target = self.put_tree(self.home / 'five/other/dist', {'pkg.js': 'x'})
+            repo = target.parent.parent
+            self.put_tree(repo, {'keep/k': 'k', 'more/m': 'm'})
+            self.fixture_git('init', '-q', repo)
+            self.commit_all(repo)
+            self.fixture_git('-C', repo, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'keep')
+            return self.entry(self.build_output('five/other/dist'))
+
+        def cache():
+            target = self.put_tree(self.home / '.bun/install/cache', {'left@1@@@1/package.json': '{}',
+                                                                      'left@1@@@1/token.js': 'x'})
+            self.eligible(self.entry(target, 'cache'))
+            return self.entry(nested(target, target / 'left@1@@@1/token.js', target.parent), 'cache')
+
+        def renamed_non_ascii_parent():
+            target = self.build_output('six/école/dist')
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('École'))
+            return self.entry(self.home / 'six/École/dist')
+
+        def non_ascii_index_for_an_ascii_parent():
+            target = self.build_output('seven/\u212aeep/dist')  # the Kelvin sign: the volume finds it as K and k
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('keep'))
+            return self.entry(self.home / 'seven/keep/dist')
+
+        for make in (dist, dist_two_levels, renamed_parent, renamed_non_ascii_parent, non_ascii_index_for_an_ascii_parent,
+                     noindex, sparse_index, cache):
+            with self.subTest(make.__name__):
+                self.new_home(f'enclosing-{make.__name__}')
+                self.assert_refused(make(), 'Git tracks ')
+
+    def test_a_git_file_that_leads_nowhere_refuses(self):
+        for name, link in (('gone', 'gitdir: {outer}/.git/worktrees/gone\n'), ('relative', 'gitdir: nowhere\n')):
+            for tracked in (True, False):
+                with self.subTest(name=name, tracked=tracked):
+                    self.new_home(f'nowhere-{name}-{tracked}')
+                    target = self.build_output('outer/middle/inner/dist')
+                    outer = self.home / 'outer'
+                    self.fixture_git('init', '-q', outer)
+                    if tracked:
+                        self.fixture_git('-C', outer, 'add', '-f', target / 'pkg.js')
+                    self.fixture_git('init', '-q', target.parent)
+                    if not tracked:
+                        self.eligible(self.entry(target))
+                    (outer / 'middle/.git').write_text(link.format(outer=outer))
+                    self.assert_refused(self.entry(target), 'git rev-parse failed or warned (exit 128)')
+
+    def test_a_git_file_that_leads_nowhere_does_not_prove_outside(self):
+        def raw():
+            target, _, entry = self.raw_fixture()
+            return entry, target.parent.parent, 'drive-verified-raw target'
+
+        def ruled():
+            target, _, entry = self.ruled_folder()
+            (target / 'a.txt').write_text('x')
+            return entry, target.parent, 'ruled-folder target'
+        for make in (raw, ruled):
+            with self.subTest(make.__name__):
+                self.new_home(f'outside-{make.__name__}')
+                entry, folder, role = make()
+                self.eligible(entry)
+                (folder / '.git').write_text('gitdir: nowhere\n')
+                self.assert_refused(entry, f'git could not prove the {role} is outside every repo (exit 128)')
+                (folder / '.git').unlink()
+                late = self.during_removal(self.module, 'check_lsof', 1,
+                                           lambda: (folder / '.git').write_text('gitdir: nowhere\n'))
+                self.assert_kept(entry, late, f'git could not prove the {role} is outside every repo')
+                (folder / '.git').unlink()
+                result = self.apply_with([entry])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(Path(entry['path']).exists())
+        with self.subTest('receipts'):
+            self.new_home('outside-receipts')
+            entry = self.entry(self.build_output())
+            folder = self.home / '.golems'
+            folder.mkdir()
+            (folder / '.git').write_text('gitdir: nowhere\n')
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('git could not prove the receipt directory is outside every repo', result.stderr)
+            self.assertFalse(self.receipts_path().exists())
+            (folder / '.git').unlink()
+            self.eligible(entry)
+
+    def test_only_an_answer_about_every_folder_above_means_no_repository(self):
+        nowhere, around = 'fatal: not a git repository', '(or any of the parent directories): .git\n'
+        mount = ('(or any parent up to mount point /)\n'
+                 'Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n')
+        for out, error, none in (('', f'{nowhere} {around}', True), ('', f'{nowhere} {mount}', True),
+                                 ('', f'{nowhere}: (null)\n', False), ('', f'{nowhere}: /gone {around}', False),
+                                 ('', f'{nowhere} {around}warning: more\n', False), ('', f'{nowhere}\n', False),
+                                 ('true\n', f'{nowhere} {around}', False)):
+            with self.subTest(out=out, error=error):
+                answer = subprocess.CompletedProcess([], 128, out.encode(), error.encode())
+                with mock.patch.object(self.module.subprocess, 'run', return_value=answer):
+                    if none:
+                        self.assertIsNone(self.module.ask_git(self.home, 'rev-parse', outside=True))
+                    else:
+                        with self.assertRaises(self.module.Refused):
+                            self.module.ask_git(self.home, 'rev-parse', outside=True)
+
+    def test_a_checkout_that_points_below_its_own_folder_refuses(self):
+        for name, inner in (('one checkout', None), ('nested checkout', 'outer/sub')):
+            with self.subTest(name=name):
+                self.new_home(f'below-{bool(inner)}')
+                target = self.build_output('outer/sub/deep/dist')
+                self.fixture_git('init', '-q', self.home / 'outer')
+                if inner:
+                    self.fixture_git('init', '-q', self.home / inner)
+                self.fixture_git('-C', self.home / 'outer', 'config', 'core.worktree', target.parent)
+                real, asked = self.module.ask_git, []
+
+                def ask(*args, **options):
+                    asked.append(args)
+                    self.assertLess(len(asked), 40, 'the walk up the folders does not end')
+                    return real(*args, **options)
+                with mock.patch.object(self.module, 'ask_git', ask):
+                    with self.assertRaisesRegex(self.module.Refused, 'not inside the Git checkout'):
+                        self.module.decide_build_output(target)
+
+    def test_a_project_folder_named_like_a_pathspec(self):
+        for index, name in enumerate((':xyz', ':!xyz', ':(glob)xyz', ':(icase)xyz')):
+            for ignored in (True, False):
+                with self.subTest(name=name, ignored=ignored):
+                    self.new_home(f'pathspec{index}-{ignored}')
+                    target = self.build_output(f'outer/{name}/node_modules')
+                    self.fixture_git('init', '-q', self.home / 'outer')
+                    (self.home / 'outer/.gitignore').write_text(f'/{name}/node_modules/\n' if ignored else '/xyz/\n')
+                    (target.parent / 'package.json').write_text('{}')
+                    if not ignored:
+                        (target / 'pkg.js').unlink()  # an empty folder: no file in it for Git to list
+                        self.assert_refused(self.entry(target), 'Git does not ignore this node_modules')
+                        continue
+                    result = self.apply_with([self.entry(target)])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(target.exists())
+
+    def test_enclosing_checkouts_that_track_nothing_in_the_folder(self):
+        def source(name):
+            repo = self.home / name
+            repo.mkdir()
+            (repo / 'kept.txt').write_text('kept')
+            self.fixture_git('init', '-q', repo)
+            self.commit_all(repo)
+            return repo
+
+        def nested():
+            target = self.build_output('outer/sub/dist')
+            for folder in (target.parent.parent, target.parent):
+                self.fixture_git('init', '-q', folder)
+            return target
+
+        def submodule():
+            outer = source('outer')
+            self.fixture_git('-C', outer, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source('lib'), 'lib')
+            return self.build_output('outer/lib/dist')
+
+        def linked_worktree():
+            main = source('main')
+            self.fixture_git('-C', main, 'worktree', 'add', '-q', '--detach', main / '.worktrees/lane')
+            return self.build_output('main/.worktrees/lane/dist')
+
+        def worktree_in_a_bare_folder():
+            folder = self.home / 'project'
+            folder.mkdir()
+            self.fixture_git('clone', '-q', '--bare', source('origin'), folder / '.bare')
+            (folder / '.git').write_text('gitdir: ./.bare\n')
+            self.fixture_git('-C', folder, 'worktree', 'add', '-q', '--detach', folder / 'lane')
+            return self.build_output('project/lane/dist')
+
+        def sparse_index():
+            repo = source('sparse')
+            self.put_tree(repo, {'keep/k': 'k', 'other/deep/o': 'o'})
+            self.commit_all(repo)
+            self.fixture_git('-C', repo, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'keep')
+            return self.build_output('sparse/other/dist')
+
+        for make in (nested, submodule, linked_worktree, worktree_in_a_bare_folder, sparse_index):
+            with self.subTest(make.__name__):
+                self.new_home(f'honest-{make.__name__}')
+                target = make()
+                result = self.apply_with([self.entry(target)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(target.exists())
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
@@ -6463,6 +6919,9 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         def outside():
             return self.put_tree(self.home / 'loose/node_modules', {'left-pad/package.json': '{}'})
 
+        def outside_next():
+            return self.put_tree(self.home / 'site/.next', {'BUILD_ID': 'x'})
+
         def tracked():
             modules = self.node_modules_row('tracked')
             subprocess.run(['git', '-C', str(modules.parent), 'add', '-f', 'node_modules/css-tree/package.json'],
@@ -6477,12 +6936,11 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('not ignored, empty', lambda: self.js_checkout('empty', ignore=False), 'Git does not ignore this node_modules'),
             ('nothing beside it', lambda: self.js_checkout('bare', manifest=None),
              'nothing beside this node_modules says how to make it again'),
-            ('.next outside any checkout', lambda: self.put_tree(self.home / 'site/.next', {'BUILD_ID': 'x'}),
-             '.next is outside any Git checkout'),
+            ('.next outside any checkout', outside_next, '.next is outside any Git checkout'),
         ]
         for label, make, needle in cases:
             with self.subTest(label):
-                self.assert_refused(self.entry(make()), needle)
+                self.assert_refused(self.entry(make(), checkout=make not in (outside, outside_next)), needle)
         self.eligible(self.entry(self.js_checkout('locked', manifest='bun.lock')))
 
     def test_names_next_chunks_pass_and_twins_refuse(self):
@@ -6731,15 +7189,22 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         cases = [
             ('a dist', lambda: tracked('trk-dist', 'dist', {'node_modules/foo/package.json': '{}',
                                                             'node_modules/foo/token.js': 'x'}, 'node_modules/foo/token.js'),
-             'Git tracks node_modules/foo/token.js, which only the name rules would clear'),
+             'Git tracks files in this dist'),
             ('a .venv', lambda: tracked('trk-venv', '.venv', {f'{site}/google_auth-2.0.dist-info/RECORD': '',
                                                               f'{site}/google/oauth2/id_token.py': 'x'},
                                         f'{site}/google/oauth2/id_token.py'),
-             f'Git tracks {site}/google/oauth2/id_token.py'),
+             'Git tracks files in this .venv'),
         ]
         for label, make, needle in cases:
             with self.subTest(label):
                 self.assert_refused(self.entry(make()), needle)
+        with self.subTest('a cache'):
+            cache = self.put_tree(self.js_checkout('.npm', '_cacache'), {
+                'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})
+            self.eligible(self.entry(cache, 'cache'))
+            self.fixture_git('-C', cache.parent, 'add', '-f', '_cacache/node_modules/foo/token.js')
+            self.assert_refused(self.entry(cache, 'cache'),
+                                'Git tracks node_modules/foo/token.js, which only the name rules would clear')
         self.eligible(self.entry(self.put_tree(self.js_checkout('trk-ok', 'dist'), {
             'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})))
 
@@ -6798,20 +7263,20 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key (manifests/manifest.db)')
 
     def test_names_links_below_a_cleared_folder_are_checked(self):
-        def package(rel, pkg):
-            dist = self.put_tree(self.js_checkout(rel, 'dist'), {
+        def package(rel, pkg, name='dist'):
+            dist = self.put_tree(self.js_checkout(rel, name), {
                 f'node_modules/{pkg}/package.json': '{}', f'node_modules/{pkg}/index.js': 'module.exports = 1;\n'})
             os.symlink('index.js', dist / f'node_modules/{pkg}/current')
             return dist
 
         for index, pkg in enumerate(('js-tokens', '@alcalzone/ansi-tokenize')):
             with self.subTest(f'a modified tracked link in {pkg}'):
-                dist = package(f'link-trk{index}', pkg)
-                subprocess.run(['git', '-C', str(dist.parent), 'add', '-f', f'dist/node_modules/{pkg}/current'],
-                               check=True, env=self.module.git_env())
-                (dist / f'node_modules/{pkg}/current').unlink()
-                os.symlink('package.json', dist / f'node_modules/{pkg}/current')
-                self.assert_refused(self.entry(dist), f'Git tracks node_modules/{pkg}/current')
+                self.new_home(f'link-trk{index}')
+                cache = package('.npm', pkg, '_cacache')
+                self.fixture_git('-C', cache.parent, 'add', '-f', f'_cacache/node_modules/{pkg}/current')
+                (cache / f'node_modules/{pkg}/current').unlink()
+                os.symlink('package.json', cache / f'node_modules/{pkg}/current')
+                self.assert_refused(self.entry(cache, 'cache'), f'Git tracks node_modules/{pkg}/current')
         with self.subTest('a retargeted untracked link changes the preview digest'):
             dist = package('link-untracked', 'js-tokens')
             link = dist / 'node_modules/js-tokens/current'
