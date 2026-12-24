@@ -1,6 +1,6 @@
 # Heavy suite queue
 
-Opt in by replacing the suite command in each repository's pre-push hook (omit `GOLEMS_HEAVY_PRE_PUSH=1` in release hooks):
+Golems queues guarded CI rows and touched suites together. GitHub runs the full suites when the PR is ready. The following example is for other repositories that queue a package suite (omit `GOLEMS_HEAVY_PRE_PUSH=1` in release hooks):
 
 ```sh
 if command -v git >/dev/null; then unset $(git rev-parse --local-env-vars); fi; HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"; if [ -f "$HS" ] && command -v python3 >/dev/null; then GOLEMS_HEAVY_PRE_PUSH=1 python3 "$HS" -- bun run test; else echo "heavy-suite: helper missing; running unqueued" >&2; bun run test; fi
