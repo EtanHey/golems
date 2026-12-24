@@ -303,7 +303,7 @@ Every complex or multi-hour dispatch uses one absolute file-backed goal: the ful
 
 **Brief, then hand over:** the goal gives the worker the facts the lead already holds and the acceptance criteria; tracing, log reading, reproducing and the fix itself are the worker's job. Once a lead has decided to delegate, it dispatches; it does not do that discovery or the work in its own context first. A one-line lookup needed only to write the brief (a branch name, a path) is fine inline.
 
-**Stay on task:** a worker reads only its brief, the files it names, and repo instruction files. Never read other agents' reports, inboxes, briefs or collab threads not addressed to it unless the brief explicitly allows it.
+**Stay on task:** a worker reads only its brief, files it names, repo instructions and collab mail addressed to it. Never read other agents' reports, inboxes, briefs or collab threads not addressed to it unless the brief explicitly allows it.
 
 **Capability mismatch:** if the worker's profile/tools cannot do the task, stop and report one line to its lead: `BLOCKED: <task> needs <capability>; profile <x> lacks it`. Never substitute other work or explore. Unavailable requested isolation or foreground behaviour is the same mismatch, never a silent mode change.
 
