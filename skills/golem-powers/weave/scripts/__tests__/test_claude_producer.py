@@ -28,7 +28,8 @@ def message(role, content, **extra):
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 TEXT_ASK = message("user", "pick a garden")
-SHAPE_LEVELS = 8
+SHAPE_LEVELS = 32
+SHAPE_BYTES = 1_048_576
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
@@ -94,7 +95,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
     def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
-               encode_row=json.dumps):
+               encode_row=json.dumps, folders=None, pin_cwd="/sample", tools=None):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -104,7 +105,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             rows = [dict(r, isSidechain=True, agentId="a") for r in rows]
         path.write_text("".join(encode_row(row) + "\n" for row in rows))
         config = self.root / "domain"
-        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})))
+        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"],
+                                          tools=tools or {}, commands={})))
         for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
@@ -121,11 +123,13 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             coverage.write_text(json.dumps(dict(json.loads(coverage.read_bytes()), sha256=digest(units))))
         pin = self.root / "pin"
         prior = self.root / "prior/session-inventory.jsonl"
-        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd="/sample", domain="sample",
+        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd=pin_cwd, domain="sample",
                     inventory=str(inv), coverage_sha256=digest(inv / "coverage.json"),
                     edges_sha256=digest(inv / "edges.jsonl"), prior=str(prior), prior_sha256=digest(prior),
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
                     root=str(self.root), scanner_versions=self.versions, index=self.index)
+        if folders is not None:
+            info["folders"] = folders
         pin.write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
                                 capture_output=True, timeout=45)
@@ -170,6 +174,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         result = message("user", [dict(type="tool_result", tool_use_id="a", content="sun"*1800)])
         events = self.invoke(ASK, call, result, ANSWER)
         self.assertEqual([e["kind"] for e in events], ["ask", "call", "result", "outcome"])
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertNotIn("moves", checks)
+        self.assertNotIn("folder_rows", checks)
         self.assertEqual(events[1]["call_id"], events[2]["call_id"])
         self.assertEqual(json.loads(events[1]["text"]), query)
         self.assertEqual(events[2]["text"], "sun"*1800)
@@ -414,6 +421,31 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             dated("api-request-shape", shape={}, version="123456.2.3+" + "A.0"*8),
         ], [marker])
 
+    def test_larger_shapes_admitted(self):
+        deep = 0
+        for _ in range(19):
+            deep = [deep]
+        numbers = {"n": [[123456789]*3000 for _ in range(10)]}
+        text = "garden rain " * 25
+        rows = [dated("api-request-shape", shape=shape)
+                for shape in ({"n": deep}, numbers, {"n": [text]*1000})]
+        self.invoke(message("user", text), *rows, ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 3)
+
+    def test_shape_structure_budget(self):
+        producer = load_producer()
+        words = [[f"word{i:04d}" for i in range(3000)] for _ in range(10)]
+        keys = {f"word{i:06d}": None for i in range(18750)}
+        # One key byte plus 1023 full tokens and a 63-byte tail.
+        exact = {"n": ["x"*64]*1023 + ["y"*63, True, None, 42, "garden rain"]}
+        for label, shape in [("words", {"n": words}), ("keys", keys),
+                             ("one_over", {"nn": exact["n"]})]:
+            with self.subTest(case=label):
+                self.assertEqual(producer.valid_shape(shape), "size")
+        row = dated("api-request-shape", shape=exact)
+        self.invoke(message("user", "garden rain"), row, row, ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 2)
+
     def test_structural_shape_limits(self):
         producer = load_producer()
         deep = {"id": "x"*64}
@@ -433,7 +465,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         cases = [
             ([text], "not_object"), ({"n": deep}, "depth"), ({"n": [text] + [0]*4096}, "list_length"),
             ({"items": [{"bad name": text}]}, "key_name"), ({"x"*65: text}, "key_name"),
-            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*65536}, "size"),
+            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*SHAPE_BYTES}, "size"),
         ]
         for i, (shape, rule) in enumerate(cases):
             with self.subTest(case=i, rule=rule):
@@ -460,9 +492,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 value = [value]
             return {"n": value}
 
-        room = 65536 - len('{"n":""}')
+        room = SHAPE_BYTES - len('{"n":""}')
         for i, (shape, failure) in enumerate([
-            (nest(8), None), (nest(9), "depth"),
+            (nest(32), None), (nest(33), "depth"),
             ({"n": [0]*4096}, None), ({"n": [0]*4097}, "list_length"),
             ({"n": "x"*room}, None), ({"n": "x"*(room + 1)}, "size"),
             # Escapes are charged as json.dumps writes them: two bytes for a tab, six for é.
@@ -498,7 +530,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             # Thinking text never covers (test_coverage_admission_table), so the shape leaves it out.
             {"role": "assistant", "content": [{"type": "text", "text": "rain falls today"}]}]}
         deep = "a garden"
-        for _ in range(SHAPE_LEVELS - 2):  # the deepest list the eight-level limit allows here
+        for _ in range(SHAPE_LEVELS - 1):  # the root object counts as level one
             deep = [deep]
         rows = [dated("api-request-shape", shapeHash="a"*16, version="2.1.0", shape=shape),
                 TEXT_ASK, call, result, dated("api-request-shape", shape=dict(shape, tail=deep)), answer]
@@ -519,13 +551,13 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     self.assertNotIn(value.encode(), path.read_bytes(), path)
 
     def test_short_token_shape_limits_hold(self):
-        # Structure strings need no coverage, so the walk limits are all that bound them, as on master.
+        # Short tokens still obey list, depth and byte limits.
         words = [f"w{i}" for i in range(5000)]
         word = "w0"
         for _ in range(SHAPE_LEVELS):
             word = [word]
         for shape, rule in [({"m": words}, "list_length"), ({"m": word}, "depth"),
-                            ({f"k{i}": words[:4000] for i in range(3)}, "size")]:
+                            ({f"k{i}": words[:4000] for i in range(36)}, "size")]:
             with self.subTest(rule=rule):
                 row = dated("api-request-shape", shape=shape)
                 report = self.invoke(ASK, row, ANSWER, reason="unsupported_record", flags=["--name-api-fields"])
@@ -577,7 +609,10 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
     def test_coverage_admission_table(self):
         # Coverage comes only from text a reader is shown. The projection excludes thinking.
         marker = "hidden marker"
-        shape = dated("api-request-shape", shape={"t": marker})
+        deep = marker
+        for _ in range(SHAPE_LEVELS - 1):
+            deep = [deep]
+        shape = dated("api-request-shape", shape={"t": deep})
         for label, blocks, reason in [
                 ("visible", [dict(type="thinking", thinking="other"), dict(type="text", text=f"a {marker} here")],
                  None),
@@ -954,6 +989,61 @@ print(obj if"""))
 
     def test_other_cwd(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")
+
+    def test_folder_moves_private(self):
+        missing = dict(ANSWER)
+        del missing["cwd"]
+        events = self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), missing, ASK, folders="any")
+        self.assertEqual([e["native_line"] for e in events], [1, 2, 3, 4])
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertEqual(checks["folder_rows"], {"/sample": 2, "/elsewhere": 1})
+        self.assertEqual(checks["moves"], [
+            {"line": 2, "from": "/sample", "to": "/elsewhere"},
+            {"line": 4, "from": "/elsewhere", "to": "/sample"},
+        ])
+        for path in self.output.rglob("*"):
+            if path.is_file() and path.name != "checks.json":
+                self.assertNotIn(b"/elsewhere", path.read_bytes(), path)
+        self.assertNotIn(b"/elsewhere", self.stdout)
+        self.assertNotIn("moves", self.report)
+        self.assertNotIn("folder_rows", self.report)
+
+    def test_folder_pin_absent(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders="any",
+                    pin_cwd="/never-visited", reason="other_cwd")
+        for path in (b"/never-visited", b"/sample", b"/elsewhere"):
+            self.assertNotIn(path, self.stdout)
+
+    def test_folder_pin_once(self):
+        events = self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders="any", pin_cwd="/elsewhere")
+        self.assertEqual([e["text"] for e in events], ["garden", "rain"])
+
+    def test_no_observed_folders(self):
+        # Select by tool so the census needs no working directory.
+        call = dict(type="tool_use", id="a", name="lookup", input={})
+        rows = [message("assistant", [call]), message("user", [dict(type="tool_result", tool_use_id="a",
+                                                                   content="sun")])]
+        for row in rows:
+            del row["cwd"]
+        baseline = self.invoke(*rows, tools={"lookup": "build"})
+        self.output = self.output.with_name("opt-in")
+        self.assertEqual(self.invoke(*rows, tools={"lookup": "build"}, folders="any"), baseline)
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertEqual(checks["moves"], [])
+        self.assertEqual(checks["folder_rows"], {})
+
+    def test_folder_holds(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders=True, reason="scope")
+        self.invoke(ASK, dict(ANSWER, cwd="relative"), folders="any", reason="uncertainty")
+        for cwd in (None, False, "", "/bad\nname", "/bad\x7f", "/bad\x85"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), folders="any", reason="other_cwd")
+                self.assertNotIn(b"/bad", self.stdout)
+        for fields, reason in ((dict(session_id="other"), "identity"),
+                               (dict(message=dict(content=[dict(type="image")])), "media")):
+            with self.subTest(reason=reason):
+                self.invoke(ASK, dict(ANSWER, cwd="/elsewhere", **fields), folders="any", reason=reason)
+                self.assertNotIn(b"/elsewhere", self.stdout)
 
     def test_bad_block(self):
         self.invoke(ASK, message("assistant", [dict(type="text", text="x"), dict(type="future")]),
