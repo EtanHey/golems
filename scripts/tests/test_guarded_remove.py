@@ -2062,6 +2062,20 @@ class GuardedRemoveTests(unittest.TestCase):
         self.repo_git('commit', '--allow-empty', '-m', 'unpublished fixture')
         self.assert_refused(entry, 'HEAD is not reachable from origin/main')
 
+    def test_ignored_eval_run_refusals_name_their_own_kind(self):
+        target, _, entry = self.eval_run_fixture()
+        child = target / 'result.txt'
+        with self.subTest('at apply'):
+            patch = self.unused_hook(2, lambda: child.write_text('changed after the preview\n'))
+            result = self.apply_with([entry], patches=[patch])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('ignored-eval-run: tree changed right before deletion', result.stderr)
+            self.assertNotIn('worktree-scratch', result.stderr)
+        with self.subTest('at preview'):
+            (self.repo / '.git').write_text('synthetic')
+            result = self.assert_refused(entry, 'ignored-eval-run: expected a readable linked worktree .git file')
+            self.assertNotIn('worktree-scratch', result.stdout)
+
     def test_ignored_eval_run_requires_absolute_regular_ruling(self):
         target, ruling, entry = self.eval_run_fixture()
         self.assert_refused(self.entry(target, 'ignored-eval-run'), "field 'ruling_file' must be a non-empty string")
@@ -2429,7 +2443,8 @@ class GuardedRemoveTests(unittest.TestCase):
         self.t3_scratch_worktree()
         self.bytecode_file()
         (self.main_checkout / '.git/info').mkdir(exist_ok=True)
-        (self.main_checkout / '.git/info/exclude').write_text('*.pyc\n')
+        # plain/ is ignored as a folder, so Git names the folder and only its name can refuse the file in it.
+        (self.main_checkout / '.git/info/exclude').write_text('*.pyc\nplain/\n')
         for name, folder in (('fixture.txt', '__pycache__'), ('fixture.PYC', '__pycache__'),
                              ('fixture.pyc', '__pycache__/deeper'), ('fixture.pyc', 'plain')):
             with self.subTest(name=name, folder=folder):
@@ -2681,6 +2696,21 @@ class GuardedRemoveTests(unittest.TestCase):
         with self.subTest('at the checkout itself'):
             (self.repo / '.git').write_text('synthetic')
             self.assert_scratch_refused(self.scratch, missing)
+
+    def test_t3_nested_layout_refuses_an_unreadable_level(self):
+        self.nested_t3_worktree()
+        for level in (self.repo.parent.parent, self.repo.parent, self.repo):
+            with self.subTest(level=level.name):
+                level.chmod(0)
+                try:
+                    self.assert_scratch_refused(self.scratch, 'filesystem error: PermissionError')
+                    # The path walk refuses first. The checkout lookup must not pass over the level either.
+                    with self.assertRaisesRegex(self.module.Refused, 'cannot read a .git entry'):
+                        self.module.t3_scratch_checkout(self.scratch_home, self.scratch.relative_to(self.scratch_home))
+                finally:
+                    level.chmod(0o755)
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
 
     def test_t3_nested_layout_refuses_a_symlinked_level(self):
         self.nested_t3_worktree()

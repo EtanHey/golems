@@ -3490,6 +3490,18 @@ def bind_unused_scratch(target, home, *, ruled=False):
     return bound
 
 
+@contextmanager
+def refusals_name(kind):
+    """The SCRATCH_KINDS share their checks, whose refusals start with worktree-scratch: name the row's kind."""
+    try:
+        yield
+    except Refused as error:
+        shared, text = 'worktree-scratch:', str(error)
+        if text.startswith(shared):
+            error.args = (f'{kind}:{text.removeprefix(shared)}',)
+        raise
+
+
 def recheck_worktree_scratch(bound, home, plan, *, ignored_eval=False):
     """After the busy check, require the previewed object and a fresh scratch proof."""
     if bound.root_id() != plan.get('root'):
@@ -4396,7 +4408,7 @@ def evaluate(entries, home, releases, drive_host=None):
                 continue
             if entry['kind'] in SCRATCH_KINDS:
                 ignored_eval = entry['kind'] == 'ignored-eval-run'
-                with bind_unused_scratch(target, home) as bound:
+                with refusals_name(entry['kind']), bind_unused_scratch(target, home) as bound:
                     require_bound_as_checked(bound, idents, index)
                     result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(
                         bound, home, ignored_eval=ignored_eval)
@@ -4640,7 +4652,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         return
     if entry['kind'] in SCRATCH_KINDS:
         target = validate_entry(entry, home)
-        with bind_unused_scratch(target, home) as bound:
+        with refusals_name(entry['kind']), bind_unused_scratch(target, home) as bound:
             if entry['kind'] == 'ignored-eval-run':
                 ids = recheck_worktree_scratch(bound, home, plan, ignored_eval=True)
                 if check_eval_ruling(entry, bound) != plan.get('ruling_sha256'):
