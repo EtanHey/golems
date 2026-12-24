@@ -158,23 +158,33 @@ echo "ANTHROPIC_API_KEY=op://Private/myapp/anthropic/API_KEY/password" >> .env.t
 
 ## Using .env.template
 
-### Option 1: op inject
+### Main route: op run (Etan's own interactive sessions only; agents load ~/.config/golems/*.env instead, since each op call is a Touch ID prompt)
 
-Run:
+Run a command with the secrets in its environment:
 ```bash
-op inject -i .env.template -o ~/.config/<tool>/<name>.env
+op run --env-file ".env.template" -- npm run dev
 ```
 
-Creates the file with actual values, outside the repo. Never write it inside a repo folder, git-ignored or not.
+No resolved file is written, and nothing is run as shell code.
 
-### Option 2: op run (Etan's own interactive sessions only; agents load ~/.config/golems/*.env instead, since each op call is a Touch ID prompt)
+### Only if a tool needs a file on disk: op inject
 
-Run commands with secrets injected:
-```bash
-op run --env-file=.env.template -- npm run dev
+Use this when the tool cannot read environment variables. Example: `myapp` reads a YAML config. Its template, `config.yml.tpl`, quotes each reference:
+```yaml
+db_password: "{{ op://app-prod/db/password }}"
 ```
 
-Secrets never written to disk.
+```bash
+mkdir -p "$HOME/.config/myapp" &&
+  chmod 700 "$HOME/.config/myapp" &&
+  op inject --strict -i "./config.yml.tpl" -o "$HOME/.config/myapp/config.yml" &&
+  myapp --config "$HOME/.config/myapp/config.yml"
+```
+
+- The output path is outside every repo. Never write it inside a repo folder, git-ignored or not.
+- `--strict` writes nothing if a value could change the file's structure, and `&&` then stops `myapp` from starting with an old file.
+- Never `source` the result: `op inject` copies values as they are, so the shell would run them as code.
+- Delete the file when the tool no longer needs it.
 
 ---
 

@@ -1,0 +1,128 @@
+"""The commands the 1password migration route prints and documents (Codex round 2 on #1682).
+
+`op` is always a stub in a temporary folder that comes first on a PATH without Homebrew, so no test
+can reach the real CLI. Every value is invented.
+"""
+import os
+import re
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+SKILL = Path(__file__).resolve().parents[1]
+SCRIPT = SKILL / "scripts/migrate-env.sh"
+WORKFLOW = SKILL / "workflows/migrate-env.md"
+
+OP_STUB = """#!/bin/bash
+printf '%s\\n' "$@" >> "$STUB_LOG"
+printf -- '--end--\\n' >> "$STUB_LOG"
+case "$1" in
+  item) [ "$2" = get ] && exit 1; exit 0 ;;
+  inject)
+    [ -n "$INJECT_FAILS" ] && exit 1
+    while [ $# -gt 0 ]; do
+      if [ "$1" = -o ]; then printf 'db_password: "invented"\\n' > "$2"; fi
+      shift
+    done ;;
+esac
+exit 0
+"""
+
+
+@pytest.fixture
+def world(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    home = tmp_path / "home dir"
+    home.mkdir()
+    for name, body in {
+        "op": OP_STUB,
+        "myapp": '#!/bin/bash\nprintf "%s\\n" "$@" > "$MYAPP_LOG"\n',
+    }.items():
+        tool = bin_dir / name
+        tool.write_text(body)
+        tool.chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": str(home),
+        "STUB_LOG": str(tmp_path / "op.log"),
+        "MYAPP_LOG": str(tmp_path / "myapp.log"),
+    }
+    return tmp_path, env
+
+
+def run(args, cwd, env):
+    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+
+
+def op_calls(env):
+    log = Path(env["STUB_LOG"])
+    text = log.read_text() if log.exists() else ""
+    return [call.splitlines() for call in text.split("--end--\n") if call]
+
+
+@pytest.mark.parametrize("folder", ["my app", "it's $HOME; echo x"])
+def test_printed_command_survives_a_hostile_folder_name(world, folder):
+    tmp, env = world
+    project = tmp / folder
+    project.mkdir()
+    source = project / "settings"
+    source.write_text("# invented values\nOPENAI_API_KEY=invented-1\nDB_URL=invented 2\nPLAIN=invented-3\n")
+
+    result = run(["bash", str(SCRIPT), str(source), "--project", "demo"], tmp, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "MIGRATION COMPLETE" in result.stdout
+    assert re.search(r"Total:\s+\S*3", result.stdout)
+
+    template = Path(f"{source}.template")
+    assert template.read_text().splitlines() == [
+        "# invented values",
+        "OPENAI_API_KEY=op://Private/demo/openai/API_KEY/password",
+        "DB_URL=op://Private/demo/db/URL/password",
+        "PLAIN=op://Private/demo/misc/PLAIN/password",
+    ]
+
+    usage = result.stdout.split("Usage:\n", 1)[1].strip().splitlines()
+    assert len(usage) == 1, usage
+    Path(env["STUB_LOG"]).unlink()
+    pasted = run(["bash", "-c", usage[0]], tmp, env)
+    assert pasted.returncode == 0, pasted.stderr
+    assert op_calls(env) == [["run", "--env-file", str(template), "--", "npm", "run", "dev"]]
+
+
+def worked_example():
+    blocks = re.findall(r"```bash\n(.*?)```", WORKFLOW.read_text(), re.S)
+    found = [block for block in blocks if "op inject" in block and " -o " in block]
+    assert len(found) == 1, "one worked example writes a resolved file"
+    return found[0]
+
+
+def test_worked_example_writes_a_private_folder_then_starts_the_tool(world):
+    tmp, env = world
+    result = run(["bash", "-c", worked_example()], tmp, env)
+    assert result.returncode == 0, result.stderr
+    folder = Path(env["HOME"]) / ".config/myapp"
+    assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+    assert op_calls(env) == [["inject", "--strict", "-i", "./config.yml.tpl", "-o", str(folder / "config.yml")]]
+    assert Path(env["MYAPP_LOG"]).read_text().splitlines() == ["--config", str(folder / "config.yml")]
+
+
+def test_failed_injection_never_starts_the_tool_on_a_stale_file(world):
+    tmp, env = world
+    folder = Path(env["HOME"]) / ".config/myapp"
+    folder.mkdir(parents=True)
+    (folder / "config.yml").write_text("stale\n")
+    result = run(["bash", "-c", worked_example()], tmp, {**env, "INJECT_FAILS": "1"})
+    assert result.returncode != 0
+    assert not Path(env["MYAPP_LOG"]).exists()
+
+
+@pytest.mark.parametrize("path", [SKILL / "SKILL.md", WORKFLOW], ids=["skill", "workflow"])
+def test_op_commands_have_no_angle_placeholder_and_never_source_a_resolved_file(path):
+    for block in re.findall(r"```bash\n(.*?)```", path.read_text(), re.S):
+        if "op inject" not in block and "op run --env-file \"" not in block:
+            continue
+        assert not re.search(r"<[a-z]+>", block), block
+        assert not re.search(r"(^|[;(&\s])(source|\.)\s+[\"'~$/]", block), block
