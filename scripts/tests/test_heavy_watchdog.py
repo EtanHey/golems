@@ -420,6 +420,21 @@ time.sleep(10)
             self.assertIn('MEMORY_READING_FAILED probe', stream.getvalue())
             self.assertIn('log_error=OSError(errno=ENOSPC)', stream.getvalue())
 
+    def test_stderr_line_never_swallows_a_cancel(self):
+        import signal
+        from unittest.mock import patch
+        import heavy_lane
+        class Cancelling:
+            def write(self, text): return len(text)
+            def flush(self): signal.raise_signal(signal.SIGTERM)
+        previous = signal.signal(signal.SIGTERM, heavy_lane.interrupted)
+        try:
+            with patch.object(sys, 'stderr', Cancelling()), self.assertRaises(heavy_lane.Cancelled) as caught:
+                watchdog._stderr('fixture')
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertEqual(caught.exception.signum, signal.SIGTERM)
+
     def test_broken_stderr_never_changes_a_result(self):
         # The reader of stderr is gone: every write to it fails (EPIPE). A healthy job with one failed reading
         # keeps its own exit code; a job stopped by the limit is still cleaned up and its log line written.
