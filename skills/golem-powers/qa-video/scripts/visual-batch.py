@@ -189,6 +189,10 @@ def validate_citations(item, tile_count):
                      lambda m: ' ' if re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
     finding = re.sub(r'\b[\w.-]+\.(?:jpe?g|png|gif|webp|bmp|heic|avif|tiff?)\b',
                      ' ', finding, flags=re.I)
+    # "From tile 0 to tile 9" is one range. Keep both numbers for the order
+    # and bounds checks; fold only when both nouns match.
+    finding = re.sub(r'\b(tile|frame)(\s+(?:#\s*)?-?\d+\s+to\s+)\1\b(?=\s+(?:#\s*)?-?\d)',
+                     r'\1\2', finding, flags=re.I)
     for citation in label.finditer(finding):
         prefix = finding[:citation.start()]
         if re.search(r'\b(?:\d+(?:st|nd|rd|th)|first|last|next|previous|second|third|fourth|'
@@ -273,6 +277,12 @@ def validate_citations(item, tile_count):
                 offending_intervals=offending_intervals, cause=cause)
 
 
+def bounded_question(question, tile_count):
+    # Readers may echo this sentence, so it must validate as written. Every
+    # attempt uses the same wording, with no colon between noun and range.
+    return question + f' Use zero-based tiles 0..{tile_count-1}.' if tile_count else question
+
+
 def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
                sleep=time.sleep, jitter=random.random, previous=None):
     clock = clock or time.monotonic
@@ -287,9 +297,8 @@ def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
         remaining = deadline - clock()
         if remaining <= 0:
             break
-        bound = f' Tile indexes are zero-based; valid range 0..{tile_count-1}.' if tile_count else ''
         try:
-            item = validate(read(question + bound, min(timeout, remaining)), tile_count)
+            item = validate(read(bounded_question(question, tile_count), min(timeout, remaining)), tile_count)
         except OSError as error:
             item = failed(previous['sheet'] if previous else '', visual.safe_cause(str(error), '.'))
         history.append({'attempt': attempt, 'state': item['state'], 'cause': item.get('cause', '')})
@@ -401,7 +410,8 @@ def run(args, sheets):
                         break
                     sheet = sheets[launched]
                     timeout = min(args.timeout, deadline - time.monotonic())
-                    active[pool.submit(read_sheet, args.helper, args.question + (f' Valid zero-based tiles: 0..{counts[sheet]-1}.' if sheet in counts else ''), timeout, sheet, model, work, **({'transcript_window': windows[sheet]} if windows else {}), **({'admission': admission_path} if builtin else {}))] = sheet
+                    question = bounded_question(args.question, counts.get(sheet))
+                    active[pool.submit(read_sheet, args.helper, question, timeout, sheet, model, work, **({'transcript_window': windows[sheet]} if windows else {}), **({'admission': admission_path} if builtin else {}))] = sheet
                     launched += 1
                 if not active:
                     break
