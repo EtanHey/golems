@@ -94,8 +94,16 @@ LAUNCH_SERVICES_JXA = ('ObjC.import("AppKit"); function run(argv) { var u = '
 MOVED_ASIDE_ROOT = ('.voicelayer', 'voicebar-dedupe-backup')
 MOVED_ASIDE_ID = 'com.voicelayer.voicebar'
 MOVED_ASIDE_DAYS = 7
-# What codesign must find: a certificate Apple issued and VoiceBar's id. An ad-hoc signature names no signer.
-MOVED_ASIDE_SIGNER = f'anchor apple generic and identifier "{MOVED_ASIDE_ID}"'
+# What codesign must find: a certificate Apple issued to VoiceBar's team, and VoiceBar's id. An ad-hoc signature names
+# no signer.
+MOVED_ASIDE_SIGNER = (f'anchor apple generic and certificate leaf[subject.OU] = "PPN23G925Y" '
+                      f'and identifier "{MOVED_ASIDE_ID}"')
+# codesign does not look at extended attributes, so data could sit in one. Only the names macOS itself adds may be there.
+MOVED_ASIDE_ATTRIBUTES = frozenset(('com.apple.quarantine', 'com.apple.provenance', 'com.apple.macl',
+                                    'com.apple.lastuseddate#PS'))
+MAX_ATTRIBUTE_NAMES = 64 * 1024
+# Apple's signing rules leave Finder's .DS_Store off the file list; one up to this size may stay on the age route.
+MAX_DS_STORE_BYTES = 64 * 1024
 # A signature's own file list (paths relative to Contents), and Apple's notarization ticket: stapled on after signing,
 # so the list cannot name it; it is known by its first bytes and size.
 SEAL_FILE, TICKET_FILE = 'Contents/_CodeSignature/CodeResources', 'Contents/CodeResources'
@@ -1973,13 +1981,17 @@ def describe(dir_fd, name, info):
     return ('file', digest.hexdigest(), bool(info.st_mode & 0o111))
 
 
+class Differs(Refused):
+    """The release was read in full and the bundle is not it."""
+
+
 def compare_trees(observed, release):
     missing = sorted(set(release) - set(observed))
     extra = sorted(set(observed) - set(release))
     changed = sorted(p for p in set(observed) & set(release) if observed[p] != release[p])
     if missing or extra or changed:
         sample = (extra + changed + missing)[:3]
-        raise Refused(f'bundle differs from the release asset ({len(extra)} extra, {len(changed)} changed, '
+        raise Differs(f'bundle differs from the release asset ({len(extra)} extra, {len(changed)} changed, '
                       f'{len(missing)} missing; e.g. {", ".join(sample)})')
 
 
@@ -3290,16 +3302,55 @@ def entry_keys(bound):
             **{rel: unlink_key(info) for rel, info, _, _ in walk_fd(bound.root_fd)}}
 
 
+def attribute_names(fd):
+    """The names of the extended attributes on an open file, folder or symlink."""
+    if hasattr(os, 'listxattr'):  # Linux
+        return os.listxattr(fd)
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.flistxattr.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int)
+    lib.flistxattr.restype = ctypes.c_ssize_t
+    names = ctypes.create_string_buffer(MAX_ATTRIBUTE_NAMES)
+    size = lib.flistxattr(fd, names, len(names), 0)
+    if size < 0:
+        raise Refused(f'cannot list extended attributes ({os.strerror(ctypes.get_errno())})')
+    return [os.fsdecode(name) for name in names.raw[:size].split(b'\0') if name]
+
+
+def check_attributes(fd, rel):
+    for name in attribute_names(fd):
+        if name not in MOVED_ASIDE_ATTRIBUTES:
+            raise Refused(f'moved-aside-app: extended attribute {name!r} ({rel})')
+
+
+def check_entry_attributes(dir_fd, name, info, rel):
+    """The same for one walked entry. Only macOS can open a symlink itself; elsewhere a symlink is not looked at."""
+    link = stat.S_ISLNK(info.st_mode)
+    if link and not hasattr(os, 'O_SYMLINK'):
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_SYMLINK if link else os.O_NOFOLLOW),
+                 dir_fd=dir_fd)
+    try:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'{rel} changed while it was read')
+        check_attributes(fd, rel)
+    finally:
+        os.close(fd)
+
+
 def unsealed_files(bound, plist):
-    """The files the bundle's signature does not list. Besides the list, a signed app holds its main executable (which
-    carries the signature), Info.plist, the list itself and a notarization ticket; codesign checks the first three.
-    Refuses what no app copy of the user's holds: another owner, a hard link, a symlink that leaves the bundle."""
+    """The files the bundle's signature does not list, as (extra files, small .DS_Store files). Besides the list, a
+    signed app holds its main executable (which carries the signature), Info.plist, the list itself and a notarization
+    ticket; codesign checks the first three. Refuses what no app copy of the user's holds: another owner, an unknown
+    extended attribute, a hard link, a symlink that leaves the bundle."""
     files, seal, own = [], b'', {'Contents/Info.plist', SEAL_FILE, f'Contents/MacOS/{plist.get("CFBundleExecutable")}'}
+    stores = set()
     if bound.info.st_uid != os.getuid():
         raise Refused('moved-aside-app: other owner (.)')
+    check_attributes(bound.root_fd, '.')
     for rel, info, fd, name in walk_fd(bound.root_fd):
         if info.st_uid != os.getuid():
             raise Refused(f'moved-aside-app: other owner ({rel})')
+        check_entry_attributes(fd, name, info, rel)
         if stat.S_ISDIR(info.st_mode):
             continue
         files.append(rel)
@@ -3312,11 +3363,14 @@ def unsealed_files(bound, plist):
         elif rel == TICKET_FILE and info.st_size <= MAX_TICKET_BYTES and (
                 read_regular(fd, name, info, MAX_TICKET_BYTES, stable=True).startswith(TICKET_MAGIC)):
             own.add(rel)
+        elif name == '.DS_Store' and info.st_size <= MAX_DS_STORE_BYTES:  # inspect_tree refuses special files
+            stores.add(rel)
     try:
         listed = {f'Contents/{rel}' for rel in dict(plistlib.loads(seal)['files2'])}
     except Exception:
         raise Refused('moved-aside-app: the bundle has no readable signature file list') from None
-    return [rel for rel in files if rel not in listed | own]
+    unlisted = [rel for rel in files if rel not in listed | own]
+    return [rel for rel in unlisted if rel not in stores], [rel for rel in unlisted if rel in stores]
 
 
 def check_signature(target):
@@ -3332,38 +3386,52 @@ def check_signature(target):
 
 
 def moved_aside_release(bound, home, entry, version, releases):
+    """((bytes, digest), '') when the copy equals the release the row names; (None, why) when the row names none or
+    the release was read and the copy differs. A named release that could not be read or checked refuses the row."""
     if 'release' not in entry:
-        raise Refused('the row names no release')
-    validate_release(entry['release'], str(version))
-    return inspect_tree(bound, home, releases.tree(entry['release']))
+        return None, 'the row names no release'
+    try:
+        validate_release(entry['release'], str(version))
+        tree = releases.tree(entry['release'])
+    except Refused as error:
+        raise Refused(f'moved-aside-app: the release the row names could not be checked: {error}') from None
+    try:
+        return inspect_tree(bound, home, tree), ''
+    except Differs as error:
+        return None, str(error)
 
 
 def inspect_moved_aside(bound, home, entry, releases):
-    """A signed copy goes at once when it equals a published release, else after MOVED_ASIDE_DAYS full days, when its
-    signature lists every file in it. The entry keys are read before any proof; removal accepts nothing newer."""
+    """A signed copy goes at once when it equals a published release (route 'release'), else after MOVED_ASIDE_DAYS
+    full days when its signature lists every file in it but Finder's .DS_Store (route 'age'). The entry keys are read
+    before any proof; removal accepts nothing newer."""
     keys, age, plist = entry_keys(bound), moved_aside_age(bound), read_info_plist(bound)
     if plist.get('CFBundleIdentifier') != MOVED_ASIDE_ID:
         raise Refused(f'bundle id {plist.get("CFBundleIdentifier")!r} != {MOVED_ASIDE_ID!r}')
-    extra = unsealed_files(bound, plist)
+    extra, stores = unsealed_files(bound, plist)
     extra = f'{count_of(len(extra), "file", "files")} the signature does not list: {listing(extra)}' if extra else ''
     try:
         check_signature(bound.target)
     except Refused as error:
         raise Refused(f'moved-aside-app: {error}' + (f'; holds {extra}' if extra else '')) from None
-    try:
-        size, digest = moved_aside_release(bound, home, entry, plist.get('CFBundleShortVersionString'), releases)
+    route = 'release'
+    proof, no_proof = moved_aside_release(bound, home, entry, plist.get('CFBundleShortVersionString'), releases)
+    if proof:
         why = 'equal to the published release {repo} {tag} {asset} byte for byte'.format(**entry['release'])
-    except Refused as error:
+    else:
+        route, days = 'age', f'{age / 86400:.1f} days'
         if extra:
-            raise Refused(f'moved-aside-app: holds {extra}; no release proof: {error}') from None
-        days = f'{age / 86400:.1f} days'
+            raise Refused(f'moved-aside-app: holds {extra}; no release proof: {no_proof}')
         if age <= MOVED_ASIDE_DAYS * 86400:
             raise Refused(f'moved-aside-app: moved in {days} ago, and only a copy older than {MOVED_ASIDE_DAYS} full '
-                          f'days goes without a release proof: {error}') from None
-        size, digest = inspect_tree(bound, home, None, frozenset())  # no name lists: the signature lists every file
-        why = f'moved in {days} ago (more than {MOVED_ASIDE_DAYS}); no release proof: {error}'
+                          f'days goes without a release proof: {no_proof}')
+        proof = inspect_tree(bound, home, None, frozenset())  # no name lists: the signature lists every file
+        why = f'moved in {days} ago (more than {MOVED_ASIDE_DAYS}); no release proof: {no_proof}'
+        if stores:
+            why += f'; the signature does not list {", ".join(stores)}'
     confirm_root(bound)
-    return {'bytes': size, 'tree_sha256': digest, 'root': bound.root_id(), 'unlink_keys': keys, 'why': why}
+    return {'bytes': proof[0], 'tree_sha256': proof[1], 'root': bound.root_id(), 'unlink_keys': keys, 'why': why,
+            'route': route, 'ds_store': stores}
 
 
 def run_check(checks, name, check, *args):
@@ -5610,6 +5678,8 @@ def row(mode, entry, result, preview_id):
         ruling.update(receipt_dir=entry.get('receipt_dir'), drive_id=result.get('drive_id'))
     if result.get('drive_host') and result.get('kind') in DRIVE_KINDS:
         ruling.update(drive_host=result['drive_host'])
+    if result.get('kind') == 'moved-aside-app':
+        ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -5655,6 +5725,7 @@ def preview(raw, entries, home, state, drive_host=None):
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
                            'proof_sha256': r.get('proof_sha256'),
+                           **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
@@ -5716,6 +5787,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                                     or r.get('root') != p.get('root')
                                                     or r.get('authority_sha256') != p.get('authority_sha256')
                                                     or r.get('proof_sha256') != p.get('proof_sha256')
+                                                    or r.get('route') != p.get('route')
                                                     or r.get('ruling_sha256') != p.get('ruling_sha256'))]
     receipts = Receipts(state)
     status = 0
@@ -5725,10 +5797,13 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
-                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy')
+                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app')
                             and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
+                        elif result.get('route') != plan.get('route'):
+                            ruled_reasons.append(f"{result['kind']}: route {plan.get('route')} at the preview, "
+                                                 f"{result.get('route')} now")
                         elif result.get('ruling_sha256') != plan.get('ruling_sha256'):
                             ruled_reasons.append(f"{result['kind']}: ruling_file changed since the preview")
                         else:

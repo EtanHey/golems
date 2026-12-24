@@ -32,7 +32,8 @@ SEAL = 'Contents/_CodeSignature/CodeResources'
 SEALED = {'Contents/Resources/models/vad.onnx': b'weights', 'Contents/Resources/token.js': b'code',
           'Contents/Resources/chime.aiff': b'sound', 'Contents/Resources/backup/index.db': b'rows'}
 CODESIGN_STUB = f'''[ $# -eq 5 ] && [ "$1 $2 $3" = "--verify --deep --strict" ] &&
-[ "$4" = '-R=anchor apple generic and identifier "{BUNDLE_ID}"' ] && [ -d "$5" ] && exit 0
+[ "$4" = '-R=anchor apple generic and certificate leaf[subject.OU] = "PPN23G925Y" and identifier "{BUNDLE_ID}"' ] &&
+[ -d "$5" ] && exit 0
 echo "unexpected codesign call" >&2; exit 2'''
 GH_STUB = '''case "$1 $2" in
   "release view") cat "@DIR@/$3.json" 2>/dev/null || { echo "release not found" >&2; exit 1; } ;;
@@ -123,9 +124,11 @@ class MovedAsideTests(unittest.TestCase):
         files = {name.removeprefix('Contents/'): {'hash2': b'x'} for name in names}
         (self.app / SEAL).write_bytes(plistlib.dumps({'files2': files}))
 
-    def publish(self, *, draft=False):
-        """Publish the copy as it is now."""
+    def publish(self, *, draft=False, extra=False):
+        """Publish the copy as it is now, or with one more file in it."""
         with zipfile.ZipFile(self.release_dir / 'App.zip', 'w') as archive:
+            if extra:
+                archive.writestr('App.app/Contents/Resources/new.js', b'new')
             for path in sorted(self.app.rglob('*')):
                 member = zipfile.ZipInfo(f'App.app/{path.relative_to(self.app)}' + '/' * (path.is_dir()
                                                                                          and not path.is_symlink()))
@@ -169,9 +172,28 @@ class MovedAsideTests(unittest.TestCase):
         self.assertIn(needle, result.text)
         self.assertTrue(os.path.lexists(self.app))
 
-    def apply(self, row=None, **options):
+    def last_receipt(self):
+        return json.loads((self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1])
+
+    def lookup_timeout(self):
+        real = subprocess.run
+
+        def run(args, **options):
+            if args[0] == 'gh':
+                raise subprocess.TimeoutExpired(args, 600)
+            return real(args, **options)
+        return mock.patch.object(self.module.subprocess, 'run', run)
+
+    def attributes_on(self, path, *names):
+        """Report the names as the extended attributes of path alone."""
+        inode = os.lstat(path).st_ino
+        return mock.patch.object(self.module, 'attribute_names',
+                                 lambda fd: list(names) if os.fstat(fd).st_ino == inode else [])
+
+    def apply(self, row=None, *, between=lambda: None, **options):
         row = row or self.row()
         preview = self.assert_eligible(row)
+        between()
         name = [line for line in preview.stdout.splitlines() if line.startswith('preview ')][-1].split()[1].rstrip(':')
         return self.run_tool(row, '--apply', '--preview', name, **options)
 
@@ -202,29 +224,65 @@ class MovedAsideTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.text)
         self.assertFalse(self.app.exists())
 
-    def test_failed_release_proof_leaves_the_age_rule(self):
-        def changed():
-            self.publish()
-            (self.app / 'Contents/Resources/token.js').write_bytes(b'edit')
+    def test_copy_that_differs_from_its_release_goes_by_age(self):
+        why = 'no release proof: bundle differs from the release asset (0 extra, 0 changed, 1 missing'
+        for days in (8.0, 6.0):
+            with self.subTest(days=days):
+                self.fixture(days=days)
+                self.publish(extra=True)
+                row = self.row(release=RELEASE)
+                if days < 7:
+                    self.assert_refused('only a copy older than 7 full days', row)
+                    continue
+                self.assert_eligible(row, f'moved in 8.0 days ago (more than 7); {why}')
+                self.assertEqual(self.last_receipt()['route'], 'age')
+                result = self.apply(row)
+                self.assertEqual(result.returncode, 0, result.text)
+                self.assertFalse(self.app.exists())
 
+    def test_named_release_that_cannot_be_checked_refuses_an_old_copy(self):
         def other_version():
             self.publish()
             self.plist({'CFBundleIdentifier': BUNDLE_ID, 'CFBundleShortVersionString': '1.2.4',
                         'CFBundleExecutable': 'App'})
-        cases = [(changed, 'bundle differs from the release asset (0 extra, 1 changed'),
-                 (other_version, 'release tag does not match the bundle version'),
+        def broken_zip():
+            self.publish()
+            (self.release_dir / 'App.zip').write_bytes(b'cut off')
+        cases = [(other_version, 'release tag does not match the bundle version'),
                  (lambda: self.publish(draft=True), 'is not a published release'),
-                 (lambda: (self.release_dir / 'v1.2.3.json').unlink(missing_ok=True), 'release not found')]
+                 (broken_zip, 'App.zip sha256 does not match the release digest'),
+                 (lambda: (self.release_dir / 'v1.2.3.json').unlink(), 'release not found')]
         for setup, why in cases:
             with self.subTest(why=why):
                 self.fixture()
                 setup()
-                self.assert_eligible(self.row(release=RELEASE), 'moved in 8.0 days ago (more than 7); no release proof: ')
-                self.assert_eligible(self.row(release=RELEASE), why)
-                self.fixture(days=6.0)
-                setup()
+                self.assert_refused('the release the row names could not be checked: ', self.row(release=RELEASE))
                 self.assert_refused(why, self.row(release=RELEASE))
-                self.assert_refused('only a copy older than 7 full days', self.row(release=RELEASE))
+
+    def test_lookup_timeout_refuses_an_old_copy_at_preview_and_at_apply(self):
+        why = 'the release the row names could not be checked: gh release view could not run (TimeoutExpired)'
+        row = lambda: self.row(release=RELEASE)  # noqa: E731
+        self.publish()
+        self.assert_refused(why, row(), patches=[self.lookup_timeout()])
+        for preview_route, extra in (('release', False), ('age', True)):
+            with self.subTest(preview_route=preview_route):
+                self.fixture()
+                self.publish(extra=extra)
+                result = self.apply(row(), patches=[self.lookup_timeout()])
+                self.assertEqual(result.returncode, 2, result.text)
+                self.assertIn(why, result.text)
+                self.assertTrue((self.app / 'Contents/Resources/token.js').exists())
+
+    def test_another_route_at_apply_refuses(self):
+        for before, after, routes in ((False, True, 'route release at the preview, age now'),
+                                      (True, False, 'route age at the preview, release now')):
+            with self.subTest(routes=routes):
+                self.fixture()
+                self.publish(extra=before)
+                result = self.apply(self.row(release=RELEASE), between=lambda: self.publish(extra=after))
+                self.assertEqual(result.returncode, 2, result.text)
+                self.assertIn(routes, result.text)
+                self.assertTrue((self.app / 'Contents/Resources/token.js').exists())
 
     # ------------------------------------------------------------ the seven days
     def test_seven_day_edge_on_both_clocks(self):
@@ -341,7 +399,8 @@ class MovedAsideTests(unittest.TestCase):
     def test_file_the_signature_does_not_list(self):
         for rel, data in (('Contents/Resources/deep/er/recording.aiff', b'audio'), ('Contents/notes.db', b'rows'),
                           ('recording.wav', b'audio'), ('Contents/MacOS/session.jsonl', b'{}'),
-                          ('Contents/_CodeSignature/more', b'x'), ('Contents/Resources/.DS_Store', b'x'),
+                          ('Contents/_CodeSignature/more', b'x'), ('Contents/Resources/.DS_Store', bytes(64 * 1024 + 1)),
+                          ('Contents/Resources/._.DS_Store', b'x'), ('Contents/Resources/.ds_store', b'x'),
                           ('Contents/PkgInfo', b'APPL????'), ('Contents/CodeResources', b'not a ticket'),
                           ('Contents/CodeResources', b's8ch' + bytes(64 * 1024))):
             with self.subTest(rel=rel):
@@ -354,6 +413,62 @@ class MovedAsideTests(unittest.TestCase):
                 self.publish()
                 self.fixture(unsealed={rel: data})
                 self.assert_refused(f'does not list: {rel}; no release proof: bundle differs', self.row(release=RELEASE))
+
+    def test_small_ds_store_goes_by_age_and_the_receipt_names_each(self):
+        stores = ['.DS_Store', 'Contents/Resources/.DS_Store']
+        self.fixture(unsealed={stores[0]: b'x', stores[1]: bytes(64 * 1024)})
+        self.assert_eligible(needle=f'; the signature does not list {stores[0]}, {stores[1]}')
+        self.assertEqual(self.last_receipt()['ds_store'], stores)
+        result = self.apply()
+        self.assertEqual(result.returncode, 0, result.text)
+        receipt = self.last_receipt()
+        self.assertEqual((receipt['verdict'], receipt['route'], receipt['ds_store']), ('REMOVED', 'age', stores))
+        self.fixture()
+        (self.app / stores[1]).symlink_to('token.js')
+        self.assert_refused(f'holds 1 file the signature does not list: {stores[1]}')
+        self.fixture()
+        os.mkfifo(self.app / stores[1])
+        self.assert_refused(f'contains a special file: {stores[1]}')
+
+    def test_unknown_extended_attribute(self):
+        allowed = ('com.apple.quarantine', 'com.apple.provenance', 'com.apple.macl', 'com.apple.lastuseddate#PS')
+        places = ['.', 'Contents/Resources', 'Contents/Resources/token.js']
+        if hasattr(os, 'O_SYMLINK'):
+            places.append('Contents/Resources/link')
+        for rel in places:
+            for route in ('age', 'release'):
+                with self.subTest(rel=rel, route=route):
+                    self.fixture()
+                    self.publish()
+                    row = self.row(**({'release': RELEASE} if route == 'release' else {}))
+                    self.assert_eligible(row, patches=[self.attributes_on(self.app / rel, *allowed)])
+                    for name in ('com.example.note', 'com.apple.FinderInfo', 'com.apple.quarantine2'):
+                        self.assert_refused(f"extended attribute '{name}' ({rel})", row,
+                                            patches=[self.attributes_on(self.app / rel, allowed[0], name)])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'needs macOS xattr')
+    def test_real_extended_attributes(self):
+        def write(name, rel, *options):
+            subprocess.run(['/usr/bin/xattr', *options, '-w', name, 'data', str(self.app / rel)], check=True,
+                           capture_output=True, env={'PATH': '/usr/bin:/bin'})
+        write('com.apple.quarantine', 'Contents/Resources/token.js')
+        self.assert_eligible()
+        for rel, options in (('.', ()), ('Contents/Resources/token.js', ()), ('Contents/Resources/link', ('-s',))):
+            with self.subTest(rel=rel):
+                self.fixture()
+                write('com.example.note', rel, *options)
+                self.assert_refused(f"extended attribute 'com.example.note' ({rel})")
+        with self.subTest('added after the checks'):
+            self.fixture()
+            real, calls = self.module.unused, []
+
+            def unused(target):
+                real(target)
+                calls.append(target)
+                if len(calls) == 2:
+                    write('com.example.note', 'Contents/Resources/token.js')
+            result = self.apply(patches=[mock.patch.object(self.module, 'unused', unused)])
+            self.assertIn('the copy changed after its checks; nothing removed', result.text)
 
     def test_notarization_ticket_is_part_of_the_app(self):
         self.fixture(unsealed={'Contents/CodeResources': b's8ch' + bytes(1700)})
@@ -386,6 +501,23 @@ class MovedAsideTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.text)
                 self.assertIn('the copy changed after its checks; nothing removed', result.text)
                 self.assertTrue((self.app / 'Contents/Info.plist').exists())
+
+    def test_change_after_the_last_whole_tree_check(self):
+        """Each file is still the checked one at its own unlink: a rewrite with the size and time put back stops it."""
+        path = self.app / 'Contents/Resources/token.js'
+        real, calls = self.module.confirm_root, []
+
+        def confirm(bound):
+            real(bound)
+            calls.append(bound)
+            if len(calls) == 2:  # the evaluation inside apply, then remove_bound right before the first unlink
+                info = path.stat()
+                path.write_bytes(b'CODE')
+                os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+        result = self.apply(patches=[mock.patch.object(self.module, 'confirm_root', confirm)])
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertIn('tree changed during removal: Contents/Resources/token.js', result.text)
+        self.assertEqual(path.read_bytes(), b'CODE')
 
     def test_app_started_right_before_the_removal(self):
         real, calls = self.module.check_no_process, []

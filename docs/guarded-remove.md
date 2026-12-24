@@ -852,14 +852,18 @@ emptied `bundles` folder.
 }]
 ```
 
-`release` is optional; without it a copy can only go by age. Every copy must pass these:
+`release` is optional; without it a copy can only go by age. Name one only when it is published: a named release that
+cannot be read or checked (a timeout, no network, no such release, a tag that is not the bundle's version) refuses the
+row, however old the copy is. Every copy must pass these:
 
 - **The path** is one `.app` folder directly inside that `bundles` folder, and the stamp folder's name is a real time.
-- **The signature** passes `codesign --verify --deep --strict`, was made with a certificate Apple issued, and is for
-  VoiceBar's bundle id, `com.voicelayer.voicebar`, which `Info.plist` must also name. An ad-hoc or broken signature
-  refuses.
+- **The signature** passes `codesign --verify --deep --strict`, was made with a certificate Apple issued to VoiceBar's
+  team, and is for VoiceBar's bundle id, `com.voicelayer.voicebar`, which `Info.plist` must also name. An ad-hoc or
+  broken signature refuses.
 - **The tree** holds only folders, files and symlinks of the current user, with no Git metadata, no hard link and no
   symlink that leaves the bundle or leads nowhere.
+- **Extended attributes** are only the ones macOS adds itself: `com.apple.quarantine`, `com.apple.provenance`,
+  `com.apple.macl` and `com.apple.lastuseddate#PS`. `codesign` does not look at them, so any other name refuses.
 - **Nothing uses it**: no file open under it and no process running from it.
 
 Then one of two rules lets it go, and the verdict says which:
@@ -867,13 +871,14 @@ Then one of two rules lets it go, and the verdict says which:
 - **It equals a published release.** This is the `app-bundle-with-release` proof: same tag rule, same download, same
   byte-for-byte comparison. Such a copy may go at once.
 - **It was moved in more than 7 full days ago.** Two times are read: the stamp folder's name (local time) and the change
-  time of the bundle's own folder, which a move sets. The younger one decides. When a release was named and its proof
-  failed, the verdict gives that reason too. On this route every file must be on the signature's own file list
-  (`Contents/_CodeSignature/CodeResources`). Besides those, only the main executable, `Info.plist`, the list itself and
-  Apple's notarization ticket are accepted. A recording, a database or any other extra file at any depth refuses the
-  copy, and so does Finder's `.DS_Store`.
+  time of the bundle's own folder, which a move sets. The younger one decides, by this Mac's clock. When a release was
+  named and the copy differs from it, the verdict says so. On this route every file must be on the signature's own file
+  list (`Contents/_CodeSignature/CodeResources`). Besides those, only the main executable, `Info.plist`, the list
+  itself, Apple's notarization ticket and a `.DS_Store` file of at most 64 KiB are accepted. The verdict and the receipt
+  name each such `.DS_Store`. A recording, a database or any other extra file at any depth refuses the copy.
 
-If either time is in the future, the copy is refused, whatever the release proof says.
+If either time is in the future, the copy is refused, whatever the release proof says. The preview records which rule
+applied, and apply refuses when another one applies by then.
 
 The deny lists do not apply to this kind. The update names a copy after the path it came from, so a copy from a
 `backups` folder carries that word. Inside, each file is on the signature's list or in the release.
@@ -1373,7 +1378,8 @@ parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
 `authority_sha256` and `checks` (each of the five checks and its result).
 `drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
-`archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`. A
+`archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`;
+`moved-aside-app` adds `route` (`release` or `age`) and `ds_store` (each unlisted `.DS_Store`). A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
 
@@ -1390,7 +1396,7 @@ place. Run it after producers have stopped (quit the app first). The last questi
 removal (the ruling, the receipts, Git, the listing) are quick, and each is asked once, one after
 the other. A change made after its question and before the removal is not seen. Network access to GitHub (`gh`, logged in) is
 needed for `app-bundle-with-release`, `release-asset-copy` and the release rule of `moved-aside-app`. `moved-aside-app`
-needs macOS (`codesign` and `libproc`) and, like the other kinds, does not compare extended attributes.
+needs macOS (`codesign` and `libproc`). It looks at the names of extended attributes, not at what they hold.
 `unreleased-bundle` needs macOS (`osascript` and `libproc`); elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
