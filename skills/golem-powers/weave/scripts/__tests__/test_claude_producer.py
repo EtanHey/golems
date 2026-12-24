@@ -513,7 +513,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         shape = {"a": ["x y", "ok", {"b": "x y", "c": 1.5, "d": None}, "é", True]}
         self.assertIsNone(producer.valid_shape(shape, texts))
         self.assertEqual(texts, {"x y", "é"})
-        self.assertEqual(producer.validate_api_request(dated("api-request-shape", shape=shape)), {"x y", "é"})
+        self.assertEqual(producer.validate_api_request(dated("api-request-shape", shape=shape)),
+                         {("shape", "x y"), ("shape", "é")})
 
     def test_covered_shape_admitted(self):
         marker = "SyntheticNode_7"
@@ -822,14 +823,15 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         for typ in ("api-request-shape", "api-request"):
             cases = [dict(request=dict(messages=[message])), dict(messages=[message]),
                      dict(message=message), dict(content=marker), dict(text=marker),
-                     dict(system=marker), dict(tail=marker), dict(keep=1), dict(base=False),
-                     dict(params={}), dict(cacheControl={}), dict(unlisted=marker),
+                     dict(system=marker), dict(tail=marker), dict(keep=True), dict(base=False),
+                     dict(params=[]), dict(cacheControl={}), dict(unlisted=marker),
                      dict(shapeHash=marker*20), dict(shapeHash=["a"*16]), dict(shapeHash="sha256:bad")]
             if typ == "api-request":
-                cases.extend([dict(shape={}), dict(version="1.0"), dict(querySource=marker), dict(querySource="x"*65),
+                cases.extend([dict(shape={}), dict(version="v1"), dict(querySource=marker), dict(querySource="x"*65),
                               dict(requestDigest=marker), dict(querySource={})])
             else:
-                cases.extend([dict(querySource="source"), dict(requestDigest="a"*16)])
+                cases.extend([dict(querySource="source"), dict(requestDigest="a"*16), dict(keep=1), dict(params={}),
+                              dict(shape=[])])
             for fields in cases:
                 with self.subTest(typ=typ, fields=fields):
                     case = ClaudeProducer()
@@ -839,6 +841,179 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     self.assertEqual(report["record_type"], typ)
                     self.assertEqual(report["skipped"].get(typ, 0), 0)
                     self.assertNotIn(marker, json.dumps(report))
+
+    def test_api_request_new_format(self):
+        # Every listed field at once, with shown free text in each walked field.
+        text = TEXT_ASK["message"]["content"]
+        marker = "SyntheticNode_7"
+        request = dated("api-request", shapeHash="a"*16, requestDigest="b"*64, id="req_-" + "Z"*11, base="b"*128,
+                        version="2.1.0", querySource="agent:custom:one", keep=0, echoWireToolInputs=False,
+                        cacheControl=[{"type": marker, "note": text}], tail=[{"role": "user", "content": text}, []],
+                        params={"max": 5, "system": [{"text": text}]}, thread={"n": None, "t": text})
+        shape = dated("api-request-shape", shape={"tools": [{"$schema": "https://json-schema.org/draft/2020-12/schema"}]})
+        self.assertEqual(len(self.invoke(TEXT_ASK, request, shape, ANSWER)), 2)
+        self.assertEqual(self.report["skipped"]["api-request"], 1)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 1)
+        for path in self.output.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(marker.encode(), path.read_bytes(), path)
+
+    def test_api_request_field_rules(self):
+        producer = load_producer()
+        token = [("x"*15, "pattern_mismatch", "alnum/1-15"), ("x"*129, "pattern_mismatch", "alnum/129+"),
+                 ("x"*15 + ":", "pattern_mismatch", "other/16-128"), (1, "not_string", "int")]
+        cases = {
+            "id": token, "base": token,
+            "version": [("v1", "pattern_mismatch", "alnum/1-15"), (1, "not_string", "int")],
+            "querySource": [(":a", "pattern_mismatch", "other/1-15"), ("a b", "pattern_mismatch", "other/1-15"),
+                            ("a"*65, "pattern_mismatch", "hex/16-128"), (True, "not_string", "bool")],
+            "keep": [(True, "not_int", "bool"), (1.0, "not_int", "float"), ("1", "not_int", "string"),
+                     (None, "not_int", "null"), ([], "not_int", "list")],
+            "echoWireToolInputs": [(0, "not_bool", "int"), (1, "not_bool", "int"), ("true", "not_bool", "string"),
+                                   (None, "not_bool", "null"), ({}, "not_bool", "dict")],
+            **{key: [(bad, "shape_rule", "not_list") for bad in ({}, "ab", None, 1)] for key in ("cacheControl", "tail")},
+            **{key: [(bad, "shape_rule", "not_object") for bad in ([], "ab", None, 1)] for key in ("params", "thread")},
+        }
+        for key, bads in cases.items():
+            for bad, kind, shape in bads:
+                with self.subTest(key=key, bad=bad):
+                    row = dated("api-request", **{key: bad})
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                    self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                     [dict(key=key, kind=kind, shape=shape)])
+        # The CLI names every failure of one record, in closed classes, and counts them.
+        for i in range(2):
+            bad = {key: values[i] for key, values in cases.items()}
+            row = dated("api-request", unlisted="private marker", **{key: value for key, (value, _, _) in bad.items()})
+            report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+            expected = [dict(key=key, kind=kind, shape=shape) for key, (_, kind, shape) in bad.items()]
+            expected.append(dict(key="unlisted", kind="unlisted_key", shape="other/1-15"))
+            self.assertEqual(report["api_fields"], sorted(expected, key=lambda f: f["key"]))
+            self.assertNotIn("private", self.stdout.decode())
+            self.assertEqual(self.count_holds([report], "--name-api-fields")["api_fields"],
+                             {f"{f['key']}|{f['kind']}|{f['shape']}": 1 for f in expected})
+        report = self.invoke(ASK, dated("api-request-shape", shape=[]), reason="unsupported_record",
+                             flags=["--name-api-fields"])
+        self.assertEqual(report["api_fields"], [dict(key="shape", kind="shape_rule", shape="not_object")])
+
+    def test_walked_schema_key(self):
+        # Only $schema, and only inside shape.
+        producer = load_producer()
+        roots = {"cacheControl": list, "tail": list, "params": dict, "thread": dict}
+        producer.validate_api_request(dated("api-request-shape", shape={"$schema": "a", "n": [{"$schema": "a"}]}))
+        rows = [("shape", dated("api-request-shape", shape={"n": [{key: "a"}]}))
+                for key in ("$ref", "$", "$schema2", "$Schema", "$schema\n", "a$schema")]
+        rows += [(key, dated("api-request", **{key: [{"$schema": "a"}] if root is list else {"$schema": "a"}}))
+                 for key, root in roots.items()]
+        for key, row in rows:
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                    producer.validate_api_request(row)
+                self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                 [dict(key=key, kind="shape_rule", shape="key_name")])
+        for key, row in (rows[0], rows[-1]):
+            report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+            self.assertEqual(report["api_fields"], [dict(key=key, kind="shape_rule", shape="key_name")])
+
+    def test_walked_text_needs_coverage(self):
+        marker = "hidden marker"
+        fields = {"cacheControl": [marker], "tail": [{"t": marker}], "params": {"t": [marker]}, "thread": {"t": marker}}
+        thinking = message("assistant", [dict(type="thinking", thinking=marker), dict(type="text", text="rain")])
+
+        def named(keys):
+            return [dict(key=key, kind=kind, shape=shape) for key in sorted(keys)
+                    for kind, shape in (("shape_leaf", "char:space"), ("shape_leaf", "leaves:1"),
+                                        ("shape_rule", "uncovered_text"))]
+        for key, value in fields.items():
+            for label, answer in (("absent", ANSWER), ("thinking_only", thinking)):
+                with self.subTest(key=key, case=label):
+                    report = self.invoke(ASK, dated("api-request", **{key: value}), answer, reason="uncovered_text",
+                                         flags=["--name-api-fields"])
+                    self.assertRegex(report["at"], r"^covered:\d+$")
+                    self.assertEqual(report["record_type"], "api-request")
+                    self.assertEqual(report["api_fields"], named([key]))
+                    self.assertNotIn("marker", self.stdout.decode())
+        # One hold can span both record types, and the counts accept it.
+        rows = [dated("api-request", **fields), dated("api-request-shape", shape={"t": marker})]
+        report = self.invoke(ASK, *rows, ANSWER, reason="uncovered_text", flags=["--name-api-fields"])
+        self.assertEqual(report["record_type"], "api-request-shape")
+        self.assertEqual(report["api_fields"], named([*fields, "shape"]))
+        self.assertEqual(len(self.count_holds([report], "--name-api-fields")["api_fields"]), 15)
+        # Control: shown text covers every field.
+        self.invoke(ASK, *rows, message("assistant", marker))
+
+    def test_walked_fields_share_budgets(self):
+        producer = load_producer()
+        words = ["x"*64]*512  # half the structure budget
+        # Numbers use only the overall budget: 17 bytes each with the comma.
+        numbers = [[10**15]*4000]*8
+        self.assertTrue(SHAPE_BYTES // 2 < 17*4000*8 < SHAPE_BYTES)
+        roots = {"cacheControl": list, "tail": list, "params": dict, "thread": dict}
+        for label, value in (("structure", words), ("bytes", numbers)):
+            fields = {key: value if root is list else {"n": value} for key, root in roots.items()}
+            for key in fields:
+                producer.validate_api_request(dated("api-request", **{key: fields[key]}))
+            for first, second in (("cacheControl", "params"), ("params", "thread"), ("tail", "thread")):
+                with self.subTest(budget=label, pair=(first, second)):
+                    row = dated("api-request", **{second: fields[second], first: fields[first]})
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                    # The walk order is fixed, so the same field is named on every run.
+                    self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                     [dict(key=second, kind="shape_rule", shape="size")])
+        # Exactly the structure budget across two fields passes. One byte more holds.
+        producer.validate_api_request(dated("api-request", cacheControl=words, tail=words))
+        row = dated("api-request", cacheControl=words, tail=words + ["x"])
+        report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+        self.assertEqual(report["api_fields"], [dict(key="tail", kind="shape_rule", shape="size")])
+        # The budget is per record: two full records pass.
+        full = dated("api-request", cacheControl=words, tail=words)
+        self.invoke(ASK, full, full, ANSWER)
+
+    def test_walked_field_limits(self):
+        producer = load_producer()
+        deep = 0
+        for _ in range(SHAPE_LEVELS - 1):
+            deep = [deep]
+        for key, root in {"cacheControl": list, "tail": list, "params": dict, "thread": dict}.items():
+            wrap = (lambda v: [v]) if root is list else (lambda v: {"n": v})
+            producer.validate_api_request(dated("api-request", **{key: wrap(deep)}))
+            for bad, rule in ((wrap([deep]), "depth"), (wrap([0]*4097), "list_length"),
+                              (wrap({"bad name": 1}), "key_name"), (wrap(float("inf")), "leaf_type")):
+                with self.subTest(key=key, rule=rule):
+                    row = dated("api-request", **{key: bad})
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                    self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                     [dict(key=key, kind="shape_rule", shape=rule)])
+
+    def test_walked_counts_closed(self):
+        producer = load_producer()
+
+        def report(typ, *fields, site="validate_api_request:527", held="unsupported_record"):
+            return dict(held=held, at=site, record_type=typ,
+                        api_fields=[dict(zip(("key", "kind", "shape"), f)) for f in fields])
+        covered = dict(site="covered:1", held="uncovered_text")
+        good = [report("api-request", ("tail", "shape_rule", "not_list"), ("keep", "not_int", "bool")),
+                report("api-request", ("tail", "shape_leaf", "char:space"), **covered),
+                report("api-request-shape", ("shape", "shape_leaf", "char:space"),
+                       ("tail", "shape_leaf", "char:space"), **covered)]
+        for row in good:
+            self.assertEqual(len(list(producer.api_field_counts(row))), len(row["api_fields"]))
+        for bad in (report("api-request", ("params", "shape_rule", "not_list")),
+                    report("api-request", ("tail", "shape_rule", "not_object")),
+                    report("api-request", ("id", "shape_rule", "size")),
+                    report("api-request", ("shape", "shape_rule", "size")),
+                    report("api-request-shape", ("tail", "shape_rule", "size")),
+                    report("api-request", ("keep", "not_int", "int")),
+                    report("api-request", ("keep", "not_bool", "int")),
+                    report("api-request", ("id", "not_int", "bool")),
+                    report("api-request", ("shape", "shape_leaf", "char:space"), **covered),
+                    report("api-request-shape", ("tail", "shape_leaf", "char:space"), **covered),
+                    report("api-request", ("id", "shape_leaf", "char:space"), **covered)):
+            with self.subTest(bad=bad), self.assertRaises(producer.Hold):
+                list(producer.api_field_counts(bad))
 
     def test_api_request_shape_selector_drift(self):
         producer = load_producer()

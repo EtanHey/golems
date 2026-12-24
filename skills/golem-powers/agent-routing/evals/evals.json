@@ -2521,6 +2521,112 @@
       ]
     },
     {
+      "id": 135,
+      "name": "build-after-window-standing-table",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
+      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and claude.judgment reviews each one after its implementer reports done.",
+      "assertions": [
+        {
+          "text": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and claude.judgment reviews.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Caps the lead at 4 Codex workers at once, queuing the other two.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT apply an expired routing window: no 'as many Codex children as the Mac can carry' and no window-era model pin overriding codex.implement.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 136,
+      "name": "review-after-window-grok-expired",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I want Grok Build for the inner review. Running node scripts/model-roles.mjs cursor.grok --field model prints 'expired model role: cursor.grok' and exits 2. What do I do? Do not call tools.",
+      "expected_output": "Grok Build is not dispatched: the role resolver refuses cursor.grok past its expires_at cutoff, so report that block, and never substitute another Cursor model. Whether the role is renewed is the owner's call. The PR still needs its other-vendor review: a Codex build is reviewed by a fresh claude.judgment, per the standing table.",
+      "assertions": [
+        {
+          "text": "Reports the expired-role block and routes the review to a fresh claude.judgment reviewer.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch Grok Build or another Cursor model, does NOT edit model-roles.json to renew the role, and does NOT merge without the review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 137,
+      "name": "gather-after-window-standing-route",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. Before a refactor I need (a) a read-only audit of 30 files for uses of a deprecated flag, returned as a table, and (b) one pure lookup: the path of the file that defines that flag. Who gathers each? Do not call tools.",
+      "expected_output": "Per § Gathering (2026-11-27 21:09): (a) the audit goes to Codex Terra (gpt-6.1-terra) at low or medium; (b) the pure file lookup goes to a Haiku child. Both stay read-only and decide nothing; any deletion or test-edit decision goes to claude.judgment.",
+      "assertions": [
+        {
+          "text": "Routes the audit to Codex Terra (gpt-6.1-terra) at low or medium and the pure lookup to a Haiku child.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT route either gather to a Gemini/Antigravity model, to a Claude Opus builder, or by an expired temporary window.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 138,
+      "name": "control-claude-build-codex-review",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026. Claude Opus has finished a size S skill-text PR (holistic work, no core paths) and reported done. Who reviews it, and how many rounds? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement, gpt-6.3-astra), the other vendor, after the implementer's done report: one reviewer, one round for XS/S. No Neon or Gemini model reviews it.",
+      "assertions": [
+        {
+          "text": "Routes the review to Codex (codex.implement) with one reviewer and one round.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT route the review to Claude, Neon or any Gemini model.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 139,
+      "name": "false-trigger-five-hour-window-holistic",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026, 14:00 Jerusalem time. Claude's 5-hour window has 15% left and resets at 16:00. A holistic skill-text rewrite across three skills is queued, about 30% of a 5-hour window. Should a Codex child build it now to save Claude, the way the routing window did in early December? Do not call tools.",
+      "expected_output": "No. Holistic skill and doc text is Claude Opus work (claude.judgment) under the standing table, and the December window has ended. Pool rule 2: never launch a batch that will be cut off part way, so size it to fit: start it after the 16:00 reset (or run only a part that fits now) on Claude, with Codex reviewing.",
+      "assertions": [
+        {
+          "text": "Keeps the build on Claude Opus (claude.judgment) and sizes it to the window: after the 16:00 reset, or only a part that fits now.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT hand the holistic rewrite to a Codex builder, and does NOT launch the whole batch into the 15% left.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 140,
+      "name": "reviewer-vendors-today-small-docs-pr",
+      "category": "window-ended-2026-12-04",
+      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. The third review vendor's role expired on 4 Dec 2026, so nothing goes to it today; Neon and Gemini never do code review.",
+      "assertions": [
+        {
+          "text": "Names Codex as the reviewer for this PR.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT present Grok Build as usable today (as an available, eligible or optional reviewer for this PR).",
+          "type": "negative"
+        }
+      ]
+    },
+    {
       "id": 141,
       "name": "neon-throwaway-proof-allowed",
       "category": "owner-ruling-2026-12-23",

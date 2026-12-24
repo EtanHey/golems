@@ -21,7 +21,8 @@ Smart email triage for Gmail. Scores and routes emails in memory.
 
 ### 2. Environment Setup
 
-Add to `.env`:
+Add to `~/.config/golems/gmail.env`, outside the repo, and load it for the one command:
+`( set -a; . ~/.config/golems/gmail.env; set +a; <cmd> )`.
 ```bash
 # Gmail OAuth (from Google Cloud Console)
 GMAIL_CLIENT_ID=your-client-id
@@ -40,7 +41,7 @@ GMAIL_REFRESH_TOKEN=your-refresh-token
    ```bash
    bun run scripts/gmail-auth.ts
    ```
-6. Copy the refresh token to `.env`
+6. Copy the refresh token to `~/.config/golems/gmail.env`
 
 ### 5. Test Run
 
@@ -122,7 +123,7 @@ MCP tools provide Gmail search and reply drafts. No notification delivery is con
 ### Gmail Auth Errors
 
 **"Missing Gmail credentials"**
-- Check `.env` has all three: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`
+- Check `~/.config/golems/gmail.env` is loaded and has all three: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`
 
 **"invalid_grant"**
 - Refresh token expired. Re-run `bun run scripts/gmail-auth.ts`

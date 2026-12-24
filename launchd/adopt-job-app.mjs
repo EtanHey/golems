@@ -3,6 +3,7 @@
 //   node launchd/adopt-job-app.mjs <label> [--dry-run] [--host m4|m1] [--sign IDENTITY]
 //   node launchd/adopt-job-app.mjs <label> --rollback [--dry-run] [--host m4|m1]
 //   node launchd/adopt-job-app.mjs <label> --relocate [--dry-run] [--host m4|m1]   (move onto appsDir/name/icon)
+//   node launchd/adopt-job-app.mjs <label> --reprogram /absolute/program [--dry-run] [--host m4|m1]   (change the program the app starts)
 //   node launchd/adopt-job-app.mjs <label> --retire '<Name>.app' [--dry-run] [--host m4|m1]
 // Test seams: HOME, JOB_APPS_MANIFEST, JOB_APPS_LAUNCHCTL, JOB_APPS_LSREGISTER;
 // --adhoc-for-test is refused unless HOME is synthetic.
@@ -110,15 +111,15 @@ export function loadManifest(file = process.env.JOB_APPS_MANIFEST || path.join(h
 
 function parse(argv) {
   const options = { label: argv[0] };
-  if (!LABEL.test(options.label ?? '')) throw Error('usage: adopt-job-app.mjs <label> [--dry-run] [--rollback|--relocate|--retire NAME.app] [--host NAME] [--sign IDENTITY]');
+  if (!LABEL.test(options.label ?? '')) throw Error('usage: adopt-job-app.mjs <label> [--dry-run] [--rollback|--relocate|--reprogram PATH|--retire NAME.app] [--host NAME] [--sign IDENTITY]');
   for (let i = 1; i < argv.length; i++) {
     const key = argv[i];
     if (['--dry-run', '--rollback', '--relocate', '--adhoc-for-test'].includes(key)) { options[key.slice(2)] = true; continue; }
-    if (!['--host', '--sign', '--retire'].includes(key) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
+    if (!['--host', '--sign', '--retire', '--reprogram'].includes(key) || !argv[i + 1] || argv[i + 1].startsWith('--')) throw Error(`invalid option or missing value: ${key}`);
     options[key.slice(2)] = argv[++i];
   }
   if (options['adhoc-for-test'] && options.sign) throw Error('use either --sign or --adhoc-for-test');
-  if ([options.rollback, options.relocate, options.retire].filter(Boolean).length > 1) throw Error('choose one of --rollback, --relocate or --retire');
+  if ([options.rollback, options.relocate, options.retire, options.reprogram].filter(Boolean).length > 1) throw Error('choose one of --rollback, --relocate, --reprogram or --retire');
   if (options.retire && (options.sign || options['adhoc-for-test'])) throw Error('--retire does not sign apps');
   return options;
 }
@@ -170,7 +171,11 @@ export function context(options, env = process.env) {
 function readJob(file) {
   const info = lstatSync(file);
   if (!info.isFile()) throw Error(`refusing non-regular plist: ${file}`);
-  const xml = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', file]);
+  // One read: the bytes returned are the bytes judged here, so a caller can hold later checks to exactly these.
+  const bytes = readFileSync(file);
+  let xml;
+  try { xml = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', '-'], { input: bytes }); }
+  catch (error) { throw Error(error.message.replace('<stdin>', () => file)); }
   const get = (key, format = 'json') => {
     const r = spawnSync('/usr/bin/plutil', ['-extract', key, format, '-o', '-', '--', '-'], { input: xml, encoding: 'utf8' });
     if (r.status !== 0) return undefined;
@@ -179,7 +184,7 @@ function readJob(file) {
   const args = get('ProgramArguments');
   if (!Array.isArray(args) || !args.length || args.some(a => typeof a !== 'string')) throw Error(`${file}: ProgramArguments must be a non-empty string array`);
   for (const key of ['Program', 'BundleProgram']) if (get(key, 'xml1') !== undefined) throw Error(`${file}: ${key} overrides ProgramArguments`);
-  return { label: get('Label', 'raw'), args, associations: get('AssociatedBundleIdentifiers') ?? [] };
+  return { label: get('Label', 'raw'), args, associations: get('AssociatedBundleIdentifiers') ?? [], bytes };
 }
 
 function appInfo(c) { return readAppInfo(c.app); }
@@ -199,6 +204,11 @@ function assertHostFits(c, app, info = readAppInfo(app)) {
   if (!hostFits(info, c.host)) throw Error(`${app} was built for host ${info.targetHost}, not ${c.host}; refusing to use it`);
 }
 
+/** An executable regular file on this Mac (a symlink that resolves to one counts). */
+function isExecutableFile(program) {
+  try { accessSync(program, constants.X_OK); return lstatSync(realpathSync(program)).isFile(); } catch { return false; }
+}
+
 /** Decide what adoption would do. Pure reads; refuses anything it cannot reconcile. */
 export function planAdoption(c) {
   const current = readJob(c.plist);
@@ -214,8 +224,7 @@ export function planAdoption(c) {
   if (c.formerAppsDirs?.some(dir => argv0.startsWith(dir + path.sep))) throw Error(`${c.job.label} runs a job app in a former apps folder (${argv0}); use --relocate`);
   if (app && !matches(argv0)) throw Error(`existing ${c.app} differs (signature, identifier, name, program or target host); refusing to reuse or replace it`);
   // A copied app's target was never checked on this Mac: refuse before any registration or plist change, dry run included.
-  try { accessSync(argv0, constants.X_OK); if (!lstatSync(realpathSync(argv0)).isFile()) throw Error('not a file'); }
-  catch { throw Error(`${c.job.label}: program ${argv0} is not an existing executable file on this host; refusing`); }
+  if (!isExecutableFile(argv0)) throw Error(`${c.job.label}: program ${argv0} is not an existing executable file on this host; refusing`);
   return { state: app ? 'reuse-app' : 'build', current, program: argv0 };
 }
 
@@ -233,7 +242,12 @@ function waitGone(c) {
   for (let attempt = 0; attempt < 25; attempt++) { if (!loaded(c)) return; sleep(200); }
   throw Object.assign(Error(`${c.job.label} still loaded after bootout`), { stillLoaded: true });
 }
-const bootstrap = c => spawnSync(c.launchctl, ['bootstrap', c.domain, c.plist], { encoding: 'utf8' }).status === 0;
+/** What launchctl confirms about the job right now; a failed listing is said, not guessed. */
+function serviceState(c) {
+  try { return loaded(c) ? 'is loaded' : 'is not loaded (stopped)'; }
+  catch { return 'is in an unknown state (launchctl could not list it)'; }
+}
+const bootstrap = c =>spawnSync(c.launchctl, ['bootstrap', c.domain, c.plist], { encoding: 'utf8' }).status === 0;
 const conflict = message => Object.assign(Error(`conflict: ${message}`), { conflict: true });
 
 /** Remove every ACL entry (inherited ones included) and prove none remains. */
@@ -276,6 +290,35 @@ function saveCopy(c, kind, expected) {
   if (!readFileSync(c.plist).equals(expected)) throw conflict(`${c.plist} changed before it was backed up; nothing was replaced`);
   return file;
 }
+/**
+ * What --reprogram saves before the exchange: the app archive, then the plist (`expected`, the validated bytes).
+ * The archive keeps one name; the plist's name carries the state, so changing the state is one rename:
+ *   reprogram.pending  the exchange has not settled; rollback uses it (a crash left it, or the old app is displaced)
+ *   reprogram.backup   the exchange succeeded; an ordinary backup
+ *   reprogram.failed   the old app is back; kept for a human, never chosen by rollback
+ * Archive and plist are written and synced first, the plist as `reprogram.writing`, which rollback never selects; the
+ * rename to pending comes last. So a pending plist is always complete, and so is its archive.
+ */
+function savePending(c, expected) {
+  const plist = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}${PENDING}`);
+  const writing = settledName(plist, 'writing');
+  try {
+    archiveApp(c.app, appArchive(plist));
+    const fd = openSync(appArchive(plist), 'r');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+    writePrivate(writing, expected);
+    if (!readFileSync(c.plist).equals(expected)) throw conflict(`${c.plist} changed since it was checked; the newer file was left in place and nothing was replaced`);
+    renameSync(writing, plist);
+  } catch (error) {
+    for (const file of [writing, appArchive(plist)]) if (lstatOrUndefined(file)) unlinkSync(file);
+    throw error;
+  }
+  return plist;
+}
+const PENDING = '.reprogram.pending.plist';
+const settledName = (pending, state) => `${pending.slice(0, -PENDING.length)}.reprogram.${state}.plist`;
+/** The archived app saved with a plist copy; the same file whatever state the plist's name is in. */
+const appArchive = plistCopy => plistCopy.replace(/(?:\.(?:pending|backup|failed))?\.plist$/, '.app.zip');
 /** One cooperating run per label: an O_EXCL lock file in the backups directory. */
 function withLock(c, work) {
   privateBackupsDir(c);
@@ -293,8 +336,10 @@ function withLock(c, work) {
  * Everything from bootout on is one transaction: on any failure the previous definition is
  * put back (unless the installed file changed under us: then it is left and reported) and
  * reloaded if it was loaded. Recovery steps run independently; every error is kept.
+ * With `bundle` (bundleSwap) the job's app is exchanged in the same transaction, and put back on any failure. If it
+ * cannot be put back, the job is not started: whatever sits at the app path is not the app that was trusted.
  */
-function swapAndReload(c, next, restore, log) {
+function swapAndReload(c, next, restore, log, bundle) {
   const mode = lstatSync(c.plist).mode & 0o777;
   const previous = readFileSync(restore);
   const nextBytes = readFileSync(next);
@@ -302,9 +347,17 @@ function swapAndReload(c, next, restore, log) {
   let published = false;
   try {
     if (wasLoaded) bootout(c);
-    placePlist(c, nextBytes, mode, previous);
-    published = true;
-    if (!wasLoaded) { log(`${c.job.label} was not loaded; plist replaced, left unloaded`); return; }
+    // The plist goes first: a newer file found here stops the run before the app is touched. With a bundle, equal
+    // bytes (a reprogram) are checked, not rewritten.
+    if (!bundle || !nextBytes.equals(previous)) { placePlist(c, nextBytes, mode, previous); published = true; }
+    else if (!readFileSync(c.plist).equals(previous)) throw conflict(`${c.plist} changed during this run; the newer file was left in place`);
+    if (bundle) {
+      bundle.publish();
+      // Last look before the job starts (or is left as it is): a writer during the exchange must not decide what runs.
+      if (!readFileSync(c.plist).equals(nextBytes)) throw Error(`${c.plist} changed while the app was exchanged`);
+      bundle.checkProgram();
+    }
+    if (!wasLoaded) { log(`${c.job.label} was not loaded; ${bundle ? 'app' : 'plist'} replaced, left unloaded`); return; }
     if (!bootstrap(c)) throw Error(`bootstrap failed for ${c.job.label}`);
     if (!loaded(c)) throw Error(`${c.job.label} bootstrapped but is not listed`);
   } catch (primary) {
@@ -322,18 +375,71 @@ function swapAndReload(c, next, restore, log) {
         if (state === true) step('unload', () => waitGone(c));
       }
     }
+    if (bundle) step('restore app', () => bundle.restore());
+    const stuck = bundle?.displaced()
+      ? `the job was not started again: ${c.job.label} ${serviceState(c)}; ${bundle.whereabouts()}; recover with: node '${fileURLToPath(import.meta.url)}' ${c.job.label} --rollback --host ${c.host}` : undefined;
     const installed = step('read', () => readFileSync(c.plist));
     if (installed && !installed.equals(published ? nextBytes : previous)) {
-      throw report(`conflict: ${c.plist} changed during this run; the newer file was left in place; previous definition kept at ${restore}`);
+      throw report(`conflict: ${c.plist} changed during this run; the newer file was left in place; previous definition kept at ${restore}${stuck ? `; ${stuck}` : bundle ? `; previous app restored; ${c.job.label} ${serviceState(c)}` : ''}`);
     }
     if (installed && published) step('restore', () => placePlist(c, previous, mode, nextBytes));
+    if (stuck) throw report(stuck);
     if (wasLoaded) {
       step('bootstrap', () => { if (!bootstrap(c)) throw Error('the restored plist did not bootstrap'); });
       step('verify', () => { if (!loaded(c)) throw Error('the restored job is not listed'); });
     }
-    if (!problems.length) throw report(`previous definition restored${wasLoaded ? ' and reloaded' : ''} (backup kept at ${restore})`);
+    if (!problems.length) throw report(`previous ${bundle ? 'app and ' : ''}definition restored${wasLoaded ? ' and reloaded' : bundle ? '; the job was not loaded and stays unloaded' : ''} (backup kept at ${restore})`);
     throw report(`backup kept at ${restore}`);
   }
+}
+
+/**
+ * Exchange the bundle at `app` for the checked one at `staged` (same volume) by rename, for swapAndReload. The old
+ * bundle waits beside `staged` until the job is back, so restoring it is a rename too. The two renames are not one
+ * atomic step: a crash between them leaves no app, and --rollback recovers from the archive saved before the swap.
+ */
+function bundleSwap(c, app, staged) {
+  const held = path.join(path.dirname(staged), 'previous');
+  let holding = false;
+  let placed = false;
+  return {
+    publish() {
+      if (lstatOrUndefined(app)) { renameSync(app, held); holding = true; }
+      renameSync(staged, app); placed = true;
+      if (!verifiedJobApp(app, c.id, c.host)) throw Error(`${app} does not verify after the swap`);
+      command(c.lsregister, ['-f', app]);
+    },
+    /** The target was checked before the exchange, but it is a path: it may lead somewhere else by now. */
+    checkProgram() {
+      const why = whyNotStartable(c, readAppInfo(app).program, [app, held]);
+      if (why) throw Error(`the program changed while the app was exchanged: ${why}`);
+    },
+    restore() {
+      if (placed) { renameSync(app, staged); placed = false; }
+      if (holding) { renameSync(held, app); holding = false; command(c.lsregister, ['-f', app]); }
+    },
+    /** After restore(): the app path does not hold what it held before the swap. */
+    displaced: () => placed || holding,
+    whereabouts: () => holding ? `the previous app is at ${held}` : `there was no previous app; ${app} is the one this run placed`,
+  };
+}
+/** Swap app and plist together, then drop the staging folder, unless a failed restore left the old app in it. */
+function swapBundleAndReload(c, { app, staged, next, restore }, log) {
+  const swap = bundleSwap(c, app, staged);
+  try { swapAndReload(c, next, restore, log, swap); }
+  catch (error) { throw swap.displaced() ? Object.assign(error, { keepStaging: true }) : error; }
+}
+/** Run `work`, then remove its staging folder. A failed removal is reported, not raised: the job's state is settled. */
+function withStaging(dir, log, work) {
+  const drop = () => { try { removeTree(dir); } catch (error) { log(`WARNING: could not remove ${dir} (${error.message}); remove it by hand`); } };
+  let result;
+  try { result = work(); } catch (error) { if (!error.keepStaging) drop(); throw error; }
+  drop();
+  return result;
+}
+function archiveApp(app, target) {
+  command('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, target]);
+  if (!lstatSync(target).size) throw Error(`archive ${target} is empty; ${app} left in place`);
 }
 
 export function iconFile(c) {
@@ -355,6 +461,13 @@ export function builderArgs(c, program) {
   return ['--label', c.job.label, '--name', c.job.name, '--program', program, '--out', c.appsDir, ...(c.job.interpreter ? ['--allow-interpreter'] : [])];
 }
 
+/** Build and sign this job's app for `program` in `out`; the builder refuses to replace an existing bundle. */
+function buildApp(c, program, icon, options, out = c.appsDir) {
+  mkdirSync(out, { recursive: true });
+  const sign = options['adhoc-for-test'] ? ['--adhoc-for-test'] : ['--sign', options.sign ?? c.manifest.signingIdentity];
+  return buildJobApp([...builderArgs({ ...c, appsDir: out }, program), ...(icon ? ['--icon', icon] : []), ...sign]).trim();
+}
+
 export const registerApp = c => command(c.lsregister, ['-f', c.app]);
 
 export function adopt(c, options, log = console.log) {
@@ -374,11 +487,7 @@ function adoptLocked(c, options, log) {
     log(`dry run: would ${plan.state === 'build' ? `build and sign (${options['adhoc-for-test'] ? 'ad-hoc' : identity}), ` : ''}register with Launch Services, back up the plist under ${c.backupsDir}, write the patch and reload`);
     return plan;
   }
-  if (plan.state === 'build') {
-    mkdirSync(c.appsDir, { recursive: true });
-    const sign = options['adhoc-for-test'] ? ['--adhoc-for-test'] : ['--sign', identity];
-    log(buildJobApp([...builderArgs(c, plan.program), ...(icon ? ['--icon', icon] : []), ...sign]).trim());
-  }
+  if (plan.state === 'build') log(buildApp(c, plan.program, icon, options));
   registerApp(c);
   const start = readFileSync(c.plist);
   const patched = buildJobApp([...builderArgs(c, plan.program), '--plist-patch', c.plist]);
@@ -464,8 +573,7 @@ function retire(c, app, log, checkLoaded) {
   assertNoSymlinks(c.home, c.retiredDir);
   mkdirSync(c.retiredDir, { recursive: true, mode: 0o700 });
   const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}.${randomBytes(3).toString('hex')}${RETIRED}`);
-  command('/usr/bin/ditto', ['-c', '-k', '--keepParent', app, target]);
-  if (!lstatSync(target).size) throw Error(`archive ${target} is empty; ${app} left in place`);
+  archiveApp(app, target);
   assertRemovableBundle(c, app);
   checkLoaded?.();
   const after = lstatSync(app);
@@ -570,11 +678,7 @@ function relocateLocked(c, options, log) {
   if (state !== 'already-relocated') log(`ProgramArguments[0]: ${argv0} -> ${c.launcher}`);
   log(`retire: ${strays.length ? strays.join(', ') : 'nothing'}`);
   if (options['dry-run']) { log('dry run: would build, register, back up, re-point, reload and retire'); return state; }
-  if (state === 'build') {
-    mkdirSync(c.appsDir, { recursive: true });
-    const sign = options['adhoc-for-test'] ? ['--adhoc-for-test'] : ['--sign', options.sign ?? c.manifest.signingIdentity];
-    log(buildJobApp([...builderArgs(c, program), ...(icon ? ['--icon', icon] : []), ...sign]).trim());
-  }
+  if (state === 'build') log(buildApp(c, program, icon, options));
   registerApp(c);
   if (state !== 'already-relocated') {
     const start = readFileSync(c.plist);
@@ -594,49 +698,161 @@ function relocateLocked(c, options, log) {
   return state;
 }
 
-/** Restore the newest backup; the replaced plist is kept beside it, never deleted. */
+/**
+ * Why this job's app must not start `program`, or undefined if it may: it has to be an existing executable file,
+ * outside the jobs app folders, and not the launcher of any of `apps` (this job's bundles; a missing one is skipped).
+ * The one rule for a new target, an archived one, and either of them again right before the job starts.
+ */
+function whyNotStartable(c, program, apps) {
+  if (!isExecutableFile(program)) return `${program} is not an existing executable file on this host`;
+  const real = realpathSync(program);
+  const folders = [c.appsDir, ...c.formerAppsDirs].flatMap(dir => [dir, canonical(dir)]).map(dir => dir.toLowerCase() + path.sep);
+  if ([program, real].some(file => folders.some(dir => file.toLowerCase().startsWith(dir)))) return `${program} is inside a jobs app folder (a launcher would start a launcher)`;
+  // A hard link has neither the launcher's path nor a symlink to follow: only the file itself gives it away.
+  const target = lstatSync(real, { bigint: true });
+  for (const app of apps) {
+    const launcher = lstatSync(path.join(app, LAUNCHER_TAIL.slice(1)), { bigint: true, throwIfNoEntry: false });
+    if (launcher && target.dev === launcher.dev && target.ino === launcher.ino) return `${program} is a hard link to this job's own launcher`;
+  }
+  return undefined;
+}
+function assertReprogramTarget(c, program) {
+  // The builder records path.resolve(program): anything it would respell is refused, so the record is the path given.
+  if (!path.isAbsolute(program) || path.resolve(program) !== program || /[\x00-\x1f]/.test(program)) throw Error(`--reprogram needs a plain absolute path (no .., no // or trailing slash, no control characters): ${program}`);
+  const why = whyNotStartable(c, program, [c.app]);
+  if (why) throw Error(`${why}; nothing changed`);
+}
+/**
+ * Change the program an adopted job's app starts. The program is compiled into the signed launcher, so this builds a
+ * new app beside the old one and exchanges them in swapAndReload's transaction. The launcher path stays the same, so
+ * the plist is not rewritten at all.
+ */
+export function reprogram(c, options, log = console.log) {
+  return options['dry-run'] ? reprogramLocked(c, options, log) : withLock(c, () => reprogramLocked(c, options, log));
+}
+function reprogramLocked(c, options, log) {
+  const next = options.reprogram;
+  // planAdoption verifies the installed app (signature, identifier, name, host, association) before calling it adopted.
+  const plan = planAdoption(c);
+  if (plan.state !== 'already-adopted') throw Error(`${c.job.label} does not start its own job app (${plan.current.args[0]}); adopt it first; nothing changed`);
+  assertNoSymlinks(c.home, c.app);
+  if (!verifiedJobApp(c.app, c.id, c.host)) throw Error(`${c.app} is not a complete, signed job app ${c.id}; nothing changed`);
+  assertReprogramTarget(c, next);
+  log(`reprogram ${c.job.label}  host: ${c.host}  app: ${c.app}`);
+  log(`old program: ${plan.program}`);
+  log(`new program: ${next}`);
+  if (plan.program === next) { log('the app already records this program; nothing to do, no restart'); return 'unchanged'; }
+  const icon = iconFile(c);
+  if (options['dry-run']) {
+    log(`restart: ${loaded(c) ? 'yes, the job is loaded and would be reloaded' : 'no, the job is not loaded and would stay unloaded'}`);
+    log('dry run: would build and sign the new app, archive the old one, exchange them and leave the plist as it is; nothing was written');
+    return 'planned';
+  }
+  const staging = path.join(c.appsDir, `.reprogram-${randomBytes(4).toString('hex')}`);
+  mkdirSync(staging, { mode: 0o700 });
+  withStaging(staging, log, () => {
+    buildApp(c, next, icon, options, staging);
+    const staged = path.join(staging, path.basename(c.app));
+    const built = verifiedJobApp(staged, c.id, c.host) ? readAppInfo(staged) : undefined;
+    if (built?.program !== next || built.name !== c.job.name) throw Error(`the new app for ${c.job.label} does not verify; nothing changed`);
+    // The bytes planAdoption validated, not a new read: an edit made during the build is a conflict, not the new truth.
+    const pending = savePending(c, plan.current.bytes);
+    try { swapBundleAndReload(c, { app: c.app, staged, next: pending, restore: pending }, log); }
+    catch (error) {
+      if (error.keepStaging) throw error; // The old app is not back: the pending pair is what --rollback recovers from.
+      const failed = settledName(pending, 'failed');
+      try { renameSync(pending, failed); } catch (problem) { throw Error(`${error.message}; could not set ${pending} aside (${problem.message}): move it away before the next --rollback`); }
+      throw Error(error.message.replaceAll(pending, failed));
+    }
+    const backup = settledName(pending, 'backup');
+    try { renameSync(pending, backup); log(`backup: ${backup} and ${appArchive(backup)}`); }
+    catch (error) { log(`WARNING: could not rename ${pending} (${error.message}); --rollback still uses it, as an interrupted run`); }
+  });
+  log(`reprogrammed ${c.job.label}: ${plan.program} -> ${next}`);
+  return 'reprogrammed';
+}
+
+/**
+ * Restore the newest backup; the replaced plist is kept beside it, never deleted. A backup made by --reprogram also
+ * restores its archived app, and the replaced app is archived beside the replaced plist. A pending pair that is newer
+ * than every backup means a --reprogram was cut short: it is restored once, then removed (see savePending).
+ */
 export function rollback(c, options, log = console.log) {
   return options['dry-run'] ? rollbackLocked(c, options, log) : withLock(c, () => rollbackLocked(c, options, log));
 }
 function rollbackLocked(c, options, log) {
   const prefix = `${c.job.label}.`;
-  const backups = existsSync(c.backupsDir) ? readdirSync(c.backupsDir).filter(f => f.startsWith(prefix) && f.endsWith('.backup.plist')).sort() : [];
+  const backups = existsSync(c.backupsDir) ? readdirSync(c.backupsDir).filter(f => f.startsWith(prefix) && (f.endsWith('.backup.plist') || f.endsWith(PENDING))).sort() : [];
   if (!backups.length) throw Error(`no backup for ${c.job.label} in ${c.backupsDir}`);
   const newest = path.join(c.backupsDir, backups.at(-1));
   if (readJob(newest).label !== c.job.label) throw Error(`${newest} is not a ${c.job.label} plist`);
   command('/usr/bin/plutil', ['-lint', newest]);
   // Same guard as adoption: a regular plist for this label, no Program/BundleProgram override.
-  if (readJob(c.plist).label !== c.job.label) throw Error(`${c.plist}: Label is not ${c.job.label}`);
+  const current = readJob(c.plist);
+  if (current.label !== c.job.label) throw Error(`${c.plist}: Label is not ${c.job.label}`);
   log(`rollback ${c.job.label}: restore ${newest}`);
+  const interrupted = newest.endsWith(PENDING);
+  if (interrupted) log('a --reprogram did not finish; this restores the app and plist it had saved. To go back further, run --rollback again afterwards');
   // The restored definition must have a working program BEFORE any plist change. After --relocate the backup points
   // at the old app, which was retired (or, if its removal failed midway, left partial): restore it from its archive
   // through a staging copy that is verified before it replaces anything or the archive is discarded (Codex r1).
   const target = readJob(newest).args[0];
   const oldApp = target.endsWith(LAUNCHER_TAIL) ? target.slice(0, -LAUNCHER_TAIL.length) : undefined;
   let restore;
+  // A --reprogram backup restores its own archived app even though the app in place is intact: same path, other program.
+  const reprogrammed = Boolean(oldApp) && (interrupted || newest.endsWith('.reprogram.backup.plist'));
   // An intact old app built for another host is refused outright (never moved aside or replaced from an archive).
   if (oldApp && verifiedJobApp(oldApp, c.id)) assertHostFits(c, oldApp);
-  if (oldApp && !verifiedJobApp(oldApp, c.id)) {
+  if (oldApp && (reprogrammed || !verifiedJobApp(oldApp, c.id))) {
     if (![...c.formerAppsDirs, c.appsDir].includes(path.dirname(oldApp))) throw Error(`${newest} runs ${oldApp}, outside the apps folders; not restoring it`);
-    const archive = existsSync(c.retiredDir)
-      ? readdirSync(c.retiredDir).filter(f => f.startsWith(`${path.basename(oldApp, '.app')}.`) && f.endsWith(RETIRED)).sort().at(-1) : undefined;
-    if (!archive) throw Error(`${newest} runs ${oldApp}, which is ${lstatOrUndefined(oldApp) ? 'incomplete' : 'gone'} and has no archive in ${c.retiredDir}; nothing changed`);
-    restore = { archive: path.join(c.retiredDir, archive), partial: Boolean(lstatOrUndefined(oldApp)) };
+    if (reprogrammed) {
+      assertNoSymlinks(c.home, oldApp);
+      if (!existsSync(appArchive(newest))) throw Error(`${newest} was saved by --reprogram but its app archive ${appArchive(newest)} is missing; nothing changed`);
+      restore = { archive: appArchive(newest), scratchIn: c.appsDir };
+    } else {
+      const archive = existsSync(c.retiredDir)
+        ? readdirSync(c.retiredDir).filter(f => f.startsWith(`${path.basename(oldApp, '.app')}.`) && f.endsWith(RETIRED)).sort().at(-1) : undefined;
+      if (!archive) throw Error(`${newest} runs ${oldApp}, which is ${lstatOrUndefined(oldApp) ? 'incomplete' : 'gone'} and has no archive in ${c.retiredDir}; nothing changed`);
+      restore = { archive: path.join(c.retiredDir, archive), scratchIn: c.retiredDir, partial: Boolean(lstatOrUndefined(oldApp)) };
+    }
     log(`restore app: ${restore.archive} -> ${oldApp}${restore.partial ? ' (the incomplete copy is moved aside first)' : ''}`);
     // Verify the archived copy (signature, id and target host) while planning, in a private scratch folder, so a dry
     // run refuses exactly as the real run does (Codex r2 of #1450). A refusal or a dry run removes the scratch copy.
-    restore.staging = path.join(c.retiredDir, `.restore-${randomBytes(4).toString('hex')}`);
+    restore.staging = path.join(restore.scratchIn, `.restore-${randomBytes(4).toString('hex')}`);
     mkdirSync(restore.staging, { mode: 0o700 });
+    const archived = path.join(restore.staging, path.basename(oldApp));
     const fits = (() => {
-      try { command('/usr/bin/ditto', ['-x', '-k', restore.archive, restore.staging]); return verifiedJobApp(path.join(restore.staging, path.basename(oldApp)), c.id, c.host); }
+      try { command('/usr/bin/ditto', ['-x', '-k', restore.archive, restore.staging]); return verifiedJobApp(archived, c.id, c.host); }
       catch { return false; }
     })();
-    if (!fits || options['dry-run']) removeTree(restore.staging);
+    const program = fits ? readAppInfo(archived).program : undefined;
+    const why = reprogrammed && fits ? whyNotStartable(c, program, [oldApp, archived]) : undefined;
+    if (!fits || why || options['dry-run']) removeTree(restore.staging);
     if (!fits) throw Error(`${restore.archive} does not hold a complete, signed ${c.id} for host ${c.host}; nothing changed`);
+    if (why) throw Error(`the app in ${restore.archive} must not be started: ${why}; nothing changed`);
+    if (reprogrammed) log(`program: ${verifiedJobApp(oldApp, c.id) ? readAppInfo(oldApp).program : 'none (the app is missing or incomplete)'} -> ${program}`);
   } else if (!oldApp) {
     try { accessSync(target, constants.X_OK); } catch { throw Error(`${newest} runs ${target}, which is not an executable file; nothing changed`); }
   }
-  if (options['dry-run']) { log('dry run: would save the current plist, restore that backup and reload'); return newest; }
+  if (options['dry-run']) { log(`dry run: would save the current plist${reprogrammed ? ' and app' : ''}, restore that backup and reload`); return newest; }
+  if (reprogrammed) {
+    withStaging(restore.staging, log, () => {
+      const replaced = saveCopy(c, 'replaced', current.bytes);
+      const hasApp = Boolean(lstatOrUndefined(oldApp));
+      if (hasApp) archiveApp(oldApp, appArchive(replaced));
+      log(hasApp ? `current plist and app kept at ${replaced} and ${appArchive(replaced)}` : `current plist kept at ${replaced}; there was no app to keep`);
+      swapBundleAndReload(c, { app: oldApp, staged: path.join(restore.staging, path.basename(oldApp)), next: newest, restore: replaced }, log);
+      if (interrupted) {
+        try { unlinkSync(newest); unlinkSync(appArchive(newest)); }
+        catch (error) { log(`WARNING: could not remove ${newest} and its archive (${error.message}); remove them by hand`); }
+      }
+    });
+    log(`rolled back ${c.job.label}`);
+    // Rollback keeps the load state it finds. After a crash or a failed restore that is "not loaded".
+    const state = serviceState(c);
+    log(`${c.job.label} ${state}${state === 'is loaded' ? '' : `; to start it: launchctl bootstrap ${c.domain} '${c.plist}'`}`);
+    return newest;
+  }
   if (restore) {
     const { staging } = restore;
     const staged = path.join(staging, path.basename(oldApp));
@@ -661,6 +877,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.platform !== 'darwin') throw Error('macOS required');
     const options = parse(process.argv.slice(2));
     const c = context(options);
-    (options.retire ? retireJob : options.rollback ? rollback : options.relocate ? relocate : adopt)(c, options);
+    (options.retire ? retireJob : options.rollback ? rollback : options.relocate ? relocate : options.reprogram ? reprogram : adopt)(c, options);
   } catch (error) { console.error(`adopt-job-app: ${error.message}`); process.exitCode = 1; }
 }
