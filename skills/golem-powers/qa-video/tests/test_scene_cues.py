@@ -9,13 +9,14 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
 SCENE = SCRIPTS / 'scene-cues.sh'
 STILL = 'color=white:s=360x640:r=30:d=2'
+CHILD_ENV = {'PATH': os.environ['PATH']}
 
 
 def clip(work, graph, crf=18):
     video = work / 'screen recording.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', graph,
                     '-fps_mode', 'vfr', '-c:v', 'libx264', '-preset', 'ultrafast',
-                    '-g', '15', '-crf', str(crf), str(video)], check=True)
+                    '-g', '15', '-crf', str(crf), str(video)], check=True, env=CHILD_ENV)
     return video
 
 
@@ -23,14 +24,15 @@ def scores(video):
     log = subprocess.check_output([
         'ffmpeg', '-v', 'error', '-nostdin', '-i', str(video), '-vf',
         "select='gte(scene,0)',metadata=print:key=lavfi.scene_score:file=-", '-f', 'null', '-',
-    ], text=True)
+    ], text=True, env=CHILD_ENV)
     values = [float(s) for s in re.findall(r'lavfi.scene_score=(\S+)', log)]
     print(f'{len(values)} frames, peak adjacent scene score {max(values):.6f}')
     return values
 
 
 def detect(video, *args, empty=False):
-    result = subprocess.run([str(SCENE), str(video), *args], check=True, capture_output=True, text=True)
+    result = subprocess.run([str(SCENE), str(video), *args], check=True, capture_output=True,
+                            text=True, env=CHILD_ENV)
     rows = result.stdout.splitlines()
     print('scene rows:', rows)
     if empty:
@@ -109,13 +111,38 @@ def draw_page(page, size, ink, paper):
              "geq=lum='if(lt(mod(Y,36),12)*lt(mod(X*7+floor(Y/36)*131,97),70)"
              f"*lt(X,300+mod(floor(Y/36)*211,800)),{ink},{paper})'")
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', graph,
-                    '-frames:v', '1', str(page)], check=True)
+                    '-frames:v', '1', str(page)], check=True, env=CHILD_ENV)
     return page
 
 
 @pytest.fixture(scope='module')
 def text_page(tmp_path_factory):
     return draw_page(tmp_path_factory.mktemp('page') / 'text.png', '720x450', 90, 245)
+
+
+@pytest.fixture(scope='module')
+def phone_page(tmp_path_factory):
+    return draw_page(tmp_path_factory.mktemp('phone') / 'text.png', '720x4300', 60, 250)
+
+
+@pytest.mark.parametrize('effect,expected', [
+    ("crop=720:1280:0:'15*clip(t-0.5,0,3)'", [(0.5, 3.5)]),
+    ("crop=720:1280:0:'20*(clip(t-0.5,0,1.5)+clip(t-2.5,0,1.5))'", [(0.5, 2), (2.5, 4)]),
+    ("split[a][b];[a]crop=720:1280:0:0[x];[b]crop=720:1280:0:3000[y];"
+     "[x][y]xfade=transition=fade:duration=1.5:offset=1", [(1, 2.5)]),
+    ("crop=720:1280:0:0,fade=out:st=1:d=1", [(1, 2)]),
+], ids=['slow-scroll', 'half-second-pause', 'page-dissolve', 'dim-screen'])
+def test_gradual_change(tmp_path, phone_page, effect, expected):
+    video = tmp_path / 'phone.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(phone_page),
+                    '-t', '4.5', '-filter_complex', effect + ',format=yuv420p',
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', str(video)],
+                   check=True, env=CHILD_ENV)
+    rows = detect(video)
+    assert len(rows) == len(expected)
+    for row, bounds in zip(rows, expected):
+        assert row == pytest.approx(bounds, abs=0.25)
+    assert detect(video, '1', empty=True) == []
 
 
 @pytest.mark.parametrize('ink', [45, 52, 70])
@@ -125,7 +152,7 @@ def test_cut_between_similar_dark_pages(tmp_path, ink):
     subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(page),
                     '-t', '3', '-vf', "crop=720:450:0:'1800*gte(n,45)',format=yuv420p",
                     '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', '-crf', '23',
-                    str(video)], check=True)
+                    str(video)], check=True, env=CHILD_ENV)
     assert scores(video)[45] > 0.02
     assert detect(video) == [(1.5, 1.5)]
 
@@ -139,7 +166,7 @@ def test_low_bitrate_still(tmp_path, size, rate, bitrate, ink, paper):
     video = tmp_path / 'still.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', str(rate), '-i', str(page),
                     '-t', '2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'veryfast',
-                    '-threads', '2', '-g', str(rate), '-b:v', bitrate, str(video)], check=True)
+                    '-threads', '2', '-g', str(rate), '-b:v', bitrate, str(video)], check=True, env=CHILD_ENV)
     assert detect(video, empty=True) == []
 
 
@@ -147,7 +174,8 @@ def test_badge_on_a_busy_page(tmp_path, text_page):
     video = tmp_path / 'badge.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(text_page),
                     '-t', '3', '-vf', "format=yuv420p,drawbox=x=640:y=20:w=30:h=30:c=red:t=fill:enable='gte(n,45)'",
-                    '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', str(video)], check=True)
+                    '-c:v', 'libx264', '-preset', 'veryfast', '-threads', '2', str(video)],
+                   check=True, env=CHILD_ENV)
     assert detect(video) == [(1.5, 1.5)]
 
 
@@ -165,7 +193,8 @@ def test_compression_pulses_on_still_text(tmp_path, text_page, codec, crf, gop, 
         options += ['-x265-params', 'pools=2:log-level=error']
     subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(text_page),
                     '-t', '6' if preset == 'medium' else '4', '-pix_fmt', 'yuv420p', '-c:v', codec,
-                    '-preset', preset, '-crf', str(crf), '-g', str(gop), *options, str(video)], check=True)
+                    '-preset', preset, '-crf', str(crf), '-g', str(gop), *options, str(video)],
+                   check=True, env=CHILD_ENV)
     assert max(scores(video)[gop::gop]) > 0
     assert detect(video, empty=True) == []
 
@@ -175,7 +204,7 @@ def test_small_real_cut_on_a_keyframe(tmp_path, text_page):
     subprocess.run(['ffmpeg', '-v', 'error', '-loop', '1', '-framerate', '30', '-i', str(text_page),
                     '-t', '2', '-vf', "drawbox=x=50:y=200:w=96:h=80:c=black:t=fill:enable='gte(n,30)'",
                     '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-g', '30', '-sc_threshold', '0',
-                    '-crf', '28', str(video)], check=True)
+                    '-crf', '28', str(video)], check=True, env=CHILD_ENV)
     assert scores(video)[30] > 0.02
     assert detect(video) == [(1.0, 1.0)]
 
@@ -185,15 +214,16 @@ def test_cut_keeps_native_pts_and_threshold(tmp_path, color):
     video = clip(tmp_path, STILL + f",drawbox=w=iw:h=ih:c={color}:t=fill:enable='gte(n,31)'")
     assert detect(video) == [(1.033, 1.033)]
     assert detect(video, '1', empty=True) == []
-    assert subprocess.run([str(SCENE), str(video), 'bad']).returncode == 2
+    assert subprocess.run([str(SCENE), str(video), 'bad'], env=CHILD_ENV).returncode == 2
 
 
 @pytest.mark.parametrize('moving', [False, True])
 def test_scene_log_appends_to_dense_cues(tmp_path, moving):
     video = clip(tmp_path, swipe(60, 0.4, back=True) if moving else STILL)
     run = tmp_path / 'run'
+    env = {**CHILD_ENV, 'HOME': str(tmp_path), 'TOKENLAYER_BIN': os.environ['TOKENLAYER_BIN']}
     subprocess.run(['bash', str(SCRIPTS/'run-step.sh'), str(run), 'scene', '--', 'bash',
-                    str(SCENE), str(video)], check=True, env={**os.environ, 'RUN_STEP_FOREGROUND': '1'})
+                    str(SCENE), str(video)], check=True, env={**env, 'RUN_STEP_FOREGROUND': '1'})
     assert (run/'logs/scene.exit').read_text().strip() == '0'
     log = (run/'logs/scene.log').read_text()
     cues = run/'cues.tsv'
@@ -205,10 +235,10 @@ def test_scene_log_appends_to_dense_cues(tmp_path, moving):
     with cues.open('a') as out:
         out.write(log)
     for script in ('must-read.py', 'narration-evidence.py'):
-        subprocess.run(['python3', str(SCRIPTS/script), 'plan', str(run)], check=True)
+        subprocess.run(['python3', str(SCRIPTS/script), 'plan', str(run)], check=True, env=env)
     dense = run / 'dense'
     subprocess.run(['bash', str(SCRIPTS/'dense-windows.sh'), str(video), str(cues), str(dense)],
-                   check=True, env={**os.environ, 'DENSE_LOCK_DIR': str(tmp_path/'slots')})
+                   check=True, env={**env, 'DENSE_LOCK_DIR': str(tmp_path/'slots')})
     windows = (dense/'.windows.tsv').read_text().splitlines()
     assert windows == ['0.000\t2.000\t' + ('scene' if moving else 'manual')]
     assert (dense/'frames.tsv').stat().st_size > 0
