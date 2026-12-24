@@ -101,6 +101,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 | `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
 | `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
+| `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -834,6 +835,52 @@ refused. The receipts, ruling file and pack manifest also join the manifest-conf
 One manifest can hold all of a job's copies, but not a staged `verified-archive` row that
 still needs them.
 
+## `moved-aside-app`
+
+Each VoiceBar update moves stray copies of the app into
+`~/.voicelayer/voicebar-dedupe-backup/<YYYYMMDD-HHMMSS>/bundles/`, and nothing empties that folder. One row clears one
+copy. It never touches anything else there: the stamp folder's plist and `LaunchAgents` backups stay, and so does an
+emptied `bundles` folder.
+
+```json
+[{
+  "kind": "moved-aside-app",
+  "path": "/Users/<you>/.voicelayer/voicebar-dedupe-backup/20260105-093000/bundles/_work_dist_VoiceBar.app",
+  "release": {"repo": "EtanHey/voicelayer", "tag": "v2.2.41", "asset": "VoiceBar.zip"},
+  "reason": "An update set this copy aside",
+  "authority": "Example owner decision, row 3"
+}]
+```
+
+`release` is optional; without it a copy can only go by age. Every copy must pass these:
+
+- **The path** is one `.app` folder directly inside that `bundles` folder, and the stamp folder's name is a real time.
+- **The signature** passes `codesign --verify --deep --strict`, was made with a certificate Apple issued, and is for
+  VoiceBar's bundle id, `com.voicelayer.voicebar`, which `Info.plist` must also name. An ad-hoc or broken signature
+  refuses.
+- **The tree** holds only folders, files and symlinks of the current user, with no Git metadata, no hard link and no
+  symlink that leaves the bundle or leads nowhere.
+- **Nothing uses it**: no file open under it and no process running from it.
+
+Then one of two rules lets it go, and the verdict says which:
+
+- **It equals a published release.** This is the `app-bundle-with-release` proof: same tag rule, same download, same
+  byte-for-byte comparison. Such a copy may go at once.
+- **It was moved in more than 7 full days ago.** Two times are read: the stamp folder's name (local time) and the change
+  time of the bundle's own folder, which a move sets. The younger one decides. When a release was named and its proof
+  failed, the verdict gives that reason too. On this route every file must be on the signature's own file list
+  (`Contents/_CodeSignature/CodeResources`). Besides those, only the main executable, `Info.plist`, the list itself and
+  Apple's notarization ticket are accepted. A recording, a database or any other extra file at any depth refuses the
+  copy, and so does Finder's `.DS_Store`.
+
+If either time is in the future, the copy is refused, whatever the release proof says.
+
+The deny lists do not apply to this kind. The update names a copy after the path it came from, so a copy from a
+`backups` folder carries that word. Inside, each file is on the signature's list or in the release.
+
+Apply repeats all of this. Right before the removal, every entry must still have the change time it had before apply's
+proofs were read, so an edit that puts the old time stamp back is caught, and the process list is read once more.
+
 ## `ruled-folder`
 
 Set `ruling_file` to the absolute path of a regular file outside all removal targets, as
@@ -1100,7 +1147,8 @@ refusals below still apply.
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
-  [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content):
+  [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
+  [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
@@ -1341,8 +1389,9 @@ checked tree can also make the run stop partway, leaving the rest of the checked
 place. Run it after producers have stopped (quit the app first). The last questions before a
 removal (the ruling, the receipts, Git, the listing) are quick, and each is asked once, one after
 the other. A change made after its question and before the removal is not seen. Network access to GitHub (`gh`, logged in) is
-needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
-elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
+needed for `app-bundle-with-release`, `release-asset-copy` and the release rule of `moved-aside-app`. `moved-aside-app`
+needs macOS (`codesign` and `libproc`) and, like the other kinds, does not compare extended attributes.
+`unreleased-bundle` needs macOS (`osascript` and `libproc`); elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
 cannot prove a bundle's files were not edited after the build. The path-file and package-file exceptions read
