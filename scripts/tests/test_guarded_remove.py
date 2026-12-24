@@ -120,7 +120,8 @@ class GuardedRemoveTests(unittest.TestCase):
         row.update(extra)
         return row
 
-    def build_output(self, rel='proj/node_modules'):
+    def build_output(self, rel='proj/dist'):
+        # Not node_modules: a node_modules row must also prove its checkout (test_node_modules_*).
         path = self.home / rel
         path.mkdir(parents=True)
         (path / 'pkg.js').write_text('rebuild me')
@@ -1062,11 +1063,11 @@ class GuardedRemoveTests(unittest.TestCase):
         staged copy of rel with same-length bytes."""
         real, calls = self.module.remove_entry, []
 
-        def wrapped(*args):
+        def wrapped(*args, **kwargs):
             calls.append(args)
             if len(calls) == on_call:
                 (self.stage / rel).write_bytes(data)
-            return real(*args)
+            return real(*args, **kwargs)
         return mock.patch.object(self.module, 'remove_entry', wrapped)
 
     def test_staged_copy_rewritten_before_unlink_refuses(self):
@@ -4828,7 +4829,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('missing reason', dict(self.entry(target), reason=''), "'reason'"),
             ('wrong build name', self.entry(self.home / 'proj/src', 'build-output'), 'not in scripts/lib'),
             ('cache not listed', self.entry(self.home / 'Library/Caches/Other', 'cache'), 'closed cache list'),
-            ('missing path', self.entry(self.home / 'proj/dist'), 'does not exist'),
+            ('missing path', self.entry(self.home / 'proj/gone/dist'), 'does not exist'),
         ]
         for label, entry, needle in cases:
             with self.subTest(label):
@@ -4858,7 +4859,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         ]
         for index, (label, rel, needle) in enumerate(cases):
             with self.subTest(label):
-                target = self.build_output(f'c{index}/node_modules')
+                target = self.build_output(f'c{index}/dist')
                 path = target / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if rel.endswith('/.git'):
@@ -4880,7 +4881,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.run_tool([self.entry(parent), self.entry(child)])
         self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
         self.assertIn('nests inside another entry', result.stdout)
-        other = self.build_output()
+        other = self.build_output('other/dist')
         result = self.run_tool([self.entry(other), self.entry(other)])
         self.assertIn('duplicate entry', result.stdout)
 
@@ -5030,7 +5031,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(self.receipts()[-1]['verdict'], 'REFUSED')
 
     def test_change_before_delete_stops_at_first_failure(self):
-        first, second = self.build_output('a/node_modules'), self.build_output('b/node_modules')
+        first, second = self.build_output('a/dist'), self.build_output('b/dist')
         manifest = [self.entry(first), self.entry(second)]
         # lsof call 3 is entry 1's final busy check in apply (1 and 2 ran at apply start).
         tamper = self.unused_hook(3, lambda: (first / 'late.js').write_text('written right before deletion'))
@@ -5079,12 +5080,12 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
         def swap():
             (self.home / 'proj').rename(self.home / 'proj-moved')
-            (self.home / 'proj/node_modules').mkdir(parents=True)
-            (self.home / 'proj/node_modules/unpreviewed.db').write_text('irreplaceable fixture')
+            (self.home / 'proj/dist').mkdir(parents=True)
+            (self.home / 'proj/dist/unpreviewed.db').write_text('irreplaceable fixture')
         applied = self.apply_with([self.entry(target)], patches=[self.unused_hook(2, swap)])
         self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
-        self.assertTrue((self.home / 'proj-moved/node_modules/pkg.js').exists())
+        self.assertTrue((self.home / 'proj/dist/unpreviewed.db').exists())
+        self.assertTrue((self.home / 'proj-moved/dist/pkg.js').exists())
 
     def test_root_swapped_after_the_final_check_touches_only_the_checked_tree(self):
         # Injected at the very boundary: after confirm_root, before the first unlink.
@@ -5111,13 +5112,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         def confirm_then_swap(bound):
             real(bound)
             (self.home / 'proj').rename(self.home / 'proj-moved')
-            (self.home / 'proj/node_modules').mkdir(parents=True)
-            (self.home / 'proj/node_modules/unpreviewed.db').write_text('irreplaceable fixture')
+            (self.home / 'proj/dist').mkdir(parents=True)
+            (self.home / 'proj/dist/unpreviewed.db').write_text('irreplaceable fixture')
         patch = mock.patch.object(self.module, 'confirm_root', confirm_then_swap)
         applied = self.apply_with([self.entry(target)], patches=[patch])
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
-        self.assertFalse((self.home / 'proj-moved/node_modules').exists(), 'the checked inode is the one removed')
+        self.assertTrue((self.home / 'proj/dist/unpreviewed.db').exists())
+        self.assertFalse((self.home / 'proj-moved/dist').exists(), 'the checked inode is the one removed')
 
     # ------------------------------------------------------------ child-level binding (post-round-2)
     def after_final_check(self, action):
@@ -5293,7 +5294,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
     def test_preview_from_a_different_script_is_refused(self):
         for index, other in enumerate(('0' * 64, None)):
             with self.subTest(script_sha256=other):
-                target = self.build_output(f'proj{index}/node_modules')
+                target = self.build_output(f'proj{index}/dist')
                 manifest = [self.entry(target)]
                 preview_id = self.preview_id(self.run_tool(manifest))
                 applied = self.run_tool(manifest, '--apply', '--preview',
@@ -5363,7 +5364,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_refused_entries_are_skipped_on_apply_and_exit_1(self):
         good = self.build_output()
-        bad = self.build_output('other/node_modules')
+        bad = self.build_output('other/dist')
         (bad / 'db.sqlite').write_text('x')
         manifest = [self.entry(good), self.entry(bad)]
         preview = self.preview_id(self.run_tool(manifest))
@@ -6265,6 +6266,603 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         # trim-builds and worktree-archive read this list; worktree-archive's strict close would drop a listed
         # .build.noindex whole, evidence included. The remover keeps its own rule (docs/guarded-remove.md).
         self.assertNotIn('.build.noindex', self.module.BUILD_OUTPUT_NAMES)
+
+    # ------------------------------------------------------------ names judged by place (build-output, cache)
+    # Owner ruling, 23 Dec 2026: one file named like a secret refused ~60 approved folders. Each row below is a real
+    # refusal's shape with invented bytes; each twin must still refuse. All fixtures are synthetic.
+    KEY_PEM = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----\nMIIBfixture\n-----END ' + b'RSA PRIVATE' + b' KEY-----\n'
+    TOKEN = b'gh' + b'p_' + b'fixture0123456789abcdef'
+
+    @staticmethod
+    def der(tag, body):
+        size = len(body)
+        head = bytes([size]) if size < 0x80 else bytes([0x80 | 2]) + size.to_bytes(2, 'big')
+        return bytes([tag]) + head + body
+
+    def pem(self, der, label=b'CERTIFICATE'):
+        text = base64.b64encode(der)
+        lines = b'\n'.join(text[i:i + 64] for i in range(0, len(text), 64))
+        return b'-----BEGIN ' + label + b'-----\n' + lines + b'\n-----END ' + label + b'-----\n'
+
+    def certificate_der(self):
+        algorithm = self.der(0x30, self.der(0x06, b'\x2a\x86\x48\xce\x3d\x04\x03\x02'))
+        tbs = self.der(0x30, self.der(0xa0, self.der(0x02, b'\x02')) + self.der(0x02, b'\x01') + algorithm
+                       + self.der(0x30, b'') + self.der(0x30, b'') + self.der(0x30, b'') + self.der(0x30, b''))
+        return self.der(0x30, tbs + algorithm + self.der(0x03, b'\x00' + b'\x11' * 70))
+
+    def key_der(self):
+        """PKCS#8's shape: SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING }."""
+        return self.der(0x30, self.der(0x02, b'\x00') + self.der(0x30, self.der(0x06, b'\x2b\x65\x70'))
+                        + self.der(0x04, b'\x22' * 34))
+
+    def put_tree(self, root, files):
+        for rel, data in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode())
+        return root
+
+    def js_checkout(self, rel, name='node_modules', ignore=True, manifest='package.json'):
+        """A Git checkout at home/rel that ignores name, with a manifest beside it; returns home/rel/name."""
+        repo = self.home / rel
+        repo.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+        if ignore:
+            (repo / '.gitignore').write_text(f'{name}/\n')
+        if manifest:
+            (repo / manifest).write_text('{}')
+        (repo / name).mkdir()
+        return repo / name
+
+    def eligible(self, entry):
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        return result
+
+    def node_modules_row(self, rel='review'):
+        modules = self.js_checkout(rel)
+        return self.put_tree(modules, {
+            '@ai-sdk/gateway/package.json': '{}',
+            '@ai-sdk/gateway/src/redact-gateway-request-credentials.ts': 'export const redact = (h) => h;\n',
+            '@modelcontextprotocol/sdk/package.json': '{}',
+            '@modelcontextprotocol/sdk/dist/cjs/examples/client/simpleClientCredentials.d.ts': 'export {};\n',
+            '@alcalzone/ansi-tokenize/package.json': '{}',
+            '@alcalzone/ansi-tokenize/build/index.js': 'module.exports = 1;\n',
+            '.bun/@better-auth+core@1.4.0/node_modules/@better-auth/core/package.json': '{}',
+            '.bun/@better-auth+core@1.4.0/node_modules/@better-auth/core/dist/oauth2/basic-credentials.d.mts':
+                'export {};\n',
+            '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/package.json': '{}',
+            '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js': 'module.exports = /x/;\n',
+            'css-tree/package.json': '{}',
+            'css-tree/lib/tokenizer/index.js': 'export const tokenize = 1;\n',
+            'css-tree/lib/tokenizer/README.md': '# tokenizer\n',
+            '.pnpm/@radix-ui+react-one-time-password-field@0.2.1/node_modules/@radix-ui/'
+            'react-one-time-password-field/package.json': '{}',
+            '.pnpm/@babel+code-frame@7.29.7/node_modules/@babel/code-frame/package.json': '{}',
+            'next/package.json': '{}',
+            'next/dist/compiled/jsonwebtoken/package.json': '{}',
+            'next/dist/compiled/jsonwebtoken/LICENSE': 'MIT\n',
+        })
+
+    def node_modules_with_links(self, rel='review'):
+        modules = self.node_modules_row(rel)
+        os.symlink('../../js-tokens@4.0.0/node_modules/js-tokens',
+                   modules / '.pnpm/@babel+code-frame@7.29.7/node_modules/js-tokens')
+        return modules
+
+    def test_names_node_modules_in_an_ignored_checkout_pass(self):
+        self.eligible(self.entry(self.node_modules_with_links()))
+
+    def test_names_node_modules_twins_still_refuse(self):
+        cases = [
+            ('key in a cleared source file', '@ai-sdk/gateway/src/redact-gateway-request-credentials.ts',
+             self.KEY_PEM, 'contains PEM private key (@ai-sdk/gateway/src/redact-gateway-request-credentials.ts)'),
+            ('provider token in a cleared declaration', '@modelcontextprotocol/sdk/dist/x/token.d.ts', self.TOKEN,
+             'contains provider token (@modelcontextprotocol/sdk/dist/x/token.d.ts)'),
+            ('token.json in a package', '@ai-sdk/gateway/token.json', '{}', 'contains secret (@ai-sdk/gateway/token.json)'),
+            ('credentials.yml in a package', 'css-tree/credentials.yml', 'a: 1', 'contains secret (css-tree/credentials.yml)'),
+            ('a word name with no ending', 'css-tree/bin/get-token', '#!/bin/sh', 'contains secret (css-tree/bin/get-token)'),
+            ('.env.local in a package', 'css-tree/.env.local', 'A=1', 'contains secret (css-tree/.env.local)'),
+            ('.env.ts never exempt', 'css-tree/.env.ts', 'export {}', 'contains secret (css-tree/.env.ts)'),
+            ('a never-exempt key name with a code ending', 'css-tree/lib/id_rsa.js', 'x',
+             'contains secret (css-tree/lib/id_rsa.js)'),
+            ('a source file outside any package', 'token.js', 'x', 'contains secret (token.js)'),
+            ('a data file in a cleared inner folder', 'css-tree/lib/tokenizer/vocab.json', '{}',
+             'contains secret (css-tree/lib/tokenizer): a folder named like a secret'),
+            ('a package-slot folder without package.json', 'js-tokens/index.js', 'x', 'contains secret (js-tokens)'),
+            ('a scope holding a stray file', '@tokenizer/config', 'x', 'contains secret (@tokenizer)'),
+            ('a pnpm entry holding more than node_modules', '.pnpm/js-tokens@4.0.0/notes.txt', 'x',
+             'contains secret (.pnpm/js-tokens@4.0.0)'),
+            ('a vendored folder named like a secret without package.json', 'next/dist/compiled/secrets/config', 'x',
+             'contains secret (next/dist/compiled/secrets): a folder named like a secret'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.node_modules_with_links(f'twin{index}')
+                self.put_tree(modules, {rel: data})
+                result = self.assert_refused(self.entry(modules), needle)
+                self.assertNotIn('fixture0123456789', result.stdout, 'credential bytes leaked')
+        with self.subTest('a link named like a secret outside a package slot'):
+            modules = self.node_modules_with_links('twin-link')
+            os.symlink('index.js', modules / 'css-tree/lib/token-link')
+            self.assert_refused(self.entry(modules), 'contains secret (css-tree/lib/token-link)')
+
+    def test_names_backup_and_id_names_pass_in_packages(self):
+        # Owner ruling, 23 Dec 2026 (addition): *backup* and id_* package files come back with an install too.
+        site = 'lib/python3.12/site-packages'
+        rows = [
+            ('lucide cloud-backup.js', lambda: self.put_tree(self.js_checkout('lucide'), {
+                'lucide-react/package.json': '{}', 'lucide-react/dist/esm/icons/cloud-backup.js': 'export default 1;\n'})),
+            ("better-sqlite3's backup.js", lambda: self.put_tree(self.js_checkout('sqlite'), {
+                'better-sqlite3/package.json': '{}',
+                'better-sqlite3/lib/methods/backup.js': 'module.exports = function backup() {};\n'})),
+            ("google's id_token.py", lambda: self.put_tree(self.home / 'py-id/.venv', {
+                f'{site}/google_auth-2.0.dist-info/RECORD': '',
+                f'{site}/google/oauth2/id_token.py': 'def verify_token(): ...\n'})),
+            ("faker's id_ID locale folder", lambda: self.put_tree(self.home / 'py-faker/.venv', {
+                f'{site}/Faker-30.0.dist-info/RECORD': '', f'{site}/faker/__init__.py': '',
+                f'{site}/faker/providers/address/id_ID/__init__.py': 'class Provider: ...\n'})),
+            ('the BackupCore.h index record', lambda: self.put_tree(self.home / 'swift-backup/.build', {
+                'index-build/arm64-apple-macosx/debug/index/store/v5/records/YY/BackupCore.h-VID7AQKAB8YY':
+                    b'\x00IDXR'})),
+        ]
+        for label, make in rows:
+            with self.subTest(label):
+                self.eligible(self.entry(make()))
+
+    def test_names_backup_and_id_twins_still_refuse(self):
+        cases = [
+            ('id_rsa', 'better-sqlite3/id_rsa', 'contains secret (better-sqlite3/id_rsa)'),
+            ('id_ed25519', 'better-sqlite3/keys/id_ed25519', 'contains secret (better-sqlite3/keys/id_ed25519)'),
+            ('backup.db', 'better-sqlite3/backup.db', 'contains database (better-sqlite3/backup.db)'),
+            ('backup.sql', 'better-sqlite3/backup.sql', 'contains backup (better-sqlite3/backup.sql)'),
+            ('x.backup', 'better-sqlite3/x.backup', 'contains backup (better-sqlite3/x.backup)'),
+            ('backup.tar.gz', 'better-sqlite3/backup.tar.gz', 'contains backup (better-sqlite3/backup.tar.gz)'),
+            ('a Backup folder in a package', 'better-sqlite3/lib/Backup/index.js', 'contains backup (better-sqlite3/lib/Backup)'),
+            ('a backups folder in a package', 'better-sqlite3/backups/index.js', 'contains backup (better-sqlite3/backups)'),
+            ('a backup source outside any package', 'backup.js', 'contains backup (backup.js)'),
+            ('an id_ source outside any package', 'id_token.py', 'contains secret (id_token.py)'),
+            ('a key in a cleared backup source', 'better-sqlite3/lib/methods/backup.js', 'contains PEM private key'),
+        ]
+        for index, (label, rel, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.put_tree(self.node_modules_row(f'backup-twin{index}'), {
+                    'better-sqlite3/package.json': '{}', 'better-sqlite3/lib/methods/backup.js': 'module.exports = 1;\n'})
+                data = self.KEY_PEM if 'PEM' in needle else b'x'
+                self.put_tree(modules, {rel: data})
+                self.assert_refused(self.entry(modules), needle)
+        with self.subTest('an id_ name in a venv outside site-packages'):
+            venv = self.put_tree(self.home / 'py-twin/.venv', {'bin/id_tool.py': 'x'})
+            self.assert_refused(self.entry(venv), 'contains secret (bin/id_tool.py)')
+
+    def test_names_apply_removes_a_proven_node_modules(self):
+        modules = self.node_modules_with_links('apply')
+        applied = self.apply_with([self.entry(modules)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(modules.exists())
+        self.assertTrue((modules.parent / 'package.json').exists())
+
+    def test_names_apply_refuses_a_cleared_file_rewritten_in_place(self):
+        # The scan read the file clean; a same-size rewrite with the mtime put back keeps the stat-only tree
+        # identity. Apply must still stop: the cleared file is bound by its unlink key (ctime) from the scan.
+        modules = self.node_modules_with_links('race')
+        victim = modules / 'css-tree/lib/tokenizer/index.js'
+        victim.write_bytes(b'export const tokenize = 1;\n'.ljust(256, b' '))
+        before = victim.stat()
+
+        def rewrite():
+            with open(victim, 'r+b') as handle:
+                handle.write(self.KEY_PEM.ljust(256, b'A'))
+            os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        applied = self.apply_with([self.entry(modules)], patches=[self.unused_hook(2, rewrite)])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertTrue(victim.exists(), 'a file rewritten after its scan was removed')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_names_node_modules_must_prove_its_checkout(self):
+        def outside():
+            return self.put_tree(self.home / 'loose/node_modules', {'left-pad/package.json': '{}'})
+
+        def tracked():
+            modules = self.node_modules_row('tracked')
+            subprocess.run(['git', '-C', str(modules.parent), 'add', '-f', 'node_modules/css-tree/package.json'],
+                           check=True, env=self.module.git_env())
+            return modules
+
+        cases = [
+            ('outside any checkout', outside, 'node_modules is outside any Git checkout'),
+            ('a tracked file inside', tracked, 'Git tracks files in this node_modules'),
+            ('not ignored, with files', lambda: self.put_tree(self.js_checkout('open', ignore=False), {'a/package.json': '{}'}),
+             'this node_modules holds files Git does not ignore'),
+            ('not ignored, empty', lambda: self.js_checkout('empty', ignore=False), 'Git does not ignore this node_modules'),
+            ('nothing beside it', lambda: self.js_checkout('bare', manifest=None),
+             'nothing beside this node_modules says how to make it again'),
+            ('.next outside any checkout', lambda: self.put_tree(self.home / 'site/.next', {'BUILD_ID': 'x'}),
+             '.next is outside any Git checkout'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make()), needle)
+        self.eligible(self.entry(self.js_checkout('locked', manifest='bun.lock')))
+
+    def test_names_next_chunks_pass_and_twins_refuse(self):
+        chunk = 'dev/server/chunks/node_modules_@vercel_oidc_dist_token_1o4m7ms78h_w1.js'
+        self.eligible(self.entry(self.put_tree(self.js_checkout('web', '.next'), {chunk: 'export {}', chunk + '.map': '{}'})))
+        cases = [
+            ('key in a chunk', chunk, self.KEY_PEM, 'contains PEM private key'),
+            ('token.json in server', 'server/token.json', '{}', 'contains secret (server/token.json)'),
+            ('a page outside chunks', 'server/app/token.js', 'x', 'contains secret (server/app/token.js)'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.js_checkout(f'web{index}', '.next'), {rel: data})), needle)
+
+    def venv_row(self, rel='py/.venv'):
+        site = 'lib/python3.12/site-packages'
+        return self.put_tree(self.home / rel, {
+            f'{site}/certifi-2026.1.1.dist-info/RECORD': 'certifi/cacert.pem,,\n',
+            f'{site}/certifi/__init__.py': '',
+            f'{site}/certifi/cacert.pem': b'# Issuer: CN=Fixture Root\n' + self.pem(self.certificate_der()) * 2,
+            f'{site}/tokenizers/__init__.py': '',
+            f'{site}/tokenizers/tokenizers.pyi': 'class Tokenizer: ...\n',
+        })
+
+    def test_names_venv_certificates_pass_and_twins_refuse(self):
+        self.eligible(self.entry(self.venv_row()))
+        pem = 'lib/python3.12/site-packages/certifi/cacert.pem'
+        cases = [
+            ('a private key named cacert.pem', self.KEY_PEM),
+            ('a certificate and a private key', self.pem(self.certificate_der()) + self.KEY_PEM),
+            ('a key shape under a CERTIFICATE label', self.pem(self.key_der())),
+            ('a public key, not a certificate', self.pem(self.certificate_der(), b'PUBLIC KEY')),
+            ('no certificate at all', b'# empty\n'),
+        ]
+        for index, (label, data) in enumerate(cases):
+            with self.subTest(label):
+                venv = self.venv_row(f'py{index}/.venv')
+                (venv / pem).write_bytes(data)
+                self.assert_refused(self.entry(venv), f'({pem})')
+
+    def swiftpm_build_row(self, rel):
+        record = 'arm64-apple-macosx/debug/index/store/v5/records/5A/NSURLCredential.h-19L78X3TZKB5A'
+        return self.put_tree(self.home / rel, {record: b'\x00IDXR' + b'NSURLCredential' * 4,
+                                          'arm64-apple-macosx/debug/index/store/v5/units/main.o-1Q2W3E4R5T6Y': b'\x00'})
+
+    def test_names_swiftpm_index_records_pass_and_twins_refuse(self):
+        self.eligible(self.entry(self.swiftpm_build_row('app/.build')))
+        self.eligible(self.entry(self.swiftpm_build_row('app/Packages/Core/.build')))
+        records = 'arm64-apple-macosx/debug/index/store/v5/records'
+        cases = [
+            ('a key inside a record', f'{records}/5A/LASecret.h-OR63I80WKQ5A', self.KEY_PEM, 'contains PEM private key'),
+            ('a record in the wrong bucket', f'{records}/QQ/NSURLCredential.h-19L78X3TZKB5A', b'x', 'contains secret'),
+            ('a record without a hash', f'{records}/5A/NSURLCredential.h', b'x', 'contains secret'),
+            ('token.json beside the index', 'arm64-apple-macosx/debug/token.json', b'{}', 'contains secret'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                build = self.swiftpm_build_row(f'app{index}/.build')
+                self.put_tree(build, {rel: data})
+                self.assert_refused(self.entry(build), needle)
+
+    def homebrew_row(self):
+        crates = 'cargo_cache/registry/src/index.crates.io-1949cf8c6b5b557f'
+        return self.put_tree(self.home / 'Library/Caches/Homebrew', {
+            f'{crates}/cc-1.11.3/Cargo.toml': '[package]\n',
+            f'{crates}/cc-1.11.3/src/parallel/job_token.rs': 'pub struct JobToken;\n',
+            f'{crates}/windows-sys-0.61.2/Cargo.toml': '[package]\n',
+            f'{crates}/windows-sys-0.61.2/src/Windows/Win32/Security/Credentials/mod.rs': 'pub mod x {}\n',
+        })
+
+    def test_names_homebrew_crates_pass_and_twins_refuse(self):
+        cache = self.homebrew_row()
+        self.eligible(self.entry(cache, 'cache'))
+        crates = 'cargo_cache/registry/src/index.crates.io-1949cf8c6b5b557f'
+        cases = [
+            ('a key in a crate source', f'{crates}/cc-1.11.3/src/token_key.rs', self.KEY_PEM,
+             'contains PEM private key'),
+            ('a crate without Cargo.toml', f'{crates}/loose-0.1.0/src/token.rs', 'x',
+             f'contains secret ({crates}/loose-0.1.0/src/token.rs)'),
+            ('a word file outside the registry', 'downloads/token.rs', 'x', 'contains secret (downloads/token.rs)'),
+        ]
+        for label, rel, data, needle in cases:
+            with self.subTest(label):
+                path = self.put_tree(cache, {rel: data}) / rel
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                path.unlink()
+
+    def test_names_homebrew_backup_of_links_refuses_with_advice(self):
+        cache = self.homebrew_row()
+        (cache / 'Backup').mkdir()
+        os.symlink('../downloads/x.tar.gz', cache / 'Backup' / 'x')
+        result = self.assert_refused(self.entry(cache, 'cache'), 'contains backup (Backup)')
+        self.assertIn('have the owner remove that one folder by hand', result.stdout)
+
+    def test_names_bun_cache_passes_and_twins_refuse(self):
+        cache = self.put_tree(self.home / '.bun/install/cache', {
+            '.bunx-501/typescript@latest/node_modules/typescript/package.json': '{}',
+            '.bunx-501/typescript@latest/node_modules/typescript/enums/tokenFlags.d.ts': 'export {};\n',
+            'gtoken@8.0.0@@@1/package.json': '{}',
+            'gtoken@8.0.0@@@1/build/index.js': 'module.exports = 1;\n',
+            '@alcalzone/ansi-tokenize@0.1.3@@@1/package.json': '{}',
+            '@alcalzone/ansi-tokenize@0.1.3@@@1/build/tokenize.js.map': '{}',
+        })
+        (cache / '@alcalzone/ansi-tokenize').mkdir()
+        os.symlink('../ansi-tokenize@0.1.3@@@1', cache / '@alcalzone/ansi-tokenize/0.1.3@@@1')
+        self.eligible(self.entry(cache, 'cache'))
+        cases = [
+            ('a version folder holding a file', '@alcalzone/ansi-tokenize/notes', 'x',
+             'contains secret (@alcalzone/ansi-tokenize)'),
+            ('tokens.json in a package', 'gtoken@8.0.0@@@1/tokens.json', '{}', 'contains secret (gtoken@8.0.0@@@1/tokens.json)'),
+            ('a package folder without package.json', 'secret-thing@1.0.0@@@1/index.js', 'x',
+             'contains secret (secret-thing@1.0.0@@@1)'),
+        ]
+        for label, rel, data, needle in cases:
+            with self.subTest(label):
+                path = self.put_tree(cache, {rel: data}) / rel
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                path.unlink()
+                if path.parent.name.endswith('@@@1') and not any(path.parent.iterdir()):
+                    path.parent.rmdir()
+
+    def test_names_swiftpm_cache_own_manifest_index_passes(self):
+        cache = self.put_tree(self.home / 'Library/Caches/org.swift.swiftpm', {
+            'manifests/manifest.db': b'SQLite format 3\x00', 'manifests/manifest.db-wal': b'',
+            'manifests/ManifestLoading/x.json': '{}'})
+        self.eligible(self.entry(cache, 'cache'))
+        for rel in ('manifests/other.db', 'repositories/manifest.db', 'manifest.db'):
+            with self.subTest(rel):
+                path = self.put_tree(cache, {rel: b'SQLite format 3\x00'}) / rel
+                self.assert_refused(self.entry(cache, 'cache'), f'contains database ({rel})')
+                path.unlink()
+
+    # Review round 1 (fixes). Each case below passed on the round-1 head.
+    def test_names_certificate_files_hold_certificates_alone(self):
+        site = 'lib/python3.12/site-packages'
+        cert = self.pem(self.certificate_der())
+        not_a_certificate = bytes.fromhex('3009300302010130000300')  # SEQ{SEQ{INT}, SEQ, BIT STRING}: no tbs fields
+        # The outer shape right (an algorithm OID, a signature), but the tbsCertificate holds a serial alone.
+        hollow = self.der(0x30, self.der(0x30, self.der(0x02, b'\x01'))
+                          + self.der(0x30, self.der(0x06, b'\x2a\x86\x48\xce\x3d\x04\x03\x02')) + self.der(0x03, b'\x00\x11'))
+        armor = b'---- BEGIN SSH2 ENCRYPTED ' + b'PRIVATE KEY ----\nAAAAfixture\n---- END SSH2 ENCRYPTED ' + b'PRIVATE KEY ----\n'
+        lower = b'-----BEGIN ' + b'private key-----\nMIIBfixture\n-----END ' + b'private key-----\n'
+        passing = [
+            ('a .crt bundle', 'certifi/cacert.crt', b'# Issuer: CN=Fixture\n\n' + cert + cert),
+            ('a DER .cer', 'certifi/root.cer', self.certificate_der()),
+        ]
+        for index, (label, rel, data) in enumerate(passing):
+            with self.subTest(label):
+                self.eligible(self.entry(self.put_tree(self.venv_row(f'cert-ok{index}/.venv'), {f'{site}/{rel}': data})))
+        cases = [
+            ('a block that is no certificate', 'certifi/cacert.pem', cert + self.pem(not_a_certificate),
+             'holds a block that does not decode to a certificate'),
+            ('a block with a hollow tbsCertificate', 'certifi/cacert.pem', self.pem(hollow),
+             'holds a block that does not decode to a certificate'),
+            ('a DER .cer that is no certificate', 'certifi/root.cer', not_a_certificate,
+             'is neither PEM certificate blocks nor one DER certificate'),
+            ('text between blocks', 'certifi/cacert.pem', cert + b'notes: rotate yearly\n' + cert,
+             'holds text outside the certificate blocks that is not a # comment line'),
+            ('an SSH2 four-dash key armor', 'certifi/cacert.pem', cert + armor, 'names a private key'),
+            ('a lower-case key armor', 'certifi/cacert.pem', cert + lower, 'names a private key'),
+            ('a commented armor with no END', 'certifi/cacert.pem', cert + b'# -----BEGIN PGP MESSAGE-----\n',
+             'holds an unterminated PEM block or PEM armor outside a block'),
+            ('a key in a .crt', 'certifi/cacert.crt', self.KEY_PEM, 'contains PEM private key'),
+            ('a key beside a certificate in a .cer', 'certifi/root.cer', cert + self.KEY_PEM, 'contains PEM private key'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                venv = self.put_tree(self.venv_row(f'cert{index}/.venv'), {f'{site}/{rel}': data})
+                result = self.assert_refused(self.entry(venv), f'({site}/{rel})')
+                self.assertIn(needle, result.stdout)
+
+    def test_names_every_file_below_a_word_package_folder_is_scanned(self):
+        cases = [
+            ('a key in index.js of a pnpm entry', '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js', self.KEY_PEM,
+             'contains PEM private key (.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js)'),
+            ('a token in a scoped package', '@alcalzone/ansi-tokenize/build/index.js', self.TOKEN,
+             'contains provider token (@alcalzone/ansi-tokenize/build/index.js)'),
+            ('a key in a data file', '@alcalzone/ansi-tokenize/build/data.json', self.KEY_PEM, 'contains PEM private key'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.put_tree(self.node_modules_with_links(f'below{index}'), {rel: data})
+                self.assert_refused(self.entry(modules), needle)
+        modules = self.node_modules_with_links('below-bound')
+        out = {}
+        with self.module.check_path(modules, self.home) as bound:
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+        for rel in ('.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js', '@alcalzone/ansi-tokenize/build/index.js',
+                    '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/package.json'):
+            self.assertIn(rel, out['proofs'], 'a file below a cleared folder is not bound')
+
+    def test_names_preview_binds_the_cleared_bytes(self):
+        # A clean edit that keeps the size, with the time stamp put back, keeps the stat-only tree identity.
+        modules = self.node_modules_with_links('bytes')
+        victim = modules / 'css-tree/lib/tokenizer/index.js'
+        victim.write_bytes(b"export const note = 'only edit';\n")
+        entry = self.entry(modules)
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        before = victim.stat()
+        with open(victim, 'r+b') as handle:
+            handle.write(b"export const note = 'different';\n")
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn('tree or verdict changed since preview', applied.stdout + applied.stderr)
+        self.assertTrue(victim.exists(), 'a cleared file with other bytes than the preview read was removed')
+
+    def test_names_cleared_files_know_more_token_shapes(self):
+        tokens = [b'sk' + b'_live_' + b'fixture0123456789AB', b'rk' + b'_live_' + b'fixture0123456789AB',
+                  b'np' + b'm_' + b'fixture0123456789abcdefghijklmnopqrs', b'h' + b'f_' + b'fixture0123456789abcdefghijklmn']
+        for index, token in enumerate(tokens):
+            with self.subTest(token[:3]):
+                modules = self.put_tree(self.node_modules_with_links(f'shape{index}'),
+                                        {'css-tree/lib/tokenizer/index.js': b'const k = "' + token + b'";\n'})
+                result = self.assert_refused(self.entry(modules), 'contains provider token (css-tree/lib/tokenizer/index.js)')
+                self.assertNotIn('fixture0123456789', result.stdout, 'credential bytes leaked')
+                self.assertIsNone(self.module.credential_hit(token), 'the other kinds keep their own scan')
+        with self.subTest('a token across a read boundary'):
+            modules = self.node_modules_with_links('shape-edge')
+            edge = self.module.SCAN_CHUNK - 6
+            self.put_tree(modules, {'css-tree/lib/tokenizer/index.js': b'/' * edge + b' ' + tokens[2] + b'\n'})
+            self.assert_refused(self.entry(modules), 'contains provider token')
+
+    def test_names_index_records_and_chunks_need_their_real_places(self):
+        cases = [
+            ('a units folder outside an index store', 'ir/dist', 'notes/v5/units/passwords.txt-ABCDEFGH'),
+            ('an index store outside a .build', 'ir2/dist', 'index/store/v5/units/password.h-ABCDEFGH'),
+            ('a records bucket outside an index store', 'ir3/.build', 'arm64/debug/notes/v5/records/GH/password.h-ABCDEFGH'),
+            ('a units folder in a .build outside an index store', 'ir4/.build', 'arm64/debug/notes/v5/units/password.h-ABCDEFGH'),
+            ('chunks of a .next inside another folder', 'nc/dist', '.next/chunks/secret-notes.md'),
+        ]
+        for label, root, rel in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.home / root, {rel: b'x'})), f'contains secret ({rel})')
+        self.eligible(self.entry(self.put_tree(self.home / 'ir-ok/.build', {
+            'debug/index/store/v7/units/password.h-ABCDEFGH': b'\x00'})))
+
+    def test_names_cleared_files_must_be_untracked(self):
+        def tracked(rel, name, files, add):
+            folder = self.put_tree(self.js_checkout(rel, name), files)
+            subprocess.run(['git', '-C', str(folder.parent), 'add', '-f', f'{name}/{add}'], check=True,
+                           env=self.module.git_env())
+            return folder
+        site = 'lib/python3.12/site-packages'
+        cases = [
+            ('a dist', lambda: tracked('trk-dist', 'dist', {'node_modules/foo/package.json': '{}',
+                                                            'node_modules/foo/token.js': 'x'}, 'node_modules/foo/token.js'),
+             'Git tracks node_modules/foo/token.js, which only the name rules would clear'),
+            ('a .venv', lambda: tracked('trk-venv', '.venv', {f'{site}/google_auth-2.0.dist-info/RECORD': '',
+                                                              f'{site}/google/oauth2/id_token.py': 'x'},
+                                        f'{site}/google/oauth2/id_token.py'),
+             f'Git tracks {site}/google/oauth2/id_token.py'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make()), needle)
+        self.eligible(self.entry(self.put_tree(self.js_checkout('trk-ok', 'dist'), {
+            'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})))
+
+    def test_names_hard_links_in_the_tree_are_bound_together(self):
+        # Two names of one inode, one cleared and scanned, one plain: apply must finish, in either order.
+        for label, plain, cleared in (('plain name first', 'a/index.js', 'b/lib/token.js'),
+                                      ('cleared name first', 'b/index.js', 'a/lib/token.js')):
+            with self.subTest(label):
+                modules = self.put_tree(self.js_checkout(f'link-{label[:5]}'), {
+                    'a/package.json': '{}', 'b/package.json': '{}', plain: 'module.exports = 1;\n'})
+                (modules / cleared).parent.mkdir(parents=True, exist_ok=True)
+                os.link(modules / plain, modules / cleared)
+                applied = self.apply_with([self.entry(modules)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(modules.exists(), 'apply stopped half way')
+        with self.subTest('a link into a store outside the tree'):
+            store = self.put_tree(self.home / 'store', {'files/ab': 'module.exports = 2;\n'})
+            modules = self.put_tree(self.js_checkout('link-store'), {'a/package.json': '{}'})
+            os.link(store / 'files/ab', modules / 'a/token.js')
+            applied = self.apply_with([self.entry(modules)])
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertFalse(modules.exists())
+            self.assertTrue((store / 'files/ab').exists())
+
+    def test_names_package_root_must_be_inside_the_walk(self):
+        # A dist inside a package: the package.json above the walk proves nothing, and the dist's own does not
+        # make it a package.
+        dist = self.put_tree(self.home / 'proj/node_modules/foo', {'package.json': '{}'}) / 'dist'
+        self.put_tree(dist, {'package.json': '{}', 'token.js': 'x'})
+        self.assert_refused(self.entry(dist), 'contains secret (token.js)')
+
+    # Review round 2 (fixes). Each case below passed on the round-2 head.
+    def test_names_swiftpm_cache_own_index_is_read_and_bound(self):
+        # The exact-path exception ends where every cleared file does: scan, digest, unlink binding.
+        for rel in ('manifests/manifest.db', 'manifests/manifest.db-wal', 'manifests/manifest.db-shm'):
+            with self.subTest(rel):
+                cache = self.home / 'Library/Caches/org.swift.swiftpm'
+                shutil.rmtree(cache, ignore_errors=True)
+                victim = self.put_tree(cache, {rel: b'SQLite format 3\x00' + b'only edit'}) / rel
+                entry = self.entry(cache, 'cache')
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                before = victim.stat()
+                with open(victim, 'r+b') as handle:
+                    handle.seek(-9, os.SEEK_END)
+                    handle.write(b'different')
+                os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertIn('tree or verdict changed since preview', applied.stdout + applied.stderr)
+                self.assertTrue(victim.exists(), 'an index with other bytes than the preview read was removed')
+        with self.subTest('a key in the index'):
+            cache = self.home / 'Library/Caches/org.swift.swiftpm'
+            shutil.rmtree(cache, ignore_errors=True)
+            self.put_tree(cache, {'manifests/manifest.db': b'SQLite format 3\x00' + self.KEY_PEM})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key (manifests/manifest.db)')
+
+    def test_names_links_below_a_cleared_folder_are_checked(self):
+        def package(rel, pkg):
+            dist = self.put_tree(self.js_checkout(rel, 'dist'), {
+                f'node_modules/{pkg}/package.json': '{}', f'node_modules/{pkg}/index.js': 'module.exports = 1;\n'})
+            os.symlink('index.js', dist / f'node_modules/{pkg}/current')
+            return dist
+
+        for index, pkg in enumerate(('js-tokens', '@alcalzone/ansi-tokenize')):
+            with self.subTest(f'a modified tracked link in {pkg}'):
+                dist = package(f'link-trk{index}', pkg)
+                subprocess.run(['git', '-C', str(dist.parent), 'add', '-f', f'dist/node_modules/{pkg}/current'],
+                               check=True, env=self.module.git_env())
+                (dist / f'node_modules/{pkg}/current').unlink()
+                os.symlink('package.json', dist / f'node_modules/{pkg}/current')
+                self.assert_refused(self.entry(dist), f'Git tracks node_modules/{pkg}/current')
+        with self.subTest('a retargeted untracked link changes the preview digest'):
+            dist = package('link-untracked', 'js-tokens')
+            link = dist / 'node_modules/js-tokens/current'
+
+            def digest():
+                out = {}
+                with self.module.check_path(dist, self.home) as bound:
+                    self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+                return out.get('digest')
+            first = digest()
+            link.unlink()
+            os.symlink('package.json', link)
+            self.assertNotEqual(digest(), first, 'a link target is not bound in the preview digest')
+        with self.subTest('apply stops on a retargeted untracked link'):
+            dist = package('link-apply', 'js-tokens')
+            entry = self.entry(dist)
+            preview = self.run_tool([entry])
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+            link = dist / 'node_modules/js-tokens/current'
+            link.unlink()
+            os.symlink('package.json', link)
+            applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertTrue(dist.exists())
+
+    def test_names_bun_and_scope_shapes_count_only_in_their_slots(self):
+        cases = [
+            ('a word @scope folder in a dist', {'@secret-plans/mine/package.json': '{}', '@secret-plans/mine/plan.md': 'x'},
+             'contains secret (@secret-plans)'),
+            ('a bun-shaped word folder in a dist', {'secret-notes@1@@@1/package.json': '{}',
+                                                    'secret-notes@1@@@1/plan.md': 'x'},
+             'contains secret (secret-notes@1@@@1)'),
+            ('a word file in a bun-shaped folder in a dist', {'left@1@@@1/package.json': '{}', 'left@1@@@1/token.js': 'x'},
+             'contains secret (left@1@@@1/token.js)'),
+        ]
+        for index, (label, files, needle) in enumerate(cases):
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.home / f'shape{index}/dist', files)), needle)
+        with self.subTest('a word folder of bun version links in a dist'):
+            dist = self.put_tree(self.home / 'shape-links/dist', {'keep/package.json': '{}'})
+            (dist / 'secret-x').mkdir()
+            os.symlink('../keep', dist / 'secret-x/1.0.0@@@1')
+            self.assert_refused(self.entry(dist), 'contains secret (secret-x)')
+
+    def test_names_rules_stay_off_other_kinds(self):
+        # The same package tree, judged as another kind's content, keeps the word patterns.
+        modules = self.node_modules_row('other-kind')
+        with self.module.check_path(modules, self.home) as bound:
+            with self.assertRaisesRegex(self.module.Refused, r'contains secret'):
+                self.module.inspect_tree(bound, self.home, None, name_rules='retired-checkout')
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output')
 
 
 GH_STUB = r'''
