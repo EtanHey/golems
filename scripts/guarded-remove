@@ -2088,11 +2088,17 @@ def swiftpm_git(target):
         raise Refused('build-output: Git does not ignore this folder')
 
 
-def regenerable_checkout(target):
-    """A node_modules or .next going as build-output can be made again: it sits in a Git checkout that ignores it,
-    Git tracks and lists no file inside it, and a manifest or lockfile (JS_MANIFESTS) sits beside it."""
+def decide_build_output(target):
+    """Every quick question about a build-output row that its own files do not settle, asked at preview and again
+    right before the removal. A folder in .build.noindex has its own rule (swiftpm_git). Any other one sits in a Git
+    checkout that tracks nothing in it. A node_modules or .next can also be made again: Git ignores it and lists no
+    file inside it, and a manifest or lockfile (JS_MANIFESTS) sits beside it."""
+    if target.parent.name == NOINDEX:
+        return swiftpm_git(target)
     parent, name = target.parent, target.name
-    hint = f'a {name} goes as build-output only from a Git checkout that ignores it'
+    regenerable = name in REGENERABLE_OUTPUT
+    hint = (f'a {name} goes as build-output only from a Git checkout that '
+            + ('ignores it' if regenerable else 'tracks nothing in it'))
 
     def git(*args, codes=(0,)):
         try:
@@ -2112,6 +2118,8 @@ def regenerable_checkout(target):
     spec = ':(literal,icase)' + name
     if git('ls-files', '-z', '--', spec).stdout:
         raise Refused(f'build-output: Git tracks files in this {name}')
+    if not regenerable:
+        return
     if git('ls-files', '-z', '--others', '--exclude-standard', '--', spec).stdout:
         raise Refused(f'build-output: this {name} holds files Git does not ignore')
     if git('check-ignore', '-q', '--', name + '/', codes=(0, 1)).returncode:
@@ -2127,9 +2135,9 @@ def regenerable_checkout(target):
 
 
 def untracked_cleared(target, cleared):
-    """Git tracks none of the files and links the name rules newly clear (cleared: rels inside target), in any build
-    folder or cache: a tracked file is someone's own and does not come back with a build. Outside any Git checkout
-    there is nothing tracked."""
+    """Git tracks none of the files and links the name rules newly clear in a cache (cleared: rels inside target): a
+    tracked file is someone's own and does not come back with a download. Outside any Git checkout there is nothing
+    tracked. A build folder may hold no tracked file at all (decide_build_output)."""
     parent, name = target.parent, target.name
     try:
         result = subprocess.run(['git', '-C', str(parent), '-c', 'core.fsmonitor=false', 'ls-files', '-z', '--',
@@ -2743,11 +2751,11 @@ def file_identity(info):
     return [info.st_dev, *identity_row('.', info)[1:], info.st_ctime_ns, info.st_nlink]
 
 
-def inspect_archive(bound, entry, cache, *, whole_units=True):
-    """whole_units=False only at removal time: the apply run already checked every unit, before any
-    removal, in its own evaluate pass, and a removed sibling must not refuse the rest of its unit. The
-    target's own staged copy is still checked again then, as the last read before the unlink."""
-    repo = archive_repo(bound.target)
+def decide_archive(bound, entry, repo, cache):
+    """Every quick decision about the bound original that its own bytes do not settle, apart from Git (archive_repo):
+    the receipts with the pack manifest, the paths no receipt may remove, and which member it is. A new quick check
+    belongs here, so that inspect_archive makes it again after the last hash. Returns (member path, members, receipt
+    pin, StagedUnits or None)."""
     folder = Path(entry['receipt_dir'])
     key = folder, repo
     if key not in cache:
@@ -2760,6 +2768,16 @@ def inspect_archive(bound, entry, cache, *, whole_units=True):
     archive_require(relative in members, 'file absent from recovery members')
     if units is not None:
         units.check_source(bound, relative)
+    return relative, members, pin, units
+
+
+def inspect_archive(bound, entry, cache, *, whole_units=True):
+    """whole_units=False only at removal time: the apply run already checked every unit, before any
+    removal, in its own evaluate pass, and a removed sibling must not refuse the rest of its unit. The
+    target's own staged copy is still checked again then, as the last hash before the unlink. After it
+    the receipts, the pack manifest and Git must give the same answers again."""
+    repo = archive_repo(bound.target)
+    relative, members, pin, units = decide_archive(bound, entry, repo, cache)
     if units is not None and whole_units:
         units.check_unit(units.unit_of[relative])
     size, expected = members[relative]
@@ -2769,8 +2787,13 @@ def inspect_archive(bound, entry, cache, *, whole_units=True):
     archive_require(digest == expected, 'sha256 now differs from the recovery receipt')
     identity = file_identity(bound.info)
     archive_require(file_identity(os.fstat(bound.root_fd)) == identity, 'file changed while checking it')
-    if units is not None and not whole_units:
-        units.check_copy(relative, bound)
+    if not whole_units:
+        if units is not None:
+            units.check_copy(relative, bound)
+        *decided, units_now = decide_archive(bound, entry, repo, {})
+        archive_require(decided == [relative, members, pin], 'receipts changed during verification')
+        archive_require(units is None or vars(units_now) == vars(units), 'stage or source changed during verification')
+        archive_require(archive_repo(bound.target) == repo, 'repository changed during verification')
     return bound.info.st_blocks * 512, sha256_bytes(canonical_json([identity, digest, pin]))
 
 
@@ -3496,7 +3519,8 @@ def check_drive_copy(drive, kind, file_id, name, size, md5, parent):
 
 @contextmanager
 def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
-    """Close our own file before lsof. Rebind the hashed identity after every slow check."""
+    """Close our own file before lsof. The slow checks end with the Drive answer; then rebind, ask the quick questions
+    and compare the hashed identity last. Nothing slow follows the Drive answer."""
     target = validate_entry(entry, home)
     with check_path(target, home, raw=True) as bound:
         if plan is None:
@@ -3521,10 +3545,10 @@ def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
         if file_identity(os.fstat(bound.root_fd)) != identity:
             raise Refused('drive-verified-raw: file changed during hashing')
 
-    check_drive_copy(drive, entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
-    outside_every_repo(target.parent, role='drive-verified-raw target')
     check_lsof(['--', str(target)])
+    check_drive_copy(drive, entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
     with check_path(target, home, raw=True) as bound:
+        outside_every_repo(target.parent, role='drive-verified-raw target')
         if check_eval_ruling(entry, bound) != ruling:
             raise Refused('drive-verified-raw: ruling_file changed during verification')
         confirm_root(bound)
@@ -3718,8 +3742,8 @@ def decide_work_copy(entry, bound):
 @contextmanager
 def proven_work_copy(entry, home, drive, *, plan=None, idents=None, index=None):
     """The whole proof, for preview and again right before removal. The slow work (hashing, lsof with our own
-    descriptors closed, Drive) sits between two bindings of the target. After it the target must still be, entry by
-    entry, what was hashed, and decide_work_copy must decide the same again. Nothing slow follows."""
+    descriptors closed, Drive) sits between two bindings of the target. After it decide_work_copy must decide the same
+    again, and then the target must still be, entry by entry, what was hashed. Nothing slow follows."""
     target = validate_entry(entry, home)
     with check_path(target, home, work_copy=True) as bound:
         if plan is None:
@@ -3736,10 +3760,10 @@ def proven_work_copy(entry, home, drive, *, plan=None, idents=None, index=None):
         unused(target)
     check_drive_copy(drive, entry['kind'], copy.drive_id, copy.archive.name, copy.size, copy.md5, copy.parent)
     with check_path(target, home, work_copy=True) as bound:
-        copy_require(copy_identity(bound) == identity, 'target changed during verification')
         ruling_now, copy_now = decide_work_copy(entry, bound)
         copy_require(ruling_now == ruling, 'ruling_file changed during verification')
         copy_require(vars(copy_now) == vars(copy), 'receipts changed during verification')
+        copy_require(copy_identity(bound) == identity, 'target changed during verification')
         confirm_root(bound)
         yield bound, blocks, digest, ruling, ids, lifted, copy
 
@@ -3790,6 +3814,31 @@ def inspect_ruled_folder(bound, home, entry, plan=None):
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('ruled-folder: target changed during verification')
     return size, digest, ids, ruling_sha, count
+
+
+@contextmanager
+def proven_ruled_folder(entry, home, plan):
+    """The whole proof right before removal, in the shape of proven_work_copy: the slow work (lsof, the content scan,
+    lsof again with our own descriptors closed) sits between two bindings of the folder. After it the ruling and Git
+    must answer the same again, and then the folder must still be, entry by entry, what was scanned."""
+    target = validate_entry(entry, home)
+    with bind_unused_scratch(target, home, ruled=True) as bound:
+        if bound.root_id() != plan.get('root'):
+            raise Refused('ruled-folder: target replaced since preview')
+        root = unlink_key(bound.info)
+        _, digest, ids, ruling, _ = inspect_ruled_folder(bound, home, entry, plan)
+        if digest != plan['tree_sha256']:
+            raise Refused('ruled-folder: tree changed right before deletion')
+    unused(target)
+    with check_path(target, home, ruled=True) as bound:
+        if check_eval_ruling(entry, bound) != ruling:
+            raise Refused('ruled-folder: ruling_file changed during verification')
+        outside_every_repo(target, role='ruled-folder target')
+        now = {rel: (*entry_id(info), (unlink_key(info), None)) if stat.S_ISREG(info.st_mode) else entry_id(info)
+               for rel, info, _, _ in walk_fd(bound.root_fd)}
+        if unlink_key(bound.info) != root or now != ids:
+            raise Refused('ruled-folder: target changed during verification')
+        yield bound, ids
 
 
 def archive_stamp(path, bound):
@@ -4312,10 +4361,9 @@ def evaluate(entries, home, releases, drive_host=None):
                     why = swiftpm_layout(bound.root_fd)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
-                    swiftpm_git(target)
                     lift = swiftpm_lift
-                if entry['kind'] == 'build-output' and target.name in REGENERABLE_OUTPUT:
-                    regenerable_checkout(target)
+                if entry['kind'] == 'build-output':
+                    decide_build_output(target)
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
                     release_tree = releases.tree(entry['release'])
@@ -4337,7 +4385,7 @@ def evaluate(entries, home, releases, drive_host=None):
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
                     own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
                     name_rules=entry['kind'], name_out=name_out)
-                if name_out.get('cleared'):
+                if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
                 if name_out.get('digest'):
                     # The proofs stay in memory only, like unlink_keys; the digest of the bytes and link targets read
@@ -4533,13 +4581,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                 os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'ruled-folder':
-        target = validate_entry(entry, home)
-        with bind_unused_scratch(target, home, ruled=True) as bound:
-            if bound.root_id() != plan.get('root'):
-                raise Refused('ruled-folder: target replaced since preview')
-            _, digest, ids, _, _ = inspect_ruled_folder(bound, home, entry, plan)
-            if digest != plan['tree_sha256']:
-                raise Refused('ruled-folder: tree changed right before deletion')
+        with proven_ruled_folder(entry, home, plan) as (bound, ids):
             remove_bound(bound, ids)
         return
     if entry['kind'] == 'hub-model':
@@ -4565,6 +4607,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             if unlink_keys is None:
                 raise Refused('the pnpm store content proof did not run in this apply; nothing removed')
             pnpm_store_dependents(bound, home)  # a project can start linking in at any moment
+        if entry['kind'] == 'build-output':
+            decide_build_output(target)
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')

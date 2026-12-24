@@ -836,6 +836,22 @@ class WorkCopyTests(unittest.TestCase):
                         self.assertIn(needle, result.stderr)
                         self.assertEqual(self.snapshot(), before)
 
+    def test_new_file_during_the_last_git_question(self):
+        """The walk over the target is the last read: a file that appears before it leaves every other file in place."""
+        self.fixture()
+        real, calls = self.module.work_copy_git, []
+
+        def ask(target):
+            real(target)
+            calls.append(target)
+            if len(calls) == 4:  # twice in apply's own first pass, twice in the removal
+                (self.stage / 'weave/new.txt').write_bytes(b'x')
+        before = self.snapshot()
+        result = self.apply(self.row(self.stage), patches=[mock.patch.object(self.module, 'work_copy_git', ask)])
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertEqual(self.snapshot(), sorted([*before, str(self.stage / 'weave/new.txt')]))
+        self.assertIn('target changed during verification', result.stderr)
+
     def test_write_after_the_last_check(self):
         """Each file is still the hashed one at its unlink: a rewrite with the size and mtime put back stops it."""
         self.fixture()

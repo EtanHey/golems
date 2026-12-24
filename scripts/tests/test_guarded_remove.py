@@ -23,7 +23,8 @@ import unittest
 from unittest import mock
 import zipfile
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'guarded-remove'
+# GUARDED_REMOVE_SCRIPT runs the same cases against another copy of the remover.
+SCRIPT = Path(os.environ.get('GUARDED_REMOVE_SCRIPT') or Path(__file__).resolve().parents[1] / 'guarded-remove')
 BUNDLE_ID = 'com.example.fixture'
 COMMIT = '0123456789abcdef0123456789abcdef01234567'
 STORE = 'VoiceBar-rollback.noindex'
@@ -115,8 +116,18 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * len(manifest), preview.stdout + preview.stderr)
         return self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview), patches=patches)
 
-    def entry(self, path, kind='build-output', **extra):
-        row = {'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
+    def fixture_git(self, *args):
+        subprocess.run(['git', *map(str, args)], check=True, capture_output=True, env=self.module.git_env())
+
+    def entry(self, path, kind='build-output', *, checkout=True, **extra):
+        """One manifest row. A build-output row must sit in a Git checkout, so its top folder in the home becomes one
+        unless it is in one already, or the test says checkout=False."""
+        path = Path(path)
+        if kind == 'build-output' and checkout and path.is_relative_to(self.home):
+            top = self.home.joinpath(*path.relative_to(self.home).parts[:1])
+            if top != path and path.parent.is_dir() and not any((up / '.git').exists() for up in path.parents):
+                self.fixture_git('init', '-q', top)
+        row ={'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
         row.update(extra)
         return row
 
@@ -282,7 +293,7 @@ class GuardedRemoveTests(unittest.TestCase):
         target, ruling, entry = self.raw_fixture()
         def busy(args):
             self.assertEqual(args, ['--', str(target)])
-            if self.reader.call_count == 3:
+            if self.reader.call_count == 2:  # the last open-file check comes right before the third Drive lookup
                 ruling.write_text(f'{target}\nchanged\n')
         with mock.patch.object(self.module, 'check_lsof', busy):
             result = self.apply_with([entry])
@@ -1159,6 +1170,147 @@ class GuardedRemoveTests(unittest.TestCase):
                 got = str(error)
         self.assertNotEqual(got, planned)
         self.assertIn('the target is not inside the bound source', got)
+
+    # ------------------------------------------------------------ the quick questions, again right before the removal
+    def during_removal(self, owner, step, call, action):
+        """Patches that run action right after the call-th call of owner.step inside apply's removal of a row
+        returns. Apply's own first pass over the manifest does not count."""
+        real_remove, real_step, calls = self.module.remove_entry, getattr(owner, step), []
+
+        def remove(*args, **options):
+            calls.append('removal')
+            return real_remove(*args, **options)
+
+        def wrapped(*args, **options):
+            result = real_step(*args, **options)
+            if calls:
+                calls.append(step)
+                if len(calls) == call + 1:
+                    action()
+            return result
+        return [mock.patch.object(self.module, 'remove_entry', remove), mock.patch.object(owner, step, wrapped)]
+
+    def new_home(self, name):
+        self.home = self.base / name
+        self.home.mkdir()
+
+    def assert_kept(self, entry, patches, needle):
+        result = self.apply_with([entry], patches=patches)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(needle, result.stderr)
+        self.assertTrue(Path(entry['path']).exists())
+
+    def test_drive_raw_asks_drive_and_git_after_the_open_file_check(self):
+        cases = [('Drive', 'check_lsof', 'Drive trashed must be false'), ('Git', 'check_lsof', 'inside a Git'),
+                 ('Git', 'drive_metadata', 'inside a Git')]
+        for index, (change, step, needle) in enumerate(cases):
+            with self.subTest(change=change, step=step):
+                self.new_home(f'raw{index}')
+                target, _, entry = self.raw_fixture()
+                action = {'Drive': lambda: self.remote.update(trashed=True),
+                          'Git': lambda: self.fixture_git('init', '-q', target.parent)}[change]
+                self.assert_kept(entry, self.during_removal(self.module, step, 1, action), needle)
+
+    def test_verified_archive_asks_git_and_receipts_after_the_last_hash(self):
+        def tracked():
+            self.fixture_git('-C', self.home / 'sample', 'add', '-f', target)
+
+        def not_ignored():
+            (self.home / 'sample/.gitignore').write_text('')
+
+        def other_repository():
+            self.fixture_git('init', '-q', target.parent)
+
+        def receipt_emptied():
+            (self.folder / 'verify.json').write_text('{}')
+
+        def receipt_rewritten():
+            path = self.folder / 'verify.json'
+            path.write_bytes(path.read_bytes() + b'\n')
+
+        def pack_manifest():
+            self.packed_manifest.write_bytes(b'{}')
+
+        def protected_folder():
+            (self.source / 'collab').symlink_to(target.parent)
+
+        both = [(tracked, 'not ignored by the repository'), (not_ignored, 'not ignored by the repository'),
+                (other_repository, 'outside the repository docs.local'), (receipt_emptied, 'missing receipt key'),
+                (receipt_rewritten, 'receipts changed during verification')]
+        staged = [(pack_manifest, 'the pack manifest differs from pack.json manifest_sha256'),
+                  (protected_folder, 'target is or lies inside the active collab folder')]
+        # The direct shape hashes the original; the staged one hashes the original, then its staged copy.
+        for shape, hashes, changes in (('direct', (1,), both), ('staged', (1, 2), both + staged)):
+            for change, needle in changes:
+                for call in hashes:
+                    with self.subTest(shape=shape, change=change.__name__, hash=call):
+                        self.new_home(f'{shape}-{change.__name__}-{call}')
+                        entry = self.archive_fixture() if shape == 'direct' else self.staged_fixture()[0]
+                        target = Path(entry['path'])
+                        self.assert_kept(entry, self.during_removal(hashlib, 'file_digest', call, change), needle)
+
+    def test_staged_folders_are_the_same_after_the_last_hash(self):
+        """MANIFEST.json bound by its own bytes records no stage inode, so this run's own binding is what holds."""
+        rows = self.staged_fixture()
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256((self.folder / 'MANIFEST.json').read_bytes()).hexdigest()
+        self.write_archive_proof()
+
+        def swap():
+            moved = self.stage.rename(self.stage.with_name('docs.local.old'))
+            shutil.copytree(moved, self.stage)
+        self.assert_kept(rows[0], self.during_removal(hashlib, 'file_digest', 2, swap), 'stage or source changed')
+
+    def test_ruled_folder_asks_for_open_files_after_the_scan(self):
+        target, _, entry = self.ruled_folder()
+        (target / 'a.txt').write_text('x')
+        opened = self.during_removal(self.module, 'inspect_tree', 1, lambda: self.stub('lsof', 'exit 0'))
+        self.assert_kept(entry, opened, 'busy: a process has a file open')
+        self.assertTrue((target / 'a.txt').exists())
+
+    def test_ruled_folder_decides_again_after_the_last_open_file_check(self):
+        for index, (change, needle) in enumerate((
+                ('new file', 'target changed'), ('rewrite', 'target changed'), ('ruling', 'ruling_file changed'),
+                ('Git', 'inside a Git'))):
+            with self.subTest(change=change):
+                self.new_home(f'ruled{index}')
+                target, ruling, entry = self.ruled_folder()
+                (target / 'a.txt').write_text('x')
+                action = {'new file': lambda: (target / 'z.txt').write_text('x'),
+                          'rewrite': lambda: (target / 'a.txt').write_text('y'),
+                          'ruling': lambda: ruling.write_text(f'{target}\nmore\n'),
+                          'Git': lambda: self.fixture_git('init', '-q', target.parent)}[change]
+                self.assert_kept(entry, self.during_removal(self.module, 'unused', 2, action), needle)
+                self.assertTrue((target / 'a.txt').exists())
+
+    PLAIN_BUILD_NAMES = ('.build', '.pytest_cache', '.venv', 'DerivedData', '__pycache__', 'dist', 'venv')
+
+    def test_build_output_needs_a_checkout_that_tracks_nothing_in_it(self):
+        self.assertEqual(self.module.BUILD_OUTPUT_NAMES - self.module.REGENERABLE_OUTPUT, set(self.PLAIN_BUILD_NAMES))
+        for name in self.PLAIN_BUILD_NAMES:
+            with self.subTest(name=name):
+                target = self.build_output(f'plain-{name}/{name}')
+                (target / 'own.txt').write_text('mine')
+                self.assert_refused(self.entry(target, checkout=False), f'{name} is outside any Git checkout')
+                row, checkout = self.entry(target), target.parent
+                self.fixture_git('-C', checkout, 'add', '-f', target / 'own.txt')
+                self.assert_refused(row, f'Git tracks files in this {name}')
+                self.fixture_git('-C', checkout, 'rm', '-q', '--cached', target / 'own.txt')
+                result = self.apply_with([row])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(target.exists())
+
+    def test_build_output_asks_git_again_after_the_open_file_check(self):
+        for name, make in (('dist', lambda: self.build_output('late/dist')),
+                           ('node_modules', lambda: self.node_modules_row('late-modules')),
+                           ('.build.noindex', lambda: self.swiftpm_folder('swift-late'))):
+            with self.subTest(name=name):
+                target = make()
+                child = next(path for path in sorted(target.rglob('*')) if path.is_file())
+                checkout = target.parent.parent if name == '.build.noindex' else target.parent
+                late = self.during_removal(self.module, 'unused', 1,
+                                           lambda: self.fixture_git('-C', checkout, 'add', '-f', child))
+                self.assert_kept(self.entry(target), late, 'Git tracks files in this')
+                self.assertTrue(child.exists())
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
@@ -6463,6 +6615,9 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         def outside():
             return self.put_tree(self.home / 'loose/node_modules', {'left-pad/package.json': '{}'})
 
+        def outside_next():
+            return self.put_tree(self.home / 'site/.next', {'BUILD_ID': 'x'})
+
         def tracked():
             modules = self.node_modules_row('tracked')
             subprocess.run(['git', '-C', str(modules.parent), 'add', '-f', 'node_modules/css-tree/package.json'],
@@ -6477,12 +6632,11 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('not ignored, empty', lambda: self.js_checkout('empty', ignore=False), 'Git does not ignore this node_modules'),
             ('nothing beside it', lambda: self.js_checkout('bare', manifest=None),
              'nothing beside this node_modules says how to make it again'),
-            ('.next outside any checkout', lambda: self.put_tree(self.home / 'site/.next', {'BUILD_ID': 'x'}),
-             '.next is outside any Git checkout'),
+            ('.next outside any checkout', outside_next, '.next is outside any Git checkout'),
         ]
         for label, make, needle in cases:
             with self.subTest(label):
-                self.assert_refused(self.entry(make()), needle)
+                self.assert_refused(self.entry(make(), checkout=make not in (outside, outside_next)), needle)
         self.eligible(self.entry(self.js_checkout('locked', manifest='bun.lock')))
 
     def test_names_next_chunks_pass_and_twins_refuse(self):
@@ -6731,15 +6885,22 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         cases = [
             ('a dist', lambda: tracked('trk-dist', 'dist', {'node_modules/foo/package.json': '{}',
                                                             'node_modules/foo/token.js': 'x'}, 'node_modules/foo/token.js'),
-             'Git tracks node_modules/foo/token.js, which only the name rules would clear'),
+             'Git tracks files in this dist'),
             ('a .venv', lambda: tracked('trk-venv', '.venv', {f'{site}/google_auth-2.0.dist-info/RECORD': '',
                                                               f'{site}/google/oauth2/id_token.py': 'x'},
                                         f'{site}/google/oauth2/id_token.py'),
-             f'Git tracks {site}/google/oauth2/id_token.py'),
+             'Git tracks files in this .venv'),
         ]
         for label, make, needle in cases:
             with self.subTest(label):
                 self.assert_refused(self.entry(make()), needle)
+        with self.subTest('a cache'):
+            cache = self.put_tree(self.js_checkout('.npm', '_cacache'), {
+                'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})
+            self.eligible(self.entry(cache, 'cache'))
+            self.fixture_git('-C', cache.parent, 'add', '-f', '_cacache/node_modules/foo/token.js')
+            self.assert_refused(self.entry(cache, 'cache'),
+                                'Git tracks node_modules/foo/token.js, which only the name rules would clear')
         self.eligible(self.entry(self.put_tree(self.js_checkout('trk-ok', 'dist'), {
             'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})))
 

@@ -90,7 +90,7 @@ refused for another reason still refuses the rows it conflicts with.
 | Kind | Eligible when |
 |---|---|
 | `app-bundle-with-release` | The path ends in `.app` and is not under `~/Applications` (an installed app is the installer's job); `Contents/Info.plist` has the entry's `CFBundleIdentifier` and `CFBundleShortVersionString`; the tag is the version or `v` + version; the GitHub release is published (not a draft) and has exactly one asset with that name and a `sha256:` digest; the downloaded asset matches the digest; and the bundle on disk equals the `.app` inside the zip: the same paths, file types, symlink targets, file contents (sha256) and executable bits. |
-| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): it sits in a Git checkout that ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` no longer refuses the folder. For build output inside a worktree, `scripts/trim-builds` remains the route. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
+| `build-output` | The directory name is in `scripts/lib/trim-build-output-names.txt` (the `trim-builds` list): `.build`, `DerivedData`, `dist`, `.venv`, `node_modules`, `.next` and the rest. The folder sits in a Git checkout that tracks no file in it. A `node_modules` or `.next` must also [prove it can be made again](#node_modules-and-next-must-be-regenerable): Git ignores it, with a manifest or lockfile beside it. Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), so a package file such as `tokenize.js` no longer refuses the folder. For build output inside a worktree, `scripts/trim-builds` remains the route. A folder directly inside `<checkout>/.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) instead, and `.build.noindex` itself is always refused. |
 | `cache` | The path, relative to the home, is on the closed list in the script: `.cache/pip`, `.cache/uv`, `Library/Caches/pip`, `Library/Caches/uv`, `.cache/uv/archive-v0`, `Library/Caches/uv/archive-v0`, `.npm/_cacache`, `.bun/install/cache`, `Library/Caches/Homebrew`, `Library/Caches/org.swift.swiftpm`, `Library/Developer/Xcode/DerivedData`, `Library/pnpm/store/v11`. See [the pnpm store](#the-pnpm-store-v11-only). Names inside are judged [by place](#names-judged-by-place-build-output-and-cache), except in the uv caches and the pnpm store, which keep their own proofs. The SwiftPM cache's own index `manifests/manifest.db` (with its `-wal` and `-shm`) is not a database for the database list, at that exact cache path only, the way pnpm's `index.db` is. |
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
@@ -308,16 +308,16 @@ top. Listing `.build.noindex` there would drop a mixed parent, evidence included
 
 ## `node_modules` and `.next` must be regenerable
 
-A `node_modules` or `.next` removed as `build-output` must be one that an install or build makes again
-(owner ruling, 23 Dec 2026). The remover checks, with Git, from the folder's parent:
+The remover asks Git about every `build-output` folder, from the folder's parent, at preview and again after the
+last open-file check. The parent must be inside a Git checkout (`git rev-parse --show-toplevel`) and Git must track
+no file in the folder; a folder outside any checkout is refused. For `.build`, `dist`, `.venv` and the other names,
+that is all it asks. A folder in `.build.noindex` follows [its own rule](#build-output-inside-buildnoindex) at both times.
 
-- the parent is inside a Git checkout (`git rev-parse --show-toplevel`); a folder outside any checkout is refused;
-- Git tracks no file in the folder and lists no unignored file in it, and it ignores the folder;
+A `node_modules` or `.next` must also be one that an install or build makes again (owner ruling, 23 Dec 2026):
+
+- Git lists no unignored file in the folder, and it ignores the folder;
 - a manifest or lockfile sits beside it as a regular file: `package.json`, `package-lock.json`,
   `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lock` or `bun.lockb`.
-
-Other `build-output` names (`.build`, `dist`, `.venv` and the rest) have no such check; in every one of them, the
-files the name rules newly clear must still be untracked ([below](#names-judged-by-place-build-output-and-cache)).
 
 ## Names judged by place (`build-output` and `cache`)
 
@@ -405,9 +405,10 @@ and no other kind changes.
   [the pnpm store](#the-pnpm-store-v11-only). Two names of one file (hard links) in the same tree are read once and
   both bound, so apply counts the names it unlinks and never stops half way; a link into a package manager's store
   outside the tree stays allowed and keeps the store's copy.
-- **Untracked.** Git must track none of the files and links these rules newly clear, in every build folder and cache
-  (`dist` and `.venv` included): the remover runs `git ls-files` from the folder's parent, and a tracked one refuses
-  (`Git tracks <path>, which only the name rules would clear`). Outside any Git checkout nothing is tracked.
+- **Untracked.** A build folder may hold no tracked file at all ([above](#node_modules-and-next-must-be-regenerable)).
+  In a cache, Git must track none of the files and links these rules newly clear: the remover runs `git ls-files`
+  from the folder's parent, and a tracked one refuses (`Git tracks <path>, which only the name rules would clear`).
+  Outside any Git checkout nothing in a cache is tracked.
 - **The exact-path exception ends the same way.** The SwiftPM cache's own index (`manifests/manifest.db`, `-wal`,
   `-shm`, in the kinds table) is lifted from the database list at that path only, and is then read in full, scanned, put in the
   digest, bound at unlink and checked in Git like every cleared file. A size limit (the certificates' 4 MiB) refuses;
@@ -478,8 +479,9 @@ ledger verifier's OAuth client. Node and the existing OAuth guard must be availa
 Drive must return that ID, the exact filename, size, MD5, exactly the listed parent and
 `trashed: false`. Missing fields, errors and timeouts refuse the file. No cached ledger
 entry can substitute for this check. The tool closes its read handle before running
-`lsof`, then reopens the path without following links and checks the ruling, device,
-inode, size, mode, modification and change times and link count again. The [limits](#limits)
+`lsof`, and asks Drive after it. Then it reopens the path without following links, asks Git that
+the folder is outside every repository, and checks the ruling, device, inode, size, mode,
+modification and change times and link count again. The [limits](#limits)
 on concurrent changes still apply. Drive is read only.
 
 ### Reading Drive from another Mac
@@ -526,7 +528,8 @@ not contact Drive or authenticate who wrote them.
 
 Preview binds the file identity, content hash and hashes of all six proof files.
 Apply repeats the checks, including a fresh read of the receipts and file immediately
-before removal. It rechecks the name and identity through the held parent descriptor
+before removal. After the last hash it reads the receipts and asks Git once more, and both
+must give the same answer. It rechecks the name and identity through the held parent descriptor
 and unlinks only that file. Empty directories stay in place. Local packs and verification
 downloads are outside this kind.
 
@@ -615,10 +618,11 @@ naming that receipt. A receipt whose `MANIFEST.json` is readable and has neither
 `stage` nor `units` is the direct shape and names no staged proofs.
 
 Apply checks every unit again in its own preview pass, before it removes anything.
-The removal of each file then repeats that file's checks, and as its last read before
+The removal of each file then repeats that file's checks, and as its last hash before
 the unlink it checks that file's own staged copy again: the copy must still exist, be
 a regular file that is not the original, and have the size and SHA-256 recorded in
-`MANIFEST.json`. It does not read the other files of the unit, so removing a file
+`MANIFEST.json`. After that hash the receipts, the pack manifest, the paths that are never
+eligible and Git are checked once more. It does not read the other files of the unit, so removing a file
 cannot make the rest of its unit fail. An apply that stops partway leaves its unit
 incomplete. Every later preview of that unit is refused. Restore the missing files
 from the archive or repack that unit.
@@ -811,9 +815,9 @@ Preview, apply's first pass and the last step before removal each check that:
   file in it. A target outside every checkout passes.
 - **Nothing has it open**, as for the other kinds.
 
-Hashing, the open-file check and the Drive lookup are slow. After the last of them, the target
-must still be what was hashed, and the receipts, pack manifest, recorded source, ruling and Git
-are all checked again. Removal follows at once.
+Hashing, the open-file check and the Drive lookup are slow, and run in that order. After the last
+of them, the receipts, pack manifest, recorded source, ruling and Git are all checked again, and
+then the target must still be what was hashed. Removal follows at once.
 
 The deny lists do not refuse a proven file, because its exact bytes are in the archive just
 seen on Drive. Preview prints how many files and folders each deny class would have matched. The
@@ -847,7 +851,8 @@ only directories and single-link regular files owned by the current user on the 
 device. Nested Git metadata is refused. The caps are 512 MiB of file data and 10,000
 entries including the root. Preview reports the accepted file count and records the ruling
 hash in the preview and receipt. Apply repeats the checks before deletion and requires the
-same ruling bytes and tree as preview.
+same ruling bytes and tree as preview. After the content scan it checks for open files once more,
+then the ruling and Git, and last that every entry is still the one it scanned.
 
 ## `hub-model`: a downloaded Hugging Face model
 
@@ -1274,7 +1279,7 @@ parent descriptor.
 1. The lsof busy check (it can take minutes on a large tree).
 2. The path is opened from `/` one component at a time with `O_NOFOLLOW` and the spelling
    check, keeping file descriptors for the parent and the target. The structural and bundle
-   checks run on those descriptors.
+   checks run on those descriptors, and Git is asked about a `build-output` folder again.
 3. The root's device and inode, read from the open descriptor, must equal the preview's, and
    the tree identity, read through the descriptor, must equal the preview's digest. The same
    walk records every entry's device, inode and file type by relative path; because the digest
