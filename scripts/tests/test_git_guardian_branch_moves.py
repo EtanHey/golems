@@ -602,6 +602,7 @@ _MOVE = 'git branch -f main HEAD~1'
     f"timeout 5 git branch --list *{_LIST}",
     f"timeout 5 g{{it,}} branch --list *{_LIST}",
     f"G=git; timeout 5 $G branch --list *{_LIST}",
+    f"timeout 5 \"`echo git`\" branch --list *{_LIST}",
     f"g() {{\ngit \"$@\"\n}}\ng branch --list *{_LIST}",
     f"function g {{\ngit \"$@\"\n}}\ng branch --list *{_LIST}",
     # Not an option: the name is only known once the command runs.
