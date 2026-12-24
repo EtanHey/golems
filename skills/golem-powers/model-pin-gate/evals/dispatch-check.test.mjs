@@ -100,9 +100,30 @@ test("allows a path it cannot be sure is an existing brief", () => {
 });
 
 test("allows when words follow the path in the same sentence", () => {
-  for (const rest of [", if it exists.", ", then stop.", "; skip it when absent.", " and report back.", "\nif it exists."]) {
+  for (const rest of [", if it exists.", ", then stop.", "; skip it when absent.", " and report back.", "\nif it exists.", "\nONLY if it exists.", "\r\n- unless it is absent"]) {
     allows({ task: `${REPORT}\nRead and follow ${GONE}${rest}` });
     allows({ task: `${REPORT}\nRead and follow \`${GONE}\`${rest}` });
+  }
+  // A full stop, a blank line or the end of the task ends the text for certain.
+  for (const rest of ["", "\n", ".", ".\nThen stop.", ". Then stop.", "\n\nThen stop.", "\r\n\r\nThen stop."]) {
+    refuses({ task: `${REPORT}\nRead and follow ${GONE}${rest}` }, GONE);
+  }
+});
+
+test("allows a list of paths and looks only at the first instruction", () => {
+  allows({ task: `${REPORT}\nRead and follow ${GONE},${dir}/other.md.` });
+  allows({ task: `${REPORT}\nRead and follow "${GONE},${dir}/other.md".` });
+  allows({ task: `Read and follow ${BRIEF}. Read and follow ${GONE}.` });
+});
+
+test("a very long task is checked in linear time", async () => {
+  const { checkDispatch } = await import(path.join(path.dirname(HOOK), "../src/dispatch-check.mjs"));
+  const payload = (task) => ({ tool_name: "mcp__t3-code__delegate_task", tool_input: { target: CLAUDE, task } });
+  const many = Array.from({ length: 8000 }, (_, i) => `Read and follow /gone/${i}.md.`).join("\n");
+  for (const task of [many, `${" ".repeat(200_000)}Read and follow ${GONE}`, `Read and follow /${".md".repeat(70_000)}`]) {
+    const started = performance.now();
+    checkDispatch(payload(task));
+    expect(performance.now() - started).toBeLessThan(100); // a few ms measured
   }
 });
 

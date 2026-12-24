@@ -2,8 +2,8 @@
 //
 // Refused: elevated service, a Codex target with no service tier, and a brief
 // that is not on this Mac. Noted, never refused: no report line, no seat prefix.
-// Decisions use structured fields. The only text parsed is the path after a
-// sentence-initial "Read and follow"; anything unclear is allowed.
+// Decisions use structured fields. The only text parsed is the path after the
+// task's first "Read and follow"; anything unclear is allowed.
 // Contract: ../SKILL.md § Dispatch check.
 
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
@@ -12,16 +12,16 @@ export const DELEGATE_TOOL = /^mcp__t3[-_]code__delegate_task$/;
 const MAX_BRIEF_BYTES = 256 * 1024;
 const CODEX = /^codex(?:[-_].*)?$/;
 const SEAT_PREFIX = /^[A-Za-z][A-Za-z0-9_]*-[A-Za-z0-9]/;
-const FOLLOW = new RegExp(
-  "(?:^[ \\t]*(?:(?:[-*+]|\\d+[.)])[ \\t]+)?|[.!?][ \\t]+)" + // line, list item or sentence start
-  "(?:Read|First,? read) and follow[ \\t]+" +
-  "(?:([`\"'])(/[^`\"'\\n]+\\.md)\\1|(/[^\\s`\"']+?\\.md))" + // a quoted path whole, else one word
-  // The sentence must end right here: a full stop, or a line end the next line
-  // does not continue. "<path>, if it exists" is unclear.
-  "(?=\\.(?:\\s|$)|[ \\t\\r]*$(?!\\r?\\n[ \\t]*[a-z(]))",
-  "gm",
-);
-const PLACEHOLDER = /[<>{}$*?\\|]|\.\.\./;
+const FOLLOW = /\bread and follow[ \t]+/i;
+// What stands before it on its line: nothing, a list mark, or a finished sentence.
+const STARTS_LINE = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?:Read|First,? read)$/;
+const STARTS_SENTENCE = /[.!?][ \t]+(?:Read|First,? read)$/;
+// A quoted path whole, else one word, and then the text must end for certain: a
+// full stop, a blank line or the end of the task. A next line may go on with
+// "ONLY if it exists".
+const PATH_THEN_END =
+  /(?:([`"'])(\/[^`"'\n]+\.md)\1|(\/[^\s`"']+?\.md))(?=\.(?:\s|$)|[ \t\r]*(?:$|\n[ \t\r]*(?:\n|$)))/y;
+const UNCLEAR_PATH = /[<>{}$*?\\|,]|\.\.\./; // a placeholder, or a list of paths
 // Only ever turns a refusal into an allow: the worker may make the file first.
 const MAKES_A_FILE = /\b(?:creat|writ|wrote|sav(?:e|ing)|generat)/i;
 
@@ -40,18 +40,22 @@ function optionEntries(options) {
   return isObject(options) ? Object.entries(options) : [];
 }
 
-// [{ path, mustExist }]. mustExist: named once, and nothing before it tells the
-// worker to make a file.
-export function followedBriefs(task) {
-  const text = task.split(/```|~~~/, 1)[0]; // a fenced block may be an example
-  const briefs = [];
-  for (const match of text.matchAll(FOLLOW)) {
-    const path = match[2] ?? match[3];
-    if (PLACEHOLDER.test(path) || briefs.some((brief) => brief.path === path)) continue;
-    const once = task.split(path).length === 2;
-    briefs.push({ path, mustExist: once && !MAKES_A_FILE.test(text.slice(0, match.index)) });
-  }
-  return briefs;
+// The brief named by the task's first "Read and follow", or null when unclear.
+// Only the first is looked at, so the work never outgrows the text's length.
+// mustExist: named once, and nothing before it tells the worker to make a file.
+export function followedBrief(task) {
+  const phrase = FOLLOW.exec(task);
+  if (!phrase) return null;
+  const before = task.slice(0, phrase.index);
+  if (/```|~~~/.test(before)) return null; // a fenced block may be an example
+  const line = task.slice(before.lastIndexOf("\n") + 1, phrase.index + "read".length);
+  if (!STARTS_LINE.test(line) && !STARTS_SENTENCE.test(line)) return null;
+  PATH_THEN_END.lastIndex = phrase.index + phrase[0].length;
+  const match = PATH_THEN_END.exec(task);
+  const path = match?.[2] ?? match?.[3];
+  if (!path || UNCLEAR_PATH.test(path)) return null;
+  const once = task.indexOf(path) === task.lastIndexOf(path);
+  return { path, mustExist: once && !MAKES_A_FILE.test(before) };
 }
 
 // Only a definite "no such file" counts; a permission or other error does not.
@@ -111,14 +115,11 @@ export function checkDispatch(payload) {
   }
 
   const task = typeof input.task === "string" ? input.task : "";
-  const local = target.environmentId == null;
-  const briefs = followedBriefs(task);
-  if (local) {
-    for (const { path } of briefs.filter((brief) => brief.mustExist && isMissing(brief.path))) {
-      result.refusals.push(
-        `task names a brief that does not exist on this Mac: ${path}. Write that file first or correct the path in task; for a brief on the other Mac, pass its id as target.environmentId.`,
-      );
-    }
+  const brief = target.environmentId == null ? followedBrief(task) : null; // the other Mac's files are not here
+  if (brief?.mustExist && isMissing(brief.path)) {
+    result.refusals.push(
+      `task names a brief that does not exist on this Mac: ${brief.path}. Write that file first or correct the path in task; for a brief on the other Mac, pass its id as target.environmentId.`,
+    );
   }
 
   if (!SEAT_PREFIX.test(typeof input.title === "string" ? input.title.trim() : "")) {
@@ -126,9 +127,9 @@ export function checkDispatch(payload) {
   }
   if (!saysWhereToReport(task)) {
     // Any .md file this check does not read may hold the report line, so it stays quiet.
-    const texts = local ? briefs.map(({ path }) => readBrief(path)) : [];
-    const rest = local ? briefs.reduce((text, { path }) => text.replaceAll(path, ""), task) : task;
-    if (!texts.includes(null) && !/\.md\b/.test(rest) && !texts.some(saysWhereToReport)) {
+    const text = brief ? readBrief(brief.path) : "";
+    const rest = brief ? task.replaceAll(brief.path, "") : task;
+    if (text !== null && !/\.md\b/.test(rest) && !saysWhereToReport(text)) {
       result.notes.push("neither the task nor its brief says where to report");
     }
   }
