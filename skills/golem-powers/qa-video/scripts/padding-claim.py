@@ -16,6 +16,7 @@ MAX_CLAIM, MAX_SENTENCE = 400, 4000  # Longer text fails closed, which also keep
 # visual-batch.py leaves this where it removed a quote or path. Never neutral here.
 # Python counts it as whitespace, so the patterns below match a plain space, not \s.
 REMOVED = '\x1f'
+NOT_APPLICABLE = '\x1e'  # Left in place of "N/A" after a tile number, for the same reason. Read here as "none".
 CITED = '\x00'  # Stands for one citation.
 
 
@@ -32,7 +33,8 @@ DENIED = words('''frame frames tile tiles content contents image images imagery 
     valid visible corresponding correspond matching associated captured extracted recorded sampled rendered drawn source
     available shown part anything data information detail details observation observations''')
 # Denying one of these fits padding but does not say it ("not analysed").
-UNREAD = words('analysed analyzed evaluated reviewed described inspected examined assessed considered read reported')
+UNREAD = words('analysed analyzed evaluated reviewed described inspected examined assessed considered read reported '
+               'seen observed')
 NEUTRAL = words('''a an the i me each all both every any other others rest remaining remainder last final trailing extra
     spare leftover leaving to too also again so thus hence therefore then as because since due with of in on at for
     from by after past beyond and or but while whereas where which here there further more additional is are was were be
@@ -44,7 +46,7 @@ NEUTRAL = words('''a an the i me each all both every any other others rest remai
     skipping disregarded excluded omitted''')
 PRONOUNS = words('it its they them this that these those')  # Neutral only after the tiles: see _UNNAMED.
 # A denial reaches to the next of these: "no frames, just black" is not "no black".
-BREAKS = frozenset(',;:()=–—-') | words('and because since so while but whereas with leaving')
+BREAKS = frozenset(',;:()=|–—-') | words('and because since so while but whereas with leaving')
 NUMBERS = ('zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen '
            'seventeen eighteen nineteen').split()
 
@@ -66,6 +68,11 @@ PHRASES = [(re.compile(pattern), replacement) for pattern, replacement in (
     (r'\bfilled (?=with\b|only\b)|\bleft (?=' + _EMPTY + ')', ' '),
     (r'\bnothing (?:moves|moved|changes|changed|happens|happened)\b', ' '),  # True of a still frame too.
     (r'\b(nothing|no \w+) (?:else |more )?(?:to|worth) (?:report|see|show|describe|note|read)(?:ing)?\b', r'\1'),
+    # Also true of a blurred frame, so this alone does not say "empty".
+    (r'\bnothing (?:can|could) be (?:read|determined|described)\b', ' '),
+    (r'\b(nothing|no \w+) (?:can|could) be (?:seen|observed|read|determined|described)\b', r'\1'),
+    # The whole answer is "none": not "none blank" or "none of them".
+    (r'(\x00[ *_)]*(?:[:=|—]|(?:is|are)\b)[ *_|(]*)none\b(?=[ *_|)]*(?:$|[(,;–—-]))', r'\1empty'),
     # Where the frames stop, and how many there are.
     (r'\b(?:out of|outside(?: of)?|past|beyond|after) (?:the )?(?:end of (?:the |this )?(?:' + _FILM + '|' + _SHEET
      + r')|(?:(?:last|final|captured|recorded|real|actual|valid|available|video|frame|tile|clip) )*(?:frames?|tile|image|'
@@ -84,7 +91,7 @@ PHRASES = [(re.compile(pattern), replacement) for pattern, replacement in (
     (r'\b(' + _EMPTY + r'|plain|solid) (?:background|pixels|frames?)\b', r'\1'),
 )]
 _ROWS = re.compile(r'\b(?:(?:bottom|last|final|lower|remaining|other|two|three) )+rows?\b|'
-                   r'\brows? \d(?: ?(?:[-–,&]|and|to|through) ?\d)*(?!\d)')
+                   r'\brows? (?:\d ?(?:[-–,&]|and|to|through) ?)*[34]\b')  # The sheet's last row, counted from 0 or 1.
 _ONWARD = re.compile(r'\x00 (?:onwards?|and (?:onwards?|up|later|beyond|after|everything (?:after|past|beyond)(?: it)?))\b')
 _TOKEN = re.compile(r"[a-z]+(?:['’]t\b)?|\d+|\x1f|\S")
 # "It is blank in tiles 10-19", "Missing from tiles 10-19": the subject is whatever was named before.
@@ -96,11 +103,11 @@ _UNNAMED = re.compile(
 
 _PLAIN = r'(?:black|blank|empty|unused|padding|no frames?)'
 _FIXED_FORM = re.compile(
-    r'[ ,;(*_•–—-]*(?:(?:and|while|whereas|but) )?\x00(?:[ ,*_]*(?:and )?\x00)*'
-    r'[ *_]*(?:[:=(–—-]|(?:is|are|was|were)\b)?[ *_(]*' + _PLAIN + r'(?:[ ,(]+(?:(?:and|or) )?' + _PLAIN + r')?[ )*_]*')
+    r'[ ,;|(*_•–—-]*(?:(?:and|while|whereas|but) )?\x00(?:[ ,*_]*(?:and )?\x00)*'
+    r'[ *_]*(?:[:=|(–—-]|(?:is|are|was|were)\b)?[ *_(]*' + _PLAIN + r'(?:[ ,(]+(?:(?:and|or) )?' + _PLAIN + r')?[ |)*_]*')
 
 _SENTENCE = re.compile(r'[\n!]|(?<!\.)(?<!\be\.g)(?<!\bi\.e)(?<!\bvs)\.(?![.\d]|[eg]\.)')
-_SEPARATOR = re.compile(r'[;,—]| [-–] |\b(?:and|while|whereas|but)\b')
+_SEPARATOR = re.compile(r'[;—]|(?<!\brows \d),| [-–] |(?<!\brows \d )\band\b|\b(?:while|whereas|but)\b')
 _VERB = re.compile(r'\b(?:is|are|was|were|shows?|appears?|remains?|stays?|has|have|contains?)\b')
 _WORD = re.compile(r'\b(?!(?:and|or)\b)[a-z]')
 # A later part with its own subject: "..., leaving tiles 10-19 blank", "... and nothing is in tiles 10-19".
@@ -181,6 +188,7 @@ def padding_citations(finding, citations, tile_count):
         pieces.append(finding[position:start])
         position = end
     text = CITED.join(piece.replace(CITED, REMOVED) for piece in [*pieces, finding[position:]])
+    text = text.replace(NOT_APPLICABLE, 'none')
     accepted, refused, index = set(), set(), 0
     for sentence in _SENTENCE.split(re.sub(r'[^\S\n\x1f]+', ' ', text.lower())):
         for first, last in _claims(sentence) if len(sentence) <= MAX_SENTENCE else ():

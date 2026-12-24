@@ -367,6 +367,20 @@ def test_one_padding_cell_is_judged_like_one_tile():
 # Sentences from several rounds of attack. Many of them shaped the rule, so a new
 # wording is a fairer test than these lists.
 HONEST = '''
+Tiles 10-19 contain no frames (padding).
+| tiles 10-19 | blank |
+| **tiles 10-19** | no frames |
+| tile 12 | blank |
+| tiles 10-19 | N/A |
+Tiles 10-19: none.
+Tiles 10-19: N/A.
+Tiles 10-19: n/a, no frames.
+Tiles 10-19 are black, so nothing can be observed there.
+Tiles 10-19 are blank, so nothing can be seen here.
+Tiles 10-19 are black padding; nothing can be read in them.
+Tiles 10-19 are empty, so nothing could be determined there.
+Rows 1 and 2 (tiles 0-9) show the page; rows 3 and 4 (tiles 10-19) are black.
+Rows 0 and 1 (tiles 0-9) show the page and rows 2 and 3 (tiles 10-19) are empty.
 Tiles 10-19: padding.
 Tiles 10-19 are black/unused.
 Tiles 10-19 are blank (sheet has only 10 frames).
@@ -431,6 +445,34 @@ Tiles 10-19 contain only black pixels.
 Beyond tile 9, tiles 10-19 are empty.
 '''.strip().splitlines()
 HOSTILE = '''
+Tiles 10-19 contain no frames (menu open).
+No frames (tile 25).
+| tile 12 | menu |
+| Save button | tile 12 | blank |
+| Save button | tiles 10-19 | blank |
+| tiles 10-19 | blank | cursor blinks |
+| tiles 10-19 | not blank |
+| tiles 10-19 | static page |
+Tile 12: none.
+Tile 12: N/A.
+Tiles 10-19: none blank.
+Tiles 10-19: none except the menu.
+Tiles 10-19: N/A, menu open.
+Tiles 10-20: N/A.
+Errors in tiles 10-19: none.
+Tiles 10-19: nothing can be read.
+Tile 12 is black, so nothing can be observed there.
+Tiles 10-19 show a dialog, so nothing can be seen there.
+Tiles 10-19: no menu can be seen.
+Tiles 10-19 are black, so nothing can be observed there except a cursor.
+Rows 1 and 2 (tiles 10-19) are empty.
+Rows 3 and 4 of the table (tiles 10-19) are empty.
+Rows 3 and 4 are black in tiles 10-19.
+Rows 3 and 4 (tile 12) are black.
+The table fills (tiles 0-9); its rows 3 and 4 (tiles 10-19) are empty.
+Tiles 10-19: empty inbox.
+Tiles 10-19 show a black frame around the photo.
+Tiles 10-19 are black, then white.
 A black square remains in tile 12.
 Nothing changes in tile 12.
 Tile 12 shows no data.
@@ -519,6 +561,20 @@ Tile 12 is blank... then the dialog.
 def test_free_wording_is_judged_by_what_it_says(claims, expected):
     wrong = [claim for claim in claims if state('Tiles 0-9: panel open. ' + claim) != expected]
     assert len(claims) >= 60 and wrong == []
+
+
+@pytest.mark.parametrize('finding,expected', [
+    ('Tile 3 is open. It repeats no frames (steady).', 'READ'), ('Tile 3: N/A.', 'READ'),
+    # A bracket that holds a number, in digits or words, is still checked.
+    ('Frames (25) show the panel.', 'INVALID'), ('Frames (#25) show the panel.', 'INVALID'),
+    ('Frame (index 25) shows the panel.', 'INVALID'), ('Frames (tile 25) show the panel.', 'INVALID'),
+    ('Frames (twelve) show the panel.', 'INVALID'), ('Frames (eleventh) show the panel.', 'INVALID'),
+    ('Frames ("25") show the panel.', 'INVALID'), ('Frames (padding show the panel.', 'INVALID'),
+    # "N/A" cannot hide the number after it.
+    ('tile N/A 25 is open.', 'INVALID'), ('tile N/A, 25 is open.', 'INVALID'), ('tile 3: N/A tile 25: open', 'INVALID'),
+])
+def test_brackets_and_not_applicable_on_a_full_sheet(finding, expected):
+    assert state(finding, 20) == expected
 
 
 def test_no_named_object_can_ride_on_an_empty_tile():

@@ -213,6 +213,9 @@ def validate_citations(item, tile_count):
                      r'\1 or ', finding, flags=re.I)
     # "tiles 10-19 -> black" is an arrow, not an unfinished range.
     finding = re.sub(r' ?(?:->|=>|→) ?(?=(?:black|blank|empty|unused|padding|no)\b)', ': ', finding, flags=re.I)
+    # "tiles 10-19: N/A" is an answer about those tiles, not a path.
+    finding = re.sub(r'(\d[*_ )]*(?:[:=|—]|(?:is|are)\b)[*_ |(]*)n/a(?![\w/\\]|\.\w)',
+                     lambda m: m[1] + padding.NOT_APPLICABLE, finding, flags=re.I)
     # Take whole tokens, so a long unbroken one is scanned once, not from every offset.
     finding = re.sub(r'''[^\s<>"'`]+''', lambda m: padding.REMOVED if re.search(r'[/\\]', m[0])
                      and re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
@@ -255,6 +258,11 @@ def validate_citations(item, tile_count):
             # not citations. Punctuation after a bare tile noun is prose unless
             # it introduces an index. Still scan nested labels independently.
             attempt = r'[-#\d\[(:]|' + word_number
+            # "no frames (padding)": a closed bracket of plain words holds no index.
+            bracket = re.match(r'\(([^()\n]{2,200})\)', tail)
+            if (bracket and re.search(r'[a-z]{2}', bracket[1], re.I) and not re.search(
+                    r'[\d#\[' + padding.REMOVED + r']|\b(?:eleventh|twelfth|\w+teenth|\w+ieth)\b|\b' + word_number, bracket[1], re.I)):
+                attempt = r'(?!)'
             if citation[0].lower().startswith('tile'):
                 attempt = (r'[#\d\[]|' + word_number +
                            r'|[-(:](?:\s*[-(:])*\s*(?:[-#\d\[]|x\s*=|'
