@@ -638,8 +638,18 @@ class LaneSlot:
 
 
 def run(lane, command, poll, deadline, execute, notice):
-    slot = None
-    previous = {sig: signal.signal(sig, interrupted) for sig in SIGNALS}
+    slot, last, unwinding = None, None, False
+
+    def cancel(signum, frame):
+        # While the slot is held only one cancel may raise: it already leads to the release; a second could only skip it.
+        nonlocal last, unwinding
+        last = signum
+        if slot is not None and slot.path is not None:
+            if unwinding: return
+            unwinding = True
+        interrupted(signum, frame)
+
+    previous = {sig: signal.signal(sig, cancel) for sig in SIGNALS}
     try:
         try:
             try:
@@ -647,11 +657,16 @@ def run(lane, command, poll, deadline, execute, notice):
                 notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
                 return execute(slot.acquire(poll, deadline))
             finally:
-                if slot is not None: slot.release()
+                try:
+                    if slot is not None: slot.release()
+                finally:
+                    # That one cancel can land before release() has blocked signals. After a finished release this does
+                    # nothing, even if the next holder already owns the path.
+                    if slot is not None: slot.release()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             notice(f'lane admission failed: {error}')  # Inside the outer try: a cancel can land in this print too.
             return 75
-    except Cancelled as error:
-        return 128 + error.signum
+    except Cancelled:
+        return 128 + last
     finally:
         for sig, handler in previous.items(): signal.signal(sig, handler)
