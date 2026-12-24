@@ -37,9 +37,35 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   const antigravity = text.split('### Antigravity (Neon/Gemini)')[1]?.split('\n### ')[0];
   assert.ok(antigravity, '§ Antigravity (Neon/Gemini) is required');
   for (const use of ['orchestrator shadow seats', 'Narration script writing', "tokenlayer dashboard's UI", 'no code review, no build, no council seat, no lead seat, no gather, no recon', 'waits for an eligible other-vendor reviewer',
-    'Antigravity has five uses only', 'Design review for the public websites sprint (Gemini 4 Neon only', 'The lead of the public websites sprint dispatches it', 'cites the PR\'s visual proof', 'it writes nothing and builds nothing', 'It never counts as the required other-vendor review', 'carries them in read-only form', 'Use 4 is the only review Antigravity does',
+    'Antigravity has six uses only', 'Design review for the public websites sprint (Gemini 4 Neon only', 'The lead of the public websites sprint dispatches it', 'cites the PR\'s visual proof', 'it writes nothing and builds nothing', 'It never counts as the required other-vendor review', 'carries them in read-only form', 'Use 4 is the only review Antigravity does',
     'A hold-only third voice on PRs that matter (Gemini 4 Neon only', 'Neon can only HOLD the PR: a concern it raises blocks the merge until the lead answers it', 'It never counts as a review and never replaces the other-vendor reviewer', 'long dashes (em dashes) stripped before use', 'use 5 is a hold, not a review']) assert.ok(antigravity.includes(use), use);
   assert.doesNotMatch(antigravity, /four uses/, 'no line still counts four Antigravity uses');
+  // Owner ruling, 23 Dec 2026 adds a sixth: Neon may build and test a throwaway proof of a speed-up. It is never
+  // pushed or merged, the real build follows the table, and the brief gate is unchanged (no build step for now).
+  // Lead r1 on #1720: Neon MAY build a proof; the normal builders may too. All three eval answers read "Gemini 4 Neon
+  // only" as exclusive, so the heading names Neon as the only Gemini model and the body says others may build one.
+  assert.doesNotMatch(antigravity, /A throwaway proof of a speed-up \(Gemini 4 Neon only/);
+  for (const rule of ['A throwaway proof of a speed-up (of the Gemini models, Neon alone, `gemini.judgment`; owner ruling, 23 Dec 2026)',
+    'Neon is not the only one who may: the normal builders in § Implementation and review may build a proof too',
+    'the lead who owns the measured problem dispatches it, one proof at a time per lead. A baseline measurement exists first, and the proof is measured the same way',
+    'on a branch that is never pushed and never opened as a PR. Nothing from it is merged or copied over as it is: the real build starts fresh and gets its normal other-vendor review',
+    'no installs of any kind; no host, launch-agent or app changes; no `rm -r`. If the proof needs a package that is not there, it stops and says so',
+    // Codex r1 on #1720 (BLOCKING 2): invented data only and no secret from any source, for the proof and its helpers.
+    '**Data and secrets:** invented data only. It never copies, exports or samples real records, from a live store, production, a local dump or a development database. It uses no secret from any source: not a file, not the environment, not a key store, not a CLI. A proof that needs real data or a secret stops and says so.',
+    'Each of those briefs carries the same hard rules, invented data and no secrets included',
+    'invented data only (no copy or export of real records), no secret from any source (file, environment, key store or CLI), and the same rules in every cheaper child\'s brief',
+    '`claude.subagent.cheap` or a small Codex model, through T3 children, never another Gemini', 'This is the only case where `claude.subagent.cheap` writes code, and that code is throwaway',
+    'the baseline, the proof\'s number, how it was measured, what was left out, and the diff as text', 'checks the number by rerunning the measurement once, then removes the worktree',
+    'it decides nothing, and a proof is never evidence that a change is safe',
+    '`antigravity-brief-gate` still refuses an Antigravity brief that names a build or install command', 'a proof is something that runs without a build step, such as a script or a query',
+    'Use 6\'s throwaway proof is the one exception to "no build"', 'A throwaway proof (use 6) carries them plus its own']) assert.ok(antigravity.includes(rule), rule);
+  assert.match(text, /\*\*No Gemini builds \(owner ruling 2026-12-01\)\.\*\*[^\n]*The one exception for building and testing code is Neon's throwaway proof of a speed-up \(use 6/);
+  assert.doesNotMatch(text, /\bfive (Antigravity )?uses\b/, 'every count of the Antigravity uses says six');
+  const hardRules = read('skills/golem-powers/agent-routing/references/antigravity-hard-rules.md');
+  assert.equal(hardRules.split('\n')[0], '<!-- antigravity-hard-rules v1 -->', 'antigravity-brief-gate matches this first line byte for byte');
+  for (const rule of ['**A throwaway proof of a speed-up (use 6; of the Gemini models, Neon alone):**', 'never pushed and never opened as a PR', 'No installs of any kind and no app changes', 'never another Gemini',
+    'Invented data only. Never copy, export or sample real records, from a live store, production, a local dump or a development database.',
+    'No secret from any source: not a file, not the environment, not a key store, not a CLI.', 'its brief carries these same rules, invented data and no secrets included']) assert.ok(hardRules.includes(rule), rule);
   assert.doesNotMatch(text, /^### Neon judgment tier$/m);
   for (const grant of [/Neon holds the R4/, /Neon may review/, /a Neon thread may (also )?(hold a )?lead/, /may give Gemini 4 Neon or Hydrogen/, /Easy work goes to Antigravity Flash-high first/, /Neon \(`gemini\.judgment`\) shares that tier/]) {
     assert.doesNotMatch(text, grant, String(grant));
@@ -47,13 +73,13 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // Codex r1 on #1454: scheduled dispatch filters by route BEFORE usage, so Antigravity is never a fallback for
   // ineligible work; cases 39 and 52 no longer assume a Gemini audit agent or a Gemini worker.
   assert.match(text, /first drop every candidate the work's route does not allow, before reading any usage/);
-  assert.match(text, /The Antigravity Gemini quota is never a fallback outside its five uses/);
-  // Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the scheduled rules scope the five uses to the Gemini quota;
+  assert.match(text, /The Antigravity Gemini quota is never a fallback outside its six uses/);
+  // Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the scheduled rules scope the uses to the Gemini quota;
   // the Antigravity Claude pool follows normal Claude routing, never a Neon-only use; unknown models are refused.
   assert.match(text, /the Antigravity Claude pool is a pick or fallback wherever a Claude model is \(pool rule 3\)/);
-  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its five uses/);
+  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its six uses \(§ Antigravity \(Neon\/Gemini\)\), and only a Neon model for `public-websites-design-review` and `pr-hold-third-voice`; for `throwaway-speedup-proof`, Neon is the only Gemini candidate, and the normal builders \(Codex and Claude, on any Claude route\) stay eligible picks and fallbacks/);
   assert.match(text, /A Claude model on Antigravity \(the Antigravity Claude pool\) is a candidate wherever a Claude model is under normal Claude routing, never for a Neon-only use \(owner ruling 21 Dec 2026\)\. Any other model on Antigravity is refused\./);
-  assert.doesNotMatch(text, /Antigravity is a candidate only for its five uses|never lists it, as pick or fallback/);
+  assert.doesNotMatch(text, /Antigravity is a candidate only for its (five|six) uses|never lists it, as pick or fallback/);
   assert.doesNotMatch(text, /\bfour (Antigravity )?uses\b/, 'every count of the Antigravity uses says five');
   assert.doesNotMatch(text, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
   const c39 = suite.evals.find(e => e.id === 39);
@@ -272,7 +298,7 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   const skill = read('skills/golem-powers/agent-routing/SKILL.md');
   const pools = skill.split('### Using the pools (owner ruling 2026-12-11)')[1]?.split('\n### ')[0];
   assert.ok(pools, 'pool usage section is required');
-  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'five uses', 'no daily percentage ceiling', 'under half',
+  for (const rule of ['Use every pool', 'Never empty a pool at the start of its week', 'Never launch a batch that will be cut off part way', 'one at a time', 'six uses', 'no daily percentage ceiling', 'under half',
     // Owner ruling 21 Dec 2026: the Antigravity Claude pool may be spent at any time around a reset; it is never left unused.
     'The Antigravity Claude pool (Claude models on provider `antigravity`) is the exception (owner ruling 21 Dec 2026): spend it at any time, before or after its reset; its only rule is that it is never left unused.',
     // Review r1 B4: sizing a batch is planning, never a brake on a running agent (fleet canon #5).
@@ -740,3 +766,69 @@ function assertVisualEval(evaluation) {
     assert.ok(output.includes(required), `eval ${evaluation.id}: ${required}`);
   assert.doesNotMatch(JSON.stringify(evaluation), /Exactly one fresh|Codex reviewer only in|does NOT require a Codex reviewer|Does NOT add a second \(Codex\) reviewer/i);
 }
+
+// AIDEV-NOTE: owner ruling, 23 Dec 2026: a dated override in /agent-routing carries a machine-readable marker
+// <!-- dated-override start=<ISO> expires=<ISO> -->. A malformed marker fails the test. Once now is past `expires`
+// the test prints a notice naming the SKILL.md lines to remove and still passes: a date must never turn CI red for
+// every golems merge in the middle of the night (lead r1 on #1720). The notice keeps the override from silently
+// outliving its window, as the 2 Dec temporary window did. An ENDED section with no marker is history and not checked.
+const OVERRIDE_RE = /<!-- dated-override start=(\S+) expires=(\S+) -->/;
+const OFFSET_RE = /([+-]\d\d:\d\d|Z)$/;
+const POINTER_RE = /Until Mon 4 Jan 2027 02:00 Jerusalem time/;
+function overrideStatus(text, nowMs) {
+  const invalid = []; const expired = [];
+  const lines = text.split('\n');
+  lines.forEach((line, i) => {
+    const m = line.match(OVERRIDE_RE);
+    if (!m) return;
+    const [, start, expires] = m;
+    const s = Date.parse(start); const e = Date.parse(expires);
+    if (!OFFSET_RE.test(start) || !OFFSET_RE.test(expires) || Number.isNaN(s) || Number.isNaN(e) || s >= e) {
+      invalid.push(`SKILL.md:${i + 1}: start and expires must be ISO times with an offset, start before expires`);
+    } else if (nowMs >= e) {
+      const pointers = lines.flatMap((l, j) => (j !== i && POINTER_RE.test(l) ? [j + 1] : []));
+      expired.push(`NOTICE: the dated override at SKILL.md:${i + 1} expired at ${expires}; its rule has reverted. Remove line ${i + 1}, the pointer sentences on line(s) ${pointers.join(', ') || 'none'}, and their tests in model-role-wiring.test.mjs.`);
+    }
+  });
+  return { invalid, expired };
+}
+
+test('every dated override in /agent-routing is well formed; an expired one prints a removal notice and passes', (t) => {
+  const text = read('skills/golem-powers/agent-routing/SKILL.md');
+  const now = overrideStatus(text, Date.now());
+  assert.deepEqual(now.invalid, []);
+  for (const notice of now.expired) t.diagnostic(notice);
+  // Injected clock, both sides of the expiry: a minute before, no notice; a minute after, one notice naming the
+  // override's line and both pointer lines. Neither side fails.
+  const before = overrideStatus(text, Date.parse('2027-01-04T01:59:00+02:00'));
+  assert.deepEqual(before, { invalid: [], expired: [] });
+  const after = overrideStatus(text, Date.parse('2027-01-04T02:01:00+02:00'));
+  assert.deepEqual(after.invalid, []);
+  assert.equal(after.expired.length, 1);
+  const lineOf = needle => text.split('\n').findIndex(l => l.includes(needle)) + 1;
+  const markerLine = lineOf('<!-- dated-override');
+  const pointerLines = [lineOf('a dated override lifts its Claude Opus worker caps'), lineOf('that cap is lifted by the dated override in #5')].sort((a, b) => a - b);
+  assert.ok(markerLine > 0 && pointerLines.every(n => n > 0));
+  assert.equal(after.expired[0], `NOTICE: the dated override at SKILL.md:${markerLine} expired at 2027-01-04T02:00:00+02:00; its rule has reverted. Remove line ${markerLine}, the pointer sentences on line(s) ${pointerLines.join(', ')}, and their tests in model-role-wiring.test.mjs.`);
+  // A malformed marker still fails, on any date.
+  assert.match(overrideStatus('<!-- dated-override start=2027-01-02T00:00:00+02:00 expires=2027-01-01T00:00:00+02:00 -->', 0).invalid[0], /start before expires/);
+  assert.match(overrideStatus('<!-- dated-override start=2026-12-23 expires=2027-01-04 -->', 0).invalid[0], /with an offset/);
+});
+
+test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {
+  const text = read('skills/golem-powers/agent-routing/SKILL.md');
+  const markers = [...text.matchAll(new RegExp(OVERRIDE_RE.source, 'g'))];
+  assert.equal(markers.length, 1, 'one dated override marker');
+  assert.deepEqual(markers[0].slice(1), ['2026-12-23T21:35:00+02:00', '2027-01-04T02:00:00+02:00']);
+  const topology = text.split('## Lead Topology')[1].split('\n## ')[0];
+  const line = topology.split('\n').find(l => l.includes('<!-- dated-override'));
+  assert.ok(line?.includes('**Claude Opus workers, dated override (owner ruling, 23 Dec 2026).**'), 'the override sits in § Lead Topology #5');
+  for (const part of ['*Authority:* the owner.', "*Affects:* fleet canon #5's Claude worker caps.", '*Scope:* every Claude lead.',
+    '*Start:* Wed 23 Dec 2026 21:35 Jerusalem time.', '*Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time.',
+    'no limit of two or four Claude Opus workers and no shared ceiling of seven', 'as many Opus workers as its queue can use properly and its Mac can carry',
+    'the heavy-job rules on each Mac', 'one fresh builder per PR', 'the other-vendor reviewer', 'never fast or priority', 'the four-Codex-workers-per-lead cap',
+    '*Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves']) assert.ok(line.includes(part), part);
+  const pins = text.split('### Model pins and dispatch')[1].split('\n### ')[0];
+  assert.match(pins, /fleet canon #5 owns the numbers\. Until Mon 4 Jan 2027 02:00 Jerusalem time a dated override lifts its Claude Opus worker caps \(§ Lead Topology #5\)/);
+  assert.match(topology, /Until Mon 4 Jan 2027 02:00 Jerusalem time that cap is lifted by the dated override in #5/);
+});

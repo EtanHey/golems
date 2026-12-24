@@ -2,6 +2,7 @@
 # Capture ownership before start detaches; foreground watches also reject PPID 1.
 OWNER_PID=''
 OWNER_STARTED=''
+LEGACY_CMUX=0
 
 set_owner_pid() {
   case "$1" in
@@ -10,22 +11,48 @@ set_owner_pid() {
   OWNER_PID="$1"
 }
 
+agent_name() {
+  local executable
+  executable="$(ps -p "$1" -o comm= 2>/dev/null || true)"
+  case "$executable" in
+    */claude/versions/*|*/claude|claude) echo claude; return ;;
+    */codex|codex) echo codex; return ;;
+  esac
+  # Only the classification leaves this pipeline. Never retain or log argv.
+  ps -ww -p "$1" -o command= 2>/dev/null | awk '
+    NR == 1 {
+      if ($1 ~ /(^|\/)claude(\/versions\/[^\/]+)?$/) print "claude"
+      else if ($1 ~ /(^|\/)codex$/) print "codex"
+      else if ($1 ~ /(^|\/)(node|bun)$/) {
+        if ($2 ~ /(^|\/)claude(\.js)?$/ || $2 ~ /\/claude-code\//) print "claude"
+        else if ($2 ~ /(^|\/)codex(\.js)?$/) print "codex"
+      } else if ($1 ~ /(^|\/)-?(ba|da|z|k|fi)?sh$/) print "shell"
+    }
+  ' || true
+}
+
 initialize_owner() {
-  local ancestor="$PPID" parent executable command_line
+  local ancestor="$PPID" parent agent=''
   if [[ -z "$OWNER_PID" ]]; then
     OWNER_PID="$PPID"
     while [[ "$ancestor" -gt 1 ]]; do
-      executable="$(ps -p "$ancestor" -o comm= 2>/dev/null || true)"
-      command_line="$(ps -p "$ancestor" -o command= 2>/dev/null || true)"
-      command_line="${command_line%% *}"
-      case "${executable##*/}:${command_line##*/}" in
-        claude:*|codex:*|*:claude|*:codex) OWNER_PID="$ancestor"; break ;;
+      agent="$(agent_name "$ancestor")"
+      # An unknown launcher could itself be Claude. Only walk through shells.
+      case "$agent" in
+        claude|codex) OWNER_PID="$ancestor"; break ;;
+        shell) ;;
+        *) break ;;
       esac
-      parent="$(ps -p "$ancestor" -o ppid= 2>/dev/null | tr -d '[:space:]')"
+      parent="$(ps -p "$ancestor" -o ppid= 2>/dev/null | tr -d '[:space:]')" || break
       case "$parent" in ''|*[!0-9]*) break ;; esac
       [[ "$parent" != "$ancestor" ]] || break
       ancestor="$parent"
     done
+  else
+    agent="$(agent_name "$OWNER_PID")"
+  fi
+  if [[ "$agent" == codex && "$LEGACY_CMUX" == 0 ]]; then
+    die 'Codex seats do not poll a collab. Instead, delegate completions and watch_pull_request wake you.'
   fi
   read -r OWNER_STARTED <<< "$(ps -p "$OWNER_PID" -o lstart= 2>/dev/null || true)"
   [[ -n "$OWNER_STARTED" ]] || die "owner is not running: $OWNER_PID"
