@@ -35,6 +35,8 @@ TARGETS = {
     "git-guardian": "skills/golem-powers/git-guardian/hooks/pre_tool_use.py",
     "human-confirm": "skills/golem-powers/human-confirm-gate/hooks/human-confirm-pretooluse.py",
 }
+# Not a gate of its own in hooks.json: the human-confirm entry runs it for Bash.
+MERGE_GATE = "hooks/merge-gate.py"
 REPAIR_REASON = (
     "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
 )
@@ -494,6 +496,32 @@ def guardian_batch():
     return result
 
 
+def secret_patch_denial(items):
+    """secret-read-guard's value scan and secret-in-repo write check for a patch.
+
+    Codex registers secret-read-guard on Bash only, and a new codex_hosts entry
+    needs the owner's trust on each Mac, so a patch reaches the guard through
+    tmp-block, which is registered on apply_patch. It runs here, in the adapter
+    process, once per patch: no extra Python start per call
+    (test_patch_policy_process_count_is_bounded).
+    """
+    patch = next((item for item in items if item["tool_name"] == "apply_patch"), None)
+    if patch is None:
+        return None
+    raw = json.dumps(patch)
+    module = load_parser(TARGETS["secret-read-guard"], "codex_secret_patch")
+    values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_patch_value_kinds")
+    output = StringIO()
+    with redirect_stdout(output):
+        reason = values.input_value_reason(patch["tool_input"])
+        if reason:
+            module.deny(reason, raw, "secret-value", include_reader_hint=False)
+        else:
+            module.allow_unless_secret_write(patch, raw)
+    result = json.loads(output.getvalue())
+    return result if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
+
+
 def evaluate():
     started = time.monotonic()
     args = sys.argv[1:]
@@ -551,6 +579,10 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
+    if gate == "tmp-block":
+        refused = secret_patch_denial(items)
+        if refused:
+            return refused
     for item in items:
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
         data = item
@@ -559,27 +591,38 @@ def evaluate():
             if not data:
                 continue
             command = [sys.executable, *ISOLATED, str(Path(__file__).resolve()), "--guardian-batch"]
-        # Leave a cleanup margin: simultaneous child/global deadlines can throw
-        # SIGALRM inside Popen.__del__, leaking an unraisable traceback to stderr.
-        remaining = BUDGET_SECONDS - 1 - (time.monotonic() - started)
-        if remaining <= 0:
-            raise TimeoutError("gate budget exceeded")
-        proc = subprocess.Popen(command,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, cwd=item["cwd"], env=env, start_new_session=True)
-        try:
-            stdout, stderr = proc.communicate(json.dumps(data), timeout=remaining)
-        finally:
-            # A broken gate must not leave descendants executing after denial.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-        result = gate_result(subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr))
+        result = run_child(command, data, item["cwd"], env, started)
         if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
-            break
+            return result
+    if gate == "human-confirm" and p["tool_name"] == "Bash":
+        # Codex reaches merge-gate through this already-registered Bash entry, so
+        # hooks.json gains no entry and needs no new owner trust step. --static:
+        # every merge rule except running preflight, which takes longer than the
+        # 10 s Codex hook (12-17 s on a ready golems PR).
+        command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
+        result = run_child(command, p, p["cwd"], env, started) or result  # an empty allow keeps an advisory
     return result
+
+
+def run_child(command, data, cwd, env, started):
+    # Leave a cleanup margin: simultaneous child/global deadlines can throw
+    # SIGALRM inside Popen.__del__, leaking an unraisable traceback to stderr.
+    remaining = BUDGET_SECONDS - 1 - (time.monotonic() - started)
+    if remaining <= 0:
+        raise TimeoutError("gate budget exceeded")
+    proc = subprocess.Popen(command,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=cwd, env=env, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(json.dumps(data), timeout=remaining)
+    finally:
+        # A broken gate must not leave descendants executing after denial.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+    return gate_result(subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr))
 
 
 if __name__ == "__main__":

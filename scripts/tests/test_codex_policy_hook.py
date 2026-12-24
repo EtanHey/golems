@@ -92,6 +92,23 @@ def desynced_patch_cases(target):
     return {name: command.replace("__TARGET__", target) for name, command in cases.items()}
 
 
+def patch_repo_layouts(base):
+    """Fixed repo roots for patch decisions, so the result never depends on
+    where this checkout sits: a linked worktree, and a clone inside another repo."""
+    git = shutil.which("git")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(base), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git_run(*args):
+        subprocess.run([git, *args], check=True, capture_output=True, env=env)
+
+    main, linked, outer = base / "repos/main", base / "repos/linked", base / "repos/outer"
+    git_run("init", "-q", "-b", "main", str(main))
+    git_run("-C", str(main), "worktree", "add", "-q", "--orphan", "-b", "lane", str(linked))
+    git_run("init", "-q", str(outer))
+    git_run("clone", "-q", str(main), str(outer / "inner"))
+    return {"linked-worktree": linked, "clone-under-repo": outer / "inner"}
+
+
 class CodexPolicyHookTests(unittest.TestCase):
     def test_guardian_forwards_unchecked_path_reason(self):
         proc = run("git-guardian", payload("rm -f author/cards/*.md"))
@@ -583,20 +600,27 @@ class CodexPolicyHookTests(unittest.TestCase):
                 "time.sleep(0.11)\n")
             env = clean_env()
             env["CODEX_TEST_START_COUNTER"] = str(counter)
-            for gate in TARGETS:
+            for layout, root in patch_repo_layouts(base).items():
+              for gate in TARGETS:
                 for wrapped in (False, True):
                     for sensitive in (False, True):
-                        body = patch.replace("allowed-63.md", "../../../.env") if sensitive else patch
+                        body = patch.replace("docs.local/allowed-63.md", ".env") if sensitive else patch
                         command = f"apply_patch <<'EOF'\n{body}EOF" if wrapped else body
                         counter.write_text("")
                         started = time.monotonic()
-                        proc = run(gate, payload(command, "Bash" if wrapped else "apply_patch"), env=env, python=python)
+                        data = {**payload(command, "Bash" if wrapped else "apply_patch"), "cwd": str(root)}
+                        proc = run(gate, data, cwd=root, env=env, python=python)
                         starts = counter.read_text().splitlines()
                         elapsed = time.monotonic() - started
-                        with self.subTest(gate=gate, wrapped=wrapped, sensitive=sensitive):
-                            self.check(proc, sensitive and gate == "git-guardian")
+                        with self.subTest(layout=layout, gate=gate, wrapped=wrapped, sensitive=sensitive):
+                            # A .env added inside a repo: git-guardian holds a secret-file
+                            # write, and tmp-block carries secret-read-guard's
+                            # secret-in-repo check (in the adapter, no extra process).
+                            self.check(proc, sensitive)
                             # Count the adapter itself and every Python descendant.
-                            self.assertEqual(len(starts), 3 if wrapped else 2)
+                            # tmp-block refuses a secret patch in the adapter, before any child.
+                            refused_in_adapter = sensitive and gate == "tmp-block"
+                            self.assertEqual(len(starts), 1 if refused_in_adapter else 3 if wrapped else 2)
                             self.assertEqual(len(set(starts)), len(starts))
                             print("Delayed Python starts:", gate, wrapped, sensitive,
                                   len(starts), round(elapsed, 3))

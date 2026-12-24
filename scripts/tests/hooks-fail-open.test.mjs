@@ -46,6 +46,10 @@ const closedBlock = {
     permissionDecisionReason: repairReason,
   },
 };
+// The watchdog's own text: the hook ran but was slow, so it says retry, not reinstall.
+const slowReason = "Blocked: a golems safety check took too long and was stopped (often a busy machine). Retry the command in a minute.";
+const slowBlock = { ...closedBlock, reason: slowReason,
+  hookSpecificOutput: { ...closedBlock.hookSpecificOutput, permissionDecisionReason: slowReason } };
 
 for (const failure of ["missing-arg", "missing", "syntax", "dangling", "unreadable", "crash", "imports", "bad-exit", "exit-1", "exit-3"]) {
   test(`fail-closed copy gives one static value-free block: ${failure}`, () => {
@@ -100,7 +104,8 @@ test("--budget: a hook that hangs (even ignoring SIGTERM) gets the static deny w
   const started = Date.now();
   const r = spawnSync("python3", [wrapper, "--fail-closed", "--budget", "1", target], { encoding: "utf8", input: "{}" });
   const elapsed = Date.now() - started;
-  expect([r.status, r.stderr, r.stdout]).toEqual([2, "", `${JSON.stringify(closedBlock)}\n`]);
+  expect([r.status, r.stderr, r.stdout]).toEqual([2, "", `${JSON.stringify(slowBlock)}\n`]);
+  expect(r.stdout).not.toContain("reinstall");
   expect(elapsed).toBeGreaterThan(800);  // the watchdog fired, not an argument error
   expect(elapsed).toBeLessThan(2_500);
 });

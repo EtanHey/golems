@@ -472,6 +472,8 @@ Max 2 review-fix rounds (canon #9). There is no round 3: after round 2 the lead 
 
 Every routed or panel brief must include this rule directly or by reference. Label each finding **BLOCKING** for correctness, security, data loss, a broken contract or missing required proof. Label everything else **NON-BLOCKING**. Zero blockers means APPROVE within verified scope. For a judgment call, proceed if sound and propose an alternative otherwise.
 
+A skill other than agent-routing that says which vendor or model does what, or how many workers, is a finding: point to agent-routing instead.
+
 | Type | Action |
 |------|--------|
 | **BLOCKING** (any CRITICAL/MAJOR/HIGH that is real lands here) | FIX, with its guard (SKILL step 7). Push. Re-review. Must reply. |
