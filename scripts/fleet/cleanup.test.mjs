@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, utimesSync, lstatSync, rmSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { sweep } from './worktree-sweeper.mjs';
-import { planDisk } from './disk-guard.mjs';
 import { execute, run } from './fleet-runtime.mjs';
 import { mockGh, rawPR } from './worktree-fixtures.mjs';
 const scratch = resolve('docs.local/fleet-tests');
@@ -40,14 +39,6 @@ test('real git fixtures preserve root, dirty, unpushed and recent output', () =>
     assert.equal(result.posts.length, 2);
     assert.equal(sweep([join(dir, 'repos')], result.state, now + 1000).posts.length, 0);
   } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true }); }
-});
-test('disk crossing, daily repeat, recovery and recrossing', () => {
-  const input = { free: 20, threshold: 40, sizes: { a: 5 }, host: 'fixture', now: 100000000 };
-  const a = planDisk(input); assert.equal(a.posts.length, 1);
-  const b = planDisk({ ...input, now: input.now + 3600000 }, a.state); assert.equal(b.posts.length, 0);
-  const c = planDisk({ ...input, now: input.now + 25 * 3600000 }, b.state); assert.equal(c.posts.length, 1);
-  const d = planDisk({ ...input, free: 80 }, c.state); assert.equal(d.posts.length, 0);
-  assert.equal(planDisk(input, d.state).posts.length, 1);
 });
 test('missing config and failed SSH persist pending and OUTBOX with unhealthy exit', () => {
   const dir = mkdtempSync(join(scratch, 'delivery-'));

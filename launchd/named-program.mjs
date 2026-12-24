@@ -14,7 +14,7 @@ export const jobNames = Object.freeze({
   'com.golems.google-drive-oauth-guard': 'Golems Drive OAuth Guard',
   'com.golems.comfyui': 'Golems Image Generation',
   'com.golems.ratchet-inbox-relay': 'Golems Ratchet Inbox Relay',
-  'com.golems.disk-guard': 'Golems Disk Guard',
+  'com.golems.disk-keeper': 'Golems Disk Keeper',
   'com.golems.worktree-sweeper': 'Golems Worktree Sweeper',
 });
 const xml = s => s.replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]);

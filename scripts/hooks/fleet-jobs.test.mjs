@@ -11,16 +11,16 @@ test('jobs render pinned paths, install idempotently, detect plist drift', () =>
   const command = args => {
     calls.push(args[0]);
     if (args[0] === 'print' && !loaded.has(args[1])) throw Object.assign(Error('absent'), { code: 'LAUNCHD_NOT_LOADED' });
-    if (args[0] === 'bootstrap') loaded.add(args[1] + '/com.golems.' + (args[2].includes('disk-guard') ? 'disk-guard' : 'worktree-sweeper'));
+    if (args[0] === 'bootstrap') loaded.add(args[1] + '/com.golems.worktree-sweeper');
   };
   try {
-    assert.equal(fleetJobsStatus(live, { home }).length, 2);
+    assert.equal(fleetJobsStatus(live, { home }).length, 1);
     assert.equal(existsSync(join(home, ".local")), false, "status must not create runtime files");
     installFleetJobs(live, { home, accountHome: home, command, uid: 1 });
     assert.equal(fleetJobsStatus(live, { home }).length, 0);
-    assert.equal(calls.filter(x => x === 'bootstrap').length, 2);
+    assert.equal(calls.filter(x => x === 'bootstrap').length, 1);
     installFleetJobs(live, { home, accountHome: home, command, uid: 1 });
-    assert.equal(calls.filter(x => x === 'bootstrap').length, 2);
+    assert.equal(calls.filter(x => x === 'bootstrap').length, 1);
     const f = fleetJobFiles(live, home)[0]; assert.ok(f.text.includes(live));
     const wrapper = join(home, '.local/lib/golems/Golems Worktree Sweeper');
     const bytes = readFileSync(wrapper); writeFileSync(wrapper, 'drift');
@@ -50,7 +50,7 @@ test('context install and status share the vetted stable Node path', () => {
     installContextFleetJobs(ctx, { home, accountHome: scratch });
     for (const f of fleetJobFiles(ctx.live, home, ctx.hookNode.path)) {
       assert.equal(readFileSync(f.path, 'utf8'), f.text);
-      assert.ok(readFileSync(join(home, ".local/lib/golems", f.name === "disk-guard" ? "Golems Disk Guard" : "Golems Worktree Sweeper"), "utf8").includes(ctx.hookNode.path));
+      assert.ok(readFileSync(join(home, ".local/lib/golems", "Golems Worktree Sweeper"), "utf8").includes(ctx.hookNode.path));
     }
     assert.equal(reportFleetJobsStatus(ctx, true, { home }), false);
   } finally { rmSync(home, { recursive: true }); }
@@ -76,7 +76,7 @@ test('a launchctl print failure other than service absence refuses without repla
     const command = args => { calls.push(args[0]); if (args[0] === 'print') throw Error('Operation not permitted'); };
     assert.throws(() => installFleetJobs(resolve('.'), { home, accountHome: home, command }), /Operation not permitted/);
     assert.deepEqual(calls, ['print']);
-    assert.equal(fleetJobsStatus(resolve('.'), { home }).length, 2);
+    assert.equal(fleetJobsStatus(resolve('.'), { home }).length, 1);
   } finally { rmSync(home, { recursive: true }); }
 });
 
@@ -95,7 +95,7 @@ test('real command adapter accepts only launchd service absence, refusing other 
     assert.equal(readFileSync(log, 'utf8'), 'print\nprint\n');
     stub('Could not find service "com.golems.worktree-sweeper" in domain for user gui: 501');
     installFleetJobs(resolve('.'), { home, accountHome: home });
-    assert.equal(readFileSync(log, 'utf8'), 'print\nprint\nprint\nbootstrap\nprint\nbootstrap\n');
+    assert.equal(readFileSync(log, 'utf8'), 'print\nprint\nprint\nbootstrap\n');
     assert.deepEqual(fleetJobsStatus(resolve('.'), { home }), []);
   } finally {
     process.env.PATH = previousPath;

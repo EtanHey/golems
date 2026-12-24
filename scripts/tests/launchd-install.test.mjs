@@ -1,18 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readPlist } from "../../launchd/job-status.mjs";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 // Retired jobs are booted out and their plists removed on install and uninstall (the agent-browser
-// reaper was dropped on 2026-11-01, so Macs that installed it get it removed).
-const retiredLabels = ["com.golemszikaron.briefing", "com.golems.agent-browser-reap"];
-const activeLabels = ["com.golems.worktree-gc", "com.golems.marketplace-gc"];
+// reaper was dropped on 2026-11-01, so Macs that installed it get it removed; the disk keeper replaced disk-guard).
+const retiredLabels = ["com.golemszikaron.briefing", "com.golems.agent-browser-reap", "com.golems.disk-guard"];
+const activeLabels = ["com.golems.worktree-gc", "com.golems.marketplace-gc", "com.golems.disk-keeper"];
 const labels = [...retiredLabels, ...activeLabels];
 const domain = `gui/${process.getuid()}`;
 
-function runInstaller({ loaded = false, failBootstrap = "", failBootout = false, uninstall = false, unloadDelay = 0, prefixOnly = false } = {}, check) {
+function runInstaller({ loaded = false, failBootstrap = "", failBootout = false, uninstall = false, unloadDelay = 0, prefixOnly = false, keeper } = {}, check) {
   const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-install-"));
   const bin = join(scratch, "bin");
   const home = join(scratch, "home");
@@ -59,6 +60,10 @@ fi
 /bin/rm "$@"
 `, { mode: 0o755 });
   for (const label of labels) writeFileSync(join(agents, `${label}.plist`), "old definition");
+  if (keeper) {
+    mkdirSync(join(home, ".golems/ratchet"), { recursive: true });
+    writeFileSync(join(home, ".golems/ratchet/relay.json"), JSON.stringify({ diskKeeper: keeper }));
+  }
 
   try {
     const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install.sh"), ...(uninstall ? ["--uninstall"] : [])], {
@@ -113,6 +118,147 @@ describe("launchd installer lifecycle (stubbed launchctl)", () => {
     });
   });
 
+  test("installs the disk keeper from the installed release, every 30 minutes, with its log directory", () => {
+    runInstaller({}, ({ result, agents, calls }) => {
+      const file = join(agents, "com.golems.disk-keeper.plist");
+      const home = resolve(agents, "../..");
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(calls).toContain(`bootstrap ${domain} ${file}`);
+      const plist = readFileSync(file, "utf8");
+      expect(plist).toMatch(/<key>StartInterval<\/key>\s*<integer>1800<\/integer>/);
+      // It takes no heavy slot, so it must stay out of the way of real work.
+      expect(plist).toMatch(/<key>ProcessType<\/key>\s*<string>Background<\/string>/);
+      expect(plist).toMatch(/<key>LowPriorityIO<\/key>\s*<true\/>/);
+      expect(plist).toContain(`<string>${join(home, ".golems/current/scripts/fleet/disk-keeper.py")}</string>`);
+      expect(plist).not.toContain(repoRoot);
+      expect(existsSync(join(home, ".golems/fleet"))).toBe(true);
+    });
+  });
+
+  test("installing the disk keeper alone also retires the job it replaced, and the installer prints the real interval", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-upgrade-"));
+    try {
+      const bin = join(scratch, "bin"), home = join(scratch, "home"), agents = join(home, "Library/LaunchAgents");
+      mkdirSync(bin);
+      mkdirSync(agents, { recursive: true });
+      const loaded = join(scratch, "loaded"), old = "com.golems.disk-guard";
+      writeFileSync(loaded, `${old}\n`);
+      writeFileSync(join(agents, `${old}.plist`), "old definition");
+      writeFileSync(join(bin, "launchctl"), `#!/bin/sh
+name=$(basename "\${3:-$2}" .plist)
+case "$1" in
+  print) grep -qx "$name" '${loaded}' ;;
+  bootout) grep -vx "$name" '${loaded}' > '${loaded}.new'; mv '${loaded}.new' '${loaded}' ;;
+  bootstrap) echo "$name" >> '${loaded}' ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(bin, "plutil"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, NODE_BIN: Bun.which("node") };
+      const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install-job.sh"), "com.golems.disk-keeper"], { env, stdout: "pipe", stderr: "pipe" });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(readFileSync(loaded, "utf8")).toBe("com.golems.disk-keeper\n");
+      expect(existsSync(join(agents, `${old}.plist`))).toBe(false);
+      expect(existsSync(join(agents, "com.golems.disk-keeper.plist"))).toBe(true);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    runInstaller({ keeper: { intervalMinutes: 45 } }, ({ result, agents }) => {
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(readFileSync(join(agents, "com.golems.disk-keeper.plist"), "utf8")).toContain("<integer>2700</integer>");
+      expect(result.stdout.toString()).toContain("disk-keeper.py): every 45 minutes");
+    });
+  }, 20000);
+
+  const plist = (body) => `<?xml version="1.0"?>\n<!DOCTYPE plist PUBLIC "x" "y">\n<plist version="1.0">\n<dict>\n<key>Label</key>\n${body}\n</dict>\n</plist>\n`;
+  const label = "<string>a &amp; b</string>";
+  for (const comment of ["<!-- plain -->", "<!-- <key>Nice</key><integer>1</integer> -->", "<!-- <string>other</string> -->",
+    "<!-- </dict></plist> -->", "<!--\n<dict>\n-->", "<!-- a > b -- <!-- c -->", "<!-- <?xml ?> <!DOCTYPE x> -->"]) {
+    test(`a plist reads the same with the comment ${JSON.stringify(comment)}`, () => {
+      for (const body of [`${comment}${label}`, `${label}\n${comment}`]) expect(readPlist(plist(body))).toEqual({ Label: "a & b" });
+      expect(readPlist(`${comment}${plist(label)}${comment}`)).toEqual({ Label: "a & b" });
+    });
+  }
+
+  for (const [what, body] of [["never ends", `<!-- ${label}`], ["never ends, after the value", `${label}<!--`],
+    ["left its end behind", `${label} -->`], ["is cut in two", `<!<!-- x -->-- ${label}`],
+    ["is inside a string", "<string>a<!-- x -->b</string>"], ["is inside an integer", "<integer>1<!-- x -->0</integer>"]]) {
+    test(`a plist with a comment that ${what} is an error`, () => {
+      expect(() => readPlist(plist(body))).toThrow();
+    });
+  }
+
+  test("--status names a missing, drifted, scriptless or unloaded job and changes nothing", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-status-"));
+    try {
+      const bin = join(scratch, "bin"), home = join(scratch, "home"), agents = join(home, "Library/LaunchAgents");
+      mkdirSync(bin);
+      mkdirSync(agents, { recursive: true });
+      const log = join(scratch, "launchctl.log"), loaded = join(scratch, "loaded");
+      // print answers for the labels in `loaded`; list is launchd's table of pid, last exit status and label.
+      writeFileSync(join(bin, "launchctl"), `#!/bin/sh\necho "$1" >> '${log}'\ntouch '${loaded}'\nif [ "$1" = list ]; then sed 's/^/-\t3\t/' '${loaded}'; exit 0; fi\n[ "$1" = print ] && grep -qx "$(basename "$2")" '${loaded}'\n`, { mode: 0o755 });
+      const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+      const status = () => {
+        const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install.sh"), "--status"], { env, stdout: "pipe", stderr: "pipe" });
+        return { code: result.exitCode, jobs: Object.fromEntries(result.stdout.toString().trim().split("\n").map((line) => line.split(/: (.*)/s))) };
+      };
+      expect(status()).toEqual({ code: 1, jobs: Object.fromEntries(activeLabels.map((label) => [label, "not installed"])) });
+
+      const program = join(scratch, "Named App");
+      writeFileSync(program, "", { mode: 0o755 });
+      const install = (label) => {
+        const file = join(agents, `${label}.plist`);
+        expect(Bun.spawnSync(["bash", join(repoRoot, "launchd/render-plist.sh"), join(repoRoot, `launchd/${label}.plist`), file], { env }).exitCode).toBe(0);
+        // The installer names the program after the job and adds the app's bundle id: neither is drift.
+        const text = readFileSync(file, "utf8").replace(/(<array>\s*<string>)[^<]*/, `$1${program}`)
+          .replace("<key>Label</key>", "<key>AssociatedBundleIdentifiers</key><array><string>x.app</string></array><key>Label</key>");
+        writeFileSync(file, text);
+        const script = text.match(/<string>([^<]*\/scripts\/[^<]*)<\/string>/)[1];
+        mkdirSync(resolve(script, ".."), { recursive: true });
+        writeFileSync(script, "");
+        return { file, script };
+      };
+      const installed = Object.fromEntries(activeLabels.map((label) => [label, install(label)]));
+      for (const problem of Object.values(status().jobs)) expect(problem).toStartWith("not loaded (");
+      writeFileSync(loaded, `${activeLabels.join("\n")}\n`);
+      const { file, script } = installed["com.golems.disk-keeper"];
+      const keeperLog = join(home, ".golems/fleet/disk-keeper.log");
+      mkdirSync(resolve(keeperLog, ".."), { recursive: true });
+      writeFileSync(keeperLog, "one line");
+      utimesSync(keeperLog, new Date("2026-01-02T03:04:05Z"), new Date("2026-01-02T03:04:05Z"));
+      const healthy = status();
+      expect(healthy.code).toBe(0);
+      expect(Object.keys(healthy.jobs)).toEqual(activeLabels);
+      for (const line of Object.values(healthy.jobs)) expect(line).toMatch(/^ok \(.*, last exit 3\)$/);
+      expect(healthy.jobs["com.golems.disk-keeper"]).toBe("ok (last log 2026-01-02T03:04Z, last exit 3)");
+
+      // A comment in the installed plist changes nothing; one that never ends is not "ok".
+      const written = readFileSync(file, "utf8");
+      writeFileSync(file, written.replace("<key>Label</key>", "<!-- <key>Nice</key><integer>1</integer> -->$&"));
+      expect(status().jobs["com.golems.disk-keeper"]).toStartWith("ok (");
+      writeFileSync(file, written.replace("<key>Label</key>", "<!-- $&"));
+      expect(status()).toMatchObject({ code: 1, jobs: { "com.golems.disk-keeper": expect.stringContaining("unreadable plist: ") } });
+      writeFileSync(file, written);
+
+      // The job that the disk keeper replaced: its plist, or launchd still knowing it, is a problem of its own.
+      const retired = "com.golems.disk-guard";
+      writeFileSync(join(agents, `${retired}.plist`), "old definition");
+      expect(status()).toMatchObject({ code: 1, jobs: { [retired]: expect.stringContaining("retired, but still installed or loaded") } });
+      rmSync(join(agents, `${retired}.plist`));
+      writeFileSync(loaded, `${[...activeLabels, retired].join("\n")}\n`);
+      expect(status()).toMatchObject({ code: 1, jobs: { [retired]: expect.stringContaining("retired, but still installed or loaded") } });
+      writeFileSync(loaded, `${activeLabels.join("\n")}\n`);
+
+      rmSync(script);
+      expect(status().jobs["com.golems.disk-keeper"]).toStartWith(`its script is missing: ${script}`);
+      writeFileSync(file, readFileSync(file, "utf8").replace("<integer>1800<", "<integer>60<"));
+      expect(status().code).toBe(1);
+      expect(status().jobs["com.golems.disk-keeper"]).toStartWith("drift: ");
+      expect(new Set(readFileSync(log, "utf8").trim().split("\n"))).toEqual(new Set(["print", "list"]));
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }, 20000);
+
   test("already loaded labels boot out before bootstrapping the rendered definition", () => {
     runInstaller({ loaded: true }, ({ result, agents, calls, helperAction, lintCalls }) => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
@@ -136,7 +282,7 @@ describe("launchd installer lifecycle (stubbed launchctl)", () => {
       for (const label of activeLabels) expect(calls.filter((call) => call.startsWith("bootstrap ") && call.endsWith(`${label}.plist`))).toHaveLength(1);
       expect(result.stdout.toString()).toContain("Installed!");
     });
-  });
+  }, 20000);
 
   test("not loaded labels bootstrap without bootout", () => {
     runInstaller({}, ({ result, agents, calls }) => {

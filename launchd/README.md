@@ -2,7 +2,11 @@
 
 gui-path retired 2026-10-31; T3 providers use absolute binaryPath.
 
-`install.sh` installs worktree cleanup and the Drive OAuth guard. Design skill
+`install.sh` installs worktree cleanup, marketplace cleanup, the
+[disk keeper](../scripts/fleet/README.md#disk-keeper) and the Drive OAuth guard.
+`install.sh --status` changes nothing and exits 1 when one of the first three is missing, not
+loaded, differs from what this checkout would install, or starts a file that is not there, and
+when a retired job is still there. It shows each job's last log time and last exit status. It ignores the program path and app association, which the installer swaps. Design skill
 updates and the morning digest have dedicated installers. To install an adopted
 stream watcher/guard, ComfyUI, or the ratchet relay explicitly, run from the
 persistent root checkout (`~/Gits/golems`), never a scratch worktree. The stream
@@ -16,9 +20,9 @@ launchd/install-job.sh com.golems.stream-watcher
 launchd/install-job.sh com.golems.stream-watcher --skip-launchctl
 ```
 
-The guarded hook installer owns fleet disk guard and worktree sweeper activation;
+The guarded hook installer owns worktree sweeper activation;
 its existing host-admission policy still applies. `render-plist.sh` stays a pure
-renderer, so rendering alone does not create wrappers or change installed jobs.
+renderer (it asks the disk keeper for its interval), so rendering alone does not create wrappers or change installed jobs.
 Do not install a raw rendered plist: use an installer above.
 
 ## Naming a job in Login Items

@@ -34,6 +34,8 @@ The archive preserves these repo-relative paths:
   `scripts/lib/trim-build-output-names.txt`, `scripts/lib/retired-checkouts.txt`,
   `scripts/lib/ruled-folders.txt` and `scripts/lib/kept-models.txt`,
   so agents run `~/.golems/current/scripts/guarded-remove` (`docs/guarded-remove.md`)
+- `scripts/fleet/disk-keeper.py`, which launchd starts from the installed release
+  (`scripts/fleet/README.md` § Disk keeper)
 
 Tests, evals, fixtures, docs.local, private directories, environment/secret files,
 keys, caches and node_modules are excluded. Public code such as
