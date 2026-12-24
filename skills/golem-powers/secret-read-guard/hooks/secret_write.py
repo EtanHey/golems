@@ -53,7 +53,7 @@ def _hides_credential(word: str) -> bool:
     for run in _VALUE_CHARS.findall(word):
         pieces = [p for p in re.split(r"[._/+=~-]+", run) if not (len(p) >= 8 and _HEXISH.fullmatch(p))]
         mixed = any(len(p) >= 5 and re.search(r"[0-9]", p) and re.search(r"[A-Za-z]", p) for p in pieces)
-        if any(real_looking(piece) for piece in pieces) or (mixed and real_looking("-".join(pieces))):
+        if any(real_looking(p, shape_only=True) for p in [*pieces, *(["-".join(pieces)] if mixed else [])]):
             return True
     return False
 
@@ -163,16 +163,17 @@ def _invented(body: str) -> bool:
     return False
 
 
-def real_looking(value: str) -> bool:
+def real_looking(value: str, *, shape_only: bool = False) -> bool:
     """A literal that reads as a credential rather than a name, reference,
-    path, hash or placeholder."""
+    path, hash or placeholder. `shape_only` also counts invented spellings: a
+    write rule must let those through, but a message must not repeat them."""
     if not 16 <= len(value) <= 512 or not _VALUE_CHARS.fullmatch(value):
         return False  # `$VAR`, `<your-key>`, `process.env.X()`, prose, short words
     if value[0] in "/.~" or _HEXISH.fullmatch(value) or _DIGEST.match(value):
         return False
     if not (re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value)):
         return False
-    if _invented(value):
+    if not shape_only and _invented(value):
         return False
     # Words joined by separators (process.env.OPENAI_API_KEY, my-token-v2,
     # GH1_DEMO_HOST_TOKEN): a name, not a value. A credential is mostly pieces

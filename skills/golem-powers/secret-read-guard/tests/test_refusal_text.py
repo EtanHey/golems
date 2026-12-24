@@ -15,8 +15,10 @@ from test_secret_repo_writes import HOOK, KEY, add_file, invented, patch, run, w
 STRIPE = "sk_" + "live_" + invented(24)
 JOINED = "-".join((invented(12), "deadbeef", invented(9), invented(10)))  # a key body with separators in it
 
+MIXED = invented(14) + "test" + invented(14)  # looks real, but holds a word the write rule reads as made up
 
-def refusal(w, tool, tool_input, host):
+
+def refusal(w,tool, tool_input, host):
     payload = {"tool_name": tool, "cwd": str(w["repo"]),
                "tool_input": {**tool_input, "cwd": str(w["repo"])} if host == "codex" else tool_input}
     proc = run(payload, host)
@@ -70,7 +72,7 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("secret", [KEY, STRIPE, JOINED], ids=["plain", "prefixed", "joined"])
+@pytest.mark.parametrize("secret", [KEY, STRIPE, JOINED, MIXED], ids=["plain", "prefixed", "joined", "mixed"])
 @pytest.mark.parametrize("case", CASES)
 def test_refusal_hides_a_credential_in_a_path(world, case, secret):  # noqa: F811
     host, tool, build, visible = CASES[case]
@@ -91,7 +93,8 @@ def test_refusal_hides_a_credential_in_a_path(world, case, secret):  # noqa: F81
 ], ids=["write", "read", "shell", "codex-shell", "codex-patch"])
 def test_ordinary_paths_still_show_in_full(world, host, tool, build):  # noqa: F811
     for folder in ("src", "packages/my-long-package-name-v2", "2026-12-24-r2-review-notes", "82c05956b6066f23c0cc46b3d1db934908446999",
-                   "8f19c7c6-0945-40a4-a586-987677fc1ba2", "t3-1a2b3c4d-5e6f7a8b9c0d1e2f"):
+                   "8f19c7c6-0945-40a4-a586-987677fc1ba2", "t3-1a2b3c4d-5e6f7a8b9c0d1e2f",
+                   "test-fixtures-2", "test2-example-fixtures"):
         path = f"{world['repo']}/{folder}/.env"
         denied, reason, _ = refusal(world, tool, build(path), host)
         assert denied and path in reason, folder
