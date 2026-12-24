@@ -287,6 +287,16 @@ class SuiteTree:
             return observed
         return None
 
+    @staticmethod
+    def leader_alive(leader, rereads=2):
+        # AIDEV-NOTE: one look that cannot be answered is retried, as for other known members. The last one still
+        # raises: "unknown" must never read as "gone" (that would drop the leader's group from this scan, and a
+        # child that detaches meanwhile could be lost), so the job stops instead.
+        for _ in range(rereads):
+            try: return proc.same_process(leader)
+            except proc.ProcIdentityUnavailable: runtime_wait(.005)
+        return proc.same_process(leader)
+
     def scan(self, markers=True, cleanup=False):
         snapshot = proc.children_snapshot()
         # A verified foreign incarnation blocks cleanup while alive. Unknown
@@ -295,7 +305,7 @@ class SuiteTree:
         self.uid_filtered.clear()
         rows = {pid: proc.ProcIdentity(pid, *row[:2], row[3], row[4], row[2]) for pid, row in snapshot.items()}
         leader = rows.get(self.leader.pid) if self.leader else None
-        group_live = leader is not None and leader.key == self.leader.key and proc.same_process(leader)
+        group_live = leader is not None and leader.key == self.leader.key and self.leader_alive(leader)
         rereads = 0
         for pid, error in snapshot.unavailable.items():
             scoped_unknown = cleanup and ((group_live and error.pgid == leader.pgid) or
@@ -531,7 +541,15 @@ os.read(control, 1)
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path: outer_record(save_run, path, record)
         deadline = time.monotonic() + timeout
-        os.write(gate_write, b"1")
+        # AIDEV-NOTE: a job cancelled before this check never runs: the gate stays shut, and the loop below reports
+        # the cancel and cleans up the waiting child. The signals are held across the check and the write, so no
+        # handler can run between them; one that arrives in between cancels a job that has started. No child is
+        # made in here, so none inherits the mask. Signals the caller had blocked itself are not ours to act on.
+        caller_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+        try:
+            held = signal.sigpending().intersection(signals).difference(caller_mask)
+            if not pending and not held: os.write(gate_write, b"1")
+        finally: signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:
@@ -540,7 +558,7 @@ os.read(control, 1)
                 # by measure or below) still stops the job: scan is the only lineage capture, so a gap can lose a
                 # child that detaches while its parent exits, and cleanup could then report ok with an escapee alive.
                 # Per-PID inspection failures never raise from scan (they are retried or marked incomplete); only a
-                # whole enumeration or leader check failing does, and that needs no new process.
+                # whole enumeration failing, or the leader check failing on every retry, does, and that needs no new process.
                 try:
                     total, memory = watchdog.measure(tree)
                     failure = None
@@ -601,6 +619,9 @@ os.read(control, 1)
             tree = tree or SuiteTree(None, suite_id, nested)
             tree.incomplete.add("supervision-unavailable")
             ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace)
+            # The record names the cancel, as the exit status does. The lost supervision stays in `incomplete`, and
+            # cleanup stays failed.
+            if pending and reason != "timeout": reason = "cancelled"
             if nested: save_inner_failure(record, tree, reason, survivors)
             if path:
                 record.update(reason=reason, cleanup="failed", members_seen=[vars(row) for row in tree.known.values()],
