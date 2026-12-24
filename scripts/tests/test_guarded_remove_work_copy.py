@@ -291,15 +291,15 @@ class WorkCopyTests(unittest.TestCase):
 
     def test_preview_counts_names_the_deny_lists_match(self):
         self.fixture()
-        renamed = self.targets['download']
-        result, _ = self.preview(self.row(self.stage), self.row(renamed), self.row(self.targets['pack']))
+        for name in ('secrets', 'old.mlpackage'):  # folder names count too, here on the stage alone
+            (self.stage / 'weave' / name).mkdir()
+        result, _ = self.preview(self.row(self.stage), self.row(self.targets['download']),
+                                 self.row(self.targets['pack']))
         first, second, third = (line for line in result.stdout.splitlines() if line.startswith('ELIGIBLE'))
-        counts = 'backup 1, database 1, model 1, secret 1, session history 1'
-        self.assertIn(f'stage, 6 files proven by the archive on Drive; proven files a deny class would have matched: '
-                      f'{counts}', first)
-        self.assertIn(f'download, 7 files proven by the archive on Drive; proven files a deny class would have '
-                      f'matched: {counts}', second)
-        self.assertIn('would have matched: none', third)
+        matched = 'proven by the archive on Drive; files and folders a deny class would have matched: '
+        self.assertIn(f'stage, 6 files {matched}backup 1, database 1, model 2, secret 2, session history 1', first)
+        self.assertIn(f'download, 7 files {matched}backup 1, database 1, model 1, secret 1, session history 1', second)
+        self.assertIn(f'pack, 1 file {matched}none', third)
 
     def test_folder_named_like_a_deny_pattern(self):
         self.fixture('direct')
@@ -782,6 +782,8 @@ class WorkCopyTests(unittest.TestCase):
                 (lambda: (self.stage / child).write_bytes(b'ALPHA'), 'target changed during verification'),
                 (lambda: (self.stage / 'new.txt').write_bytes(b'x'), 'target changed during verification'),
                 (lambda: self.write_ruling(self.stage, 'more'), 'ruling_file changed during verification'),
+                (lambda: (self.folder / 'verify.json').write_text(json.dumps(self.proof['verify']) + '\n'),
+                 'receipts changed during verification'),
                 (lambda: self.write_proof('held\tx\n'), 'possible scanner HOLD')):
             with self.subTest(needle=needle):
                 self.fixture()
@@ -789,6 +791,50 @@ class WorkCopyTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.text)
                 self.assertIn(needle, result.stderr)
                 self.assertTrue((self.stage / child).exists())
+
+    def last_time(self, step, action):
+        """Run action inside the last step's own call of a slow check (apply's first pass makes call 1)."""
+        real, calls = getattr(self.module, step), []
+
+        def wrapped(*args, **options):
+            result = real(*args, **options)
+            calls.append(step)
+            if len(calls) == 2:
+                action()
+            return result
+        return mock.patch.object(self.module, step, wrapped)
+
+    def test_change_outside_the_target_during_the_slow_work(self):
+        """These leave the target's own files as they were hashed, so only deciding again afterwards sees them."""
+        def source_link(target):
+            source = Path(self.proof['MANIFEST']['source'])
+            source.parent.mkdir(parents=True)
+            source.symlink_to(target)
+
+        def pack_manifest(_):
+            self.packed_manifest.write_bytes(b'{}')
+
+        def tracked(target):
+            path = target / 'notes/a.txt' if target.is_dir() else target
+            subprocess.run(['git', '-C', str(self.lab), 'add', '-f', str(path)], check=True, env=self.module.git_env())
+
+        def not_ignored(_):
+            (self.lab / '.gitignore').write_text('')
+
+        for change, needle in ((source_link, 'target is or holds the original'),
+                               (pack_manifest, 'the pack manifest differs from pack.json manifest_sha256'),
+                               (tracked, 'Git tracks the target or a file in it'),
+                               (not_ignored, 'target is not ignored by its repository')):
+            for step in ('inspect_work_copy', 'check_lsof', 'check_drive_copy'):
+                for role in ('stage', 'pack'):
+                    with self.subTest(change=change.__name__, step=step, role=role):
+                        self.fixture()
+                        target, before = self.targets[role], self.snapshot()
+                        hook = self.last_time(step, lambda: change(target))
+                        result = self.apply(self.row(target), patches=[hook])
+                        self.assertEqual(result.returncode, 1, result.text)
+                        self.assertIn(needle, result.stderr)
+                        self.assertEqual(self.snapshot(), before)
 
     def test_write_after_the_last_check(self):
         """Each file is still the hashed one at its unlink: a rewrite with the size and mtime put back stops it."""

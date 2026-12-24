@@ -487,7 +487,8 @@ on concurrent changes still apply. Drive is read only.
 On a Mac with no Drive sign-in, pass `--drive-host <ssh host>` to both preview and apply. The lookup then runs
 over ssh in that Mac's own `~/Gits/golems` checkout. Only the metadata comes back, and it gets the same checks.
 The preview binds the host and each receipt records it. With or without a host, preview and apply's first pass
-ask once per Drive id; the check right before each removal always asks again.
+ask once per Drive id; the check right before each removal always asks again. The answer is trusted as far as
+that Mac's own golems checkout is: its version is not checked or recorded.
 
 ## `verified-archive` files
 
@@ -790,7 +791,9 @@ Preview, apply's first pass and the last step before removal each check that:
   checks, staged or direct, with an equal MD5 in the pack and verify records. Three of them
   change because the originals are gone. The repository comes from the recorded source path.
   The source is not opened, so no original is compared. A stage that is gone is not opened
-  either; one that exists must still be the directory the pack read.
+  either. One that exists must still be the directory the pack read, when a separate pack
+  manifest recorded that directory. When `MANIFEST.json` is itself the pack manifest, nothing
+  recorded it, so only the files are proven.
 - **Drive has the archive now.** A fresh GET by the receipt's Drive id must return that id,
   the archive's name, size and MD5, exactly the recorded folder as parent and
   `trashed: false`. Any error, timeout or missing field refuses.
@@ -808,8 +811,12 @@ Preview, apply's first pass and the last step before removal each check that:
   file in it. A target outside every checkout passes.
 - **Nothing has it open**, as for the other kinds.
 
+Hashing, the open-file check and the Drive lookup are slow. After the last of them, the target
+must still be what was hashed, and the receipts, pack manifest, recorded source, ruling and Git
+are all checked again. Removal follows at once.
+
 The deny lists do not refuse a proven file, because its exact bytes are in the archive just
-seen on Drive. Preview prints how many proven files each deny class would have matched. The
+seen on Drive. Preview prints how many files and folders each deny class would have matched. The
 caps are 4 GiB of file data and 20,000 entries including the root for each row.
 
 A target that is or holds the receipt folder, the pack manifest or the recorded source is

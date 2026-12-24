@@ -3548,7 +3548,8 @@ class WorkCopy:
     """One target placed among its receipt's copies. files: the only files it may hold, {rel: (size, sha256)};
     tree: the folder in it that holds the members ('' the target itself); role: which copy it is."""
 
-    def __init__(self, target, folder):
+    def __init__(self, bound, folder):
+        target, held = bound.target, bound.info
         try:
             source, self.members, self.pin, units, records = load_archive_index(folder, None)
         except Refused as error:
@@ -3576,7 +3577,6 @@ class WorkCopy:
         self.files = {prefix + rel: proof for rel, proof in self.members.items()}
         if self.role == 'download':
             self.files[download.name] = self.size, self.sha256
-        held = os.stat(target, follow_symlinks=False)
         for role, path in (('receipt folder', folder), ('pack manifest', units and units.pack_manifest),
                            ('original', source)):
             info = present(path) if path else None
@@ -3647,14 +3647,19 @@ def copy_identity(bound):
 
 
 def inspect_work_copy(bound, home, copy):
-    """Prove every file by its bytes. Returns (bytes, identity, ids for remove_bound, {deny class: files})."""
+    """Prove every file by its bytes. Returns (bytes, identity, ids for remove_bound, {deny class: names matched})."""
     copy_require(stat.S_ISREG(bound.info.st_mode) == copy.is_file, 'target has the wrong type')
     ancestors = bound.target.relative_to(home).parts
     blocks, identity, ids, lifted = 0, [], {}, {}
     for rel, info, fd, name in copy_rows(bound):
         blocks += info.st_blocks * 512
         identity.append([rel, *unlink_key(info)])
-        if stat.S_ISDIR(info.st_mode):
+        is_file = stat.S_ISREG(info.st_mode)
+        above = ancestors if rel != '.' else ancestors[:-1]
+        for label in sorted(DENY_CLASSES if is_file or rel != '.' else ()):  # work_copy_note names the target folder
+            if deny_class(name, above + tuple(rel.split('/')[:-1]), info.st_size, is_file, {label}):
+                lifted[label] = lifted.get(label, 0) + 1
+        if not is_file:
             if rel != '.':
                 copy_require(copy.allows_folder(rel), f'unexpected folder ({rel})')
                 ids[rel] = entry_id(info)
@@ -3675,10 +3680,6 @@ def inspect_work_copy(bound, home, copy):
             copy_require(sha256 == proof[1], f'sha256 differs from the archive ({rel})')
             is_archive = copy.role == 'pack' or (copy.role == 'download' and rel == copy.archive.name)
             copy_require(not is_archive or md5 == copy.md5, f'md5 differs from the pack ({rel})')
-        above = ancestors if rel != '.' else ancestors[:-1]
-        for label in sorted(DENY_CLASSES):
-            if deny_class(name, above + tuple(rel.split('/')[:-1]), info.st_size, True, {label}):
-                lifted[label] = lifted.get(label, 0) + 1
         ids[rel] = (*entry_id(info), (unlink_key(info), None))
     return blocks, identity, ids, lifted
 
@@ -3704,17 +3705,26 @@ def work_copy_git(target):
     copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
 
 
+def decide_work_copy(entry, bound):
+    """Every quick decision about the bound target that its own bytes do not settle: the ruling, the receipts with the
+    pack manifest, which copy it is and that it holds no original, and Git. A new quick check belongs here, so that
+    proven_work_copy makes it before the slow work and again after it. Returns (ruling sha256, WorkCopy)."""
+    ruling = check_eval_ruling(entry, bound)
+    copy = WorkCopy(bound, Path(entry['receipt_dir']))
+    work_copy_git(bound.target)
+    return ruling, copy
+
+
 @contextmanager
 def proven_work_copy(entry, home, drive, *, plan=None, idents=None, index=None):
-    """The whole proof, for preview and again right before removal. Our own descriptors are closed for lsof; the
-    target is then bound again and must still be, entry by entry, what was hashed."""
-    target, folder = validate_entry(entry, home), Path(entry['receipt_dir'])
+    """The whole proof, for preview and again right before removal. The slow work (hashing, lsof with our own
+    descriptors closed, Drive) sits between two bindings of the target. After it the target must still be, entry by
+    entry, what was hashed, and decide_work_copy must decide the same again. Nothing slow follows."""
+    target = validate_entry(entry, home)
     with check_path(target, home, work_copy=True) as bound:
         if plan is None:
             require_bound_as_checked(bound, idents, index)
-        ruling = check_eval_ruling(entry, bound)
-        copy = WorkCopy(target, folder)
-        work_copy_git(target)
+        ruling, copy = decide_work_copy(entry, bound)
         blocks, identity, ids, lifted = inspect_work_copy(bound, home, copy)
         digest = sha256_bytes(canonical_json([identity, copy.pin]))
         if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest
@@ -3726,9 +3736,10 @@ def proven_work_copy(entry, home, drive, *, plan=None, idents=None, index=None):
         unused(target)
     check_drive_copy(drive, entry['kind'], copy.drive_id, copy.archive.name, copy.size, copy.md5, copy.parent)
     with check_path(target, home, work_copy=True) as bound:
-        copy_require(check_eval_ruling(entry, bound) == ruling, 'ruling_file changed during verification')
-        copy_require(read_archive_records(folder)[1] == copy.pin, 'receipts changed during verification')
         copy_require(copy_identity(bound) == identity, 'target changed during verification')
+        ruling_now, copy_now = decide_work_copy(entry, bound)
+        copy_require(ruling_now == ruling, 'ruling_file changed during verification')
+        copy_require(vars(copy_now) == vars(copy), 'receipts changed during verification')
         confirm_root(bound)
         yield bound, blocks, digest, ruling, ids, lifted, copy
 
@@ -3739,7 +3750,7 @@ def work_copy_note(copy, target, ids, lifted):
     own = [label for label in sorted(DENY_CLASSES)
            if not copy.is_file and deny_class(target.name, (), labels={label})]
     return (f'all checks passed: {copy.role}, {count_of(files, "file", "files")} proven by the archive on Drive; '
-            f'proven files a deny class would have matched: {names}'
+            f'files and folders a deny class would have matched: {names}'
             + (f'; the target folder name matches {", ".join(own)}' if own else ''))
 
 
