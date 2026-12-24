@@ -6,28 +6,27 @@ Read this when selecting PR-stage reviewers, waiting for them, classifying feedb
 
 ## Step 8: REVIEW (The Critical Step)
 
-**This is NOT optional. This is NOT "auto-merge."**
-
 Before dispatch, verify access and bind the review to the implementation receipt. Follow [reviewer steps 1–3](../../large-plan/workflows/reviewer.md) for readiness, isolation and scope.
 
 ### NEVER Merge With 0 Reviews
 
-```bash
-# Check BEFORE merging — empty reviewDecision + no routed review verdict = nobody looked
-gh pr view <N> --json reviewDecision,comments
-```
+A `CLEAN` status with no routed review verdict at `headRefOid` means nobody looked: do not merge, however long you
+waited ([Hard Gates](../SKILL.md#hard-gates)). Check with `gh pr view <N> --json reviewDecision,comments`.
 
-**Review evidence:** follow the [waiting policy](#waiting-policy-no-polling-turns).
-Use the native T3 watch for pending CI/reviews; make bounded reads when a current decision needs them.
-Missing review evidence still blocks merge, regardless of elapsed time. Do not send another bot
-request when an eligible automatic review already covers the current head.
+### What each bot does after the flip
 
-CLEAN status with no reviews ≠ approved. It means NOBODY LOOKED.
+ci-hygiene owns the bot config. This is the state of 2026-11-01; "unverified" means nobody has seen it yet.
 
-What each bot does once a draft is marked ready, and when to request one: [`/pr-loop` § Bots after the
-flip](../SKILL.md#bots-after-the-flip). That table is current; it replaces the old per-bot timing list.
+| Bot | After `gh pr ready` | What you do |
+|---|---|---|
+| CodeRabbit | Skips drafts; the flip triggers its one review (about 8–9 min). On only in core repos (brainlayer, voicelayer), with no re-review per push. | Don't request it by hand after ready. Other repos: request `@coderabbitai review` only for a core-risk change. |
+| Codex | Draft behaviour unverified. | If it hasn't reviewed ~10 min after ready, comment `@codex review` once. |
+| Copilot | Reviews only on request. | Don't request it. |
+| Macroscope | Set to manual-only, which should stop its check on ready (unverified). | Request it only for a core-risk PR. |
+| Qodo, Greptile | Don't run automatically. | Request one only for a core-risk PR, per the repo's bot policy. |
+| DeepSource, CodeQL | CI-style checks on every push. | Nothing. |
 
-**If `reviewDecision` is empty and no routed review verdict is on the PR for `headRefOid` → DO NOT MERGE.**
+The 10-minute fallback applies only while the PR is still blocked on something else. Never hold a merge for a bot.
 
 ### Step 8a: Invoke Reviewers
 
@@ -60,9 +59,7 @@ grep -n -i 'bugbot\|greptile\|coderabbit\|codex review\|do not route' AGENTS.md 
 
 Live conflict this clause exists for: `EtanHey/brainlayer`'s `AGENTS.md` says *"Do not route mandatory
 reviews to Bugbot or Greptile."* On a brainlayer PR the `@greptileai review` line below is dropped and
-Bugbot stays off regardless of core-path tiering. Origin: brainlayer lead escalation 2026-09-03 — a
-worker followed this skill verbatim and summoned Bugbot into the repo that bans it
-(`orchestrator/backlog/golems.md` #21).
+Bugbot stays off regardless of core-path tiering.
 
 #### 8a.1 — The panel
 
@@ -75,26 +72,19 @@ gh pr comment <N> --body "@greptileai review"
 gh pr comment <N> --body "@codex review"
 ```
 
-**Bot tiering (orc ruling, 2026-09-05).** Canon #9 tiers the roster. Clause 4 of the origin ruling, verbatim: *"bot tiering — full 4-bot panel
-only on daemon/engine/transport diffs, else CodeRabbit + one, one pass per bot, duplicate findings
-answered once + dup-links."*
-That quote is provenance; its retired Cursor/Bugbot membership is superseded by the 2026-11-27 no-Cursor rule. Bots remain advisory after the inner loop; `/agent-routing` owns reviewer selection and counts.
+**Bot tiering (canon #9).** Full bot panel only on daemon, engine or transport diffs; elsewhere follow
+[the bots table](#what-each-bot-does-after-the-flip). One pass per bot; answer a duplicate finding once and link the others to it. Bots stay advisory, and the routed
+other-vendor reviewer stays required.
 
-No Cursor in the fleet. Never dispatch a Cursor diff pass or request Bugbot, including for L/core paths. The routed other-vendor reviewer remains required; `/agent-routing` § Routing rules (SSOT) owns selection and counts. Existing posted findings are investigated under the normal finding rules.
+No Cursor in the fleet. Never dispatch a Cursor diff pass or request Bugbot, at any size, and nothing replaces them.
 
-#### 8a.2 — Retired Cursor endpoint
-
-No Cursor in the fleet. There is no replacement endpoint pass; use the routed reviewer and exact-head checks.
-
-Bot-invocation comments are agent-authored PR comments, so the signature block
-applies to them too — the `gh()` wrapper will append it automatically once it
-ships; until then, sign them by hand like any other comment.
+Sign bot-invocation comments like any other comment.
 
 Reviewer roster reality can degrade. If Greptile is unavailable or CodeRabbit is rate-limited, do not burn dead mentions. For a missing routed reviewer, use `/agent-routing` to select a replacement reviewer; retain Macroscope + `cr review --plain` pre-commit checks (not a substitute for the routed pair review), and document which reviewers were unavailable in the PR.
 
 ### For private repos (no bot reviewers):
 
-Options A/B are PR-stage review run by whoever owns this PR loop. They do not authorize a worker to start its own inner-loop reviewer; that remains owned by `/agent-routing` § Review routing.
+Options A/B are PR-stage review run by whoever owns this PR loop. They do not authorize a worker to start its own inner-loop reviewer; that remains owned by `/agent-routing` § Implementation and review.
 
 ```bash
 # Option A: Use coderabbit:code-reviewer subagent
@@ -109,7 +99,7 @@ coderabbit review --agent  # Codex env, bounded to ~3 minutes
 Bot reviewers post on the PR. They are advisory: wait on CI and the routed review with the waiting
 policy below. Answer already-posted bot findings like any finding; never await
 a bot. Record unavailable bots only if actually requested or a real usage notice
-was posted. Cursor and Bugbot are retired and never requested.
+was posted.
 
 ### Waiting policy (no polling turns)
 
@@ -274,7 +264,7 @@ Wait in this order. Take the first option that fits:
    - `sleep N; gh pr view` loops and "watch #N" loops in a big-context lead session.
    - A duplicate watcher on the same PR: a T3 watch plus a `pr-watch`, or two `pr-watch` processes.
    - Waiting on bots or their rate limits. Review bots run after the inner loop and are advisory.
-     Answer already-posted findings like any finding. Cursor and Bugbot are retired; never request them.
+     Answer already-posted findings like any finding.
 
 #### Watcher process: pr-watch
 
@@ -324,14 +314,10 @@ On golems, put exactly one verdict on the first line of an owner or collaborator
 
 `Review-verdict: <APPROVE|CHANGES|LEAD-CHECK> head=<40 hex> reviewer=<vendor/model> round=<n>`
 
-Use the recorded other-vendor reviewer and inner round (1 or 2). The newest verdict wins.
-Only after round 2 CHANGES may the lead post LEAD-CHECK for the final fixes. The newest
-lead check counts. An approval or lead check survives a clean master merge when the
-checked commit and PR head merge cleanly into the current base and produce the same
-tree with a nonempty change. Post the verdict, then update
-the Loop-record line to rerun CI. Comments alone do not trigger it. Drafts need only the record format.
-Agents share one GitHub account, so this catches missing, stale or same-vendor reviews
-but cannot prove who wrote the comment.
+Use the recorded other-vendor reviewer and inner round (1 or 2). Only after round 2 CHANGES may the lead post
+LEAD-CHECK for the final fixes. An approval survives a clean merge of master. Post the verdict, then edit the PR body
+(update the Loop-record line) to rerun CI: a comment alone does not trigger it. The check names any missing, stale,
+same-vendor or wrong-round verdict, but it cannot prove who wrote the comment.
 
 Fetch comments from all review sources with full context:
 
@@ -466,8 +452,6 @@ RIGHT: Every CRITICAL/HIGH comment gets one of:
 3. Test each fix individually
 4. Row every NON-BLOCKING finding as a follow-up
 
-Max 2 review-fix rounds (canon #9). There is no round 3: after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
-
 ### Classify each review comment:
 
 Every routed or panel brief must include this rule directly or by reference. Label each finding **BLOCKING** for correctness, security, data loss, a broken contract or missing required proof. Label everything else **NON-BLOCKING**. Zero blockers means APPROVE within verified scope. For a judgment call, proceed if sound and propose an alternative otherwise.
@@ -514,9 +498,7 @@ Round 1: Read review at headRefOid; zero BLOCKING findings = APPROVE; required c
 Round 2: Only for BLOCKING findings; push fixes and request re-review (NON-BLOCKING never opens a round)
 ```
 
-Automatic re-review depends on effective bot settings; manually request only missing/stale
-current-head coverage from eligible reviewers.
-There is no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked. Never merge with open blocking issues.
+There is no round 3 ([Hard Gates](../SKILL.md#hard-gates)). Never merge with open blocking issues.
 
 Record every reviewer invocation as a ledger row with columns: invocation ID, head SHA, reviewer,
 purpose, verdict and parent pass; mark unavailable fields unknown rather than omitting them.
@@ -549,16 +531,9 @@ git push
 # Effective settings determine automatic coverage; request manually only if missing/stale
 ```
 
-### Only THEN merge (clean review and required checks green at headRefOid):
+### Only THEN merge
 
-```bash
-# Verify reviews are actually in before merging
-gh pr view <N> --json reviewDecision,comments
-
-~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>
-gh pr merge <N> --merge --match-head-commit <green head>
-git checkout main && git pull
-```
+Follow [Hard Gates](../SKILL.md#hard-gates): clean review and required checks green at `headRefOid`, preflight, pinned head.
 
 ### Visual review validity and round counting
 

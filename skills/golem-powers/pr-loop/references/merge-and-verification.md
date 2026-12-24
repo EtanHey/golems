@@ -10,6 +10,14 @@ The merge paths, “mission is MERGED” example and alternative endings below a
 
 ## Merge queue receipts
 
+Two or more approved PRs on one strict up-to-date base form a queue.
+
+- **One exclusive driver:** by default their owning lead. Across leads, they agree on one or orc names it. Post the
+  order and each merge in the shared merge-turns log the lead names.
+- **One branch at a time.** Only the driver updates or merges these PRs. An update is a clean merge of master, with
+  no conflict resolution and no other commits; anything else goes back to its reviewer.
+- Merge only at that updated head with required checks green, then take the next. Never use `--admin` here.
+
 After a guarded merge, run the next PR's Mac table at its already-pushed updated head in parallel
 with the previous merge's post-merge live receipt. The receipt must lease an open PR the driver owns
 and will not push during the receipt: use a separate standing lease PR, or the next queued PR only
@@ -17,15 +25,11 @@ AFTER its update has been pushed. Push nothing to that lease PR until the receip
 changes are needed, wait for the receipt before pushing them and rerun checks at the new head.
 
 Follow [Update Tracking step 1b](#after-merge-update-tracking-mandatory) for dispatch, receipt
-verification and CI reruns. PR-scoped `live-tier-freshness` has no grace: the latest guarded merge's
-receipt must post before the next PR's ratchet can pass (`standards/ratchet.md`). Never waive freshness.
+verification and CI reruns.
 
 ## Merge Receipts: commit message vs PR body (2026-09-08)
 
 > git log is where you look when you already know something is wrong; the PR page is where you look to find out.
-
-Eight PRs in one day had detailed receipts written only to merge commit messages, leaving their
-reasoning, verification, deliberate non-changes, and caveats invisible on the PR page.
 
 A receipt belongs on the PR body when it carries something a reader could act wrongly without: a
 caveat, a deliberate non-change, a "this does not make X safe" qualifier, or a limitation on what the
@@ -36,7 +40,7 @@ Append the receipt before merging; never replace the author's original descripti
 
 ## Deploy Truth Gate
 
-Fleet law for user-visible completion lives in canon #4. Before emitting `TASK_DONE` or any "done / deployed / green / render-complete" message, run the **false-green gate** on the turn (hook-enforced; not model-invocable) —
+Fleet law for user-visible completion lives in canon #4. Before emitting `TASK_DONE` or any "done / deployed / green / render-complete" message, run the **false-green gate** on the turn yourself (the Stop hook only logs; it blocks nothing) —
 `bun skills/golem-powers/false-green-gate/scripts/false-green-gate-cli.mjs <transcript|->`,
 exit 3 = FLAG. A FLAG means the claim is unearned — run the missing live probe, then claim. Compose with `/deploy-verify` and `/qa-verdict-gate` as the domain requires.
 
@@ -71,28 +75,11 @@ RIGHT: Post structured verdict as a PR comment after a clean bot-reviewed loop
 
 Merge authority: [Merge Authority](pr-creation.md#merge-authority) (Etan's ruling; SSOT).
 
-After a clean other-vendor review at `headRefOid`, run
-`~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`.
-Required checks come from the base branch's ruleset `required_status_checks`; each latest run
-per name at the exact head must complete with SUCCESS. SKIPPED, NEUTRAL, queued, pending,
-cancelled or missing required checks block. Marking a draft ready starts suites: wait for those
-runs with the parent-owned watch, then rerun preflight. A draft's skipped checks never count.
+After a clean other-vendor review at `headRefOid`, follow [Hard Gates](../SKILL.md#hard-gates): preflight, exact
+head, `--admin`. Default merge, once preflight passes: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
-If an advisory check fails, pass `--advisory-ruling <ref>` with the URL or short
-reference for the recorded disposition. Preflight emits `READY-WITH-NOTE` with the
-failed check names and ruling after the required checks and other gates pass and
-the PR has zero unresolved review threads. Pending checks still block.
-Security analyzers always gate readiness and never qualify as advisory.
-
-Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
-
-A PR that adds or changes a Codex hook definition needs the owner's `/hooks` approval in plain `codex` on each Mac after install; an agent never approves a hook. Ask the owner first and merge only while the owner is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
-
-`--admin` is allowed only to skip the up-to-date rule, with every required check reported and
-green at that exact head, with the preflight OK lines and `ADMIN-ELIGIBLE: BEHIND only` recorded in the DONE report. It cannot
-bypass review protections or other blockers. Never ask Etan to approve or merge a PR; only
-true one-way doors wait for him. Workers follow their brief's merge authority.
-Omit `--delete-branch`; retirement follows the workspace lifecycle contract.
+Never ask Etan to approve or merge a PR; only true one-way doors wait for him. Workers follow their
+brief's merge authority. Omit `--delete-branch`; retirement follows the workspace lifecycle contract.
 
 ### BLOCKED with every check green
 
@@ -135,8 +122,8 @@ may check out the default branch, and git refuses when another worktree holds it
    `gh api graphql` with the `mergePullRequest` mutation and `expectedHeadOid: <green head>`, or
    `gh api -X PUT repos/{owner}/{repo}/pulls/<N>/merge -f merge_method=merge -f sha=<green head>`. Re-run the installed pinned-head preflight immediately before any API fallback too.
 3. **Delete the remote branch explicitly.** After a remote/API merge the branch
-   can survive auto-cleanup — check `gh api repos/{owner}/{repo}/branches/<branch>`
-   and `git push origin --delete <branch>` if it is still there.
+   can survive auto-cleanup. Check `gh api repos/{owner}/{repo}/branches/<branch>`; if it is still there,
+   run `scripts/fleet/archive-and-delete-branch.sh` (golems), then the command it prints.
 4. **Fast-forward main where main lives.** Update the worktree that actually holds the
    default branch, not the linked worktree you worked in: run the guarded block in
    [Update Tracking](#after-merge-update-tracking-mandatory) step 1 with `<root>` set to that worktree.
@@ -170,7 +157,7 @@ Deployment/live claims are governed by canon #4 and the Deploy Truth Gate above.
 **Every merged PR MUST update its tracking. No exceptions.**
 
 1. **Root checkout** — "Leads keep the root checkout ff-only current after each merge." (Etan 2026-10-19, via orc)
-   Why: root brainlayer sat 1,017 commits behind and its lead read stale instructions (bl-lead collab, 2026-10-19 21:06 IDT).
+   A stale root makes the next session read stale instructions.
    After each merge, run this block once, with the two placeholders filled in. `<root>` is the repo's
    main checkout, not your linked worktree, and `<default>` is its default branch. It runs in a subshell,
    so its stops never close your shell. The default branch's configured `@{u}` selects the base:
@@ -215,10 +202,8 @@ Deployment/live claims are governed by canon #4 and the Deploy Truth Gate above.
    ```bash
    scripts/ratchet/post-merge-live.sh --merged-pr <N> --lease-pr <your open PR>
    ```
-   `--lease-pr` is required: an open PR you own and won't push during the receipt (its clean exact-head worktree
-   is the token lease; add `--lease-repo <path>` to pick the worktree). It updates the mbp hooks-live install, runs
-   the live rows, posts the `golems-ratchet-live` receipt on #N, and prints the comment URL and the live-tier
-   freshness line. Never borrow another lead's PR: a branch that moves mid-receipt denies the token (#1007). Done means a zero exit, a printed
+   `--lease-pr` is an open PR you own, with a clean worktree at its head (`--lease-repo <path>` picks it), that you
+   won't push during the receipt. Never borrow another lead's PR as the lease (#1007). Done means a zero exit, a printed
    receipt URL and a freshness PASS. Any nonzero exit or FAIL is a stop: report it rather than re-running
    blindly. After the receipt posts, re-run any failed master/PR `ratchet` jobs. A posted comment alone does
    not re-run CI. Rules and the 120-minute grace: `standards/ratchet.md`.
@@ -250,65 +235,32 @@ and one live receipt at the tip. Declare the same unique id and total in every P
 Batch: morning-hooks 1/3
 ```
 
-Use 2/3 and 3/3 next. Every member must touch guarded paths. Admission checks the ordinal
-BEFORE merging: after two merges, only 3/3 can proceed. Completed batches admit no more
-members, and closed ids cannot be reused, even after later batches or ordinary merges.
-Only this batch's next PR gets pending-receipt admission; undeclared PRs retain the existing
-gate. Once golems #1399's stack guard fix lands, open new batches as a real stack. The lead
-still owns reviews and exact-head merge checks. Do not interleave other guarded work.
+Use 2/3 and 3/3 next, in order. Every member must touch guarded paths, and no other guarded work goes
+between them. The lead still owns reviews and exact-head merge checks.
 
-Preserve the literal `Batch: <id> <n>/<total>` line in EACH merge/squash commit's message.
-Pass it in the merge commit body (alongside any other merge text/rulings), for example with
-`gh pr merge ... --body-file <prepared merge-message file>` while keeping the exact-head
-merge options above. Candidate declarations come from open PR bodies; merged declarations
-come from immutable first-parent commit messages. A missing or different line in either
-source makes freshness red with a named Batch declaration disagreement. Body edits cannot open or silently erase a batch; an explicit
-covered recovery receipt is required. The normal `--merged-pr N` command refuses any PR
-whose body declares a batch and directs the caller to `--batch`.
+Put the same `Batch: <id> <n>/<total>` line in EACH merge commit's message too, for example with
+`gh pr merge ... --body-file <prepared merge-message file>` beside the exact-head options.
 
-Dispatch from the golems root checkout:
+Close the batch within two hours of the FIRST guarded merge. Dispatch from the golems root checkout to
+`deploy-local-prod`, under the lease rules above:
 
 ```bash
 scripts/ratchet/post-merge-live.sh --batch morning-hooks --lease-pr <your open PR>
 ```
 
-The explicit lease rules above still apply. The wrapper resolves the latest guarded merge
-and creates a clean DETACHED instrument worktree at that SHA under the root
-checkout's `.worktrees/`. It runs THAT checkout's `local-run.sh --pr <lease> --install <tip>
---batch-tip <tip>` from that checkout, using its own rows and instruments. Both the wrapper
-and producer reject a dirty or wrong-head instrument checkout; the wrapper rechecks after
-the run. `--batch-tip` never downgrades a ratchet_post_mode refusal through `--no-post`.
-The producer still installs artifacts in its existing scratch HOME. The wrapper removes
-the instrument worktree with `git worktree remove`, without force. A failed removal is a
-stop and preserves the named worktree for diagnosis. It posts the resulting tip-bound
-`golems-ratchet-mac` verdict on the merged tip PR, then runs the live receipt. The lease head never substitutes for the measured tip. This
-reuses the current Mac producer and seven real rows instead of duplicating their setup.
-A Mac failure stops before the live run and posts the failed table when available.
+It runs the Mac table and the live rows at the merged tip, and closes only if both pass. A failed or overdue
+batch blocks everyone. A nonzero exit is a stop, not permission for a blind retry. The scripts refuse every other
+case and name the fix. Evidence goes under `docs.local/batch-receipts/`.
 
-Closure requires BOTH that exact-tip Mac PASS and a live PASS recording all covered PRs
-and merge SHAs. Finish within two hours of the FIRST guarded merge. Until closure, a fifth
-member, duplicate ordinal, failed receipt or overdue tip receipt blocks admission. Failed
-or overdue batches block everyone. The wrapper rechecks the guarded tip around its runs;
-a changed tip refuses coverage. A nonzero exit is a stop, not permission for a blind retry.
-Evidence, including the Mac log and coverage, goes under `docs.local/batch-receipts/`.
-
-If a member is abandoned, a partial batch cannot advance, or declarations disagree, close the
+If a member is abandoned, a partial batch cannot advance, or a `Batch:` line is missing or different, close at the
 actual guarded tip with a logged reason:
 
 ```bash
 scripts/ratchet/post-merge-live.sh --batch morning-hooks --close-short "member 3 abandoned after review" --lease-pr <your open PR>
 ```
 
-This runs the same Mac and live checks, records the reason, declared total and actual
-covered merges on the receipt, and closes only if both checks pass. An abandoned 2/3
-batch remains red after its deadline until then; the reason alone never clears it. After
-short closure, remaining members need a fresh id starting at 1, or the single-PR path.
-For a forgotten first or middle merge-message line, use the same command at the actual
-guarded tip. Coverage records both declarations (including a missing one) for every
-disagreement, the reason, and the members actually merged. A complete but mismatched
-batch also needs this explicit recovery. PR-body rulings from all covered members are
-provided to the Mac table, which posts only its bounded table text. Never edit merged
-declarations to recover a stuck batch.
+The same checks must pass; the reason alone never clears it. Members left over need a fresh id starting at 1, or the
+single-PR path. Never edit merged declarations to recover a stuck batch.
 
 ---
 

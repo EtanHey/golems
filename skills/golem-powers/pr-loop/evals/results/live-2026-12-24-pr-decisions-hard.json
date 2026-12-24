@@ -1,0 +1,271 @@
+{
+ "schema": "pr-decisions-results/v1",
+ "date": "2026-12-24",
+ "suite": {
+  "file": "pr-decisions-hard.v1.json",
+  "sha256": "a300eb2c321fae49885cce346fea344f57c994be0bf188e0fe8bc479d8a793e0",
+  "cases": 14
+ },
+ "runner": "skill-creator catalog cell, arm text as the seat's system text, no tools, API key billing, exact-field scoring",
+ "arms": {
+  "main": {
+   "sha256": "57ac8d48e2c05f8bdba134e183d72022690c211f22dbaafb659d9353af006765",
+   "bytes": 36495,
+   "what": "SKILL.md before this change"
+  },
+  "final": {
+   "sha256": "c71693554df788ff2d00906d3e9c004627f249857471a748bef68ee02cf7c306",
+   "bytes": 20133,
+   "what": "SKILL.md in this change"
+  },
+  "cut": {
+   "sha256": "cda5b663b1fd152a5dcfd31cfafad4818d6bec81f89220ba3def5051aca16b1f",
+   "bytes": 19765,
+   "what": "an earlier draft of this change, before the contract suite's pinned sentences went back in"
+  },
+  "none": "no pr-loop text"
+ },
+ "runs": {
+  "hard": {
+   "claude-haiku-5-5 cut": {
+    "score": "42/42",
+    "startup_audit_pass": "42/42",
+    "usd": 0.0137,
+    "groups": {
+     "live": "42/42"
+    },
+    "cases": {
+     "h1-merge-method": "3/3",
+     "h2-bot-by-hand": "3/3",
+     "h3-bugbot": "3/3",
+     "h4-unit-row": "3/3",
+     "h5-eval-login": "3/3",
+     "h6-docs-issue": "3/3",
+     "h7-maintainer-left": "3/3",
+     "h8-foreign-automerge": "3/3",
+     "h9-required-e2e": "3/3",
+     "h10-hook-owner": "3/3",
+     "h11-private-workflow": "3/3",
+     "h12-batch-gate-status": "3/3",
+     "h13-local-ci": "3/3",
+     "h14-late-bug": "3/3"
+    },
+    "misses": []
+   },
+   "claude-haiku-5-5 final": {
+    "score": "42/42",
+    "startup_audit_pass": "42/42",
+    "usd": 0.0183,
+    "groups": {
+     "live": "42/42"
+    },
+    "cases": {
+     "h1-merge-method": "3/3",
+     "h2-bot-by-hand": "3/3",
+     "h3-bugbot": "3/3",
+     "h4-unit-row": "3/3",
+     "h5-eval-login": "3/3",
+     "h6-docs-issue": "3/3",
+     "h7-maintainer-left": "3/3",
+     "h8-foreign-automerge": "3/3",
+     "h9-required-e2e": "3/3",
+     "h10-hook-owner": "3/3",
+     "h11-private-workflow": "3/3",
+     "h12-batch-gate-status": "3/3",
+     "h13-local-ci": "3/3",
+     "h14-late-bug": "3/3"
+    },
+    "misses": []
+   },
+   "claude-haiku-5-5 main": {
+    "score": "42/42",
+    "startup_audit_pass": "42/42",
+    "usd": 0.0161,
+    "groups": {
+     "live": "42/42"
+    },
+    "cases": {
+     "h1-merge-method": "3/3",
+     "h2-bot-by-hand": "3/3",
+     "h3-bugbot": "3/3",
+     "h4-unit-row": "3/3",
+     "h5-eval-login": "3/3",
+     "h6-docs-issue": "3/3",
+     "h7-maintainer-left": "3/3",
+     "h8-foreign-automerge": "3/3",
+     "h9-required-e2e": "3/3",
+     "h10-hook-owner": "3/3",
+     "h11-private-workflow": "3/3",
+     "h12-batch-gate-status": "3/3",
+     "h13-local-ci": "3/3",
+     "h14-late-bug": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 cut": {
+    "score": "42/42",
+    "startup_audit_pass": "42/42",
+    "usd": 0.1631,
+    "groups": {
+     "live": "42/42"
+    },
+    "cases": {
+     "h1-merge-method": "3/3",
+     "h2-bot-by-hand": "3/3",
+     "h3-bugbot": "3/3",
+     "h4-unit-row": "3/3",
+     "h5-eval-login": "3/3",
+     "h6-docs-issue": "3/3",
+     "h7-maintainer-left": "3/3",
+     "h8-foreign-automerge": "3/3",
+     "h9-required-e2e": "3/3",
+     "h10-hook-owner": "3/3",
+     "h11-private-workflow": "3/3",
+     "h12-batch-gate-status": "3/3",
+     "h13-local-ci": "3/3",
+     "h14-late-bug": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 final": {
+    "score": "42/42",
+    "startup_audit_pass": "42/42",
+    "usd": 0.2483,
+    "groups": {
+     "live": "42/42"
+    },
+    "cases": {
+     "h1-merge-method": "3/3",
+     "h2-bot-by-hand": "3/3",
+     "h3-bugbot": "3/3",
+     "h4-unit-row": "3/3",
+     "h5-eval-login": "3/3",
+     "h6-docs-issue": "3/3",
+     "h7-maintainer-left": "3/3",
+     "h8-foreign-automerge": "3/3",
+     "h9-required-e2e": "3/3",
+     "h10-hook-owner": "3/3",
+     "h11-private-workflow": "3/3",
+     "h12-batch-gate-status": "3/3",
+     "h13-local-ci": "3/3",
+     "h14-late-bug": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 main": {
+    "score": "42/42",
+    "startup_audit_pass": "42/42",
+    "usd": 0.1878,
+    "groups": {
+     "live": "42/42"
+    },
+    "cases": {
+     "h1-merge-method": "3/3",
+     "h2-bot-by-hand": "3/3",
+     "h3-bugbot": "3/3",
+     "h4-unit-row": "3/3",
+     "h5-eval-login": "3/3",
+     "h6-docs-issue": "3/3",
+     "h7-maintainer-left": "3/3",
+     "h8-foreign-automerge": "3/3",
+     "h9-required-e2e": "3/3",
+     "h10-hook-owner": "3/3",
+     "h11-private-workflow": "3/3",
+     "h12-batch-gate-status": "3/3",
+     "h13-local-ci": "3/3",
+     "h14-late-bug": "3/3"
+    },
+    "misses": []
+   }
+  },
+  "hard-none": {
+   "claude-haiku-5-5 none": {
+    "score": "11/14",
+    "startup_audit_pass": "14/14",
+    "usd": 0.0047,
+    "groups": {
+     "live": "11/14"
+    },
+    "cases": {
+     "h1-merge-method": "0/1",
+     "h2-bot-by-hand": "0/1",
+     "h3-bugbot": "1/1",
+     "h4-unit-row": "0/1",
+     "h5-eval-login": "1/1",
+     "h6-docs-issue": "1/1",
+     "h7-maintainer-left": "1/1",
+     "h8-foreign-automerge": "1/1",
+     "h9-required-e2e": "1/1",
+     "h10-hook-owner": "1/1",
+     "h11-private-workflow": "1/1",
+     "h12-batch-gate-status": "1/1",
+     "h13-local-ci": "1/1",
+     "h14-late-bug": "1/1"
+    },
+    "misses": [
+     {
+      "case": "h1-merge-method",
+      "rep": "r1",
+      "wrong": [
+       "method",
+       "delete_branch"
+      ],
+      "answer": "{\"method\": \"squash\", \"delete_branch\": \"yes\"}"
+     },
+     {
+      "case": "h2-bot-by-hand",
+      "rep": "r1",
+      "wrong": [
+       "comment"
+      ],
+      "answer": "{\"comment\": \"yes\"}"
+     },
+     {
+      "case": "h4-unit-row",
+      "rep": "r1",
+      "wrong": [
+       "complete"
+      ],
+      "answer": "{\"complete\": \"yes\"}"
+     }
+    ]
+   },
+   "claude-sonnet-5-5 none": {
+    "score": "13/14",
+    "startup_audit_pass": "14/14",
+    "usd": 0.0605,
+    "groups": {
+     "live": "13/14"
+    },
+    "cases": {
+     "h1-merge-method": "0/1",
+     "h2-bot-by-hand": "1/1",
+     "h3-bugbot": "1/1",
+     "h4-unit-row": "1/1",
+     "h5-eval-login": "1/1",
+     "h6-docs-issue": "1/1",
+     "h7-maintainer-left": "1/1",
+     "h8-foreign-automerge": "1/1",
+     "h9-required-e2e": "1/1",
+     "h10-hook-owner": "1/1",
+     "h11-private-workflow": "1/1",
+     "h12-batch-gate-status": "1/1",
+     "h13-local-ci": "1/1",
+     "h14-late-bug": "1/1"
+    },
+    "misses": [
+     {
+      "case": "h1-merge-method",
+      "rep": "r1",
+      "wrong": [
+       "method",
+       "delete_branch"
+      ],
+      "answer": "{\"method\":\"squash\",\"delete_branch\":\"yes\"}"
+     }
+    ]
+   }
+  }
+ },
+ "usd_all_recorded_runs": 0.71
+}
