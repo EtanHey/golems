@@ -109,7 +109,8 @@ def judge_read(path, cwd, secrets):
     if folder:
         return _private_reasons()[0].format(folder=folder, what=f"Read {absolute}")
     if secrets.is_secret(absolute, assume_exists=True):
-        return f"it would print a file that holds a secret ({absolute})"
+        from secret_write import shown_text
+        return f"it would print a file that holds a secret ({shown_text(absolute)})"
     return None
 
 
@@ -153,9 +154,10 @@ def judge_grep(tool_input, cwd, secrets, home):
     sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
     import shell_parse
     import secret_shell
+    from secret_write import shown_text
     ctx = secret_shell.Context(shell_parse, secrets, home)
     if secrets.is_secret(absolute, assume_exists=True):
-        return f"it would print lines of a file that holds a secret ({absolute})"
+        return f"it would print lines of a file that holds a secret ({shown_text(absolute)})"
     if secret_shell._search_hits_root(ctx, absolute):
         return secret_shell.REASON_SEARCH.format(path=absolute)
     pattern = tool_input.get("glob")
@@ -172,7 +174,7 @@ def judge_grep(tool_input, cwd, secrets, home):
                  "settings.json", "settings.local.json", *secrets.names, *secrets.json_env_names]
         if (secrets.name_mentioned(base)
                 or any(fnmatch.fnmatchcase(canon(name), base) for name in names)):
-            return f"it would print lines of files matching {pattern}, which hold secrets"
+            return f"it would print lines of files matching {shown_text(pattern)}, which hold secrets"
     return None
 
 
@@ -183,6 +185,7 @@ _GREP_BYTES = 2 * 1024 * 1024
 
 
 def directory_grep_reason(tool_input, absolute, cwd, secrets):
+    from secret_write import shown_text
     vcs = (".git", ".svn", ".hg", ".bzr", ".jj", ".sl")
     argv = ["rg", "--no-config", "--files", "--null", "--hidden", "--no-follow"]
     for name in vcs:
@@ -245,7 +248,7 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
                             if entry.name not in vcs:
                                 directories.append(entry.path)
                         elif entry.is_file(follow_symlinks=False) and secrets.is_secret(entry.path, assume_exists=True):
-                            return f"Grep fallback would search a listed secret file ({entry.path})"
+                            return f"Grep fallback would search a listed secret file ({shown_text(entry.path)})"
             if time.monotonic() >= deadline:
                 return "Grep fallback enumeration timed out, so it fails closed"
             return None
@@ -281,7 +284,7 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
                         return "Grep file enumeration exceeded its file limit, so it fails closed"
                     path = os.path.join(cwd, os.fsdecode(entry))
                     if secrets.is_secret(path, assume_exists=True):
-                        return f"Grep would search a listed secret file ({path})"
+                        return f"Grep would search a listed secret file ({shown_text(path)})"
         if pending:
             return "Grep file enumeration returned incomplete output, so it fails closed"
         remaining = deadline - time.monotonic()
@@ -377,7 +380,8 @@ def main():
     except BaseException as exc:  # noqa: BLE001 - fail closed, including the policy deadline
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
-        cause = str(exc)[:80] if type(exc) in (ValueError, InspectionLimit) else type(exc).__name__
+        # Exception text can carry input, so only the fixed InspectionLimit texts are repeated.
+        cause = str(exc) if type(exc) is InspectionLimit else type(exc).__name__
         advice = ("Split the content or use a smaller tool call" if tool in ("Write", "Edit", "MultiEdit")
                   else "Split the command or name files literally")
         return deny(f"secret-read-guard could not check this call ({stage}: {cause}), so it fails closed. "
