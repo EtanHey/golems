@@ -314,8 +314,9 @@ def admin_bypass_line(repo, branch, deadline):
     return 'ADMIN-ELIGIBLE: BEHIND only'
 
 
-# merge-gate allows 40 s in all and the rest of preflight takes 12-17 s. A first full fetch took 4 s.
-HISTORY_SECONDS = 15
+# Kept back from the review check for the final PR read, the admin line and the report. The check gets
+# all the rest: a slow first fetch may outlast merge-gate's 40 s, and the run by hand it names finishes it.
+RESERVE_SECONDS = 10
 
 
 def review_head_gate(repo, pr, before, deadline):
@@ -332,12 +333,12 @@ def review_head_gate(repo, pr, before, deadline):
         return False
     # AIDEV-NOTE: the caller's folder may have no Git history (merge-gate's has none) or another repo's,
     # so the check compares commits in its own bare copy. It is a cache: deleting it is always safe.
-    url, suffix = before.get('url') or '', f'/pull/{pr}'
-    if not url.endswith(suffix):
+    url, suffix = before.get('url'), f'/pull/{pr}'
+    if not isinstance(url, str) or not url.endswith(suffix):
         print('NOT READY: Could not read the PR address from GitHub, so retry.')
         return False
     history = dict(dir=str(Path.home() / '.golems' / 'review-history.git'), url=url[:-len(suffix)],
-                   seconds=min(HISTORY_SECONDS, max(.001, deadline - time.monotonic())))
+                   seconds=max(.001, deadline - time.monotonic() - RESERVE_SECONDS))
     payload = dict(body=before.get('body'), comments=comments, history=history,
                    base=before.get('baseRefOid'), head=before.get('headRefOid'))
     try:

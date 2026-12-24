@@ -2,10 +2,13 @@
 
 Only GitHub is replaced: `gh` is a stand-in, and the PR's repository is a local bare one."""
 import base64
+from contextlib import redirect_stdout
 import http.server
+import io
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -13,9 +16,12 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[2]
 REVIEW_HEAD = REPO / 'scripts/ci/review-head.mjs'
+GIT = shutil.which('git')
+RAN_OUT = 'The time to fetch and compare the commits ran out, so retry in a minute.'
 RECORD = 'Loop-record: implementer=codex/model/medium reviewer=claude/model rounds=1/0 defects=0 role=worker'
 SECURITY = [('CodeQL', 'Analyze (javascript-typescript)'), ('CodeQL', 'Analyze (python)'),
             ('Security Checks', 'Bun Dependency Audit'), ('Security Checks', 'Secret Scanning')]
@@ -75,7 +81,7 @@ class HistoryTests(unittest.TestCase):
         self.url = self.bare.as_uri()
 
     def git(self, where, *args):
-        return subprocess.run(['git', *args], cwd=where, env=self.env, check=True, capture_output=True,
+        return subprocess.run([GIT, *args], cwd=where, env=self.env, check=True, capture_output=True,
                               text=True).stdout.strip()
 
     def make_repo(self, where):
@@ -125,6 +131,18 @@ class HistoryTests(unittest.TestCase):
         reason = json.loads(proc.stdout).get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
         self.assertEqual(proc.returncode, 2 if reason else 0, proc.stdout + proc.stderr)
         return reason
+
+    def preflight(self, cwd=None, env=None):
+        """merge-preflight run by hand, as the gate's refusals tell people to."""
+        return subprocess.run([sys.executable, '-B', str(self.home / '.golems/current/scripts/merge-preflight'),
+                               'EtanHey/golems', '5', '--head', self.head], cwd=cwd or self.root, env=env or self.env,
+                              capture_output=True, text=True, timeout=130)
+
+    def git_shim(self, command, first):
+        """Put a `git` first on PATH that runs shell lines before one real Git command."""
+        shim = self.root / 'bin/git'
+        shim.write_text(f'#!/bin/sh\ncase " $* " in *" {command} "*)\n{first}\n;; esac\nexec "{GIT}" "$@"\n')
+        shim.chmod(0o755)
 
     def review(self, seconds=20, url=None, history=None):
         """review-head.mjs alone, called as merge-preflight calls it."""
@@ -185,28 +203,45 @@ class HistoryTests(unittest.TestCase):
         (self.home / '.gitconfig').write_text(f'[url "file:///nowhere/"]\n\tinsteadOf = {self.root.as_uri()}/\n')
         env = {**self.env, 'GIT_DIR': str(other / '.git'), 'GIT_OBJECT_DIRECTORY': str(other / '.git/objects')}
         self.github()
-        def preflight():
-            return subprocess.run([sys.executable, '-B', str(self.home / '.golems/current/scripts/merge-preflight'),
-                                   'EtanHey/golems', '5', '--head', self.head], cwd=other, env=env,
-                                  capture_output=True, text=True, timeout=60)
-        proc = preflight()
+        proc = self.preflight(cwd=other, env=env)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('OK review-head', proc.stdout.splitlines())
         self.assertEqual(snapshot(), before)
-        # No address for the PR means no commits to compare.
+
+    def test_unreadable_pr_address_refuses_with_its_own_sentence(self):
+        self.github()
         state = json.loads((self.root / 'state.json').read_text())
-        del state['pr']['url']
-        (self.root / 'state.json').write_text(json.dumps(state))
-        proc = preflight()
-        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-        self.assertIn('NOT READY: Could not read the PR address from GitHub, so retry.', proc.stdout.splitlines())
+        for url in (None, 5, 'https://github.com/EtanHey/golems'):
+            with self.subTest(url):
+                state['pr']['url'] = url
+                (self.root / 'state.json').write_text(json.dumps(state))
+                proc = self.preflight()
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertIn('NOT READY: Could not read the PR address from GitHub, so retry.', proc.stdout.splitlines())
+
+    def test_attributes_files_do_not_hide_a_conflict(self):
+        self.git(self.seat, 'switch', '-q', 'master')
+        self.base = self.commit('feature', 'the base says something else')
+        self.git(self.seat, 'switch', '-q', 'topic')
+        attributes = self.home / '.config/git/attributes'
+        attributes.parent.mkdir(parents=True)
+        attributes.write_text('* merge=union\n')
+        # The system's file cannot be written here, so ask Git, with the check's own settings, where it is.
+        system = self.root / 'system-attributes'
+        self.git_shim('merge-tree', f'"{GIT}" var GIT_ATTR_SYSTEM >> "{system}"')
+        self.assertIn('conflicts with the base', self.said(self.review()))
+        self.assertEqual(system.read_text().strip(), '')
+
+    def test_replace_ref_does_not_hide_a_change(self):
+        self.head = self.commit('feature', 'edited after the review')
+        self.assertIn('diff changed after verification', self.said(self.review()))
+        self.git(self.history, 'replace', self.head, self.reviewed)
+        self.assertIn('diff changed after verification', self.said(self.review()))
 
     def test_merges_at_the_same_moment_all_pass(self):
         # The first merge ever is still creating the copy (a slow `git init`) when five more arrive.
-        started, slow = self.root / 'started', self.root / 'bin/git'
-        slow.write_text(f'#!/bin/sh\nif [ "$1" = init ]; then\n  for last; do :; done\n  mkdir -p "$last"\n'
-                        f'  : > "{started}"\n  sleep 1\nfi\nexec "{shutil.which("git")}" "$@"\n')
-        slow.chmod(0o755)
+        started = self.root / 'started'
+        self.git_shim('init', f'for last; do :; done\nmkdir -p "$last"\n: > "{started}"\nsleep 1')
         merges = [self.review()]
         while not started.exists() and merges[0].poll() is None:
             time.sleep(.01)
@@ -223,13 +258,51 @@ class HistoryTests(unittest.TestCase):
         release = threading.Event()
         url = self.serve(lambda request: release.wait(20))
         self.addCleanup(release.set)
-        self.assertEqual(self.said(self.review(seconds=2, url=url)),
-                         'The time to fetch and compare the commits ran out, so retry in a minute.')
+        self.assertEqual(self.said(self.review(seconds=2, url=url)), RAN_OUT)
+        # Preflight's own call stops early enough for its last PR read and its report.
+        self.url = url
+        self.github()
+        state = json.loads((self.root / 'state.json').read_text())
+        check = runpy.run_path(str(REPO / 'scripts/merge-preflight'))['review_head_gate']
+        out, deadline = io.StringIO(), time.monotonic() + 13
+        with redirect_stdout(out), patch.dict(os.environ, self.env, clear=True):
+            self.assertFalse(check('EtanHey/golems', 5, state['pr'], deadline))
+        self.assertEqual(out.getvalue().strip(), f'NOT READY: {RAN_OUT}')
+        self.assertGreater(deadline - time.monotonic(), 5)
+
+    def test_time_limit_stops_git_and_its_helpers_that_ignore_a_polite_stop(self):
+        helper = self.root / 'helper'
+        self.git_shim('fetch', f"trap '' TERM\nsleep 25 &\necho $! > '{helper}'\nwait")
+        started = time.monotonic()
+        self.assertEqual(self.said(self.review(seconds=2)), RAN_OUT)
+        self.assertLess(time.monotonic() - started, 12)
+        pid, end = int(helper.read_text()), time.monotonic() + 5
+        with self.assertRaises(ProcessLookupError):
+            while time.monotonic() < end:
+                os.kill(pid, 0)
+                time.sleep(.05)
+
+    def test_slow_first_fetch_ends_in_the_gates_sentence_and_the_run_by_hand_finishes_it(self):
+        """Takes the gate's real 40 s: a shorter limit of our own would answer first."""
+        online = self.root / 'online'
+        self.addCleanup(online.touch)
+        self.git_shim('fetch', f'while [ ! -e "{online}" ]; do sleep .2; done')
+        reason = self.gate()
+        self.assertIn('Blocked: merge-preflight did not finish within 40 s', reason)
+        self.assertIn(f'run ~/.golems/current/scripts/merge-preflight EtanHey/golems 5 --head {self.head} and retry', reason)
+        threading.Timer(1, online.touch).start()
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('MERGE-READY', proc.stdout)
+        self.assertEqual(self.gate(), '')
 
     def test_unusable_history_folder_refuses_with_its_own_sentence(self):
         self.history.mkdir()
         self.assertRegex(self.said(self.review()), r'^Git could not compare the commits in .* delete that folder')
-        self.assertRegex(self.said(self.review(history=self.root / 'state.json/history.git')), '^Could not create ')
+        # The parent is a file, so advice about permissions alone would not help.
+        self.assertRegex(self.said(self.review(history=self.root / 'state.json/history.git')),
+                         r'^Could not create .* \(.*\), so check that its parent is a folder you can write to '
+                         r'and that the disk has room, and retry\.$')
 
     def test_fetch_signs_in_with_the_gh_login(self):
         seen = []

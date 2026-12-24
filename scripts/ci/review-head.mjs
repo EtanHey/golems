@@ -119,18 +119,24 @@ const checkoutGit = () => (...args) => execFileSync('git', args, {
 // merge-preflight runs anywhere, so it names a bare repository of its own ({ dir, url, seconds }).
 // Bring the commits there by full SHA, and answer from there only.
 const historyGit = ({ dir, url, seconds }) => commits => {
-  const end = Date.now() + seconds * 1000;
-  // The caller's Git settings must not change the answer or point Git at another repository.
+  const end = Date.now() + Math.round(seconds * 1000); // Node refuses a timeout with a fraction
+  // The caller's Git settings, attributes files and GIT_* variables, and replace refs, must not
+  // change the answer or point Git at another repository.
   const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
-    LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+    LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0',
+    GIT_ATTR_NOSYSTEM: '1', GIT_NO_REPLACE_OBJECTS: '1' };
   const run = (...args) => {
     try {
-      return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env,
+      return execFileSync('git', ['-c', 'core.attributesFile=/dev/null', ...args], {
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env, detached: true, killSignal: 'SIGKILL',
         timeout: Math.max(1, end - Date.now()) }).trim();
     } catch (error) {
-      if (error.code === 'ETIMEDOUT')
-        throw new HistoryProblem('The time to fetch and compare the commits ran out, so retry in a minute.');
-      throw error;
+      if (error.code !== 'ETIMEDOUT') throw error;
+      // Git is stopped, but not its network helper: they share a process group, so stop that too.
+      try {
+        process.kill(-error.pid, 'SIGKILL');
+      } catch { /* nothing was left */ }
+      throw new HistoryProblem('The time to fetch and compare the commits ran out, so retry in a minute.');
     }
   };
   const why = error => (String(error.stderr ?? '').trim() || String(error.message)).split('\n').at(-1);
@@ -146,6 +152,7 @@ const historyGit = ({ dir, url, seconds }) => commits => {
   };
   if (!existsSync(dir)) {
     // Build it aside and move it in whole, so two first runs cannot meet in a half-made repository.
+    // A killed run can leave its review-history.git.* folder behind; that is safe to delete.
     let fresh;
     try {
       mkdirSync(path.dirname(dir), { recursive: true });
@@ -156,7 +163,8 @@ const historyGit = ({ dir, url, seconds }) => commits => {
       if (fresh) rmSync(fresh, { recursive: true, force: true });
       if (error instanceof HistoryProblem) throw error;
       if (!existsSync(dir))
-        throw new HistoryProblem(`Could not create ${dir} (${why(error)}), so make its parent folder writable and retry.`);
+        throw new HistoryProblem(`Could not create ${dir} (${why(error)}), ` +
+          'so check that its parent is a folder you can write to and that the disk has room, and retry.');
     }
   }
   // Git writes a ref only once everything the commit needs has arrived. One ref per process, so
