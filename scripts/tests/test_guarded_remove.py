@@ -1296,6 +1296,16 @@ class GuardedRemoveTests(unittest.TestCase):
                                                         *quick)]
         patches += [note(hashlib, step) for step in ('file_digest', 'md5')] + [note(os, 'unlink')]
         patches.append(note(self.module.StagedUnits, 'check_copy'))
+        # The quick questions hash receipts and rulings whole. A hash fed in pieces, or one of the target's own bytes
+        # (a staged copy has the same ones), is a file being hashed.
+        target, sha256 = Path(entry['path']), hashlib.sha256
+        held = {path.read_bytes() for path in (target, *target.rglob('*')) if path.is_file()}
+
+        def hashed(*data, **options):
+            if not data or data[0] in held:
+                steps.append('sha256 of a file')
+            return sha256(*data, **options)
+        patches.append(mock.patch.object(hashlib, 'sha256', hashed))
         result = self.apply_with([entry], patches=patches)
         self.assertEqual(result.returncode, 0, result.stderr)
         steps = steps[steps.index('remove_entry'):]
@@ -1434,10 +1444,92 @@ class GuardedRemoveTests(unittest.TestCase):
             self.eligible(self.entry(target, 'cache'))
             return self.entry(nested(target, target / 'left@1@@@1/token.js', target.parent), 'cache')
 
-        for make in (dist, dist_two_levels, renamed_parent, noindex, sparse_index, cache):
+        def renamed_non_ascii_parent():
+            target = self.build_output('six/école/dist')
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('École'))
+            return self.entry(self.home / 'six/École/dist')
+
+        def non_ascii_index_for_an_ascii_parent():
+            target = self.build_output('seven/\u212aeep/dist')  # the Kelvin sign: the volume finds it as K and k
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('keep'))
+            return self.entry(self.home / 'seven/keep/dist')
+
+        for make in (dist, dist_two_levels, renamed_parent, renamed_non_ascii_parent, non_ascii_index_for_an_ascii_parent,
+                     noindex, sparse_index, cache):
             with self.subTest(make.__name__):
                 self.new_home(f'enclosing-{make.__name__}')
                 self.assert_refused(make(), 'Git tracks ')
+
+    def test_a_git_file_that_leads_nowhere_refuses(self):
+        for name, link in (('gone', 'gitdir: {outer}/.git/worktrees/gone\n'), ('relative', 'gitdir: nowhere\n')):
+            for tracked in (True, False):
+                with self.subTest(name=name, tracked=tracked):
+                    self.new_home(f'nowhere-{name}-{tracked}')
+                    target = self.build_output('outer/middle/inner/dist')
+                    outer = self.home / 'outer'
+                    self.fixture_git('init', '-q', outer)
+                    if tracked:
+                        self.fixture_git('-C', outer, 'add', '-f', target / 'pkg.js')
+                    self.fixture_git('init', '-q', target.parent)
+                    if not tracked:
+                        self.eligible(self.entry(target))
+                    (outer / 'middle/.git').write_text(link.format(outer=outer))
+                    self.assert_refused(self.entry(target), 'git rev-parse failed or warned (exit 128)')
+
+    def test_only_an_answer_about_every_folder_above_means_no_repository(self):
+        nowhere, around = 'fatal: not a git repository', '(or any of the parent directories): .git\n'
+        mount = ('(or any parent up to mount point /)\n'
+                 'Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n')
+        for out, error, none in (('', f'{nowhere} {around}', True), ('', f'{nowhere} {mount}', True),
+                                 ('', f'{nowhere}: (null)\n', False), ('', f'{nowhere}: /gone {around}', False),
+                                 ('', f'{nowhere} {around}warning: more\n', False), ('', f'{nowhere}\n', False),
+                                 ('true\n', f'{nowhere} {around}', False)):
+            with self.subTest(out=out, error=error):
+                answer = subprocess.CompletedProcess([], 128, out.encode(), error.encode())
+                with mock.patch.object(self.module.subprocess, 'run', return_value=answer):
+                    if none:
+                        self.assertIsNone(self.module.ask_git(self.home, 'rev-parse', outside=True))
+                    else:
+                        with self.assertRaises(self.module.Refused):
+                            self.module.ask_git(self.home, 'rev-parse', outside=True)
+
+    def test_a_checkout_that_points_below_its_own_folder_refuses(self):
+        for name, inner in (('one checkout', None), ('nested checkout', 'outer/sub')):
+            with self.subTest(name=name):
+                self.new_home(f'below-{bool(inner)}')
+                target = self.build_output('outer/sub/deep/dist')
+                self.fixture_git('init', '-q', self.home / 'outer')
+                if inner:
+                    self.fixture_git('init', '-q', self.home / inner)
+                self.fixture_git('-C', self.home / 'outer', 'config', 'core.worktree', target.parent)
+                real, asked = self.module.ask_git, []
+
+                def ask(*args, **options):
+                    asked.append(args)
+                    self.assertLess(len(asked), 40, 'the walk up the folders does not end')
+                    return real(*args, **options)
+                with mock.patch.object(self.module, 'ask_git', ask):
+                    with self.assertRaisesRegex(self.module.Refused, 'not inside the Git checkout'):
+                        self.module.decide_build_output(target)
+
+    def test_a_project_folder_named_like_a_pathspec(self):
+        for index, name in enumerate((':xyz', ':!xyz', ':(glob)xyz', ':(icase)xyz')):
+            for ignored in (True, False):
+                with self.subTest(name=name, ignored=ignored):
+                    self.new_home(f'pathspec{index}-{ignored}')
+                    target = self.build_output(f'outer/{name}/node_modules')
+                    self.fixture_git('init', '-q', self.home / 'outer')
+                    (self.home / 'outer/.gitignore').write_text(f'/{name}/node_modules/\n' if ignored else '/xyz/\n')
+                    (target.parent / 'package.json').write_text('{}')
+                    if not ignored:
+                        (target / 'pkg.js').unlink()  # an empty folder: no file in it for Git to list
+                        self.assert_refused(self.entry(target), 'Git does not ignore this node_modules')
+                        continue
+                    result = self.apply_with([self.entry(target)])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(target.exists())
 
     def test_enclosing_checkouts_that_track_nothing_in_the_folder(self):
         def source(name):

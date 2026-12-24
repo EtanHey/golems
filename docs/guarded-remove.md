@@ -312,8 +312,9 @@ top. Listing `.build.noindex` there would drop a mixed parent, evidence included
 The remover asks Git about every `build-output` folder at preview, and again as its last question before the removal.
 The folder's parent must be inside a Git checkout (`git rev-parse --show-toplevel`); a folder outside any checkout is
 refused. Every checkout around the folder is asked, the nearest and each one that encloses it, from its own top with
-the folder's full path in any upper or lower case, and none may track a file in the folder. For `.build`, `dist`,
-`.venv` and the other names, that is all it asks. A folder in `.build.noindex` follows
+the folder's full path in any upper or lower case, and none may track a file in the folder. A `.git` on the way up
+that Git cannot use, or a checkout set up to sit somewhere below its own folder, refuses the row. For `.build`,
+`dist`, `.venv` and the other names, that is all it asks. A folder in `.build.noindex` follows
 [its own rule](#build-output-inside-buildnoindex) at both times.
 
 A `node_modules` or `.next` must also be one that an install or build makes again (owner ruling, 23 Dec 2026):

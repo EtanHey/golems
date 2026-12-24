@@ -890,7 +890,17 @@ class WorkCopyTests(unittest.TestCase):
                     'remove_entry', 'check_path', 'remove_bound', 'copy_digests', 'inspect_tree', 'inspect_work_copy',
                     'check_lsof', 'check_drive_copy', 'check_eval_ruling', 'WorkCopy', 'work_copy_git', 'copy_identity')]
                 patches += [note(hashlib, 'file_digest'), note(hashlib, 'md5'), note(os, 'unlink')]
-                result = self.apply(self.row(self.targets[role]), patches=patches)
+                # The quick questions hash receipts and the ruling whole. A hash fed in pieces, or one of the target's
+                # own bytes, is a file being hashed.
+                target, real_sha256 = self.targets[role], hashlib.sha256
+                held = {path.read_bytes() for path in (target, *target.rglob('*')) if path.is_file()}
+
+                def hashed(*data, **options):
+                    if not data or data[0] in held:
+                        steps.append('sha256 of a file')
+                    return real_sha256(*data, **options)
+                patches.append(mock.patch.object(hashlib, 'sha256', hashed))
+                result = self.apply(self.row(target), patches=patches)
                 self.assertEqual(result.returncode, 0, result.text)
                 last = steps[steps.index('remove_entry'):]
                 last = last[:min(last.index(end) for end in ('remove_bound', 'unlink') if end in last)]

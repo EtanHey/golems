@@ -2065,6 +2065,11 @@ def swiftpm_layout(fd):
 # Every Git question about a target runs with these: no fsmonitor hook, and no hint on stderr when a sparse index is
 # read in full (any other output there still refuses).
 GIT_QUIET = ('-c', 'core.fsmonitor=false', '-c', 'advice.sparseIndexExpanded=false')
+# Git's whole answer when it looked in the folder and everywhere above it. Any other 'not a git repository' message is
+# about a .git it found and cannot use, and it looks no further up then.
+NO_REPO_AROUND = re.compile(
+    re.escape(NOT_A_REPO) + r' \((?:or any of the parent directories\): \.git|or any parent up to mount point [^\n]*\)\n'
+    r'Stopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.)\n')
 
 
 def ask_git(folder, *args, codes=(0,), outside=False):
@@ -2074,7 +2079,8 @@ def ask_git(folder, *args, codes=(0,), outside=False):
                                 env=git_env())
     except (OSError, subprocess.SubprocessError):
         raise Refused('cannot run git') from None
-    if outside and result.returncode == 128 and os.fsdecode(result.stderr).startswith(NOT_A_REPO):
+    if (outside and result.returncode == 128 and not result.stdout
+            and NO_REPO_AROUND.fullmatch(os.fsdecode(result.stderr))):
         return None
     if result.returncode not in codes or result.stderr:
         raise Refused(f'git {args[0]} failed or warned (exit {result.returncode})')
@@ -2084,8 +2090,9 @@ def ask_git(folder, *args, codes=(0,), outside=False):
 def tracked_inside(target):
     """(root of the nearest checkout or None, paths inside target that Git tracks). Every enclosing checkout is asked,
     from its own root with the target's full path, so a nested checkout or another spelling of a parent folder hides
-    nothing. A path is relative to target, '' for the target itself. A bare repository above the nearest checkout has
-    no files of its own to track."""
+    nothing. Git lists its whole index and fold compares, because Git's own icase knows ASCII letters only. A path is
+    relative to target, '' for the target itself. A bare repository above the nearest checkout has no files of its own
+    to track."""
     nearest, tracked, folder = None, [], target.parent
     while True:
         bare = ask_git(folder, 'rev-parse', '--is-bare-repository', outside=True)
@@ -2095,13 +2102,13 @@ def tracked_inside(target):
             root = folder
         else:
             root = Path(os.fsdecode(ask_git(folder, 'rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')))
-            if not target.is_relative_to(root) or target == root:
+            if not folder.is_relative_to(root):  # so root.parent is always strictly above folder, and the walk ends
                 raise Refused('the path is not inside the Git checkout at its parent')
             nearest, rel = nearest or root, target.relative_to(root)
-            listed = ask_git(root, 'ls-files', '-z', '--', ':(literal,icase)' + rel.as_posix()).stdout
-            for path in os.fsdecode(listed).split('\0')[:-1]:
+            wanted = fold(rel.as_posix())
+            for path in os.fsdecode(ask_git(root, 'ls-files', '-z').stdout).split('\0')[:-1]:
                 parts = path.split('/')
-                if fold('/'.join(parts[:len(rel.parts)])) == fold(rel.as_posix()):
+                if fold('/'.join(parts[:len(rel.parts)])) == wanted:
                     tracked.append('/'.join(parts[len(rel.parts):]))
         if root == root.parent:
             return nearest, tracked
@@ -2131,7 +2138,8 @@ def decide_build_output(target):
         rel = target.relative_to(top).as_posix()
         if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
             raise Refused(f'this {name} holds files Git does not ignore')
-        if ask_git(top, 'check-ignore', '-q', '--', rel + '/', codes=(0, 1)).returncode:
+        # check-ignore reads a leading colon as pathspec syntax even after --, and takes no literal magic: hence ./
+        if ask_git(top, 'check-ignore', '-q', '--', f'./{rel}/', codes=(0, 1)).returncode:
             raise Refused(f'Git does not ignore this {name}')
     except Refused as error:
         raise Refused(f'build-output: {error}; {hint}') from None
