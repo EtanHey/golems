@@ -68,8 +68,8 @@ They make no provider calls. Evidence rows are plain TAB-separated lines in qa-r
    frame, or a crop.sh crop whose recorded full-size parent is unchanged and has the
    same PTS. A full-size frame counts when logged `judge: ...`. A crop, or any image
    logged `spot: ...`, counts when logged with this finding's id (`judge: ...` may
-   leave it empty) and the judge session given to finalize has a successful Read of
-   that exact image, so the two spot-checks are enough. Mandatory pointer, LEVEL, GATHER_CLAIM and
+   leave it empty) and the judge session given to finalize has a Read of that exact
+   image whose result returned the image, so the two spot-checks are enough. Mandatory pointer, LEVEL, GATHER_CLAIM and
    INDICATOR reads still need the full-size frame, logged `judge: ...`. A
    gatherer-only class may appear only under `## Unverified gatherer claims`;
    never call it a finding or "low confidence". The canonical Findings section

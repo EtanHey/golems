@@ -69,7 +69,7 @@ class Run:
         self.ok('inspected.sh', self.work, image, why, finding)
 
     def read(self, image, why='spot: before', finding='F4'):
-        self.reads.append((image, False))
+        self.reads.append((image, 'image'))
         self.log(image, why, finding)
 
     def finalize(self, cited, pts='3.000'):
@@ -93,9 +93,27 @@ class Run:
         def tool(name, text, error=False, **args):
             call, line = use(name, **args)
             return [line, result(call, text, error)]
+        def codex(image, output):
+            """A Codex view_image call: its item id differs from the call_id its output is keyed by."""
+            call = f'call-{next(ids)}'
+            return [{'type': 'response_item', 'payload': {
+                        'type': 'function_call', 'name': 'view_image', 'id': f'fc-{call}', 'call_id': call,
+                        'arguments': json.dumps({'path': str(image)})}},
+                    {'type': 'response_item', 'payload': {
+                        'type': 'function_call_output', 'call_id': call, 'output': output}}]
+        picture = {'type': 'image', 'source': {'type': 'base64', 'media_type': 'image/png', 'data': ''}}
+        results = {'image': ([picture], False),
+                   'error': ('could not read the file', True),
+                   'removed': ([{'type': 'text', 'text': '[media removed: request limit]'}], False)}
         lines = [{'type': 'user', 'message': {'role': 'user', 'content': 'QA the recorded screen.'}}]
-        for image, error in self.reads:
-            lines += tool('Read', 'could not read the file' if error else 'one image', error, file_path=str(image))
+        for image, outcome in self.reads:
+            if outcome == 'codex-image':
+                lines += codex(image, [{'type': 'input_image', 'image_url': 'data:image/png;base64,'}])
+            elif outcome == 'codex-missing':
+                lines += codex(image, [{'type': 'input_text', 'text': 'unable to locate image'}])
+            else:
+                content, error = results[outcome]
+                lines += tool('Read', content, error, file_path=str(image))
         lines += [*tool('Write', 'written', file_path=str(report), content=report.read_text()),
                   *tool('Bash', self.call('fail-evidence.sh', self.work).stdout, command='fail-evidence.sh'),
                   {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
@@ -126,7 +144,7 @@ def test_two_spot_checks_finalize_without_a_third_read(run, cropped):
     run.read(before)
     run.read(after, 'spot: after')
     passed(run.finalize(after))
-    assert run.reads == [(before, False), (after, False)]
+    assert run.reads == [(before, 'image'), (after, 'image')]
     assert len((run.work/'inspected.tsv').read_text().splitlines()) == 2
 
 
@@ -156,19 +174,37 @@ def test_crop_sh_refuses_a_swapped_frame_and_records_nothing(run):
     assert not (run.work/'swapped-crop.png').exists()
 
 
-def test_crop_sh_refuses_a_frame_swapped_while_cutting(run):
-    """An ffmpeg wrapper swaps the frame just as the cut starts; crop.sh must notice afterwards."""
-    swap = run.work.parent/'swap-bin'/'ffmpeg'
-    swap.parent.mkdir()
-    swap.write_text(f'#!/bin/sh\ncp {str(run.frames[0])!r} {str(run.frames[1])!r}\nexec {shutil.which("ffmpeg")!r} "$@"\n')
-    swap.chmod(0o755)
-    before = (run.work/'frames.tsv').read_text()
-    env = {**run.env, 'PATH': f'{swap.parent}{os.pathsep}{run.env["PATH"]}'}
-    result = subprocess.run(['bash', str(S/'crop.sh'), str(run.frames[1]), '5', '5', '40', '40',
-                             str(run.work/'swapped-crop.png')], capture_output=True, text=True, env=env)
-    assert result.returncode != 0 and 'frame changed while cropping' in result.stderr, result.stderr
-    assert (run.work/'frames.tsv').read_text() == before
-    assert not (run.work/'swapped-crop.png').exists()
+def test_crop_sh_cuts_the_checked_bytes_even_if_the_file_is_swapped_and_restored(run):
+    """An ffmpeg wrapper swaps in the 1s frame for the cut and puts the 3s frame back afterwards."""
+    bin_dir = run.work.parent/'swap-bin'
+    bin_dir.mkdir()
+    real = bin_dir/'real.png'
+    real.write_bytes(run.frames[1].read_bytes())
+    ffmpeg = shutil.which('ffmpeg')
+    (bin_dir/'ffmpeg').write_text(f'#!/bin/sh\ncp {str(run.frames[0])!r} {str(run.frames[1])!r}\n'
+                                  f'{ffmpeg!r} "$@"\nstatus=$?\ncp {str(real)!r} {str(run.frames[1])!r}\n'
+                                  'exit $status\n')
+    (bin_dir/'ffmpeg').chmod(0o755)
+    env = {**run.env, 'PATH': f'{bin_dir}{os.pathsep}{run.env["PATH"]}'}
+    crop = run.work/'swapped-crop.png'
+    result = subprocess.run(['bash', str(S/'crop.sh'), str(run.frames[1]), '0', '0', '160', '90', str(crop)],
+                            capture_output=True, text=True, env=env)
+    assert result.returncode == 0, result.stderr
+    assert run.frames[1].read_bytes() == real.read_bytes()
+
+    def cut(frame, out):
+        subprocess.run([ffmpeg, '-v', 'error', '-i', str(frame), '-vf', 'crop=160:90:0:0:exact=1',
+                        '-frames:v', '1', str(out)], check=True, env=run.env)
+        return out.read_bytes()
+    assert crop.read_bytes() == cut(real, bin_dir/'from-3s.png')
+    assert crop.read_bytes() != cut(run.frames[0], bin_dir/'from-1s.png')
+
+
+def test_a_codex_view_image_paired_by_call_id_counts(run):
+    crop = run.crop(run.frames[1])
+    run.log(crop)
+    run.reads.append((crop, 'codex-image'))
+    passed(run.finalize(crop))
 
 
 def test_an_over_cap_read_stays_logged_and_does_not_void_the_run(run):
@@ -237,15 +273,18 @@ def never_opened(cropped):
 def opened_another_image(run):
     crop = run.crop(run.frames[1])
     run.log(crop)
-    run.reads.append((run.frames[0], False))
+    run.reads.append((run.frames[0], 'image'))
     return crop
 
 
-def read_failed(run):
-    crop = run.crop(run.frames[1])
-    run.log(crop)
-    run.reads.append((crop, True))
-    return crop
+def read_came_back(outcome):
+    """The crop is logged and Read, but the result is `outcome` instead of an image."""
+    def case(run):
+        crop = run.crop(run.frames[1])
+        run.log(crop)
+        run.reads.append((crop, outcome))
+        return crop
+    return case
 
 
 def changed(which):
@@ -265,7 +304,9 @@ def changed(which):
     (never_opened(True), 'lacks a successful Read'),
     (never_opened(False), 'lacks a successful Read'),
     (opened_another_image, 'lacks a successful Read'),
-    (read_failed, 'lacks a successful Read'),
+    (read_came_back('error'), 'lacks a successful Read'),
+    (read_came_back('removed'), 'lacks a successful Read'),
+    (read_came_back('codex-missing'), 'lacks a successful Read'),
     (changed('crop'), 'cited frame bytes changed'),
     (changed('parent'), 'crop must be cut from'),
     (crop_of_sheet, 'crop must be cut from'),
@@ -276,6 +317,7 @@ def changed(which):
     (lambda run: hand_row(run, str(run.frames[0])), 'crop must be cut from'),
 ], ids=['never-read', 'spot-for-another-finding', 'judge-label-for-another-finding', 'read-by-a-gatherer',
         'crop-logged-never-opened', 'frame-spot-logged-never-opened', 'opened-another-image-only', 'read-failed',
+        'read-media-removed', 'codex-read-without-image',
         'crop-changed', 'parent-changed', 'crop-of-a-sheet', 'sheet-cited-directly',
         'hand-row-without-parent', 'hand-row-unrecorded-parent', 'hand-row-own-parent',
         'hand-row-parent-at-another-time'])
