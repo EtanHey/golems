@@ -24,8 +24,35 @@ def receipt(kind="merged-pr", artifact="https://github.com/example/project/pull/
                 check=dict(executed=True, result="passed"))
 
 
-def row(name, disposition="SKILL-EDIT", **extra):
+def row(name, disposition="PR-FIX", **extra):
     return dict(id=name, title=name, disposition=disposition, **extra)
+
+
+GUARD = dict(kind="test", artifact="https://github.com/example/project/pull/2",
+             failed_before=True, passes_after=True)
+NO_GUARD = dict(reason="Judgment call; no observable output", date="2026-12-24", by="lead")
+
+
+def without(item, field):
+    return {k: v for k, v in item.items() if k != field}
+
+
+# Each leaves skill text open; the word is what the report must name.
+BAD_EVIDENCE = [
+    ({}, "neither"), (dict(guard=None, no_guard=None), "neither"),
+    (dict(guard=GUARD, no_guard=NO_GUARD), "both"),
+    (dict(guard="yes"), "guard"), (dict(no_guard="none possible"), "no_guard"),
+    *[(dict(guard=without(GUARD, f)), f) for f in GUARD],
+    *[(dict(no_guard=without(NO_GUARD, f)), f) for f in NO_GUARD],
+    *[(dict(guard=dict(GUARD, **{f: v})), f) for f, v in (
+        ("kind", "prose"), ("kind", ["test"]), ("artifact", " "), ("artifact", 7),
+        ("artifact", "https://example.com/notes"), ("artifact", "../other/check.py"),
+        ("artifact", "/abs/check.py"), ("failed_before", "true"), ("failed_before", False),
+        ("failed_before", 1), ("passes_after", "true"), ("passes_after", False))],
+    *[(dict(no_guard=dict(NO_GUARD, **{f: v})), f) for f, v in (
+        ("reason", "  "), ("reason", ["x"]), ("by", ""), ("by", None), ("date", "2026-02-30"),
+        ("date", "20261224"), ("date", "2026-12-24T10:00"), ("date", 20261224), ("date", ""))],
+]
 
 
 class LedgerCLI(unittest.TestCase):
@@ -43,6 +70,8 @@ class LedgerCLI(unittest.TestCase):
                                     text=True, capture_output=True)
             self.assertEqual(result.returncode, 2 if strict else 0,
                              result.stdout + result.stderr)
+            self.stdout = result.stdout
+            self.report = (root / "out" / "ACTION-LEDGER.md").read_text()
             return json.loads((root / "out" / "ledger.json").read_text())
 
     def test_proposed_dispositions_stay_open(self):
@@ -121,7 +150,7 @@ class LedgerCLI(unittest.TestCase):
     def test_duplicate_identity_ignores_proof_and_disposition(self):
         first = receipt()
         second = dict(receipt(), proof="proofs/another-check.txt")
-        metrics = self.ledger([row("one", applied_receipt=first),
+        metrics = self.ledger([row("one", "MERGED-PR", applied_receipt=first),
                                row("two", "PR-FIX", applied_receipt=second)])["metrics"]
         self.assertEqual(metrics["converged"], 2)
         self.assertEqual(metrics["receipts_covering_multiple_findings"], 1)
@@ -146,6 +175,60 @@ class LedgerCLI(unittest.TestCase):
         self.assertEqual(metrics["receipts_covering_multiple_findings"], 0)
 
 
+    def test_skill_text_with_a_receipt_alone_stays_open(self):
+        for disposition in ("SKILL-EDIT", "SKILL-NEW"):
+            for kind in ("merged-pr", "installed-artifact"):
+                with self.subTest(disposition=disposition, kind=kind):
+                    doc = self.ledger([row("one", disposition, applied_receipt=receipt(kind))])
+                    metrics = doc["metrics"]
+                    self.assertEqual((metrics["converged"], metrics["open"]), (0, 1))
+                    self.assertEqual(metrics["skill_text_held_open"], 1)
+                    self.assertIn("neither", doc["findings"][0]["held_open"])
+
+    def test_guard_and_dated_reason_close_and_are_reported_apart(self):
+        doc = self.ledger([
+            row("guarded", "SKILL-EDIT", applied_receipt=dict(receipt(), guard=GUARD)),
+            row("path", "SKILL-NEW", applied_receipt=dict(
+                receipt(), guard=dict(GUARD, kind="lint", artifact="scripts/tests/check.py"))),
+            row("reasoned", "SKILL-EDIT", applied_receipt=dict(receipt(), no_guard=NO_GUARD)),
+            row("code", applied_receipt=receipt()),
+            row("bare", "SKILL-EDIT", applied_receipt=receipt()),
+            row("proposed", "SKILL-EDIT", applied_receipt=dict(receipt(), verified=False, guard=GUARD))])
+        metrics = doc["metrics"]
+        self.assertEqual((metrics["converged"], metrics["open"]), (4, 2))
+        self.assertEqual((metrics["closed_with_guard"], metrics["closed_with_dated_reason"],
+                          metrics["skill_text_held_open"]), (2, 1, 1))
+        guarded, rest = self.report.split("### Closed with a dated reason")
+        reasoned, held = rest.split("### Applied but held open")
+        self.assertIn("- guarded: test | https://github.com/example/project/pull/2", guarded)
+        self.assertIn("- path: lint | scripts/tests/check.py", guarded)
+        self.assertIn("- reasoned: Judgment call; no observable output (2026-12-24, lead)", reasoned)
+        self.assertIn("- bare: skill text only", held)
+
+    def test_build_says_it_cannot_see_pr_files(self):
+        metrics = self.ledger([row("one", applied_receipt=receipt())])["metrics"]
+        self.assertIs(metrics["pr_files_checked"], False)
+        self.assertIn("PR files not checked", self.report)
+        self.assertIn("PR files not checked", self.stdout)
+
+    def test_title_dedup_keeps_the_copy_with_the_guard(self):
+        bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
+        for extra in (dict(guard=GUARD), dict(no_guard=NO_GUARD)):
+            closes = row("same", "SKILL-EDIT", importance=5, applied_receipt=dict(receipt(), **extra))
+            for rows in ([bare, closes], [closes, bare]):
+                with self.subTest(rows=rows):
+                    metrics = self.ledger(rows)["metrics"]
+                    self.assertEqual((metrics["deduped"], metrics["converged"]), (1, 1))
+
+    def test_title_dedup_does_not_swap_in_another_label(self):
+        bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
+        for other in (row("same", "PR-FIX", importance=5, applied_receipt=receipt()),
+                      row("same", "KEEP", importance=5, applied_receipt=receipt())):
+            for rows in ([bare, other], [other, bare]):
+                with self.subTest(rows=rows):
+                    self.assertEqual(self.ledger(rows)["metrics"]["open"], 1)
+
+
 class RescoreCLI(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="weave-rescore-test-")
@@ -164,8 +247,8 @@ class RescoreCLI(unittest.TestCase):
         gh.chmod(0o755)
         self.answer()
 
-    def answer(self, state="MERGED", sha="a" * 40, base="master"):
-        (self.root / "answer.json").write_text(json.dumps(dict(state=state, mergeCommit=dict(oid=sha), baseRefName=base)))
+    def answer(self, state="MERGED", sha="a" * 40, base="master", **files):
+        (self.root / "answer.json").write_text(json.dumps(dict(state=state, mergeCommit=dict(oid=sha), baseRefName=base, **files)))
 
     def score(self, rows, entries=(), late=(), offline=True, ok=True, findings_dir=None):
         paths = []
@@ -187,7 +270,90 @@ class RescoreCLI(unittest.TestCase):
             return result
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual({p.name for p in (self.root / "out").iterdir()}, {"convergence.json", "CONVERGENCE.md"})
+        self.stdout = result.stdout
+        self.report = (self.root / "out/CONVERGENCE.md").read_text()
         return json.loads((self.root / "out/convergence.json").read_text())
+
+    def live_receipt(self, **extra):
+        return dict(receipt(), proof="https://github.com/example/project/commit/" + "a" * 40, **extra)
+
+    def test_malformed_evidence_stays_open_in_build_and_rescore(self):
+        rows = [row(f"r{n}", "SKILL-EDIT", applied_receipt=dict(receipt(), **extra))
+                for n, (extra, _) in enumerate(BAD_EVIDENCE)]
+        findings = LedgerCLI.ledger(self, rows)["findings"]
+        rescored = self.score(rows)["rows"]
+        self.assertEqual((len(findings), len(rescored)), (len(rows), len(rows)))
+        for (extra, word), built, scored in zip(BAD_EVIDENCE, findings, rescored):
+            with self.subTest(evidence=extra):
+                self.assertEqual((built["conversion_class"], scored["state"]), ("open", "open"))
+                self.assertIn(word, built["held_open"])
+                self.assertEqual(scored["reason"], built["held_open"])
+                self.assertIn(f"- {built['id']}: {built['held_open']}", self.report)
+
+    def test_build_and_rescore_agree_on_the_same_rows(self):
+        def applied(**extra):
+            return dict(receipt(), **extra)
+        rows = [row("bare", "SKILL-EDIT", applied_receipt=applied()),
+                row("guard", "SKILL-NEW", applied_receipt=applied(guard=GUARD)),
+                row("reason", "SKILL-EDIT", applied_receipt=applied(no_guard=NO_GUARD)),
+                row("code", applied_receipt=applied()),
+                row("follow", "FOLLOW-UP", applied_receipt=applied()),
+                row("no-receipt", "SKILL-EDIT"),
+                row("became-skill", "PR-FIX", fable_final_disposition="SKILL-EDIT", applied_receipt=applied()),
+                row("became-fix", "SKILL-EDIT", fable_final_disposition="PR-FIX", applied_receipt=applied()),
+                row("recorded", "PR-FIX", applied_receipt=applied(files_scope="text-only"))]
+        doc = LedgerCLI.ledger(self, rows)
+        built = {r["id"]: {"converged": "landed"}.get(r["conversion_class"], "open") for r in doc["findings"]}
+        rescored = self.score(rows)
+        self.assertEqual(built, {r["id"]: r["state"] for r in rescored["rows"]})
+        self.assertEqual({k for k, v in built.items() if v == "open"},
+                         {"bare", "no-receipt", "became-skill", "recorded"})
+        for name in ("closed_with_guard", "closed_with_dated_reason", "skill_text_held_open"):
+            self.assertEqual(doc["metrics"][name], rescored["metrics"][name])
+
+    def test_landing_receipt_carries_the_guard(self):
+        rows = [row("one", "SKILL-EDIT", applied_receipt=receipt())]
+        doc = self.score(rows, [dict(id="one", applied_receipt=self.live_receipt(guard=GUARD))], offline=False)
+        self.assertEqual((doc["counts"]["landed"], doc["metrics"]["closed_with_guard"]), (1, 1))
+        self.assertIn("- one: test | ", self.report)
+
+    def test_live_md_only_pr_is_held_under_any_converting_label(self):
+        self.answer(files=[dict(path="skills/a/SKILL.md"), dict(path="README.MD")], changedFiles=2)
+        for disposition in ("PR-FIX", "MERGED-PR", "PR-FILED", "FOLLOW-UP", "DEEP-RESEARCH"):
+            with self.subTest(disposition=disposition):
+                doc = self.score([row("one", disposition, applied_receipt=self.live_receipt())], offline=False)
+                self.assertEqual(doc["counts"]["open"], 1)
+                self.assertRegex(doc["rows"][0]["reason"], "only .md files.*neither")
+                doc = self.score([row("one", disposition, applied_receipt=self.live_receipt(guard=GUARD))],
+                                 offline=False)
+                self.assertEqual((doc["counts"]["landed"], doc["metrics"]["closed_with_guard"]), (1, 1))
+
+    def test_live_code_pr_lands_and_a_cut_off_list_is_unknown(self):
+        md = [dict(path=f"docs/{n}.md") for n in range(100)]
+        cases = [(dict(files=[dict(path="a.md"), dict(path="a.py")], changedFiles=2), "other"),
+                 (dict(files=md[:99] + [dict(path="a.py")], changedFiles=300), "other"),
+                 (dict(files=md, changedFiles=101), "unknown"), (dict(files=md), "unknown"),
+                 (dict(files=[], changedFiles=0), "unknown"), (dict(), "unknown")]
+        for files, scope in cases:
+            with self.subTest(scope=scope, files=len(files.get("files", []))):
+                self.answer(**files)
+                doc = self.score([row("one", applied_receipt=self.live_receipt())], offline=False)
+                self.assertEqual(doc["counts"]["landed"], 1)
+                self.assertEqual(doc["rows"][0]["applied_receipt"]["files_scope"], scope)
+                self.assertEqual(doc["metrics"]["landed_with_unknown_files"], int(scope == "unknown"))
+                self.assertIn("unknown: " + ("one" if scope == "unknown" else "none"), self.report)
+        self.answer(files=md, changedFiles=100)
+        doc = self.score([row("one", applied_receipt=self.live_receipt())], offline=False)
+        self.assertEqual(doc["counts"]["open"], 1)
+
+    def test_offline_says_it_cannot_see_pr_files(self):
+        self.answer(files=[dict(path="SKILL.md")], changedFiles=1)
+        doc = self.score([row("one", applied_receipt=self.live_receipt())])
+        self.assertEqual(doc["counts"]["landed"], 1)
+        self.assertIs(doc["metrics"]["pr_files_checked"], False)
+        self.assertIsNone(doc["metrics"]["landed_with_unknown_files"])
+        for text in (doc["files_note"], self.report, self.stdout):
+            self.assertIn("PR files not checked", text)
 
     def test_live_merge_check_sets_receipt_only_after_sha_matches(self):
         applied = dict(receipt(), proof="https://github.com/example/project/commit/" + "a" * 40,
