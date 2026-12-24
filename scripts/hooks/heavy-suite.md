@@ -172,7 +172,9 @@ even if outer cleanup succeeds. All outer record operations (directory creation,
 successful-cleanup unlink), inner diagnostics writes and pointer discovery are
 best-effort: exceptions preserve the command result. Outer record failures emit
 at most one warning per wrapper run. A failed outer START write still lets
-that admitted outer command run: cleanup decides from live process state.
+that admitted outer command run: cleanup decides from live process state. The
+one exception is `heavy-run`: its job does not start unless the record with the
+job's process group is saved ([Held slots](#held-slots)).
 When supervision itself fails, its notice ends with
 `; cause=<class>(<errno name>) at <file>:<line> suite_id=<id>`, plus
 `from <class>` for a direct cause; the failure record stores the same text as

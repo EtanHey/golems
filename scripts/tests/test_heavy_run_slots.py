@@ -618,13 +618,17 @@ class LaneTests(unittest.TestCase):
                 stale.kill()
                 self.finish(stale)
 
-    def test_receipt_save_failure_preserves_job_status(self):
+    def test_receipt_save_failure_refuses_start(self):
+        # Only the run record lets --release-dead free a lane slot the job leaves dead, so without it no job starts.
         runs = self.home / '.local/state/golems/runs'
         runs.parent.mkdir(parents=True)
         runs.touch()
-        status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True, wait='4'))
-        self.assertEqual(status, 17, error)
-        self.assertIn('WARNING outer record unavailable', error)
+        status, _, error = self.finish(self.launch(
+            'from pathlib import Path; (Path.home()/"ran").touch(); raise SystemExit(17)', entry=True, wait='4'))
+        self.assertEqual(status, 75, error)
+        self.assertIn('REFUSED START: the run record could not be saved', error)
+        self.assertFalse((self.home / 'ran').exists())
+        self.assertFalse((self.home / '.m1-heavy.lock').exists(), 'the slot is given back')
 
     def test_detached_workload_marker_refuses_release(self):
         ready = self.home / 'detached-ready'
