@@ -1,9 +1,11 @@
 // dispatch-check: rules about one T3 delegate_task call that its input can prove.
 //
 // Refused: elevated service, a Codex target with no service tier, and a brief
-// that is not on this Mac. Noted, never refused: no report line, no seat prefix.
-// Decisions use structured fields. The only text parsed is the path after the
-// task's first "Read and follow"; anything unclear is allowed.
+// that is not on this Mac, and a speed or defect brief with no Step 0 or Equal
+// output line. Noted, never refused: no report line, no seat prefix, an
+// implementation brief with no Kind line. Decisions use structured fields, the
+// path after the task's first "Read and follow", and those labelled lines;
+// anything unclear is allowed.
 // Contract: ../SKILL.md § Dispatch check.
 
 import { closeSync, constants, fstatSync, openSync, readSync, statSync } from "node:fs";
@@ -84,6 +86,69 @@ function readBrief(path) {
   }
 }
 
+// A line `Kind:`, `Step 0:` or `Equal output:` outside code fences; a list mark
+// or bold around the label is allowed. \2 is empty when there is no bold.
+const LABEL = /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?((\*\*|__)?(kind|step 0|equal output)[ \t]*(?:\2[ \t]*:|:[ \t]*\2))(.*)$/i;
+const FENCE = /^[ \t]*(`{3,}|~{3,})/;
+const KIND_WORD = /^[*_`]*(speed|defect|other)\b/i;
+const PLACEHOLDER = /^(?:<[^>]*>|tbd|todo|\.\.\.|…)[.!]*$/i;
+const ASKS_FOR = {
+  "step 0": "Step 0: (what the worker measures or reproduces on the unmodified code before the first edit)",
+  "equal output": "Equal output: (how the worker shows that what should not change did not)",
+};
+
+// { kind, "step 0", "equal output" } from the lines of each text. Two valid
+// kinds: speed or defect beats other. A Step 0 or Equal output line counts once
+// one of them has real text.
+function measureLines(texts) {
+  const found = { kind: null, "step 0": false, "equal output": false };
+  for (const text of texts) {
+    let fence = null;
+    for (const line of text.split(/\r?\n/)) {
+      const marker = FENCE.exec(line)?.[1];
+      if (marker) {
+        if (!fence) fence = marker;
+        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+        continue;
+      }
+      if (fence) continue;
+      const match = LABEL.exec(line);
+      if (!match) continue;
+      const label = match[3].toLowerCase();
+      const value = match[4].trim();
+      if (label === "kind") {
+        const kind = KIND_WORD.exec(value)?.[1].toLowerCase();
+        if (kind && (found.kind === null || found.kind === "other")) found.kind = kind;
+      } else {
+        const bare = value.replace(/^[*_`\s]+|[*_`\s]+$/g, "");
+        if (bare && !PLACEHOLDER.test(bare)) found[label] = true;
+      }
+    }
+  }
+  return found;
+}
+
+// A speed or defect brief asks for its measurement first and for the check that
+// the output stays the same. Lines from the task and a brief read here count
+// together; when a named brief can't be read, only a task that states its kind
+// is judged. A review is never asked.
+function checkMeasureFirst(input, task, brief, briefText, result) {
+  if (input.role === "review") return;
+  const readAll = !FOLLOW.test(task) || briefText != null;
+  const found = measureLines(briefText != null ? [task, briefText] : [task]);
+  if (found.kind === "speed" || found.kind === "defect") {
+    const missing = ["step 0", "equal output"].filter((label) => !found[label]);
+    if (!missing.length) return;
+    const where = briefText != null ? `the brief ${brief.path}` : "the task";
+    const hint = readAll ? "" : " (its brief can't be read here, so put them in the task)";
+    result.refusals.push(
+      `${where} says Kind: ${found.kind} but has no ${missing.map((l) => ASKS_FOR[l]).join(" and no ")}, or only a placeholder. Add ${missing.length === 2 ? "these lines" : "this line"} to ${where}${hint}.`,
+    );
+  } else if (found.kind === null && readAll && input.role === "implementation") {
+    result.notes.push("neither the task nor its brief has a Kind: line (speed, defect or other); a speed or defect brief also carries Step 0: and Equal output:");
+  }
+}
+
 function saysWhereToReport(text) {
   return text.split("\n").some((line) => /\breport/i.test(line) && /\bto\b|\//i.test(line));
 }
@@ -125,13 +190,19 @@ export function checkDispatch(payload) {
   if (!SEAT_PREFIX.test(typeof input.title === "string" ? input.title.trim() : "")) {
     result.notes.push("title has no seat prefix (such as skillcreator-w93)");
   }
+  let briefText; // read at most once
+  const readOnce = () => (briefText === undefined ? (briefText = brief ? readBrief(brief.path) : null) : briefText);
   if (!saysWhereToReport(task)) {
     // Any .md file this check does not read may hold the report line, so it stays quiet.
-    const text = brief ? readBrief(brief.path) : "";
+    const text = brief ? readOnce() : "";
     const rest = brief ? task.replaceAll(brief.path, "") : task;
     if (text !== null && !/\.md\b/.test(rest) && !saysWhereToReport(text)) {
       result.notes.push("neither the task nor its brief says where to report");
     }
   }
+  // An error in this rule never hides a refusal or note above.
+  try {
+    if (typeof input.task === "string") checkMeasureFirst(input, task, brief, readOnce(), result);
+  } catch {}
   return result;
 }

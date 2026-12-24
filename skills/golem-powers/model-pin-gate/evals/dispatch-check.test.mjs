@@ -201,3 +201,98 @@ test("the dispatch rules leave other tools untouched", () => {
     expect(call({ model: "sonnet", target: codex({ serviceTier: "priority" }), title: "x" }, tool)).toEqual({});
   }
 });
+
+// A speed or defect brief asks for its measurement first and for the equal-output check.
+const STEP = "Step 0: profile each stage on the unmodified code.";
+const EQUAL = "Equal output: diff the output of the old and new code on the same input.";
+const STEP_ASK = "Step 0: (what the worker measures";
+const EQUAL_ASK = "Equal output: (how the worker shows";
+const NO_KIND = "nor its brief has a Kind: line";
+const briefOf = (name, ...lines) => file(name, `# Work\n${lines.join("\n")}\n${REPORT}\n`);
+const via = (at, extra = {}) => ({ task: `Read and follow ${at}`, role: "implementation", ...extra });
+
+test("refuses a speed or defect brief missing Step 0 or Equal output, naming the brief", () => {
+  for (const kind of ["speed", "defect", "Defect", "SPEED"]) {
+    const both = refuses(via(briefOf(`${kind}-none.md`, `Kind: ${kind}`)), STEP_ASK, EQUAL_ASK, `${kind}-none.md`);
+    expect(both).toContain(`Kind: ${kind.toLowerCase()}`);
+    for (const [missing, present] of [[STEP_ASK, EQUAL], [EQUAL_ASK, STEP]]) {
+      for (const bad of ["", "   ", "<what you measure>", "TBD", "todo", "...", "**TBD**"]) {
+        const label = missing.startsWith("Step") ? "Step 0:" : "Equal output:";
+        const at = briefOf(`${kind}-${label[0]}-${bad.trim().length}-${bad.charCodeAt(0) || 0}.md`, `Kind: ${kind}`, present, `${label} ${bad}`);
+        const reason = refuses(via(at), missing, at);
+        expect(reason).not.toContain(missing === STEP_ASK ? EQUAL_ASK : STEP_ASK);
+      }
+    }
+  }
+});
+
+test("allows a speed or defect brief with both lines, and other", () => {
+  for (const kind of ["speed", "defect"]) allows(via(briefOf(`${kind}-ok.md`, `Kind: ${kind}`, STEP, EQUAL)));
+  allows(via(briefOf("other.md", "Kind: other")));
+  allows(via(briefOf("decorated.md", "- **Kind:** speed", "* **Step 0**: profile it.", "1. __Equal output:__ same bytes.")));
+  allows(via(briefOf("crlf.md", "Kind: speed\r", `${STEP}\r`, `${EQUAL}\r`)));
+  // The task and the brief count together.
+  const split = briefOf("split.md", "Kind: defect", STEP);
+  allows({ ...via(split), task: `${EQUAL}\nRead and follow ${split}` });
+  refuses(via(split), EQUAL_ASK); // the same brief alone
+});
+
+test("the stricter of two kinds counts, and an unknown kind is no kind", () => {
+  refuses(via(briefOf("two-kinds.md", "Kind: other", "Kind: speed")), STEP_ASK);
+  refuses(via(briefOf("two-kinds-b.md", "Kind: defect", "Kind: other")), STEP_ASK);
+  expect(notes(via(briefOf("unknown-kind.md", "Kind: chore")))).toContain(NO_KIND);
+});
+
+test("an implementation brief with no Kind line gets a note, never a refusal", () => {
+  const note = notes(via(BRIEF));
+  expect(note).toContain(NO_KIND);
+  expect(note).not.toContain("\n");
+  allows(via(BRIEF, { role: undefined }));
+  // Words such as slow or fix never stand in for the kind.
+  expect(notes(via(briefOf("slow.md", "The build is slow; fix it.")))).toContain(NO_KIND);
+});
+
+test("only a labelled line outside a code fence counts", () => {
+  const fenced = briefOf("fenced.md", "```", "Kind: speed", "```");
+  expect(notes(via(fenced))).toContain(NO_KIND);
+  expect(notes(via(briefOf("tilde.md", "~~~md", "Kind: defect", "~~~")))).toContain(NO_KIND);
+  refuses(via(briefOf("after-fence.md", "```", "x", "```", "Kind: speed")), STEP_ASK);
+  // Prose that merely contains "kind:" is not the label.
+  expect(notes(via(briefOf("prose.md", "This kind: speed is not a label.", "Some kind: defect.")))).toContain(NO_KIND);
+});
+
+test("a review is never asked, whatever the kind", () => {
+  allows(via(briefOf("review-speed.md", "Kind: speed"), { role: "review" }));
+  allows(via(BRIEF, { role: "review" }));
+});
+
+test("with no brief, or one this Mac can't read, the task alone decides", () => {
+  // no brief named
+  refuses({ task: `Kind: speed\n${REPORT}`, role: "implementation" }, "the task says Kind: speed", STEP_ASK);
+  allows({ task: `Kind: speed\n${STEP}\n${EQUAL}\n${REPORT}`, role: "implementation" });
+  expect(notes({ task: REPORT, role: "implementation" })).toContain(NO_KIND);
+  // the other Mac: the task's own kind is judged, and no note is claimed
+  const other = { target: { ...CLAUDE, environmentId: "other-mac" }, role: "implementation" };
+  refuses({ ...other, task: `Read and follow ${GONE}\nKind: defect\n${STEP}` }, EQUAL_ASK, "put them in the task");
+  allows({ ...other, task: `Read and follow ${GONE}\nKind: defect\n${STEP}\n${EQUAL}` });
+  allows({ ...other, task: `Read and follow ${GONE}` });
+  // too large, or not permitted
+  const big = file("big.md", `Kind: speed\n${"x".repeat(300 * 1024)}`);
+  allows(via(big));
+  refuses({ ...via(big), task: `Read and follow ${big}\nKind: speed` }, STEP_ASK, "the task");
+  const locked = path.join(dir, "locked-kind");
+  mkdirSync(locked);
+  writeFileSync(path.join(locked, "b.md"), "Kind: speed\n");
+  chmodSync(locked, 0o000);
+  try {
+    allows(via(`${locked}/b.md`, { task: `Read and follow ${locked}/b.md. ${REPORT}` }));
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+});
+
+test("the kind rule never hides an older refusal", () => {
+  const reason = refuses({ ...via(briefOf("with-tier.md", "Kind: speed")), target: codex({}) }, USE_DEFAULT, STEP_ASK);
+  expect(reason.match(/DISPATCH-CHECK/g)).toHaveLength(1);
+  refuses({ task: `Read and follow ${GONE}. Kind: speed`, role: "implementation" }, GONE);
+});
