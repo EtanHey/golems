@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Mutation proof for hooks/merge-gate.py: each mutant must make test_merge_gate.py fail.
+
+Usage: python3 scripts/tests/merge_gate_mutation_proof.py
+The checkout's files (tracked and new, as they are on disk) are exported once into a
+scratch tree; each mutant replaces that tree's hooks/merge-gate.py and runs the WHOLE
+suite there, so the Codex adapter and the registered-chain classes load the mutant too.
+Exit 0 only when the unmutated export passes and every mutant is caught.
+"""
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+HOOK_REL = 'hooks/merge-gate.py'
+
+MUTANTS = [
+    ('pin not required', "    if not merge.sha:\n", "    if False:\n"),
+    ('delete-branch allowed', "    if merge.delete:\n", "    if False:\n"),
+    ('auto-merge allowed', "    if merge.auto or merge.queue:\n", "    if merge.queue:\n"),
+    ('preflight exit status ignored', "ready = code == 0 and any(", "ready = any("),
+    ('admin without ADMIN-ELIGIBLE', "    if merge.admin and 'ADMIN-ELIGIBLE", "    if False and 'ADMIN-ELIGIBLE"),
+    ('static admin allowed', "        if merge.admin:\n", "        if False:\n"),
+    ('non-default base gated', "    return base == default\n", "    return True\n"),
+    ('other owners gated', "    return bool(owner) and owner.casefold() != OWNER", "    return False"),
+    ('other owner after the lookup gated', "    if found[1].casefold() != OWNER:\n        return None",
+     "    if False:\n        return None"),
+    ('preflight from the working folder', "Path.home() / '.golems' / 'current' / 'scripts' / 'merge-preflight'",
+     "Path('merge-preflight').resolve()"),
+    ('unreadable text refused', "            if STRICT.search(command):\n", "            if True:\n"),
+    ('short SHA accepted', "SHA = re.compile(r'[0-9a-f]{40}')", "SHA = re.compile(r'[0-9a-fA-F]{7,40}')"),
+    ('GraphQL auto-merge allowed', "'enablePullRequestAutoMerge': 'auto'", "'enablePullRequestAutoMerge': None"),
+    ('preflight never times out', "cwd=scratch, capture_output=True, text=True, timeout=remaining)",
+     "cwd=scratch, capture_output=True, text=True)"),
+    ('stack merge allowed', "    if merge.stack:\n", "    if False:\n"),
+    ('help treated as a merge', "    if flags.get('help') or flags.get('disable-auto'):\n",
+     "    if flags.get('disable-auto'):\n"),
+    ('literal loops not unrolled', "commands.operations(unroll_loops(command), cwd)", "commands.operations(command, cwd)"),
+    ('loop name bound elsewhere ignored', "            if binds(name, stream, {o['name_start'] for o in same}):\n",
+     "            if False:\n"),
+    ('a for word anywhere is a loop', "if item.get('text') != 'for' or not item.get('cmd') or not item.get('plain'):",
+     "if item.get('text') != 'for':"),
+    ('a non-literal loop of the same name ignored', "            if any(not o['values'] for o in same):\n",
+     "            if False:\n"),
+    ('heredoc loop bodies unrolled', "            if '<<' in body:\n", "            if False:\n"),
+    ('brace range without a limit', "            if abs(high - low) + 1 > RANGE_LIMIT:\n", "            if False:\n"),
+    ('default lookup repeated per PR', "    if key not in EVENT['defaults']:\n", "    if True:\n"),
+    ('default lookup takes all the time',
+     "        limit = min(time.monotonic() + EVENT['lookup_seconds'], deadline - EVENT['reserve_seconds'])\n",
+     "        limit = deadline\n"),
+    ('unknown number let through', "    if merge.unknown:\n", "    if False:\n"),
+    ('half outage refuses every base', "        return base in USUAL_DEFAULTS", "        return True"),
+    ('half outage lets master through', "        return base in USUAL_DEFAULTS", "        return False"),
+    ('missing base read as a side branch', "    if base is None:\n", "    if False:\n"),
+    ('base change in the same call allowed', "    if merge.retarget:  #", "    if False:  #"),
+    ('GH_REPO ignored', "        if repo is None and 'GH_REPO' in env:", "        if False:"),
+    ('repo flag between pr and merge missed', "        if rest[:1] == ['pr']:", "        if False:"),
+    ('owner/repo placeholders read as an owner', "    if owner == '{owner}' or name == '{repo}':", "    if False:"),
+    ('branch merge into the default allowed', "    if into_default(merge.branch_base, default):", "    if False:"),
+    ('remote T3 merge without a number allowed', "    if merge.kind == 't3' and merge.environment and not",
+     "    if False and merge.environment and not"),
+    ('missing folder used for the lookup', "    if named:\n        return event_cwd", "    if named:\n        return merge.cwd"),
+    ('more than one PR allowed', "    if len(positional) > 1:\n", "    if False:\n"),
+    ('missing option value allowed', "                        problem = problem or f'{arg} has no value'\n",
+     "                        pass\n"),
+]
+
+
+def export(scratch):
+    """Copy every tracked or new (not ignored) file as it is on disk."""
+    tree = Path(scratch) / 'tree'
+    tree.mkdir()
+    names = subprocess.run(['git', 'ls-files', '-z', '-co', '--exclude-standard'], cwd=REPO, check=True,
+                           capture_output=True, env=child_env()).stdout
+    pack = subprocess.run(['tar', '--null', '-T', '-', '-cf', '-'], input=names, cwd=REPO, check=True,
+                          capture_output=True, env=child_env()).stdout
+    subprocess.run(['tar', '-xf', '-', '-C', str(tree)], input=pack, check=True, env=child_env())
+    return tree
+
+
+def child_env():
+    """Named keys only: the suite builds its own environment for every hook it runs."""
+    return {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'HOME': os.environ.get('HOME', ''),
+            'TMPDIR': tempfile.gettempdir()}
+
+
+def run(tree, source):
+    (tree / HOOK_REL).write_text(source)
+    proc = subprocess.run([sys.executable, '-m', 'pytest', 'scripts/tests/test_merge_gate.py', '-q', '-x', '-n', '4',
+                           '-p', 'no:cacheprovider'], capture_output=True, text=True, env=child_env(), cwd=tree)
+    return proc.returncode
+
+
+def main():
+    original = (REPO / HOOK_REL).read_text()
+    with tempfile.TemporaryDirectory() as scratch:
+        tree = export(scratch)
+        if run(tree, original) != 0:
+            print('BASELINE FAILED: the unmutated export does not pass')
+            return 1
+        print('baseline: unmutated export passes')
+        survivors = 0
+        for name, old, new in MUTANTS:
+            if original.count(old) != 1:
+                print(f'NOT APPLIED  {name}: pattern found {original.count(old)} times')
+                survivors += 1
+                continue
+            caught = run(tree, original.replace(old, new)) != 0
+            survivors += not caught
+            print(f'{"CAUGHT  " if caught else "SURVIVED"}  {name}', flush=True)
+        print(f'{len(MUTANTS) - survivors}/{len(MUTANTS)} mutants caught')
+        return 1 if survivors else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

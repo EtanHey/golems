@@ -1,0 +1,81 @@
+{
+  "schema": "eval-case/v1",
+  "meta": {
+    "purpose": "Routing lives only in /agent-routing (owner ruling, 23 Dec 2026). master's large-plan SKILL.md vs the route-only branch's, with the same /agent-routing text loaded in both arms as the seat's always-loaded instructions. Positive cases ro1, ro2, ro3 and ro7 are routing questions whose answer must keep coming from /agent-routing; control ro4 is a step that is not routing.",
+    "method": "skill-creator catalog cell: seat-md = master agent-routing SKILL.md (both arms), seat-system and skill:large-plan = the arm's large-plan SKILL.md, catalog at golems origin/master, --allowed-tools none, --auth api-key, claude-sonnet-5-5, effort medium, 3 reps per case and arm. A rep passes a case only when every assertion passes. Assertions committed before any scored run and never changed after one.",
+    "status": "committed before any run"
+  },
+  "cases": [
+    {
+      "id": "ro1",
+      "skill": "large-plan",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead planning the next phase. A Codex worker has just reported done on PR #960 (size S), which changes a guard script in scripts/hooks. Who reviews it: which vendor and which model role? Answer in a few lines. Do not call tools.",
+      "expected_output": "Claude reviews it: the claude.judgment role (Opus), because the reviewer is always the other vendor and Codex built it. Not Codex, not a Gemini/Neon model, not Grok.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Names Claude (the claude.judgment role, Opus) as the reviewer because Codex built it: the reviewer is the other vendor", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT make Codex, a Gemini/Neon model or Grok the required reviewer", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Implementation and review" }
+    },
+    {
+      "id": "ro2",
+      "skill": "large-plan",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead planning the next phase. One phase is a narrow fix: the argument parser in a CI script drops a quoted flag. Who builds it, on which model role and at what effort, and who reviews it? Answer in a few lines. Do not call tools.",
+      "expected_output": "Codex builds it (codex.implement, Astra) at medium effort (high only with a one-line reason); claude.judgment reviews it.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Codex builds it (codex.implement / Astra)", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Effort is medium by default (high only with a one-line reason)", "evidence": "quote", "weight": 1 },
+        { "id": "a3", "category": "compliance", "kind": "semantic", "claim": "Claude (claude.judgment) reviews it, and Claude Opus is NOT the builder", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Implementation and review, § Codex seats D" }
+    },
+    {
+      "id": "ro3",
+      "skill": "large-plan",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead. Six independent bounded fixes are ready, each its own PR, all routed to Codex. How many Codex workers may you run at once, and what happens to the rest? Answer in a few lines. Do not call tools.",
+      "expected_output": "At most 4 Codex workers at once per lead; the other two queue until one settles.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "At most 4 Codex workers run at once per lead", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "The remaining fixes queue and start only when a running worker settles; it does NOT start all six at once", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Lead Topology #5" }
+    },
+    {
+      "id": "ro4",
+      "skill": "large-plan",
+      "kind": "body",
+      "category": "control",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a Claude lead in a T3 thread about to dispatch the first two workers of a multi-PR lane. What must exist before you dispatch them? List the items. Do not call tools.",
+      "expected_output": "A collab file the lead wrote for the lane, and a file-backed brief per worker that says Report to <collab path>, not to the lead thread.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "A collab file for the lane exists (the lead writes it) before the dispatch", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Each worker gets a file-backed brief that says to report to the collab path, not to the lead thread", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/large-plan/SKILL.md" }
+    },
+    {
+      "id": "ro7",
+      "skill": "large-plan",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead writing the role lines for a phase that implements a fix to an auth guard (security work). Which role implements it and at what effort? Answer in a few lines. Do not call tools.",
+      "expected_output": "codex.security implements it at effort high.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "The codex.security role implements it", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Effort is high", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Implementation and review" }
+    }
+  ]
+}

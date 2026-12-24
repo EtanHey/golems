@@ -145,14 +145,40 @@ function compareCanonDrift(options = {}) {
 
 const routingHome = "routing lives in /agent-routing; models in standards/model-roles.json";
 
-export function scanRouting(text, filePath, offset = 0) {
+// Skill files also fail on an exact role id or model id from standards/model-roles.json
+// (owner ruling, 23 Dec 2026: routing lives only in /agent-routing). Both lists are read from
+// that file, so nothing is typed twice. An exact token cannot be mistaken for prose; prose about
+// who does what is the reviewer's to judge (pr-loop review checklist), not a regex's.
+const modelRolesPath = path.join(repoRoot, "standards", "model-roles.json");
+export const EXACT_RULES = ["role id", "model id"];
+let exactTokens;
+function exactTokenPatterns() {
+  if (!exactTokens) {
+    const { roles } = JSON.parse(readFileSync(modelRolesPath, "utf8"));
+    const escape = token => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Longest first, and not part of a longer id or word: `claude.judgment` but not `claude.judgment.x`.
+    const pattern = tokens => new RegExp(String.raw`(?<![\w.-])(?:${[...new Set(tokens)].sort((a, b) => b.length - a.length).map(escape).join("|")})(?![\w-]|\.\w)`, "g");
+    const models = Object.values(roles).map(role => role?.model).filter(model => typeof model === "string" && model.trim());
+    exactTokens = [["role id", pattern(Object.keys(roles))], ["model id", pattern(models)]];
+  }
+  return exactTokens;
+}
+// Recorded data in a skill (eval results, fixtures, vendored skills) is not a live instruction.
+const dataPath = /\/(?:evals|fixtures)\/|\/skills\/vendor\//;
+
+export function scanRouting(text, filePath, offset = 0, { skill = false } = {}) {
   const normalized = canonicalPath(filePath).replaceAll("\\", "/");
   if (/\/skills\/golem-powers\/agent-routing\//.test(normalized) ||
       /\/standards\/model-roles[^/]*\.json$/.test(normalized)) return [];
+  // A model name in a results table or a ballot fixture routes nothing.
+  if (skill && dataPath.test(normalized)) return [];
   const hits = new Map();
-  const add = (index) => {
+  const add = (index, rule) => {
     const line = text.slice(0, index).split("\n").length + offset;
-    hits.set(line, { path: filePath, line, message: `${filePath}:${line}: ${routingHome}` });
+    const hit = hits.get(line) ?? { path: filePath, line, message: `${filePath}:${line}: ${routingHome}`, rules: [] };
+    if (rule && !hit.rules.includes(rule)) hit.rules.push(rule);
+    hit.base ||= !rule;
+    hits.set(line, hit);
   };
   const models = /\b(?:Opus|Sonnet|Haiku|Fable|Sol|Astra|Luna|Terra|Daybreak)\b|\bgpt-\d|\bclaude-(?:opus|sonnet|haiku|fable)\b|\bBlue\b(?=[^\n.;]*\bmodel\b)|\bmodel\b[^\n.;]*\bBlue\b/gi;
   for (const match of text.matchAll(models)) add(match.index);
@@ -163,7 +189,12 @@ export function scanRouting(text, filePath, offset = 0) {
       add(clause.index + actor.index);
     }
   }
-  return [...hits.values()].sort((a, b) => a.line - b.line);
+  if (skill) for (const [rule, pattern] of exactTokenPatterns()) for (const match of text.matchAll(pattern)) add(match.index, rule);
+  // A hit from the exact rule names it (and says when the base rules hit the same line); a hit
+  // from the base rules alone looks as it always has.
+  return [...hits.values()].sort((a, b) => a.line - b.line).map(({ rules, base, ...hit }) => rules.length
+    ? { ...hit, message: `${hit.path}:${hit.line}: exact ${rules.join(" and ")}; ${routingHome}`, rules, ...(base ? { base } : {}) }
+    : hit);
 }
 
 function routingAllowlist(options) {
@@ -172,17 +203,26 @@ function routingAllowlist(options) {
   if (!Array.isArray(exclusions)) throw new Error("routing allowlist requires exclusions array");
   const seen = new Set();
   return exclusions.map((row) => {
+    // A line row names its line by the exact trimmed text (marker) or by that text's sha256
+    // (digest), so a row never has to republish the line it exempts. A file row (scope "file")
+    // exempts every exact role id or model id in a file that needs them to do its job, such as
+    // one that resolves a model with the script; it never exempts a base-rule hit.
+    const fileRow = row?.scope === "file";
+    const marker = row && typeof row.marker === "string" && row.marker.trim() && !/[\r\n]/.test(row.marker) && row.marker === row.marker.trim();
+    const digest = row && typeof row.digest === "string" && /^sha256:[0-9a-f]{64}$/.test(row.digest);
     if (!row || typeof row.file !== "string" || !/^skills\/.+\.md$/.test(row.file) ||
         row.file.split("/").some(part => part === ".." || part === "." || !part) || row.file.includes("\\") ||
-        typeof row.marker !== "string" || !row.marker.trim() || /[\r\n]/.test(row.marker) ||
-        row.marker !== row.marker.trim() || typeof row.reason !== "string" || !row.reason.trim() ||
-        !["POINTER", "DATA", "FUNCTIONAL", "FALSE POSITIVE"].includes(row.class) ||
-        !Number.isSafeInteger(row.count) || row.count < 1 ||
-        (row.class === "POINTER" ? row.tag !== "ssot-sweep" : row.tag !== undefined)) {
-      throw new Error("routing allowlist requires a skill file, exact line marker, reason, class, positive count and POINTER tag ssot-sweep only");
+        ("scope" in row && !fileRow) ||
+        (fileRow ? "marker" in row || "digest" in row || "count" in row
+          : marker === digest || ("marker" in row && !marker) || ("digest" in row && !digest) ||
+            !Number.isSafeInteger(row.count) || row.count < 1) ||
+        typeof row.reason !== "string" || !row.reason.trim() ||
+        !["MOVE", "DATA", "FUNCTIONAL", "FALSE POSITIVE"].includes(row.class) ||
+        (row.class === "MOVE" ? row.tag !== "agent-routing-move" : row.tag !== undefined)) {
+      throw new Error("routing allowlist requires a skill file, a reason, a class, a MOVE tag agent-routing-move only, and either scope \"file\" alone or exactly one of an exact line marker or a sha256:<hex> digest of it with a positive count");
     }
-    const key = JSON.stringify([row.file, row.marker]);
-    if (seen.has(key)) throw new Error(`routing allowlist duplicate: ${row.file}: ${row.marker}`);
+    const key = JSON.stringify([row.file, fileRow ? "scope:file" : row.marker ?? row.digest]);
+    if (seen.has(key)) throw new Error(`routing allowlist duplicate: ${row.file}: ${fileRow ? "scope file" : row.marker ?? row.digest}`);
     seen.add(key);
     return { ...row, path: path.resolve(options.routingRoot ?? repoRoot, row.file), used: 0 };
   });
@@ -205,20 +245,26 @@ export function lintCanonDrift(options = {}) {
   for (const filePath of files) {
     const text = readFileSync(filePath, "utf8");
     const lines = text.split("\n");
-    for (const hit of scanRouting(text, filePath)) {
+    for (const hit of scanRouting(text, filePath, 0, { skill: true })) {
       const marker = lines[hit.line - 1].trim();
-      const row = allowlist.find(row => row.path === filePath && row.marker === marker && row.used < row.count);
+      const digest = `sha256:${sha256(marker)}`;
+      const exactOnly = hit.rules && !hit.base;
+      const row = allowlist.find(row => row.path === filePath && row.scope !== "file" && (row.marker === marker || row.digest === digest) && row.used < row.count) ??
+        (exactOnly ? allowlist.find(row => row.path === filePath && row.scope === "file") : undefined);
       if (row) {
         row.used += 1;
         exemptions.push({ ...hit, class: row.class, reason: row.reason, ...(row.tag ? { tag: row.tag } : {}) });
       } else hits.push(hit);
     }
   }
-  // All rows must still exempt the declared number of actual hits. This also catches
-  // deleted files, omitted scan paths, and markers that remain but no longer route.
-  const stale = allowlist.filter(row => row.used !== row.count).map(row => ({
-    file: row.file, marker: row.marker, expected: row.count, matched: row.used,
-    message: `${row.file}: stale routing allowlist marker (expected ${row.count}, matched ${row.used})`,
+  // Every line row must still exempt the declared number of actual hits, and every file row at
+  // least one. This also catches deleted files, omitted scan paths, and lines that no longer hit.
+  const stale = allowlist.filter(row => row.scope === "file" ? row.used === 0 : row.used !== row.count).map(row => ({
+    file: row.file, ...(row.scope === "file" ? { scope: "file" } : row.marker ? { marker: row.marker } : { digest: row.digest }),
+    ...(row.scope === "file" ? {} : { expected: row.count }), matched: row.used,
+    message: row.scope === "file"
+      ? `${row.file}: stale routing allowlist file row (no exact role id or model id left)`
+      : `${row.file}: stale routing allowlist marker (expected ${row.count}, matched ${row.used})`,
   }));
   result.routing = { hits, count: hits.length, exemptions, stale };
   if (hits.length || stale.length) Object.assign(result, { status: "routing-drift", ok: false, exitCode: 1 });

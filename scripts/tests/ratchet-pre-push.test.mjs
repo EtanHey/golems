@@ -86,9 +86,10 @@ if(name==='git') {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-test('unguarded push runs package suite without ratchet rows', () => fixture(run => {
+test('unguarded push checks touched suites without full package or ratchet rows', () => fixture(run => {
   const r = run({ UNGUARDED: '1' });
-  expect(r.status).toBe(0); expect(r.calls).toContain('bun --no-env-file run test');
+  expect(r.status).toBe(0); expect(r.calls).not.toContain('bun ');
+  expect(r.calls).toContain('touched held=');
   expect(r.output).not.toContain('fixture-ci'); expect(r.calls).not.toContain('mac --pr');
 }));
 test('guarded CI failure blocks with row and command; freshness alone is informational', () => fixture(run => {
@@ -114,7 +115,7 @@ test('Mac escape hatch is loud and uses the existing bypass ledger; CI still blo
   expect(run({ ROW_FAIL: '1', GOLEMS_PREPUSH_RATCHET: '0' }).status).toBe(1);
 }));
 test('suite or diff errors block; deleted refs are ignored; every pushed ref is inspected', () => fixture(run => {
-  expect(run({ SUITE_FAIL: '7' }).status).toBe(7);
+  expect(run({ TOUCHED_FAIL: '7' }).status).toBe(7);
   expect(run({ DIFF_ERROR: '1' }).status).toBe(1);
   const deleted = `refs/heads/gone ${'0'.repeat(40)} refs/heads/gone ${old}\n`;
   expect(run({}, deleted).status).toBe(0);
@@ -139,6 +140,7 @@ sys.exit(result)
   expect(r.status).toBe(0); expect(r.calls).toContain(`queue refs/heads/fixture ${head}`);
   expect(r.calls).toContain(`mac --pr 42 --head ${head}`);
   expect(r.calls).toContain('mac-lease-clear');
+  expect(r.calls).not.toContain('bun ');
   expect(r.calls).toContain(`touched held=fixture-queue refs=refs/heads/fixture ${head} refs/heads/fixture ${old}`);
   expect(r.calls.indexOf('touched held=')).toBeLessThan(r.calls.indexOf('queue-done'));
   expect(r.calls.indexOf('queue-done')).toBeLessThan(r.calls.indexOf('mac --pr'));

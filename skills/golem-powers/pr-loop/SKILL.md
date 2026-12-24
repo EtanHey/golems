@@ -19,7 +19,7 @@ description: "Invoke before any git/gh or agent dispatch: open a PR, merge, ship
 
 Who implements and who opens the inner-loop reviewer pane is owned by `/agent-routing` § Routing rules (SSOT). Never start that reviewer yourself unless that routing law makes you the owner.
 
-Every Codex dispatch in this loop (short seats, no waiting inside a turn, no task that is only reading or running scripts or tests, effort caps, the daily count) follows `/agent-routing` § Codex seats.
+Every Codex dispatch in this loop follows `/agent-routing` § Codex seats.
 
 This skill begins at branch preparation and ends at the authority-appropriate endpoint:
 
@@ -91,7 +91,7 @@ The risk-sized rulings (Etan 2026-10-18, via orc collab), with the bot clarifica
 Who reviews, how many, and the panel: `/agent-routing` § Routing rules (SSOT), which wins on conflict. Every size keeps the Hard Gates below: never zero reviews, exact-head green, no unreplied CRITICAL/MAJOR/HIGH finding, never a draft.
 
 - **Fast CI** is the repo's required PR checks. Any heavy/e2e suite configured as a required check remains a per-PR gate. Other heavy/e2e suites, daemon real-client runs, visual self-QA and the release gate run at the [feature-batch gate](references/merge-and-verification.md#feature-batch-gate): before the batch is released, installed or declared done. A PR that alone ships to users is a single-PR batch and runs that gate itself.
-- **Bots** run after the inner loop and are advisory. No Cursor or Bugbot; never dispatch or request them. Answer already-posted findings; a real finding after merge gets fixed in a NEW PR (canon #9).
+- **Bots** run after the inner loop and are advisory (no Cursor or Bugbot: step 8). Answer already-posted findings; a real finding after merge gets fixed in a NEW PR (canon #9).
 - **Parallel-safe:** tests and builds take their own ports and temp dirs per run; no global one-at-a-time locks.
 - **Merge queue:** two or more approved PRs on one strict up-to-date base get one exclusive driver (default: their owning lead; across leads, they agree one driver or orc names it). Post the order and each merge in the shared merge-turns log the lead names.
 - **Queue updates:** only the driver updates or merges these PRs, one branch at a time. Require a clean merge of master, with no conflict resolution or other commits; otherwise return it to its reviewer. Merge only at that updated head with required checks green, then take the next; never use the admin exception for this queue.
@@ -215,7 +215,7 @@ Rollout to other repos is a follow-up; this change wires golems only.
 - One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
 - For merge-authorized endpoints, after a clean other-vendor review at `headRefOid`, run `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`. Every required check in the base branch's ruleset `required_status_checks` must be reported with the latest run from every surviving source at that exact head completed with SUCCESS. SKIPPED, NEUTRAL, queued, pending, cancelled and never-reported required checks are NOT passed. A UI PR without its `## Design skills` section is NOT READY too. After `gh pr ready`, wait for the ready-triggered suites; never merge immediately on the draft's skipped runs. Use the parent-owned watch for pending runs, then rerun preflight. Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`; omit `--delete-branch`. `--admin` is allowed only to skip the up-to-date rule (not for a merge queue; see Merge Cadence), after every required check is reported and green at that exact head; the merge receipt in the DONE report must include the preflight OK lines for those checks and the `ADMIN-ELIGIBLE: BEHIND only` line. It cannot bypass another protection or a missing check. Never ask Etan to approve or merge a PR; only true one-way doors wait for him. Workers follow their brief's merge authority.
 - On EtanHey repos, bot verdicts are comments, not formal self-reviews.
-- Repo bot policy tightens the fleet default panel. No Cursor or Bugbot in the fleet; never request them. Investigate actual posted findings under the normal finding rules.
+- Repo bot policy tightens the fleet default panel. Investigate actual posted findings under the normal finding rules.
 - **Never write that a review happened unless it exists** (Etan, 2026-11-10, via orc: a PR sat two days with a note saying a bot had reviewed it; the bot had skipped the draft). Before a PR body or comment says a bot or a reviewer reviewed, find that review or comment on the PR at the current head (`gh pr view <N> --json reviews,comments`). If it is not there, write what is true: `requested, no review yet`, or `unavailable (<reason>)`.
 - `--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description.
 - "git log is where you look when you already know something is wrong; the PR page is where you look to find out." Put actionable receipts in the PR body before merge.
@@ -262,7 +262,7 @@ bug: tell ci-hygiene.
 | XS/S PR, fast CI green at head, one clean routed review | Merge now (seat with merge authority); no wait for bots or heavy gates |
 | PR touches daemon/socket/MCP/protocol | Merge on the size cadence; queue the real-client run for the feature-batch gate (run it now for a single-PR batch) |
 | PR changes a visible surface | Require per-PR visual proof before merge; queue builder visual self-QA for the feature-batch gate (run it now for a single-PR batch) |
-| Requested bot unavailable, or real usage notice posted | Never wait. Record the actual limitation and merge only on the required checks and routed review. Cursor and Bugbot are retired. |
+| Requested bot unavailable, or real usage notice posted | Never wait. Record the actual limitation and merge only on the required checks and routed review. |
 | Release gate says `MERGED_UNRELEASED` mid-batch | Expected; keep merging the batch |
 | PR merged; release + install pending; Etan away | Ship: tag, release, install now; route the hop to `deploy-local-prod` and verify its artifact. Never ask Etan |
 | Remote branch delete or force push | `human-confirm-gate` token required (one-way door: deletes data) |

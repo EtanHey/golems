@@ -32,7 +32,7 @@ if importlib.util.find_spec('brainlayer.backup_priority') is None:
 """
 
 
-class Cancelled(Exception):
+class Cancelled(BaseException):  # Not Exception: a catch-all that protects reporting must never eat a cancel.
     def __init__(self, signum):
         self.signum = signum
 
@@ -642,15 +642,16 @@ def run(lane, command, poll, deadline, execute, notice):
     previous = {sig: signal.signal(sig, interrupted) for sig in SIGNALS}
     try:
         try:
-            slot = LaneSlot(lane, command, notice)
-            notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
-            return execute(slot.acquire(poll, deadline))
-        finally:
-            if slot is not None: slot.release()
+            try:
+                slot = LaneSlot(lane, command, notice)
+                notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
+                return execute(slot.acquire(poll, deadline))
+            finally:
+                if slot is not None: slot.release()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            notice(f'lane admission failed: {error}')  # Inside the outer try: a cancel can land in this print too.
+            return 75
     except Cancelled as error:
         return 128 + error.signum
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        notice(f'lane admission failed: {error}')
-        return 75
     finally:
         for sig, handler in previous.items(): signal.signal(sig, handler)

@@ -1571,7 +1571,7 @@ const callHook = (fx, command, input = "{}") => spawnSync("sh", ["-c", command],
   { input, encoding: "utf8", env: { ...fixtureEnv(fx), HOME: fx.home } });
 
 test("policy gates, including thread-group-gate, opt into fail-closed on every host where they run", () => {
-  const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "pre_tool_use", "secret-read-guard", "thread-group-gate", "tmp-block"];
+  const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "merge-gate", "pre_tool_use", "secret-read-guard", "thread-group-gate", "tmp-block"];
   for (const entries of Object.values(realManifest.hosts)) {
     expect(entries.filter((e) => e.command?.includes("--fail-closed")).map((e) => e.id).sort()).toEqual(closed);
     for (const id of closed) {
@@ -2086,7 +2086,9 @@ test("R1 F2: a hanging fail-closed gate denies (exit 2, static) before its 5 s h
   const started = Date.now();
   const r = callHook(fx, closedCommand(fx));
   const elapsed = Date.now() - started;
-  expect([r.status, JSON.parse(r.stdout)]).toEqual([2, closedDeny]);
+  const slow = "Blocked: a golems safety check took too long and was stopped (often a busy machine). Retry the command in a minute.";
+  expect([r.status, JSON.parse(r.stdout)]).toEqual([2, { decision: "block", reason: slow, hookSpecificOutput: {
+    hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: slow } }]);
   expect(elapsed).toBeGreaterThan(3_500);
   expect(elapsed).toBeLessThan(5_000);
   const grandchild = Number(readFileSync(pidFile, "utf8"));

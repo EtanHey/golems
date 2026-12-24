@@ -69,6 +69,17 @@ def deny(reason, text=None, rule="secret-read", include_reader_hint=True):
     return 2
 
 
+def allow_unless_secret_write(payload, raw):
+    """The last check before an allow: a secret written inside a repo folder
+    (secret_write.py). Read rules run first, so their refusals are unchanged."""
+    import secret_write
+    reason = secret_write.reason_for(payload)
+    if reason:
+        return deny(reason, raw, secret_write.RULE, include_reader_hint=False)
+    print("{}")
+    return 0
+
+
 def judge_bash(command, cwd, secrets, home):
     sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
     import shell_parse
@@ -321,8 +332,8 @@ def main():
         if value_reason:
             return deny(value_reason, raw, "secret-value", include_reader_hint=False)
         if tool not in ("Bash", "Monitor", "Read", "Grep", "Glob"):
-            print("{}")
-            return 0
+            stage = "secret write"
+            return allow_unless_secret_write(payload, raw)
         cwd = payload.get("cwd") or tool_input.get("cwd") or os.getcwd()
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
             raise ValueError("cwd must be an absolute path")
@@ -361,8 +372,8 @@ def main():
             if PRIVATE_MARK in reason:
                 return deny(reason, text, PRIVATE_RULE, include_reader_hint=False)
             return deny(reason, text)
-        print("{}")
-        return 0
+        stage = "secret write"
+        return allow_unless_secret_write(payload, raw)
     except BaseException as exc:  # noqa: BLE001 - fail closed, including the policy deadline
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise

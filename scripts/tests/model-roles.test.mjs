@@ -101,7 +101,7 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   const proof = config().roles['gemini.judgment'];
   assert.match(proof.never_for, /build \(the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over\)/);
   assert.match(proof.use_for, /branch never pushed or opened as a PR; claude\.judgment or the Codex builder then builds the real thing/);
-  for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate still refuses a brief that names a build or install command', 'reruns the measurement once',
+  for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate lets only this use name a build command', 'still refuses an install command', 'reruns the measurement once',
     // Codex r1 on #1720: Neon is the only Gemini candidate for a proof, the normal builders stay eligible; invented
     // data only and no secret from any source.
     'For throwaway-speedup-proof, the Neon models listed here are the only Gemini candidates; the normal builders (Codex, Claude and the Antigravity Claude pool) stay eligible picks and fallbacks for it.',

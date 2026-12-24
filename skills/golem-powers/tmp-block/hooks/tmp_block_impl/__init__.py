@@ -4,7 +4,7 @@ EXPORTS = (
     ('policy', ('Unresolvable', '_has_temp_hint', 'in_temp_class', 'on_convention', '_TMPDIR_TOKEN_RE', '_TEMP_HINT_RE', '_TEMP_PATH_TOKEN_RE', 'WORKTREE_DIR_NAME', '_CWD_CHANGING_CMDS')),
     ('runtime', ()),
     ('shell_targets', ('_bash_temp_targets', '_bash_temp_targets_in_reading')),
-    ('write_targets', ('ShellScan', 'scan_redirect_targets', 'scan_tee_targets', 'scan_worktree_targets')),
+    ('write_targets', ('ShellScan', '_durable_mktemp_redirect', 'scan_redirect_targets', 'scan_tee_targets', 'scan_worktree_targets')),
     ('worktree_args', ('_worktree_add_args', '_WORKTREE_VALUE_FLAGS')),
     ('worktrees', ('find_worktree_convention_issues', '_find_worktree_convention_issues_in_reading')),
     ('bypass', ('_hatched_segments', '_hatched_segments_in_reading', 'escape_hatch_covers', 'log_bypass', 'DEFAULT_LEDGER', 'HATCH_TMP', 'HATCH_WT')),

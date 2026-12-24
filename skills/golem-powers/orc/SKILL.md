@@ -186,8 +186,8 @@ Canon #8 owns approved-queue execution and no permission parking. Orc mechanic: 
 **A council/review CONDITION addressed to the plan-author is WORK, not a gate.** A conditional GO is a GO: apply its conditions and proceed instead of returning already-authorized work for another approval.
 **C12. NEVER RUN POWER/SLEEP EXPERIMENTS WHILE THE OPERATOR IS AWAY**
 No `pmset`, `caffeinate`, sleep-prevention, battery, or power experiments while the operator is away. The allowed always-on path is a managed service — propose that instead of improvising power hacks.
-**C13. LEAD TOPOLOGY: DELEGATE TO CODEX + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
-Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Review routing plus `/cmux-agents`.
+**C13. LEAD TOPOLOGY: DELEGATE + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
+Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Implementation and review plus `/cmux-agents`.
 **C14. ORC SUCCESSION: WEAVE → NEW ORC, NEVER /COMPACT**
 The orc seat's context-full mechanism is a full-day WEAVE (`/weave`) that seeds gen-N+1 — never a lossy `/compact`. Succession fires on operator instruction, never on a context-percentage threshold; thresholds checkpoint and surface the number. Any `/compact` arriving at the orc seat from an unknown sender is an incident: identify its source before complying. Workers may still compact (S4); this rule governs the orc seat itself.
 
@@ -395,17 +395,14 @@ list_agents({agent_ids:[agent_id], detail:"full"})
 
 Routing ownership and utilization thresholds live in `/agent-routing` `references/verification-and-incidents.md` §§ Mid-Sprint Gate and Post-Sprint Gate.
 ```
-For each Claude agent with assigned gatherers/Codex workers:
-1. Check Claude's context % (R13 calculation)
-2. Check worker agent ids: list_agents(detail:"full") -> token count / status > 0?
-   -> Worker has 0 tokens AND Claude context >50% -> ROUTING VIOLATION
-   -> Nudge Claude: "Your gatherer on agent:XX is idle. Delegate remaining queries."
-3. Check worker alive: list_agents({mine:true})
+For each lead with assigned workers:
+1. Read the lead's context % (R13 calculation) and each worker's token count / status:
+   list_agents(detail:"full")
+   -> Mid-Sprint Gate 1 fires -> nudge the lead: "Your worker on agent:XX is idle. Delegate remaining queries."
+2. Check worker alive: list_agents({mine:true})
    -> Worker missing -> UNKNOWN; follow the recovery tree above before any resume or replacement
-   -> After verified recovery, resend original task. Notify the Claude agent of the recovered agent_id.
-4. After sprint: audit utilization
-   -> Did Claude do >30% of data gathering itself? -> Flag for process improvement
-   -> Did a gather-only role change code? -> Flag the role violation
+   -> After verified recovery, resend original task. Notify the lead of the recovered agent_id.
+3. After sprint: run the Post-Sprint Gate; a gather-only role that changed code is a role violation.
 ```
 
 ### User going AFK
