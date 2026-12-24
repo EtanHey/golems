@@ -66,7 +66,7 @@ class WatchdogTests(unittest.TestCase):
             os.waitpid(leader, 0)
             self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
-    def run_case(self, source, expected, limit='.2', survived=False, absent=False, non_darwin=False):
+    def run_case(self, source, expected, limit='.2', asked=False, absent=False, non_darwin=False):
         (ROOT / 'docs.local').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory:
             env = {**os.environ, 'HOME': directory}
@@ -90,9 +90,9 @@ class WatchdogTests(unittest.TestCase):
             self.assertIn('CLEANUP FAILED' if expected == 70 else 'SUITE DONE',result.stderr)
             if absent:
                 self.assertFalse((Path(directory)/'survived').exists())
-            if survived:
-                self.assertEqual((Path(directory)/'survived').read_text(), 'yes')
-                self.assertFalse((Path(directory)/'signalled').exists())
+            if asked:
+                self.assertFalse((Path(directory)/'survived').exists())
+                self.assertEqual((Path(directory)/'signalled').read_text(), 'yes')
             if non_darwin:
                 from unittest.mock import patch
                 from types import SimpleNamespace
@@ -109,9 +109,9 @@ class WatchdogTests(unittest.TestCase):
             125, non_darwin=True)
         self.assertIn('MEMORY_LIMIT', log)
         self.assertIn('metric=rss', log)
-        source = 'import os,time; from pathlib import Path\nif os.fork()==0:\n os.setsid()\n time.sleep(.4)\n x=bytearray(260*1024*1024)\n time.sleep(4)\n (Path.home()/"survived").write_text("yes")\n os._exit(0)\ntime.sleep(10)\n'
-        _, log = self.run_case(source,126,survived=True,non_darwin=True)
-        self.assertIn('ALARM unkillable escapee', log)
+        source = 'import os,time; from pathlib import Path\nif os.fork()==0:\n os.setsid()\n time.sleep(.4)\n x=bytearray(260*1024*1024)\n time.sleep(6)\n (Path.home()/"survived").write_text("yes")\n os._exit(0)\ntime.sleep(10)\n'
+        _, log = self.run_case(source,126,absent=True,non_darwin=True)
+        self.assertIn('ALARM escapee outside the job group', log)
         self.assertIn('metric=rss', log)
 
     def test_exit(self):
@@ -129,9 +129,8 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn('MEMORY_LIMIT',log)
         self.assertIn('cleanup=ok',result.stderr)
 
-    def test_escapee_not_signalled(self):
-        # subprocess.run waits for the escapee to close inherited stdout/stderr.
-        # Its marker proves voluntary survival after the alarm, without TERM.
+    def test_escapee_is_asked_then_stopped(self):
+        # It ignores the first signal (and notes it), so only the KILL after the grace ends it.
         source = '''import os,time,signal
 from pathlib import Path
 if os.fork()==0:
@@ -139,14 +138,16 @@ if os.fork()==0:
  signal.signal(signal.SIGTERM, lambda *_: (Path.home()/'signalled').write_text('yes'))
  time.sleep(.4)
  x=bytearray(260*1024*1024)
- time.sleep(4)
+ end = time.monotonic() + 6
+ while time.monotonic() < end: time.sleep(.1)
  (Path.home()/'survived').write_text('yes')
  os._exit(0)
 time.sleep(10)
 '''
         for launch in ('os.setsid()', 'os.setpgid(0, 0)'):
-            result,log=self.run_case(source.replace('os.setsid()', launch),126,survived=True)
-            self.assertIn('ALARM unkillable escapee',log)
+            result,log=self.run_case(source.replace('os.setsid()', launch),126,asked=True)
+            self.assertIn('ALARM escapee outside the job group',log)
+            self.assertIn('cleanup=ok',result.stderr)
 
     def test_term_releases_slot(self):
         import fcntl
@@ -596,6 +597,7 @@ time.sleep(10)
             incomplete=set()
             signalled=[]
             def scan(self, **kw): return {}
+            def strays(self): return {}
         class Child:
             pid=12345
             returncode=None
