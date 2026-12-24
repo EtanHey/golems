@@ -20,16 +20,50 @@ const flat = (text) => text.replace(/\s+/g, " ");
 
 // Today's rule: agents prepare one curated folder; the owner attaches its files with the
 // Drive source off. A connected Drive cannot list a folder, so the folder is the record only.
+// The rule is restated in several places; each is checked on its own so one stale copy fails.
+const place = (text, start) => {
+  const i = text.indexOf(start);
+  assert.ok(i >= 0, `missing place: ${start}`);
+  // A place ends at a blank line, a heading, or the next list item.
+  const end = text.slice(i + 1).search(/\n(\n|#|- |\s*\d+\. )/);
+  return flat(text.slice(i, end < 0 ? text.length : i + 1 + end));
+};
+const ATTACH_DRIVE_OFF = /\battach\w*\b[^.]*?\bDrive (source )?off\b/i;
+const places = () => [
+  ["gemini-research", gemini(), "> **Grounding default:"],
+  ["gemini-research", gemini(), "1. Right after loading this skill"],
+  ["gemini-research", gemini(), "3. Project-grounded:"],
+  ["gemini-research", gemini(), "- **Curated, bounded set:**"],
+  ["gemini-research", gemini(), "Keep the curated provenance set"],
+  ["gemini-research", gemini(), "Run `prompt-preflight.mjs --emit` above", /owner attaches the named prepared set/],
+  ["gemini-research", gemini(), "- Assuming a connected Drive source"],
+  ["drive-filing", drive(), "One folder per research holds"],
+  ["research-lifecycle", lifecycle(), "Research context files live at", /receives prepared files directly[^.]*Drive source off/],
+  ["research-lifecycle", lifecycle(), "Prepare a bounded Drive folder"],
+  ["research-lifecycle", lifecycle(), "Before emitting any Gemini research prompt"],
+];
+
 test("rule 1: agents prepare one curated folder, the owner attaches it with Drive off, ONLY those docs", () => {
-  for (const [name, text] of [["gemini-research", gemini()], ["drive-filing", drive()], ["research-lifecycle", lifecycle()]]) {
-    const t = flat(text);
-    assert.match(t, /Agents prepare ONE folder holding exactly the curated grounding files/, name);
-    assert.match(t, /owner attaches them when he starts the run with Drive source off/, name);
-  }
+  for (const [name, text] of [["gemini-research", gemini()], ["drive-filing", drive()], ["research-lifecycle", lifecycle()]])
+    assert.match(flat(text), /Agents prepare ONE folder holding exactly the curated grounding files/, name);
+  for (const [name, text, start, rule = ATTACH_DRIVE_OFF] of places())
+    assert.match(place(text, start), rule, `${name}: ${start}`);
   const g = flat(gemini());
   assert.match(g, /not a Deep Research access route/);
   assert.match(g, /use ONLY them/);
   assert.match(g, /do not emit a prompt that asks \w+ to collect files/);
+});
+
+// The retired rule: the researcher grounds by reading a folder through Drive. Only the
+// agent-only Drive route note may describe a Drive read; sentences saying Drive can NOT do it pass.
+test("retired: no skill grounds by having the researcher read a folder through Drive", () => {
+  const driveRead =
+    /\b(Gemini|researcher|Deep Research|the run)\b[^.]*\b(reads?|lists?|browses?|pulls?|opens?)\b[^.]*\b(through|via|from)\b[^.]*\bDrive\b/i;
+  const negated = /\b(cannot|can ?not|never|not|no)\b/i;
+  const withoutNote = gemini().replace(/### Drive route[\s\S]*?(?=\n## )/, "");
+  for (const [name, text] of [["gemini-research", withoutNote], ["drive-filing", drive()], ["research-lifecycle", lifecycle()]])
+    for (const sentence of flat(text).split(/(?<=[.!?])\s+/))
+      if (driveRead.test(sentence) && !negated.test(sentence)) assert.fail(`${name}: ${sentence}`);
 });
 
 test("one hand-off: the owner gets a single attach block, the Drive route stays agent-only", () => {
