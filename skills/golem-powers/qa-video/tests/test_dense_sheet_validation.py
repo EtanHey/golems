@@ -192,6 +192,69 @@ def test_exact_words_follow_only_a_padding_mistake(tiles, answer, words):
         assert state('Tile 0: open. ' + words, tiles) == 'READ'
 
 
+@pytest.mark.parametrize('adapts', [True, False])
+def test_second_attempt_gives_the_exact_citation_form(tmp_path, adapts):
+    dense = dense_pass(tmp_path, COLOUR.format(size='320x180', rate=30, seconds=6), [(2, 2)])
+    helper = tmp_path / 'citing_reader.py'
+    helper.write_text(f'''import re, sys
+question = sys.argv[sys.argv.index('--question') + 1]
+form = re.search(r'Cite tiles only as .* or "(Tiles 0-[0-9]+: )[.]{{3}}"[.]$', question)
+print('Coverage: 1/1; complete; 0 image findings omitted by output cap.')
+print(sys.argv[-1] + ': ' + (form[1] + 'panel open.' if form and {adapts} else 'The first tile shows the panel.'))
+''')
+    result = subprocess.run([sys.executable, BATCH, '--helper', helper, '--index', dense / 'index.tsv', '--workdir', dense,
+                             '--question', 'facts', '--timeout', '60'], capture_output=True, text=True, timeout=120)
+    sheets = sorted(json.loads(result.stdout)['sheets'], key=lambda item: item['sheet'])
+    assert [(item['state'], item['attempts']) for item in sheets] == [('READ' if adapts else 'INVALID', 2)] * 2
+    assert result.returncode == (0 if adapts else 2)
+    if adapts:
+        assert [item['finding'].split('.jpg: ')[1] for item in sheets] == ['Tiles 0-19: panel open.', 'Tiles 0-9: panel open.']
+
+
+@pytest.mark.parametrize('tiles,answer,form', [
+    (20, 'The first tile opens.', '"Tile 0: ..." or "Tiles 0-19: ...".'), (1, 'Tile twelve glows.', '"Tile 0: ...".'),
+    (10, 'Tile twelve glows.', '"Tile 0: ..." or "Tiles 0-9: ...".'),
+    (10, 'CONFLICT: the first tile opens.', None), (10, 'Tile 12 glows.', None), (20, 'Tile 25 glows.', None),
+])
+def test_exact_form_follows_only_an_unparseable_citation(tiles, answer, form):
+    previous = batch.validate(dict(ok=True, sheet='/run/sheet_002.jpg', finding=answer), tiles)
+    assert previous['state'] == 'INVALID'
+    told = batch.tile_bounds(tiles, ' Valid 0..{}.', previous)
+    assert told.endswith(' Cite tiles only as ' + form) if form else 'Cite tiles only as' not in told
+    for example in re.findall(r'"(Tiles? [^"]*)"', form or ''):
+        assert state(example.replace('...', 'open.'), tiles) == 'READ'
+
+
+@pytest.mark.parametrize('tiles', [10, 20])
+@pytest.mark.parametrize('claims,expected', [
+    # A spaced dash before words is punctuation.
+    (['Tiles 0-9 - page at rest.', 'Tile 3 – the menu opens.', 'Tile 3 - "Save" is pressed.', 'Tile 3 - shows 25 items.',
+      'Tile 5 - menu\n- Tile 3 - page', 'Menu opens in tile 3\n- Cursor over Save'], 'READ'),
+    # Before a number, a word for one or nothing it is a range or malformed; the number before it is checked too.
+    (['Tiles 15 - 25 show it.', 'Tiles 0-9 - 25 show it.', 'Tile 3 – twenty show it.', 'Tile 3 - to 25.', 'Tile 3 - about 25.',
+      'Tile 3 - and 25.', 'Tile 3 - index 25.', 'Tile 3 - #25.', 'Tile 3 - (25).', 'Tile 3 - x=25.', 'Tile 3 - -1.', 'Tile 3 -',
+      'Tile 25 - menu.', 'Tiles 0-25 - menu.', 'Tile 3 - tile 25 opens.', 'Tile 3- menu.', 'Tile 3 -- menu.'], 'INVALID'),
+    (['From tile 3 to tile 7 the page scrolls.', 'From tile 0 to frame 9 it scrolls.', 'Tile 3 to tile 3 is still.'], 'READ'),
+    (['From tile 3 to tile 27 it scrolls.', 'From tile 27 to tile 3 it scrolls.', 'From tile 7 to tile 3 it scrolls.',
+      'From tile 3 to tile -1.', 'From tile 3 to tile twenty.', 'From tile 3 to tile.', 'From tile 3 to tile 5-25.'], 'INVALID'),
+    (['Tiles 0/1: identical.', 'Tiles 0 / 1 match.', 'Tiles 0/1, 4/5 and 7 match.', 'Tiles 0 & 1: identical.',
+      'Tiles 0, 1 & 2 match.', 'Tiles 0-2 & 4-6 match.', 'Tiles 0 & #1 match.'], 'READ'),
+    (['Tiles 0/25: x.', 'Tiles 25/1: x.', 'Tiles 0/1/2: x.', 'Tiles 3/4/2026: x.', 'Tiles 0/1-25: x.', 'Tiles 0/1.5: x.',
+      'Tiles 0/: x.', 'Tiles 0//1: x.', 'Tiles 0/-1: x.', 'Tiles 0/1 and 25: x.', 'Tiles 0/1 to 25: x.', 'Tile 0/100: x.',
+      'Tiles 0 & 25: x.', 'Tiles 0 & #25: x.', 'Tiles 0 & -1: x.', 'Tiles 0 & 1 & 25: x.', 'Tiles 0 & twenty: x.',
+      'Tiles 0 &: x.', 'Tiles 0 && 1: x.', 'Tiles 0 & 5-25: x.'], 'INVALID'),
+], ids=['dash', 'dash-bad', 'from-to', 'from-to-bad', 'pairs', 'pairs-bad'])
+def test_plain_ways_to_cite_real_tiles(tiles, claims, expected):
+    assert [claim for claim in claims if state(claim, tiles) != expected] == []
+
+
+def test_new_citation_forms_cannot_reach_past_the_last_frame():
+    for claim in ('Tiles 10-19 - the menu opens.', 'Tile 12 - black button.', 'From tile 3 to tile 12 it scrolls.',
+                  'From tile 10 to tile 12 the page is blank.', 'Tiles 0/12: same.', 'Tiles 12/13: menu.', 'Tiles 0 & 12: same.'):
+        assert (state(claim), state(claim, 20)) == ('INVALID', 'READ'), claim
+    assert state('Tiles 0-9 - page at rest. Tiles 10-19 - blank.') == 'READ'
+
+
 @pytest.mark.parametrize('answer', [
     'Tiles 0-19: panel open.', 'Tiles 0-9: panel open. Tile 12 shows a black button.',
     'Tiles 0-9: panel open. The Save button in tile 12 is black.',

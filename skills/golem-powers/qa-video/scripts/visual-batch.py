@@ -163,16 +163,19 @@ def reader_conflict(finding):
 def tile_bounds(tile_count, full_sheet, previous=None):
     """The index guidance added to the question; both attempts at a short sheet get the same.
 
-    When only citations of padding cells spoiled the `previous` answer, also give the exact words to use.
+    When only unparseable citations, or only citations of padding cells, spoiled the `previous` answer,
+    also give the exact form or words to use.
     """
     if not tile_count:
         return ''
     last = padding.SHEET_CELLS - 1
-    if tile_count > last:
-        return full_sheet.format(tile_count-1)
-    told = (f' Only tiles 0..{tile_count-1} hold frames (indexes are zero-based). Any remaining cells are '
-            'empty padding: ignore them and cite only real tiles.')
-    if (previous and str(previous.get('cause')).startswith('out-of-bounds tiles') and not reader_conflict(previous['finding'])
+    told = full_sheet.format(tile_count-1) if tile_count > last else (
+        f' Only tiles 0..{tile_count-1} hold frames (indexes are zero-based). Any remaining cells are '
+        'empty padding: ignore them and cite only real tiles.')
+    cause = str(previous.get('cause')) if previous and not reader_conflict(previous['finding']) else ''
+    if cause.startswith('unparseable'):
+        told += ' Cite tiles only as "Tile 0: ..."' + (f' or "Tiles 0-{tile_count-1}: ...".' if tile_count > 1 else '.')
+    if (tile_count <= last and cause.startswith('out-of-bounds tiles')
             and all(tile_count <= lo and hi <= last for lo, hi in previous['offending_intervals'])):
         cells = f'Tiles {tile_count}-{last}' if tile_count < last else f'Tile {last}'
         told += f' If you mention the empty cells at all, write exactly: {cells}: padding.'
@@ -279,8 +282,21 @@ def validate_citations(item, tile_count):
                 break
             cited.append((lo, hi))
             tail = tail[match.end():]
-            separator = re.match(r'\s*(?:,\s*(?:and\s+)?|and\s+)', tail, re.I)
+            # "Tiles 0/1" is a pair only when both are real tiles; "1/25" may be a fraction or a date.
+            pair = match[2] is None and re.match(r' ?/ ?(\d{1,2})(?!\w| ?/|[-–.]\d)', tail)
+            if pair and max(lo, int(pair[1])) < (tile_count or 0):
+                cited.append((int(pair[1]),) * 2)
+                tail = tail[pair.end():]
+            separator = re.match(r'\s*(?:,\s*(?:and\s+)?|and\s+|&\s*(?=\#?\d))', tail, re.I)
             if not separator:
+                # "Tile 3 - the menu opens": a spaced dash before a word is punctuation, not a range.
+                if re.match(r'\s+[-–]\s+[*_]*(?!(?:to|through|thru|until|up|and|or|index|idx|number)\b|'
+                            r'(?:about|around|roughly|maybe|approx\w*|e\.g)\W+\d|' + word_number + r')[^\W\d_]+(?![\w=])', tail, re.I):
+                    break
+                # "From tile 3 to tile 7": the second label is checked on its own turn.
+                onward = re.match(r'\s+to\s+(?:tile|frame)\s*\#?(\d+)', tail, re.I)
+                if onward and citation_number(onward[1]) >= hi:
+                    break
                 # An unfinished range, decimal or malformed numeric token fails closed.
                 if re.match(r'\w|\s*(?:[-–/&+]|to\b|\.\.|[.]\d|\d|\#)', tail, re.I):
                     malformed = True
