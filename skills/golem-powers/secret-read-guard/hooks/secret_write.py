@@ -74,9 +74,10 @@ _PREFIXED = tuple((name, re.compile(pattern)) for name, pattern in (
     ("Supabase token", r"(?<![A-Za-z0-9_])(?:sbp_|sb_secret_)(?P<body>[A-Za-z0-9_-]{16,})"),
     ("Google API key", r"(?<![A-Za-z0-9_])AIza(?P<body>[0-9A-Za-z_-]{35})(?![0-9A-Za-z_-])"),
     # Real or escaped (`\n` in JSON) line breaks, and `Name: value` header
-    # lines (Proc-Type, DEK-Info, PGP Version) before the body.
+    # lines (Proc-Type, DEK-Info, PGP Version) before the body. Each header
+    # line ends in a line break, so a line splits only one way (linear time).
     ("private key", r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----"
-                    r"(?:(?:\\n|[ \t\r\n])*[A-Za-z][A-Za-z-]*: [^\n\\]*)*"
+                    r"(?:(?:\\n|[ \t\r\n])*[A-Za-z][A-Za-z-]*: [^\n\\]*(?:\\n|\n))*"
                     r"(?P<body>(?:[A-Za-z0-9+/=\s]|\\n){64,})"),
 ))
 # Anchored at each literal `://` (a scheme scan from the left would backtrack

@@ -180,6 +180,8 @@ REFUSED = {
         add_file("config/service.json", KEY_JSON))}),
     "private-key-headers": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "config/legacy.pem"),
                                                           "content": KEY_WITH_HEADERS}),
+    "codex-private-key-headers": ("codex", "apply_patch", lambda w: {"command": patch(
+        add_file("config/legacy.pem", KEY_WITH_HEADERS.rstrip("\n")))}),
     "private-key-block": ("claude", "Write", lambda w: {"file_path": str(w["repo"] / "config/signing.asc"),
                                                         "content": KEY_BLOCK}),
     "codex-private-key-block": ("codex", "apply_patch", lambda w: {"command": patch(
@@ -305,6 +307,17 @@ def test_large_adversarial_writes_stay_linear(world, unit):
     started = time.monotonic()
     decision, _ = decide(world, "Write", {"file_path": str(world["repo"] / "src/big.txt"), "content": content})
     assert decision == "allow" and time.monotonic() - started < 5, unit
+
+
+@pytest.mark.parametrize("repeats", [40, 300_000])
+def test_header_like_text_on_one_line_after_a_key_line_stays_linear(world, repeats):
+    # Found in review: `Name: value` header lines that need no line break
+    # between them split one line exponentially many ways (40 repeats hung).
+    content = "-----BEGIN " + "PRIVATE KEY-----\n" + "a: " * repeats + "!"
+    import time
+    started = time.monotonic()
+    decision, _ = decide(world, "Write", {"file_path": str(world["repo"] / "src/pem.txt"), "content": content})
+    assert decision == "allow" and time.monotonic() - started < 3, repeats
 
 
 def test_a_link_out_of_the_repo_is_judged_by_where_it_lands(world):
