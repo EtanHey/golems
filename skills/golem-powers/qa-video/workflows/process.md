@@ -215,9 +215,10 @@ carries from one window to the next. For each window (sheet), state from the gat
 at most 2 spot-check frames per reported finding. Append each finding to the text ledger as you go,
 so a stop loses no evidence; stop with honest partial coverage before the deadline.
 
-**Spot-check, then cite or label.** For each finding you report, Read at most 2 full-size frames (the
-cited before and after), one image per call, and log each with
-`scripts/inspected.sh "$MEDIADIR" <frame> 'spot: before' <finding-id>` (it accepts only frames recorded in
+**Spot-check, then cite or label.** For each finding you report, Read at most 2 images (the
+cited before and after), one image per call. Each is a full-size frame or a `crop.sh` crop of one; a crop
+counts as one of the two and finalize accepts it. Log each with
+`scripts/inspected.sh "$MEDIADIR" <frame or crop> 'spot: before' <finding-id>` (it accepts only frames recorded in
 that ledger). A disagreeing spot-check sends the window back to a gatherer; a second disagreement is NOT
 DETERMINED. **Too small to read:** cut a crop with `scripts/crop.sh <frame> <x> <y> <w> <h> <out>`
 (`<out>` must be `.png`) or re-densify, and gather the crop. **Measurements** (bar height/length/colour,

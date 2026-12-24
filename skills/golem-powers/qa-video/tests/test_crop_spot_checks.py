@@ -1,0 +1,231 @@
+"""Judge spot-checks through the real `default.sh finalize`, on synthetic media only.
+
+Everything finalize runs is the production script: receipts, mandatory reads,
+narration evidence and qa-verdict-gate. Only the `t3` command is a stub, which
+prints the synthetic thread built by the receipt tests.
+"""
+import csv
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+import test_t3_read_receipt as t3
+from test_t3_read_receipt import trusted_parent  # noqa: F401 (autouse: synthetic T3 parent and home)
+
+S = Path(__file__).resolve().parents[1]/'scripts'
+spec = importlib.util.spec_from_file_location('provenance', S/'provenance.py')
+p = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(p)
+SEEN = 'Judge sees the grid drawn over the label.'
+
+
+class Run:
+    """One finished QA run: gathered reads are verified, two full-size frames are recorded."""
+
+    def __init__(self, tmp_path):
+        self.work = tmp_path/'qa-video'/'run'
+        self.work.mkdir(parents=True)
+        t3.record(self.work, t3.fixture(self.work))
+        stub = tmp_path/'bin'/'t3'
+        stub.parent.mkdir()
+        stub.write_text('#!/usr/bin/env python3\nimport json, sys\n'
+                        f'print(json.dumps(json.load(open({str(self.work/"t3.json")!r}))["threads"][sys.argv[3]]))\n')
+        stub.chmod(0o755)
+        self.env = {name: os.environ[name] for name in ('HOME', 'TMPDIR') if name in os.environ}
+        self.env.update(PATH=f'{stub.parent}{os.pathsep}{os.environ["PATH"]}', T3CODE_THREAD_ID='parent',
+                        T3CODE_HOME=str(t3.t3_home(self.work)))
+        self.video = tmp_path/'synthetic.mp4'
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=160x90:rate=10', '-t', '5',
+                        '-pix_fmt', 'yuv420p', str(self.video)], check=True, env=self.env)
+        self.frames = []
+        for pts in (1, 3):
+            frame = self.work/f'full-{pts}.png'
+            subprocess.run(['ffmpeg', '-v', 'error', '-ss', str(pts), '-i', str(self.video), '-frames:v', '1',
+                            str(frame)], check=True, env=self.env)
+            p.record(self.work, [(frame, pts, 'refine', '', '', '')])
+            self.frames.append(frame)
+        self.reads, self.rows = [], []
+
+    def call(self, name, *args):
+        return subprocess.run(['bash' if name.endswith('.sh') else 'python3', str(S/name), *map(str, args)],
+                              capture_output=True, text=True, env=self.env)
+
+    def ok(self, name, *args):
+        result = self.call(name, *args)
+        assert result.returncode == 0, result.stderr
+        return result
+
+    def crop(self, frame, size=40):
+        out = frame.with_name(frame.stem+'-crop.png')
+        self.ok('crop.sh', frame, 5, 5, size, size, out)
+        return out
+
+    def read(self, image, why='spot: before', finding='F4'):
+        self.reads.append(image)
+        self.ok('inspected.sh', self.work, image, why, finding)
+
+    def finalize(self, cited, pts='3.000'):
+        """Report F4 as FAIL citing one image, then finalize with this run's judge session."""
+        report = self.work/'qa-report.md'
+        report.write_text('\n'.join(['# QA report', '- [x] Open the panel', '- [x] Show the grid', 'F4 FAIL',
+                                     *self.rows, '## Findings',
+                                     f'FINDING\tF4\titem-1\tgrid\t{cited}\t{pts}\t{SEEN}'])+'\n')
+
+        def use(name, **args):
+            return {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 'x', 'name': name, 'input': args}]}}
+
+        def result(text):
+            return {'type': 'user', 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 'x', 'content': text}]}}
+        lines = [{'type': 'user', 'message': {'role': 'user', 'content': 'QA the recorded screen.'}}]
+        for image in self.reads:
+            lines += [use('Read', file_path=str(image)), result('one image')]
+        lines += [use('Write', file_path=str(report), content=report.read_text()), result('written'),
+                  use('Bash', command='fail-evidence.sh'), result(self.call('fail-evidence.sh', self.work).stdout),
+                  {'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                      {'type': 'text', 'text': 'F4 FAIL: the grid covers the label.\nVerdict: FAIL'}]}}]
+        session = self.work/'judge.jsonl'
+        session.write_text('\n'.join(map(json.dumps, lines))+'\n')
+        return self.call('default.sh', 'finalize', self.work, report, '--transcript', session)
+
+
+@pytest.fixture
+def run(tmp_path):
+    return Run(tmp_path)
+
+
+def passed(result):
+    assert result.returncode == 0, result.stderr+result.stdout
+    assert 'qa-verdict-gate PASS' in result.stdout and 'verdict: FAIL' in result.stdout
+
+
+def refused(result, reason):
+    assert result.returncode == 3 and reason in result.stderr, (result.returncode, result.stderr)
+
+
+@pytest.mark.parametrize('cropped', [(True, True), (True, False), (False, True), (False, False)],
+                         ids=['two-crops', 'crop-then-full', 'full-then-crop', 'two-full'])
+def test_two_spot_checks_finalize_without_a_third_read(run, cropped):
+    before, after = (run.crop(f) if c else f for f, c in zip(run.frames, cropped))
+    run.read(before)
+    run.read(after, 'spot: after')
+    passed(run.finalize(after))
+    assert run.reads == [before, after]
+    assert len((run.work/'inspected.tsv').read_text().splitlines()) == 2
+
+
+@pytest.mark.parametrize('cropped', [True, False], ids=['crop', 'full'])
+def test_judge_label_needs_no_spot_label(run, cropped):
+    image = run.crop(run.frames[1]) if cropped else run.frames[1]
+    run.read(image, 'judge: after')
+    passed(run.finalize(image))
+
+
+def test_an_over_cap_read_stays_logged_and_does_not_void_the_run(run):
+    """The cap is the judge's budget. The ledger is append-only, so finalize reports reads, never counts them."""
+    for image in (*run.frames, run.crop(run.frames[1])):
+        run.read(image, 'judge: look')
+    passed(run.finalize(run.frames[1]))
+    assert 'inspected=3 ' in run.ok('coverage-count.sh', run.work).stdout
+
+
+def test_crop_of_a_crop_is_still_a_crop_of_the_frame(run):
+    inner = run.crop(run.crop(run.frames[1]), size=20)
+    run.read(inner)
+    passed(run.finalize(inner))
+
+
+def forged(run, parent, pts=3):
+    image = run.work/'forged.png'
+    image.write_bytes(b'not cut from a recorded frame')
+    p.record(run.work, [(image, pts, 'crop', '', '', parent)])
+    run.read(image)
+    return image
+
+
+def sheet(run):
+    """A contact sheet recorded at the cited time: never a full-size frame."""
+    image = (run.work/'sheet.png').resolve()
+    image.write_bytes(run.frames[1].read_bytes())
+    p.record(run.work, [(image, 3, 'refine', str(image), '', '')])
+    return str(image)
+
+
+def unread(run):
+    return run.crop(run.frames[1])
+
+
+def read_for(why, finding):
+    def case(run):
+        crop = run.crop(run.frames[1])
+        run.read(crop, why, finding)
+        return crop
+    return case
+
+
+def changed(which):
+    def case(run):
+        crop = run.crop(run.frames[1])
+        run.read(crop)
+        (crop if which == 'crop' else run.frames[1]).write_bytes(b'changed after the read')
+        return crop
+    return case
+
+
+@pytest.mark.parametrize('case,reason', [
+    (unread, 'judge inspection missing'),
+    (read_for('spot: after', 'F5'), 'judge inspection missing'),
+    (read_for('reader: after', 'F4'), 'judge inspection missing'),
+    (changed('crop'), 'cited frame bytes changed'),
+    (changed('parent'), 'crop must be cut from'),
+    (lambda run: forged(run, ''), 'crop must be cut from'),
+    (lambda run: forged(run, str(run.work/'never-recorded.png')), 'crop must be cut from'),
+    (lambda run: forged(run, str(run.work/'forged.png')), 'crop must be cut from'),
+    (lambda run: forged(run, str(run.frames[0])), 'crop must be cut from'),
+    (lambda run: forged(run, sheet(run)), 'crop must be cut from'),
+], ids=['never-read', 'read-for-another-finding', 'read-by-a-gatherer', 'crop-changed', 'parent-changed',
+        'no-parent', 'unrecorded-parent', 'own-parent', 'parent-from-another-time', 'parent-is-a-sheet'])
+def test_bad_crop_evidence_is_refused(run, case, reason):
+    refused(run.finalize(case(run)), reason)
+
+
+def test_crops_never_replace_the_mandatory_pointer_read(run):
+    (run.work/'transcript.srt').write_text('1\n00:00:01,000 --> 00:00:02,000\nMy cursor is over the grid.\n')
+    run.ok('must-read.py', 'plan', run.work)
+    run.ok('must-read.py', 'extract', run.video, run.work)
+    run.ok('narration-evidence.py', 'plan', run.work)
+    with (run.work/'must-read-frames.tsv').open() as stream:
+        [cue] = csv.DictReader(stream, delimiter='\t')
+    pointer = Path(cue['frame'])
+    target = run.crop(pointer)
+    run.rows = ['\t'.join(['MUST_READ', cue['srt_index'], str(pointer), cue['pts_s'], SEEN, str(target)])]
+    before, after = map(run.crop, run.frames)
+    run.read(before)
+    run.read(after, 'spot: after')
+    refused(run.finalize(after), 'judge must open registered cue frame')
+    # A spot-check label on the pointer frame is not the mandatory read either.
+    run.read(pointer)
+    refused(run.finalize(after), 'judge must open registered cue frame')
+    run.read(pointer, 'judge: pointer grid', cue['srt_index'])
+    run.read(target, 'judge: reference grid', cue['srt_index'])
+    run.ok('narration-evidence.py', 'reference', run.work, 'item-1', target)
+    passed(run.finalize(after))
+
+
+@pytest.mark.parametrize('row', ['LEVEL\t1:0\t{0}\t3.000',
+                                 'GATHER_CLAIM\tb4\thidden\t{0}\t3.000\tconfirmed-hidden'], ids=['level', 'claim'])
+def test_named_values_and_negative_claims_still_need_a_full_frame(run, row):
+    if row.startswith('LEVEL'):
+        (run.work/'transcript.srt').write_text('1\n00:00:02,000 --> 00:00:03,000\nZoom is 125%.\n')
+    report = run.work/'levels.md'
+    crop = run.crop(run.frames[1])
+    for image in (crop, run.frames[1]):
+        run.read(image, 'judge: after')
+    report.write_text(row.format(crop)+'\n')
+    refused(run.call('narration-evidence.py', 'check-levels', run.work, report), 'full-size judge frame required')
+    report.write_text(row.format(run.frames[1])+'\n')
+    run.ok('narration-evidence.py', 'check-levels', run.work, report)
