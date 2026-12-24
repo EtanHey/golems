@@ -1,5 +1,7 @@
 """Session-isolated watchdog helpers. Never signal tracked escapees."""
 import ctypes
+import errno
+import re
 import sys
 import os
 import signal
@@ -47,7 +49,10 @@ def physical_footprint(pid):
 # matters) `ps` itself could not start within its timeout, and that one slow reading stopped healthy jobs with 70.
 # Readings come from the kernel per PID; `ps` remains only a per-process fallback when the native read is refused,
 # and the whole-table read only on a non-macOS host without procfs.
-PS_FALLBACK_TIMEOUT_SECONDS = 2
+# One time budget for ALL fallbacks of one reading, not a count of one: whether a same-uid process can be refused
+# for good by proc_pid_rusage (a sandbox or MAC policy) cannot be ruled out here, and with a count of one, two such
+# processes would fail every reading and stop a healthy job. A fast ps (~0.07 s) fits many refusals in 2 s.
+PS_FALLBACK_BUDGET_SECONDS = 2
 PS_TABLE_TIMEOUT_SECONDS = 5
 
 
@@ -62,49 +67,61 @@ class ReadingFailed(Exception):
         self.cause, self.total, self.rows = cause, total, list(rows)
 
 
+def _safe_fields(error):
+    """Type name plus fixed-vocabulary fields only. Never str(error): it can carry a path or a command line."""
+    fields = []
+    if isinstance(error, subprocess.TimeoutExpired) and isinstance(error.timeout, (int, float)):
+        fields.append(f'timeout={error.timeout:g}s')
+    elif isinstance(error, subprocess.CalledProcessError) and isinstance(error.returncode, int):
+        fields.append(f'status={error.returncode}')
+    elif isinstance(error, OSError) and isinstance(error.errno, int):
+        fields.append(f'errno={errno.errorcode.get(error.errno, error.errno)}')
+    reason = getattr(error, 'reason', None)  # ProcIdentityUnavailable's fixed reason vocabulary.
+    if isinstance(reason, str) and re.fullmatch(r'[a-z][a-z-]{0,23}', reason):
+        fields.append(f'reason={reason}')
+    return f'{type(error).__name__}({",".join(fields)})'
+
+
 def describe(error):
-    """Exception type and a short one-line message; never an environment or a command line."""
+    """One-line, safe description of an error and its direct cause."""
     if isinstance(error, ReadingFailed):
-        return describe(error.cause)
-    if isinstance(error, subprocess.TimeoutExpired):
-        message = f'no answer within {error.timeout:g}s'
-    elif isinstance(error, subprocess.CalledProcessError):
-        message = f'exit status {error.returncode}'
-    else:
-        message = str(error)
-    message = ' '.join(message.split())[:160]
-    cause = error.__cause__
-    if cause is not None and not isinstance(cause, subprocess.SubprocessError):
-        message = f'{message} (cause {type(cause).__name__}: {" ".join(str(cause).split())[:80]})'
-    return f'{type(error).__name__}: {message}' if message else type(error).__name__
+        error = error.cause
+    text = _safe_fields(error)
+    if error.__cause__ is not None:
+        text = f'{text} from {_safe_fields(error.__cause__)}'
+    return text
 
 
 def _procfs():
     return sys.platform != 'darwin' and os.path.isdir('/proc/self')
 
 
-def ps_rss(pid):
-    """Per-process fallback: bytes, or None once the PID is gone. A timeout or other failure raises."""
+def ps_rss(pid, timeout=PS_FALLBACK_BUDGET_SECONDS):
+    """Per-process fallback: bytes, or None once the PID is proven gone. Anything else that is not one
+    clean number from a ps that exited 0 raises: a failed ps is never a reading."""
     result = subprocess.run(['ps', '-o', 'rss=', '-p', str(pid)], capture_output=True, text=True,
-                            timeout=PS_FALLBACK_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+                            timeout=timeout, stdin=subprocess.DEVNULL)
     text = result.stdout.strip()
-    if not text:
-        # ps prints no row for a gone PID, but also when it is killed (jetsam) or fails. Only a PID proven gone
-        # is skipped; a live one with no reading is a failed reading, never zero.
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return None
-        except PermissionError:
-            pass  # It exists.
+    if result.returncode == 0 and re.fullmatch(r'[0-9]+', text):
+        return int(text) * 1024
+    # ps prints no row for a gone PID, but it also fails when killed (jetsam) or broken. Only a PID proven gone
+    # is skipped; a live one without a clean reading is a failed reading, never zero.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        pass  # It exists.
+    if result.returncode != 0:
         raise subprocess.CalledProcessError(result.returncode, ['ps'])
-    return int(text.split()[0]) * 1024
+    raise ValueError('ps printed no single RSS number')
 
 
-def read_memory(pid, fallback=True):
+def read_memory(pid, fallback_seconds=PS_FALLBACK_BUDGET_SECONDS):
     """(bytes, metric) for a live PID; None when it exited between the scan and the read.
 
     A process whose memory cannot be read at all raises: it must count as a failed reading, never as zero.
+    fallback_seconds is what is left of the reading's ps budget; with none left, a refusal raises.
     """
     try:
         if sys.platform == 'darwin':
@@ -114,8 +131,8 @@ def read_memory(pid, fallback=True):
     except (ProcessLookupError, FileNotFoundError):
         return None  # It exited after the scan: normal, not a failed reading.
     except OSError:
-        if not fallback: raise
-    size = ps_rss(pid)  # Refused: one per-process fallback.
+        if fallback_seconds <= 0: raise  # The reading's fallback budget is spent: incomplete, not zero.
+    size = ps_rss(pid, timeout=fallback_seconds)  # Refused: per-process fallback inside the budget.
     return None if size is None else (size, 'rss_fallback')
 
 
@@ -164,11 +181,13 @@ def measure(tree):
         rows = [(row, *memory[row.pid]) for row in current.values() if row.pid in memory]
         return sum(size for _, size, _, _ in rows), rows
     failure = None
+    # All ps fallbacks of one reading share one time budget, success or not, so refused PIDs can never delay the
+    # next scan and limit check by more than that. Once it is spent, a refused PID makes the reading incomplete
+    # (never zero), and the cheap native reads go on so a partial total over the limit still stops the job.
+    deadline = time.monotonic() + PS_FALLBACK_BUDGET_SECONDS
     for row in current.values():
         try:
-            # After one failure the reading has failed: keep the cheap native reads (a partial total over the limit
-            # still stops the job) but start no more fallback processes.
-            reading = read_memory(row.pid, fallback=failure is None)
+            reading = read_memory(row.pid, fallback_seconds=max(0.0, deadline - time.monotonic()))
         except Exception as error:
             failure = failure or error
             continue
@@ -204,12 +223,23 @@ def write_event(lane, text, path=None):
     """
     line = f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {text} lane={lane}'
     line = line.replace('\n', '\\n').replace('\r', '\\r')
-    print(f'heavy-suite: {line}', file=sys.stderr, flush=True)
+    # Reporting can never change a job's result or skip its cleanup: each output is written on its own and any
+    # failure of either (a broken or closed stderr, a full disk) is swallowed.
+    _stderr(f'heavy-suite: {line}')
     try:
         with (path or log_path()).open('a') as stream:
             stream.write(line + '\n')
-    except OSError as error:
-        print(f'heavy-suite: log_error={type(error).__name__}', file=sys.stderr, flush=True)
+    except Exception as error:
+        _stderr(f'heavy-suite: log_error={describe(error)}')
+
+
+def _stderr(text):
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except Exception:
+        # Python exits 120 when it cannot flush stderr at shutdown; a broken stderr must not set the exit status.
+        try: sys.stderr = open(os.devnull, 'w')
+        except Exception: pass
 
 
 class ReadingGuard:
@@ -276,8 +306,8 @@ def log_limit(lane, total, rows, pgid, path=None):
     try:
         with (path or log_path()).open('a') as stream:
             stream.write(line + '\n')
-    except OSError as error:
-        print(f'{line} log_error={error}', file=sys.stderr, flush=True)
+    except Exception as error:
+        _stderr(f'{line} log_error={describe(error)}')
     return 126 if escapees else 125
 
 

@@ -191,27 +191,51 @@ time.sleep(10)
                 self.assertGreater(size, 1024*1024)
                 self.assertIsNone(watchdog.read_memory(gone.pid))  # ps has no row: it exited.
                 with self.assertRaises(PermissionError):
-                    watchdog.read_memory(live.pid, fallback=False)
-            # The fallback is slow too: a failed reading, not a zero. Only one fallback per reading.
+                    watchdog.read_memory(live.pid, fallback_seconds=0)  # Budget spent: incomplete, not zero.
+            # The fallback is slow too: a failed reading, not a zero, described without the command line.
             timeout = subprocess.TimeoutExpired(['ps', 'private-argument'], 2)
             with patch.object(watchdog, 'physical_footprint', side_effect=refused), \
-                 patch.object(subprocess, 'run', side_effect=timeout) as run:
+                 patch.object(subprocess, 'run', side_effect=timeout):
                 with self.assertRaises(watchdog.ReadingFailed) as failed:
-                    watchdog.measure(FakeTree([live.pid, os.getpid()]))
-                self.assertEqual(run.call_count, 1)
+                    watchdog.measure(FakeTree([live.pid]))
             self.assertEqual(failed.exception.total, 0)
-            self.assertEqual(str(failed.exception), 'TimeoutExpired: no answer within 2s')
+            self.assertEqual(str(failed.exception), 'TimeoutExpired(timeout=2s)')
             self.assertNotIn('private-argument', watchdog.describe(failed.exception))
-            # A ps killed (jetsam) or failing with no row for a LIVE PID is a failed reading, not "gone", not zero.
-            for returncode in (-9, 1):
-                empty = subprocess.CompletedProcess(['ps'], returncode, stdout='', stderr='')
+            # A ps that did not exit 0 with one clean number is never a reading for a LIVE PID: killed (jetsam),
+            # failing with no row, failing WITH a number, or printing something else.
+            for returncode, stdout, expected in ((-9, '', 'CalledProcessError(status=-9)'),
+                    (1, '', 'CalledProcessError(status=1)'), (1, '12345\n', 'CalledProcessError(status=1)'),
+                    (0, '12 34\n', 'ValueError()')):
+                answer = subprocess.CompletedProcess(['ps'], returncode, stdout=stdout, stderr='')
                 with patch.object(watchdog, 'physical_footprint', side_effect=refused), \
-                     patch.object(subprocess, 'run', return_value=empty):
+                     patch.object(subprocess, 'run', return_value=answer):
                     with self.assertRaises(watchdog.ReadingFailed) as failed:
                         watchdog.measure(FakeTree([live.pid]))
-                self.assertEqual(str(failed.exception), f'CalledProcessError: exit status {returncode}')
+                self.assertEqual(str(failed.exception), expected)
         finally:
             live.communicate(b'x', timeout=10)
+
+    def test_refused_fallbacks_share_one_time_budget(self):
+        from unittest.mock import patch
+        # Six refused PIDs and a slow but SUCCESSFUL ps (0.9 s): the reading stays inside its 2 s budget, and the
+        # rows it did read still count, so a first row over the limit can stop the job.
+        calls = []
+        def slow_ps(argv, timeout, **kwargs):
+            calls.append(timeout)
+            if timeout < .9:
+                time.sleep(timeout); raise subprocess.TimeoutExpired(argv, timeout)
+            time.sleep(.9)
+            return subprocess.CompletedProcess(argv, 0, stdout='9999999\n', stderr='')
+        with patch.object(watchdog, 'physical_footprint', side_effect=PermissionError(errno.EPERM, 'refused')), \
+             patch.object(subprocess, 'run', side_effect=slow_ps):
+            started = time.monotonic()
+            with self.assertRaises(watchdog.ReadingFailed) as failed:
+                watchdog.measure(FakeTree(range(1001, 1007)))
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 2.5)
+        self.assertEqual(len(calls), 3)  # 0.9 s, 0.9 s, then the 0.2 s left; the other three start no ps.
+        self.assertEqual(failed.exception.total, 2 * 9999999 * 1024)
+        self.assertGreater(failed.exception.total, 8 * 1024**3)
 
     def test_exited_process_is_skipped_not_failed(self):
         gone = subprocess.Popen([sys.executable, '-c', 'pass'], env={'PATH': os.defpath, 'LANG': 'C'}); gone.wait()
@@ -222,14 +246,14 @@ time.sleep(10)
 
     def test_partial_reading_keeps_what_was_read(self):
         from unittest.mock import patch
-        def reader(pid, fallback=True):
+        def reader(pid, *args, **kwargs):
             if pid == 1: raise PermissionError(errno.EPERM, 'refused')
             return (5, 'phys_footprint')
         with patch.object(watchdog, 'read_memory', side_effect=reader):
             with self.assertRaises(watchdog.ReadingFailed) as failed:
                 watchdog.measure(FakeTree([1, 2, 3]))
         self.assertEqual(failed.exception.total, 10)
-        self.assertEqual(str(failed.exception), 'PermissionError: [Errno 1] refused')
+        self.assertEqual(str(failed.exception), 'PermissionError(errno=EPERM)')
 
     def test_reading_guard_rule(self):
         from unittest.mock import patch
@@ -258,7 +282,7 @@ time.sleep(10)
             log = watchdog.log_path(directory).read_text()
         self.assertEqual((watchdog.FAILED_READINGS_TO_STOP, watchdog.SECONDS_WITHOUT_GOOD_READING_TO_STOP), (3, 10))
         self.assertIn('MEMORY_READING_RECOVERED after_failures=5', log)
-        self.assertIn('failures=3 seconds_without_good=61.0 error=OSError: [Errno 5] injected STOP exit=70', log)
+        self.assertIn('failures=3 seconds_without_good=61.0 error=OSError(errno=EIO) STOP exit=70', log)
         self.assertEqual(log.count('\n'), 9)
         self.assertEqual(stream.getvalue().count('MEMORY_READING_'), 9)
 
@@ -281,20 +305,37 @@ time.sleep(10)
         self.assertIn('STOP exit=70', lines[-1])
         self.assertIn('suppressed_lines=982', lines[-1])
 
-    def run_patched(self, patch_source, source, limit='.2', timeout=30):
+    def run_patched(self, patch_source, source, limit='.2', timeout=30, fake_ps=None, broken_stderr=False,
+                    inspect=None):
+        """Run heavy-suite.py with patches. fake_ps: a shell body for a `ps` first on PATH. broken_stderr: the
+        reader of the wrapper's stderr is closed before it writes anything (EPIPE on every write)."""
         (ROOT / 'docs.local').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory:
-            env = {'PATH': os.defpath, 'LANG': 'C', 'TMPDIR': directory, 'HOME': directory,
+            path = os.defpath
+            if fake_ps is not None:
+                bin_dir = Path(directory) / 'bin'; bin_dir.mkdir()
+                (bin_dir / 'ps').write_text('#!/bin/sh\n' + fake_ps); (bin_dir / 'ps').chmod(0o755)
+                path = f'{bin_dir}{os.pathsep}{path}'
+            env = {'PATH': path, 'LANG': 'C', 'TMPDIR': directory, 'HOME': directory,
                    'GOLEMS_HEAVY_SUITE_SLOTS': '1'}
             helper = str(HOOKS/'heavy-suite.py')
             bootstrap = (f'import runpy,sys; sys.path.insert(0,{str(HOOKS)!r}); import heavy_watchdog as w\n'
                 f'{patch_source}\nrunpy.run_path({helper!r},run_name="__main__")')
-            started = time.monotonic()
-            result = subprocess.run([sys.executable, '-c', bootstrap, '--limit-gb', limit,
+            command = [sys.executable, '-c', bootstrap, '--limit-gb', limit,
                 '--kill-grace-seconds', '.1', '--min-free-gb', '0', '--max-load', '99999',
-                '--', sys.executable, '-c', source], env=env, text=True, capture_output=True, timeout=timeout)
+                '--', sys.executable, '-c', source]
+            started = time.monotonic()
+            if broken_stderr:
+                child = subprocess.Popen(command, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                child.stderr.close()
+                out, _ = child.communicate(timeout=timeout)
+                result = subprocess.CompletedProcess(command, child.returncode, out, '')
+            else:
+                result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=timeout)
             alarm = watchdog.log_path(directory)
-            return result, alarm.read_text() if alarm.is_file() else '', time.monotonic() - started
+            extra = inspect(Path(directory)) if inspect else None
+            log = alarm.read_text() if alarm.is_file() else ''
+            return (result, log, time.monotonic() - started) + ((extra,) if inspect else ())
 
     def test_runaway_stopped_while_readings_flap(self):
         flaky = ('real = w.measure; calls = [0]\n'
@@ -306,14 +347,14 @@ time.sleep(10)
         result, log, _ = self.run_patched(flaky, 'import time; x=bytearray(260*1024*1024); time.sleep(20)')
         self.assertEqual(result.returncode, 125, result.stderr)
         self.assertIn('MEMORY_READING_FAILED failures=1', log)
-        self.assertIn('OSError: [Errno 5] injected flake', log)
+        self.assertIn('OSError(errno=EIO)', log)
         self.assertIn('MEMORY_LIMIT', log)
 
     def test_runaway_stopped_when_another_process_is_unreadable(self):
         refuse_leader = ('import os\nreal = w.read_memory\n'
-            'def refuse(pid, fallback=True):\n'
+            'def refuse(pid, *args, **kwargs):\n'
             ' if os.getpgid(pid) == pid: raise PermissionError(1, "injected refusal")\n'
-            ' return real(pid, fallback)\n'
+            ' return real(pid, *args, **kwargs)\n'
             'w.read_memory = refuse')
         result, log, elapsed = self.run_patched(refuse_leader, 'import time; x=bytearray(260*1024*1024); time.sleep(20)')
         # Bound to the event, not a clock: stopped by the limit on a partial reading, never by the unreadable window.
@@ -321,10 +362,79 @@ time.sleep(10)
         self.assertIn('MEMORY_LIMIT', log)
         self.assertIn('reason=memory-limit', result.stderr)
         self.assertNotIn('STOP exit=70', log)
+        # The partial reading's own failure is recorded as well, before the alarm.
+        failed = log.index('MEMORY_READING_FAILED failures=1 ')
+        self.assertIn('error=PermissionError(errno=EPERM)', log)
+        self.assertLess(failed, log.index('MEMORY_LIMIT'))
+
+    def test_slow_successful_ps_fallbacks_stay_inside_one_budget(self):
+        # Once the job has six processes, every native read is refused and a slow (0.9 s) but successful ps
+        # reports a huge RSS. One reading may spend only 2 s on ps, and its first rows over the limit stop the job.
+        fake_ps = 'echo x >> "$HOME/ps-calls"\nsleep .9\necho 99999999\n'
+        refuse_late = ('import os\nfrom pathlib import Path\nreal = w.physical_footprint\n'
+            'def refuse(pid):\n'
+            ' if (Path.home()/"six-up").exists(): raise PermissionError(1, "injected refusal")\n'
+            ' return real(pid)\n'
+            'w.physical_footprint = refuse')
+        source = ('import subprocess,sys,time; from pathlib import Path\n'
+            'kids=[subprocess.Popen([sys.executable,"-c","import time; time.sleep(30)"]) for _ in range(4)]\n'
+            'time.sleep(.5); (Path.home()/"six-up").touch(); time.sleep(30)')
+        count = lambda home: len((home/'ps-calls').read_text().split()) if (home/'ps-calls').exists() else 0
+        result, log, _, calls = self.run_patched(refuse_late, source, limit='8', fake_ps=fake_ps, inspect=count)
+        self.assertEqual(result.returncode, 125, result.stderr)
+        self.assertIn('MEMORY_LIMIT', log)
+        self.assertIn('metric=rss_fallback', log)
+        self.assertGreaterEqual(calls, 2)
+        self.assertLessEqual(calls, 3)  # Six refused processes, at most three ps starts inside the 2 s budget.
+
+    def test_event_outputs_fail_independently(self):
+        from unittest.mock import patch
+        import io
+        class Broken(io.StringIO):
+            def write(self, text): raise BrokenPipeError(errno.EPIPE, 'broken')
+        with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory, patch.dict(os.environ, {'HOME': directory}):
+            log = watchdog.log_path(directory)
+            # stderr broken: nothing raises, the guard still decides, and the log line is written.
+            with patch.object(sys, 'stderr', Broken()):
+                guard = watchdog.ReadingGuard('fixture', clock=lambda: 0.0, log_file=log)
+                self.assertFalse(guard.failed(OSError(errno.EIO, 'flake')))
+            self.assertIn('MEMORY_READING_FAILED failures=1 ', log.read_text())
+            # The log broken: nothing raises, and stderr still gets the line.
+            stream = io.StringIO()
+            with patch.object(sys, 'stderr', stream), patch.object(Path, 'open', side_effect=OSError(errno.ENOSPC, 'full')):
+                watchdog.write_event('fixture', 'MEMORY_READING_FAILED probe', log)
+            self.assertIn('MEMORY_READING_FAILED probe', stream.getvalue())
+            self.assertIn('log_error=OSError(errno=ENOSPC)', stream.getvalue())
+
+    def test_broken_stderr_never_changes_a_result(self):
+        # The reader of stderr is gone: every write to it fails (EPIPE). A healthy job with one failed reading
+        # keeps its own exit code; a job stopped by the limit is still cleaned up and its log line written.
+        flake_once = ('real = w.measure; calls = [0]\n'
+            'def flaky(tree):\n'
+            ' calls[0] += 1\n'
+            ' if calls[0] == 1: raise w.ReadingFailed(OSError(5, "injected flake"))\n'
+            ' return real(tree)\n'
+            'w.measure = flaky')
+        result, log, _ = self.run_patched(flake_once, 'import time; time.sleep(3); raise SystemExit(7)',
+                                          limit='8', broken_stderr=True)
+        self.assertEqual(result.returncode, 7)
+        self.assertIn('MEMORY_READING_FAILED failures=1 ', log)
+        self.assertIn('MEMORY_READING_RECOVERED after_failures=1', log)
+        source = ('import os,subprocess,sys,time; from pathlib import Path\n'
+            'kid=subprocess.Popen([sys.executable,"-c","import time; time.sleep(60)"])\n'
+            '(Path.home()/"kid").write_text(str(kid.pid))\n'
+            'x=bytearray(260*1024*1024); time.sleep(30)')
+        kid = lambda home: int((home/'kid').read_text())
+        result, log, _, pid = self.run_patched('', source, broken_stderr=True, inspect=kid)
+        self.assertEqual(result.returncode, 125)
+        self.assertIn('MEMORY_LIMIT', log)
+        with self.assertRaises(ProcessLookupError):  # The job's child was signalled and is gone.
+            for _ in range(100):
+                os.kill(pid, 0); time.sleep(.05)
 
     def test_readings_failing_for_good_stop_after_window(self):
         import re
-        unreadable = ('def unreadable(pid, fallback=True): raise OSError(5, "injected unreadable")\n'
+        unreadable = ('def unreadable(pid, *args, **kwargs): raise OSError(5, "injected unreadable")\n'
             'w.read_memory = unreadable')
         result, log, elapsed = self.run_patched(unreadable, 'import time; time.sleep(40)', limit='8', timeout=60)
         self.assertEqual(result.returncode, 70, result.stderr)
@@ -334,7 +444,7 @@ time.sleep(10)
         failures, unseen = re.search(r'failures=(\d+) seconds_without_good=([0-9.]+)', stop).groups()
         self.assertGreaterEqual(int(failures), 3)
         self.assertGreaterEqual(float(unseen), 10)
-        self.assertIn('error=OSError: [Errno 5] injected unreadable', stop)
+        self.assertIn('error=OSError(errno=EIO)', stop)
         self.assertIn('MEMORY_READING_FAILED failures=1 ', log)
         self.assertIn('STOP exit=70', result.stderr)
 
@@ -389,9 +499,16 @@ time.sleep(10)
         spec.loader.exec_module(suite)
         unavailable = suite.proc.ProcIdentityUnavailable('cannot enumerate PIDs')
         unavailable.__cause__ = OSError(errno.ENOMEM, 'native process inspection failed')
+        # Error text can carry a private path: a synthetic marker as the filename, directly and as a cause.
+        marker = 'SYNTHETIC-MARKER-7f3a'
+        launch = OSError(errno.ENOENT, f'No such file {marker}', f'/{marker}/python')
+        chained = suite.proc.ProcIdentityUnavailable(f'cannot inspect {marker}')
+        chained.__cause__ = OSError(errno.EACCES, f'denied {marker}', f'/{marker}/proc')
         # A failed tree.scan is not a memory reading: it still stops the job, and says why.
-        for injected, expected in ((TypeError('injected'), 'error=TypeError: injected'),
-                (unavailable, 'error=ProcIdentityUnavailable: cannot enumerate PIDs (cause OSError: [Errno 12]')):
+        for injected, expected in ((TypeError(f'injected {marker}'), 'error=TypeError()'),
+                (unavailable, 'error=ProcIdentityUnavailable(reason=other) from OSError(errno=ENOMEM)'),
+                (launch, 'error=FileNotFoundError(errno=ENOENT)'),
+                (chained, 'error=ProcIdentityUnavailable(reason=other) from PermissionError(errno=EACCES)')):
             stream = io.StringIO()
             with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory, \
                  patch.dict(os.environ, {'HOME':directory}), patch.object(sys, 'stderr', stream), \
@@ -410,6 +527,37 @@ time.sleep(10)
                 log = watchdog.log_path(directory).read_text()
             self.assertIn(f'SUPERVISION_UNAVAILABLE exit=70 {expected}', log)
             self.assertIn(f'SUPERVISION_UNAVAILABLE exit=70 {expected}', stream.getvalue())
+            self.assertNotIn(marker, log)
+            self.assertNotIn(marker, stream.getvalue())
+        # The alarm's own log_error says only the type and errno.
+        stream = io.StringIO()
+        with patch.object(Path, 'open', side_effect=OSError(errno.EACCES, 'denied', f'/{marker}/log')), \
+             patch.object(sys, 'stderr', stream):
+            watchdog.log_limit('test', 1024**3, [], 123)
+        self.assertIn('log_error=PermissionError(errno=EACCES)', stream.getvalue())
+        self.assertNotIn(marker, stream.getvalue())
+
+    def test_partial_reading_over_limit_records_its_failure(self):
+        from unittest.mock import patch
+        import io
+        spec = importlib.util.spec_from_file_location('watchdog_partial_suite', HOOKS/'heavy-suite.py')
+        suite = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(suite)
+        partial = watchdog.ReadingFailed(PermissionError(errno.EPERM, 'refused'), total=9 * 1024**3, rows=[])
+        with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory, \
+             patch.dict(os.environ, {'HOME': directory}), patch.object(sys, 'stderr', io.StringIO()), \
+             patch.object(watchdog, 'measure', side_effect=[partial]):
+            import signal
+            previous = signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+            try:
+                self.assertEqual(suite.run_command([sys.executable, '-c', 'import time; time.sleep(5)'],
+                    grace=.05, limit_gb=8), 125)  # Stopped at once by the partial total, on the first reading.
+            finally:
+                signal.signal(signal.SIGCHLD, previous)
+            lines = watchdog.log_path(directory).read_text().splitlines()
+        self.assertIn('MEMORY_READING_FAILED failures=1 ', lines[0])
+        self.assertIn('error=PermissionError(errno=EPERM)', lines[0])
+        self.assertIn('MEMORY_LIMIT', lines[1])
 
     def test_leader_reaped_after_signals(self):
         from unittest.mock import patch

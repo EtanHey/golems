@@ -40,7 +40,17 @@ DEFAULT_MAX_WAIT_SECONDS = DEFAULT_TIMEOUT_SECONDS + 300
 
 
 def notice(message):
-    print(f"heavy-suite: {message}", file=sys.stderr, flush=True)
+    # A notice can never change a result or skip cleanup: a closed or broken stderr is swallowed.
+    try:
+        print(f"heavy-suite: {message}", file=sys.stderr, flush=True)
+    except Exception:
+        quiet_stderr()
+
+
+def quiet_stderr():
+    # Python exits 120 when it cannot flush stderr at shutdown; a broken stderr must not set the exit status.
+    try: sys.stderr = open(os.devnull, "w")
+    except Exception: pass
 
 
 def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True):
@@ -538,6 +548,7 @@ os.read(control, 1)
                     total, memory, failure = error.total, error.rows, error
                 next_memory = time.monotonic() + 2
                 if total > limit_gb * 1024**3:
+                    if failure is not None: readings.failed(failure)  # The partial reading's failure is recorded too.
                     result = watchdog.log_limit(lane, total, memory, child.pid, log_file)
                     reason = "memory-limit"
                     break

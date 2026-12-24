@@ -879,6 +879,16 @@ class LaneTests(unittest.TestCase):
         self.assertFalse(started.exists(), 'a memory reading started ps on macOS')
         self.assertFalse(list(self.home.glob('.*heavy*.lock')))
 
+    def test_broken_stderr_keeps_exit_code(self):
+        # The reader of heavy-run's stderr is gone, so every notice fails with EPIPE. Reporting can never change
+        # the job's result or skip its cleanup: the job's own exit code comes back and the slot is released.
+        child = self.launch('import time; time.sleep(1); raise SystemExit(7)', wait='10', entry=True)
+        child.stderr.close()
+        child.stdout.read()
+        self.assertEqual(child.wait(timeout=30), 7)
+        child.stdout.close()
+        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+
     def test_entry_point(self):
         result,_,err=self.finish(self.launch(entry=True))
         self.assertEqual(result,0,err)
