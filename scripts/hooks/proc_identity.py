@@ -161,12 +161,15 @@ def list_pids() -> list[int]:
             return [int(name) for name in os.listdir("/proc") if name.isdecimal() and int(name) > 0]
         if sys.platform != "darwin":
             raise ProcIdentityUnavailable("unsupported platform")
+        # libproc can return 0 without setting errno; clear it so an old one is never reported as the reason.
+        ctypes.set_errno(0)
         count = _libproc.proc_listallpids(None, 0)
         if count <= 0:
             raise _native_error()
         capacity = max(1024, count + 128)
         for _ in range(4):
             buffer = (ctypes.c_int * capacity)()
+            ctypes.set_errno(0)
             count = _libproc.proc_listallpids(buffer, ctypes.sizeof(buffer))
             if count <= 0:
                 raise _native_error()
@@ -246,6 +249,7 @@ def _darwin_unprivileged_identity(pid: int) -> ProcIdentity | None:
     before = _darwin_birth(pid)
     if before is None: return None
     info = _ProcBsdShortInfo()
+    ctypes.set_errno(0)  # identity() comes here right after an EPERM.
     count = _libproc.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, ctypes.byref(info), ctypes.sizeof(info))
     if count <= 0: raise _native_error()
     if count != ctypes.sizeof(info) or info.pbsi_pid != pid:
