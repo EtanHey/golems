@@ -705,7 +705,13 @@ class WorkCopyTests(unittest.TestCase):
         self.refuse('stage', lambda _: (self.lab / '.gitignore').write_text(''), 'target is not ignored')
 
     def test_git_index_with_another_spelling_of_the_target(self):
-        """The volume finds these names as the target's. Git is told them directly, and lists them as they are."""
+        """The volume finds these names as the target's. Git is told them directly, and lists them as they are. A
+        volume that tells a spelling apart skips that case; on a Mac only one that says it is case-sensitive may."""
+        def found(old, new):
+            probe = self.base / ('probe-' + old.replace('/', '-'))
+            probe.touch()
+            return probe.with_name('probe-' + new.replace('/', '-')).exists()
+
         def spelled(old, new):
             def track(target):
                 self.assertTrue(Path(str(target).replace(old, new)).samefile(target))
@@ -716,9 +722,15 @@ class WorkCopyTests(unittest.TestCase):
                 subprocess.run(['git', '-C', str(self.lab), 'update-index', '--add', '--cacheinfo',
                                 f'100644,{blob},{name}'], **run)
             return track
+        case_sensitive = sys.platform == 'darwin' and os.pathconf(self.base, 11) == 1  # _PC_CASE_SENSITIVE, unistd.h
         for role, old, new in (('stage', 'sample/docs', 'sample/doc\u017f'), ('pack', '-sample-', '-\u017fample-'),
                                ('pack', '-sample-', '-Sample-'), ('pack', '/job/', '/Job/')):
-            self.refuse(role, spelled(old, new), 'Git tracks the target or a file in it')
+            if found(old, new):
+                self.refuse(role, spelled(old, new), 'Git tracks the target or a file in it')
+                continue
+            with self.subTest(role=role, spelling=new):
+                self.assertFalse(sys.platform == 'darwin' and not case_sensitive, 'every case runs on a Mac')
+                self.skipTest(f'this volume does not find {old} as {new}')
 
     def test_a_git_file_that_leads_nowhere(self):
         for role in ('stage', 'pack'):

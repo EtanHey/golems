@@ -46,11 +46,16 @@ in the current turn. User text has mixed provenance. Thinking is counted
 and omitted. Unknown blocks, media, incomplete spans, ambiguous identities,
 adjudication, uncertainty and broken call links hold the whole unit.
 
-By default, every dated record that supplies a `cwd` must match the pinned
-directory exactly. With `"folders": "any"`, other absolute paths are allowed,
+By default, every dated record that supplies a `cwd` must name the pinned
+directory. With `"folders": "any"`, other absolute paths are allowed,
 but at least one reported directory must match the pin or the unit holds
 with `other_cwd`. Non-string values, relative paths, control characters and
 `..` components still hold. Missing fields contribute no observations.
+In both modes, the pin and the records are compared after a text-only cleanup:
+repeated, leading and trailing slashes and `.` components do not make another
+directory, so `//sample/./` is `/sample`. The refusals see the original text.
+The disk is never read, so a link and its target are two directories, as are
+names that differ in case or Unicode form. A refused pin holds with `scope`.
 If no record reports a directory, the folder check passes in either mode.
 All other selection and screening checks still apply.
 
@@ -132,6 +137,7 @@ the whole unit with `uncovered_text` at the `covered` site. The record type is
 With `"folders": "any"`, private `checks.json` contains real folder paths.
 `folder_rows` counts dated records per reported directory, including skipped
 rows. `moves` lists changes in order with the source line and both paths.
+Both hold the cleaned-up path, not the spelling in the record.
 The scanners do not screen this file. Never copy it to readers.
 
 The producer screens complete event bodies, then the source, then twice
