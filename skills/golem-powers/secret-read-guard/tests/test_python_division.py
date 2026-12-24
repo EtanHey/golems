@@ -36,10 +36,13 @@ ARITHMETIC = [
     "python3 - <<'PY'\ntotal = 12\nprint((total)\n      /2**3)\nPY",
     "python3 - <<\"PY\"\nprint((4)/2**3)\nPY",
     "python3 <<\\PY\nprint((4)/2**3)\nPY",
-    "python3 <<< 'print((4)/2**3)'",
-    "python3 <<< \"print((4)/2**3)\"",
-    "python3 -c \"print((4)/2**3)\"",
-    "python3 -c'print((4)/2**3)'",
+    # The plain shape: one `cd` before, flags, a path or a version, output and commands after.
+    "cd docs && python3 -c 'print((4)/2**3)'",
+    "# size\n\npython3 -c 'print((4)/2**3)' 4 2>/dev/null | head -1 && ls; pwd",
+    "/usr/bin/python3 -I -B -c 'print((4)/2**3)' > size.txt",
+    "python3.13 -c 'print((4)/2**3)'",
+    "python -c 'print((4)/2**3)'",
+    "cd docs && python3 - 4 <<'PY' | head -1\nprint((4)/2**3)\nPY",
 ]
 
 
@@ -107,6 +110,52 @@ CHANGED_ON_THE_WAY = [
 @pytest.mark.parametrize("command", CHANGED_ON_THE_WAY)
 def test_a_program_the_shell_may_change_stays_refused(world, command, codex):
     assert verdict(bash(world, command, codex)) == "deny"
+
+
+# The same division in every other shape: only the plain one is parsed.
+_RUN = "python3 -c 'print((4)/2**3)'"
+OTHER_SHAPES = {
+    "the interpreter is not the plain command word": [
+        f"watch -n1 {_RUN}", f"sudo -s {_RUN}", f"sudo {_RUN}", f"timeout 5 {_RUN}", f"env {_RUN}", f"time {_RUN}",
+        f"nice -n 5 {_RUN}", f"nohup {_RUN}", f"X=1 {_RUN}", f"! {_RUN}", "bin/python3 -c 'print((4)/2**3)'",
+        "xargs python3 tool.py", "X=1 python3 tool.py",
+    ],
+    "the interpreter is not the first command": [
+        f"ls; {_RUN}", f"X=1; {_RUN}", f"ls && {_RUN}", f"ls | {_RUN}", f"cd docs & {_RUN}", f"cd docs || {_RUN}",
+        f"cd docs; {_RUN}", f"cd a && cd b && {_RUN}", f"cd - && {_RUN}", f"cd $D && {_RUN}", f"{_RUN}; {_RUN}",
+        f"if true; then {_RUN}; fi", "ls; python3 tool.py", "ls; python3 - <<'PY'\nprint((4)/2**3)\nPY",
+    ],
+    "the interpreter is not at the top level": [
+        f"({_RUN})", f"{{ {_RUN}; }}", f"echo $({_RUN})", f"echo \"$({_RUN})\"", f"echo `{_RUN}`", f"bash -c \"{_RUN}\"",
+        f"sh <<'E'\n{_RUN}\nE", "bash -c 'python3 tool.py'",
+    ],
+    "the command may change what a word means": [
+        f"python3() {{ sh -c \"$2\"; }}; {_RUN}", f"alias python3=sh; {_RUN}", f"{_RUN}; f() {{ ls; }}",
+        f"{_RUN}; function f {{ ls; }}", f"{_RUN}; alias x=ls", f"{_RUN}; eval ls", f"{_RUN}; source f", f"{_RUN}; . f",
+        f"{_RUN}; trap ls EXIT", f"{_RUN}; enable ls", f"{_RUN}; hash -r", f"{_RUN}; shopt -s extglob", f"{_RUN}; set -e",
+        f"{_RUN}; exec ls", f"{_RUN}; command ls", f"{_RUN}; builtin cd", "python3 tool.py; set -e",
+    ],
+    "the program is not one single-quoted word": [
+        "echo 'x=(4)/2**3'; python3 -c 'x=(4)/2'**3", "echo 'print((4)/2**3)'; python3 -c print'((4)/2**3)'",
+        "python3 -c 'x=(4)/2'**3 'x=(4)/2**3'", "python3 -c print'((4)/2**3)' 'print((4)/2**3)'",
+        "python3 -c \"print((4)/2**3)\"", "python3 -c'print((4)/2**3)'", "python3 -c $'print((4)/2**3)'",
+        "python3 -c ''\"print((4)/2**3)\"", "python3 -c 'print((4)/2**3)'(N)", "python3 -c 'print((4)/2**3)'\u00a0x",
+        "python3 <<< 'print((4)/2**3)'", "python3 <<< \"print((4)/2**3)\"", "python3 -Ic 'print((4)/2**3)'",
+    ],
+    "the here-document is not the program on stdin": [
+        "python3 3<<'PY'\nprint((4)/2**3)\nPY", "python3 - {fd}<<'PY'\nprint((4)/2**3)\nPY",
+        "python3 - <<'PY' < f\nprint((4)/2**3)\nPY", "python3 - <<'PY' <<'E'\nprint((4)/2**3)\nPY\nx\nE",
+        "python3 -c 'print(1)' <<'PY'\nprint((4)/2**3)\nPY", "python3 -x - <<'PY'\nprint((4)/2**3)\nPY",
+    ],
+}
+
+
+@pytest.mark.parametrize("command", [
+    pytest.param(command, id=f"{shape}-{number}")
+    for shape, commands in OTHER_SHAPES.items() for number, command in enumerate(commands)])
+def test_a_division_in_any_other_shape_stays_refused(world, command):
+    (world["repo"] / "tool.py").write_text("print((4)/2**3)\n")
+    assert verdict(bash(world, command)) == "deny"
 
 
 @pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])

@@ -22,6 +22,7 @@ import stat
 import time
 from collections import defaultdict, deque
 
+from plain_python import plain_python
 from python_division import division_offsets
 from secret_paths import canon as _canon
 
@@ -324,8 +325,8 @@ class Context:
         self.alias_dirs = set()
         self.generated_docs = defaultdict(list)
         self.heredocs = {}
-        # Here-document texts the shell passes on unchanged (quoted delimiter).
-        self.literal_docs = frozenset()
+        # The top-level command's Python, when it has the plain shape.
+        self.plain_python = None
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
@@ -1208,7 +1209,7 @@ def _module_files(name):
     return [base + ".py", base + "/__main__.py"]
 
 
-def _named_script_texts(ctx, cmd, args, cwds):
+def _named_script_texts(ctx, cmd, args, cwds, plain=None):
     """The text of the script an interpreter runs by name (`python3 script.py`,
     `python3 -E script.py`, `python3 -m script` for a local module file,
     `bun run x.js`, `deno run --allow-read x.ts`): read once, read-only, at most
@@ -1233,7 +1234,8 @@ def _named_script_texts(ctx, cmd, args, cwds):
         except OSError:
             continue
         if len(data) <= SCRIPT_CAP:
-            texts.append(_inline(data.decode("utf-8", errors="replace"), cmd, exact=True))
+            text = data.decode("utf-8", errors="replace")
+            texts.append(_inline(text, cmd, text if plain and plain.script else None))
     return texts
 
 
@@ -1433,37 +1435,14 @@ class _InlineCode(str):
     divisions = None  # offsets of the `/` that divide numbers in it, once asked
 
 
-def _inline(code, cmd, exact=False):
-    """`exact`: the interpreter gets this very text, so it may be parsed."""
+def _inline(code, cmd, program=None):
+    """`program`: the part of `code` that Python gets exactly as it is here
+    (plain_python.py decides), so it may be parsed. An option before it or an
+    argument after it is not Python."""
     code = _InlineCode(code)
     code.lang = cmd
-    if exact and _entry_family(cmd) == "python":
-        code.python = (0, str(code))
-    return code
-
-
-def _passed_unchanged(ctx, word):
-    """Does the program get this argv or here-string word as it is written?
-
-    Not when a wrapper fills it in (`find -exec`, `xargs -I`), and outside single
-    quotes not when it is unquoted or holds `$`, a backtick or a backslash.
-    """
-    if ctx.runtime_marks:
-        return False
-    if isinstance(word, ctx.parser._tokens._SingleQuotedWord):
-        return True
-    text = _unmark_braces(ctx, word)
-    return not re.search(r"[$`\\]", text) and any(q + text + q in (ctx.raw or "") for q in "'\"")
-
-
-def _inline_argv(ctx, args, cmd):
-    """An interpreter's argv as code. Only the program itself is Python: an
-    option before it or a script argument after it is not."""
-    code = _inline(" ".join(a for a in args if isinstance(a, str)), cmd)
-    if _entry_family(cmd) == "python":
-        kind, program = _entry_point(cmd, args)
-        if kind == "code" and program and code.count(program) == 1 and _passed_unchanged(ctx, program):
-            code.python = (code.find(program), program)
+    if program and code.count(program) == 1:
+        code.python = (code.find(program), str(program))
     return code
 
 
@@ -1652,7 +1631,7 @@ def _inline_mode(cmd, args):
     return cmd in ("deno", "bun") and "eval" in args
 
 
-def _inline_code(ctx, args, redirects, cmd="", cwds=()):
+def _inline_code(ctx, args, redirects, cmd="", cwds=(), plain=None):
     """Code an interpreter runs from argv, a heredoc or a here-string.
 
     With inline mode on, the whole argv text is the code (attached and
@@ -1661,16 +1640,16 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
     """
     codes = []
     if _inline_mode(cmd, args):
-        codes.append(_inline_argv(ctx, args, cmd))
+        codes.append(_inline(" ".join(a for a in args if isinstance(a, str)), cmd, plain and plain.program))
     positional = [a for a in args if isinstance(a, str) and not a.startswith("-")]
     script = any(os.path.isfile(p) for word in positional[:1] for p in (resolve(ctx, word, list(cwds)) or []))
     for op, target in redirects:
         op = op.lstrip("0123456789")
         if op in HEREDOC_OPS and not script:
             body = _heredoc_body(getattr(ctx, "raw", "") or "", target, cmd)
-            codes.append(_inline(body, cmd, exact=body + "\n" in ctx.literal_docs))
+            codes.append(_inline(body, cmd, body if plain and plain.document == body + "\n" else None))
         elif op == "<<<" and not script:
-            codes.append(_inline(str(target), cmd, exact=_passed_unchanged(ctx, target)))
+            codes.append(_inline(str(target), cmd))
     return [code for code in codes if code]
 
 
@@ -1737,13 +1716,11 @@ def judge(ctx, command, cwds, depth=0):
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     outer_docs, ctx.heredocs = ctx.heredocs, defaultdict(deque)
-    outer_literal, ctx.literal_docs = ctx.literal_docs, frozenset()
     try:
         return _judge_command(ctx, command, cwds, depth)
     finally:
         ctx.raw = outer_raw
         ctx.heredocs = outer_docs
-        ctx.literal_docs = outer_literal
 
 
 def _judge_command(ctx, command, cwds, depth):
@@ -1752,9 +1729,9 @@ def _judge_command(ctx, command, cwds, depth):
     active = parser._strip_heredoc_bodies(command, documents=docs)
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
-    ctx.literal_docs = (frozenset(text for _, expands, text in docs if not expands)
-                        - {text for _, expands, text in docs if expands})
-    tokens =parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    if depth == 0:  # another program or shell may change the text of a nested command
+        ctx.plain_python = plain_python(active, tokens, docs, ctx.operator, parser._tokens._SingleQuotedWord)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
         return reason
@@ -2206,7 +2183,9 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if dynamic:
         args = args + [DYNAMIC]
     is_interp = bool(INTERPRETER_RE.fullmatch(cmd))
-    interpreter = _inline_code(ctx, args, redirects, cmd, cwds) if is_interp else []
+    # The same token object, so an equal word elsewhere in the command never counts.
+    plain = ctx.plain_python if ctx.plain_python and ctx.plain_python.word is raw else None
+    interpreter = _inline_code(ctx, args, redirects, cmd, cwds, plain) if is_interp else []
 
     reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
@@ -2225,7 +2204,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if cmd == "tee" and documents:
         _record_tee(ctx, args, documents, cwds)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
-        for script in _named_script_texts(ctx, cmd, args, cwds):
+        for script in _named_script_texts(ctx, cmd, args, cwds, plain):
             reason = _private_code_reason(ctx, script, cwds)
             if reason:
                 return reason, cwds, interpreter
