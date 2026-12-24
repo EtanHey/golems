@@ -58,7 +58,9 @@ describe("Tracker", () => {
 
   test("child tracker run leaves no Bun cache in the repo", () => {
     // Preload a cacheable (>4 KB) coach module to exercise Bun's cache writer.
-    const child = Bun.spawnSync([...testBun, 'test', '--preload', join(import.meta.dir, '../schedule-engine.ts'), import.meta.path,
+    // `test` right after the binary: with flags first, bun runs the package's `test` script instead.
+    const [bunBinary, ...bunFlags] = testBun;
+    const child = Bun.spawnSync([bunBinary, 'test', ...bunFlags, '--preload', join(import.meta.dir, '../schedule-engine.ts'), import.meta.path,
       '--test-name-pattern', 'returns empty summary|formats summary text'], {
       env: { ...process.env }, stdout: 'pipe', stderr: 'pipe',
     });
