@@ -53,7 +53,7 @@ except ImportError:
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
-         'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app')
+         'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
 RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy'}
 RECEIPT_KINDS = {'verified-archive', 'archive-work-copy'}
@@ -117,6 +117,30 @@ BUILD_OUTPUT_NAMES = frozenset(
 # goes as one row; a folder directly inside it goes as build-output when it is a proven SwiftPM build folder. The
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
+# model-graph: how a state graph that TLC (the TLA+ model checker) dumped begins. From the tlaplus repository,
+# tlatools/org.lamport.tlatools/src/tlc2: util/DotStateWriter.java writes the header in its constructor and an initial
+# state in writeState(TLCState): the fingerprint (a Java long), then the state's text through states2dot, which doubles
+# each backslash, escapes each quote and writes a newline as \n. tool/liveness/DotLivenessStateWriter.java writes the
+# <name>_liveness.dot beside it: the same header without 'strict', and "<fingerprint>.<tableau index>", which it
+# repeats after the text. The text is tool/TLCStateMut.java's toString: '/\ variable = value' lines. A model with one
+# variable gets no '/\' there, so its graph stays unproven.
+GRAPH_STATE = rb'/\\\\ [A-Za-z0-9_]+ = (?:[^"\\\n]|\\.)*'
+GRAPH_HEADER = (rb'digraph DiskGraph \{\nnode \[shape=box,style=rounded\]\n(?:edge \[colorscheme="paired12"\]\n)?'
+                rb'nodesep=0\.35;\nsubgraph cluster_graph \{\ncolor="white";\n')
+# The .json is that graph as a script saves it with json.dumps: {"nodes": {fingerprint: text}, "edges": [[from, to]]}.
+# Its start and its end are both checked. A plain list of states is not a graph: a failed check's trace looks the same.
+# Anyone can save that JSON shape, so its name must say graph too (validate_entry). Any .dot name is right: whoever runs
+# TLC picks it (-dump dot <name>; TLC.java getDumpFile only adds .dot), and the header is one only TLC's writers use.
+GRAPH_HEADS = {
+    '.dot': re.compile(rb'(?:strict ' + GRAPH_HEADER + rb'-?[0-9]{1,19} \[label="' + GRAPH_STATE
+                       + rb'",style = filled\]\n|' + GRAPH_HEADER + rb'"(-?[0-9]{1,19}\.[0-9]+)" \[style = filled\] '
+                       rb'\[label="' + GRAPH_STATE + rb'\n#\1#"\]\n)'),
+    '.json': re.compile(rb'\{"nodes": \{"-?[0-9]{1,19}": "' + GRAPH_STATE
+                        + rb'"(?:, "-?[0-9]{1,19}": "/|\}, "edges": \[\[")'),
+}
+GRAPH_JSON_END = re.compile(rb'\["-?[0-9]{1,19}", "-?[0-9]{1,19}"\]\]\}\Z')
+# The part of a graph that is read: its start, up to the end of the first state, and the last edge of a .json.
+MAX_GRAPH_HEAD, GRAPH_TAIL = 1024 * 1024, 128
 # The native build system's products folder is Triple.platformBuildPathComponent, on Darwin the triple without its
 # OS version (swift-package-manager Sources/SPMBuildCore/Triple+Extensions.swift), as in the real native builds on
 # the M4: arm64-apple-macosx/{debug,release}. Closed list, the two Mac architectures, exact names only.
@@ -1156,6 +1180,11 @@ def validate_entry(entry, home):
                                                                                             target.parent.name):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
                       f'folder directly inside {NOINDEX}')
+    if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
+        raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
+    if kind == 'model-graph' and target.suffix == '.json' and not (
+            target.name == 'graph.json' or target.name.endswith('-graph.json')):
+        raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
     if kind == 'hub-model':
@@ -1360,20 +1389,22 @@ def open_parent(target, *, mount_root=None):
 
 
 def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False,
-               work_copy=False, moved_aside=False):
+               work_copy=False, moved_aside=False, graph=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds. work_copy judges no name here: every file in it is
     proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
     came from, and its signature says what it is (inspect_moved_aside)."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled or raw or work_copy else None)
+    own_volume = archive_file or scratch or ruled or raw or work_copy or graph
+    parent_fd = open_parent(target, mount_root=home if own_volume else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        is_file = archive_file or raw or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
-        file_kind = 'drive-verified-raw' if raw else 'archive-work-copy' if work_copy else 'verified-archive'
+        is_file = archive_file or raw or graph or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
+        file_kind = ('drive-verified-raw' if raw else 'archive-work-copy' if work_copy else
+                     'model-graph' if graph else 'verified-archive')
         if is_file:
             if not stat.S_ISREG(info.st_mode):
                 raise Refused(f'{file_kind}: expected one regular file')
@@ -1386,13 +1417,14 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
     except BaseException:
         os.close(parent_fd)
         raise
-    bound = Bound(target, parent_fd, root_fd, os.fstat(root_fd))
+    bound = Bound(target, parent_fd, root_fd, info)
     try:
+        bound.info = os.fstat(root_fd)  # in the try: an error here must close both fds too
         if not os.path.samestat(info, bound.info):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        if (ruled or raw or work_copy) and bound.info.st_uid != os.getuid():
+        if (ruled or raw or work_copy or graph) and bound.info.st_uid != os.getuid():
             kind = 'ruled-folder' if ruled else file_kind
             raise Refused(f'{kind}: other owner (.)')
         if is_file:
@@ -3909,6 +3941,57 @@ def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
         yield bound, digest, ruling
 
 
+# ---------------------------------------------------------------- model-graph: a state graph TLC wrote
+
+def graph_place(target):
+    """The file is below .build.noindex at the top of the nearest checkout, which ignores it, and no checkout around it
+    tracks it."""
+    try:
+        top, tracked = tracked_inside(target)
+        if top is None or target.relative_to(top).parts[0] != NOINDEX:
+            raise Refused(f'the file is not below {NOINDEX} at the top of a Git checkout')
+        if tracked:
+            raise Refused('Git tracks this file')
+        # ./ for the same reason as in decide_build_output
+        if ask_git(top, 'check-ignore', '-q', '--', f'./{target.relative_to(top).as_posix()}', codes=(0, 1)).returncode:
+            raise Refused('Git does not ignore this file')
+    except Refused as error:
+        raise Refused(f'model-graph: {error}') from None
+
+
+def graph_content(bound):
+    """The file starts as TLC's graph does, and a .json also ends as one. Reads a bounded part, never the whole."""
+    suffix = bound.target.suffix
+    if not GRAPH_HEADS[suffix].match(os.pread(bound.root_fd, MAX_GRAPH_HEAD, 0)):
+        raise Refused(f'model-graph: the file does not start like a state graph TLC wrote ({suffix})')
+    if suffix == '.json' and not GRAPH_JSON_END.search(
+            os.pread(bound.root_fd, GRAPH_TAIL, max(0, bound.info.st_size - GRAPH_TAIL))):
+        raise Refused('model-graph: the file does not end like a saved state graph (.json)')
+
+
+@contextmanager
+def proven_graph(entry, home, *, plan=None, idents=None, index=None):
+    """Like verified_raw: prove the content and close our own file, ask Git, run lsof last of the slow checks, then bind
+    the file again and compare its identity at once."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, graph=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        identity = file_identity(bound.info)
+        digest = sha256_bytes(canonical_json(identity))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest):
+            raise Refused('model-graph: file changed since preview')
+        graph_content(bound)
+    graph_place(target)
+    check_lsof(['--', str(target)])
+    with check_path(target, home, graph=True) as bound:
+        confirm_root(bound)
+        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+        if file_identity(bound.info) != identity or file_identity(now) != identity:
+            raise Refused('model-graph: file changed during verification')
+        yield bound, digest
+
+
 # ---------------------------------------------------------------- archive-work-copy
 # What an archive job leaves behind: the stage it packed, the pack files, and the download it fetched back to
 # check, with the tree extracted from it. The receipts are the ones verified-archive reads. Every byte removed is
@@ -4645,6 +4728,11 @@ def evaluate(entries, home, releases, drive_host=None):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
                                   root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
                 continue
+            if entry['kind'] == 'model-graph':
+                with proven_graph(entry, home, idents=idents, index=index) as (bound, digest):
+                    result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, root=bound.root_id(),
+                                  verdict='ELIGIBLE', why='all checks passed')
+                continue
             if entry['kind'] == 'archive-work-copy':
                 with proven_work_copy(entry, home, drive, idents=idents, index=index) as (
                         bound, size, digest, ruling, ids, lifted, copy):
@@ -4908,6 +4996,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     file only while it still matches unlink_keys, the stat its content proof read during this apply."""
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'model-graph':
+        with proven_graph(entry, home, plan=plan) as (bound, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'archive-work-copy':
@@ -5910,7 +6002,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
-                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app')
+                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
+                                           'model-graph')
                             and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
