@@ -16,7 +16,7 @@ or wants durable insights/takeaways from a video instead of QA findings.
 
 ## Execution Contract
 
-All modes use visible T3 delegate_task readers pinned through claude.subagent.cheap,
+All modes use visible T3 delegate_task readers pinned per SKILL.md § Execution routing (Gathering),
 with t3_thread_send_attachments handing over admitted image bytes. See
 [the reader contract](../references/t3-image-reader.md). No-dispatch qa-video-runner
 or video-gems seats return NEEDS_READERS to their parent with complete ordered

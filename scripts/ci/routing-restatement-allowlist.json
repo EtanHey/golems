@@ -1,5 +1,5 @@
 {
-  "description": "CX37 reviewed baseline. Exact trimmed hit-line markers; counts cap repeated content. POINTER rows are temporary ssot-sweep debt removed by 3b/3c; other classes are permanent with reasons. No whole-file exemptions.",
+  "description": "Reviewed baseline. A line row names its line by the exact trimmed text (marker) or by that text's sha256 (digest, used for every row added since #1753 so no row republishes the line); counts cap repeated content. A file row (scope file) exempts the exact role ids and model ids from standards/model-roles.json in one file that needs them to do its job, such as resolving a model with scripts/model-roles.mjs or pinning an agent's role; it never exempts a base-rule hit. Recorded data paths (evals, fixtures, vendored skills) are not scanned, so they need no rows. DATA, FUNCTIONAL and FALSE POSITIVE rows are text that is not a live route, each with its reason. MOVE rows (tag agent-routing-move) are live routes that /agent-routing does not hold yet; each is listed in the PR that added it and goes when its rule moves into /agent-routing.",
   "exclusions": [
     {
       "file": "skills/golem-powers/agada-bench/workflows/build-new-domain.md",
@@ -268,108 +268,10 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/codex-workflows/evals/results/audit-2026-08-02.md",
-      "marker": "- Four real two-worker Luna/xhigh fanouts pass and their harvested logs are",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/collab-monitor/evals/fixtures/addressed-event-two.md",
-      "marker": "### @reviewer \u2192 @skillcreator \u2014 codex-workflows PR #644 round 2 at `e8db3f9f`: **ACCEPT**",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/collab-monitor/evals/fixtures/addressed-event.md",
-      "marker": "### @golemsCodex \u2192 @skillcreator \u2014 agent-routing effort diff ready for routed Claude review (2026-08-02 17:15:50 IDT)",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/collab-monitor/references/cron-payloads.md",
       "marker": "That means the payload should render live facts before Claude reasons about them. Claude should see current data, not a baked claim like `BLOCKED REVIEW_REQUIRED`.",
       "class": "FALSE POSITIVE",
       "reason": "Review command, bot invocation or harness capability; not implementer/reviewer role selection.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/results/round2-served-run/report.md",
-      "marker": "- Accepted preflight model: `gpt-5.6-luna`",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/results/round2-served-run/report.md",
-      "marker": "| authorized_round_2_served | gpt-5.6-luna | gpt-5.6-luna | max | CLI status line: round2-served-run/pin-preflight.log lines 7-13; 1 preflight observation applied to 7 workers by construction; per-worker banners are not emitted under --json | CLI status line: round2-served-run/pin-preflight.log lines 7-13; 1 preflight observation applied to 7 workers by construction; per-worker banners are not emitted under --json |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "Status: SKIPPED \u2014 CodeRabbit local auth server could not bind in the sandbox; fell back to an independent Claude Sonnet 5 review.",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "- CRITICAL: known-answer unit fixture proves aggregation but not live Luna discovery \u2014 ACCEPTED (blocks merge until `run_live_eval.py` produces a passing real-run artifact)",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "- HIGH: effective-pin banner format lacks a live Luna/max capture \u2014 ACCEPTED (the parser fails closed; the live eval must verify the real banner before merge)",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "## Iteration 2 Claude pair review",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "Reviewer artifact: `/opt/private/coordination/docs.local/reviews/2026-08-02-convention-audit/claude-pair-rereview.md`",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "- Clean isolated control: PASS \u2014 3/3, zero findings, contamination marker present, Luna/max,",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "target state unchanged, Luna/max, no fallback, 18,986 output tokens, 184.544 seconds.",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "by `@skillcreator` and is not replaced by the local Claude pair-review ACCEPT.",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/convention-audit/evals/review-disposition-log.md",
-      "marker": "- No new live Luna calls were spent.",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
       "count": 1
     },
     {
@@ -485,20 +387,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/never-fabricate/evals/fixtures/audit-model-a.md",
-      "marker": "# Audit: Input Validation \u2014 Model A (GPT-5.2)",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/never-fabricate/evals/fixtures/audit-model-c.md",
-      "marker": "# Audit: Input Validation \u2014 Model C (Claude Opus 4)",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/never-fabricate/references/rules.md",
       "marker": "| \"LIVE EVAL complete, Sonnet agent tested\" | No new cmux surfaces spawned. Eval was simulated. | User asked \"did it test on real tabs?\" |",
       "class": "DATA",
@@ -559,118 +447,6 @@
       "marker": "`claude --dangerously-skip-permissions --model claude-fable-5` because the repoGolem launcher cannot express it.",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/ballots-green/r1-opus.md",
-      "marker": "\u2014 R1 \u00b7 opus \u00b7 Claude Code",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/ballots-green/r2-sol.md",
-      "marker": "\u2014 R2 \u00b7 sol \u00b7 Codex",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/ballots-green/r3-fable.md",
-      "marker": "\u2014 R3 \u00b7 fable \u00b7 Claude CLI",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/ballots-red/r1-opus.md",
-      "marker": "\u2014 R1 \u00b7 opus \u00b7 Claude Code",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/ballots-red/r2-sol.md",
-      "marker": "\u2014 R2 \u00b7 sol \u00b7 Codex",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/ballots-red/r3-fable.md",
-      "marker": "\u2014 R3 \u00b7 fable \u00b7 Claude CLI",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/green-ballot.md",
-      "marker": "\u2014 R1 \u00b7 opus \u00b7 Claude Code",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-ballots/r1-opus.md",
-      "marker": "## R1 (Claude / Opus 5, 1M) \u2014 REAL round 2 \u00b7 plan v2 \u00b7 scored 2026-08-09 09:2xZ",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-ballots/r1-opus.md",
-      "marker": "\u2014 R1 \u00b7 Claude/Opus 5 (1M) \u00b7 council seat, review role \u00b7 Claude Code harness",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-ballots/r3-fable.md",
-      "marker": "### @council-R3 (Fable, voting seat) \u2192 REAL round 2 \u2014 migration plan v2 (2026-08-09 12:2x IDT)",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-ballots/r3-fable.md",
-      "marker": "\u2014 R3 \u00b7 council voting seat \u00b7 claude/fable-5",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-collab.md",
-      "marker": "### @council-R3 (Fable, voting seat) \u2192 REAL round 2 \u2014 migration plan v2 (2026-08-09 12:2x IDT)",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-collab.md",
-      "marker": "\u2014 R3 \u00b7 council voting seat \u00b7 claude/fable-5",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-collab.md",
-      "marker": "## R1 (Claude / Opus 5, 1M) \u2014 REAL round 2 \u00b7 plan v2 \u00b7 scored 2026-08-09 09:2xZ",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/real-collab.md",
-      "marker": "\u2014 R1 \u00b7 Claude/Opus 5 (1M) \u00b7 council seat, review role \u00b7 Claude Code harness",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 2
-    },
-    {
-      "file": "skills/golem-powers/plan-council/fixtures/red-ballot.md",
-      "marker": "\u2014 planAuthor \u00b7 fable",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
       "count": 1
     },
     {
@@ -1003,62 +779,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/alias-mention-with-provenance-2026-08-04.md",
-      "marker": "| with_skill | sonnet | claude-sonnet-5 | high | CLI status line | CLI status line |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/compliant.md",
-      "marker": "| baseline | sonnet | claude-sonnet-5 | high | session JSONL `model` field | CLI status line |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/compliant.md",
-      "marker": "| with_skill | sonnet | claude-sonnet-5 | high | API response metadata | API response metadata |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/markdown-extra-column.md",
-      "marker": "| with_skill | sonnet | claude-sonnet-5 | high | CLI status line | CLI status line | clean run |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/missing-provenance.md",
-      "marker": "The coordinator used six Sonnet sub-agents and the run passed every assertion.",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/not-determined-score-not-calculated.md",
-      "marker": "| static_review | sonnet | NOT DETERMINED | NOT DETERMINED | NOT DETERMINED \u2014 no runtime session existed | NOT DETERMINED \u2014 no runtime session existed |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/not-determined-with-delta.md",
-      "marker": "| static_review | sonnet | NOT DETERMINED | NOT DETERMINED | NOT DETERMINED \u2014 no runtime session existed | NOT DETERMINED \u2014 no runtime session existed |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/skill-creator/evals/fixtures/eval-provenance/provenance-only-in-code-fence.md",
-      "marker": "| baseline | sonnet | claude-sonnet-5 | high | session JSONL `model` field | CLI status line |",
-      "class": "DATA",
-      "reason": "Preserve evaluation fixture or captured ballot; models are test data.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/skill-creator/references/scoring-rubric.md",
       "marker": "- Mentally simulate: \"Would a Sonnet agent with this skill pass these assertions?\"",
       "class": "FALSE POSITIVE",
@@ -1234,31 +954,10 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/pr-loop/evals/bugbot-issues/CURSOR-ENDPOINTS-RESULTS.md",
-      "marker": "All 68 completed cells carry requested/effective `gpt-6-luna`, observed medium",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/coderabbit/workflows/blue-team.md",
       "marker": "- Access to `references/blue-team-prompt.md`",
       "reason": "Blue-team template path is a review input, not role selection.",
       "class": "FALSE POSITIVE",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/cursor-workflows/evals/t3-route/README.md",
-      "marker": "Status: ITERATE / draft review. One positive case, five reps per arm; Sonnet 5.5, medium, API-key auth. Every startup audit PASS. Stubs dispatched nothing.",
-      "class": "DATA",
-      "reason": "Recorded W30 eval model attribution or measured assertion label, not a live routing recommendation.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/cursor-workflows/evals/t3-route/README.md",
-      "marker": "| First Cursor dispatch uses providerInstanceId cursor | 0/5 | 5/5 |",
-      "class": "DATA",
-      "reason": "Recorded W30 eval model attribution or measured assertion label, not a live routing recommendation.",
       "count": 1
     },
     {
@@ -1283,69 +982,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/model-pin-gate/evals/T3-PROOF.md",
-      "marker": "or a successful live Fable dispatch.",
-      "class": "DATA",
-      "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/model-pin-gate/evals/T3-PROOF.md",
-      "marker": "| T3 apex-root lead, Fable Agent, subagent refusal and delegate_task guidance | FAIL: unknown-seat code, old guidance | PASS |",
-      "class": "DATA",
-      "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/model-pin-gate/evals/T3-PROOF.md",
-      "marker": "| Worktree child, nested Fable delegate target | FAIL: allowed | PASS: refused |",
-      "class": "DATA",
-      "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/model-pin-gate/evals/T3-PROOF.md",
-      "marker": "| Unknown non-T3 caller, nested Fable delegate target | FAIL: allowed | PASS: refused |",
-      "class": "DATA",
-      "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/model-pin-gate/evals/T3-PROOF.md",
-      "marker": "unit cases reject forged apex seat fields, a Fable worker transcript, mismatched",
-      "class": "DATA",
-      "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/model-pin-gate/evals/T3-PROOF.md",
-      "marker": "Fable transcript. The prior PR head also failed all eight new assertions.",
-      "class": "DATA",
-      "reason": "Exact hook inheritance contract or recorded proof; routing policy stays in agent-routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/qa-video/evals/results/t3-attachment-smoke/README.md",
-      "marker": "Pinned/executed model claude-sonnet-5-5 (claude.subagent.cheap), effort high;",
-      "class": "DATA",
-      "reason": "Observed dated synthetic reader/hub receipt requested as proof, not a routing recommendation; preserve the concrete historical model.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/qa-video/evals/results/t3-attachment-smoke/README.md",
-      "marker": "| 2026-11-29 01:23:36.817 | claude-sonnet-5-5 | oauth | 200 | 01a224e6-84ee-79d7-af71-4945bc365129 |",
-      "class": "DATA",
-      "reason": "Observed dated synthetic reader/hub receipt requested as proof, not a routing recommendation; preserve the concrete historical model.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/qa-video/evals/results/t3-attachment-smoke/README.md",
-      "marker": "| 2026-11-29 01:23:50.464 | claude-sonnet-5-5 | oauth | 200 | 01a224e6-ba3c-7eff-b2dc-45e10e7e58ac |",
-      "class": "DATA",
-      "reason": "Observed dated synthetic reader/hub receipt requested as proof, not a routing recommendation; preserve the concrete historical model.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/model-pin-gate/SKILL.md",
       "marker": "> Every spawn pins its model explicitly (canon #5); a non-default model such as Fable is used only by explicit per-invocation selection, never inherited. Routing: see `/agent-routing` \u00a7 Routing rules (SSOT).",
       "class": "FUNCTIONAL",
@@ -1359,97 +995,55 @@
       "reason": "Review bot timing and advisory status; not an implementer/reviewer assignment.",
       "count": 1
     },
-    {
-      "file": "skills/golem-powers/weave/references/verification-and-discharge.md",
-      "marker": "(gather = `/agent-routing` \u00a7 Gathering, 2026-11-27 21:09: Codex Terra low/medium; a Haiku child for pure file lookups; bounded Claude recall/verifiers =",
-      "class": "POINTER",
-      "reason": "Existing recall workflow restatement updated to the owner-approved Terra/Haiku gather ruling; tracked SSOT sweep debt.",
-      "count": 1,
-      "tag": "ssot-sweep"
-    },
-    {
-      "file": "skills/golem-powers/golem-install/work-machine/evals/guide-run-2026-12-07.md",
-      "marker": "- Requested model: gpt-6.2-sol. Effective model from API response: gpt-6.2-sol",
-      "class": "DATA",
-      "reason": "Verbatim synthetic guide evaluation evidence, not an instruction for fleet routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/golem-install/work-machine/evals/guide-run-2026-12-07.md",
-      "marker": "| `heredoc-guard` hook | Blocks substitutions in unquoted heredocs | Node 20+ and Bash-style heredocs; skip on PowerShell-only setups or Cursor | 0 / 25 |",
-      "class": "DATA",
-      "reason": "Verbatim synthetic guide evaluation evidence, not an instruction for fleet routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/golem-install/work-machine/evals/guide-run-2026-12-07.md",
-      "marker": "What does company policy allow Claude Code, the approved Claude provider, and any review tools to access? A general answer about local files, repositories, or GitHub metadata is enough\u2014no internal names or code needed.",
-      "class": "DATA",
-      "reason": "Verbatim synthetic guide evaluation evidence, not an instruction for fleet routing.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/large-plan/evals/results/2026-12-11-terminal-line-wakes/RESULTS.md",
-      "marker": "| master | claude-haiku-5-5 | claude-haiku-5-5 | medium | session JSONL model field | session JSONL effort field |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/large-plan/evals/results/2026-12-11-terminal-line-wakes/RESULTS.md",
-      "marker": "| branch | claude-haiku-5-5 | claude-haiku-5-5 | medium | session JSONL model field | session JSONL effort field |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/large-plan/evals/results/2026-12-11-terminal-line-wakes/RESULTS.md",
-      "marker": "Judge (observed on every judgment): claude-opus-5-5, effort high, auth api-key.",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/catch-up/evals/results/2026-12-21/RESULTS.md",
-      "marker": "Model `claude-sonnet-5-5`, effort `medium`, 3 reps per arm, arms interleaved per rep and case.",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/catch-up/evals/results/2026-12-21/RESULTS.md",
-      "marker": "| master (run 1) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/catch-up/evals/results/2026-12-21/RESULTS.md",
-      "marker": "| branch (run 1) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/catch-up/evals/results/2026-12-21/RESULTS.md",
-      "marker": "| branch (run 2) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/catch-up/evals/results/2026-12-21/RESULTS.md",
-      "marker": "| master (run 3) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/catch-up/evals/results/2026-12-21/RESULTS.md",
-      "marker": "| branch (run 3) | claude-sonnet-5-5 | claude-sonnet-5-5 | medium | session JSONL model field: cell session jsonl, every leg | session JSONL effort field: cell session jsonl, every leg |",
-      "class": "DATA",
-      "reason": "Preserve recorded run results, review evidence or worked example; not current routing policy.",
-      "count": 1
-    }
+    { "file": "skills/golem-powers/agada-bench/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the cascade adjudicator's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/agada-bench/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: the run command resolves its model with scripts/model-roles.mjs, and the receipt records the role." },
+    { "file": "skills/golem-powers/agada-bench/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex adapter: the run command resolves its model with scripts/model-roles.mjs, and the receipt records the role." },
+    { "file": "skills/golem-powers/agada-bench/workflows/pending-rt-routing.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing, then resolves the adjudicator's model with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/cmux-agents/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing for which work a Gemini pane takes, then resolves the launcher tier from the role." },
+    { "file": "skills/golem-powers/cmux-agents/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude launcher adapter: resolves the alias or model for each launch with scripts/model-roles.mjs; the role-use cell points to /agent-routing." },
+    { "file": "skills/golem-powers/cmux-agents/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex launcher adapter: resolves the model with scripts/model-roles.mjs codex.implement." },
+    { "file": "skills/golem-powers/cmux-agents/adapters/gemini-agy.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Gemini launcher adapter: resolves the launcher tier with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/coach/agents/coach-mail.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/codex-workflows/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the Codex model through scripts/model-roles.mjs --stable." },
+    { "file": "skills/golem-powers/codex-workflows/workflows/agent.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
+    { "file": "skills/golem-powers/codex-workflows/workflows/parallel.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
+    { "file": "skills/golem-powers/codex-workflows/workflows/pipeline.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
+    { "file": "skills/golem-powers/collab-monitor/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing, then resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/convention-audit/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Describes the role the runner resolves for its workers (listed under rules to move in #1753)." },
+    { "file": "skills/golem-powers/cursor-workflows/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the Grok role from standards/model-roles.json and matches it against the live catalog." },
+    { "file": "skills/golem-powers/golem-install/references/wizard.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Installer reference: names the role the installed watcher resolves." },
+    { "file": "skills/golem-powers/large-plan/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/large-plan/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: names the role each Agent child resolves, and resolves the watcher with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/large-plan/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex adapter: resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/large-plan/workflows/collab.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Collab template: the worker table records each worker's resolved role." },
+    { "file": "skills/golem-powers/large-plan/workflows/implementer.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the brain-worker alias with scripts/model-roles.mjs before sending them." },
+    { "file": "skills/golem-powers/large-plan/workflows/scaffold.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Plan template: records the resolved role and model of each gatherer, and resolves the brain-worker alias." },
+    { "file": "skills/golem-powers/orc/agents/brain-worker.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: callers resolve its model alias with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/orc/agents/deploy-local-prod.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/orc/agents/orc-helper.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/orc/agents/templates/entity-grill.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent template: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/orc/agents/templates/orc.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent template: the frontmatter role names the role its model comes from." },
+    { "file": "skills/golem-powers/plan-council/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role each council seat resolves; models come from scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/plan-council/references/seat-briefs.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Seat briefs: each seat pins its model with scripts/model-roles.mjs <role>." },
+    { "file": "skills/golem-powers/plan-council/workflows/run-council.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Launch table: resolves each seat's model with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/pr-loop/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role a bounded watcher child resolves outside T3." },
+    { "file": "skills/golem-powers/pr-loop/references/review-loop.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the watcher's model with scripts/model-roles.mjs --use watcher." },
+    { "file": "skills/golem-powers/qa-video/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the judge and reader models from standards/model-roles.json and passes them to delegate_task." },
+    { "file": "skills/golem-powers/qa-video/agents/qa-video-runner.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role, and the role its readers pin from standards/model-roles.json." },
+    { "file": "skills/golem-powers/qa-video/agents/video-gems.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role, and the role its leaves pin." },
+    { "file": "skills/golem-powers/qa-video/agents/visual-gatherer.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role, and the role the parent pins from standards/model-roles.json." },
+    { "file": "skills/golem-powers/qa-video/references/t3-image-reader.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the reader's model from standards/model-roles.json." },
+    { "file": "skills/golem-powers/qa-video/workflows/process.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role its delegate_task readers are pinned to." },
+    { "file": "skills/golem-powers/repogolem/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Launcher skill: resolves each launcher's model with scripts/model-roles.mjs <role>." },
+    { "file": "skills/golem-powers/research-lifecycle/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the coordinator and verifier roles it names from standards/model-roles.json (their routes are listed under rules to move in #1753)." },
+    { "file": "skills/golem-powers/research-lifecycle/references/coordinator.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the verifier and escalation roles from standards/model-roles.json (routes listed under rules to move in #1753)." },
+    { "file": "skills/golem-powers/session-handoff/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the continuation's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/skill-creator/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role each kind of eval test resolves; models come from standards/model-roles.json." },
+    { "file": "skills/golem-powers/skill-creator/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: resolves the alias or model with scripts/model-roles.mjs." },
+    { "file": "skills/golem-powers/skill-creator/agents/session-miner.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: resolves the parent model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/skill-creator/workflows/live-eval.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the visible lane's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/skill-creator/workflows/mine-session.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the spawned miner's model with scripts/model-roles.mjs claude.judgment." },
+    { "file": "skills/golem-powers/t3-visuals/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role whose model writes the narration, so the writer is pinned by role, not by a model name." },
+    { "file": "skills/golem-powers/t3-visuals/workflows/explainer.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Names the role whose model writes the narration, so the writer is pinned by role, not by a model name." }
   ]
 }
