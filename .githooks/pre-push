@@ -8,6 +8,8 @@ if command -v git >/dev/null; then unset $(git rev-parse --local-env-vars); fi
 # heavy-suite consumes stdin to recognize delete-only pushes; preserve all refs for the ratchet.
 GOLEMS_PREPUSH_UPDATES="$(cat)"
 export GOLEMS_PREPUSH_UPDATES
+# Before any wait: a push that needs packages this checkout lacks stops here and names the fix.
+node scripts/ci/prepush-packages.mjs --push >&2
 HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
 suite=(bash -c 'node scripts/ratchet/pre-push.mjs --ci && bash scripts/ci/prepush-touched.sh <<< "$GOLEMS_PREPUSH_UPDATES"')
 if [ -f "$HS" ] && command -v python3 >/dev/null; then

@@ -57,6 +57,8 @@ case "$NODE" in /*) ;; *) die "no absolute node on PATH" ;; esac
 [ -x "$NODE" ] || die "node is not executable: $NODE"
 export PATH="$(dirname "$NODE"):$PATH"
 NODE_VERSION="$("$NODE" --version)" || die "cannot read node version: $NODE"
+# Same packages check as .githooks/pre-push. A batch checkout is made and removed by its caller.
+[ -n "$BATCH_TIP" ] || "$NODE" "$HERE/../ci/prepush-packages.mjs" --missing local-run >&2 || exit 2
 
 read -r HEAD BRANCH STATE BASE < <(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state,baseRefOid -q '"\(.headRefOid) \(.headRefName) \(.state) \(.baseRefOid)"')
 [ "$STATE" = "OPEN" ] || die "PR #$PR is $STATE; the lease probe needs an open PR"
