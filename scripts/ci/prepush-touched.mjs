@@ -68,7 +68,8 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
 }
 const listedSuites = [];
 const suite = (command, patternSelected = false, direct = true) => {
-  listedSuites.push({ command, path: command.find(p => /^(scripts|skills)\//.test(p)), patternSelected, direct });
+  const path = command.find(p => /^(?:\.\/)?(scripts|skills|packages)\//.test(p))?.replace(/^\.\//, '');
+  listedSuites.push({ command, path, patternSelected, direct });
 };
 function executeSuites() {
   const raw = process.env.GOLEMS_PREPUSH_BUDGET_SECONDS ?? '180';
@@ -168,7 +169,7 @@ async function main() {
         ranges.push([/^0+$/.test(remote) ? git('merge-base', 'origin/master', head) : remote, head]);
       }
     } else {
-      // The existing package-suite queue consumes stdin. Retest the branch range.
+      // A manual invocation without refs checks the branch range.
       console.error('prepush-touched: no ref input; checking merge-base(origin/master, HEAD)..HEAD');
       ranges.push([git('merge-base', 'origin/master', 'HEAD'), 'HEAD']);
     }
@@ -253,13 +254,6 @@ async function main() {
     inventory.push({ command: [python, '-m', 'pytest', path, '-q'], path, patternSelected: true });
   for (const path of walk('scripts').filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
     inventory.push({ command: [python, path], path });
-  // Include new test files before the CI inventory learns their name.
-  for (const path of changed) {
-    if (/^scripts\/.*\.test\.mjs$/.test(path) && existsSync(path) && !inventory.some(s => s.path === path)) {
-      const usesBun = /\bfrom\s*(['"])bun:test\1/.test(readFileSync(path, 'utf8'));
-      inventory.push({ command: usesBun ? ['bun', 'test', `./${path}`] : ['node', '--test', path], path });
-    }
-  }
   const manifest = JSON.parse(readFileSync('scripts/ci/bats-suites.json', 'utf8'));
   const bats = manifest.run.map(name => `scripts/tests/${name}`);
   const texts = new Map();
@@ -271,6 +265,95 @@ async function main() {
   const references = (suite, path) => suite === path || suite.startsWith(path + '/') ||
     text(suite).includes(path) || text(suite).includes(basename(path));
   const relevant = [...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/'));
+  const packages = [...changed].filter(p => p.startsWith('packages/'));
+  const testFile = /[._-](test|spec)\.[cm]?[jt]sx?$|\/(?:test_[^/]+|[^/]+_test)\.py$/;
+  const stem = p => p.replace(/\.[cm]?[jt]sx?$/, '');
+  const tracked = packages.length || relevant.length
+    ? git('ls-files', '-z', '--', 'packages', 'scripts').split('\0') : [];
+  const workspaces = new Map();
+  for (const path of tracked.filter(p => /^packages\/[^/]+\/package\.json$/.test(p))) {
+    if (!packages.length || !existsSync(path)) continue;
+    const manifest = JSON.parse(text(path));
+    if (manifest.name) workspaces.set(manifest.name, { dir: dirname(path), manifest });
+  }
+  function exportPaths(value) {
+    if (typeof value === 'string') return [value];
+    return Object.values(value || {}).flatMap(exportPaths);
+  }
+  function targets({ dir, manifest }, key) {
+    const map = manifest.exports;
+    let entry = map?.[key], capture;
+    if (key === '.' && !Object.keys(map || {}).some(k => k.startsWith('.'))) {
+      entry = map ?? manifest.main ?? './index.js';
+    } else if (entry === undefined && map) {
+      const patterns = Object.keys(map).filter(k => k.includes('*'))
+        .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length);
+      for (const pattern of patterns) {
+        const [prefix, suffix] = pattern.split('*');
+        if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+        entry = map[pattern];
+        capture = key.slice(prefix.length, key.length - suffix.length);
+        break;
+      }
+    }
+    return exportPaths(entry).map(p => join(dir, capture === undefined ? p : p.replaceAll('*', () => capture)));
+  }
+  const imports = source => [...source.matchAll(/\b(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"]([^'"]+)['"]/g)]
+    .map(m => m[1]);
+  const pointsTo = (target, file) => stem(target) === stem(file) || stem(target) + '/index' === stem(file);
+  function workspaceMatch(test, file) {
+    for (const spec of imports(text(test))) {
+      const name = spec.split('/').slice(0, spec.startsWith('@') ? 2 : 1).join('/');
+      const pkg = workspaces.get(name);
+      if (!pkg || !file.startsWith(pkg.dir + '/')) continue;
+      const paths = targets(pkg, '.' + spec.slice(name.length));
+      // Unknown exports can still consume the changed module. Keep the test.
+      if (!paths.some(existsSync)) return true;
+      for (const path of paths) {
+        if (pointsTo(path, file)) return true;
+        if (spec !== name || !existsSync(path)) continue;
+        for (const ref of imports(text(path))) {
+          if (ref.startsWith('.') && pointsTo(join(dirname(path), ref), file)) return true;
+          if (ref.startsWith(name + '/') && targets(pkg, '.' + ref.slice(name.length)).some(p => pointsTo(p, file))) return true;
+        }
+      }
+    }
+    return false;
+  }
+  const owns = (test, file) => {
+    if (workspaceMatch(test, file)) return true;
+    if (test.split('/')[1] !== file.split('/')[1]) return false;
+    if (test.endsWith('.py')) return text(test).includes(basename(file));
+    if (stem(test).replace(/[._-](test|spec)$/, '').replace('/__tests__/', '/') === stem(file)) return true;
+    for (const [, spec] of text(test).matchAll(/['"](\.\.?\/[^'"\n]+)['"]/g)) {
+      const target = stem(join(dirname(test), spec));
+      if (target === stem(file) || target + '/index' === stem(file)) return true;
+    }
+    return text(test).includes(file);
+  };
+  // Keep existing workflow commands. Discover additional tests from tracked files only.
+  const known = new Set(inventory.map(s => s.path));
+  const candidates = tracked.filter(p => testFile.test(p) && !known.has(p) && existsSync(p));
+  const extra = new Set(candidates.filter(p => changed.has(p)));
+  const unmatched = file => console.error('prepush-touched: WARNING no local test found for ' + file + '; GitHub runs the full suite');
+  for (const file of packages) {
+    const matches = candidates.filter(test => test.startsWith('packages/') && owns(test, file));
+    if (!matches.length && !testFile.test(file)) unmatched(file);
+    for (const test of matches) extra.add(test);
+  }
+  const cap = 10;
+  const named = candidates.filter(p => !extra.has(p) && relevant.some(file => text(p).includes(file)));
+  if (named.length) console.error('prepush-touched: additional script references (cap ' + cap + '): ' +
+    Math.min(cap, named.length) + ' of ' + named.length + ' local' + (named.length > cap ? ', remainder on GitHub' : ''));
+  for (const path of named.slice(0, cap)) extra.add(path);
+  for (const path of extra) {
+    if (path.endsWith('.py')) {
+      suite([python, '-m', 'pytest', path, '-q']);
+      continue;
+    }
+    const bun = path.startsWith('packages/') || /\bfrom\s*(['"])bun:test\1/.test(text(path));
+    suite(bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path]);
+  }
   // Follow local consumers too: a helper's direct test must not hide regressions
   // in suites exercising its callers. Unknown mappings still fall back below.
   const callers = walk('scripts').filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
@@ -283,7 +366,7 @@ async function main() {
   let selected = inventory.filter(s => [...relevant, ...touchedSkills].some(p => references(s.path, p)));
   let selectedBats = bats.filter(s => [...relevant, ...touchedSkills].some(p => references(s, p)));
   const directPaths = [...changed, ...touchedSkills];
-  if ([...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/')).some(p => ![...inventory.map(s => s.path), ...bats].some(s => references(s, p)))) {
+  if ([...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/')).some(p => ![...known, ...bats, ...extra].some(s => references(s, p)))) {
     console.error('prepush-touched: unclear script mapping; running CI Script suite and registered Bats');
     selected = inventory;
     selectedBats = bats;
@@ -308,6 +391,6 @@ async function main() {
     for (const path of selectedBats) suite(['node', 'scripts/ci/run-bats-suites.mjs', '--run', basename(path)], false, directPaths.some(p => references(path, p)));
   }
   executeSuites();
-  if (!skills.length && !relevant.length) console.error('prepush-touched: no relevant suites; available cheap gates finished');
+  if (!listedSuites.length && !packages.length) console.error('prepush-touched: no relevant suites; available cheap gates finished');
 }
 try { await main(); } catch (error) { console.error(`prepush-touched: FAIL ${error.message}`); process.exitCode = error.exitCode || 1; }

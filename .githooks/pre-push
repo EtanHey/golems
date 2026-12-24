@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Opt-in full package suite; enable repository hooks once per clone with:
+# Opt-in ratchet and touched suites; enable repository hooks once per clone with:
 #   git config core.hooksPath .githooks
 # Queue through the pinned installed helper; missing coordination fails open.
 
@@ -9,7 +9,7 @@ if command -v git >/dev/null; then unset $(git rev-parse --local-env-vars); fi
 GOLEMS_PREPUSH_UPDATES="$(cat)"
 export GOLEMS_PREPUSH_UPDATES
 HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
-suite=(bash -c 'bun --no-env-file run test </dev/null && node scripts/ratchet/pre-push.mjs --ci && bash scripts/ci/prepush-touched.sh <<< "$GOLEMS_PREPUSH_UPDATES"')
+suite=(bash -c 'node scripts/ratchet/pre-push.mjs --ci && bash scripts/ci/prepush-touched.sh <<< "$GOLEMS_PREPUSH_UPDATES"')
 if [ -f "$HS" ] && command -v python3 >/dev/null; then
   printf '%s\n' "$GOLEMS_PREPUSH_UPDATES" | GOLEMS_HEAVY_PRE_PUSH=1 python3 "$HS" -- "${suite[@]}"
 else
@@ -18,3 +18,4 @@ else
 fi
 # The installer acquires this same queue itself and refuses a nested lease.
 node scripts/ratchet/pre-push.mjs --mac
+echo "pre-push: skipped full suites locally. The full suites run on GitHub once the PR is ready." >&2

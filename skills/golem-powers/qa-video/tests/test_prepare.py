@@ -150,10 +150,12 @@ def test_one_judge_child_gatherers_read_the_frames():
     root = SCRIPT.parents[1]
     skill = (root/'SKILL.md').read_text()
     head = '\n'.join(skill.split('\n')[:20])
-    for term in ('One judge, gatherers under it', 'ONE `claude.judgment` judge', 'never a top-level thread', 'spot-checks at most 2 frames',
+    # Owner ruling, 23 Dec 2026: routing lives in /agent-routing; the head points at § Execution routing,
+    # whose delegate_task call still resolves the judge's role.
+    for term in ('One judge, gatherers under it', 'ONE judge (role and call: § Execution routing)', 'never a top-level thread', 'spot-checks at most 2 frames',
                  'default.sh plan', 'read the frames yourself'):
         assert term in head, term
-    for term in ('where the recording lives', 'Never copy the recording', 'environmentId',
+    for term in ('model-roles.mjs claude.judgment --field model', 'where the recording lives', 'Never copy the recording', 'environmentId',
                  'claude-image-helper.py', 'claude.subagent.cheap',
                  'providerInstanceId: "claudeAgent"', 'fastMode: false', 'Never `t3_thread_launch`',
                  'TOOLING FAILURE', 'missing measurement', 'scripts/crop.sh',

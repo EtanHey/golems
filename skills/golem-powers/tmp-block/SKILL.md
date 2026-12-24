@@ -76,6 +76,10 @@ without evidence of a temp write.
 Temp hints (#226 r2): `mktemp`, `mkdtemp`, `tempfile`, `gettempdir`, `.tmpdir(` (Node
 `os.tmpdir()`), `DARWIN_USER_TEMP_DIR`, `TMPDIR*`, `$TMP`, `$TEMP`, `/tmp`, `/var/folders`.
 
+For a single redirect, the hook can resolve `mktemp` with a literal, slash-containing
+template in a durable directory, directly or through one assignment immediately
+before the write. With `-d`, the write may name a file inside the new directory.
+
 **Residual (documented, not closed):** the hint check is lexical. A command that builds
 a temp path without naming one (`P=$(printf '/t''mp')`, a base64-decoded path, a value
 read from a file or from another command's output) gets the advisory, not a refusal.

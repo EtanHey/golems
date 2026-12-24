@@ -14,6 +14,28 @@
       "timeout_s": 60
     },
     {
+      "id": "explicit-top-level-settle",
+      "metric": "Claude alone requires an explicit settle target for known top-level callers and allow delegates and unknown state",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "7afebc458ba609f5c609ccfcdef6624f4f20aa03",
+      "command": "bun test ./scripts/tests/thread-settle.test.mjs"
+    },
+    {
+      "id": "mac-display-power",
+      "metric": "Claude and Codex shell hooks refuse display locks and power changes while allowing diagnostics and plain text",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "53e02e6c576c368ea203bd7b1b433cdcc69c0046",
+      "command": "python3 -B skills/golem-powers/m1-window-gate/tests/test_display_power.py"
+    },
+    {
       "id": "guards-daily-refusal-accounting",
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",
@@ -34,6 +56,18 @@
       "bug_sha": "113ab5130c5c40f2057678a62245cb925e5fbaca",
       "fix_sha": "9a6dfa0ab20db056ba087760c0cd1c24827538cd",
       "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_dead_slot_alarm_and_release LaneTests.test_dead_release_rechecks_claim_after_new_holder LaneTests.test_alarm_retries_until_settings_file_is_available"
+    },
+    {
+      "id": "heavy-run-slow-memory-reading",
+      "metric": "real heavy-run with a ps that never answers: a healthy job keeps its own exit code; readings failing for good stop it after the window with the exception logged; a runaway is still stopped while readings flap",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "e2192458a81b04d7225ef845e6c0a11ab0a990d4",
+      "fix_sha": "482f909c7cc246680c0010e36670a463d85d9924",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_slow_ps_does_not_stop_healthy_job && python3 -B scripts/tests/test_heavy_watchdog.py WatchdogTests.test_readings_failing_for_good_stop_after_window WatchdogTests.test_runaway_stopped_while_readings_flap",
+      "timeout_s": 120
     },
     {
       "id": "publication-boundary-vocabulary",
@@ -411,6 +445,18 @@
       "timeout_s": 60
     },
     {
+      "id": "secret-write-in-repo",
+      "metric": "Real Claude hook and Codex adapter refuse every covered secret write inside a Git working tree and allow placeholders, references, hashes, invented keys and writes outside repos",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "d70e36dedc49c759405348d0802711cdecb2905c",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_secret_repo_writes.py",
+      "timeout_s": 120
+    },
+    {
       "id": "owner-catalog-skill-links",
       "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
       "kind": "real",
@@ -536,6 +582,18 @@
       "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
       "command": "python3 -B scripts/ratchet/test-subprocess-env.py",
       "timeout_s": 300
+    },
+    {
+      "id": "merge-gate-unchecked-merge",
+      "metric": "every PreToolUse hook the manifest registers, run through the real launcher with a stubbed gh and preflight, refuses an unpinned or not-ready merge into an EtanHey default branch and passes a ready pinned one",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "ae5c4ee3f73824196d40501a2c1578b27ab2f10f",
+      "command": "python3 -B scripts/tests/test_merge_gate.py RegisteredChain -v",
+      "timeout_s": 120
     }
   ]
 }

@@ -91,28 +91,11 @@ multiple `Agent(subagent_type="session-miner", ...)` calls in a single message �
 they run in parallel. Loop the batches until the corpus is exhausted. This is the
 engine `/weave` wraps for cross-session mining.
 
-**Synthesis stage — pick the runtime by its strength:**
-
-| Workload | Best runtime |
-|---|---|
-| Fan-out 5+ miners in parallel | Codex (`spawn_agents_on_csv`) or Claude (parallel `Agent` calls) |
-| Mine + synthesize in one shot | Claude (after the batch, run a synthesis `Agent` call) |
-| Synthesize EXISTING digests across many sessions | **Gemini** — long-context advantage; reads all N digests in one window |
-| Multi-modal synthesis (digests + screenshots + audio) | **Gemini** — only one with native multi-modal |
-
-Gemini's natural role is **synthesizer, not foreman** (no typed sub-agents): once
-N digests exist, hand the directory to Gemini for the unified roll-up —
-
-```bash
-geminiCLI "Read every *.md in <handoffs-dir>/. Produce a unified handoff: top \
-decisions across all sessions, recurring user corrections, cross-session \
-blockers, what's safe to ship next."
-```
-
-A major end-of-week roll-up composes all three: Codex (fast fan-out) → N digests
-→ Gemini (long-context synthesis) → Claude (architectural critique / decision
-verification) → ship-ready doc. For the structured findings→disposition variant
-of this (with a conversion-to-change ledger), use `/weave`.
+**Synthesis stage:** fan the miners out in parallel, then read all N digests into one
+unified roll-up (top decisions across sessions, recurring user corrections, cross-session
+blockers, what's safe to ship next), then critique it before it ships. Who runs each
+stage: `/agent-routing` § Gathering and § Role Matrix. For the structured
+findings→disposition variant of this (with a conversion-to-change ledger), use `/weave`.
 
 ## Parser Details
 

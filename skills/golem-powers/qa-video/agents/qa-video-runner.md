@@ -7,7 +7,7 @@ tools: Bash, Write, Read
 ---
 
 This is the deterministic preparation/handoff contract for a seat without dispatch.
-The default judge is a visible claude.judgment child; see ../SKILL.md.
+The default judge is a visible child; its role and call: ../SKILL.md § Execution routing.
 Prepare extraction, transcription, crops, contact sheets and alignment in your own
 shell using the packaged scripts. Never launch model inference in a shell.
 Every NEW frame/sheet/crop read belongs to a visible T3 `delegate_task` child,

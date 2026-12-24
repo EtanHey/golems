@@ -463,11 +463,11 @@ three proven scripts use a top-level `while` + one flat `parallel()` per cycle.
 > A failed miner silently becomes a childless leaf and its subtree vanishes, so
 > guard `res == null` explicitly. [g2:29; g3:44-52 → tree-wf-review-design.md:76-87]
 
-### 2c. Substrate ladder — gather off-Claude, quota-probe BEFORE launch (2026-07-10, quantified)
+### 2c. Substrate ladder — quota-probe BEFORE launch (2026-07-10, quantified)
 
 > **DESIGN SPEC — harness implementation pending (ships with the substrate-law + phase-recursion + final-boss bundle).**
 
-Gather runs **entirely off-Claude**; Claude does judgment only. The ladder is
+Gather and judgment routes: `/agent-routing` § Gathering and § Role Matrix. The ladder is
 **exhaustible and ordered** — probe quota before you launch, because an AUTO cap
 is a calendar fact, not an incident:
 
@@ -484,21 +484,18 @@ is a calendar fact, not an incident:
 fail over to the cheap tier **gracefully**, and surface quota state in the run UI.
 Pin `--model auto` explicitly (never inherit). [g1:96 → meta:44; g3:61-64]
 
-### 2d. Agent-type × effort routing (Codex-5.6 effort ladder)
+### 2d. Agent-type × effort routing
 
 > **DESIGN SPEC — harness implementation pending (ships with the substrate-law + phase-recursion + final-boss bundle).**
 
-Pin **per-node-role AND per-effort**, not just per-model:
+Pin **per-node-role AND per-effort**, not just per-model. Models, effort and Codex concurrency: `/agent-routing` § Codex seats (rule D) and § Lead Topology #5. Two rows of this spec have no home there yet:
 
 | Task shape | Route | Effort |
 |---|---|---|
-| Mechanical / bulk transcript extraction | Codex-5.6 (separate rate bucket) | **medium** (44min / 0-fail proven) |
-| Judgment / extraction-quality / ambiguity | Codex-5.6 bumped, or Claude | **high** |
 | Plan-mode | Claude | **xhigh** |
 | Completion-AUDIT of Codex output | Claude only | — never trust Codex self-reported "done" (100%-claimed / 5%-real specimen) |
 
-Codex fan-out is a **separate rate bucket** from canon #5's Claude
-concurrency rule. [g3:66-75 → skills-audit-notes.md:180-181]
+[g3:66-75 → skills-audit-notes.md:180-181]
 
 ### Mine-context line cites — `jsonl_line=N` NOT digest §N
 
