@@ -552,9 +552,9 @@ async function syncBoundaryClones(ctx, apply = false) {
     return 0;
   }
   // Never let syncClones default to the caller or trust a path from a clone.
-  if (!ctx.hookNode?.cloneNode) throw new Error('invalid hook Node pin');
+  if (!ctx.hookNode?.executable) throw new Error('invalid hook Node pin');
   const boundary = await import(pathToFileURL(path.join(ctx.live, 'scripts/ci/boundary-clones.mjs')).href);
-  return boundary.syncClones({ root: ctx.cloneRoot, apply, node: ctx.hookNode.cloneNode });
+  return boundary.syncClones({ root: ctx.cloneRoot, apply, node: ctx.hookNode.executable });
 }
 
 async function install(o) {

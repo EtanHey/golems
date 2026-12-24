@@ -2439,6 +2439,68 @@ test('clone status uses the registered Node across different CLI executables', (
   check(0, 'boundary-prepush-drift=0 clones=1'); // Legacy absolute registration.
   writeFileSync(record, 'invalid');
   check(1, 'hook-node BAD: invalid Node record');
+  renameSync(record + '.saved', record);
+  const saved = JSON.parse(readFileSync(record, 'utf8'));
+  expect(saved.executable).toBe(nodeA);
+  // An older record without the executable, through the symlink.
+  writeFileSync(record, JSON.stringify({ path: saved.path, version: saved.version }));
+  check(0, 'boundary-prepush-drift=0 clones=1');
+  writeFileSync(record, JSON.stringify({ ...saved, executable: path.join(fx.root, 'gone/node') }));
+  check(1, 'missing or unusable; re-run --apply');
+  // A damaged registration pointing at a managed wrapper is never run.
+  const ran = path.join(fx.root, 'ran-commit-wrapper');
+  const [shebang, ...rest] = originalCommit.split('\n');
+  writeFileSync(commit, [shebang, `touch '${ran}'`, ...rest].join('\n'));
+  const alias = path.join(fx.root, 'bin/commit-alias');
+  symlinkSync(commit, alias);
+  for (const target of [commit, alias]) {
+    writeFileSync(record, JSON.stringify({ ...saved, path: target }));
+    check(1, 'resolves into Git hook storage');
+    writeFileSync(record, JSON.stringify({ ...saved, executable: target }));
+    check(1, 'missing or unusable; re-run --apply');
+  }
+  expect(existsSync(ran)).toBe(false);
+}, 120_000);
+
+test('a registered shim that picks Node from PATH gives one clone answer', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  const manifest = JSON.parse(readFileSync(fx.manifest, 'utf8'));
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  fx.host = 'm1';
+  const { nodeA, nodeB, invoke } = twoNodeCli(fx);
+  const shim = path.join(fx.root, 'shim/node');
+  mkdirSync(path.dirname(shim));
+  writeFileSync(shim, '#!/bin/sh\nexec node "$@"\n', { mode: 0o755 });
+  const applied = invoke(nodeA, '--apply', '--node', shim);
+  expect(applied.status, applied.out).toBe(0);
+  const record = path.join(fx.home, '.claude/hooks/golems-hook-node.json');
+  const saved = JSON.parse(readFileSync(record, 'utf8'));
+  expect(saved).toEqual({ path: shim, version: saved.version, executable: nodeA });
+  const hooks = path.join(fx.repo, '.git/golems-boundary-hooks');
+  const wrappers = () => ['pre-push', 'pre-commit'].map(name => readFileSync(path.join(hooks, name), 'utf8'));
+  const original = wrappers();
+  const statusFromBoth = (exit, message) => {
+    for (const node of [nodeA, nodeB]) {
+      const status = invoke(node, '--status');
+      expect(status.status, status.out).toBe(exit);
+      expect(status.out).toContain(message);
+    }
+  };
+  statusFromBoth(0, 'boundary-prepush-drift=0 clones=1');
+  const reapplied = invoke(nodeB, '--apply');
+  expect(reapplied.status, reapplied.out).toBe(0);
+  expect(wrappers()).toEqual(original);
+  expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual(saved);
+  statusFromBoth(0, 'boundary-prepush-drift=0 clones=1');
+  // Without the recorded executable a script registration is never guessed at.
+  writeFileSync(record, JSON.stringify({ path: shim, version: saved.version }));
+  statusFromBoth(1, `${shim} is a script; re-run --apply`);
+  // A recorded executable that is gone is resolved again by --apply.
+  writeFileSync(record, JSON.stringify({ ...saved, executable: path.join(fx.root, 'gone/node') }));
+  const repaired = invoke(nodeB, '--apply');
+  expect(repaired.status, repaired.out).toBe(0);
+  expect(JSON.parse(readFileSync(record, 'utf8')).executable).toBe(nodeB);
 }, 120_000);
 
 for (const hookName of ['pre-commit', 'pre-push']) {
