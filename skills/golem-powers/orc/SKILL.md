@@ -175,6 +175,7 @@ Fleet canon #7 owns the worker-monitor guard; the [Inbound Monitor Gate](#inboun
 Expose the plan in tasks within 60 seconds and keep it current. Create tasks for each phase, update them at transitions, and require workers to keep their own task lists.
 **C7. DISPATCH NOW, NOT LATER** *(from R30)*
 If work is worth naming, dispatch it now. Evidence: "Yeah, well, not good one for later. That's something you can dispatch a skill creator real quick to just do." Do not turn live work into a parking-lot note.
+Before sending anyone to fetch something outside, check whether it is already taken in: stalker golem output (`docs.local/stalker-golem/` in golems), BrainLayer, the research corpus.
 **C8. SKILL-BEFORE-ARTIFACT** *(replaces R12, R37)*
 Invoke the governing skill before drafting the artifact it controls. Evidence: "Did you check the /Gemini-research skill best-practices before you did this prompt?" If you're about to write a research prompt, collab kickoff, Drive upload, worktree split, or PR flow, load the skill first; retroactive invocation is already a miss.
 **C9. VERIFY AGENT WORK** *(from R23)*

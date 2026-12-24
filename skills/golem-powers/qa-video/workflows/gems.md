@@ -14,6 +14,14 @@ or wants durable insights/takeaways from a video instead of QA findings.
 | Local recording plus "QA", "bugs", or "findings" | Use `process.md` instead |
 | Ambiguous "process this video" | Ask whether the target is QA findings or reusable gems |
 
+## Already recorded?
+
+Before any download or web fetch: if the source is a stream by a creator the stalker golem follows
+(the channel in `ProgramArguments` of `launchd/com.golems.stalker-live-guard.plist`), look in the main
+golems checkout's `docs.local/stalker-golem/<channel>-<date>-<time>/` (`LOG_DIR` in
+`scripts/stalker/stalker-live-guard.sh`). If that stream's folder has `transcript.md`, `gems.md` and
+`digest.md`, work from those and download nothing. Otherwise continue below.
+
 ## Execution Contract
 
 All modes use visible T3 delegate_task readers pinned per SKILL.md § Execution routing (Gathering),
