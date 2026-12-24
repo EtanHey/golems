@@ -296,7 +296,7 @@ def project(unit, copy, old, cwd, counts, *, history=None):
                 continue
             need(condense.utc(row["timestamp"]) < cutoff, "cutoff")
             pending = False
-            need(row.get("cwd", cwd) == cwd if history is None else history.observe(row, n), "other_cwd")
+            need(folder(row.get("cwd", cwd)) == cwd if history is None else history.observe(row, n), "other_cwd")
             if isinstance(typ, str) and typ in SKIP_TYPES:
                 if typ in SKIP_VALIDATORS:
                     texts.update(SKIP_VALIDATORS[typ](row) or ())
@@ -840,6 +840,18 @@ def parse_options(args):
     return args, {}
 
 
+def folder(cwd):
+    """One spelling per folder, by text alone: the disk is never read. None if refused.
+
+    Refusals see the original text. os.path.normpath would collapse `..` and keep a leading `//`.
+    """
+    if (not isinstance(cwd, str) or not cwd.startswith("/")
+            or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", cwd)):
+        return None
+    parts = cwd.split("/")
+    return None if ".." in parts else "/" + "/".join(p for p in parts if p not in ("", "."))
+
+
 class FolderHistory:
     """Only explicit dated observations establish a move. Never add paths to public counts."""
 
@@ -851,9 +863,8 @@ class FolderHistory:
     def observe(self, row, line):
         if "cwd" not in row:
             return True
-        cwd = row["cwd"]
-        if (not isinstance(cwd, str) or not cwd.startswith("/") or ".." in Path(cwd).parts
-                or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", cwd)):
+        cwd = folder(row["cwd"])
+        if cwd is None:
             return False
         if self.previous is not None and cwd != self.previous:
             self.moves.append({"line": line, "from": self.previous, "to": cwd})
@@ -864,10 +875,12 @@ class FolderHistory:
 
 def project_pin(unit, copy, old, info, counts):
     need("folders" not in info or info["folders"] == "any", "scope")
+    cwd = folder(info["cwd"])
+    need(cwd is not None, "scope")
     history = FolderHistory() if "folders" in info else None
-    projected, links = project(unit, copy, old, info["cwd"], counts, history=history)
+    projected, links = project(unit, copy, old, cwd, counts, history=history)
     if history is not None and history.rows:
-        need(info["cwd"] in history.rows, "other_cwd")
+        need(cwd in history.rows, "other_cwd")
     private = {} if history is None else dict(moves=history.moves, folder_rows=history.rows)
     return projected, links, private
 
