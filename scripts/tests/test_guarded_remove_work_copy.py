@@ -853,6 +853,51 @@ class WorkCopyTests(unittest.TestCase):
         self.assertEqual(self.snapshot(), sorted([*before, str(self.stage / 'weave/new.txt')]))
         self.assertIn('target changed during verification', result.stderr)
 
+    def test_ruling_is_read_after_the_last_git_question(self):
+        for role in ('stage', 'pack'):
+            with self.subTest(role=role):
+                self.fixture()
+                real, calls = self.module.work_copy_git, []
+
+                def ask(target):
+                    real(target)
+                    calls.append(target)
+                    if len(calls) == 4:  # twice in apply's own first pass, twice in the removal
+                        self.ruling.write_text('withdrawn\n')
+                before = self.snapshot()
+                patches = [mock.patch.object(self.module, 'work_copy_git', ask)]
+                result = self.apply(self.row(self.targets[role]), patches=patches)
+                self.assertEqual(result.returncode, 1, result.text)
+                self.assertEqual(self.snapshot(), before)
+                self.assertIn('ruling_file must name the exact target', result.stderr)
+
+    def test_only_quick_questions_after_the_last_binding(self):
+        """What apply does after it last binds the target, up to the removal. A hash, an open-file check or a Drive
+        lookup there would show up in the list and fail the test."""
+        for role in ('stage', 'pack'):
+            with self.subTest(role=role):
+                self.fixture()
+                steps = []
+
+                def note(owner, step):
+                    real = getattr(owner, step)
+
+                    def noted(*args, **options):
+                        steps.append(step)
+                        return real(*args, **options)
+                    return mock.patch.object(owner, step, noted)
+                patches = [note(self.module, step) for step in (
+                    'remove_entry', 'check_path', 'remove_bound', 'copy_digests', 'inspect_tree', 'inspect_work_copy',
+                    'check_lsof', 'check_drive_copy', 'check_eval_ruling', 'WorkCopy', 'work_copy_git', 'copy_identity')]
+                patches += [note(hashlib, 'file_digest'), note(hashlib, 'md5'), note(os, 'unlink')]
+                result = self.apply(self.row(self.targets[role]), patches=patches)
+                self.assertEqual(result.returncode, 0, result.text)
+                last = steps[steps.index('remove_entry'):]
+                last = last[:min(last.index(end) for end in ('remove_bound', 'unlink') if end in last)]
+                last = last[len(last) - last[::-1].index('check_path'):]
+                self.assertEqual(last, ['check_eval_ruling', 'WorkCopy', 'work_copy_git', 'copy_identity',
+                                        'check_eval_ruling'])
+
     def test_write_after_the_last_check(self):
         """Each file is still the hashed one at its unlink: a rewrite with the size and mtime put back stops it."""
         self.fixture()

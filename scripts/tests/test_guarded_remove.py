@@ -1260,6 +1260,67 @@ class GuardedRemoveTests(unittest.TestCase):
             shutil.copytree(moved, self.stage)
         self.assert_kept(rows[0], self.during_removal(hashlib, 'file_digest', 2, swap), 'stage or source changed')
 
+    def test_verified_archive_asks_for_open_files_after_the_hashes(self):
+        for shape, call in (('direct', 1), ('staged', 1), ('staged', 2)):
+            with self.subTest(shape=shape, hash=call):
+                self.new_home(f'open-{shape}-{call}')
+                self.stub('lsof', 'exit 1')
+                entry = self.archive_fixture() if shape == 'direct' else self.staged_fixture()[0]
+                opened = self.during_removal(hashlib, 'file_digest', call, lambda: self.stub('lsof', 'exit 0'))
+                self.assert_kept(entry, opened, 'busy: a process has a file open')
+
+    def test_staged_copy_is_the_hashed_one_after_the_last_git_question(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/a.txt'
+        for name, change in (('same size', lambda: copy.write_bytes(b'ALPHA')), ('gone', copy.unlink)):
+            with self.subTest(name=name):
+                late = self.during_removal(self.module, 'archive_repo', 2, change)
+                self.assert_kept(rows[0], late, "a member's staged copy")
+                copy.write_bytes(b'alpha')
+
+    # What apply does after it last binds the target, up to the removal: only quick questions, in this order. A hash, a
+    # content scan, an open-file check or a Drive lookup there would show up in the list and fail the test.
+    SLOW_STEPS = ('copy_digests', 'inspect_tree', 'check_lsof', 'check_drive_copy')
+
+    def last_steps(self, entry, quick):
+        steps = []
+
+        def note(owner, step):
+            real = getattr(owner, step)
+
+            def noted(*args, **options):
+                steps.append(step)
+                return real(*args, **options)
+            return mock.patch.object(owner, step, noted)
+        patches = [note(self.module, step) for step in ('remove_entry', 'check_path', 'remove_bound', *self.SLOW_STEPS,
+                                                        *quick)]
+        patches += [note(hashlib, step) for step in ('file_digest', 'md5')] + [note(os, 'unlink')]
+        patches.append(note(self.module.StagedUnits, 'check_copy'))
+        result = self.apply_with([entry], patches=patches)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = steps[steps.index('remove_entry'):]
+        steps = steps[:min(steps.index(end) for end in ('remove_bound', 'unlink') if end in steps)]
+        return steps[len(steps) - steps[::-1].index('check_path'):]
+
+    def test_only_quick_questions_after_the_last_binding(self):
+        def ruled():
+            target, _, entry = self.ruled_folder()
+            (target / 'a.txt').write_text('x')
+            return entry
+        archive, build = ['decide_archive', 'archive_repo'], ['tree_identity', 'decide_build_output']
+        for index, (name, make, expected) in enumerate((
+                ('raw', lambda: self.raw_fixture()[2], ['outside_every_repo', 'check_eval_ruling']),
+                ('archive', self.archive_fixture, archive),
+                ('staged archive', lambda: self.staged_fixture()[0], [*archive, 'check_copy']),
+                ('ruled folder', ruled, ['outside_every_repo', 'walk_fd', 'check_eval_ruling']),
+                ('dist', lambda: self.entry(self.build_output()), build),
+                ('node_modules', lambda: self.entry(self.node_modules_row()), build),
+                ('.build.noindex', lambda: self.entry(self.swiftpm_folder()), build))):
+            with self.subTest(name=name):
+                self.new_home(f'order{index}')
+                quick = {step for step in expected if step != 'check_copy'}
+                self.assertEqual(self.last_steps(make(), quick), expected)
+
     def test_ruled_folder_asks_for_open_files_after_the_scan(self):
         target, _, entry = self.ruled_folder()
         (target / 'a.txt').write_text('x')
@@ -1282,6 +1343,12 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assert_kept(entry, self.during_removal(self.module, 'unused', 2, action), needle)
                 self.assertTrue((target / 'a.txt').exists())
 
+    def test_ruled_folder_reads_the_ruling_after_the_last_git_question(self):
+        target, ruling, entry = self.ruled_folder()
+        (target / 'a.txt').write_text('x')
+        late = self.during_removal(self.module, 'outside_every_repo', 2, lambda: ruling.write_text('withdrawn\n'))
+        self.assert_kept(entry, late, 'ruling_file must name the exact target')
+
     PLAIN_BUILD_NAMES = ('.build', '.pytest_cache', '.venv', 'DerivedData', '__pycache__', 'dist', 'venv')
 
     def test_build_output_needs_a_checkout_that_tracks_nothing_in_it(self):
@@ -1299,18 +1366,126 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(target.exists())
 
-    def test_build_output_asks_git_again_after_the_open_file_check(self):
+    def test_build_output_asks_git_last(self):
         for name, make in (('dist', lambda: self.build_output('late/dist')),
                            ('node_modules', lambda: self.node_modules_row('late-modules')),
                            ('.build.noindex', lambda: self.swiftpm_folder('swift-late'))):
-            with self.subTest(name=name):
+            for step in ('unused', 'tree_identity'):
+                with self.subTest(name=name, step=step):
+                    self.new_home(f'{step}-{name}')
+                    target = make()
+                    child = next(path for path in sorted(target.rglob('*')) if path.is_file())
+                    checkout = target.parent.parent if name == '.build.noindex' else target.parent
+                    late = self.during_removal(self.module, step, 1,
+                                               lambda: self.fixture_git('-C', checkout, 'add', '-f', child))
+                    self.assert_kept(self.entry(target), late, 'Git tracks files in this')
+                    self.assertTrue(child.exists())
+
+    def commit_all(self, repo):
+        self.fixture_git('-C', repo, 'add', '-A')
+        self.fixture_git('-C', repo, '-c', 'user.name=f', '-c', 'user.email=f@example.invalid', 'commit', '-qm', 'f')
+
+    def test_every_enclosing_checkout_is_asked(self):
+        def nested(target, child, *inner):
+            """home/<first folder> tracks child; each inner folder then becomes a checkout of its own."""
+            outer = self.home / target.relative_to(self.home).parts[0]
+            self.fixture_git('init', '-q', outer)
+            self.fixture_git('-C', outer, 'add', '-f', child)
+            for folder in inner:
+                self.fixture_git('init', '-q', folder)
+            return target
+
+        def dist():
+            target = self.build_output('one/sub/dist')
+            return self.entry(nested(target, target / 'pkg.js', target.parent))
+
+        def dist_two_levels():
+            target = self.build_output('two/a/b/dist')
+            return self.entry(nested(target, target / 'pkg.js', target.parent, target.parent.parent))
+
+        def renamed_parent():
+            target = self.build_output('three/sub/dist')
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('Sub'))
+            return self.entry(self.home / 'three/Sub/dist')
+
+        def noindex():
+            folder = self.swiftpm_folder('swift', repository='four/voicelayer')
+            self.eligible(self.entry(folder))
+            inner, outer = folder.parent.parent / '.git', self.home / folder.relative_to(self.home).parts[0]
+            aside = inner.rename(self.home / 'aside')  # else Git adds the inner checkout as a submodule, not its files
+            self.fixture_git('init', '-q', outer)
+            self.fixture_git('-C', outer, 'add', '-f', folder / 'workspace-state.json')
+            aside.rename(inner)
+            return self.entry(folder)
+
+        def sparse_index():
+            target = self.put_tree(self.home / 'five/other/dist', {'pkg.js': 'x'})
+            repo = target.parent.parent
+            self.put_tree(repo, {'keep/k': 'k', 'more/m': 'm'})
+            self.fixture_git('init', '-q', repo)
+            self.commit_all(repo)
+            self.fixture_git('-C', repo, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'keep')
+            return self.entry(self.build_output('five/other/dist'))
+
+        def cache():
+            target = self.put_tree(self.home / '.bun/install/cache', {'left@1@@@1/package.json': '{}',
+                                                                      'left@1@@@1/token.js': 'x'})
+            self.eligible(self.entry(target, 'cache'))
+            return self.entry(nested(target, target / 'left@1@@@1/token.js', target.parent), 'cache')
+
+        for make in (dist, dist_two_levels, renamed_parent, noindex, sparse_index, cache):
+            with self.subTest(make.__name__):
+                self.new_home(f'enclosing-{make.__name__}')
+                self.assert_refused(make(), 'Git tracks ')
+
+    def test_enclosing_checkouts_that_track_nothing_in_the_folder(self):
+        def source(name):
+            repo = self.home / name
+            repo.mkdir()
+            (repo / 'kept.txt').write_text('kept')
+            self.fixture_git('init', '-q', repo)
+            self.commit_all(repo)
+            return repo
+
+        def nested():
+            target = self.build_output('outer/sub/dist')
+            for folder in (target.parent.parent, target.parent):
+                self.fixture_git('init', '-q', folder)
+            return target
+
+        def submodule():
+            outer = source('outer')
+            self.fixture_git('-C', outer, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source('lib'), 'lib')
+            return self.build_output('outer/lib/dist')
+
+        def linked_worktree():
+            main = source('main')
+            self.fixture_git('-C', main, 'worktree', 'add', '-q', '--detach', main / '.worktrees/lane')
+            return self.build_output('main/.worktrees/lane/dist')
+
+        def worktree_in_a_bare_folder():
+            folder = self.home / 'project'
+            folder.mkdir()
+            self.fixture_git('clone', '-q', '--bare', source('origin'), folder / '.bare')
+            (folder / '.git').write_text('gitdir: ./.bare\n')
+            self.fixture_git('-C', folder, 'worktree', 'add', '-q', '--detach', folder / 'lane')
+            return self.build_output('project/lane/dist')
+
+        def sparse_index():
+            repo = source('sparse')
+            self.put_tree(repo, {'keep/k': 'k', 'other/deep/o': 'o'})
+            self.commit_all(repo)
+            self.fixture_git('-C', repo, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'keep')
+            return self.build_output('sparse/other/dist')
+
+        for make in (nested, submodule, linked_worktree, worktree_in_a_bare_folder, sparse_index):
+            with self.subTest(make.__name__):
+                self.new_home(f'honest-{make.__name__}')
                 target = make()
-                child = next(path for path in sorted(target.rglob('*')) if path.is_file())
-                checkout = target.parent.parent if name == '.build.noindex' else target.parent
-                late = self.during_removal(self.module, 'unused', 1,
-                                           lambda: self.fixture_git('-C', checkout, 'add', '-f', child))
-                self.assert_kept(self.entry(target), late, 'Git tracks files in this')
-                self.assertTrue(child.exists())
+                result = self.apply_with([self.entry(target)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(target.exists())
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
