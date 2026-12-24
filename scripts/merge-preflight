@@ -18,10 +18,14 @@ from urllib.parse import quote
 watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 # AIDEV-NOTE: UI PRs must name both design skills (pr-loop § Design skills); same checker as golems CI.
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
+# A red check this does not recognise becomes a note, so err toward matching:
+# a false match only blocks, with a NOT-OK security line naming the check.
 SECURITY_ANALYZER = re.compile(
     r'\banalyze\s*\(|\b(?:codeql|(?:code|secret|dependency|security|vulnerability) scan(?:ning|ner)?|'
     r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
-    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep)\b'
+    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep|checkmarx|sonar(?:qube|cloud)?|gitguardian|'
+    r'osv(?: scanner)?|bandit|socket|aikido|veracode|grype|anchore|mend|whitesource|black ?duck|fortify|'
+    r'sast|dast|sca|vulnerabilit\w*|security|audit|cve)\b'
 )
 # These jobs run on every public Golems PR. Some are not required status
 # contexts, so the rollup alone cannot establish that they all reported.
@@ -49,6 +53,52 @@ def check_name(row):
     return row.get('context', row.get('name'))
 
 
+def check_result(row):
+    if 'status' in row:
+        result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
+    else:
+        result = row.get('state')
+    return str(result or '').upper()
+
+
+def classic_required(repo, branch, deadline):
+    """Contexts classic protection requires; None when it cannot be read."""
+    try:
+        protection = watch['gh_json'](['api', f'repos/{repo}/branches/{quote(branch, safe="")}/protection'],
+                                      timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
+        checks = protection['required_status_checks']
+        if checks is None:
+            return []
+        rows = [dict(context=context) for context in checks['contexts']] + list(checks.get('checks', []))
+        found = set()
+        for row in rows:
+            app = row.get('app_id', row.get('integration_id'))
+            if not isinstance(row['context'], str) or not row['context'] or (
+                    app is not None and (type(app) is not int or app < -1)):
+                return None
+            found.add((row['context'], app if app not in {None, -1} else None))
+        return sorted(found, key=lambda row: (row[0], row[1] or 0))
+    except Exception:
+        return None
+
+
+def require(checks, required, required_ids):
+    ok = True
+    for context, app in required:
+        matching = watch['required_sources'](checks, context, app)
+        if not matching:
+            print(f'NOT-OK {context} app={app}: MISSING')
+            ok = False
+        for row in matching:
+            required_ids.add(id(row))
+            passed = watch['check_success'](row)
+            print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
+                  f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
+                  f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
+            ok = ok and passed
+    return ok
+
+
 def classify_checks(repo, latest, required_ids):
     ok, advisory = bool(latest), []
     expected = GOLEMS_SECURITY_CHECKS.copy() if repo.lower() == 'etanhey/golems' else set()
@@ -63,11 +113,7 @@ def classify_checks(repo, latest, required_ids):
             expected.discard((workflow, name))
         if id(row) in required_ids:
             continue
-        if 'status' in row:
-            result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
-        else:
-            result = row.get('state')
-        result = str(result or '').upper()
+        result = check_result(row)
         if security and not watch['check_success'](row):
             print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
@@ -369,31 +415,30 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     required, strict = watch['read_required_policy'](args, before['baseRefName'], deadline)
     checks = watch['read_checks'](args, deadline)
     print(f'PR #{pr} head {head} base {before["baseRefName"]}')
-    ok, required_ids = True, set()
-    for context, app in required:
-        matching = watch['required_sources'](checks, context, app)
-        if not matching:
-            print(f'NOT-OK {context} app={app}: MISSING')
+    required_ids = set()
+    ok = require(checks, required, required_ids)
+    latest = watch['latest_checks'](checks)
+    red = [row for row in latest if id(row) not in required_ids and check_result(row) in watch['RED']]
+    if red and required:
+        # A nonempty ruleset hides classic protection's contexts; before any red
+        # counts as optional, classic protection must not require it either.
+        classic = classic_required(repo, before['baseRefName'], deadline)
+        if classic is None:
+            print('NOT-OK classic branch protection unreadable, red checks block')
             ok = False
-        for row in matching:
-            required_ids.add(id(row))
-            passed = watch['check_success'](row)
-            print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
-                  f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
-                  f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
-            ok = ok and passed
-    checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
+        else:
+            ok = require(checks, [row for row in classic if row not in required], required_ids) and ok
+    if red and not required:
+        # With no required checks, nothing marks a red check as optional.
+        print('NOT-OK no required checks configured, red checks block')
+        ok = False
+    checks_ok, advisory = classify_checks(repo, latest, required_ids)
     ok = ok and checks_ok
     if advisory:
         names = ', '.join(sorted(set(advisory)))
-        if not required:
-            # With no required checks, nothing marks a red check as optional.
-            print('NOT-OK no required checks configured, red checks block')
-            ok = False
-        else:
-            print(f'NOTE non-required red: {names}')
-            if ok:
-                ok = advisory_gate(repo, pr, deadline)
+        print(f'NOTE non-required red: {names}')
+        if ok:
+            ok = advisory_gate(repo, pr, deadline)
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok

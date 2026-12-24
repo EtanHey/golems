@@ -131,7 +131,7 @@ class CollisionTests(unittest.TestCase):
 
 class AdvisoryPreflightTests(unittest.TestCase):
     def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo',
-             policy=([('suite', None)], True), rows=None):
+             policy=([('suite', None)], True), rows=None, classic=None):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         from unittest.mock import patch
@@ -145,6 +145,13 @@ class AdvisoryPreflightTests(unittest.TestCase):
         def gh_json(argv, **kwargs):
             if argv[:2] == ['api', 'graphql']:
                 return next(pages)
+            if argv[0] == 'api' and argv[1].endswith('/protection'):
+                self.assertEqual(argv[1], f'repos/{repo}/branches/master/protection')
+                self.assertIs(kwargs.get('unprotected_ok'), True)
+                if classic == 'unreadable':
+                    raise ns['watch']['GhCommandError']('protection unavailable')
+                # None is the reader's answer for an unprotected branch (HTTP 404).
+                return dict(required_status_checks=classic)
             self.assertEqual(argv[:2], ['pr', 'view'])
             return pr
 
@@ -214,6 +221,11 @@ class AdvisoryPreflightTests(unittest.TestCase):
                                            rows=[self.check('suite', 'success'), self.ADVISORY])
                 self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
                 self.assertIn('NOT-OK no required checks configured, red checks block', lines)
+        rc, lines, err = self.gate(threads=[self.page()], policy=([], True),
+                                   rows=[self.check('suite', 'success'), self.check('CodeQL')])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK no required checks configured, red checks block', lines)
+        self.assertIn('NOT-OK security CodeQL: FAILURE', lines)
         rc, lines, err = self.gate(policy=([], True), rows=[self.check('suite', 'success')])
         self.assertEqual(rc, 0, (lines, err))
 
@@ -282,6 +294,43 @@ class AdvisoryPreflightTests(unittest.TestCase):
                 rc, lines, err = self.gate(threads=[self.page()], rows=[*rows, self.ADVISORY])
                 self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
                 self.assertTrue(any(line.startswith('NOT-OK suite') for line in lines), lines)
+
+    def test_scanner_names_and_apps_block_and_plain_red_gets_note(self):
+        cases = [self.check('SAST', app={'slug': 'checkmarx', 'name': 'Checkmarx One'}),
+                 dict(self.check('npm audit'), workflowName='ci'),
+                 *[self.check(f'{word} lane') for word in
+                   ('SAST', 'DAST', 'SCA', 'secret', 'secrets', 'vulnerabilities', 'security', 'audit', 'CVE')],
+                 *[self.check('lint', app={'slug': vendor}) for vendor in
+                   ('sonarcloud', 'semgrep', 'gitguardian', 'osv-scanner', 'bandit', 'socket-security',
+                    'aikido', 'veracode', 'trufflehog', 'snyk')]]
+        for check in cases:
+            with self.subTest(check=check):
+                rc, lines, err = self.gate([check], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertIn(f'NOT-OK security {check["name"]}: FAILURE', lines)
+        for result in ('failure', 'cancelled', 'timed_out'):
+            with self.subTest(result=result):
+                rc, lines, err = self.gate([self.check('docs preview', result)], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE docs preview'), (lines, err))
+
+    def test_classic_protection_requirements_still_block(self):
+        policy = ([('suite', None)], True)
+        for label, rows in [('red', [self.check('classic', 'failure')]),
+                            ('pending', [self.check('classic', None, status='queued')]),
+                            ('missing', [])]:
+            with self.subTest(label=label):
+                rc, lines, err = self.gate([*rows, self.ADVISORY], threads=[self.page()], policy=policy,
+                                           classic=dict(contexts=['classic'], checks=[]))
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any(line.startswith('NOT-OK classic app=None') for line in lines), lines)
+        rc, lines, err = self.gate([self.check('classic', 'success'), self.ADVISORY], threads=[self.page()],
+                                   policy=policy, classic=dict(contexts=['classic'], checks=[]))
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()], classic='unreadable')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK classic branch protection unreadable, red checks block', lines)
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()], classic=None)
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
         pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
