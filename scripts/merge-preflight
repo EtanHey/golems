@@ -113,10 +113,7 @@ def unresolved_review_authors(repo, pr, deadline):
         cursor = ['-f', f'cursor={token}']
 
 
-def advisory_gate(repo, pr, ruling, deadline):
-    if not ruling:
-        print('NOT-OK advisory checks: pass --advisory-ruling <ref>')
-        return False
+def advisory_gate(repo, pr, deadline):
     unresolved = unresolved_review_authors(repo, pr, deadline)
     for author in sorted(unresolved):
         print(f'NOT-OK advisory checks: unresolved review thread by {author}')
@@ -387,8 +384,16 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
             ok = ok and passed
     checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
     ok = ok and checks_ok
-    if advisory and (ok or not advisory_ruling):
-        ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
+    if advisory:
+        names = ', '.join(sorted(set(advisory)))
+        if not required:
+            # With no required checks, nothing marks a red check as optional.
+            print('NOT-OK no required checks configured, red checks block')
+            ok = False
+        else:
+            print(f'NOTE non-required red: {names}')
+            if ok:
+                ok = advisory_gate(repo, pr, deadline)
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok
@@ -408,8 +413,8 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     else:
         print('admin not allowed')
     if ok and advisory:
-        names = ', '.join(sorted(set(advisory)))
-        print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
+        suffix = f' (ruling: {advisory_ruling})' if advisory_ruling else ''
+        print(f'READY-WITH-NOTE {names}{suffix}')
         return 0
     ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'
              else 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')

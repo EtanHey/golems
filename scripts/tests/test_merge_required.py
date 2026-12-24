@@ -130,7 +130,8 @@ class CollisionTests(unittest.TestCase):
 
 
 class AdvisoryPreflightTests(unittest.TestCase):
-    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo'):
+    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo',
+             policy=([('suite', None)], True), rows=None):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         from unittest.mock import patch
@@ -151,9 +152,18 @@ class AdvisoryPreflightTests(unittest.TestCase):
         argv = ['merge-preflight', repo, '1', '--head', head]
         if ruling is not None:
             argv.extend(['--advisory-ruling', ruling])
+        def read_policy(*a):
+            if policy == 'unreadable':
+                raise ns['watch']['GhCommandError']('policy unavailable')
+            return policy
+
+        checks = [self.check('suite', required), *extra] if rows is None else rows
+        # The golems-only hook and review gates need live data; stub them so only check rules decide.
+        golems = {name: lambda *a: True for name in ('codex_hooks_gate', 'review_head_gate')
+                  } if repo.lower() == 'etanhey/golems' else {}
         with patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
-                'read_required_policy': lambda *a: ([('suite', None)], True),
-                'read_checks': lambda *a: [self.check('suite', required), *extra]}), \
+                'read_required_policy': read_policy, 'read_checks': lambda *a: checks}), \
+                patch.dict(ns['main'].__globals__, golems), \
                 patch('sys.argv', argv), redirect_stdout(out), redirect_stderr(err):
             try:
                 rc = ns['main']()
@@ -184,10 +194,94 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
         self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
 
-    def test_advisory_red_without_ruling_is_not_ready(self):
-        rc, lines, err = self.gate([self.ADVISORY])
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
-        self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
+    def test_advisory_red_without_ruling_is_ready_with_note(self):
+        for check, name in [(self.ADVISORY, 'Example Analyzer'), (self.LEGACY_ADVISORY, 'DeepSource: Python')]:
+            with self.subTest(name=name):
+                rc, lines, err = self.gate([check], threads=[self.page((True, 'User', 'other'))])
+                self.assertEqual((rc, lines[-1]), (0, f'READY-WITH-NOTE {name}'), (lines, err))
+                self.assertIn(f'NOTE non-required red: {name}', lines)
+                self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+
+    def test_advisory_red_without_ruling_unresolved_thread_blocks(self):
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page((False, 'User', 'reviewer'))])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK advisory checks: unresolved review thread by reviewer', lines)
+
+    def test_no_required_checks_red_blocks(self):
+        for ruling in (None, 'ruling-X'):
+            with self.subTest(ruling=ruling):
+                rc, lines, err = self.gate(ruling=ruling, threads=[self.page()], policy=([], True),
+                                           rows=[self.check('suite', 'success'), self.ADVISORY])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertIn('NOT-OK no required checks configured, red checks block', lines)
+        rc, lines, err = self.gate(policy=([], True), rows=[self.check('suite', 'success')])
+        self.assertEqual(rc, 0, (lines, err))
+
+    def test_security_red_blocks_without_ruling(self):
+        builtin = [dict(self.check(name, 'success'), workflowName=workflow) for workflow, name in [
+            ('CodeQL', 'Analyze (javascript-typescript)'), ('CodeQL', 'Analyze (python)'),
+            ('Security Checks', 'Bun Dependency Audit'), ('Security Checks', 'Secret Scanning')]]
+        rc, lines, err = self.gate([*builtin, self.ADVISORY], threads=[self.page()], repo='EtanHey/golems')
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
+        for name in ['Analyze (python)', 'Bun Dependency Audit', 'Secret Scanning']:
+            rows = [dict(row, conclusion='failure') if row['name'] == name else row for row in builtin]
+            with self.subTest(name=name):
+                rc, lines, err = self.gate([*rows, self.ADVISORY], threads=[self.page()], repo='EtanHey/golems')
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertIn(f'NOT-OK security {name}: FAILURE', lines)
+        for check in [self.check('Code Scanning', app={'id': 7}), self.check('Scan', app={'slug': 'snyk'}),
+                      self.check('Dependency Review', 'skipped'), self.check('CodeQL', None, status='queued')]:
+            with self.subTest(check=check):
+                rc, lines, err = self.gate([check, self.ADVISORY], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any(line.startswith(f'NOT-OK security {check["name"]}') for line in lines), lines)
+
+    def test_missing_golems_security_job_blocks_without_ruling(self):
+        rows = [dict(self.check(name, 'success'), workflowName=workflow) for workflow, name in [
+            ('CodeQL', 'Analyze (javascript-typescript)'), ('CodeQL', 'Analyze (python)'),
+            ('Security Checks', 'Bun Dependency Audit')]]
+        rc, lines, err = self.gate([*rows, self.ADVISORY], threads=[self.page()], repo='EtanHey/golems')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK security Secret Scanning: MISSING', lines)
+
+    def test_required_gap_blocks_with_or_without_optional_red(self):
+        suite = self.check('suite', 'success', app={'id': 8})
+        cases = [('red', None, [self.check('suite', 'failure')]),
+                 ('pending', None, [self.check('suite', None, status='in_progress')]),
+                 ('missing', None, [self.check('other', 'success')]),
+                 ('wrong app', 7, [suite])]
+        for label, app, rows in cases:
+            for extra in ([], [self.ADVISORY]):
+                with self.subTest(label=label, optional_red=bool(extra)):
+                    rc, lines, err = self.gate(threads=[self.page()], policy=([('suite', app)], True),
+                                               rows=[*rows, *extra])
+                    self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                    self.assertTrue(any(line.startswith('NOT-OK suite') for line in lines), lines)
+
+    def test_unreadable_policy_fails_closed(self):
+        for extra in ([], [self.ADVISORY]):
+            with self.subTest(optional_red=bool(extra)):
+                rc, lines, err = self.gate(extra, threads=[self.page()], policy='unreadable')
+                self.assertEqual(rc, 2, (lines, err))
+                self.assertIn('NOT READY', err)
+                self.assertFalse(any(line.startswith(('READY', 'MERGE-READY')) for line in lines), lines)
+
+    def test_optional_red_cannot_hide_a_second_required_source(self):
+        # Every source of a required name counts; only its own latest run decides it.
+        green = dict(id=5, name='suite', status='completed', conclusion='success', app={'id': 7})
+        for label, rows in [
+            ('status pending', [green, dict(id=1, context='suite', state='pending')]),
+            ('status rerun red', [green, dict(id=1, context='suite', state='success'),
+                                  dict(id=2, context='suite', state='failure')]),
+            ('other app rerun red', [green, dict(green, id=3, app={'id': 8}),
+                                     dict(green, id=4, app={'id': 8}, conclusion='failure')]),
+            ('other app rerun queued', [green, dict(green, id=3, app={'id': 8}),
+                                        dict(green, id=6, app={'id': 8}, status='queued', conclusion=None)]),
+        ]:
+            with self.subTest(label=label):
+                rc, lines, err = self.gate(threads=[self.page()], rows=[*rows, self.ADVISORY])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any(line.startswith('NOT-OK suite') for line in lines), lines)
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
         pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]

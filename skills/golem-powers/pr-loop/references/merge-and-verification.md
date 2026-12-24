@@ -78,10 +78,12 @@ per name at the exact head must complete with SUCCESS. SKIPPED, NEUTRAL, queued,
 cancelled or missing required checks block. Marking a draft ready starts suites: wait for those
 runs with the parent-owned watch, then rerun preflight. A draft's skipped checks never count.
 
-If an advisory check fails, pass `--advisory-ruling <ref>` with the URL or short
-reference for the recorded disposition. Preflight emits `READY-WITH-NOTE` with the
-failed check names and ruling after the required checks and other gates pass and
-the PR has zero unresolved review threads. Pending checks still block.
+If an advisory (non-required) check fails, preflight names it and emits
+`READY-WITH-NOTE` with the failed check names once the required checks and other
+gates pass and the PR has zero unresolved review threads. No ruling is needed;
+`--advisory-ruling <ref>` still works and adds the recorded disposition to the
+receipt. Pending checks still block. A branch with no required checks has no
+optional checks: any red check blocks there.
 Security analyzers always gate readiness and never qualify as advisory.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
