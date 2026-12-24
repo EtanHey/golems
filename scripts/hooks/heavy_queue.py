@@ -43,6 +43,86 @@ def identity_status(pid, start):
     return "stale" if status in ("gone", "reused") else status
 
 
+# AIDEV-NOTE: a job that could not be stopped or verified leaves its slot HELD, with the PID and birth of every process
+# still there. The birth is what keeps a hold from lasting for good: a gone process or a reused PID never matches it,
+# so the next waiter takes the slot by itself. An entry that is simply wrong (a live process that is not the job's)
+# cannot be told apart here; `--release-dead SLOT --ignore-pids N` is the way out, and it must name each such PID.
+HELD_ENTRIES = 500
+HELD_BYTES = 65536  # Room for HELD_ENTRIES entries.
+IGNORE_HINT = "if a process still listed is not the job's, add --ignore-pids with every PID listed"
+
+
+def recorded_processes(entries, ignore=()):
+    """{pid: status} of the recorded processes that still run or cannot be verified."""
+    found = {}
+    for entry in entries if isinstance(entries, list) else ():
+        pid = entry.get("pid") if isinstance(entry, dict) else None
+        if type(pid) is not int or not 0 < pid <= 2**31 - 1 or pid in ignore:
+            continue  # An entry that names no process cannot be a running one.
+        birth = entry.get("birth")
+        if isinstance(birth, str) and re.fullmatch(START_TOKEN, birth):
+            status = process_identity_status(pid, birth)
+        else:  # Its birth was never readable: held for as long as any process has this PID.
+            try:
+                status = "gone" if proc.identity(pid) is None else "unverified"
+            except proc.ProcIdentityUnavailable:
+                status = "unverified"
+        if status in ("live", "unverified"):
+            found[pid] = status
+    return found
+
+
+def related_processes(held, ignore=()):
+    """{pid: birth token} of unrecorded processes in the job's session or group, or with its marker.
+
+    Enough to hold a slot, never enough to signal. Raises ProcIdentityUnavailable without a process list.
+    """
+    leader, suite_id = held.get("leader"), held.get("suite_id")
+    # The kernel cannot reuse a PID while its old group or session still exists, so once the leader is gone,
+    # its number as a session or group ID means this job.
+    leader_gone = (isinstance(leader, list) and len(leader) == 2 and type(leader[0]) is int and leader[0] > 1
+                   and process_identity_status(*leader) == "gone")
+    found = {}
+    for pid, (_, pgid, start, uid, _) in proc.children_snapshot().items():
+        if pid in ignore or pid == os.getpid():
+            continue
+        try:
+            session = os.getsid(pid)
+        except ProcessLookupError:
+            continue  # It exited after the snapshot.
+        except OSError:
+            session = None
+        related = leader_gone and leader[0] in (pgid, session)
+        if not related and uid == os.geteuid() and isinstance(suite_id, str) and suite_id:
+            related = proc.owned(pid, b"GOLEMS_HEAVY_SUITE_ID", suite_id.encode()) is True
+        if related:
+            found[pid] = proc.birth_token(start)
+    return found
+
+
+def still_running(held, ignore=()):
+    """What keeps a held slot held, in words; "" once nothing of the job is known to run."""
+    found = recorded_processes(held.get("processes"), ignore)
+    if not found:
+        # The full look costs a process snapshot, so it runs only once the recorded ones are gone.
+        try:
+            found = dict.fromkeys(related_processes(held, ignore), "live")
+        except proc.ProcIdentityUnavailable:
+            return "the process list is unavailable"
+    listed = ", ".join(f"{pid} ({status})" for pid, status in list(found.items())[:10])
+    return f"pid {listed}" + (f" and {len(found) - 10} more" if len(found) > 10 else "") if found else ""
+
+
+def held_line(slot, held, release):
+    """The one log line that says what holds a slot and what to do."""
+    pids = [str(entry["pid"]) for entry in held["processes"]]
+    shown = ",".join(pids[:10]) + (f",... ({len(pids)} in all)" if len(pids) > 10 else "")
+    return (f"HELD slot={slot} suite_id={held['suite_id']} pids={shown or 'unknown'}: this job is not fully gone, so "
+            "no other job starts in its slot. The next waiter takes the slot by itself once they are gone. Stop them "
+            f"if they are this job's. For one that is not, name every PID still there: {release} --ignore-pids "
+            f"{','.join(pids[:10]) or 'PID,PID'}")
+
+
 @contextmanager
 def open_fd(path, flags, *, dir_fd=None):
     fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)

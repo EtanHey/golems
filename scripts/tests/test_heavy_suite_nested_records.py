@@ -309,7 +309,8 @@ def test_lost_supervision_names_its_cause_and_nothing_private(tmp_path, fault, n
         assert len(reported) == 32 and (fault == 'start' and not nested or reported == suite_id)
         assert all(record['cause'] == cause for record in records)
     for record in records:
-        assert record['reason'] == 'supervision-unavailable' and record['cleanup'] == 'failed'
+        assert record['reason'] == ('cancelled' if fault == 'cancelled' else 'supervision-unavailable')
+        assert record['cleanup'] == 'failed'
         assert record['signalled'] and record['survivors'] == []
     written = [path.read_text() for path in home.rglob('*') if path.is_file()]
     for text in (result.stdout, result.stderr, *written):

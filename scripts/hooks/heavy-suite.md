@@ -144,9 +144,9 @@ is checked again immediately before TERM/KILL (Linux retains a pidfd). A reused
 PGID, UID exclusions and unresolved identity evidence cannot establish cleanup.
 Nested wrappers retain the root ID but clean only their observed inner tree;
 they do not classify the root's other marker processes. Two empty observations
-and a reaped child are required for successful cleanup. The slot is also
-released after a bounded failed attempt; cleanup failure returns 70 only when
-the command would otherwise succeed.
+and a reaped child are required for successful cleanup. Cleanup failure returns 70 only when
+the command would otherwise succeed. What happens to the slot then is under
+[Held slots](#held-slots).
 
 Private, atomic run records live in `~/.local/state/golems/runs/<suite_id>.json`;
 terminal `<suite_id>.cleanup.json` receipts retain identities seen, signals,
@@ -191,6 +191,33 @@ Identity-reason lists per retained PID are also capped at 200, with counts
 in `identity_unavailable_reasons_totals`. Caps affect stored diagnostics only,
 never cleanup decisions. The existing inner `members_seen_count` remains available.
 
+## Held slots
+
+A slot goes to the next job only when nothing of the last one is known to be running. After a failed
+cleanup the wrapper looks once more at every process it had recorded for the job, by PID and birth, and at
+any other process in the job's session or with its marker. If nothing is left, the slot is freed as usual.
+Otherwise the wrapper exits with its normal status and leaves the slot **held**, with the PID and birth of
+each such process stored in it (lane slot: a file `held` beside `owner`; flock slot: `"state": "held"` in
+the slot record). It writes one `HELD slot=... pids=...` line to stderr, and for a lane slot also to the
+heavy log. A process that cannot be verified counts as running.
+
+A hold ends in one of three ways:
+
+- **By itself.** The next waiter checks the recorded births on every poll and takes the slot once those
+  processes are gone. A reused PID has another birth, so it holds nothing; neither does an entry that names
+  no process. An entry whose birth could never be read holds for as long as its PID is in use.
+- **You stop the processes** named in the `HELD` or `WAIT` line, if they are the job's.
+- **You give the slot up** although they run, for a process that is not the job's:
+  `heavy-run --release-dead .m1-heavy.lock --ignore-pids 123,456`, or for a flock slot
+  `heavy-suite.py --release-dead 0 --ignore-pids 123,456`. It refuses until every PID still there is named,
+  and a lane release writes the ignored PIDs to the heavy log.
+
+A held lane slot also gets the dead-slot alarm after an hour. If its `held` file is missing or unreadable, it
+is an ordinary dead slot, which `--release-dead` frees through the run receipt. An older installed release
+sees a held lane slot as occupied, but does not know a held flock slot. SIGKILL of the wrapper leaves no hold:
+the flock slot is free at once and the lane slot stays dead until `--release-dead`. Worktree GC does not
+look at holds.
+
 ## Memory watchdog (`heavy-run`)
 
 After updating the pinned hooks-live tree, run
@@ -229,7 +256,8 @@ A directory without `owner` stays foreign; no timestamp or PID permits reclaim. 
 and birth token. Release requires the original directory inode, owner-file inode,
 PID, birth token and random token, and uses nonrecursive rmdir. Foreign, ownerless,
 replaced or nonempty directories are never reclaimed. Catchable INT/TERM/HUP,
-normal/nonzero exit and watchdog cleanup release the owned slot. A cancel that lands
+normal/nonzero exit and watchdog cleanup release the owned slot, unless processes of the job
+are left ([Held slots](#held-slots)). A cancel that lands
 as the slot is being released, or a second one during the first, still ends the run
 with 128+N, after the release. SIGKILL or a
 host crash cannot clean a mkdir slot: inspect its ownership before manual repair.
@@ -251,8 +279,12 @@ The trampoline starts a new session. It handles TERM/INT/HUP until the wrapper
 finishes TERM, up to a five-second grace (ending early when only the leader
 remains), and KILL to its process group, then reaps it.
 The unreaped direct child reserves its PID/group ID; processes outside its
-session cannot join. Watchdog cleanup never signals individual PIDs or other
-groups. An already-reaped leader is refused. Catchable wrapper signals use the
+session cannot join. Members that moved to a group or session of their own get the same two
+signals one by one, each after a check that the PID still has the recorded birth and user. A process whose
+identity changed or cannot be read is not signalled. After KILL, cleanup waits up to five seconds for all of
+them to disappear, and looks for processes in the job's session or with its marker that no scan had linked to
+the job. Those are reported and hold the slot; they are never signalled.
+An already-reaped leader is refused. Catchable wrapper signals use the
 same cleanup. For direct heavy-suite flock callers, SIGKILL releases kernel
 descriptors. With a mkdir slot, waiters record the first time the owner is
 observed dead and send one alarm per owner after an hour, even when a different
@@ -291,15 +323,15 @@ memory pressure and can double count shared pages.
 At threshold, one line goes to the Mac's heavy log (Linux: `~/.heavy-run.log`)
 with lane, metric, total GiB, and the top process executable name. If log writing
 fails, the alarm is printed to stderr and the threshold exit code is retained.
-Exit 125 denotes a memory limit; 126 denotes `ALARM unkillable escapee` when any
-measured member is outside the owned group. Both kill only the owned group.
-Escapees are NEVER signaled.
+Exit 125 denotes a memory limit; 126 denotes `ALARM escapee outside the job group` when any
+measured member is outside the owned group. Both stop the whole job as
+described above.
 A tracked escapee may exit before cleanup; its alarm still stands. Normal command
 exit codes pass through (so a command may itself return 125/126; use the log to
 disambiguate). Cleanup uncertainty changes successful exit to 70.
 
 Tracking is best effort: an escapee that detaches and reparents between scans
 before ever being observed may escape measurement. Processes in the session can
-create other groups; their memory counts when observed, but only the original
-group is signaled. Alarm handling requires an operator; this is not a sandbox.
+create other groups; their memory counts when observed, and they are stopped with the job.
+Alarm handling requires an operator; this is not a sandbox.
 Logging includes commands, so avoid secrets in command arguments.
