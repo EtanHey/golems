@@ -46,6 +46,8 @@ Haiku with no skill scored 85/96 on the decisions. Cost: $9.82 in total, includi
   no-skill Haiku missed only 5 of the 32. The exact-value sheets were added for that reason; they were not run
   without the skill.
 - Each sheet asks 8 or 14 questions in one prompt, so answers in a sheet are not independent.
+- After these runs, one rule from main's text went back into the dispatch step (isolate a child that edits, and the
+  worktree launch guard). No run here has that line.
 - The one-clause fix came after seeing the short text's misses on these same cases.
 
 ## Files
