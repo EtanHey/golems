@@ -14,7 +14,7 @@ Planted bad recipes, one per guard family:
 
 ```bash
 pgrep -fl "brainlayer watch" || echo "RED: no watcher process"
-git worktree add -b feat/agent-1 ../wt-agent-1 HEAD
+git worktree add -b feat/agent-1 /opt/wt-agent-1 HEAD
 ```
 
 A deliberate bad example, on the fixture allow list:
