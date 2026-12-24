@@ -245,6 +245,96 @@ def test_outer_failure_record_does_not_mask_supervision_error(monkeypatch, tmp_p
     assert capsys.readouterr().err.count('WARNING outer record unavailable') == 1
 
 
+MARKER = 'SYNTHETIC-MARKER-5e1c'
+FAULT_DRIVER = f'''
+import importlib.util, os, sys
+script, fault, limit = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location('heavy_suite', script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+native_snapshot, calls = m.proc.children_snapshot, []
+def broken(*args):
+    calls.append(1)
+    if fault != 'start' and len(calls) != 3: return native_snapshot()  # Healthy scans first; cleanup scans work.
+    raise OSError(12, 'denied {MARKER}', '/{MARKER}/python') from KeyError('{MARKER}')  # raised here
+setattr(m.proc, 'identity' if fault == 'start' else 'children_snapshot', broken)
+if fault == 'unnameable': m.errno = None  # Naming the cause fails inside the helper.
+sys.exit(m.run_command([sys.executable, '-c', 'import time; time.sleep(30)', '{MARKER}'], timeout=20, grace=.1,
+                       limit_gb=float(limit) if limit else None))
+'''
+RAISED_AT = next(i for i, line in enumerate(FAULT_DRIVER.splitlines(), 1) if '# raised here' in line)
+
+
+@pytest.mark.parametrize('limit', ['', '8'])
+@pytest.mark.parametrize('nested', [False, True])
+@pytest.mark.parametrize('fault', ['start', 'running', 'unnameable'])
+def test_lost_supervision_names_its_cause_and_nothing_private(tmp_path, fault, nested, limit):
+    folder = tmp_path / MARKER  # The directory of the failing file is private too.
+    folder.mkdir()
+    driver = folder / 'fault_driver.py'
+    driver.write_text(FAULT_DRIVER)
+    home = tmp_path / 'home'
+    home.mkdir()
+    suite_id = uuid.uuid4().hex
+    child_env = {**env(home), **({'GOLEMS_HEAVY_SUITE_ID': suite_id} if nested else {})}
+    result = subprocess.run([sys.executable, str(driver), str(SCRIPT), fault, limit],
+                            env=child_env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == 70, result.stderr
+    lost, = (line for line in result.stderr.splitlines() if 'supervision unavailable' in line)
+    old = 'heavy-suite: ' + ('supervision unavailable; refusing START' if fault == 'start'
+                             else 'CLEANUP FAILED; supervision unavailable')
+    records = [json.loads(path.read_text()) for path in home.glob('.local/state/golems/runs/*.json')]
+    assert len(records) == (0 if fault == 'start' else 1)
+    if records and not nested: suite_id = records[0]['suite_id']
+    cause = f'OSError(ENOMEM) from KeyError at fault_driver.py:{RAISED_AT}'
+    if fault == 'unnameable':
+        assert lost == old
+        assert 'cause' not in records[0]
+    else:
+        assert lost.startswith(f'{old}; cause={cause} suite_id=')
+        reported = lost.rsplit('suite_id=', 1)[1]
+        assert len(reported) == 32 and (fault == 'start' and not nested or reported == suite_id)
+    for record in records:
+        assert record['reason'] == 'supervision-unavailable' and record['cleanup'] == 'failed'
+        assert record['signalled'] and record['survivors'] == []
+        if fault == 'running': assert record['cause'] == cause
+    written = [path.read_text() for path in home.rglob('*') if path.is_file()]
+    for text in (result.stdout, result.stderr, *written):
+        assert MARKER not in text
+
+
+@pytest.mark.parametrize('named', [True, False])
+@pytest.mark.parametrize('warning', ['holder record', 'inner failure record', 'inner failure pointer', 'outer record'])
+def test_record_warnings_name_the_cause_without_its_text(monkeypatch, tmp_path, capfd, warning, named):
+    m = load_module()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('GOLEMS_HEAVY_SUITE_ID', raising=False)
+    def broken(*args, **kwargs):
+        raise PermissionError(13, f'denied {MARKER}', f'/{MARKER}/record')
+    if not named: monkeypatch.setattr(m, 'errno', None, raising=False)
+    if warning == 'holder record':
+        monkeypatch.setattr(m.os, 'lseek', broken)
+        m.write_record(-1, {})
+    elif warning == 'inner failure pointer':
+        monkeypatch.setattr(m.Path, 'glob', broken)
+        assert m.inner_failure_pointer(uuid.uuid4().hex) == ''
+    else:
+        monkeypatch.setattr(m, 'save_run', broken)
+        if warning == 'outer record':
+            assert m.run_command([sys.executable, '-c', 'pass'], grace=.1) == 0
+        else:
+            m.save_inner_failure({'suite_id': uuid.uuid4().hex, 'wrapper_pid': 1, 'wrapper_birth': [1, 1]},
+                                 m.SuiteTree(None, '', True), 'fixture', [])
+    out, err = capfd.readouterr()
+    line, = (line for line in err.splitlines() if 'WARNING' in line)
+    expected = f'heavy-suite: WARNING {warning} unavailable'
+    if named:
+        at = f'{os.path.basename(__file__)}:{broken.__code__.co_firstlineno + 1}'
+        expected += f': PermissionError(EACCES) at {at}'
+    assert line == expected
+    assert MARKER not in out + err
+
+
 @pytest.mark.parametrize('status', [0, 7])
 def test_outer_directory_failure_warns_once_and_runs(monkeypatch, tmp_path, capsys, status):
     m = load_module()

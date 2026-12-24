@@ -7,6 +7,7 @@ sys.dont_write_bytecode = True
 
 import argparse
 from contextlib import contextmanager, ExitStack
+import errno
 import fcntl
 import hashlib
 from itertools import islice
@@ -51,6 +52,26 @@ def quiet_stderr():
     # Python exits 120 when it cannot flush stderr at shutdown; a broken stderr must not set the exit status.
     try: sys.stderr = open(os.devnull, "w")
     except Exception: pass
+
+
+def short_cause(error, prefix=""):
+    """Class and errno name of an error and its direct cause, then file:line of the innermost frame.
+
+    Never the message, arguments or a directory: they can carry a path, a command or an environment value.
+    Never raises: "" means the cause could not be named, and the caller prints its line without one.
+    """
+    try:
+        names = []
+        for item in (error, error.__cause__):
+            if item is None: continue
+            code = errno.errorcode.get(item.errno) if isinstance(item, OSError) else None
+            names.append(type(item).__name__ + (f"({code})" if code else ""))
+        frame = error.__traceback__
+        while frame.tb_next is not None: frame = frame.tb_next
+        place = f"{os.path.basename(frame.tb_frame.f_code.co_filename)}:{frame.tb_lineno}"
+        return f"{prefix}{' from '.join(names)} at {place}"
+    except Exception:
+        return ""
 
 
 def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True):
@@ -204,7 +225,7 @@ def write_record(fd, record):
         os.ftruncate(fd, 0)
         os.write(fd, (json.dumps(record) + "\n").encode())
     except OSError as error:
-        notice(f"WARNING holder record unavailable: {error}")
+        notice(f"WARNING holder record unavailable{short_cause(error, ': ')}")
 
 
 def cap_list(value):
@@ -251,7 +272,7 @@ def save_inner_failure(record, tree, reason, survivors):
             identity_unavailable_reasons={str(k): v for k, v in tree.identity_reasons.items()},
             unattributed_marker_processes=list(tree.unattributed.values())))
     except Exception as error:
-        notice(f"WARNING inner failure record unavailable: {error}")
+        notice(f"WARNING inner failure record unavailable{short_cause(error, ': ')}")
 
 
 def inner_failure_pointer(suite_id):
@@ -259,7 +280,7 @@ def inner_failure_pointer(suite_id):
         directory = Path.home() / ".local/state/golems/runs"
         count = sum(1 for _ in directory.glob(f"{suite_id}.inner-*.json"))
     except Exception as error:
-        notice(f"WARNING inner failure pointer unavailable: {error}")
+        notice(f"WARNING inner failure pointer unavailable{short_cause(error, ': ')}")
         return ""
     return f" inner_failures={count} (see {directory}/{suite_id}.inner-*.json)" if count else ""
 
@@ -472,7 +493,7 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
             action(*args)
         except Exception as error:
             if not record_warning:
-                notice(f"WARNING outer record unavailable: {error}")
+                notice(f"WARNING outer record unavailable{short_cause(error, ': ')}")
                 record_warning = True
 
     child, pending, tree, path = None, [], None, None
@@ -596,8 +617,11 @@ os.read(control, 1)
             if not pending:  # A pending signal returns 128+N, not 70.
                 try: watchdog.write_event(lane, f"SUPERVISION_UNAVAILABLE exit=70 error={watchdog.describe(error)}", log_file)
                 except Exception: pass  # Never let the record of a stop block its cleanup.
-        notice("supervision unavailable; refusing START" if child is None else "CLEANUP FAILED; supervision unavailable")
+        cause = short_cause(error)
+        notice(("supervision unavailable; refusing START" if child is None else "CLEANUP FAILED; supervision unavailable")
+               + (f"; cause={cause} suite_id={suite_id}" if cause else ""))
         if child is not None:
+            if cause: record["cause"] = cause  # Saved beside `reason` by both record writers below.
             tree = tree or SuiteTree(None, suite_id, nested)
             tree.incomplete.add("supervision-unavailable")
             ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace)

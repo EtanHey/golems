@@ -173,6 +173,12 @@ successful-cleanup unlink), inner diagnostics writes and pointer discovery are
 best-effort: exceptions preserve the command result. Outer record failures emit
 at most one warning per wrapper run. A failed outer START write still lets
 that admitted outer command run: cleanup decides from live process state.
+When supervision itself fails, its notice ends with
+`; cause=<class>(<errno name>) at <file>:<line> suite_id=<id>`, plus
+`from <class>` for a direct cause; the failure record stores the same text as
+`cause` beside `reason`. Record warnings name their cause the same way. None of
+them prints an error's message, since it can hold a path or a command. If the
+cause cannot be named, the notice is printed without it.
 Nested admission now reads the active outer record and refuses reuse when
 the record is missing, unreadable or cannot be corroborated with live ownership
 and ancestry; best-effort outer writes do not grant nested admission.
