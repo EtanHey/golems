@@ -27,8 +27,8 @@ class LaneTests(unittest.TestCase):
             'HOME': str(self.home),
         }
 
-    def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False):
-        bootstrap = (f'import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); '
+    def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False, prelude=''):
+        bootstrap = (f'{prelude}\nimport sys,runpy;sys.path.insert(0,{str(HOOKS)!r}); '
             f'import heavy_watchdog as w; w.lane_host=lambda: {host!r}; '
             f'runpy.run_path({str(HOOKS/"heavy-suite.py")!r},run_name="__main__")')
         launcher = [sys.executable, str(HOOKS/'heavy-run')] if entry else [sys.executable, '-c', bootstrap, '--lane-slots']
@@ -826,6 +826,62 @@ class LaneTests(unittest.TestCase):
             self.assertTrue(slot.is_dir())
         finally:
             if child.poll() is None: child.terminate(); self.finish(child)
+
+    def test_notice_never_swallows_a_cancel(self):
+        import importlib.util
+        from unittest.mock import patch
+        sys.path.insert(0,str(HOOKS))
+        import heavy_lane
+        spec=importlib.util.spec_from_file_location('cancel_notice_suite',HOOKS/'heavy-suite.py')
+        suite=importlib.util.module_from_spec(spec); spec.loader.exec_module(suite)
+        class Cancelling:
+            def write(self,text): return len(text)
+            def flush(self): signal.raise_signal(signal.SIGTERM)
+        previous=signal.signal(signal.SIGTERM,heavy_lane.interrupted)
+        try:
+            with patch.object(sys,'stderr',Cancelling()), self.assertRaises(heavy_lane.Cancelled) as caught:
+                suite.notice('WAIT fixture')
+        finally: signal.signal(signal.SIGTERM,previous)
+        self.assertEqual(caught.exception.signum,signal.SIGTERM)
+
+    def cancel_while_printing(self, words):
+        """Run a lane job whose stderr sends SIGTERM to it from inside the flush of the first line with these words."""
+        ran=self.home/'ran'
+        prelude=dedent(f'''\
+            import signal, sys
+            class Cancelling:
+                def __init__(self, stream): self.stream, self.text, self.sent = stream, '', False
+                def write(self, text): self.text += text; return self.stream.write(text)
+                def flush(self):
+                    self.stream.flush()
+                    text, self.text = self.text, ''
+                    if {words!r} in text and not self.sent:
+                        self.sent = True
+                        signal.raise_signal(signal.SIGTERM)
+                def __getattr__(self, name): return getattr(self.stream, name)
+            sys.stderr = Cancelling(sys.stderr)
+            ''')
+        result,_,err=self.finish(self.launch(f'open({str(ran)!r},"w").close()',prelude=prelude))
+        self.assertIn(words,err)
+        self.assertEqual(result,143,err)
+        self.assertNotIn('Traceback',err)
+        self.assertFalse(ran.exists(),'the cancelled job must not run')
+        self.assertEqual([path.name for path in (self.home/'.m1-heavy.queue').iterdir()],['guard'])
+
+    def test_cancel_inside_wait_notice_preserves_foreign(self):
+        slot=self.home/'.m1-heavy.lock'; slot.mkdir(); (slot/'owner').write_text('foreign')
+        self.cancel_while_printing('WAIT ')
+        self.assertEqual([path.name for path in slot.iterdir()],['owner'])
+        self.assertEqual((slot/'owner').read_text(),'foreign')
+
+    def test_cancel_inside_refusal_notice_is_still_a_cancel(self):
+        slot=self.home/'.m1-heavy.lock'; slot.mkdir()
+        self.cancel_while_printing('lane admission failed')
+        self.assertTrue(slot.is_dir())
+
+    def test_cancel_inside_took_notice_releases_own_slot(self):
+        self.cancel_while_printing(' took ')
+        self.assertFalse((self.home/'.m1-heavy.lock').exists())
 
     def test_nested_suite_reuses_lane(self):
         helper = str(HOOKS / 'heavy-suite.py')
