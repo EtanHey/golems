@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import { recentAssistantModel } from "../lib/transcript.mjs";
+import { checkSpawnPins } from "./spawn-pins.mjs";
 
 const RAW_SPAWN_TOOLS = new Set(["Agent", "Task", "Workflow"]);
 const T3_DELEGATE_TOOLS = new Set(["mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task"]);
@@ -454,7 +455,7 @@ export function weeklyResetPassed(payload, resetAt = WEEKLY_RESET_AT) {
   return now >= at;
 }
 
-export function detectModelPin(payload, context = {}) {
+function detectFablePolicy(payload, context) {
   const result = emptyResult();
   if (!isObject(payload)) return result;
 
@@ -560,8 +561,7 @@ export function detectModelPin(payload, context = {}) {
   // cmux Fable seat spawn from an apex seat: Fable entering as a SEAT is the one allowed path.
   if (fableTarget && apexSeat) return result;
 
-  if (!seatModel || !isFableModel(seatModel)) return result;
-
+  // Every seat pins its Agent/Task model; an unreadable seat model is no exception.
   if ((tool === "Agent" || tool === "Task") && !pinnedModel) {
     return {
       ...result,
@@ -569,12 +569,14 @@ export function detectModelPin(payload, context = {}) {
       violations: [
         {
           code: "MODELPIN_AGENT_UNPINNED",
-          evidence: `${tool} call from Fable seat ${seatModel} has no tool_input.model`,
-          action: `pin this spawn to model:'sonnet' for bulk work or model:'opus' for reasoning/review; ${FABLE_ROUTE}`,
+          evidence: `${tool} call from seat model ${seatModel || "(unreadable)"} has no tool_input.model`,
+          action: `add "model": "<model>" to this ${tool} call; a separate seat goes through delegate_task with target.providerInstanceId, target.model and its effort option`,
         },
       ],
     };
   }
+
+  if (!seatModel || !isFableModel(seatModel)) return result;
 
   if ((tool === "Agent" || tool === "Task") && hasNonFableModelPin(input)) {
     return result;
@@ -603,4 +605,13 @@ export function detectModelPin(payload, context = {}) {
   }
 
   return result;
+}
+
+// The Fable policy above plus the T3 spawn pins. A spawn-pin gap is added to any other
+// finding, so the caller sees every missing field in one refusal.
+export function detectModelPin(payload, context = {}) {
+  const result = detectFablePolicy(payload, context);
+  const gap = checkSpawnPins(payload);
+  if (!gap) return result;
+  return { ...result, verdict: "FLAG", violations: [...result.violations, gap] };
 }

@@ -27,11 +27,17 @@ function emit(output) {
   process.stdout.write(JSON.stringify(output));
 }
 
+// Missing-pin rules name the fields to add and no model; the Fable rules keep their text.
+const PIN_FIELD_CODES = new Set(["MODELPIN_AGENT_UNPINNED", "MODELPIN_SPAWN_UNPINNED"]);
+
 function pinBlockReason(result) {
   const codes = result.violations.map((v) => v.code).join(", ");
   const details = result.violations
     .map((v) => `${v.code}: ${v.evidence}. Fix: ${v.action}.`)
     .join(" ");
+  if (result.violations.every((v) => PIN_FIELD_CODES.has(v.code))) {
+    return `MODEL-PIN-GATE caught ${codes}: every spawn names its model, and every T3 spawn also names its provider instance and effort. ${details}`;
+  }
   // Sources:
   // docs.local/sprint/2026-07-05-fleet-sprint-plan.md:322
   // docs.local/sprint/weave-2026-07-06-drift/sources/etan-dashboard-answers.md:5

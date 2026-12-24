@@ -1,6 +1,6 @@
 ---
 name: model-pin-gate
-description: "PreToolUse guard: unpinned Fable-seat spawns and sub-apex Fable targets block. Triggers: model pin, Fable seat, spawn."
+description: "PreToolUse guard: unpinned spawns from any seat and sub-apex Fable targets block. Triggers: model pin, Fable seat, spawn."
 disable-model-invocation: true
 ---
 
@@ -12,7 +12,8 @@ disable-model-invocation: true
 
 `model-pin-gate` is a Claude Code **PreToolUse** hook for `Task|Agent|Workflow`
 and, with the prepared settings matcher, cmux `spawn_agent`, `dispatch_to_agent`,
-legacy repoGolem pane launches, and T3 `delegate_task` (both `t3-code` and `t3_code` MCP names).
+legacy repoGolem pane launches, and T3 `delegate_task`, `t3_thread_launch` and `create_threads`
+(both `t3-code` and `t3_code` MCP names). `t3_thread_send` is a follow-up, not a spawn, and is not matched.
 It reads the current session's recent assistant model from `transcript_path` with
 a bounded tail read. It also honors explicit apex-seat identifiers
 (`orchestrator`, `orc`, `skillcreatorLead`) when a caller deliberately targets
@@ -22,7 +23,12 @@ The hook enforces Etan's fleet model policy:
 
 | Spawn surface | Verdict |
 |---|---|
-| `Agent` or `Task` without `tool_input.model` | BLOCK: `MODELPIN_AGENT_UNPINNED` |
+| `Agent` or `Task` without `tool_input.model`, from any seat (an unreadable seat model included) | BLOCK: `MODELPIN_AGENT_UNPINNED` |
+| `delegate_task` whose `target` lacks `providerInstanceId`, `model` or an effort option in `options`, from any seat | BLOCK: `MODELPIN_SPAWN_UNPINNED` |
+| `t3_thread_launch` whose `modelSelection` lacks `instanceId` (or the legacy `provider`), `model` or an effort option | BLOCK: `MODELPIN_SPAWN_UNPINNED` |
+| `create_threads` where any one thread's `target` lacks one of the three; the refusal names that thread by index and title | BLOCK: `MODELPIN_SPAWN_UNPINNED` |
+| a target that is present but unreadable (a non-JSON string, null, a list) | counts as unpinned |
+| a model the latest `standards/evidence/t3-catalogs-*.json` lists on that instance with no effort option on any Mac | PASS without an effort option |
 | `Agent`, `Task`, or `Workflow` explicitly targeting Fable from a non-apex seat | BLOCK: `MODELPIN_FABLE_BELOW_APEX` |
 | cmux `spawn_agent`, `dispatch_to_agent`, or `new_split` targeting Fable from a non-apex seat | BLOCK: `MODELPIN_CMUX_FABLE_TARGET` |
 | explicit Fable target from `orchestrator`, `orc`, or `skillcreatorLead` | PASS for separate seats |
@@ -34,7 +40,14 @@ The hook enforces Etan's fleet model policy:
 | `Agent`/`Task` pins Fable from an apex seat, before / after `WEEKLY_RESET_AT` | ADVISORY / FLAG: `MODELPIN_FABLE_SUBAGENT` |
 | `Agent`/`Task`/`Workflow` targets Fable from a non-apex seat (any date) | FLAG: `MODELPIN_FABLE_BELOW_APEX` |
 | `Workflow` script with enough `model:` pins | PASS |
-| unrelated tools, malformed payloads, missing/undetectable seat model | PASS fail-open |
+| unrelated tools, malformed payloads (no `tool_input` object, `create_threads` without a `threads` list) | PASS fail-open |
+
+A missing-pin refusal lists every missing field as the exact path to add
+(`target.model: "<model>"`, `modelSelection.options.<effort option>: "<level>"`) and never names a model.
+Effort counts under any of the option ids the T3 catalogs use: `effort`, `reasoningEffort`,
+`reasoning_effort`, `reasoning`, `thought_level`, `thinking_level`, given as an object or as
+`[{id, value}]`. `Agent`/`Task` are not asked for effort: the Agent tool leaves effort to the user.
+`Workflow` is unchanged.
 
 The Workflow path is intentionally heuristic and advisory-only. It counts
 `agent(` occurrences versus `model:` occurrences and does not attempt full
@@ -123,9 +136,18 @@ Programmatic: `import { detectModelPin } from "./src/model-pin-gate.mjs"` →
 
 ## Stated Limits
 
-- Unpinned inheritance detection depends on a recent assistant `model` field in
-  the transcript. If the model is absent or unreadable and no explicit Fable
-  target is present, the gate allows the call.
+- The Fable-seat rules depend on a recent assistant `model` field in the
+  transcript. The missing-pin rules do not: they refuse from every seat.
+- The hook is offline and cannot read the live catalog. Which models take no
+  effort option comes only from the newest checked-in catalog snapshot,
+  found from the hook's own real path. A model added since that snapshot, or a
+  hook copy with no snapshot beside it, gets no exemption and must name an
+  effort option. The option ids it accepts are a fixed list; a provider that
+  adds a new effort id needs it added here.
+- The gate checks that an effort option is present, not that its value is one
+  the model accepts; T3 checks that.
+- Codex seats have no model-pin-gate entry. A Codex seat reaches `delegate_task`,
+  `t3_thread_launch` and `create_threads` without this gate.
 - Separate-seat Fable targets require an apex identifier outside T3, or the T3
   identity checks above. T3 delegates always require T3 identity; legacy seat
   claims and transcript inference cannot authorize an explicit delegate target.
