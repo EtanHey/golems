@@ -3,7 +3,8 @@
 // reviews, but cannot prove who wrote a comment.
 // A PR can edit the workflow itself, so installed merge-preflight decides the merge.
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseRecord, visibleText } from './pr-loop-record.mjs';
 
@@ -102,16 +103,84 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
   if (reviewed.reviewer !== reviewer) return 'Get a verdict from the reviewer named in the Loop-record.';
   try {
     return compare(base, head, latest.head, reviewed.head);
-  } catch {
+  } catch (error) {
+    if (error instanceof HistoryProblem) return error.message;
     return 'Git could not compare the commits, so get a fresh review of the current head.';
   }
 }
 
-function compareTrees(base, head, checked, reviewed) {
-  if (![base, head, checked, reviewed].every(sha => /^[a-f\d]{40}$/.test(sha))) throw Error('Invalid revision');
-  const git = (...args) => execFileSync('git', args, {
-    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+class HistoryProblem extends Error {}
+
+// CI runs this in a checkout that already has the commits.
+const checkoutGit = () => (...args) => execFileSync('git', args, {
+  encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+}).trim();
+
+// merge-preflight runs anywhere, so it names a bare repository of its own ({ dir, url, seconds }).
+// Bring the commits there by full SHA, and answer from there only.
+const historyGit = ({ dir, url, seconds }) => commits => {
+  const end = Date.now() + seconds * 1000;
+  // The caller's Git settings must not change the answer or point Git at another repository.
+  const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_'))),
+    LC_ALL: 'C', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_TERMINAL_PROMPT: '0' };
+  const run = (...args) => {
+    try {
+      return execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env,
+        timeout: Math.max(1, end - Date.now()) }).trim();
+    } catch (error) {
+      if (error.code === 'ETIMEDOUT')
+        throw new HistoryProblem('The time to fetch and compare the commits ran out, so retry in a minute.');
+      throw error;
+    }
+  };
+  const why = error => (String(error.stderr ?? '').trim() || String(error.message)).split('\n').at(-1);
+  const git = (...args) => {
+    try {
+      return run(`--git-dir=${dir}`, ...args);
+    } catch (error) {
+      // merge-tree exits 1 for a real conflict; the caller reads that one.
+      if (error instanceof HistoryProblem || (args[0] === 'merge-tree' && error.status === 1)) throw error;
+      throw new HistoryProblem(`Git could not compare the commits in ${dir} (${why(error)}), ` +
+        'so retry, and if it repeats delete that folder: the next run rebuilds it.');
+    }
+  };
+  if (!existsSync(dir)) {
+    // Build it aside and move it in whole, so two first runs cannot meet in a half-made repository.
+    let fresh;
+    try {
+      mkdirSync(path.dirname(dir), { recursive: true });
+      fresh = mkdtempSync(`${dir}.`);
+      run('init', '-q', '--bare', '--template=', fresh);
+      renameSync(fresh, dir);
+    } catch (error) {
+      if (fresh) rmSync(fresh, { recursive: true, force: true });
+      if (error instanceof HistoryProblem) throw error;
+      if (!existsSync(dir))
+        throw new HistoryProblem(`Could not create ${dir} (${why(error)}), so make its parent folder writable and retry.`);
+    }
+  }
+  // Git writes a ref only once everything the commit needs has arrived. One ref per process, so
+  // two merges at the same moment never wait for or fail on each other's lock.
+  const missing = [...new Set(commits)].filter(sha => !git('for-each-ref', '--count=1', '--format=%(refname)', `refs/commits/${sha}`));
+  if (missing.length) {
+    try {
+      run(`--git-dir=${dir}`, '-c', 'credential.helper=!gh auth git-credential', 'fetch', '-q', '--no-tags',
+        '--no-write-fetch-head', '--no-auto-maintenance', url, ...missing.map(sha => `${sha}:refs/commits/${sha}/${process.pid}`));
+    } catch (error) {
+      if (error instanceof HistoryProblem) throw error;
+      const absent = /not our ref ([a-f\d]{40})/.exec(error.stderr)?.[1];
+      throw new HistoryProblem(absent
+        ? `Commit ${absent} is not on GitHub, so push it, or get a fresh review of the current head, and retry.`
+        : `Could not fetch the commits from GitHub (${why(error)}), so check the network and gh auth status, and retry.`);
+    }
+  }
+  return git;
+};
+
+function compareTrees(base, head, checked, reviewed, openGit = checkoutGit) {
+  const commits = [base, head, checked, reviewed];
+  if (!commits.every(sha => /^[a-f\d]{40}$/.test(sha))) throw Error('Invalid revision');
+  const git = openGit(commits);
   for (const sha of new Set([reviewed, checked])) git('cat-file', '-e', sha + '^{commit}');
   // Compare what each commit would land on the current base, even if their histories differ.
   const baseTree = git('rev-parse', '--verify', base + '^{tree}');
@@ -131,7 +200,8 @@ if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathTo
   let error;
   try {
     const input = JSON.parse(readFileSync(0, 'utf8'));
-    error = reviewHead(input, compareTrees);
+    error = reviewHead(input, (...commits) =>
+      compareTrees(...commits, input.history ? historyGit(input.history) : checkoutGit));
   } catch {
     error = unreadable;
   }

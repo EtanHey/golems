@@ -314,6 +314,10 @@ def admin_bypass_line(repo, branch, deadline):
     return 'ADMIN-ELIGIBLE: BEHIND only'
 
 
+# merge-gate allows 40 s in all and the rest of preflight takes 12-17 s. A first full fetch took 4 s.
+HISTORY_SECONDS = 15
+
+
 def review_head_gate(repo, pr, before, deadline):
     if repo.lower() != 'etanhey/golems':
         print('NOTE: check routed review manually outside EtanHey/golems')
@@ -326,7 +330,15 @@ def review_head_gate(repo, pr, before, deadline):
     except (watch['GhCommandError'], ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         print('NOT READY: Could not read all PR comments, so restore comment access and retry.')
         return False
-    payload = dict(body=before.get('body'), comments=comments,
+    # AIDEV-NOTE: the caller's folder may have no Git history (merge-gate's has none) or another repo's,
+    # so the check compares commits in its own bare copy. It is a cache: deleting it is always safe.
+    url, suffix = before.get('url') or '', f'/pull/{pr}'
+    if not url.endswith(suffix):
+        print('NOT READY: Could not read the PR address from GitHub, so retry.')
+        return False
+    history = dict(dir=str(Path.home() / '.golems' / 'review-history.git'), url=url[:-len(suffix)],
+                   seconds=min(HISTORY_SECONDS, max(.001, deadline - time.monotonic())))
+    payload = dict(body=before.get('body'), comments=comments, history=history,
                    base=before.get('baseRefOid'), head=before.get('headRefOid'))
     try:
         proc = subprocess.run(['node', str(UI_SKILLS_CHECK.with_name('review-head.mjs'))],
@@ -348,7 +360,7 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     read = watch['gh_json']
     fields = 'headRefOid,baseRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
     if repo.lower() == 'etanhey/golems':
-        fields += ',author'
+        fields += ',author,url'
     def read_pr():
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
