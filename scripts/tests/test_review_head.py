@@ -29,6 +29,7 @@ class ReviewHead(unittest.TestCase):
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.org')
+        self.git('config', 'uploadpack.allowAnySHA1InWant', 'true')  # as GitHub does; preflight fetches from here
         self.base = self.commit('base')
         self.git('switch', '-qc', 'topic')
         self.head = self.commit('feature')
@@ -46,7 +47,7 @@ class ReviewHead(unittest.TestCase):
     def verdict(self, kind='APPROVE', n=1, head=None):
         return f'Review-verdict: {kind} head={head or self.head} reviewer=claude/model round={n}'
 
-    def check(self, *lines, body=RECORD, association='OWNER', error=None, failure=False):
+    def check(self, *lines, body=RECORD, association='OWNER', error=None, failure=False, preflight_error=None):
         comments = [dict(dict(author_association=association, html_url=f'{PULL}/1#issuecomment-{100 + i}',
                               created_at=f'2026-01-01T00:00:0{i}Z'),
                          **(line if isinstance(line, dict) else dict(body=line))) for i, line in enumerate(lines)]
@@ -58,7 +59,8 @@ class ReviewHead(unittest.TestCase):
         preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
         scope = preflight.__globals__
         before = dict(headRefOid=self.head, baseRefOid=self.base, baseRefName='main',
-                      state='OPEN', isDraft=False, body=body, author={'login': 'builder'})
+                      state='OPEN', isDraft=False, body=body, author={'login': 'builder'},
+                      url=f'{self.repo.as_uri()}/pull/1')
         def api(*args):
             if failure:
                 raise ValueError('offline')
@@ -83,7 +85,7 @@ class ReviewHead(unittest.TestCase):
                 self.assertIn(error, result.stderr)
         self.assertEqual(status, int(bool(error)), out.getvalue())
         if error:
-            self.assertIn(error, out.getvalue())
+            self.assertIn(preflight_error or error, out.getvalue())
 
     def test_tests_only(self):
         approval = self.verdict()
@@ -110,7 +112,8 @@ class ReviewHead(unittest.TestCase):
         self.check(self.verdict(), body=body.replace('automation', 'unknown'), error='Unknown vendor')
 
     def test_missing_reviewed_commit(self):
-        self.check(self.verdict(head='f' * 40), error='get a fresh review of the current head')
+        self.check(self.verdict(head='f' * 40), error='get a fresh review of the current head',
+                   preflight_error=f'Commit {"f" * 40} is not on GitHub')
 
     def test_workflow_missing_checker(self):
         workflow = (ROOT / '.github/workflows/ratchet.yml').read_text()
@@ -294,7 +297,7 @@ class ReviewHead(unittest.TestCase):
         gh.chmod(0o755)
         (self.repo / 'pr.json').write_text(json.dumps(dict(
             headRefOid=self.head, baseRefOid=self.base, baseRefName='main', state='OPEN', isDraft=False,
-            body=f'{SAME_VENDOR}\n{ALLOWANCE}', author={'login': 'builder'})))
+            body=f'{SAME_VENDOR}\n{ALLOWANCE}', author={'login': 'builder'}, url=f'{self.repo.as_uri()}/pull/1')))
         verdict, refusal = [
             dict(id=number, body=body, author_association='OWNER', created_at='2026-01-01T00:00:00Z',
                  html_url=f'{PULL}/1#issuecomment-{number}') for number, body in ((101, self.verdict()), (100, REFUSAL))]

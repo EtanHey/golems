@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { readPlist } from "../../launchd/job-status.mjs";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 // Retired jobs are booted out and their plists removed on install and uninstall (the agent-browser
@@ -168,6 +169,24 @@ esac
     });
   }, 20000);
 
+  const plist = (body) => `<?xml version="1.0"?>\n<!DOCTYPE plist PUBLIC "x" "y">\n<plist version="1.0">\n<dict>\n<key>Label</key>\n${body}\n</dict>\n</plist>\n`;
+  const label = "<string>a &amp; b</string>";
+  for (const comment of ["<!-- plain -->", "<!-- <key>Nice</key><integer>1</integer> -->", "<!-- <string>other</string> -->",
+    "<!-- </dict></plist> -->", "<!--\n<dict>\n-->", "<!-- a > b -- <!-- c -->", "<!-- <?xml ?> <!DOCTYPE x> -->"]) {
+    test(`a plist reads the same with the comment ${JSON.stringify(comment)}`, () => {
+      for (const body of [`${comment}${label}`, `${label}\n${comment}`]) expect(readPlist(plist(body))).toEqual({ Label: "a & b" });
+      expect(readPlist(`${comment}${plist(label)}${comment}`)).toEqual({ Label: "a & b" });
+    });
+  }
+
+  for (const [what, body] of [["never ends", `<!-- ${label}`], ["never ends, after the value", `${label}<!--`],
+    ["left its end behind", `${label} -->`], ["is cut in two", `<!<!-- x -->-- ${label}`],
+    ["is inside a string", "<string>a<!-- x -->b</string>"], ["is inside an integer", "<integer>1<!-- x -->0</integer>"]]) {
+    test(`a plist with a comment that ${what} is an error`, () => {
+      expect(() => readPlist(plist(body))).toThrow();
+    });
+  }
+
   test("--status names a missing, drifted, scriptless or unloaded job and changes nothing", () => {
     const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-status-"));
     try {
@@ -211,6 +230,14 @@ esac
       expect(Object.keys(healthy.jobs)).toEqual(activeLabels);
       for (const line of Object.values(healthy.jobs)) expect(line).toMatch(/^ok \(.*, last exit 3\)$/);
       expect(healthy.jobs["com.golems.disk-keeper"]).toBe("ok (last log 2026-01-02T03:04Z, last exit 3)");
+
+      // A comment in the installed plist changes nothing; one that never ends is not "ok".
+      const written = readFileSync(file, "utf8");
+      writeFileSync(file, written.replace("<key>Label</key>", "<!-- <key>Nice</key><integer>1</integer> -->$&"));
+      expect(status().jobs["com.golems.disk-keeper"]).toStartWith("ok (");
+      writeFileSync(file, written.replace("<key>Label</key>", "<!-- $&"));
+      expect(status()).toMatchObject({ code: 1, jobs: { "com.golems.disk-keeper": expect.stringContaining("unreadable plist: ") } });
+      writeFileSync(file, written);
 
       // The job that the disk keeper replaced: its plist, or launchd still knowing it, is a problem of its own.
       const retired = "com.golems.disk-guard";
