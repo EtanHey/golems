@@ -86,7 +86,12 @@ start_monitor() {
   # Disable Bash job control so the background child is not already a group
   # leader (setsid would fail with EPERM). This start script exits afterward.
   set +m
-  nohup perl -MPOSIX=setsid -e 'setsid() >= 0 or die $!; exec @ARGV or die $!' env MONITOR_STATE_DIR="$STATE_ROOT" POLL_SECONDS="$POLL_SECONDS" COLLAB_MONITOR_MANAGED=1 COLLAB_MONITOR_INCLUDE_SELF="$INCLUDE_SELF" COLLAB_MONITOR_ALIASES="$ALIASES" /bin/bash "$SCRIPT_PATH" run --instance "$instance_token" --owner-pid "$OWNER_PID" "$listen_name" "$@" >> "$log_file" 2>&1 < /dev/null &
+  # Preserve the explicit exception when the detached run checks its owner.
+  set -- "$listen_name" "$@"
+  if [[ "$LEGACY_CMUX" == 1 ]]; then
+    set -- --legacy-cmux "$@"
+  fi
+  nohup perl -MPOSIX=setsid -e 'setsid() >= 0 or die $!; exec @ARGV or die $!' env MONITOR_STATE_DIR="$STATE_ROOT" POLL_SECONDS="$POLL_SECONDS" COLLAB_MONITOR_MANAGED=1 COLLAB_MONITOR_INCLUDE_SELF="$INCLUDE_SELF" COLLAB_MONITOR_ALIASES="$ALIASES" /bin/bash "$SCRIPT_PATH" run --instance "$instance_token" --owner-pid "$OWNER_PID" "$@" >> "$log_file" 2>&1 < /dev/null &
   child_pid=$!
   ACTIVE_START_CHILD_PID="$child_pid"
 
@@ -136,11 +141,17 @@ start_monitor() {
 follow_monitor() {
   local listen_name bare_name state_dir pid_file instance_file log_file pid instance_token
 
-  if [[ "${1:-}" == '--owner-pid' ]]; then
-    [[ "$#" -ge 2 ]] || die 'missing --owner-pid value'
-    set_owner_pid "$2"
-    shift 2
-  fi
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --legacy-cmux) LEGACY_CMUX=1; shift ;;
+      --owner-pid)
+        [[ "$#" -ge 2 ]] || die 'missing --owner-pid value'
+        set_owner_pid "$2"
+        shift 2
+        ;;
+      *) break ;;
+    esac
+  done
   initialize_owner
   [[ "$#" -eq 1 ]] || {
     usage

@@ -19,7 +19,8 @@ index paths relative to the scanner root. See the synthetic example in
 | Fields | Required evidence |
 | --- | --- |
 | `unit`, `unit_id` | Approved label matching `U[0-9]{4}` and exact domain census key |
-| `domain`, `cwd` | Census domain and allowed absolute working directory |
+| `domain`, `cwd` | Census domain and pinned absolute working directory |
+| `folders` (optional) | Set to `"any"` to allow multiple working directories in this unit |
 | `inventory`, `coverage_sha256`, `edges_sha256` | Domain inventory directory and digests of coverage.json and edges.jsonl. Coverage binds domain-units.jsonl. |
 | `prior`, `prior_sha256` | Independent session-inventory.jsonl path and digest |
 | `scripts` | Filename to digest for claude_producer.py, condense.py, domain_source.py, view_pack.py, view_owner.py, view_check.py and privacy_gate.py |
@@ -44,6 +45,14 @@ events. A user message with text starts a turn. A tool result alone stays
 in the current turn. User text has mixed provenance. Thinking is counted
 and omitted. Unknown blocks, media, incomplete spans, ambiguous identities,
 adjudication, uncertainty and broken call links hold the whole unit.
+
+By default, every dated record that supplies a `cwd` must match the pinned
+directory exactly. With `"folders": "any"`, other absolute paths are allowed,
+but at least one reported directory must match the pin or the unit holds
+with `other_cwd`. Non-string values, relative paths, control characters and
+`..` components still hold. Missing fields contribute no observations.
+If no record reports a directory, the folder check passes in either mode.
+All other selection and screening checks still apply.
 
 After the usual identity, integrity, media, cutoff and directory checks,
 the producer skips a dated row only if the Claude selector yields no events
@@ -80,12 +89,15 @@ lose by the skip must already be in the unit's view.
 
 - The root is an object. Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`.
   Leaves are integers, finite floats, booleans, null or strings.
-- The walk stops and holds at the first object or list nested deeper than 8
+- The walk stops and holds at the first object or list nested deeper than 32
   levels including the root, the first list over 4,096 items, or once the
   compact JSON charged so far (ASCII escapes, as `json.dumps` writes it)
-  passes 65,536 bytes. These are the limits the shape grammar had before the
-  coverage rule. Structure strings need no coverage, so a wider limit would
-  admit more unchecked text than before.
+  passes 1,048,576 bytes.
+- Key names and structure strings get no coverage check. Raising the overall
+  limit alone would allow more unchecked text. Each shape record therefore
+  has a separate 65,536-byte UTF-8 budget for their combined contents.
+  Each occurrence counts, including repeats. Exceeding it holds with `size`.
+  Free text, numbers, booleans and null consume only the overall byte budget.
 - A string matching `[A-Za-z0-9_.:/+-]{0,64}` in full is structure. Any other
   string is free text. The producer keeps the distinct free-text strings in
   memory until the unit ends and never writes, hashes or reports them.
@@ -103,6 +115,11 @@ whole unit with `uncovered_text` at the `covered` site, with record type
 `api-request-shape`.
 
 ## Outputs
+
+With `"folders": "any"`, private `checks.json` contains real folder paths.
+`folder_rows` counts dated records per reported directory, including skipped
+rows. `moves` lists changes in order with the source line and both paths.
+The scanners do not screen this file. Never copy it to readers.
 
 The producer screens complete event bodies, then the source, then twice
 screens the source, owner report, packed manifest and every overflow file.

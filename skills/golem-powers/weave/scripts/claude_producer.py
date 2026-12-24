@@ -260,7 +260,7 @@ def validate_blocks(row, n, links):
             need(kind == "text" and label(block.get("text")), "unsupported_block")
 
 
-def project(unit, copy, old, cwd, counts):
+def project(unit, copy, old, cwd, counts, *, history=None):
     sid, native = old["session_id"], unit["is_native"]
     cutoff = condense.utc(unit["as_of"])
     path_parent = condense.claude_parent(Path(copy["src"]))
@@ -296,7 +296,7 @@ def project(unit, copy, old, cwd, counts):
                 continue
             need(condense.utc(row["timestamp"]) < cutoff, "cutoff")
             pending = False
-            need(row.get("cwd", cwd) == cwd, "other_cwd")
+            need(row.get("cwd", cwd) == cwd if history is None else history.observe(row, n), "other_cwd")
             if isinstance(typ, str) and typ in SKIP_TYPES:
                 if typ in SKIP_VALIDATORS:
                     texts.update(SKIP_VALIDATORS[typ](row) or ())
@@ -427,12 +427,12 @@ def pack(work, src):
 
 def produce(work, info, counts):
     unit, copy, old, inventory = select(info)
-    projected, links = project(unit, copy, old, info["cwd"], counts)
+    projected, links, folders = project_pin(unit, copy, old, info, counts)
     src = source_for(info["unit"], projected, links)
     checks = dict(unit=info["unit"], unit_id_sha256=sha(unit["unit_id"].encode()),
                   kinds=dict(Counter(r[3] for r in projected)), flags=[], input_sha256=inventory,
                   decoder=info["scripts"]["domain_source.py"], selector=info["scripts"]["condense.py"],
-                  **counts)
+                  **counts, **folders)
     check_sha = save(work / "checks.json", checks)
     bodies = work / "event-bodies.txt"
     write_private(bodies, b"".join(r[5].encode() + b"\n" for r in projected))
@@ -530,10 +530,13 @@ def validate_api_request(row):
 
 SHAPE_KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_.:-]{0,63}")
 SHAPE_TEXT = re.compile(r"[A-Za-z0-9_.:/+-]{0,64}")
-# Master's limits; structure text needs no coverage. Bytes: compact JSON, ASCII escapes.
-SHAPE_MAX_DEPTH = 8
+# Count containers from the root object and charge compact JSON with ASCII escapes.
+SHAPE_MAX_DEPTH = 32
 SHAPE_MAX_LIST = 4096
-SHAPE_MAX_BYTES = 65536
+SHAPE_MAX_BYTES = 1_048_576
+# Key names and structure strings get no coverage check. Bound their combined
+# volume separately per record. Both patterns are ASCII, so len counts UTF-8 bytes.
+SHAPE_MAX_STRUCTURE_BYTES = 65_536
 
 
 def valid_shape(shape, texts=None):
@@ -545,10 +548,10 @@ def valid_shape(shape, texts=None):
     if not isinstance(shape, dict):
         return "not_object"
     texts = set() if texts is None else texts
-    used = 0
+    used = structure_bytes = 0
 
     def visit(value, depth):
-        nonlocal used
+        nonlocal used, structure_bytes
         if isinstance(value, (dict, list)):
             if depth > SHAPE_MAX_DEPTH:
                 return "depth"
@@ -564,7 +567,8 @@ def valid_shape(shape, texts=None):
             for key, child in value.items() if isinstance(value, dict) else enumerate(value):
                 if isinstance(value, dict):
                     used += len(json.dumps(key)) + 1
-                    if used > SHAPE_MAX_BYTES:
+                    structure_bytes += len(key)
+                    if used > SHAPE_MAX_BYTES or structure_bytes > SHAPE_MAX_STRUCTURE_BYTES:
                         return "size"
                 failure = visit(child, depth + 1)
                 if failure:
@@ -579,8 +583,13 @@ def valid_shape(shape, texts=None):
         used += len(json.dumps(value))
         if used > SHAPE_MAX_BYTES:
             return "size"
-        if isinstance(value, str) and not SHAPE_TEXT.fullmatch(value):
-            texts.add(value)
+        if isinstance(value, str):
+            if SHAPE_TEXT.fullmatch(value):
+                structure_bytes += len(value)
+                if structure_bytes > SHAPE_MAX_STRUCTURE_BYTES:
+                    return "size"
+            else:
+                texts.add(value)
         return None
 
     return visit(shape, 1)
@@ -794,6 +803,38 @@ def parse_options(args):
         if len(rest) == 3 or rest == ["--counts"]:
             return rest, dict(name_unlisted_types=True, name_api_fields=True)
     return args, {}
+
+
+class FolderHistory:
+    """Only explicit dated observations establish a move. Never add paths to public counts."""
+
+    def __init__(self):
+        self.previous = None
+        self.rows = Counter()
+        self.moves = []
+
+    def observe(self, row, line):
+        if "cwd" not in row:
+            return True
+        cwd = row["cwd"]
+        if (not isinstance(cwd, str) or not cwd.startswith("/") or ".." in Path(cwd).parts
+                or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", cwd)):
+            return False
+        if self.previous is not None and cwd != self.previous:
+            self.moves.append({"line": line, "from": self.previous, "to": cwd})
+        self.rows[cwd] += 1
+        self.previous = cwd
+        return True
+
+
+def project_pin(unit, copy, old, info, counts):
+    need("folders" not in info or info["folders"] == "any", "scope")
+    history = FolderHistory() if "folders" in info else None
+    projected, links = project(unit, copy, old, info["cwd"], counts, history=history)
+    if history is not None and history.rows:
+        need(info["cwd"] in history.rows, "other_cwd")
+    private = {} if history is None else dict(moves=history.moves, folder_rows=history.rows)
+    return projected, links, private
 
 
 if __name__ == "__main__":
