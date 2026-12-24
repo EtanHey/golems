@@ -101,7 +101,7 @@ TRACKS = [
 
 def drop_derived(row):
     """Remove fields only this script may set, so an input row cannot state its own result."""
-    for field in ("closed_by", "held_open", "files_scope"):
+    for field in ("closed_by", "held_open", "files_scope", "prior_labels"):
         row.pop(field, None)
     if isinstance(row.get("applied_receipt"), dict):
         row["applied_receipt"].pop("files_scope", None)

@@ -223,7 +223,9 @@ class LedgerCLI(unittest.TestCase):
     def test_title_dedup_does_not_swap_in_another_label(self):
         bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
         for other in (row("same", "PR-FIX", importance=5, applied_receipt=receipt()),
-                      row("same", "KEEP", importance=5, applied_receipt=receipt())):
+                      row("same", "KEEP", importance=5, applied_receipt=receipt()),
+                      row("same", "PR-FIX", importance=5, prior_labels=["SKILL-EDIT"],
+                          applied_receipt=dict(receipt(), guard=GUARD))):
             for rows in ([bare, other], [other, bare]):
                 with self.subTest(rows=rows):
                     self.assertEqual(self.ledger(rows)["metrics"]["open"], 1)
@@ -381,7 +383,8 @@ class RescoreCLI(unittest.TestCase):
             self.assertEqual((landed["counts"]["landed"], landed["metrics"]["landed_with_unknown_files"]), (1, 1))
 
     def test_stale_derived_fields_are_cleared(self):
-        for stale in (dict(closed_by="guard"), dict(closed_by="dated-reason"), dict(held_open="old reason")):
+        for stale in (dict(closed_by="guard"), dict(closed_by="dated-reason"), dict(held_open="old reason"),
+                      dict(prior_labels=["SKILL-NEW"])):
             for applied in (self.live_receipt(), self.live_receipt(guard=GUARD)):
                 rows = [row("keep", "KEEP", applied_receipt=applied, **stale),
                         row("dropped", "REJECTED", reason="Covered", applied_receipt=applied, **stale),
