@@ -2062,6 +2062,20 @@ class GuardedRemoveTests(unittest.TestCase):
         self.repo_git('commit', '--allow-empty', '-m', 'unpublished fixture')
         self.assert_refused(entry, 'HEAD is not reachable from origin/main')
 
+    def test_ignored_eval_run_refusals_name_their_own_kind(self):
+        target, _, entry = self.eval_run_fixture()
+        child = target / 'result.txt'
+        with self.subTest('at apply'):
+            patch = self.unused_hook(2, lambda: child.write_text('changed after the preview\n'))
+            result = self.apply_with([entry], patches=[patch])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('ignored-eval-run: tree changed right before deletion', result.stderr)
+            self.assertNotIn('worktree-scratch', result.stderr)
+        with self.subTest('at preview'):
+            (self.repo / '.git').write_text('synthetic')
+            result = self.assert_refused(entry, 'ignored-eval-run: expected a readable linked worktree .git file')
+            self.assertNotIn('worktree-scratch', result.stdout)
+
     def test_ignored_eval_run_requires_absolute_regular_ruling(self):
         target, ruling, entry = self.eval_run_fixture()
         self.assert_refused(self.entry(target, 'ignored-eval-run'), "field 'ruling_file' must be a non-empty string")
@@ -2403,6 +2417,70 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_scratch_refused(
             cache, "ignored path is not an allowed cache directory ('scratch/__pycache__')")
 
+    def bytecode_file(self, name='fixture.cpython-314.pyc', folder='__pycache__'):
+        file = self.scratch / 'scripts' / folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b'synthetic bytecode')
+        return file
+
+    def test_scratch_one_bytecode_file_is_removed_alone(self):
+        for number, parent in enumerate(('checkouts', '.t3/worktrees/project', '.t3/worktrees/Gits/t3-fixture')):
+            with self.subTest(parent=parent):
+                home = self.home / f'case{number}'
+                home.mkdir()
+                with mock.patch.object(self, 'home', home):
+                    self.scratch_worktree(parent=parent, home=home)
+                    target, sibling = self.bytecode_file(), self.bytecode_file('keep.pyc')
+                    code, output, _ = self.scratch_preview(target)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn('one bytecode file in an ignored __pycache__', output)
+                    result = self.apply_with([self.entry(target, 'worktree-scratch')])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(target.exists())
+                    self.assertTrue(sibling.is_file())
+
+    def test_scratch_other_ignored_files_still_refuse(self):
+        self.t3_scratch_worktree()
+        self.bytecode_file()
+        (self.main_checkout / '.git/info').mkdir(exist_ok=True)
+        # plain/ is ignored as a folder, so Git names the folder and only its name can refuse the file in it.
+        (self.main_checkout / '.git/info/exclude').write_text('*.pyc\nplain/\n')
+        for name, folder in (('fixture.txt', '__pycache__'), ('fixture.PYC', '__pycache__'),
+                             ('fixture.pyc', '__pycache__/deeper'), ('fixture.pyc', 'plain')):
+            with self.subTest(name=name, folder=folder):
+                self.assert_scratch_refused(self.bytecode_file(name, folder),
+                                            'ignored path is not an allowed cache directory')
+        folder = self.scratch / 'scripts/__pycache__/folder.pyc'
+        folder.mkdir()
+        (folder / 'file').touch()
+        with self.subTest('a folder named .pyc'):
+            self.assert_scratch_refused(folder, 'ignored path is not an allowed cache directory')
+
+    def test_scratch_bytecode_file_must_be_ignored_untracked_and_single(self):
+        self.t3_scratch_worktree()
+        target = self.bytecode_file()
+        relative = str(target.relative_to(self.repo))
+        with self.subTest('a second hard link'):
+            alias = self.scratch / 'alias'
+            os.link(target, alias)
+            self.assert_scratch_refused(target, 'link count must be one')
+            alias.unlink()
+        with self.subTest('a symlink'):
+            link = target.with_name('link.pyc')
+            link.symlink_to(target.name)
+            self.assert_scratch_refused(link, 'path is a symlink')
+        with self.subTest('a key inside'):
+            holder = self.bytecode_file('holder.pyc')
+            holder.write_bytes(b'-----BEGIN ' + b'PRIVATE KEY-----')
+            self.assert_scratch_refused(holder, 'contains PEM private key')
+        with self.subTest('staged'):
+            self.repo_git('add', '-f', relative)
+            self.assert_scratch_refused(target, 'contains a tracked or staged path')
+            self.repo_git('rm', '--cached', relative)
+        with self.subTest('only the file pattern is ignored, not the folder'):
+            (self.repo / '.gitignore').write_text('*.pyc\n')
+            self.assert_scratch_refused(target, 'ignored path is not an allowed cache directory')
+
     def test_scratch_rechecks_ignored_entries_after_preview(self):
         self.t3_scratch_worktree()
         (self.scratch / 'extra').touch()
@@ -2530,6 +2608,120 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_scratch_refused(nested.parent, 'contains Git metadata')
         code, output, _ = self.scratch_preview(self.scratch)
         self.assertEqual(code, 0, output)
+
+    def nested_t3_worktree(self, home=None):
+        """T3's newer layout: ~/.t3/worktrees/<project>/<t3-id>/<repo>."""
+        self.scratch_worktree(parent='.t3/worktrees/Gits/t3-fixture', home=home)
+
+    def add_worktree(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.repo_git('-C', str(self.main_checkout), 'worktree', 'add', '--detach', str(path), 'HEAD')
+        (path / 'note').write_text('synthetic scratch')
+        return path / 'note'
+
+    def test_t3_nested_layout_previews_and_removes(self):
+        self.nested_t3_worktree(home=self.home)
+        (self.scratch / 'other').write_text('synthetic scratch')
+        for path in (self.scratch / 'note', self.scratch):
+            with self.subTest(path=path.name):
+                result = self.apply_with([self.entry(path, 'worktree-scratch')])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(path.exists())
+        self.assertEqual((self.repo / 'tracked').read_text(), 'tracked')
+
+    def test_t3_nested_layout_rechecks_which_checkout_holds_the_target(self):
+        self.nested_t3_worktree(home=self.home)
+        fake = self.repo.parent / '.git'
+        self.assert_scratch_apply_refuses_after_change(self.scratch, lambda: fake.write_text('synthetic'))
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+
+    def test_t3_nested_layout_refuses_its_own_levels(self):
+        self.nested_t3_worktree()
+        self.assert_scratch_refused(self.repo, 'path is a Git repository root')
+        for path in (self.repo.parent, self.repo.parent.parent):
+            with self.subTest(path=path.name):
+                self.assert_scratch_refused(path, 'path is inside protected root ~/.t3')
+
+    def test_t3_nested_layout_plain_folders_belong_to_no_checkout(self):
+        self.nested_t3_worktree()
+        missing = 'expected a readable linked worktree .git file'
+        for name in ('t3-fixture/plain', 't3-other', 't3-other/linked'):
+            with self.subTest(name=name):
+                folder = self.repo.parent.parent / name
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / 'note').touch()
+                self.assert_scratch_refused(folder / 'note', missing)
+
+    def test_t3_layout_has_a_depth_limit(self):
+        self.t3_scratch_worktree()
+        root = self.scratch_home / '.t3/worktrees'
+        deep = self.add_worktree(root / 'a/b/c/deep')
+        self.assert_scratch_refused(deep, 'expected a readable linked worktree .git file')
+        shallow = self.add_worktree(root / 'shallow')
+        (shallow.parent / 'folder').mkdir()
+        file = shallow.parent / 'folder/note'
+        file.touch()
+        self.assert_scratch_refused(file, 'a checkout directly in ~/.t3/worktrees')
+
+    def test_t3_worktree_inside_a_worktree_is_not_judged_by_either(self):
+        for number, make in enumerate((self.t3_scratch_worktree, self.nested_t3_worktree)):
+            with self.subTest(make.__name__):
+                home = self.home / f'case{number}'
+                home.mkdir()
+                make(home=home)
+                # Both are registered and both commits are published: only the folder decides whose file this is.
+                inner = self.add_worktree(self.repo / 'inner')
+                self.assert_scratch_refused(inner, 'target belongs to a nested Git checkout')
+                code, output, _ = self.scratch_preview(self.scratch)
+                self.assertEqual(code, 0, output)
+
+    def test_t3_nested_layout_refuses_fake_git_entries(self):
+        self.nested_t3_worktree()
+        level = self.repo.parent / '.git'
+        pointer = (self.repo / '.git').read_bytes()
+        missing = 'expected a readable linked worktree .git file'
+        for label, make, why in (
+                ('text', lambda: level.write_text('synthetic'), missing),
+                ('a copied pointer', lambda: level.write_bytes(pointer), 'backlink does not match'),
+                ('a symlink', lambda: level.symlink_to(self.repo / '.git'), missing),
+                ('a broken symlink', lambda: level.symlink_to('gone'), missing)):
+            with self.subTest('at the id level: ' + label):
+                make()
+                self.assert_scratch_refused(self.scratch, why)
+                level.unlink()
+        with self.subTest('at the id level: a folder'):
+            level.mkdir()
+            self.assert_scratch_refused(self.scratch, missing)
+            level.rmdir()
+        with self.subTest('at the checkout itself'):
+            (self.repo / '.git').write_text('synthetic')
+            self.assert_scratch_refused(self.scratch, missing)
+
+    def test_t3_nested_layout_refuses_an_unreadable_level(self):
+        self.nested_t3_worktree()
+        for level in (self.repo.parent.parent, self.repo.parent, self.repo):
+            with self.subTest(level=level.name):
+                level.chmod(0)
+                try:
+                    self.assert_scratch_refused(self.scratch, 'filesystem error: PermissionError')
+                    # The path walk refuses first. The checkout lookup must not pass over the level either.
+                    with self.assertRaisesRegex(self.module.Refused, 'cannot read a .git entry'):
+                        self.module.t3_scratch_checkout(self.scratch_home, self.scratch.relative_to(self.scratch_home))
+                finally:
+                    level.chmod(0o755)
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+
+    def test_t3_nested_layout_refuses_a_symlinked_level(self):
+        self.nested_t3_worktree()
+        ids = self.repo.parent.parent
+        (ids / 't3-alias').symlink_to(self.repo.parent, target_is_directory=True)
+        (ids / 't3-real').mkdir()
+        (ids / 't3-real/linked').symlink_to(self.repo, target_is_directory=True)
+        for name in ('t3-alias', 't3-real'):
+            with self.subTest(name=name):
+                self.assert_scratch_refused(ids / name / 'linked/scratch/note',
+                                            'path is a symlink or is reached through one')
 
     def test_t3_scratch_rechecks_registration_after_preview(self):
         self.t3_scratch_worktree()
