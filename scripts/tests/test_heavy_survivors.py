@@ -31,8 +31,9 @@ def job(options='start_new_session=True', then='time.sleep(40)', marked=True):
 from pathlib import Path
 subprocess.Popen([sys.executable,'-c',{DETACHED!r}],{options},stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                  stderr=subprocess.DEVNULL,env={{name: value for name, value in os.environ.items() if {kept}}})
-def until(name):
-    while not (Path.home()/name).exists(): time.sleep(.01)
+def until(name):  # Bounded: a failing test leaves no job behind.
+    end = time.monotonic() + 60
+    while not (Path.home()/name).exists() and time.monotonic() < end: time.sleep(.01)
 until('detached')
 {then}
 '''
@@ -350,7 +351,7 @@ def test_a_slot_that_cannot_be_kept_says_so(tmp_path):
 
 def test_slot_waits_for_a_child_no_scan_ever_saw(tool):
     """It carries the job's marker, so it holds the slot. It was never seen as a member, so nobody signals it."""
-    first = tool.start('import time; from pathlib import Path\nwhile not (Path.home()/"end").exists(): time.sleep(.02)')
+    first = tool.start('import time; from pathlib import Path; began=time.monotonic()\nwhile not (Path.home()/"end").exists() and time.monotonic() < 60 + began: time.sleep(.02)')
     receipts = tool.home / '.local/state/golems/runs'
     deadline = time.monotonic() + 20
     while not (found := [path for path in receipts.glob('*.json') if json.loads(path.read_text())['leader_pid']]):
@@ -391,9 +392,9 @@ def test_known_processes_hold_the_slot_when_the_cleanup_itself_breaks(tool):
 
 def test_wrapper_killed_while_it_writes_its_hold(tool):
     """A part of a hold says nothing. SIGKILL frees an ordinary slot at once, and leaves a lane slot dead."""
-    first = tool.start('import os,time; from pathlib import Path; (Path.home()/"detached.new").write_text(str(os.getppid()))\n'
+    first = tool.start('import os,time; from pathlib import Path; began=time.monotonic(); (Path.home()/"detached.new").write_text(str(os.getppid()))\n'
                        '(Path.home()/"detached.new").rename(Path.home()/"detached")\n'
-                       'while not (Path.home()/"end").exists(): time.sleep(.02)')
+                       'while not (Path.home()/"end").exists() and time.monotonic() < 60 + began: time.sleep(.02)')
     tool.wait_for('detached', first)
     first.kill()
     first.wait(timeout=25)
