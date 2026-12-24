@@ -376,7 +376,12 @@ test('routing SSOT opens with the work table and carries the defaults, risk-size
   assert.match(block, /\| Pure file lookups \| a Haiku child/);
   // The 2026-10-18 flip trial and the 2026-10-28 mechanical-edit tier were replaced by the 2026-10-29 and 2026-12-14
   // rulings; the other-vendor rule has one way through, the per-PR allowance pr-loop describes.
-  assert.doesNotMatch(skill, /EXPERIMENT, starting now|the tier for mechanical edits|always the other vendor[^.\n]*with no exception/);
+  assert.doesNotMatch(skill, /EXPERIMENT, starting now|the tier for mechanical edits/);
+  // Matched within one line, dots included: the old sentence names `codex.implement` before "with no exception".
+  const noWayThrough = /always the other vendor[^\n]*with no exception/;
+  const oldSentence = '- Reviewers (2026-10-29) are always the other vendor: Codex (`codex.implement`) reviews a Claude implementation, `claude.judgment` reviews a Codex implementation, with no exception.';
+  assert.match(oldSentence, noWayThrough, 'the check recognises the sentence it bans');
+  assert.doesNotMatch(skill, noWayThrough, 'the reviewer rule has one way through, the per-PR allowance');
   assert.match(block, /\.\.\/pr-loop\/references\/pr-creation\.md#same-vendor-allowance/);
   for (const rule of [
     'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model is the code reviewer, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',

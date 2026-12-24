@@ -28,7 +28,7 @@ description: "Invoke before any git/gh and before starting another agent: dispat
 
 ## Routing rules (SSOT)
 
-This section is the single source of truth for fleet routing. Fleet canon, global instructions, collab templates and other skills point here; models resolve through `standards/model-roles.json`.
+This section is the single source of truth for fleet routing. Fleet canon, global instructions, collab templates and other skills point here.
 
 ### Implementation and review
 
@@ -78,14 +78,14 @@ Review is sized to risk; the PR's `size:*` label sets the tier.
 
 ### Gathering
 
-- Use Codex Terra at low or medium for gathers, recons and audits, and a Haiku child for pure file lookups (ruling 2026-11-27 21:09). Pin the ruled model.
+- Use Codex Terra at low or medium for gathers, recons and audits, and a Haiku child for pure file lookups (ruling 2026-11-27 21:09).
 - Gatherers are read-only: no implementation, review or decisions. A deletion or test-edit decision follows decision rule 2.
 - **The one exception: the weekly weave's readers** use the role `claude.weave.reader` (owner ruling, 23 Dec 2026).
 - The `gemini.gather.text` and `gemini.gather.visual` roles are not gather routes, despite their names: their `use_only` limits them to the first three Antigravity uses.
 
 ### Codex seats (2026-11-13)
 
-Every Codex dispatch follows this section. It is the only home of these rules. Why: turn count times context size burns the pool, not effort alone (`orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`).
+Every Codex dispatch follows this section. Why: turn count times context size burns the pool, not effort alone (`orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`).
 
 - **A. Short seats.** One task, one fresh child, done. A new task gets a fresh child with a short brief file, never a resumed thread. A child that passes about 2 hours or 40 turns writes a five-line handoff and stops; a fresh child continues from it. No Codex lead seats. Same-PR fixes may reuse a child only while it is under both caps; past either, the fix goes to a fresh child.
 - **B. Never wait inside a turn:** not for a test suite, hook run, build, install or CI. Start the long command in the background, write where the result will land, and end the turn. A script or a Claude mechanical child watches; a fresh child reads the result.
@@ -106,7 +106,7 @@ Every Codex dispatch follows this section. It is the only home of these rules. W
   - Dispatch respects configured candidate gates until the separate RT-2 model-role evaluation changes them. Daybreak Blue is not on this list and needs Etan's ruling before the swap.
 - Effort is per `/large-plan` phase; declare effort + why and pass it explicitly at dispatch. Codex caps: § Codex seats D.
 - Claude concurrency (lead/worker caps): fleet canon #5 owns the numbers. Until Mon 4 Jan 2027 02:00 Jerusalem time a dated override lifts its Claude Opus worker caps (§ Lead Topology #5).
-- A temporary lane override records its issuing authority, affected rule and source, exact scope, start, and expiry or landing PR. Verify the authority before applying it. Recency alone never waives repository data, secret or access boundaries.
+- A temporary lane override records its issuing authority, affected rule and source, exact scope, start, and expiry or landing PR. Verify the authority and link the replacement before applying it. Recency alone never waives repository data, secret or access boundaries.
 
 ### Execution capability
 
@@ -131,7 +131,7 @@ Nothing else, for any lead: **no code review, no build, no council seat, no lead
 
 **A Claude-built PR waits for an eligible other-vendor reviewer**, which is Codex. Neon and Gemini never fill that place, even when Codex is out.
 
-An Antigravity thread has no guard hooks, so every brief says what the child may write and carries the hard rules in [antigravity-hard-rules](references/antigravity-hard-rules.md); a brief without them is not dispatched, and the lead audits the thread's activity afterwards. Read [antigravity-uses](references/antigravity-uses.md) before you dispatch any of the six: it holds each use's full limits and the lines the brief gate wants.
+An Antigravity thread has no guard hooks, so every brief says what the child may write and carries the hard rules in [antigravity-hard-rules](references/antigravity-hard-rules.md); a brief without them is not dispatched, and the lead audits the thread's activity afterwards. For every Antigravity child, Claude models included, that covers its memory reads and writes: never assume them off. Read [antigravity-uses](references/antigravity-uses.md) before you dispatch any of the six: each use's full limits and the brief gate's lines.
 
 ### Grok Build
 
@@ -154,7 +154,7 @@ There is no daily percentage ceiling on any pool, and no rule to skip a pool bec
 
 - Each PR body records its implementer, review rounds, and bot/reviewer defects.
 - Before crediting a review, reconcile the actual implementer and reviewer vendors, rounds, service tier and concurrent role count against the policy in force at that time, and keep the launch and review receipts. Thread titles and green CI prove no routing.
-- Task receipts separate the requested model from the observed one. A null `executedModel` is `UNKNOWN`, neither a match nor a mismatch; disclose it before using a run in a model comparison.
+- Task receipts separate the requested model from the observed one. A null `executedModel` is `UNKNOWN`, neither a match nor a mismatch. Record a provider's explicit "unavailable" separately, keep in-flight nulls apart from final gaps, and disclose an unknown before using a run in a model comparison.
 
 ## Model roles
 
@@ -209,7 +209,7 @@ For the one-shot verifiers and packaged agents below, whose tools a `delegate_ta
 - **Verifiers (one-shot):** rerun a claimed command once, check now whether an artifact exists, or read a report's DONE marker.
 - **Deploy hops:** release → install → restart → live probe → seat reconnect go to the
   `deploy-local-prod` sub-agent (Agent tool `subagent_type: "deploy-local-prod"`, model pinned to the
-  resolved `claude.subagent.cheap` alias). The lead routes the hop and verifies the artifact it reports.
+  resolved `claude.subagent.cheap` alias).
   Deploy hops stay on the M4 and the M1 stays read-only for deploys (§ Dispatch Boundaries › Two Macs, the deploy exception).
 
 Anything that sits, polls or waits (CI, a PR, a file appearing, a sleep-then-check) is the mechanical
@@ -229,7 +229,7 @@ reviews and UX/UI judgment. Reserve judgment → 3× cheap fan-out for high-stak
 | Lead in a T3 thread; child work (implement, review, recon) owned by that thread | T3 `delegate_task` (§ T3-native dispatch) |
 | One coherent edit, or step B needs step A's output | None: run serially in one agent |
 
-Fan out the read-heavy discovery; make the changes in one agent that holds the whole picture. Visible cmux fleets: § Dispatch Boundaries › cmux adapter.
+Fan out the read-heavy discovery; make the changes in one agent that holds the whole picture.
 
 ## T3-native dispatch
 
@@ -242,7 +242,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. Full 
 3. **Wait:** completion wakes the parent. End the turn; never poll or spawn a watcher for it.
 4. **Settle:** at the PR's terminal state (merged or handed off; never at the first DONE — a PR in review rounds keeps its implementer) (a child with no PR, such as a reviewer or recon: as soon as its report is verified), read the report, verify the artifact (PR URL and head, files) before relaying, then apply [schedule cleanup under t3-native § 4](references/t3-native.md#4-on-wake-verify-relay-settle), `task_cancel` its `taskId`, `unwatch_pull_request` its PR, then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. Release timing and the worktree caveat: § Goal Contract.
 5. **Review rounds:** every round is a new `delegate_task` carrying prior findings; never `t3_thread_send` to the `childThreadId`.
-6. **Questions:** a child's pending question is answered by the lead, never forwarded to Etan as a routing question.
+6. **Questions:** the lead answers a child's pending question (§ Goal Contract).
 7. **Workers:** `delegate_task` children of their lead, `isolation:"worktree"` for code, never top-level threads. `t3_thread_launch`/`create_threads` are only for a separate conversation Etan explicitly asked for; code writes on the other Mac are the exception ([cross-machine](references/cross-machine.md)). `delegate_task` runs only in the caller's project, so cross-project work goes through that repo's lead. Messages to a RUNNING thread use `t3_thread_send` mode `auto`, never `queue`. Never settle, re-snooze or unsnooze a thread Etan snoozed himself.
 8. **PRs:** `link_pull_request` every PR; the parent owns `watch_pull_request`.
 9. **Who and how many:** Routing rules (SSOT) picks the vendors; fresh implementer per PR and concurrency live in § Lead Topology #5. Heavy steps, scheduled runs included, go through each Mac's heavy slot (§ Dispatch Boundaries › Two Macs).
@@ -260,7 +260,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. Full 
 
 ### cmux adapter
 
-Visible cmux fleets only; T3 children follow § T3-native dispatch.
+Visible cmux fleets only.
 
 - Visible, multi-vendor, long-running, human-watchable workers -> cmux fleet (`/cmux-agents`). Pane monitoring and reviewer handoff: `/collab-monitor`.
 - Visible-worker launch law lives in fleet canon #6; `/repogolem` owns invocation mechanics and [delegation operations](references/delegation-operations.md#launcher-boundary) owns the `--fast` prohibition.
@@ -289,7 +289,7 @@ Domain leads are orchestrators one tier below orc:
 
 6. A lead's model is written in its lane brief, signature line and claim post; a mid-sprint tier change names its reason (budget | quality | stall).
 7. **Leads never do ops themselves:** "Leads never do ops themselves: deploy hops go to the `deploy-local-prod` sub-agent; mechanical checks and waits go to Haiku or gpt-6-luna." (Etan 2026-10-19, via orc) Resolve both through § Cheap sub-agents; never write the model names. The lead's part is routing the hop and verifying the artifact it reports; the lead never runs the hop, the probe or the wait in its own session.
-8. **The lead shape (default, 2026-11-13).** Fable orchestrates a few Opus per domain; Opus hands reading and mechanical work to Sonnet or Haiku. Each Opus (`claude.judgment`) worker takes the domain's judgment and holistic work, and hands its reading to Sonnet (`claude.subagent.cheap`) and its mechanical work (sit, poll, wait, bounded checks) to Haiku (`claude.subagent.mechanical`). The table in § Implementation and review is unchanged.
+8. **The lead shape (default, 2026-11-13).** Fable orchestrates a few Opus per domain; Opus hands reading and mechanical work to Sonnet or Haiku. Each Opus (`claude.judgment`) worker keeps the domain's judgment and holistic work; reading goes to Sonnet (`claude.subagent.cheap`), mechanical work (sit, poll, wait, bounded checks) to Haiku (`claude.subagent.mechanical`).
    - **Launch:** Fable is selected explicitly at each lead launch; the bare boot pin stays on `claude.judgment`. orc launches Fable leads: `model-pin-gate` allows a Fable target only from an apex seat, and never as an in-process Agent/Task/Workflow subagent. When Etan asks, an apex/T3 lead may start a Fable advisor as a separate T3 `delegate_task` child (`target: {providerInstanceId:"claudeAgent", model:"claude-fable-5-2"}`).
    - **Concurrency:** fleet canon #5 owns the numbers; this shape changes none. A Fable lead takes one of its lead tracks; Sonnet and Haiku draw on their own caps. "A few Opus" means at most canon #5's `claude.judgment` worker cap running at once; the rest queue. Until Mon 4 Jan 2027 02:00 Jerusalem time that cap is lifted by the dated override in #5.
    - **Caveat:** it depends on the lead, and Saturday's weave should say whether Fables are better as advisers to Opus leads: "Yeah, I think it depends on the lead, … but for now I think we should adopt that default" (Etan, 2026-11-13, dashboard card 5, via orc). Until a weave rules, a lead may stay on Opus when its domain calls for it; the brief names why.
@@ -301,15 +301,15 @@ Domain leads are orchestrators one tier below orc:
 
 Every complex or multi-hour dispatch uses one absolute file-backed goal: the full user mission, constraints, green/no-green criteria, report path, exact DONE marker, CLI, execution profile and required tool access. Supersede an implementer's goal only within its own PR; a new PR gets a fresh implementer (§ Lead Topology #5). A lane closes only as verified `DONE`, file-backed `BLOCKED`/`NOT_GREEN`, or `TRANSFERRED` with successor evidence. A DONE marker is only a prompt to verify the contracted artifact.
 
-**Brief, then hand over:** the goal gives the worker the facts the lead already holds and the acceptance criteria; tracing, log reading, reproducing and the fix itself are the worker's job. Once a lead has decided to delegate, it dispatches; it does not do that discovery first. A one-line lookup needed only to write the brief (a branch name, a path) is fine inline.
+**Brief, then hand over:** the goal gives the worker the facts the lead already holds and the acceptance criteria; tracing, log reading, reproducing and the fix itself are the worker's job. Once a lead has decided to delegate, it dispatches; it does not do that discovery or the work in its own context first. A one-line lookup needed only to write the brief (a branch name, a path) is fine inline.
 
-**Stay on task:** a worker reads only its brief, the files it names, and repo instruction files. Never read other agents' reports, inboxes, briefs or collab threads unless the brief explicitly allows it.
+**Stay on task:** a worker reads only its brief, the files it names, and repo instruction files. Never read other agents' reports, inboxes, briefs or collab threads not addressed to it unless the brief explicitly allows it.
 
 **Capability mismatch:** if the worker's profile/tools cannot do the task, stop and report one line to its lead: `BLOCKED: <task> needs <capability>; profile <x> lacks it`. Never substitute other work or explore. Unavailable requested isolation or foreground behaviour is the same mismatch, never a silent mode change.
 
-**Before dispatch,** check the adapter's capabilities and wait/async semantics. Admit unattended work only when its reads, writes and mandatory proofs fit its approval/runtime capabilities; a human-only prerequisite returns `BLOCKED: approval required` to the lead, never a waiting prompt or a relaxed guard. A scheduled model trial also records provider version, sign-in capability and supported option names first; a signed-out or incompatible runtime is `STARTUP_BLOCKED`.
+**Before dispatch,** check the adapter's capabilities and wait/async semantics; the child's receipt records its actual capabilities and the prepared shared or worktree base. Admit unattended work only when its reads, writes and mandatory proofs fit its approval/runtime capabilities; a human-only prerequisite returns `BLOCKED: approval required` to the lead, never a waiting prompt or a relaxed guard. A scheduled model trial also records provider version, sign-in capability and supported option names first; a signed-out or incompatible runtime is `STARTUP_BLOCKED`.
 
-**Before an editing child writes,** reconcile its returned project, canonical checkout, branch, parent task and role with the goal: requested placement is not proof of the actual binding. Before relying on an MCP tool, record the child's effective server inventory, registration origins, override precedence and endpoint identities, excluding secrets, per runtime.
+**Before an editing child writes,** reconcile its returned project, canonical checkout, branch, parent task and role with the goal: requested placement is not proof of the actual binding. Before relying on an MCP tool, record the child's effective server inventory, registration origins, override precedence and endpoint identities, excluding secrets. Reconcile same-named registrations per runtime; removing a T3 registration says nothing about clients outside T3 that still use it.
 
 **At close-out,** state processed/required inputs and each unrun mandatory acceptance, with the retained artifact and exact resume point. Unread required inputs or unmet acceptance mean `BLOCKED`/`NOT_GREEN`, never `DONE`.
 
@@ -327,7 +327,7 @@ This releases its provider session (Claude: MCP children exit at once; shared Co
 Settle once nothing still needs the child's worktree (a pending reviewer or fix round): T3's hourly cleanup removes settled threads' worktree checkouts (it keeps the branch).
 Source: T3 `storageCleanup.ts:85-90,1017-1029,1236-1261`. cmux adapter: harvest,
 then close the pane through the cmuxlayer MCP (`close_surface`). Idle with no artifact pending = settle now, not later.
-A PR still in its review rounds is not idle; its implementer stays for those fixes. The implementer removes its own
+The implementer removes its own
 worktree at DONE (`/pr-loop` § Cleanup Receipt): `git worktree remove` (no `--force`), then `git worktree prune`. Before
 settling, the lead verifies the path is absent from `git worktree list --porcelain`. Dirty files or local-only commits
 stay, named with path and reason in the receipt and escalated to the lead. No proof or escalated exception = invalid receipt.
@@ -339,6 +339,6 @@ explain the evidence-backed state, and store the correction separately.
 
 - `/repogolem`: launcher flags, defaults, resume behavior, and raw escape hatches.
 - `/pr-loop`: branch through draft PR to ready-for-review; the inner-loop pair above runs on the draft.
-- `/collab-monitor`: cmux/collab-mail only: pane worker monitoring and reviewer handoff mechanics. T3 children use completion notifications instead (§ T3-native dispatch).
+- `/collab-monitor`: cmux/collab-mail only: pane worker monitoring and reviewer handoff mechanics. T3 children use completion notifications.
 - `/qa-video`: video QA/debrief pipeline (decision rule 7).
 - `/whats-new`: tool-surface changes; they do not revise Routing rules (SSOT) by implication.
