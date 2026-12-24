@@ -30,7 +30,7 @@ Check this at each dispatch, not only at scaffold time: a lane added later count
 
 **When a worker, lane or sub-agent is already running, or this turn dispatches 2+:**
 1. `collab.md` exists at the plan root. If not, write it now from [workflows/collab.md](workflows/collab.md); a short plan's collab is a few lines.
-2. This brief contains `Report to <collab path>, not to the lead thread.`
+2. This brief and the dispatch's task text both contain `Report to <collab path>, not to the lead thread.`, with the real path written out.
 3. STATUS.md lists the new lane.
 4. The brief matches the assignment: implementer/provider, model/effort, dependency base/head, writable outputs and report path. Record completed reviews as `rounds=0` until one occurs, and name the planned reviewer apart from an observed one. Every technical premise that matters cites the source/head you inspected, or is labelled HYPOTHESIS with the check that decides it. Implementers challenge an unsupported constraint before coding; the lead corrects it.
 
