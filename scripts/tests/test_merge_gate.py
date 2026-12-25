@@ -1197,6 +1197,44 @@ class CodexT3Tool(Base):
                                                         'tool_input': T3_PIN, 'x': 'y' * (1024 * 1024)})), "couldn't run")
         self.assertEqual(self.fx.gh_calls(), [])
 
+    def test_a_complete_event_padded_past_the_limit_is_refused(self):
+        self.fx.receipt()  # green: only the length can refuse
+        event = json.dumps({'tool_name': self.TOOL, 'tool_input': T3_PIN, 'cwd': str(self.fx.work)})
+        limit = 1024 * 1024
+        self.assertAllowed(self.t3(None, raw=event + ' ' * (limit - len(event))))  # exactly the limit: judged
+        # One past it, still a complete event up to the read's cut, junk only after: refused on length.
+        self.assertDenied(self.t3(None, raw=event + ' ' * (limit + 1 - len(event)) + 'junk'), "couldn't run")
+
+    def test_no_side_branch_pass_without_githubs_default_branch(self):
+        """Codex T3 only: a base counts as a side branch only when the default branch was really read."""
+        self.fx.state['default']['EtanHey/golems'] = 'trunk'
+        self.fx.state['prs']['EtanHey/golems#5']['base'] = 'trunk'
+        self.fx.state['fail_default'] = True  # the PR reads; only the default-branch lookup fails
+        self.assertDenied(self.t3(T3_PIN), 'GitHub did not answer which branch is EtanHey/golems\'s default',
+                          'retry it')
+        side = {'repository': 'EtanHey/golems', 'number': 6, 'expectedHeadSha': HEAD}
+        self.assertDenied(self.t3(side), 'did not answer which branch')
+        for empty in ('', 'null'):  # an incomplete answer counts as none
+            with self.subTest(default=empty):
+                self.fx.state.update(fail_default=False)
+                self.fx.state['default']['EtanHey/golems'] = empty
+                self.assertDenied(self.t3(T3_PIN), 'did not answer which branch')
+        self.fx.state['default']['EtanHey/golems'] = 'trunk'
+        self.assertDenied(self.t3(T3_PIN), 'no preflight receipt')  # healthy lookup: the receipt rule
+        self.assertAllowed(self.t3(side))  # a real side branch, healthy lookup
+        self.assertNoPreflight()
+
+    def test_bash_and_claude_keep_todays_answer_when_only_the_default_lookup_fails(self):
+        """The older fallback, unchanged here: an unusual base name passes as a side branch."""
+        self.fx.state['default']['EtanHey/golems'] = 'trunk'
+        self.fx.state['prs']['EtanHey/golems#5']['base'] = 'trunk'
+        self.fx.state['fail_default'] = True
+        merge = f'gh pr merge 5 --merge --match-head-commit {HEAD}'
+        self.assertAllowed(self.codex(merge))
+        self.assertAllowed(self.claude(command=merge))
+        self.assertAllowed(self.claude('mcp__t3-code__pull_request_merge', T3_PIN))
+        self.assertNoPreflight()
+
     def test_other_tools_stay_an_error(self):
         self.fx.receipt()
         for tool, tool_input in (('Bash', {'command': f'gh pr merge 5 --merge --match-head-commit {HEAD}'}),

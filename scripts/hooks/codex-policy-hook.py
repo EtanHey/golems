@@ -533,7 +533,9 @@ def t3_merge(raw, started):
     """T3's pull_request_merge, for the merge-gate entry only. --static: like Bash merges
     through human-confirm, a merge into the default branch needs the fresh green receipt
     an earlier merge-preflight call left; this never runs preflight itself."""
-    p = json.loads(raw)  # truncated past 1 MiB: never valid JSON, so refused
+    if len(raw) > 1024 * 1024:  # a complete event can end inside the limit, junk after it
+        raise ValueError("payload budget exceeded")
+    p = json.loads(raw)
     if not T3_MERGE_TOOL.match(str(p.get("tool_name"))):  # not an object: .get raises, refused
         raise ValueError("invalid tool")
     cwd = p.get("cwd")

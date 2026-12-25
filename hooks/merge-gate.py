@@ -1012,6 +1012,10 @@ def decide(merge, deadline, static, event_cwd, landed):
     if merge.retarget:  # before the base test: the base read now is not the one the merge will use
         raise Refuse(f'Blocked: this command changes a PR\'s base and merges in the same call, so the base the check '
                      f'reads is not the one the merge uses. Change the base first, then merge in a separate call. Next: {nxt}')
+    if static and merge.kind == 't3' and default is None:
+        # Codex T3 only: no side-branch pass on a guessed default (Bash and Claude keep USUAL_DEFAULTS).
+        raise Refuse(f'Blocked: GitHub did not answer which branch is {repo}\'s default, so the merge check cannot '
+                     f'tell whether {base} is a side branch. A merge can wait a minute: retry it. Next: {nxt}')
     if not into_default(base, default):
         return  # a stacked or side-branch merge: not into the default branch
     shown = default or base
