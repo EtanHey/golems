@@ -151,8 +151,10 @@ def grouping_reason(db, target, group, groups):
             f"SELECT title FROM {THREADS} WHERE deleted_at IS NULL")):
         return "The group name matches a thread title. Use the domain name."
     workers = dict(db.execute(ACTIVE_WORKERS))
-    if target in workers:
-        # Any readable launcher may have launched it (orc, owner, settled); an unreadable one is refused.
+    lead_title, lead_state = None, None
+    if target in workers and target not in workers.values():
+        # A thread that counts only as a worker needs a readable launcher (orc, owner and settled
+        # ones are readable); a lead needs none.
         lead_title, lead_state = thread(db, workers[target])
         if not isinstance(lead_state, dict):
             return UNKNOWN

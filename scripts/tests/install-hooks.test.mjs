@@ -1887,6 +1887,20 @@ test("thread-group-gate refuses a listed worker whose launching thread cannot be
   }, { caller: "caller" });
 });
 
+test("thread-group-gate groups a worker that leads a running worker even when its own launcher cannot be read", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("gone", "Gone Lead", {}, { archived: "2026-12-21" });
+    launch("listed-mid", "gone", "running", {}, { project: "brainlayer" });
+    launch("listed-leaf", "listed-mid", "running", {}, { project: "brainlayer" });
+    launch("plain-mid", "gone", "running", {});
+    launch("plain-leaf", "plain-mid", "running", {});
+    launch("lone", "gone", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "listed-mid" })).toEqual(allowed);
+    expect(invoke({ action: "group", group: domain, threadId: "plain-mid" })).toEqual(allowed);
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId: "lone" });
+  }, { caller: "listed-mid" });
+});
+
 test("thread-group-gate lets a worker of a readable owner-made or settled lead join its repo's group", () => {
   groupingFixture(({ thread, launch, invoke }) => {
     thread("caller", "Caller");
