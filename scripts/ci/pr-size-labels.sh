@@ -21,9 +21,10 @@
 #   compute <pr>           Size a PR from its hand-written diff and apply exactly
 #                          one `size:*` label, removing every other `size:*` or
 #                          `size/*` it carries.
-#   check <pr>             Warn when the PR has no `size:*` label; fail when its label
-#                          under-reports on forks; correct same-repo labels. Fail if multiple
-#                          labels exist.
+#   check <pr>             Same-repo PR: add a missing `size:*` label, keep only the right
+#                          one of several, raise one that under-reports. Fork PR: warn
+#                          when missing, fail on several or an under-report. A missing
+#                          label that cannot be added only warns.
 #   suggest [base]         Print the branch size vs origin/master (default).
 #   classify <lines>       Print the label for a hand-written line count.
 #
@@ -101,9 +102,9 @@ usage: pr-size-labels.sh <subcommand>
   compute <pr> --repo <owner/name>    size the PR from its hand-written diff and
                                       apply exactly one size:* label
                                       [--dry-run] [--files-tsv <path>]
-  check <pr> --repo <owner/name>      warn when the PR has no size:*; fail when its
-                                      label under-reports the hand-written count
-                                      or multiple labels exist
+  check <pr> --repo <owner/name>      leave the PR with one right size:* label; on a
+                                      fork, warn when it is missing and fail when it
+                                      under-reports or there are several
                                       [--files-tsv <path>]
   suggest [base]                     print branch size vs base (origin/master)
   classify <lines>                    print the label for a line count
@@ -259,6 +260,18 @@ cmd_check() {
   local current label label_count
   current="$("$GH_BIN" pr view "$pr" --repo "$repo" --json labels --jq '.labels[].name')"
   label_count="$(grep -cE '^size:(XS|S|M|L)$' <<<"$current" || true)"
+  if (( label_count != 1 )); then
+    # A child process, because `set -e` is off inside an `if`: a failed files
+    # call must stop compute, not size the PR from half a list.
+    local fork sized old lines
+    fork="$("$GH_BIN" pr view "$pr" --repo "$repo" --json isCrossRepository --jq '.isCrossRepository')" || fork=unknown
+    if [[ "$fork" == false ]] && sized="$("$BASH" "${BASH_SOURCE[0]}" compute "$pr" --repo "$repo" \
+      ${files_tsv:+--files-tsv "$files_tsv"})"; then
+      IFS=$'\t' read -r _ _ old label lines <<<"$sized"
+      printf 'OK %s#%s labelled %s for %s hand-written lines (was: %s).\n' "$repo" "$pr" "$label" "$lines" "$old"
+      return 0
+    fi
+  fi
   if (( label_count > 1 )); then
     printf '::error::%s#%s has multiple size:* labels; exactly one is required.\n' "$repo" "$pr"
     return 1
