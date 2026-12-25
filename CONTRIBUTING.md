@@ -17,6 +17,15 @@ Thanks for your interest in contributing!
 3. Reviews are agent-assisted, and the maintainer merges. No review bot runs on this repo
 4. PRs are merged with a merge commit (not squashed), so each commit stays traceable
 
+### Secret Scanning
+
+TruffleHog scans offline and reports unverified matches, including expired keys and samples.
+Never test a match with its provider. Revoke and rotate real credentials.
+For a reviewed sample, `scripts/ci/secret-scan-exceptions.json` pairs the exact detector and
+repository-relative path with the lowercase SHA-256 of the UTF-8 match (`RawV2` when nonempty,
+otherwise `Raw`, without a trailing newline). Keep the value out of logs and review comments.
+Full scans flag unused entries for cleanup. Missing or malformed exception data fails the check.
+
 ## First-time Contributors
 
 - **No CLA required**: your contributions are licensed under the repository's license by submitting them
