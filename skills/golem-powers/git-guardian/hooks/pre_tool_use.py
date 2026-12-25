@@ -1245,6 +1245,9 @@ def block(reason, rule=None):
         rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    if reason == 'Dangerous command: unresolved git branch listing':
+        rule = 'gg.unparseable'
+        result_reason = "Blocked: can't resolve the git branch listing. Please write out the commit ID."
     if 'git worktree remove --force' in (reason or ''):
         rule = 'gg.worktree-remove-force'
         result_reason = (
