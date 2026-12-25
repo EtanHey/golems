@@ -3,6 +3,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
+# Read the shard once and keep it from pytest and every test's child processes:
+# a test that runs this script again must not inherit the CI shard.
+SHARD="${RUN_SKILL_TESTS_SHARD:-}"
+unset RUN_SKILL_TESTS_SHARD
 
 cd "$ROOT"
 
@@ -57,10 +61,10 @@ printf '  %s\n' "${PYTEST_SUITES[@]}"
 # RUN_SKILL_TESTS_SHARD=K/N runs shard K of N (1-based), for CI jobs side by side.
 # Test files come from pytest's own collection over the full suite list, and test file
 # i and eval suite i belong to the shard with i % N == K - 1, so each runs in exactly one.
-if [[ -n "${RUN_SKILL_TESTS_SHARD:-}" ]]; then
-  if [[ ! "$RUN_SKILL_TESTS_SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
+if [[ -n "${SHARD}" ]]; then
+  if [[ ! "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
      (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
-    echo "RUN_SKILL_TESTS_SHARD must be K/N with 1 <= K <= N, got '$RUN_SKILL_TESTS_SHARD'" >&2
+    echo "RUN_SKILL_TESTS_SHARD must be K/N with 1 <= K <= N, got '$SHARD'" >&2
     exit 2
   fi
   shard_index=$((BASH_REMATCH[1] - 1))
@@ -87,10 +91,10 @@ if [[ -n "${RUN_SKILL_TESTS_SHARD:-}" ]]; then
     if (( i % shard_count == shard_index )); then SHARD_EVALS+=("${EVAL_SUITES[$i]}"); fi
   done
   if [[ "${#SHARD_FILES[@]}" -eq 0 && "${#SHARD_EVALS[@]}" -eq 0 ]]; then
-    echo "shard $RUN_SKILL_TESTS_SHARD has no test files and no eval suites" >&2
+    echo "shard $SHARD has no test files and no eval suites" >&2
     exit 2
   fi
-  printf 'Shard %s: %d of %d test files, %d of %d eval suites\n' "$RUN_SKILL_TESTS_SHARD" \
+  printf 'Shard %s: %d of %d test files, %d of %d eval suites\n' "$SHARD" \
     "${#SHARD_FILES[@]}" "${#ALL_FILES[@]}" "${#SHARD_EVALS[@]}" "${#EVAL_SUITES[@]}"
   printf '  %s\n' ${SHARD_FILES[@]+"${SHARD_FILES[@]}"}
   if [[ "${#SHARD_FILES[@]}" -gt 0 ]]; then

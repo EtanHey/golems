@@ -74,7 +74,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [python-1, python-2, bun, node]
+        include:
+          - { part: python-1, row: python_1 }
+          - { part: python-2, row: python_2 }
+          - { part: bun, row: bun }
+          - { part: node, row: node }
+    # One output per row, set by its last step: the closer checks each by name.
+    outputs:
+      python_1: ${{ steps.done.outputs.python_1 }}
+      python_2: ${{ steps.done.outputs.python_2 }}
+      bun: ${{ steps.done.outputs.bun }}
+      node: ${{ steps.done.outputs.node }}
     # Pinned: ubuntu-latest moved to 26.04, which has no Python 3.9 for
     # hooks-interpreter-parity (macOS system python3 is 3.9).
     runs-on: ubuntu-24.04
@@ -358,9 +368,16 @@ jobs:
           bash skills/golem-powers/gemini-research/scripts/__tests__/drive-sync.test.sh
           bash skills/golem-powers/claude-desktop-research/scripts/__tests__/migrate-obsidian-to-drive.test.sh
 
+      # Last step: this row's own output, set only when every step before it passed.
+      - name: Row done
+        id: done
+        env:
+          ROW: ${{ matrix.row }}
+        run: echo "$ROW=success" >> "$GITHUB_OUTPUT"
+
   # The required check "Script test suites (bun, node, sh)": green only when every
-  # part succeeded (scripts/ci/parts-green.py). always() so a failed part makes it
-  # red instead of skipped.
+  # expected row reported success (scripts/ci/parts-green.py). always() so a failed
+  # part makes it red instead of skipped.
   script-tests-green:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     name: Script test suites (bun, node, sh)
@@ -375,7 +392,7 @@ jobs:
       - name: Every part succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/parts-green.py script-tests
+        run: python3 scripts/ci/parts-green.py script-tests=python_1,python_2,bun,node
 
   # Decides once per run whether the semantic mutants are needed: PRs that touch
   # their inputs, nightly master, or manual runs. "needed=false" is an explicit result.
@@ -419,7 +436,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - { shard: 1, row: shard_1 }
+          - { shard: 2, row: shard_2 }
+          - { shard: 3, row: shard_3 }
+          - { shard: 4, row: shard_4 }
+    outputs:
+      shard_1: ${{ steps.done.outputs.shard_1 }}
+      shard_2: ${{ steps.done.outputs.shard_2 }}
+      shard_3: ${{ steps.done.outputs.shard_3 }}
+      shard_4: ${{ steps.done.outputs.shard_4 }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -446,6 +472,12 @@ jobs:
         run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ripgrep
       - name: Catch all required semantic policy mutants
         run: python scripts/ci/pristine-harness.py mutation-proof --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
+      # Last step: this row's own output, set only when every step before it passed.
+      - name: Row done
+        id: done
+        env:
+          ROW: ${{ matrix.row }}
+        run: echo "$ROW=success" >> "$GITHUB_OUTPUT"
 
   # Python skill parts side by side; the required check is python-skill-tests-green.
   python-skill-tests:
@@ -456,10 +488,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: skills, shard: 1/3 }
-          - { part: skills, shard: 2/3 }
-          - { part: skills, shard: 3/3 }
-          - { part: pristine, shard: '' }
+          - { part: skills, shard: 1/3, row: skills_1 }
+          - { part: skills, shard: 2/3, row: skills_2 }
+          - { part: skills, shard: 3/3, row: skills_3 }
+          - { part: pristine, shard: '', row: pristine }
+    outputs:
+      skills_1: ${{ steps.done.outputs.skills_1 }}
+      skills_2: ${{ steps.done.outputs.skills_2 }}
+      skills_3: ${{ steps.done.outputs.skills_3 }}
+      pristine: ${{ steps.done.outputs.pristine }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -544,8 +581,16 @@ jobs:
         if: matrix.part == 'pristine'
         run: python scripts/ci/pristine-harness.py verify-goldens
 
-  # The required check "Python skill test suites": every part, the mutant decision and
-  # every mutant shard succeeded, or the decision said the mutants are not needed.
+      # Last step: this row's own output, set only when every step before it passed.
+      - name: Row done
+        id: done
+        env:
+          ROW: ${{ matrix.row }}
+        run: echo "$ROW=success" >> "$GITHUB_OUTPUT"
+
+  # The required check "Python skill test suites": every expected row of the parts,
+  # the mutant decision and every mutant shard reported success, or the decision said
+  # the mutants are not needed.
   python-skill-tests-green:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     name: Python skill test suites
@@ -560,7 +605,10 @@ jobs:
       - name: Every part succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/parts-green.py python-skill-tests mutant-inputs mutants --not-needed mutants:mutant-inputs
+        run: >-
+          python3 scripts/ci/parts-green.py
+          python-skill-tests=skills_1,skills_2,skills_3,pristine mutant-inputs
+          mutants=shard_1,shard_2,shard_3,shard_4 --not-needed mutants:mutant-inputs
 
   shell-skill-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
