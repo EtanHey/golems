@@ -392,7 +392,7 @@ jobs:
       - name: Every part succeeded
         env:
           NEEDS: ${{ toJSON(needs) }}
-        run: python3 scripts/ci/parts-green.py script-tests=python_1,python_2,bun,node
+        run: python3 scripts/ci/parts-green.py script-tests=node,bun,python_1,python_2
 
   # Decides once per run whether the semantic mutants are needed: PRs that touch
   # their inputs, nightly master, or manual runs. "needed=false" is an explicit result.
@@ -420,7 +420,7 @@ jobs:
           RELEVANT: ${{ steps.mutant-paths.outputs.relevant }}
           NEEDED: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && steps.mutant-paths.outputs.relevant == 'true') }}
         run: |
-          if [ "$EVENT" = pull_request ] && [ "$RELEVANT" != true ] && [ "$RELEVANT" != false ]; then
+          if [ "$EVENT" = pull_request ] && test "$RELEVANT" != true && test "$RELEVANT" != false; then
             echo "detector gave no relevant=true|false" >&2
             exit 1
           fi

@@ -128,7 +128,7 @@
       "bash skills/golem-powers/claude-desktop-research/scripts/__tests__/migrate-obsidian-to-drive.test.sh"
     ],
     "script-tests-green": [
-      "python3 scripts/ci/parts-green.py script-tests=python_1,python_2,bun,node"
+      "python3 scripts/ci/parts-green.py script-tests=node,bun,python_1,python_2"
     ],
     "mutant-inputs": [],
     "mutants/shard_1": [

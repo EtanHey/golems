@@ -132,7 +132,7 @@ def test_each_expected_row_must_report_success_even_when_aggregate_says_success(
 
 def test_script_rows_reviewer_case_bun_row_never_ran():
     # The bun row and its step deleted: the aggregate still says success.
-    args = ("script-tests=python_1,python_2,bun,node",)
+    args = ("script-tests=node,bun,python_1,python_2",)
     needs = {"script-tests": {"result": "success", "outputs": rows_done(("python_1", "python_2", "node"))}}
     result = closing(needs, *args)
     assert result.returncode == 1
@@ -146,7 +146,7 @@ def test_script_rows_reviewer_case_bun_row_never_ran():
 def test_unexpected_row_output_is_red():
     needs = {"script-tests": {"result": "success",
                               "outputs": rows_done(("python_1", "python_2", "bun", "node", "extra"))}}
-    result = closing(needs, "script-tests=python_1,python_2,bun,node")
+    result = closing(needs, "script-tests=node,bun,python_1,python_2")
     assert result.returncode == 1
     assert "rows not expected by this rule: extra" in result.stdout
 
@@ -344,7 +344,7 @@ def test_required_check_names_are_closing_jobs_over_all_parts():
     assert job["needs"] == ["script-tests"]
     assert job["if"] == f"always() && ({DRAFT_GATE})"
     assert job["steps"][-1]["run"] == ("python3 scripts/ci/parts-green.py "
-                                       "script-tests=python_1,python_2,bun,node")
+                                       "script-tests=node,bun,python_1,python_2")
     for closer in ("Python skill test suites", "Script test suites (bun, node, sh)"):
         assert by_name[closer][1]["steps"][-1]["env"]["NEEDS"] == "${{ toJSON(needs) }}"
 
