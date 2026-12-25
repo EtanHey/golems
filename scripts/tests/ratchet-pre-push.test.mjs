@@ -14,7 +14,7 @@ function fixture(check, { pythonRow = false, indirectRow = false } = {}) {
     for (const path of ['.githooks/pre-push', 'scripts/ratchet/pre-push.mjs', 'scripts/ratchet/run-rows.mjs',
       'scripts/ratchet/table.mjs', 'scripts/ratchet/python-env.mjs', 'scripts/ratchet/python/.python-version',
       'scripts/ratchet/python/requirements.txt', 'scripts/ratchet/guarded-paths.sh', 'scripts/ratchet/guarded-set.mjs',
-      'scripts/hooks/hook-paths.mjs', 'scripts/hooks/machine-host.mjs']) {
+      'scripts/hooks/hook-paths.mjs', 'scripts/hooks/machine-host.mjs', 'scripts/ci/prepush-packages.mjs']) {
       copyFileSync(resolve(path), join(dir, path));
     }
     const rows = { schema: 1, rows: [
