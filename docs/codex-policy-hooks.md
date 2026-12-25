@@ -137,8 +137,10 @@ entry's hash and compares it with the stored one: `outdated` means a stored
 approval no longer matches its definition, so Codex skips that hook, and status
 names those hooks. The hash formula is the one in Codex
 [rust-v0.180.0 hooks/src/engine/discovery.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/engine/discovery.rs)
-(`hook_hash`); a Codex update can change it, so `/hooks` stays the final word.
-Missing, disabled and outdated trust return nonzero. On a release client the
+(`hook_hash`, with Codex's defaults such as a 600-second timeout filled in); a
+Codex update can change it, so `/hooks` stays the final word. Disabled trust and
+any outdated hook return nonzero on both hosts. Missing trust returns nonzero on
+the owner host; on a release client it is reported and exits 0. On a release client the
 Codex commands name the fixed `~/.golems/current` link rather than one release
 folder, so an approval still matches after the next release install. After any change in Codex `/hooks`, run the golems `--status`
 command above on that Mac and confirm `trust=` is not `disabled`.

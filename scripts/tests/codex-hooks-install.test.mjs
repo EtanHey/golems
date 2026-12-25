@@ -428,6 +428,91 @@ test("a client reinstall replaces its entries where they stand; the owner re-app
   }
 });
 
+test("a client keeps each handler at its own index, also in a shared group, and names a hook it had to move", () => {
+  const f = fixture();
+  f.manifest.codex_hosts.client = f.manifest.codex_hosts.mbp;
+  f.host = "client";
+  const at = path.join(f.codexHome, "hooks.json");
+  const old = { ...f, live: path.join(f.root, "releases/older") };
+  mkdirSync(path.join(old.live, "scripts/hooks"), { recursive: true });
+  const seed = JSON.parse(planCodexHooks(old).next).hooks;
+  const [tmp, git] = seed.PreToolUse.map(g => g.hooks[0]);
+  const matcher = seed.PreToolUse[0].matcher;
+  const external = { type: "command", command: "external-hook" }, later = { type: "command", command: "later-hook" };
+  writeFileSync(at, JSON.stringify({ hooks: { ...seed, PreToolUse: [
+    { matcher, hooks: [tmp, external] },  // shares a group with another tool's hook
+    { matcher, hooks: [git] },
+    { matcher, hooks: [git] },            // a double
+    { matcher: "Bash", hooks: [later] },
+  ] } }, null, 2) + "\n");
+  const plan = planCodexHooks(f);
+  const pre = JSON.parse(plan.next).hooks.PreToolUse;
+  expect(pre.map(g => g.hooks.map(h => /' '([\w-]+)' /.exec(h.command)?.[1] ?? h.command)))
+    .toEqual([["tmp-block", "external-hook"], ["git-guardian"], ["later-hook"]]);
+  expect(plan.next).not.toContain("releases/older");
+  expect(plan.moved).toEqual(["codex hooks.json: another tool's hook moved from pre_tool_use:3:0 to pre_tool_use:2:0; check it in /hooks"]);
+  const lines = [], log = console.log;
+  try { console.log = value => lines.push(value); applyCodexHooks(plan); } finally { console.log = log; }
+  expect(lines).toEqual(plan.moved);
+  expect(planCodexHooks(f).moved).toEqual([]);
+  expect(planCodexHooks(f).next).toBe(readFileSync(at, "utf8"));
+  // One of ours under another matcher is removed, not rewritten in place.
+  const value = JSON.parse(readFileSync(at, "utf8"));
+  value.hooks.PreToolUse[1].matcher = "^Bash$";
+  writeFileSync(at, JSON.stringify(value, null, 2) + "\n");
+  const names = JSON.parse(planCodexHooks(f).next).hooks.PreToolUse.map(g => g.hooks.map(h => /' '([\w-]+)' /.exec(h.command)?.[1] ?? h.command));
+  expect(names).toEqual([["tmp-block", "external-hook"], ["later-hook"], ["git-guardian"]]);
+});
+
+test("an edited handler with an approval of its old definition reads outdated on both lines", () => {
+  const f = fixture();
+  const manifest = structuredClone(realManifest);
+  manifest.codex_hosts.mbp = manifest.codex_hosts.mbp.filter(e => !e.requiresPin);
+  const opts = { ...f, manifest, live: repo };
+  applyCodexHooks(planCodexHooks(opts));
+  const at = path.join(f.codexHome, "hooks.json"), config = path.join(f.codexHome, "config.toml");
+  const installed = readFileSync(config, "utf8"), value = JSON.parse(readFileSync(at, "utf8"));
+  const records = Object.entries(EVENTS).flatMap(([event, name]) => (value.hooks[name] ?? []).map((_, i) => approval(at, event, i)));
+  writeFileSync(config, installed + records.join("\n"));
+  expect(planCodexHooks(opts).trust).toBe("present-unverified");
+  const edit = gate => {
+    const copy = structuredClone(value);
+    copy.hooks.PreToolUse.find(g => g.hooks[0].command.includes(`'${gate}'`)).hooks[0].timeout = 20;
+    writeFileSync(at, JSON.stringify(copy, null, 2) + "\n");
+  };
+  edit("git-guardian");
+  let plan = planCodexHooks(opts);
+  expect([plan.registered, plan.trust, plan.outdated, plan.gateTrust["merge-gate"]]).toEqual([false, "outdated", ["git-guardian"], "present-unverified"]);
+  expect(codexStatus(plan)).toBe(true);
+  edit("merge-gate");
+  plan = planCodexHooks(opts);
+  expect([plan.trust, plan.outdated, plan.gateTrust["merge-gate"]]).toEqual(["outdated", ["merge-gate"], "outdated"]);
+  // An absent approval still wins over outdated, and disabled over both.
+  writeFileSync(config, installed + records.slice(1).join("\n"));
+  expect(planCodexHooks(opts).trust).toBe("missing");
+  writeFileSync(config, installed + records[0] + "enabled = false\n" + records.slice(1).join("\n"));
+  expect(planCodexHooks(opts).trust).toBe("disabled");
+});
+
+test("the approval hash fills in Codex 0.180.0 defaults and drops unknown fields", () => {
+  const command = "x";
+  const hash = (event, matcher, handler) => codexHookHash(event, matcher, { type: "command", command, ...handler });
+  expect(hash("PreToolUse", undefined, {})).toBe(hash("PreToolUse", undefined, { timeout: 600, async: false }));
+  expect(hash("PreToolUse", "Bash", { timeout: 0 })).toBe(hash("PreToolUse", "Bash", { timeout: 1 }));
+  expect(hash("SessionEnd", undefined, {})).toBe(hash("SessionEnd", undefined, { timeout: 1 }));
+  expect(hash("SessionEnd", undefined, { timeout: 9 })).toBe(hash("SessionEnd", undefined, { timeout: 3 }));
+  expect(hash("Interrupt", undefined, { timeout: 0 })).toBe(hash("Interrupt", undefined, { timeout: 1 }));
+  expect(hash("Stop", "Bash", {})).toBe(hash("Stop", undefined, {}));  // this event ignores its matcher
+  expect(hash("PreToolUse", "", {})).not.toBe(hash("PreToolUse", undefined, {}));
+  expect(hash("PreToolUse", "Bash", { unknownField: 1, commandWindows: "y" })).toBe(hash("PreToolUse", "Bash", {}));
+  expect(hash("PreToolUse", "Bash", { includeWorkspaceRoots: false, additionalContextLimit: 2500 })).toBe(hash("PreToolUse", "Bash", {}));
+  expect(hash("Stop", undefined, { additionalContextLimit: 10 })).toBe(hash("Stop", undefined, {}));
+  for (const extra of [{ includeWorkspaceRoots: true }, { additionalContextLimit: 10 }, { onFailure: "block" }, { statusMessage: "" }, { async: true }]) {
+    expect(hash("PreToolUse", "Bash", extra)).not.toBe(hash("PreToolUse", "Bash", {}));
+  }
+  expect(codexHookHash("PreToolUse", "Bash", { type: "mcp_tool", command, server: "s", tool: "t" })).toBe(null);
+});
+
 test("commandRoot names the link in commands while the release folder is still what is checked", () => {
   const f = fixture();
   const link = path.join(f.root, "current");

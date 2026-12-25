@@ -149,7 +149,7 @@ class Client:
                         if item.get("call_id") == "call-0" and item.get("type", "").endswith("_output"))
 
     def write_config(self):
-        (self.codex_home / "config.toml").write_text(f'''model = "gpt-6-luna"
+        (self.codex_home / "config.toml").write_text(f'''model = "fixture-model"
 model_reasoning_effort = "low"
 model_provider = "fixture"
 approval_policy = "never"
@@ -193,3 +193,35 @@ def test_a_release_install_keeps_the_approved_guards_on(tarball):
         assert GIT_DENIAL in output
         status, out = client.installer(client.prefix / "current", "--status")
         assert "trust=present-unverified" in out and "outdated" not in out, out
+
+
+def installer_hash(event, matcher, handler):
+    """The approval hash the installer's status computes, as Codex must accept it."""
+    script = ("const m = await import(process.argv[1]); const [event, matcher, handler] = JSON.parse(process.argv[2]);"
+              "console.log(m.codexHookHash(event, matcher, handler))")
+    r = subprocess.run(["node", "--input-type=module", "-e", script, (ROOT / "scripts/hooks/codex-hooks-install.mjs").as_uri(),
+                        json.dumps([event, matcher, handler])], capture_output=True, text=True, check=True,
+                       env={"PATH": os.environ["PATH"]})
+    return r.stdout.strip()
+
+
+def test_codex_accepts_the_installer_hash_for_a_bare_handler(tarball):
+    """No matcher, status text or timeout: Codex fills in its own defaults before hashing."""
+    (ROOT / "docs.local").mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
+        client = Client(Path(scratch), tarball)
+        client.write_config()
+        status, out = client.install("2026.01.01-aaaaaaa")
+        assert status == 0, out
+        hooks_path = client.codex_home / "hooks.json"
+        guard = next(g["hooks"][0] for g in json.loads(hooks_path.read_text())["hooks"]["PreToolUse"]
+                     if "'git-guardian'" in g["hooks"][0]["command"])
+        handler = {"type": "command", "command": guard["command"]}
+        hooks_path.write_text(json.dumps({"hooks": {"PreToolUse": [{"hooks": [handler]}]}}))
+        key = f"{os.path.realpath(hooks_path)}:pre_tool_use:0:0"
+        config = client.codex_home / "config.toml"
+        config.write_text(config.read_text() + f"\n[hooks.state.{json.dumps(key)}]\n"
+                          f"trusted_hash = {json.dumps(installer_hash('PreToolUse', None, handler))}\n")
+        output = client.force_push()
+        assert "FAKE_GIT_EXECUTED" not in output, "Codex did not accept the installer's hash"
+        assert GIT_DENIAL in output

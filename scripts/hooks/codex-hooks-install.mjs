@@ -24,11 +24,23 @@ const gateOf = (handler) => /codex-gate\.sh' '([^']+)'/.exec(String(handler?.com
 const canonical = (v) => Array.isArray(v) ? `[${v.map(canonical).join(",")}]`
   : v && typeof v === "object" ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`
   : JSON.stringify(v);
-// The hash Codex keeps for an approved hook: sha256 over canonical JSON of the
-// event, matcher and handler, absent optional fields left out, async false by default.
+// The hash Codex 0.180.0 keeps for an approved command hook (hooks/src/engine/discovery.rs
+// normalize_command_hook, hook_hash): sha256 over canonical JSON of the event, its
+// matcher and the handler with Codex's defaults filled in; unknown fields are dropped.
+const NO_MATCHER = ["PreModelRequest", "PostModelRequest", "UserPromptSubmit", "Stop", "Interrupt"];
+const CONTEXT_EVENTS = ["PreToolUse", "PostToolUse", "SessionStart", "UserPromptSubmit", "SubagentStart"];
 export function codexHookHash(event, matcher, handler) {
-  const identity = { event_name: snake(event), hooks: [{ async: false, ...handler }] };
-  if (matcher !== undefined && matcher !== null) identity.matcher = matcher;
+  if (handler?.type !== "command" || typeof handler.command !== "string") return null;
+  const given = Number.isInteger(handler.timeout) ? handler.timeout : undefined;
+  const timeout = ["SessionEnd", "Interrupt"].includes(event) ? Math.min(Math.max(given ?? 1, 1), 3) : Math.max(given ?? 600, 1);
+  const normal = { type: "command", command: handler.command, timeout, async: handler.async === true };
+  if (typeof handler.statusMessage === "string") normal.statusMessage = handler.statusMessage;
+  if (["continue", "block"].includes(handler.onFailure)) normal.onFailure = handler.onFailure;
+  if (handler.includeWorkspaceRoots === true) normal.includeWorkspaceRoots = true;
+  const limit = handler.additionalContextLimit;
+  if (Number.isInteger(limit) && limit >= 0 && limit !== 2500 && CONTEXT_EVENTS.includes(event)) normal.additionalContextLimit = limit;
+  const identity = { event_name: snake(event), hooks: [normal] };
+  if (typeof matcher === "string" && !NO_MATCHER.includes(event)) identity.matcher = matcher;
   return `sha256:${createHash("sha256").update(canonical(identity)).digest("hex")}`;
 }
 export const outdatedHint = (plan) => `codex trust outdated: Codex skips ${plan.outdated.join(", ")} until they are approved again in /hooks`;
@@ -169,34 +181,38 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
     statusMessage: "golems unattended: refuses commands needing a person's approval", timeout: 10 }] };
   const required = [...desired,
     { event: "PermissionRequest", group: permission }];
-  // On a client a reinstall replaces each of our entries where it stands, so the
-  // positional trust keys of every other hook stay put. The owner keeps re-appending.
+  // On a client a reinstall replaces each of our handlers at its own event, group and
+  // handler index, so positional trust keys stay put. Only a handler under another
+  // matcher, a double or a retired one is removed. The owner keeps re-appending.
   const pending = new Map(host === "client" ? required.map(want => [`${want.event} ${gateOf(want.group.hooks[0])}`, want]) : []);
   const hooks = structuredClone(current.hooks ?? {});
+  const place = new Map();  // another tool's handler -> its key before this install
   let matches = [];
   for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) throw new Error("Invalid Codex hook groups");
     hooks[event] = groups.map((group, groupIndex) => {
       if (!Array.isArray(group.hooks)) throw new Error("Invalid Codex hook handlers");
-      const ours = h => /\/scripts\/hooks\/(codex-policy-hook\.py|codex-gate\.sh)/.test(String(h.command ?? ""));
-      const record = (h, handlerIndex) => matches.push({ event, groupIndex, handlerIndex, group: { matcher: group.matcher, hooks: [h] } });
-      const key = group.hooks.length === 1 && ours(group.hooks[0]) && `${event} ${gateOf(group.hooks[0])}`;
-      if (key && pending.has(key)) {
-        record(group.hooks[0], 0);
-        const want = pending.get(key);
+      return { ...group, hooks: group.hooks.flatMap((h, handlerIndex) => {
+        if (!/\/scripts\/hooks\/(codex-policy-hook\.py|codex-gate\.sh)/.test(String(h?.command ?? ""))) {
+          place.set(h, `${snake(event)}:${groupIndex}:${handlerIndex}`);
+          return [h];
+        }
+        matches.push({ event, groupIndex, handlerIndex, group: { matcher: group.matcher, hooks: [h] } });
+        const key = `${event} ${gateOf(h)}`, want = pending.get(key);
+        if (!want || group.matcher !== want.group.matcher) return [];
         pending.delete(key);
-        return want.group;
-      }
-      return { ...group, hooks: group.hooks.filter((h, handlerIndex) => {
-        if (!ours(h)) return true;
-        record(h, handlerIndex);
-        return false;
+        return [want.group.hooks[0]];
       }) };
     }).filter(group => group.hooks.length);
   }
   for (const { event, group } of required) {
     if (host !== "client" || pending.has(`${event} ${gateOf(group.hooks[0])}`)) hooks[event] = [...(hooks[event] ?? []), group];
   }
+  // Removing one of ours can still shift another tool's hook; say so, never silently.
+  const moved = host !== "client" ? [] : Object.entries(hooks).flatMap(([event, groups]) => groups.flatMap((group, g) => group.hooks.flatMap((h, i) => {
+    const was = place.get(h), now = `${snake(event)}:${g}:${i}`;
+    return was && was !== now ? [`codex hooks.json: another tool's hook moved from ${was} to ${now}; check it in /hooks`] : [];
+  })));
   const next = `${JSON.stringify({ ...current, hooks }, null, 2)}\n`;
   const registered = matches.length === required.length && required.every(want =>
     matches.filter(m => m.event === want.event && isDeepStrictEqual(m.group, want.group)).length === 1);
@@ -208,23 +224,27 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
     const stored = stateOf(m)?.trusted_hash;
     return typeof stored === "string" && stored.trim() !== "" && stored !== codexHookHash(m.event, m.group.matcher, m.group.hooks[0]);
   };
+  // The approval is compared with the definition really at that position, apart from
+  // whether that definition is the one we register: an edited handler reads outdated.
+  // Disabled, then an absent approval, still win over outdated.
   const trustOf = (ok, list) => !enabled || list.some(m => stateOf(m)?.enabled === false) ? "disabled"
-    : !ok || list.some(m => typeof stateOf(m)?.trusted_hash !== "string" || !stateOf(m).trusted_hash.trim()) ? "missing"
+    : list.some(m => typeof stateOf(m)?.trusted_hash !== "string" || !stateOf(m).trusted_hash.trim()) ? "missing"
     : list.some(stale) ? "outdated"
+    : !ok ? "missing"
     : "present-unverified";
   const trust = trustOf(registered, matches);
   const outdated = matches.filter(stale).map(m => gateOf(m.group.hooks[0]) ?? `${snake(m.event)}:${m.groupIndex}:${m.handlerIndex}`);
   const gateTrust = Object.fromEntries(desired.flatMap(({ event, group }, i) => {
     if (!OWN_TRUST.includes(entries[i].gate)) return [];
-    const found = matches.filter(m => m.event === event && isDeepStrictEqual(m.group, group));
-    return [[entries[i].gate, trustOf(found.length === 1, found)]];
+    const found = matches.filter(m => m.event === event && gateOf(m.group.hooks[0]) === entries[i].gate);
+    return [[entries[i].gate, trustOf(found.length === 1 && isDeepStrictEqual(found[0].group, group), found)]];
   }));
   const backup = old && old !== next ? `${at}.golems-backup-${createHash("sha256").update(old).digest("hex")}` : null;
   if (backup) {
     regular(backup);
     if (existsSync(backup) && readFileSync(backup, "utf8") !== old) throw new Error("Codex hook backup collision");
   }
-  return { at, old, next, enabled, registered, source, trust, outdated, gateTrust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
+  return { at, old, next, enabled, registered, source, trust, outdated, moved, gateTrust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
     backup, config, configOld, configNext, configWithoutFirecrawl, envScrub, firecrawl: firecrawlState,
     mode: old ? lstatSync(at).mode & 0o777 : 0o600 };
 }
@@ -265,6 +285,7 @@ export function applyCodexHooks(plan) {
     chmodSync(stage, plan.mode);
     renameSync(stage, plan.at);
   } finally { rmSync(stage, { force: true }); }
+  for (const line of plan.moved ?? []) console.log(line);
 }
 
 export function codexStatus(plan) {

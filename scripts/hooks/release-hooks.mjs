@@ -90,7 +90,8 @@ function releaseContext(o, { E1_DELETED, failClosedCommand, permissionGuardComma
   // Codex commands name the fixed current link, so an approval outlives a release
   // install; only when that link already points at the release verified above.
   const current = path.join(home, '.golems/current');
-  const commandRoot = lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink() && realpathSync(current) === source ? current : source;
+  // A dangling link falls back to the release folder.
+  const commandRoot = lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink() && existsSync(current) && realpathSync(current) === source ? current : source;
   const codex = planCodexHooks({ manifest, host: 'client', source, commandRoot, codexHome: path.resolve(process.env.CODEX_HOME || path.join(home, '.codex')), python: hookPython.python, firecrawl });
   if (!codex || !codex.enabled || !codex.source) throw new Error('client Codex hooks disabled or adapter absent');
   const wrapper = path.join(source, 'scripts/hooks/fail-open.py');
@@ -116,7 +117,8 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   drift += retired; settingsDrift += retired;
   for (const e of ctx.skipped.filter(e => e.kind === 'golems')) if ((hooks[e.event] ?? []).some(g => (g.hooks ?? []).some(h => String(h.command ?? '').includes(e.match)))) { drift++; settingsDrift++; }
   if (!ctx.codex.registered) settingsDrift++;
-  if (!ctx.codex.registered || ['disabled', 'outdated'].includes(ctx.codex.trust)) drift++;
+  // Missing approvals alone stay report-only on a client; any skipped hook is drift.
+  if (!ctx.codex.registered || ctx.codex.trust === 'disabled' || ctx.codex.outdated.length) drift++;
   if (ctx.codex.envScrub !== 'ok') { drift++; settingsDrift++; }
   if (ctx.firecrawl) {
     if (ctx.codex.firecrawl !== 'ok') { drift++; settingsDrift++; }

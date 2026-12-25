@@ -280,10 +280,30 @@ test('client Codex hooks name the current link in place; status says which appro
   expect(status.status, status.out).toBe(0);
   expect(status.out).toContain('trust=present-unverified');
   expect(status.out).not.toContain('outdated');
+  // One approval missing and another outdated: the word stays missing, the skipped hook is still drift.
+  const pre = hooks => ({ ...after, PreToolUse: hooks });
+  const mixed = approve(pre([after.PreToolUse[0], before.PreToolUse[1], ...after.PreToolUse.slice(2)]))
+    .split('\n[hooks.state.').filter((_, i) => i !== 0).map(r => '[hooks.state.' + r).join('\n');
+  writeFileSync(config, installed + approve({ PreToolUse: [] }) + mixed);
+  status = viaLink('--status');
+  expect(status.out).toContain('trust=missing');
+  expect(status.out).toContain(`codex trust outdated: Codex skips ${/' '([\w-]+)' /.exec(after.PreToolUse[1].hooks[0].command)[1]} until`);
+  expect(status.status, status.out).not.toBe(0);
+  // Missing alone stays report-only on a client, as before.
+  writeFileSync(config, installed + approve(after).split('\n[hooks.state.').slice(1).map(r => '[hooks.state.' + r).join('\n'));
+  status = viaLink('--status');
+  expect([status.status, status.out.includes('trust=missing')]).toEqual([0, true]);
   // A link that points at another release is not the one verified: commands keep the release folder.
   const other = path.join(f.root, 'other'); mkdirSync(other); rmSync(link); symlinkSync(other, link);
   expect(run(f, '--apply').status).toBe(0);
   expect(readFileSync(at, 'utf8')).toContain(f.source + '/scripts/hooks/codex-gate.sh');
+});
+test('a dangling current link with a valid release source installs with the release folder', () => {
+  const f = fixture(), link = path.join(f.home, '.golems/current');
+  mkdirSync(path.dirname(link)); symlinkSync(path.join(f.root, 'gone'), link);
+  const result = run(f, '--apply');
+  expect(result.status, result.out).toBe(0);
+  expect(readFileSync(path.join(f.home, '.codex/hooks.json'), 'utf8')).toContain(f.source + '/scripts/hooks/codex-gate.sh');
 });
 test('R1: client Claude and Codex shell fallbacks give release repair instructions', () => {
   const f = fixture(), python = path.join(f.root, 'pinned-python');
