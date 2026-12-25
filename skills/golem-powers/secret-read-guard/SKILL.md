@@ -345,7 +345,15 @@ Exceptions:
    file, and code naming both the own transcript and another file stay
    refused; a glob that matches the own transcript lists its folder and is
    refused too.
-2. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
+2. **The session's own saved command output**: a plain file directly in
+   `<transcript_path without .jsonl>/tool-results/`, where the harness saves a
+   long output and tells the agent to read it. Only for a `transcript_path`
+   laid out as `~/.claude/projects/<project>/<session>.jsonl`
+   (`tool_results_dirs`), so Codex gains nothing. Read, shell readers and
+   inline code alike; both the path as written and its real path must lie
+   in that folder. The folder itself, globs, listings, deeper paths, other
+   files of the session folder and other sessions' output stay refused.
+3. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
    carry a non-empty `agent_id` (a sub-agent) and an `agent_type` of exactly
    `brain-worker` (no plugin or case variants). Claude Code 2.1.353 puts
    `agent_type` and `agent_id` in a sub-agent's PreToolUse payload and neither

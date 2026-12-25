@@ -47,7 +47,8 @@ REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be chec
 REASON_LINK = Refusal("it links or moves a secret file, which would let a later read skip this check ({path})")
 REASON_ALIAS = Refusal("it reads {path}, which this same command links or copies from a file it can't vouch for")
 REASON_PRIVATE = Refusal("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
-                         "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
+                         "agents, file names included ({what}). Your own transcript and your own saved "
+                         "command output stay readable by their exact paths; "
                          "for past sessions, ask BrainLayer or a brain-worker sub-agent")
 REASON_PRIVATE_SEARCH = Refusal("it searches {path}, which holds the agent session folder {folder}. Past sessions' "
                                 "logs are off limits to agents; search a narrower folder, or ask BrainLayer or a "
@@ -1074,7 +1075,7 @@ def _without_own_transcript(ctx, text):
     def own(match):
         token = match.group(0)
         path = ctx.home + token[1:] if token.startswith("~/") else token
-        return "" if s.is_own_transcript(path) else token
+        return "" if s.is_own_transcript(path) or s.is_own_result(path) else token
 
     if s.private_allow:
         text = re.sub(f"[^{_PATH_EDGE}]+", own, text)
