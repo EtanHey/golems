@@ -1,9 +1,14 @@
 """FIFO registration and admission for cooperating local slot users."""
 from contextlib import contextmanager, ExitStack, suppress
+import errno
 import fcntl
+import json
 import os
+from pathlib import Path
 import re
+import shlex
 import stat
+import sys
 import time
 from typing import NamedTuple
 import uuid
@@ -41,6 +46,171 @@ def process_identity_status(pid, start):
 def identity_status(pid, start):
     status = process_identity_status(pid, start)
     return "stale" if status in ("gone", "reused") else status
+
+
+# AIDEV-NOTE: a job that could not be stopped or verified leaves its slot HELD, with the PID and birth of every process
+# still there. The birth is what keeps a hold from lasting for good: a gone process or a reused PID never matches it,
+# so the next waiter takes the slot by itself. An entry that is simply wrong (a live process that is not the job's)
+# cannot be told apart here; `--release-dead SLOT --ignore-pids N` is the way out, and it must name each such PID.
+HELD_BYTES = 16 * 1024**2  # Room for about 200,000 processes, more than run at once: no entry is ever left out.
+
+
+def recorded_processes(entries, ignore=()):
+    """{pid: status} of the recorded processes that still run or cannot be verified."""
+    found = {}
+    for entry in entries if isinstance(entries, list) else ():
+        pid = entry.get("pid") if isinstance(entry, dict) else None
+        if type(pid) is not int or not 0 < pid <= 2**31 - 1 or pid in ignore:
+            continue  # An entry that names no process cannot be a running one.
+        birth = entry.get("birth")
+        if isinstance(birth, str) and re.fullmatch(START_TOKEN, birth):
+            status = process_identity_status(pid, birth)
+        else:  # Its birth was never readable: held for as long as any process has this PID.
+            try:
+                status = "gone" if proc.identity(pid) is None else "unverified"
+            except proc.ProcIdentityUnavailable:
+                status = "unverified"
+        if status in ("live", "unverified"):
+            found[pid] = status
+    return found
+
+
+def related_processes(held, ignore=()):
+    """{pid: birth token} of unrecorded processes in the job's session or group, or with its marker.
+
+    Enough to hold a slot, never enough to signal. Raises ProcIdentityUnavailable without a process list.
+    """
+    leader, suite_id = held.get("leader"), held.get("suite_id")
+    # The kernel cannot reuse a PID while its old group or session still exists, so once the leader is gone,
+    # its number as a session or group ID means this job.
+    leader_gone = (isinstance(leader, list) and len(leader) == 2 and type(leader[0]) is int and leader[0] > 1
+                   and process_identity_status(*leader) == "gone")
+    found, snapshot = {}, proc.children_snapshot()
+    for pid, error in snapshot.unavailable.items() if leader_gone else ():
+        # Listed but not described: only its session or group can still name it the job's. When neither can be
+        # read, it is not counted, so that an unreadable process of somebody else never holds a slot for good.
+        if pid in ignore or error.reason == "gone":
+            continue
+        try:
+            session = os.getsid(pid)
+        except ProcessLookupError:
+            continue
+        except OSError:
+            session = None
+        if leader[0] in (error.pgid, session):
+            found[pid] = None  # Its birth could not be read either.
+    for pid, (_, pgid, start, uid, _) in snapshot.items():
+        if pid in ignore or pid == os.getpid():
+            continue
+        try:
+            session = os.getsid(pid)
+        except ProcessLookupError:
+            continue  # It exited after the snapshot.
+        except OSError:
+            session = None
+        related = leader_gone and leader[0] in (pgid, session)
+        if not related and uid == os.geteuid() and isinstance(suite_id, str) and suite_id:
+            related = proc.owned(pid, b"GOLEMS_HEAVY_SUITE_ID", suite_id.encode()) is True
+        if related:
+            found[pid] = proc.birth_token(start)
+    return found
+
+
+def release_command(script, slot):
+    """Works as pasted, in any directory: none of the scripts is sure to be on the PATH."""
+    return shlex.join([sys.executable or "python3", str(Path(__file__).resolve().with_name(script)), "--release-dead", str(slot)])
+
+
+def way_out(command, pids):
+    """The two ways to end a hold. The release refuses until every PID still there is named, so all are."""
+    return (f"Stop them if they are this job's. If they are not, give the slot up: {command}"
+            + (f" --ignore-pids {','.join(map(str, sorted(pids)))}" if pids else ""))
+
+
+def still_running(held, command, ignore=()):
+    """What keeps a held slot held and the way out, in words; "" once nothing of the job is known to run."""
+    found = recorded_processes(held.get("processes"), ignore)
+    if not found:
+        # The full look costs a process snapshot, so it runs only once the recorded ones are gone.
+        try:
+            found = {pid: "live" if birth else "unverified" for pid, birth in related_processes(held, ignore).items()}
+        except proc.ProcIdentityUnavailable:
+            return f"the process list is unavailable. {way_out(command, ignore)}"
+    listed = ", ".join(f"{pid} ({status})" for pid, status in list(found.items())[:10])
+    more = f" and {len(found) - 10} more" if len(found) > 10 else ""
+    return f"pid {listed}{more}. {way_out(command, {*ignore, *found})}" if found else ""
+
+
+def write_held(directory, name, held):
+    """Store a hold in one step: what was there stays until the new one is complete on disk. Raises if that fails."""
+    data = json.dumps(held).encode()
+    if len(data) > HELD_BYTES:
+        raise ValueError("the hold is too large")
+    new = f"{name}.new"
+    try:
+        with open_fd(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, dir_fd=directory) as fd:
+            if os.write(fd, data) != len(data):  # A nearly full disk takes only a part and reports no error.
+                raise OSError(errno.ENOSPC, "short write")
+            os.fsync(fd)
+        os.rename(new, name, src_dir_fd=directory, dst_dir_fd=directory)
+    except BaseException:
+        with suppress(OSError):
+            os.unlink(new, dir_fd=directory)
+        raise
+
+
+class UnreadableHold(ValueError):
+    """A hold is there but cannot be used, so the slot stays held. `damaged`: it was read and makes no sense, which
+    no later look can change, so the release command gives it up. Otherwise the next look reads it again."""
+    def __init__(self, reason, damaged):
+        super().__init__(reason)
+        self.damaged = damaged
+
+
+def read_held(directory, name):
+    """The hold stored there, or None when there is none. Only a missing file means no hold."""
+    try:
+        with open_fd(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > HELD_BYTES:
+                raise UnreadableHold("the hold is not a file of at most 16 MiB", True)
+            data = os.pread(fd, info.st_size, 0)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno == errno.ELOOP: raise UnreadableHold("the hold is a symlink", True) from error
+        raise UnreadableHold(f"the hold cannot be read now ({errno.errorcode.get(error.errno, error.errno)})", False) from error
+    try: held = json.loads(data)
+    except (ValueError, RecursionError) as error: raise UnreadableHold("the hold is damaged", True) from error
+    if not isinstance(held, dict) or not isinstance(held.get("processes"), list):
+        raise UnreadableHold("the hold is damaged", True)
+    return held
+
+
+def unreadable_line(error, command):
+    """What keeps a slot whose hold cannot be used, and the way out, in words."""
+    if error.damaged: return f"{error}. Once its job is gone, give the slot up: {command}"
+    return f"{error}; the next look tries again"
+
+
+def shown_pids(pids):
+    return (",".join(map(str, pids[:10])) + (f",... ({len(pids)} in all)" if len(pids) > 10 else "")) or "unknown"
+
+
+def unwritten_line(slot, held, error, outcome):
+    """Instead of held_line when the hold could not be stored. It never says HELD."""
+    code = errno.errorcode.get(error.errno) if isinstance(error, OSError) else None
+    return (f"HOLD NOT WRITTEN slot={slot} suite_id={held['suite_id']} "
+            f"pids={shown_pids([entry['pid'] for entry in held['processes']])} "
+            f"cause={type(error).__name__}{f'({code})' if code else ''}: this job is not fully gone. {outcome}")
+
+
+def held_line(slot, held, command):
+    """The one log line that says what holds a slot and what to do."""
+    pids = [entry["pid"] for entry in held["processes"]]
+    return (f"HELD slot={slot} suite_id={held['suite_id']} pids={shown_pids(pids)}: this job is not fully gone, so "
+            "no other job starts in its slot. The next waiter takes the slot by itself once they are gone. "
+            + way_out(command, pids))
 
 
 @contextmanager

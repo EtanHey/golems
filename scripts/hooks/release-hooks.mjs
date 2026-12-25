@@ -6,7 +6,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, planCodexHooks } from './codex-hooks-install.mjs';
+import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, outdatedHint, planCodexHooks } from './codex-hooks-install.mjs';
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
@@ -87,7 +87,12 @@ function releaseContext(o, { E1_DELETED, failClosedCommand, permissionGuardComma
     // PermissionRequest fails open even if the launcher or hook is gone (install-hooks.mjs permissionGuardCommand).
     : e.event === 'PermissionRequest' ? permissionGuardCommand(expand(e.command)) : expand(e.command) }));
   const firecrawl = managesFirecrawl(manifest, 'client');
-  const codex = planCodexHooks({ manifest, host: 'client', source, codexHome: path.resolve(process.env.CODEX_HOME || path.join(home, '.codex')), python: hookPython.python, firecrawl });
+  // Codex commands name the fixed current link, so an approval outlives a release
+  // install; only when that link already points at the release verified above.
+  const current = path.join(home, '.golems/current');
+  // A dangling link falls back to the release folder.
+  const commandRoot = lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink() && existsSync(current) && realpathSync(current) === source ? current : source;
+  const codex = planCodexHooks({ manifest, host: 'client', source, commandRoot, codexHome: path.resolve(process.env.CODEX_HOME || path.join(home, '.codex')), python: hookPython.python, firecrawl });
   if (!codex || !codex.enabled || !codex.source) throw new Error('client Codex hooks disabled or adapter absent');
   const wrapper = path.join(source, 'scripts/hooks/fail-open.py');
   if (!/^FAIL_CLOSED_PROTOCOL = 2\b/m.test(readFileSync(wrapper, 'utf8'))) throw new Error('release launcher lacks fail-closed protocol');
@@ -112,7 +117,8 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   drift += retired; settingsDrift += retired;
   for (const e of ctx.skipped.filter(e => e.kind === 'golems')) if ((hooks[e.event] ?? []).some(g => (g.hooks ?? []).some(h => String(h.command ?? '').includes(e.match)))) { drift++; settingsDrift++; }
   if (!ctx.codex.registered) settingsDrift++;
-  if (!ctx.codex.registered || ctx.codex.trust === 'disabled') drift++;
+  // Missing approvals alone stay report-only on a client; any skipped hook is drift.
+  if (!ctx.codex.registered || ctx.codex.trust === 'disabled' || ctx.codex.outdated.length) drift++;
   if (ctx.codex.envScrub !== 'ok') { drift++; settingsDrift++; }
   if (ctx.firecrawl) {
     if (ctx.codex.firecrawl !== 'ok') { drift++; settingsDrift++; }
@@ -122,6 +128,8 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   const receipt = path.join(ctx.hooksDir, 'golems-hooks-release.json');
   if (!existsSync(receipt) || readFileSync(receipt, 'utf8') !== receiptText(ctx)) drift++;
   console.log(`codex wiring=${ctx.codex.registered ? 'ok' : 'drifted'} trust=${ctx.codex.trust} (native /hooks review required; trust unverified)`);
+  for (const [gate, state] of Object.entries(ctx.codex.gateTrust ?? {})) console.log(`codex ${gate} trust=${state}`);
+  if (ctx.codex.outdated.length) console.log(outdatedHint(ctx.codex));
   console.log(`codex env-scrub=${ctx.codex.envScrub}`);
   console.log(`release=${ctx.release.version} commit=${ctx.release.commit} source=${ctx.source} drift=${drift}`);
   console.log(`settings-drift=${settingsDrift}`);
