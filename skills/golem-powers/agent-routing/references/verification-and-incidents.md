@@ -15,7 +15,7 @@ Every collab declares the route before spawning:
 | Coordinate | Claude | self | self | collab.md | final-report.md | DONE_ORC | IN_PROGRESS |
 ```
 
-If a row points at an existing managed worker, supersede only within the same PR (its review rounds, inside the one-PR/~100-turn lifetime cap); any additional PR gets a fresh implementer with a compact checkpoint (`/agent-routing` § Lead Topology #5).
+If a row points at an existing managed worker, supersede only within the same PR (its review rounds; a Codex child also only while it is under about 2 hours and 40 turns, `/agent-routing` § Codex seats A); any additional PR gets a fresh implementer with a compact checkpoint (`/agent-routing` § Lead Topology #5).
 
 ## Mid-Sprint Gate
 

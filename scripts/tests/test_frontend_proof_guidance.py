@@ -13,7 +13,9 @@ def test_proof_and_review_contract():
     assert 'claude-opus-5-5' not in skill
 
 def test_ratified_routing():
-    text = (SKILLS / 'agent-routing/SKILL.md').read_text()
+    skill = (SKILLS / 'agent-routing/SKILL.md').read_text()
+    assert 'references/design-skills.md' in skill
+    text = skill + (SKILLS / 'agent-routing/references/design-skills.md').read_text()
     for required in ['Split: Claude for visual slices', 'frontend-design:frontend-design', 'emil-design-eng', 'red-team Claude', '2026-10-28', 'fastMode:false']:
         assert required in text
     assert 'DRAFT, pending Etan ratification' not in text
@@ -21,12 +23,14 @@ def test_ratified_routing():
 def test_visual_flow_preserves_cross_vendor_review():
     text = (SKILLS / 'agent-routing/SKILL.md').read_text()
     flow = next(line for line in text.splitlines() if line.startswith('- UI flow (Etan FRONTEND RULE, 2026-10-28)'))
-    assert 'explicitly overrides the other-vendor reviewer requirement' not in text
+    design = (SKILLS / 'agent-routing/references/design-skills.md').read_text()
+    for source in (text, design):
+        assert 'explicitly overrides the other-vendor reviewer requirement' not in source
+        assert 'Ratified sequence:' not in source
     assert "A Claude-implemented visual slice gets the red-team Claude (taste, BOTH skills) plus the table's Codex reviewer (cross-vendor, canon #1); Codex plumbing gets the red-team Claude, which is already the other vendor. Both reviews cite the Visual proof." in flow
     for required in ['never the implementer', 'frontend-design:frontend-design', 'emil-design-eng']:
         assert required in text
-    assert 'Ratified sequence:' not in text
-    assert 'Sequence (lead guidance):' in text
+    assert 'Sequence (lead guidance):' in design
 
 def test_no_live_cursor_routes_across_fleet_tree():
     """Scan live instruction/runtime surfaces; CURSOR_GUARD_REF replays a Git tree."""

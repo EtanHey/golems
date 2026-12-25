@@ -1,12 +1,18 @@
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-ROUTING = REPO / "skills/golem-powers/agent-routing/SKILL.md"
+ROUTING = REPO / "skills/golem-powers/agent-routing"
 
 
 def implementation_guidance():
-    text = ROUTING.read_text()
-    return text[text.index("### Implementation and review"):text.index("### Inner loop")]
+    """The scan procedure; SKILL.md's Security row must send the reader to it."""
+    return (ROUTING / "references/security-scans.md").read_text()
+
+
+def test_the_security_row_links_the_scan_procedure():
+    rows = (ROUTING / "SKILL.md").read_text().splitlines()
+    row = next(line for line in rows if line.startswith("| Security |"))
+    assert "references/security-scans.md" in row
 
 
 def test_t3_interim_follows_existing_deep_scan_rule():
