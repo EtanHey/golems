@@ -19,6 +19,20 @@ export function codexCommand(python, adapter, gate, mode) {
     path.basename(adapter), ...(mode ? ["--mode", mode] : [])].map(quote).join(" ");
 }
 
+const snake = (event) => event.replace(/[A-Z]/g, (c, i) => (i ? "_" : "") + c.toLowerCase());
+const gateOf = (handler) => /codex-gate\.sh' '([^']+)'/.exec(String(handler?.command ?? ""))?.[1] ?? null;
+const canonical = (v) => Array.isArray(v) ? `[${v.map(canonical).join(",")}]`
+  : v && typeof v === "object" ? `{${Object.keys(v).sort().map(k => `${JSON.stringify(k)}:${canonical(v[k])}`).join(",")}}`
+  : JSON.stringify(v);
+// The hash Codex keeps for an approved hook: sha256 over canonical JSON of the
+// event, matcher and handler, absent optional fields left out, async false by default.
+export function codexHookHash(event, matcher, handler) {
+  const identity = { event_name: snake(event), hooks: [{ async: false, ...handler }] };
+  if (matcher !== undefined && matcher !== null) identity.matcher = matcher;
+  return `sha256:${createHash("sha256").update(canonical(identity)).digest("hex")}`;
+}
+export const outdatedHint = (plan) => `codex trust outdated: Codex skips ${plan.outdated.join(", ")} until they are approved again in /hooks`;
+
 export function planCheckoutCodex(manifest, host, { live, hookPython, refused }) {
   const firecrawl = managesFirecrawl(manifest, host);
   // Status can report Firecrawl independently when the Codex interpreter is unavailable.
@@ -99,7 +113,7 @@ const STATUS_MESSAGES = {
   "merge-gate": "golems merge-gate: a merge into the default branch needs a fresh preflight",
 };
 
-export function planCodexHooks({ manifest, host, live, source: releaseSource, codexHome, python = "python3", refused = [], firecrawl = false }) {
+export function planCodexHooks({ manifest, host, live, source: releaseSource, commandRoot, codexHome, python = "python3", refused = [], firecrawl = false }) {
   live = releaseSource ? path.resolve(releaseSource) : live;
   const listed = manifest.codex_hosts?.[host];
   if (!listed) return null; // Old pins do not claim Codex support.
@@ -148,51 +162,69 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   if (!current || typeof current !== "object" || Array.isArray(current) ||
       (current.hooks && (typeof current.hooks !== "object" || Array.isArray(current.hooks)))) throw new Error("Invalid Codex hook configuration");
   const desired = entries.map(e => ({ event: e.event ?? "PreToolUse", group: { matcher: e.matcher, hooks: [{ type: "command",
-    command: codexCommand(python, path.join(live, e.source), e.gate, e.mode),
+    command: codexCommand(python, path.join(commandRoot ?? live, e.source), e.gate, e.mode),
     statusMessage: STATUS_MESSAGES[e.gate], timeout: e.timeout }] } }));
   const permission = { matcher: "^Bash$", hooks: [{ type: "command",
-    command: codexCommand(python, path.join(live, "scripts/hooks/codex-policy-hook.py"), "permission-request"),
+    command: codexCommand(python, path.join(commandRoot ?? live, "scripts/hooks/codex-policy-hook.py"), "permission-request"),
     statusMessage: "golems unattended: refuses commands needing a person's approval", timeout: 10 }] };
+  const required = [...desired,
+    { event: "PermissionRequest", group: permission }];
+  // On a client a reinstall replaces each of our entries where it stands, so the
+  // positional trust keys of every other hook stay put. The owner keeps re-appending.
+  const pending = new Map(host === "client" ? required.map(want => [`${want.event} ${gateOf(want.group.hooks[0])}`, want]) : []);
   const hooks = structuredClone(current.hooks ?? {});
   let matches = [];
   for (const [event, groups] of Object.entries(hooks)) {
     if (!Array.isArray(groups)) throw new Error("Invalid Codex hook groups");
     hooks[event] = groups.map((group, groupIndex) => {
       if (!Array.isArray(group.hooks)) throw new Error("Invalid Codex hook handlers");
+      const ours = h => /\/scripts\/hooks\/(codex-policy-hook\.py|codex-gate\.sh)/.test(String(h.command ?? ""));
+      const record = (h, handlerIndex) => matches.push({ event, groupIndex, handlerIndex, group: { matcher: group.matcher, hooks: [h] } });
+      const key = group.hooks.length === 1 && ours(group.hooks[0]) && `${event} ${gateOf(group.hooks[0])}`;
+      if (key && pending.has(key)) {
+        record(group.hooks[0], 0);
+        const want = pending.get(key);
+        pending.delete(key);
+        return want.group;
+      }
       return { ...group, hooks: group.hooks.filter((h, handlerIndex) => {
-        if (!/\/scripts\/hooks\/(codex-policy-hook\.py|codex-gate\.sh)/.test(String(h.command ?? ""))) return true;
-        matches.push({ event, groupIndex, handlerIndex, group: { matcher: group.matcher, hooks: [h] } });
+        if (!ours(h)) return true;
+        record(h, handlerIndex);
         return false;
       }) };
     }).filter(group => group.hooks.length);
   }
-  for (const { event, group } of desired) hooks[event] = [...(hooks[event] ?? []), group];
-  hooks.PermissionRequest = [...(hooks.PermissionRequest ?? []), permission];
+  for (const { event, group } of required) {
+    if (host !== "client" || pending.has(`${event} ${gateOf(group.hooks[0])}`)) hooks[event] = [...(hooks[event] ?? []), group];
+  }
   const next = `${JSON.stringify({ ...current, hooks }, null, 2)}\n`;
-  const required = [...desired,
-    { event: "PermissionRequest", group: permission }];
   const registered = matches.length === required.length && required.every(want =>
     matches.filter(m => m.event === want.event && isDeepStrictEqual(m.group, want.group)).length === 1);
   const source = entries.every(e => existsSync(path.join(live, e.source))) && existsSync(path.join(live, "scripts/hooks/codex-gate.sh"));
-  // Native state keys are positional. Presence is evidence of persisted trust,
-  // not proof that its hash still matches this definition (use native /hooks).
-  const stateOf = m => states[`${at}:${m.event.replace(/[A-Z]/g, (c, i) => (i ? "_" : "") + c.toLowerCase())}:${m.groupIndex}:${m.handlerIndex}`];
-  const managedStates = matches.map(stateOf);
-  const trustOf = (ok, list) => !enabled || list.some(s => s?.enabled === false) ? "disabled"
-    : !ok || list.some(s => typeof s?.trusted_hash !== "string" || !s.trusted_hash.trim()) ? "missing"
+  // Native state keys are positional. A stored hash that no longer matches the
+  // definition at that position is an approval Codex ignores: it skips that hook.
+  const stateOf = m => states[`${at}:${snake(m.event)}:${m.groupIndex}:${m.handlerIndex}`];
+  const stale = m => {
+    const stored = stateOf(m)?.trusted_hash;
+    return typeof stored === "string" && stored.trim() !== "" && stored !== codexHookHash(m.event, m.group.matcher, m.group.hooks[0]);
+  };
+  const trustOf = (ok, list) => !enabled || list.some(m => stateOf(m)?.enabled === false) ? "disabled"
+    : !ok || list.some(m => typeof stateOf(m)?.trusted_hash !== "string" || !stateOf(m).trusted_hash.trim()) ? "missing"
+    : list.some(stale) ? "outdated"
     : "present-unverified";
-  const trust = trustOf(registered, managedStates);
+  const trust = trustOf(registered, matches);
+  const outdated = matches.filter(stale).map(m => gateOf(m.group.hooks[0]) ?? `${snake(m.event)}:${m.groupIndex}:${m.handlerIndex}`);
   const gateTrust = Object.fromEntries(desired.flatMap(({ event, group }, i) => {
     if (!OWN_TRUST.includes(entries[i].gate)) return [];
     const found = matches.filter(m => m.event === event && isDeepStrictEqual(m.group, group));
-    return [[entries[i].gate, trustOf(found.length === 1, found.map(stateOf))]];
+    return [[entries[i].gate, trustOf(found.length === 1, found)]];
   }));
   const backup = old && old !== next ? `${at}.golems-backup-${createHash("sha256").update(old).digest("hex")}` : null;
   if (backup) {
     regular(backup);
     if (existsSync(backup) && readFileSync(backup, "utf8") !== old) throw new Error("Codex hook backup collision");
   }
-  return { at, old, next, enabled, registered, source, trust, gateTrust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
+  return { at, old, next, enabled, registered, source, trust, outdated, gateTrust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
     backup, config, configOld, configNext, configWithoutFirecrawl, envScrub, firecrawl: firecrawlState,
     mode: old ? lstatSync(at).mode & 0o777 : 0o600 };
 }
@@ -242,5 +274,6 @@ export function codexStatus(plan) {
   if (plan.firecrawl) console.log(`codex firecrawl=${plan.firecrawl}`);
   console.log(`codex wiring=${ok ? "ok" : "drifted"} enabled=${plan.enabled} registered=${plan.registered} source=${plan.source} trust=${plan.trust} (verify definitions from plain codex with no --profile via /hooks)`);
   for (const [gate, state] of Object.entries(plan.gateTrust ?? {})) console.log(`codex ${gate} trust=${state}`);
+  if (plan.outdated?.length) console.log(outdatedHint(plan));
   return !ok || plan.trust !== "present-unverified" || plan.envScrub !== "ok" || Boolean(plan.firecrawl && plan.firecrawl !== "ok");
 }

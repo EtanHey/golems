@@ -840,6 +840,10 @@ test('client hooks survive four release installs: verified pins, drift zero and 
 test('failed client reinstallation restores previous current, receipts and partially rewritten hooks', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
   writeFileSync(join(dir, '.codex/config.toml'), 'model = "synthetic-pre-scrub"\n');
+  // Commands name the current link, so a release change alone leaves hooks.json as is;
+  // a compact layout makes this install rewrite it before the late failure.
+  const hooksJson = join(dir, '.codex/hooks.json');
+  writeFileSync(hooksJson, JSON.stringify(JSON.parse(readFileSync(hooksJson, 'utf8'))));
   const at = join(source, 'scripts/hooks/codex-hooks-install.mjs'), original = readFileSync(at, 'utf8');
   const next = upgrade(() => writeFileSync(at, original.replace('renameSync(stage, plan.at);', "renameSync(stage, plan.at); throw new Error('fixture: late Codex failure');")));
   const before = hookState(dir), result = update(dir, env, next);

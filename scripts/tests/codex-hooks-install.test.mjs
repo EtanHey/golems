@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSyn
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { planCodexHooks, applyCodexHooks, codexStatus, codexCommand } from "../hooks/codex-hooks-install.mjs";
+import { planCodexHooks, applyCodexHooks, codexStatus, codexCommand, codexHookHash } from "../hooks/codex-hooks-install.mjs";
 import { checkReleaseHooks } from "../hooks/release-self-check.mjs";
 
 const scratchRoot = path.resolve(import.meta.dir, "../../docs.local/codex-hooks-port");
@@ -129,6 +129,12 @@ test("env-scrub reports missing, overridden and ok; an explicit true refuses wri
 });
 
 const realManifest = JSON.parse(readFileSync(path.join(repo, "scripts/hooks/manifest.json"), "utf8"));
+const EVENTS = { pre_tool_use: "PreToolUse", post_tool_use: "PostToolUse", permission_request: "PermissionRequest" };
+// The approval /hooks stores for the entry now at that position.
+function approval(at, event, index) {
+  const group = JSON.parse(readFileSync(at, "utf8")).hooks[EVENTS[event]][index];
+  return `[hooks.state.${JSON.stringify(`${at}:${event}:${index}:0`)}]\ntrusted_hash = ${JSON.stringify(codexHookHash(EVENTS[event], group.matcher, group.hooks[0]))}\n`;
+}
 for (const host of Object.keys(realManifest.codex_hosts)) {
   test(`real hook manifest plans every Codex gate for ${host} without writes`, () => {
     const f = fixture();
@@ -210,7 +216,8 @@ test("status names merge-gate's own approval state: missing, disabled, present-u
   const hooks = JSON.parse(readFileSync(at)).hooks;
   const mergeIndex = hooks.PreToolUse.findIndex(g => g.hooks[0].command.includes("'merge-gate'"));
   expect(mergeIndex).toBe(hooks.PreToolUse.length - 1);
-  const key = (event, i) => `[hooks.state.${JSON.stringify(`${at}:${event}:${i}:0`)}]\ntrusted_hash = "synthetic-unverified-hash"\n`;
+  const mergeKey = approval(at, "pre_tool_use", mergeIndex);
+  const key = (event, i) => event === "pre_tool_use" && i === mergeIndex ? mergeKey : approval(at, event, i);
   const others = [...hooks.PreToolUse.keys()].filter(i => i !== mergeIndex).map(i => key("pre_tool_use", i)).join("\n")
     + key("post_tool_use", 0) + key("permission_request", 0);
   const config = path.join(f.codexHome, "config.toml");
@@ -340,7 +347,7 @@ test("live hooks.json and Codex home symlinks refuse without touching their targ
   }
 });
 
-test("status checks positional persistent trust without claiming hash verification", () => {
+test("status checks positional persistent trust against its hash", () => {
   const f = fixture();
   writeFileSync(path.join(f.codexHome, "hooks.json"), JSON.stringify({ hooks: { PreToolUse: [
     { matcher: "Bash", hooks: [{ type: "command", command: "external-hook" }] },
@@ -349,8 +356,8 @@ test("status checks positional persistent trust without claiming hash verificati
   expect(codexStatus(planCodexHooks(f))).toBe(true);
   const config = path.join(f.codexHome, "config.toml");
   const installed = readFileSync(config, "utf8");
-  const permissionState = `[hooks.state.${JSON.stringify(path.join(f.codexHome, "hooks.json") + ':permission_request:0:0')}]\ntrusted_hash = "synthetic-unverified-hash"\n`;
-  const states = [1, 2].map(i => `[hooks.state.${JSON.stringify(path.join(f.codexHome, "hooks.json") + ':pre_tool_use:' + i + ':0')}]\ntrusted_hash = "synthetic-unverified-hash"\n`);
+  const permissionState = approval(path.join(f.codexHome, "hooks.json"), "permission_request", 0);
+  const states = [1, 2].map(i => approval(path.join(f.codexHome, "hooks.json"), "pre_tool_use", i));
   states[1] += permissionState;
   writeFileSync(config, installed + states.join("\n"));
   expect(planCodexHooks(f).trust).toBe("present-unverified");
@@ -363,6 +370,76 @@ test("status checks positional persistent trust without claiming hash verificati
   expect(codexStatus(planCodexHooks(f))).toBe(true);
 });
 
+test("an approval of another definition reads outdated, names the skipped hooks and fails", () => {
+  const f = fixture(); applyCodexHooks(planCodexHooks(f));
+  const at = path.join(f.codexHome, "hooks.json"), config = path.join(f.codexHome, "config.toml");
+  const installed = readFileSync(config, "utf8"), hooks = JSON.parse(readFileSync(at, "utf8")).hooks;
+  const record = (event, index, change = {}) => {
+    const group = { ...hooks[EVENTS[event]][index], ...change.group };
+    const handler = { ...group.hooks[0], ...change.handler };
+    return `[hooks.state.${JSON.stringify(`${at}:${event}:${index}:0`)}]\ntrusted_hash = ${JSON.stringify(codexHookHash(EVENTS[event], group.matcher, handler))}\n`;
+  };
+  const status = () => {
+    const lines = [], log = console.log;
+    try { console.log = value => lines.push(value); return { failed: codexStatus(planCodexHooks(f)), lines, plan: planCodexHooks(f) }; }
+    finally { console.log = log; }
+  };
+  const write = (...records) => writeFileSync(config, installed + records.join("\n"));
+  write(record("pre_tool_use", 0), record("pre_tool_use", 1), record("permission_request", 0));
+  let s = status();
+  expect([s.plan.trust, s.failed, s.plan.outdated]).toEqual(["present-unverified", false, []]);
+  const older = { handler: { command: hooks.PreToolUse[1].hooks[0].command.replaceAll(f.live, path.join(f.root, "releases/older")) } };
+  for (const change of [older, { handler: { timeout: 20 } }, { group: { matcher: "^Bash$" } }]) {
+    write(record("pre_tool_use", 0), record("pre_tool_use", 1, change), record("permission_request", 0));
+    s = status();
+    expect([s.plan.trust, s.failed, s.plan.outdated]).toEqual(["outdated", true, ["git-guardian"]]);
+    expect(s.lines).toContain("codex trust outdated: Codex skips git-guardian until they are approved again in /hooks");
+  }
+  write(record("pre_tool_use", 0, older), record("pre_tool_use", 1, older), record("permission_request", 0, older));
+  expect(status().plan.outdated).toEqual(["tmp-block", "git-guardian", "permission-request"]);
+  write(record("pre_tool_use", 0, older), record("pre_tool_use", 1));  // missing still wins over outdated
+  expect(status().plan.trust).toBe("missing");
+  write(record("pre_tool_use", 0, older), record("pre_tool_use", 1) + "enabled = false\n", record("permission_request", 0));
+  expect(status().plan.trust).toBe("disabled");
+});
+
+test("a client reinstall replaces its entries where they stand; the owner re-appends", () => {
+  const external = { matcher: "Bash", hooks: [{ type: "command", command: "external-hook" }] };
+  for (const host of ["m1", "client"]) {
+    const f = fixture();
+    f.manifest.codex_hosts.client = f.manifest.codex_hosts.mbp;
+    f.host = host;
+    const at = path.join(f.codexHome, "hooks.json");
+    const old = { ...f, live: path.join(f.root, "releases/older") };
+    mkdirSync(path.join(old.live, "scripts/hooks"), { recursive: true });
+    const plan = planCodexHooks(old);
+    const value = JSON.parse(plan.next);
+    value.hooks.PreToolUse.splice(1, 0, external);  // an owner hook between ours
+    value.hooks.PreToolUse.push(structuredClone(value.hooks.PreToolUse[2]));  // and a double
+    writeFileSync(at, JSON.stringify(value, null, 2) + "\n");
+    applyCodexHooks(planCodexHooks(f));
+    const pre = JSON.parse(readFileSync(at, "utf8")).hooks.PreToolUse;
+    const names = pre.map(g => /' '([\w-]+)' /.exec(g.hooks[0].command)?.[1] ?? g.hooks[0].command);
+    expect(names).toEqual(host === "client" ? ["tmp-block", "external-hook", "git-guardian"] : ["external-hook", "tmp-block", "git-guardian"]);
+    expect(pre.filter(g => g.hooks[0].command.includes(f.live))).toHaveLength(2);
+    expect(readFileSync(at, "utf8")).not.toContain("releases/older");
+    expect(planCodexHooks(f).registered).toBe(true);
+    expect(planCodexHooks(f).next).toBe(readFileSync(at, "utf8"));  // a second install changes nothing
+  }
+});
+
+test("commandRoot names the link in commands while the release folder is still what is checked", () => {
+  const f = fixture();
+  const link = path.join(f.root, "current");
+  symlinkSync(f.live, link);
+  const plan = planCodexHooks({ ...f, commandRoot: link });
+  expect(plan.source).toBe(true);
+  const commands = Object.values(JSON.parse(plan.next).hooks).flat().map(g => g.hooks[0].command);
+  expect(commands.every(c => c.includes(`'${link}/scripts/hooks/codex-gate.sh'`) && !c.includes(f.live))).toBe(true);
+  rmSync(path.join(f.live, "scripts/hooks/codex-gate.sh"));
+  expect(planCodexHooks({ ...f, commandRoot: link }).source).toBe(false);
+});
+
 test("PermissionRequest registration is mandatory and status uses its own trust key", () => {
   const f = fixture(); applyCodexHooks(planCodexHooks(f));
   const at = path.join(f.codexHome, "hooks.json");
@@ -370,7 +447,7 @@ test("PermissionRequest registration is mandatory and status uses its own trust 
   expect(value.hooks.PermissionRequest).toHaveLength(1);
   expect(value.hooks.PermissionRequest[0].matcher).toBe("^Bash$");
   const states = [["pre_tool_use", 0], ["pre_tool_use", 1], ["permission_request", 0]]
-    .map(([event, index]) => `[hooks.state.${JSON.stringify(`${at}:${event}:${index}:0`)}]\ntrusted_hash = "synthetic-unverified-hash"\n`);
+    .map(([event, index]) => approval(at, event, index));
   const config = path.join(f.codexHome, "config.toml");
   writeFileSync(config, readFileSync(config, "utf8") + states.join("\n"));
   expect(codexStatus(planCodexHooks(f))).toBe(false);

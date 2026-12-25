@@ -244,6 +244,47 @@ esac
   expect(status.out).toContain('codex firecrawl=stdio');
   expect(existsSync(mutation)).toBe(false);
 });
+test('client Codex hooks name the current link in place; status says which approvals Codex skips', async () => {
+  const f = fixture(), at = path.join(f.home, '.codex/hooks.json'), config = path.join(f.home, '.codex/config.toml');
+  expect(run(f, '--apply').status).toBe(0);  // an earlier install named the release folder
+  const settings = readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8'), before = JSON.parse(readFileSync(at, 'utf8')).hooks;
+  const link = path.join(f.home, '.golems/current');
+  mkdirSync(path.dirname(link)); symlinkSync(path.relative(path.dirname(link), f.source), link);
+  const viaLink = (...args) => {
+    const r = spawnSync('node', [path.join(f.source, 'scripts/hooks/install-hooks.mjs'), '--host', 'client', '--source', link, ...args], { env: f.env, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr };
+  };
+  expect(viaLink('--apply').status).toBe(0);
+  const text = readFileSync(at, 'utf8'), after = JSON.parse(text).hooks;
+  expect(text).not.toContain(f.source);
+  for (const event of Object.keys(before)) {
+    expect(after[event].map(g => g.hooks[0].command)).toEqual(before[event].map(g => g.hooks[0].command.replaceAll(f.source, link)));
+  }
+  expect(readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8')).toBe(settings);  // Claude hooks unchanged
+  expect(readlinkSync(path.join(f.home, '.claude/hooks/tmp-block'))).toBe(path.join(f.source, 'skills/golem-powers/tmp-block'));
+  expect(viaLink('--apply').status).toBe(0);
+  expect(readFileSync(at, 'utf8')).toBe(text);  // a second install changes nothing
+  const { codexHookHash } = await import(path.join(f.source, 'scripts/hooks/codex-hooks-install.mjs'));
+  const snake = event => event.replace(/[A-Z]/g, (c, i) => (i ? '_' : '') + c.toLowerCase());
+  const approve = hooks => Object.entries(hooks).flatMap(([event, groups]) => groups.map((g, i) =>
+    `[hooks.state.${JSON.stringify(`${at}:${snake(event)}:${i}:0`)}]\ntrusted_hash = ${JSON.stringify(codexHookHash(event, g.matcher, g.hooks[0]))}\n`)).join('\n');
+  const installed = readFileSync(config, 'utf8');
+  writeFileSync(config, installed + approve(before));  // approvals given for the release-folder commands
+  let status = viaLink('--status');
+  expect(status.status).not.toBe(0);
+  expect(status.out).toContain('trust=outdated');
+  const names = Object.values(after).flat().map(g => /' '([\w-]+)' /.exec(g.hooks[0].command)[1]);
+  expect(status.out).toContain(`codex trust outdated: Codex skips ${names.join(', ')} until they are approved again in /hooks`);
+  writeFileSync(config, installed + approve(after));
+  status = viaLink('--status');
+  expect(status.status, status.out).toBe(0);
+  expect(status.out).toContain('trust=present-unverified');
+  expect(status.out).not.toContain('outdated');
+  // A link that points at another release is not the one verified: commands keep the release folder.
+  const other = path.join(f.root, 'other'); mkdirSync(other); rmSync(link); symlinkSync(other, link);
+  expect(run(f, '--apply').status).toBe(0);
+  expect(readFileSync(at, 'utf8')).toContain(f.source + '/scripts/hooks/codex-gate.sh');
+});
 test('R1: client Claude and Codex shell fallbacks give release repair instructions', () => {
   const f = fixture(), python = path.join(f.root, 'pinned-python');
   symlinkSync(command('sh', ['-c', 'command -v python3']), python);
