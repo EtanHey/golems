@@ -7,6 +7,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -478,7 +479,7 @@ def test_signal_between_the_gate_check_and_the_write_is_held_then_cancels(monkey
     def blocked(): return signal.pthread_sigmask(signal.SIG_BLOCK, ())
     def write(fd, data):
         if data != b'1': return native_write(fd, data)
-        os.kill(os.getpid(), signal.SIGTERM)
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         steps.append(('write', signal.SIGTERM in signal.sigpending()))
         return native_write(fd, data)
     def scan(*args, **kwargs):
@@ -491,7 +492,8 @@ def test_signal_between_the_gate_check_and_the_write_is_held_then_cancels(monkey
     before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
     during = blocked()
     try:
-        os.kill(os.getpid(), signal.SIGHUP)
+        # To this thread, whose mask holds it: another thread (a parallel test worker has some) would take it and die.
+        signal.pthread_kill(threading.get_ident(), signal.SIGHUP)
         result = m.run_command(command, timeout=5, grace=1)
         assert signal.SIGHUP in signal.sigpending()
     finally:
@@ -514,7 +516,7 @@ def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch,
         if first: holds.append(signals)
         if first and moment == 'before the hold': os.kill(os.getpid(), signal.SIGTERM)
         previous = native_mask(how, signals)
-        if first and moment == 'held': os.kill(os.getpid(), signal.SIGTERM)
+        if first and moment == 'held': signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
         return previous
     monkeypatch.setattr(m.signal, 'pthread_sigmask', set_mask)
     def popen(*args, **kwargs):
