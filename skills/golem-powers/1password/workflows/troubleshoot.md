@@ -129,7 +129,8 @@ Success: Shows version number (e.g., 2.24.0).
 
 Run:
 ```bash
-env | grep OP_
+compgen -v OP_                        # bash: names only, never the values
+print -l ${(k)parameters[(I)OP_*]}    # zsh: the same
 ```
 
 Look for: `OP_SESSION_*` or `OP_SERVICE_ACCOUNT_TOKEN` variables.
@@ -146,7 +147,7 @@ unset OP_SERVICE_ACCOUNT_TOKEN
 
 For all session vars:
 ```bash
-for var in $(env | grep "^OP_" | cut -d= -f1); do unset $var; done
+for var in $(compgen -v OP_); do unset "$var"; done   # bash; zsh: unset -m 'OP_*'
 ```
 
 #### Step 2: Re-authenticate

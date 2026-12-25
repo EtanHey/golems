@@ -51,8 +51,9 @@ harness that moves `$HOME` cannot move the protected roots or the receipt log.
 
 ## Manifest
 
-A JSON list. Each entry names one directory, except for `verified-archive` and `drive-verified-raw` (one file each) and
-`worktree-scratch`, `ignored-eval-run` and `archive-work-copy` (one directory or one regular file each).
+A JSON list. Each entry names one directory, except for `verified-archive`, `drive-verified-raw` and
+`model-graph` (one file each) and `worktree-scratch`, `ignored-eval-run` and `archive-work-copy` (one directory or one
+regular file each).
 
 ```json
 [{
@@ -101,6 +102,8 @@ refused for another reason still refuses the rows it conflicts with.
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 | `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
 | `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
+| `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
+| `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -287,14 +290,32 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
     exactly its parent), which lists no unignored file in the folder and ignores it, and no checkout around the
     folder tracks a file in it.
-- **Name lists inside a proven build folder.** Every deny list stays on, with two exceptions for files whose
+- **Name lists inside a proven build folder.** Every deny list stays on, with three exceptions for files whose
   whole path is one SwiftPM writes:
   - `build.db` at the folder top, in `index-build/`, or in `…/Intermediates.noindex/XCBuildData/` is not a
     database for the database list;
   - an index-store record `…/v5/records/<BB>/<source name>-<hash>` (the hash 8–16 upper-case letters and digits,
     `<BB>` its last two characters) or unit `…/v5/units/<name>-<hash>` is exempt from the database, backup and
     secret name lists. Those files are named after the SDK headers the compiler indexed
-    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`).
+    (`NSURLCredential.h-…`, `BackupCore.h-…`, `CKServerChangeToken.o-…`);
+  - a compiler product, named after its source file (`GlyphTokenTests.swift` gives `GlyphTokenTests.o`), is exempt
+    from the same three name lists when all of these hold:
+    - it is a regular file directly in
+      `out/Intermediates.noindex/<project>.build/<Debug or Release>/<target>.build/Objects-normal/<arm64 or x86_64>/`,
+      where the Swift Build backend writes it;
+    - Git tracks, in the checkout around the folder, a regular source file with that name and an ending that
+      compiles to this one. A `.swift` file gives `.d`, `.dia`, `.o`, `.swiftconstvalues` and `.swiftdeps`; a `.c`,
+      `.cc`, `.cpp`, `.cxx`, `.m` or `.mm` file gives `.d`, `.dia`, `.o` and `.o.scan`.
+      Names and endings match in exact case. An untracked source, a tracked link and a source with an unresolved
+      merge conflict do not count, and a Git error refuses the row;
+    - it is not a never-exempt name (`.env*`, `id_rsa*`, … [below](#names-judged-by-place-build-output-and-cache)).
+
+    Such a file also gets the credential scan of the name rules and is bound from preview to unlink like any file
+    they clear. Right before the removal Git is asked again whether it tracks the source. Sources in package checkouts
+    inside the folder do not count: a clone there has a `.git`, which refuses the row by itself.
+
+  A plain `.build` outside `.build.noindex` has none of these three exceptions, only the
+  [index records](#names-judged-by-place-build-output-and-cache) its own rules clear.
 
   The model and session-history lists are never lifted, and every structural refusal still applies, so a
   build folder holding `silero_vad.onnx`, a `.env` or a file in `records/` without the record shape is refused.
@@ -714,17 +735,25 @@ For example:
 
 - Git must list the containing checkout as a linked worktree. Its root and the main
   checkout are refused.
-- Under protected `~/.t3`, this kind accepts only paths strictly inside
-  `~/.t3/worktrees/<project>/<worktree>`. The worktree's regular `.git` file must point
-  to a worktree record in a real main checkout's `.git/worktrees` directory. The record
-  must point back to the worktree, and the main checkout must list it. Symlinks in the
-  path and targets belonging to a nested checkout refuse.
+- Under protected `~/.t3`, this kind (and `ignored-eval-run`) accepts only paths strictly
+  inside a worktree at one of T3's two places: `~/.t3/worktrees/<project>/<t3-id>` or
+  `~/.t3/worktrees/<project>/<t3-id>/<repo>`. Walking down from `~/.t3/worktrees`, the
+  first folder with a `.git` entry is the only candidate, and a fake `.git` refuses. A
+  checkout directly in `~/.t3/worktrees`, or deeper than these two places, refuses. The worktree's
+  regular `.git` file must point to a worktree record in a real main checkout's
+  `.git/worktrees` directory. The record must point back to the worktree, and the main
+  checkout must list it. Symlinks in the path and targets belonging to a nested checkout
+  refuse.
 - Git's index must have no tracked or staged path at or below the target, including a
   clean tracked child. Git status must report an untracked path (`??`). The only
   ignored entries (`!!`) allowed are real directories strictly below the target whose
   names are in the shared `scripts/lib/trim-build-output-names.txt` list, such as
   `__pycache__`. Their contents must pass the same checks as the rest of the scratch.
   A refusal names any ignored path outside this rule.
+- One ignored file may be the target itself: a `.pyc` directly inside a `__pycache__` that
+  Git ignores as a folder. It must be a regular file with one hard link and no tracked or
+  staged path, and its contents are read like any other scratch. A `__pycache__` folder
+  as the target still refuses.
 - Local `origin/HEAD` must select `origin/main` or `origin/master`, and the worktree's
   commit must be reachable from that ref. The preview names the ref it used. It uses
   the tracking ref already on disk and makes no fetch.
@@ -833,6 +862,96 @@ A target that is or holds the receipt folder, the pack manifest or the recorded 
 refused. The receipts, ruling file and pack manifest also join the manifest-conflict proofs.
 One manifest can hold all of a job's copies, but not a staged `verified-archive` row that
 still needs them.
+
+## `moved-aside-app`
+
+Each VoiceBar update moves stray copies of the app into
+`~/.voicelayer/voicebar-dedupe-backup/<YYYYMMDD-HHMMSS>/bundles/`, and nothing empties that folder. One row clears one
+copy. It never touches anything else there: the stamp folder's plist and `LaunchAgents` backups stay, and so does an
+emptied `bundles` folder.
+
+```json
+[{
+  "kind": "moved-aside-app",
+  "path": "/Users/<you>/.voicelayer/voicebar-dedupe-backup/20260105-093000/bundles/_work_dist_VoiceBar.app",
+  "release": {"repo": "EtanHey/voicelayer", "tag": "v2.2.41", "asset": "VoiceBar.zip"},
+  "reason": "An update set this copy aside",
+  "authority": "Example owner decision, row 3"
+}]
+```
+
+`release` is optional; without it a copy can only go by age. Name one only when it is published: a named release that
+cannot be read or checked (a timeout, no network, no such release, a tag that is not the bundle's version) refuses the
+row, however old the copy is. Every copy must pass these:
+
+- **The path** is one `.app` folder directly inside that `bundles` folder, and the stamp folder's name is a real time.
+- **The signature** passes `codesign --verify --deep --strict`, was made with a certificate Apple issued to VoiceBar's
+  team, and is for VoiceBar's bundle id, `com.voicelayer.voicebar`, which `Info.plist` must also name. An ad-hoc or
+  broken signature refuses.
+- **The tree** holds only folders, files and symlinks of the current user, with no Git metadata, no hard link and no
+  symlink that leaves the bundle or leads nowhere.
+- **Extended attributes** are only the ones macOS adds itself: `com.apple.quarantine`, `com.apple.provenance`,
+  `com.apple.macl` and `com.apple.lastuseddate#PS`. `codesign` does not look at them, so any other name refuses.
+  `com.apple.FinderInfo` is allowed only on a `.DS_Store` file of at most 64 KiB, and only at 32 bytes.
+- **Nothing uses it**: no file open under it and no process running from it.
+
+Then one of two rules lets it go, and the verdict says which:
+
+- **It equals a published release.** This is the `app-bundle-with-release` proof: same tag rule, same download, same
+  byte-for-byte comparison. Such a copy may go at once.
+- **It was moved in more than 7 full days ago.** Two times are read: the stamp folder's name (local time) and the change
+  time of the bundle's own folder, which a move sets. The younger one decides, by this Mac's clock. When a release was
+  named and the copy differs from it, the verdict says so. On this route every file must be on the signature's own file
+  list (`Contents/_CodeSignature/CodeResources`). Besides those, only the main executable, `Info.plist`, the list
+  itself, Apple's notarization ticket and a `.DS_Store` file of at most 64 KiB are accepted. The verdict and the receipt
+  name each such `.DS_Store`. A recording, a database or any other extra file at any depth refuses the copy.
+
+If either time is in the future, the copy is refused, whatever the release proof says. The preview records which rule
+applied, and apply refuses when another one applies by then.
+
+The deny lists do not apply to this kind. The update names a copy after the path it came from, so a copy from a
+`backups` folder carries that word. Inside, each file is on the signature's list or in the release.
+
+Apply repeats all of this. Right before the removal, every entry must still have the change time it had before apply's
+proofs were read, so an edit that puts the old time stamp back is caught, and the process list is read once more.
+
+## `model-graph`
+
+TLC, the TLA+ model checker, writes its whole state graph to disk when it runs with `-dump dot`. One file can reach
+5 GB, and running the model again makes it again. One row removes one such file, never a folder; its log, `run.json`,
+`.tla` and `.cfg` files stay.
+
+```json
+[{
+  "kind": "model-graph",
+  "path": "/Users/<you>/work/project/.build.noindex/formal/run-1/Fixed.dot",
+  "reason": "State graph of a finished model check",
+  "authority": "Example owner decision, row 4"
+}]
+```
+
+- **The place.** The file is at any depth below `.build.noindex` at the top of its nearest Git checkout or linked
+  worktree. Git ignores it, and no checkout around it tracks it. It is a regular file of the current user with one
+  link, and no symlink leads to it.
+- **The name.** A `.json` is named `graph.json` or ends in `-graph.json`; `run.json`, a states list or a trace refuses
+  whatever it holds. A `.dot` may have any name, because whoever runs TLC picks it. The [name
+  lists](#refusals-the-whole-entry-nothing-removed) apply to both, so a graph named after a `Token` model refuses.
+- **The content.** Each check reads at most 1 MiB from the start, and 128 bytes from the end of a `.json`. Apply checks
+  again, so it reads them again.
+  - `.dot`: the exact header TLC writes, then a first state with a numeric id and `/\ variable = value` text. The
+    `_liveness.dot` graph TLC writes beside it for temporal properties has its own first-state form, which is
+    accepted too. Any other Graphviz file refuses. A dump from a run that was stopped is accepted when its first state
+    is complete within that first 1 MiB.
+  - `.json`: that graph as a script saves it with Python's `json.dumps`: `{"nodes": {id: text}, "edges": [[id, id]]}`,
+    with numeric ids and the same text, and nothing after the edges. A plain list of states refuses, because the trace
+    of a failed check looks the same, and a trace is evidence.
+- **Not in use, not changing.** lsof runs last of the slow checks, after Git, and must find no process with the file
+  open. That is a snapshot: a process that opens the file just after it is not seen. Right after lsof, the inode, size,
+  modification time and change time must be the ones the content check read, and at apply the preview's too.
+
+The graph of a model that fails its check is accepted too. The counterexample stays in the run's log, not in the graph.
+A model with one variable has no `/\` in its state text, so its graph refuses. The middle of the file is not read: a
+file that starts as a graph and holds something else later is not noticed.
 
 ## `ruled-folder`
 
@@ -1100,7 +1219,8 @@ refusals below still apply.
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
-  [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content):
+  [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
+  [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):
   - database: `*.sqlite*`, `*.db`, `*.db-*`, `*-wal`, `*-shm`, `*-journal`, `*.realm`, `*.duckdb`, `*.lmdb`
   - model: `*.gguf`, `*.ggml`, `*.safetensors`, `*.onnx`, `*.mlmodel*`, `*.mlpackage*`, `*.pt`, `*.pth`,
     `*.ckpt`, `*.h5`, `*.tflite`; `*.bin` under a `models`/`model`/`huggingface`/`hub`/`weights`
@@ -1277,7 +1397,7 @@ its root or tree identity moved, nothing is removed. Entries refused at preview 
 (and the run exits 1).
 
 Directory removals then run in this order, with nothing slow between the checks and the removal.
-Verified archive members and [raw recordings](#raw-recordings) each have their own sequence. A
+Verified archive members, [raw recordings](#raw-recordings) and [model graphs](#model-graph) each have their own sequence. A
 worktree scratch file gets the same scratch and identity checks as a scratch directory,
 then the bound file's identity is verified again before it is unlinked through its
 parent descriptor.
@@ -1325,7 +1445,8 @@ parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
 `authority_sha256` and `checks` (each of the five checks and its result).
 `drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
-`archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`. A
+`archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`;
+`moved-aside-app` adds `route` (`release` or `age`) and `ds_store` (each unlisted `.DS_Store`). A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
 
@@ -1341,8 +1462,9 @@ checked tree can also make the run stop partway, leaving the rest of the checked
 place. Run it after producers have stopped (quit the app first). The last questions before a
 removal (the ruling, the receipts, Git, the listing) are quick, and each is asked once, one after
 the other. A change made after its question and before the removal is not seen. Network access to GitHub (`gh`, logged in) is
-needed for `app-bundle-with-release` and `release-asset-copy`. `unreleased-bundle` needs macOS (`osascript` and `libproc`);
-elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
+needed for `app-bundle-with-release`, `release-asset-copy` and the release rule of `moved-aside-app`. `moved-aside-app`
+needs macOS (`codesign` and `libproc`). It looks at the names of extended attributes, not at what they hold.
+`unreleased-bundle` needs macOS (`osascript` and `libproc`); elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
 outside executable and is not counted; the identity check reads the build's own stamps and
 cannot prove a bundle's files were not edited after the build. The path-file and package-file exceptions read

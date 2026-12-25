@@ -2062,6 +2062,20 @@ class GuardedRemoveTests(unittest.TestCase):
         self.repo_git('commit', '--allow-empty', '-m', 'unpublished fixture')
         self.assert_refused(entry, 'HEAD is not reachable from origin/main')
 
+    def test_ignored_eval_run_refusals_name_their_own_kind(self):
+        target, _, entry = self.eval_run_fixture()
+        child = target / 'result.txt'
+        with self.subTest('at apply'):
+            patch = self.unused_hook(2, lambda: child.write_text('changed after the preview\n'))
+            result = self.apply_with([entry], patches=[patch])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('ignored-eval-run: tree changed right before deletion', result.stderr)
+            self.assertNotIn('worktree-scratch', result.stderr)
+        with self.subTest('at preview'):
+            (self.repo / '.git').write_text('synthetic')
+            result = self.assert_refused(entry, 'ignored-eval-run: expected a readable linked worktree .git file')
+            self.assertNotIn('worktree-scratch', result.stdout)
+
     def test_ignored_eval_run_requires_absolute_regular_ruling(self):
         target, ruling, entry = self.eval_run_fixture()
         self.assert_refused(self.entry(target, 'ignored-eval-run'), "field 'ruling_file' must be a non-empty string")
@@ -2403,6 +2417,70 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_scratch_refused(
             cache, "ignored path is not an allowed cache directory ('scratch/__pycache__')")
 
+    def bytecode_file(self, name='fixture.cpython-314.pyc', folder='__pycache__'):
+        file = self.scratch / 'scripts' / folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b'synthetic bytecode')
+        return file
+
+    def test_scratch_one_bytecode_file_is_removed_alone(self):
+        for number, parent in enumerate(('checkouts', '.t3/worktrees/project', '.t3/worktrees/Gits/t3-fixture')):
+            with self.subTest(parent=parent):
+                home = self.home / f'case{number}'
+                home.mkdir()
+                with mock.patch.object(self, 'home', home):
+                    self.scratch_worktree(parent=parent, home=home)
+                    target, sibling = self.bytecode_file(), self.bytecode_file('keep.pyc')
+                    code, output, _ = self.scratch_preview(target)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn('one bytecode file in an ignored __pycache__', output)
+                    result = self.apply_with([self.entry(target, 'worktree-scratch')])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(target.exists())
+                    self.assertTrue(sibling.is_file())
+
+    def test_scratch_other_ignored_files_still_refuse(self):
+        self.t3_scratch_worktree()
+        self.bytecode_file()
+        (self.main_checkout / '.git/info').mkdir(exist_ok=True)
+        # plain/ is ignored as a folder, so Git names the folder and only its name can refuse the file in it.
+        (self.main_checkout / '.git/info/exclude').write_text('*.pyc\nplain/\n')
+        for name, folder in (('fixture.txt', '__pycache__'), ('fixture.PYC', '__pycache__'),
+                             ('fixture.pyc', '__pycache__/deeper'), ('fixture.pyc', 'plain')):
+            with self.subTest(name=name, folder=folder):
+                self.assert_scratch_refused(self.bytecode_file(name, folder),
+                                            'ignored path is not an allowed cache directory')
+        folder = self.scratch / 'scripts/__pycache__/folder.pyc'
+        folder.mkdir()
+        (folder / 'file').touch()
+        with self.subTest('a folder named .pyc'):
+            self.assert_scratch_refused(folder, 'ignored path is not an allowed cache directory')
+
+    def test_scratch_bytecode_file_must_be_ignored_untracked_and_single(self):
+        self.t3_scratch_worktree()
+        target = self.bytecode_file()
+        relative = str(target.relative_to(self.repo))
+        with self.subTest('a second hard link'):
+            alias = self.scratch / 'alias'
+            os.link(target, alias)
+            self.assert_scratch_refused(target, 'link count must be one')
+            alias.unlink()
+        with self.subTest('a symlink'):
+            link = target.with_name('link.pyc')
+            link.symlink_to(target.name)
+            self.assert_scratch_refused(link, 'path is a symlink')
+        with self.subTest('a key inside'):
+            holder = self.bytecode_file('holder.pyc')
+            holder.write_bytes(b'-----BEGIN ' + b'PRIVATE KEY-----')
+            self.assert_scratch_refused(holder, 'contains PEM private key')
+        with self.subTest('staged'):
+            self.repo_git('add', '-f', relative)
+            self.assert_scratch_refused(target, 'contains a tracked or staged path')
+            self.repo_git('rm', '--cached', relative)
+        with self.subTest('only the file pattern is ignored, not the folder'):
+            (self.repo / '.gitignore').write_text('*.pyc\n')
+            self.assert_scratch_refused(target, 'ignored path is not an allowed cache directory')
+
     def test_scratch_rechecks_ignored_entries_after_preview(self):
         self.t3_scratch_worktree()
         (self.scratch / 'extra').touch()
@@ -2530,6 +2608,120 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_scratch_refused(nested.parent, 'contains Git metadata')
         code, output, _ = self.scratch_preview(self.scratch)
         self.assertEqual(code, 0, output)
+
+    def nested_t3_worktree(self, home=None):
+        """T3's newer layout: ~/.t3/worktrees/<project>/<t3-id>/<repo>."""
+        self.scratch_worktree(parent='.t3/worktrees/Gits/t3-fixture', home=home)
+
+    def add_worktree(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.repo_git('-C', str(self.main_checkout), 'worktree', 'add', '--detach', str(path), 'HEAD')
+        (path / 'note').write_text('synthetic scratch')
+        return path / 'note'
+
+    def test_t3_nested_layout_previews_and_removes(self):
+        self.nested_t3_worktree(home=self.home)
+        (self.scratch / 'other').write_text('synthetic scratch')
+        for path in (self.scratch / 'note', self.scratch):
+            with self.subTest(path=path.name):
+                result = self.apply_with([self.entry(path, 'worktree-scratch')])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(path.exists())
+        self.assertEqual((self.repo / 'tracked').read_text(), 'tracked')
+
+    def test_t3_nested_layout_rechecks_which_checkout_holds_the_target(self):
+        self.nested_t3_worktree(home=self.home)
+        fake = self.repo.parent / '.git'
+        self.assert_scratch_apply_refuses_after_change(self.scratch, lambda: fake.write_text('synthetic'))
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+
+    def test_t3_nested_layout_refuses_its_own_levels(self):
+        self.nested_t3_worktree()
+        self.assert_scratch_refused(self.repo, 'path is a Git repository root')
+        for path in (self.repo.parent, self.repo.parent.parent):
+            with self.subTest(path=path.name):
+                self.assert_scratch_refused(path, 'path is inside protected root ~/.t3')
+
+    def test_t3_nested_layout_plain_folders_belong_to_no_checkout(self):
+        self.nested_t3_worktree()
+        missing = 'expected a readable linked worktree .git file'
+        for name in ('t3-fixture/plain', 't3-other', 't3-other/linked'):
+            with self.subTest(name=name):
+                folder = self.repo.parent.parent / name
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / 'note').touch()
+                self.assert_scratch_refused(folder / 'note', missing)
+
+    def test_t3_layout_has_a_depth_limit(self):
+        self.t3_scratch_worktree()
+        root = self.scratch_home / '.t3/worktrees'
+        deep = self.add_worktree(root / 'a/b/c/deep')
+        self.assert_scratch_refused(deep, 'expected a readable linked worktree .git file')
+        shallow = self.add_worktree(root / 'shallow')
+        (shallow.parent / 'folder').mkdir()
+        file = shallow.parent / 'folder/note'
+        file.touch()
+        self.assert_scratch_refused(file, 'a checkout directly in ~/.t3/worktrees')
+
+    def test_t3_worktree_inside_a_worktree_is_not_judged_by_either(self):
+        for number, make in enumerate((self.t3_scratch_worktree, self.nested_t3_worktree)):
+            with self.subTest(make.__name__):
+                home = self.home / f'case{number}'
+                home.mkdir()
+                make(home=home)
+                # Both are registered and both commits are published: only the folder decides whose file this is.
+                inner = self.add_worktree(self.repo / 'inner')
+                self.assert_scratch_refused(inner, 'target belongs to a nested Git checkout')
+                code, output, _ = self.scratch_preview(self.scratch)
+                self.assertEqual(code, 0, output)
+
+    def test_t3_nested_layout_refuses_fake_git_entries(self):
+        self.nested_t3_worktree()
+        level = self.repo.parent / '.git'
+        pointer = (self.repo / '.git').read_bytes()
+        missing = 'expected a readable linked worktree .git file'
+        for label, make, why in (
+                ('text', lambda: level.write_text('synthetic'), missing),
+                ('a copied pointer', lambda: level.write_bytes(pointer), 'backlink does not match'),
+                ('a symlink', lambda: level.symlink_to(self.repo / '.git'), missing),
+                ('a broken symlink', lambda: level.symlink_to('gone'), missing)):
+            with self.subTest('at the id level: ' + label):
+                make()
+                self.assert_scratch_refused(self.scratch, why)
+                level.unlink()
+        with self.subTest('at the id level: a folder'):
+            level.mkdir()
+            self.assert_scratch_refused(self.scratch, missing)
+            level.rmdir()
+        with self.subTest('at the checkout itself'):
+            (self.repo / '.git').write_text('synthetic')
+            self.assert_scratch_refused(self.scratch, missing)
+
+    def test_t3_nested_layout_refuses_an_unreadable_level(self):
+        self.nested_t3_worktree()
+        for level in (self.repo.parent.parent, self.repo.parent, self.repo):
+            with self.subTest(level=level.name):
+                level.chmod(0)
+                try:
+                    self.assert_scratch_refused(self.scratch, 'filesystem error: PermissionError')
+                    # The path walk refuses first. The checkout lookup must not pass over the level either.
+                    with self.assertRaisesRegex(self.module.Refused, 'cannot read a .git entry'):
+                        self.module.t3_scratch_checkout(self.scratch_home, self.scratch.relative_to(self.scratch_home))
+                finally:
+                    level.chmod(0o755)
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+
+    def test_t3_nested_layout_refuses_a_symlinked_level(self):
+        self.nested_t3_worktree()
+        ids = self.repo.parent.parent
+        (ids / 't3-alias').symlink_to(self.repo.parent, target_is_directory=True)
+        (ids / 't3-real').mkdir()
+        (ids / 't3-real/linked').symlink_to(self.repo, target_is_directory=True)
+        for name in ('t3-alias', 't3-real'):
+            with self.subTest(name=name):
+                self.assert_scratch_refused(ids / name / 'linked/scratch/note',
+                                            'path is a symlink or is reached through one')
 
     def test_t3_scratch_rechecks_registration_after_preview(self):
         self.t3_scratch_worktree()
@@ -6717,6 +6909,198 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         nested = folder.parent / 'm4-push-dir' / 'pr1'
         nested.mkdir(parents=True)
         self.assert_refused(self.entry(nested), 'not a folder directly inside .build.noindex')
+
+    # A Swift build named each compiled file after its source, VoiceBarNotchGlyphTokenTests.swift, and seven real build
+    # folders were refused for the word. The shapes below are the real ones; every byte is invented.
+    PRODUCTS = 'out/Intermediates.noindex/VoiceBar.build/Debug/VoiceBarUITests-p.build/Objects-normal/arm64'
+    SWIFT_ENDINGS = ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps')
+
+    def compiled_folder(self, sources=('GlyphTokenTests.swift',), products=None):
+        """A Swift Build folder in the .build.noindex of a checkout that tracks sources, holding products (all five
+        files of GlyphTokenTests.swift unless given) in the compiler's own folder."""
+        folder = self.swiftpm_folder('swift', 'swiftbuild')
+        repo = self.noindex_repo()
+        for source in sources:
+            self.put_tree(repo, {f'flow-bar/Tests/{source}': 'code'})
+            self.fixture_git('-C', repo, 'add', f'flow-bar/Tests/{source}')
+        if products is None:
+            products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
+        return self.put_tree(folder, dict.fromkeys(products, 'product'))
+
+    def test_compiler_products_of_a_tracked_source_go(self):
+        release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
+        cases = [
+            ('the real case', {}),
+            ('a release build for Intel', {'products': [f'{release}/GlyphTokenTests.o']}),
+            ('a C source', {'sources': ('id_token.c',),
+                            'products': [f'{self.PRODUCTS}/id_token{end}' for end in ('.d', '.dia', '.o', '.o.scan')]}),
+            ('a backup and a database word', {'sources': ('CloudBackup.swift', 'Store.sqlite.swift'),
+                                              'products': [f'{self.PRODUCTS}/CloudBackup.o',
+                                                           f'{self.PRODUCTS}/Store.sqlite.o']}),
+        ]
+        for index, (label, options) in enumerate(cases):
+            with self.subTest(label):
+                self.new_home(f'compiled{index}')
+                folder = self.compiled_folder(**options)
+                applied = self.apply_with([self.entry(folder)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(folder.exists())
+                self.assertTrue((self.noindex_repo() / 'flow-bar/Tests').is_dir(), 'the sources must stay')
+
+    def test_compiler_product_twins_refuse(self):
+        at, name = self.PRODUCTS, 'GlyphTokenTests'
+        cases = [
+            # The same name anywhere the compiler does not write it.
+            ('beside the folder', f'out/Products/Debug/{name}.o', None),
+            ('deeper', f'{at}/copied/{name}.o', None),
+            ('another first folder', at.replace('out/', 'plugins/', 1) + f'/{name}.o', None),
+            ('another configuration', at.replace('/Debug/', '/Mine/') + f'/{name}.o', None),
+            ('a project folder without .build', at.replace('VoiceBar.build', 'VoiceBar') + f'/{name}.o', None),
+            ('a target folder without .build',at.replace('-p.build', '-p') + f'/{name}.o', None),
+            ('another architecture', at.replace('arm64', 'notes') + f'/{name}.o', None),
+            # A name no tracked source has, and a wrong ending.
+            ('no such source', f'{at}/OtherTokenTests.o', None),
+            ('another case', f'{at}/glyphTokenTests.o', None),
+            ('a longer name', f'{at}/{name}-2.o', None),
+            ('an unknown ending', f'{at}/{name}.json', None),
+            ('no ending', f'{at}/{name}', None),
+            ('the ending of another language', f'{at}/{name}.o.scan', None),
+            ('a copied key file', f'{at}/{name}.pem', None),
+            ('a tracked file that is not source', f'{at}/api-token.o', ('api-token.json',)),
+            # Names no proof clears, even with a tracked source.
+            ('an environment file', f'{at}/.env.o', ('.env.swift',)),
+            ('a key name', f'{at}/id_rsa.o', ('id_rsa.swift',)),
+        ]
+        for index, (label, rel, sources) in enumerate(cases):
+            with self.subTest(label):
+                self.new_home(f'twin{index}')
+                folder = self.compiled_folder(sources=(f'{name}.swift', *(sources or ())), products=[rel])
+                self.assert_refused(self.entry(folder), f'contains secret ({rel})')
+
+    def unfinished_merge(self):
+        """GlyphTokenTests.swift as an unresolved conflict: a regular file in the merge base (stage 1), a link on our
+        side (stage 2) and in the checkout, and no stage 0."""
+        repo, source = self.noindex_repo(), 'flow-bar/Tests/GlyphTokenTests.swift'
+
+        def git(*args, text=None):
+            return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True, input=text,
+                                  env=self.module.git_env()).stdout
+        base = git('hash-object', '-w', source).strip()
+        ours = git('hash-object', '-w', '--stdin', text='Other.swift').strip()
+        git('rm', '-q', '--cached', source)
+        (repo / source).unlink()
+        os.symlink('Other.swift', repo / source)
+        git('update-index', '--index-info', text=f'100644 {base} 1\t{source}\n120000 {ours} 2\t{source}\n')
+        self.assertEqual([row.split()[::2] for row in git('ls-files', '--stage', source).splitlines()],
+                         [['100644', '1'], ['120000', '2']])
+
+    def test_compiler_product_must_be_a_file_with_a_source_git_tracks(self):
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        certificate = 'out/Products/Debug/cacert.pem'
+
+        def link(folder, repo):
+            (folder / product).unlink()
+            os.symlink('GlyphTokenTests.d', folder / product)
+
+        def directory(folder, repo):
+            (folder / product).unlink()
+            (folder / product).mkdir()
+
+        def untracked(folder, repo):
+            self.fixture_git('-C', repo, 'rm', '-q', '--cached', 'flow-bar/Tests/GlyphTokenTests.swift')
+
+        def tracked_link(folder, repo):
+            source = repo / 'flow-bar/Tests/GlyphTokenTests.swift'
+            source.unlink()
+            os.symlink('Other.swift', source)
+            self.fixture_git('-C', repo, 'add', source)
+
+        def model(folder, repo):
+            (folder / self.PRODUCTS / 'GlyphTokenTests.onnx').write_bytes(b'model')
+
+        def session(folder, repo):
+            self.put_tree(folder, {'out/sessions/rollout.jsonl': '{}'})
+
+        def credential(folder, repo):
+            (folder / product).write_bytes(b'\0' + self.KEY_PEM)
+
+        def conflict(folder, repo):
+            self.unfinished_merge()
+
+        def cleared_by_another_rule(folder, repo):  # certificates alone pass in a .build, never here
+            self.put_tree(folder, {certificate: self.pem(self.certificate_der())})
+
+        cases = [
+            (conflict, f'contains secret ({product})'),
+            (cleared_by_another_rule, f'contains secret ({certificate})'),
+            (link, f'contains secret ({product})'), (directory, f'contains secret ({product})'),
+            (untracked, f'contains secret ({product})'), (tracked_link, f'contains secret ({product})'),
+            (model, f'contains model ({self.PRODUCTS}/GlyphTokenTests.onnx)'),
+            (session, 'contains session history (out/sessions/rollout.jsonl)'),
+            (credential, f'contains PEM private key ({product})'),
+        ]
+        for change, needle in cases:
+            with self.subTest(change.__name__):
+                self.new_home(change.__name__)
+                folder = self.compiled_folder(products=[product])
+                entry = self.entry(folder)
+                self.eligible(entry)
+                change(folder, self.noindex_repo())
+                self.assert_refused(entry, needle)
+
+    def test_compiler_product_in_a_plain_build_still_refuses(self):
+        # A plain .build has no exception for the build database beside these files either: it keeps its own rules.
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        folder = self.compiled_folder(products=[product])
+        (folder / 'out/Intermediates.noindex/XCBuildData/build.db').unlink()
+        shutil.rmtree(folder / 'out/v5')
+        self.eligible(self.entry(folder))
+        plain = folder.rename(self.noindex_repo() / 'flow-bar/.build')
+        self.assert_refused(self.entry(plain), f'contains secret ({product})')
+
+    def test_compiler_product_refuses_when_git_cannot_say(self):
+        real = self.module.ask_git
+
+        def failing(folder, *args, **options):
+            if '--stage' in args:
+                raise self.module.Refused('git ls-files failed or warned (exit 128)')
+            return real(folder, *args, **options)
+        folder = self.compiled_folder()
+        result = self.run_tool([self.entry(folder)], patches=[mock.patch.object(self.module, 'ask_git', failing)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        self.assertIn('git ls-files failed or warned (exit 128), asked because', result.stdout)
+
+    def test_compiler_product_is_checked_again_at_apply(self):
+        source = 'flow-bar/Tests/GlyphTokenTests.swift'
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+
+        def untrack():
+            self.fixture_git('-C', self.noindex_repo(), 'rm', '-q', '--cached', source)
+
+        def rewrite():
+            path = self.noindex_repo() / '.build.noindex/swift' / product
+            before = path.stat()
+            path.write_text('PRODUCT')  # same size, and the time stamp is put back
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        for change, late in ((untrack, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (self.unfinished_merge, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (rewrite, f'{product} is not the entry that was checked')):
+            with self.subTest(change.__name__):
+                self.new_home(f'again-{change.__name__}')
+                folder = self.compiled_folder()
+                manifest = [self.entry(folder)]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                change()
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('nothing removed', applied.stderr)
+                self.assertTrue((folder / product).exists())
+            with self.subTest(change.__name__, late=True):  # after apply's own first pass, right before the removal
+                self.new_home(f'late-{change.__name__}')
+                folder = self.compiled_folder()
+                self.assert_kept(self.entry(folder), self.during_removal(self.module, 'unused', 1, change), late)
+                self.assertTrue((folder / product).exists())
 
     def test_noindex_name_stays_off_the_shared_trim_list(self):
         # trim-builds and worktree-archive read this list; worktree-archive's strict close would drop a listed

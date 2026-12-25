@@ -5,7 +5,7 @@
 ## Size
 
 <!-- size:XS (0-50) · size:S (51-150) · size:M (151-400) · size:L (over 400) hand-written added lines.
-     Deletions and generated files don't count. A maintainer applies the label and CI checks it.
+     Deletions and generated files don't count. CI adds the label; on a PR from a fork a maintainer does.
      Size is information only; cut by tryable behaviour, not line or commit count (canon rule 9). -->
 
 ## Checks

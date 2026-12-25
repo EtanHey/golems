@@ -309,7 +309,17 @@ worker ran `ls`, `find` and a `python3 -c` read under
   `os.path.join(home, '.claude',\n 'projects')`,
   `Path.home() / '.codex' / 'sessions'`), or names a string that resolves
   there from the shell's folder (`cd ~/.claude && python3 -c
-  "os.listdir('projects')"`).
+  "os.listdir('projects')"`). In Python, a `/` that divides numbers is not a
+  path: `print((a+b)/2**10)` is allowed. The guard parses the code to tell
+  (`hooks/python_division.py`). Code that does not parse, builds a path with
+  `/`, defines a class or names a listed file or `.claude`/`.codex` is judged
+  as text, as is a division where a string or a pathlib value takes part.
+  Code is parsed only in one plain shape (`hooks/plain_python.py`): Python is
+  the first command, with nothing before it but `cd <dir> &&`, and runs
+  `-c '...'` in single quotes, a heredoc with a quoted delimiter (`<<'PY'`),
+  or a script file. A wrapper, a variable, double quotes, `<<<`, parentheses,
+  or a word such as `alias`, `eval` or `set` in the command keeps the text
+  check.
 - **A named script** (`python3 script.py`, `node x.js`, `bun run x.js`,
   `deno run x.ts`): the guard reads the script once, read-only, at most
   256 KB, and applies the same code check to its text. It follows no imports.

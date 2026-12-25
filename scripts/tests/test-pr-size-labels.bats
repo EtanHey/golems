@@ -18,9 +18,13 @@ teardown() {
 # Writes a gh stub that logs every invocation and answers the two read calls
 # the script makes: `label list` and `pr view`. Both are called with
 # `--jq '.[].name'`, so both stub payloads are bare names, one per line.
+# `pr edit` really changes the PR's labels ($PR_LABELS), so a test can read the
+# end state or run the script again on it.
 make_gh_stub() {
   local labels="$1" pr_labels="${2:-}"
-  export STUB_BODY="${3:-}" STUB_FORK=false STUB_COMMENT_ID="" STUB_FAIL=""
+  export STUB_BODY="${3:-}" STUB_FORK=false STUB_COMMENT_ID="" STUB_FAIL="" STUB_FILES=""
+  export PR_LABELS="$TEST_ROOT/pr-labels"
+  printf '%s\n' "$pr_labels" > "$PR_LABELS"
   cat > "$TEST_ROOT/gh" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$GH_LOG"
@@ -32,8 +36,20 @@ case "\$1 \$2" in
       *"--json body"*) printf '%s' "\$STUB_BODY"; exit ;;
       *"--json isCrossRepository"*) printf '%s' "\$STUB_FORK"; exit ;;
     esac
-    printf '%s' '$pr_labels' ;;
-  "api repos/"*) ;;
+    cat "\$PR_LABELS" ;;
+  "pr edit")
+    while [[ \$# -gt 0 ]]; do
+      case "\$1" in
+        --add-label) grep -qxF "\$2" "\$PR_LABELS" || printf '%s\n' "\$2" >> "\$PR_LABELS" ;;
+        --remove-label)
+          grep -vxF "\$2" "\$PR_LABELS" > "\$PR_LABELS.new" || true
+          mv "\$PR_LABELS.new" "\$PR_LABELS" ;;
+      esac
+      shift
+    done ;;
+  "api repos/"*)
+    [[ "\$2" != */files ]] || printf '%s' "\$STUB_FILES"
+    [[ "\$2" != */files || "\$STUB_FAIL" != files-midway ]] || exit 1 ;;
 esac
 if [[ "\$*" == *"/comments"* && "\$*" != *"--method"* ]]; then
   printf '%s' "\$STUB_COMMENT_ID"
@@ -212,19 +228,87 @@ TSV
   [ "$output" = "0" ]
 }
 
-@test "check warns without failing when a PR has no size label" {
+@test "check adds the missing label, and a second run changes nothing" {
   make_gh_stub '' $'bug\nenhancement'
+  export STUB_FILES=$'src/a.ts\t200\t9000\nbun.lock\t5000\t0\n'
   run "$SCRIPT" check 42 --repo golems
   [ "$status" -eq 0 ]
-  [[ "$output" == *"::warning::EtanHey/golems#42 has no size:* label"* ]]
+  [[ "$output" == *"OK EtanHey/golems#42 labelled size:M for 200 hand-written lines (was: none)"* ]] || false
+  [[ "$output" != *"::warning::"* ]] || false
+  [ "$(cat "$PR_LABELS")" = $'bug\nenhancement\nsize:M' ]
+
+  : > "$GH_LOG"
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"OK EtanHey/golems#42 size:M covers 200 hand-written lines"* ]] || false
+  ! grep -qE 'pr edit|--method' "$GH_LOG"
 }
 
-@test "check warns on the retired slash scheme" {
+@test "check keeps the right label of several, and a second run changes nothing" {
+  make_gh_stub '' $'size:XS\nsize:M\nsize:L\nbug'
+  export STUB_FILES=$'src/a.ts\t200\t0\n'
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PR_LABELS")" = $'size:M\nbug' ]
+
+  : > "$GH_LOG"
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 0 ]
+  ! grep -qE 'pr edit|--method' "$GH_LOG"
+}
+
+@test "check replaces several wrong labels with the right one" {
+  make_gh_stub '' $'size:XS\nsize:L'
+  export STUB_FILES=$'src/a.ts\t200\t0\n'
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PR_LABELS")" = 'size:M' ]
+}
+
+@test "check replaces a retired slash label" {
+  make_gh_stub '' $'size/XS\nbug'
+  export STUB_FILES=$'src/a.ts\t200\t0\n'
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 0 ]
+  [ "$(cat "$PR_LABELS")" = $'bug\nsize:M' ]
+}
+
+@test "check only warns when any call that adds the missing label fails" {
+  for failing in isCrossRepository '/files' files-midway 'pr edit'; do
+    make_gh_stub '' 'bug'
+    export STUB_FILES=$'src/a.ts\t200\t0\n' STUB_FAIL="$failing"
+    run "$SCRIPT" check 42 --repo golems
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::EtanHey/golems#42 has no size:* label"* ]] || false
+    [ "$(cat "$PR_LABELS")" = 'bug' ]
+  done
+}
+
+@test "check still fails on several labels when it cannot correct them" {
+  make_gh_stub '' $'size:XS\nsize:L'
+  export STUB_FILES=$'src/a.ts\t200\t0\n' STUB_FAIL='pr edit'
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::EtanHey/golems#42 has multiple size:* labels"* ]]
+}
+
+@test "check warns without writing when a fork PR has no size label" {
+  make_gh_stub '' $'bug\nenhancement'
+  export STUB_FORK=true
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::EtanHey/golems#42 has no size:* label"* ]] || false
+  ! grep -q 'pr edit' "$GH_LOG"
+}
+
+@test "check warns on the retired slash scheme on a fork" {
   make_gh_stub '' $'size/M'
+  export STUB_FORK=true
   run "$SCRIPT" check 42 --repo golems
   [ "$status" -eq 0 ]
   [[ "$output" == *"::warning::"* ]] || false
-  [[ "$output" == *"retired size/* scheme"* ]]
+  [[ "$output" == *"retired size/* scheme"* ]] || false
+  ! grep -q 'pr edit' "$GH_LOG"
 }
 
 @test "check is quiet and green when the PR is labeled" {
@@ -269,14 +353,6 @@ TSV
   [ "$status" -eq 0 ]
   [[ "$output" != *"::warning::"* ]] || false
   ! grep -q -- '--json body' "$GH_LOG"
-}
-
-@test "check still only warns when the size label is missing" {
-  make_gh_stub '' $'bug\nenhancement'
-  printf 'src/a.ts\t401\t0\n' > "$TEST_ROOT/files.tsv"
-  run "$SCRIPT" check 42 --repo golems --files-tsv "$TEST_ROOT/files.tsv"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"::warning::EtanHey/golems#42 has no size:* label"* ]]
 }
 
 @test "check excludes generated files before validating the label" {
@@ -346,8 +422,9 @@ STUB
   [ "$output" = 'size:M' ]
 }
 
-@test "check still rejects size:XS and size:L together on 401 measured lines" {
+@test "check still rejects size:XS and size:L together on a fork" {
   make_gh_stub '' $'size:XS\nsize:L'
+  export STUB_FORK=true
   printf 'src/a.ts\t401\t0\n' > "$TEST_ROOT/files.tsv"
   run "$SCRIPT" check 42 --repo golems --files-tsv "$TEST_ROOT/files.tsv"
   [ "$status" -eq 1 ]

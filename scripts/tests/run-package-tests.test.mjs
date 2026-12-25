@@ -113,6 +113,7 @@ test('a run inside a push that holds the slot reuses it instead of waiting for i
   const f = fixture();
   copyFileSync(join(source, '.githooks/pre-push'), join(f.root, 'pre-push'));
   writeFileSync(join(f.repo, 'scripts/ratchet/pre-push.mjs'), '');
+  writeFileSync(join(f.repo, 'scripts/ci/prepush-packages.mjs'), ''); // the install check, before any slot
   // A push whose own suite runs `bun run test`.
   writeFileSync(join(f.repo, 'scripts/ci/prepush-touched.sh'), `cat >/dev/null\n${testScript}\n`);
   // One slot and a short patience: waiting for itself would end in exit 75.
