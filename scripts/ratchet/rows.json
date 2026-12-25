@@ -47,14 +47,12 @@
       "command": "node scripts/guards/check-daily.mjs"
     },
     {
-      "id": "guards-mac-decision-rate",
-      "metric": "Decision CLI enforces at most 1% wrong per Mac, zero wrong allows and complete applicable evidence on synthetic records",
-      "kind": "real",
+      "id": "guards-decision-scorer-synthetic",
+      "metric": "Checks the scorer on synthetic records for at least 100 decisions per Mac, at most 1% wrong and zero wrong allows. Runs no guard and does not measure the observed rate.",
+      "kind": "unit",
       "runner": "ci",
       "direction": "pass",
       "ceiling": true,
-      "bug_sha": "25597937d293ec3ee97ac640074d220c13fc3158",
-      "fix_sha": "66c748051fcb6e37522729a69f1befbd4c74fe3d",
       "command": "node scripts/guards/check-decision-rate.mjs"
     },
     {
