@@ -32,6 +32,32 @@ test('guarded-remove ships with every repository file it reads at run time', () 
   expect(['scripts/guarded-remove', ...reads].filter(file => !shipped(file))).toEqual([]);
 });
 
+test('the released spawn gate knows which models take no effort option', () => {
+  const repo = new URL('../../', import.meta.url);
+  const tracked = execFileSync('git', ['ls-files', 'standards/evidence', 'skills/golem-powers/model-pin-gate'],
+    { cwd: repo, encoding: 'utf8' }).trim().split('\n');
+  const newest = tracked.filter(file => /^standards\/evidence\/t3-catalogs-[\d-]+\.json$/.test(file)).sort().at(-1);
+  expect(shipped(newest)).toBe(true);
+  // Run the gate from only the files a release holds.
+  const release = mkdtempSync(join(tmpdir(), 'spawn-gate-release-'));
+  try {
+    for (const file of tracked.filter(shipped)) {
+      mkdirSync(join(release, file, '..'), { recursive: true });
+      writeFileSync(join(release, file), readFileSync(new URL(file, repo)));
+    }
+    const decide = target => JSON.parse(execFileSync('node',
+      [join(release, 'skills/golem-powers/model-pin-gate/scripts/model-pin-gate-hook.mjs')], {
+        encoding: 'utf8', env: { PATH: process.env.PATH, HOME: release, T3CODE_THREAD_ID: '' },
+        input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'mcp__t3-code__delegate_task',
+          tool_input: { title: 'skills-w1 build', task: 'Report to /collab.md, not to the lead thread.', target } }),
+      })).decision;
+    expect(decide({ providerInstanceId: 'antigravity', model: 'gemini-pro-orchestrator-neon', options: {} })).toBeUndefined();
+    expect(decide({ providerInstanceId: 'claudeAgent', model: 'claude-opus-5-5', options: {} })).toBe('block');
+  } finally {
+    rmSync(release, { recursive: true, force: true });
+  }
+});
+
 test('every shipped script includes its repository dependencies in the release', () => {
   const repo = new URL('../../', import.meta.url);
   // Re-run the identical scanner against committed baseline objects and policy.
