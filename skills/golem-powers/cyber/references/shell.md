@@ -93,11 +93,9 @@ cmd=(git commit -m "$message")
 # WRONG — producer gets SIGPIPE under pipefail
 some_generator | awk '/pattern/{print; exit}'
 
-# RIGHT — buffer then consume
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-some_generator > "$tmp"
-awk '/pattern/{print; exit}' "$tmp"
+# RIGHT — buffer in a variable, then consume (no pipe, no temp file)
+out=$(some_generator)
+awk '/pattern/{print; exit}' <<<"$out"
 ```
 
 See `/cmux-agents` mechanical truths #3–#4 for environment context.
