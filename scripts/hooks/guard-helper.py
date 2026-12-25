@@ -6,9 +6,9 @@ folder that holds this file. Never started by an installer or a launch agent.
 
     <python> -I -B <release>/scripts/hooks/guard-helper.py <release> [--idle <s>]
 
-One helper per release folder and interpreter: the socket is
-~/.golems/guard-helper/<key>, key = guard_key(release, interpreter). A lock file next to
-it makes two simultaneous starts leave one helper.
+One helper per release folder, interpreter and UTF-8 mode: the socket is
+~/.golems/guard-helper/<key>, key = guard_key(release, interpreter, utf8 mode). A lock
+file next to it makes two simultaneous starts leave one helper.
 
 What stays loaded is only what cannot carry state from one question to the next:
   - the compiled code of every Python file under the release's guard folders (compiled,
@@ -16,22 +16,33 @@ What stays loaded is only what cannot carry state from one question to the next:
     same bytes;
   - standard-library modules the guards import.
 Every question is answered by a fresh fork: the guard's own modules run from the start
-in that fork, with the question's working folder, umask, arguments and the settings
-fail-open.py passed by name. The fork runs fail-open.py's own inline path, so the
-answer is the one fail-open.py would give in its own process. Nothing a guard changes
-reaches the next question or another guard: each fork ends after one answer.
+in that fork, with the question's working folder, umask, arguments, settings and text
+encoding, all as the asking fail-open.py has them. The fork runs fail-open.py's own
+inline path, so the answer is the one fail-open.py would give in its own process.
+Nothing a guard changes reaches the next question or another guard: each fork ends
+after one answer.
+
+One question (fail-open.py has the other side):
+  1. the question fork reads and checks the question, then says READY;
+  2. it starts the guard only when the client says GO. A client that gave up first has
+     closed the connection, so the guard never starts;
+  3. while the guard runs, a closed connection (the client went away: its watchdog, the
+     harness) stops the guard's whole process group at once. There is no deadline here;
+  4. the answer goes back, and the fork ends.
 
 The helper ends after `--idle` seconds without a question (default 900), when its
-release folder is gone, or when any file it compiled changed. Changed files never give a
-stale answer: a fork compiles a file whose bytes differ from the kept copy.
+release folder is gone, when any file it compiled changed, or when the interpreter or
+its standard library changed or moved. Changed files never give a stale answer: a fork
+compiles a file whose bytes differ from the kept copy.
 
-A client that waited too long leaves <key>.hung naming this socket, and later clients
-skip the socket. No client removes a socket. The helper clears the mark at its next
-check (its loop runs, so it was only slow). A mark naming an older socket at the same
-path never matches a new helper's socket.
+A client that got no READY in time, or lost a guard after GO, leaves <key>.hung naming
+this socket, and later clients skip the socket. No client removes a socket. The helper
+clears the mark at its next check (its loop runs). A mark naming an older socket at the
+same path never matches a new helper's socket.
 
-AIDEV-NOTE: the helper never writes a command, a payload or an answer anywhere but the
-asking client's own socket. It logs nothing.
+AIDEV-NOTE: the helper never writes a command, a payload, a setting or an answer anywhere
+but the asking client's own socket. It logs nothing. The long-lived process never reads
+a question: only the question's own fork does, and it ends with the question.
 """
 
 import ast
@@ -50,12 +61,13 @@ import sysconfig
 import time
 import zlib
 
-PROTOCOL = 1
+PROTOCOL = 2
 IDLE_SECONDS = 900.0
 CHECK_SECONDS = 5.0
 MAX_REQUEST = 8 << 20
 ANOTHER = 3  # exit status: another helper holds this release's lock
-MAX_OUTPUT = 4 << 20
+READY, GO = b"R", b"G"
+GO_WAIT = 30.0  # seconds a question fork waits for GO after READY; then it ends unrun
 # Folders, relative to the release, whose Python files are compiled up front.
 GUARD_TREES = ("skills/golem-powers", "hooks")
 # Standard-library names that must never be imported just to warm up.
@@ -63,9 +75,10 @@ NEVER_WARM = frozenset({"this", "antigravity", "__main__", "idlelib", "turtle", 
                         "tkinter", "webbrowser", "pydoc", "ensurepip", "venv", "lib2to3"})
 
 
-def guard_key(root, interpreter):
-    """Socket name for one release folder and one interpreter (fail-open.py: _helper_key)."""
-    raw = "\0".join((str(PROTOCOL), os.path.realpath(root), interpreter)).encode("utf-8", "surrogateescape")
+def guard_key(root, interpreter, utf8_mode):
+    """Socket name for one release folder, interpreter and UTF-8 mode (fail-open.py: _helper_key)."""
+    raw = "\0".join((str(PROTOCOL), os.path.realpath(root), interpreter, str(utf8_mode))).encode(
+        "utf-8", "surrogateescape")
     return "%08x%08x" % (zlib.crc32(raw), zlib.adler32(raw))
 
 
@@ -127,6 +140,7 @@ class Kept:
         self.root = os.path.realpath(root)
         self.code = {}       # realpath -> (source bytes, code object)
         self.signature = {}  # realpath -> (ino, size, mtime_ns)
+        self.interpreter = None
         self.imports = set()
         self.patterns = set()  # (pattern, flags) of literal re calls
 
@@ -151,6 +165,16 @@ class Kept:
                         self._keep(os.path.join(folder, name))
         self._keep(os.path.join(self.root, "scripts", "hooks", "fail-open.py"))
         self._watch(os.path.realpath(__file__))
+        # The interpreter and its standard library: an upgrade or a move ends the helper,
+        # so a fork never runs on a library that is no longer there.
+        self.interpreter = os.path.realpath(sys.executable)
+        library = os.path.realpath(os.__file__)
+        watched = {self.interpreter, library, os.path.dirname(library)}
+        native = getattr(socket._socket, "__file__", None)
+        if native:
+            watched.add(os.path.dirname(os.path.realpath(native)))
+        for path in sorted(watched):
+            self._watch(path)
 
     def _watch(self, path):
         info = os.stat(path)
@@ -180,7 +204,7 @@ class Kept:
                 self.imports.add(node.module)
 
     def changed(self):
-        if not os.path.isdir(self.root):
+        if not os.path.isdir(self.root) or os.path.realpath(sys.executable) != self.interpreter:
             return True
         for path, want in self.signature.items():
             try:
@@ -274,7 +298,7 @@ def _with_filename(code, filename):
     return code.replace(co_filename=filename, co_consts=consts)
 
 
-def _run_guard(request, stdin_bytes, launcher, base_path, stdio):
+def _run_guard(request, launcher, base_path):
     """In the runner fork: become the question's process and run fail-open.py's inline path."""
     # Both sides set the group; when the parent's call came first, this one gets EPERM.
     try:
@@ -286,14 +310,19 @@ def _run_guard(request, stdin_bytes, launcher, base_path, stdio):
     signal.signal(signal.SIGINT, signal.default_int_handler)
     os.environ.clear()
     os.environ.update(request["env"])
+    try:  # the locale Python sets from the settings at start, from the asking launcher's
+        import _locale
+        _locale.setlocale(_locale.LC_CTYPE, "")
+    except (ImportError, ValueError, OSError, AttributeError):
+        pass
     os.umask(request["umask"])
     os.chdir(request["cwd"])
     sys.path[:] = base_path
     sys.argv = [launcher] + request["launcher_argv"]
-    encoding, errors = stdio
-    sys.stdin = sys.__stdin__ = open(0, "r", encoding=encoding, errors=errors[0], closefd=False)
-    sys.stdout = sys.__stdout__ = open(1, "w", encoding=encoding, errors=errors[1], closefd=False)
-    sys.stderr = sys.__stderr__ = open(2, "w", encoding=encoding, errors=errors[2], closefd=False,
+    (in_enc, in_err), (out_enc, out_err), (err_enc, err_err) = request["stdio"]
+    sys.stdin = sys.__stdin__ = open(0, "r", encoding=in_enc, errors=in_err, closefd=False)
+    sys.stdout = sys.__stdout__ = open(1, "w", encoding=out_enc, errors=out_err, closefd=False)
+    sys.stderr = sys.__stderr__ = open(2, "w", encoding=err_enc, errors=err_err, closefd=False,
                                        buffering=1)
     source, code = KEPT.code[launcher]
     module = {"__name__": "golems_fail_open", "__file__": launcher, "__builtins__": __builtins__}
@@ -320,8 +349,9 @@ def _main_code(argv):
         return None
 
 
-def _answer(conn, launcher, base_path, stdio):
-    """In the question fork: read the question, run it in a runner fork, send the answer."""
+def _answer(conn, launcher, base_path):
+    """In the question fork: read and check the question, say READY, and only on GO run it
+    in a runner fork; send the answer. Without GO the guard never starts."""
     deadline = time.monotonic() + 5
     message = marshal.loads(read_frame(conn, deadline, MAX_REQUEST))
     if not (type(message) is tuple and len(message) == 2 and message[0] == PROTOCOL
@@ -340,8 +370,10 @@ def _answer(conn, launcher, base_path, stdio):
     target = os.path.realpath(argv[0])
     if not target.startswith(KEPT.root + os.sep):
         return
-    wait = float(request["wait"])
-    deadline = time.monotonic() + max(0.0, min(wait, 120.0))
+    conn.settimeout(5)
+    conn.sendall(READY)
+    if _read_exact(conn, 1, time.monotonic() + GO_WAIT) != GO:
+        return
     pipes = [os.pipe() for _ in range(3)]
     runner = os.fork()
     if runner == 0:
@@ -353,7 +385,7 @@ def _answer(conn, launcher, base_path, stdio):
             for read_end, write_end in pipes:
                 os.close(read_end)
                 os.close(write_end)
-            _run_guard(request, stdin_bytes, launcher, base_path, stdio)
+            _run_guard(request, launcher, base_path)
         except SystemExit as exc:
             code = exc.code
             if code is None:
@@ -375,31 +407,36 @@ def _answer(conn, launcher, base_path, stdio):
         except BaseException:  # noqa: BLE001 - a helper fault is never an answer
             os._exit(125)
         os._exit(0)
+    reaped = False
     try:
-        os.setpgid(runner, runner)
-    except OSError:
-        pass
-    os.close(pipes[0][0])
-    os.close(pipes[1][1])
-    os.close(pipes[2][1])
-    stdin_w, out_r, err_r = pipes[0][1], pipes[1][0], pipes[2][0]
-    status = _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline)
-    if status is None:
         try:
-            os.killpg(runner, signal.SIGKILL)
+            os.setpgid(runner, runner)
         except OSError:
             pass
-        os.waitpid(runner, 0)
+        os.close(pipes[0][0])
+        os.close(pipes[1][1])
+        os.close(pipes[2][1])
+        stdin_w, out_r, err_r = pipes[0][1], pipes[1][0], pipes[2][0]
+        status = _pump(runner, stdin_w, stdin_bytes, out_r, err_r, conn)
+        reaped = status is not None
+    finally:
+        if not reaped:  # the client went away, or this fork is ending: stop the guard now
+            try:
+                os.killpg(runner, signal.SIGKILL)
+            except OSError:
+                pass
+            os.waitpid(runner, 0)
+    if status is None:
         return
     code, out, err = status
     if code == 125 or code < 0:
         return
-    conn.settimeout(5)
+    conn.settimeout(None)
     conn.sendall(marshal.dumps((PROTOCOL, code, out, err)))
 
 
 REQUEST_TYPES = {"launcher": str, "launcher_argv": list, "argv": list, "fail_closed": bool, "client": bool,
-                 "wait": float, "cwd": str, "umask": int, "env": dict, "stdin": bytes}
+                 "cwd": str, "umask": int, "env": dict, "stdio": list, "stdin": bytes}
 
 
 def _well_formed(request):
@@ -408,17 +445,21 @@ def _well_formed(request):
     if any(type(request[key]) is not kind for key, kind in REQUEST_TYPES.items()):
         return False
     lists = request["argv"] + request["launcher_argv"]
+    stdio = request["stdio"]
+    if not (len(stdio) == 3 and all(type(s) is tuple and len(s) == 2 and type(s[0]) is str and type(s[1]) is str
+                                    for s in stdio)):
+        return False
     return (bool(request["argv"]) and all(type(a) is str for a in lists)
             and all(type(k) is str and type(v) is str for k, v in request["env"].items())
-            and 0 <= request["umask"] <= 0o777 and 0 < request["wait"] <= 120)
+            and 0 <= request["umask"] <= 0o777)
 
 
-def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
-    """Feed stdin, collect stdout/stderr and the runner's exit status before `deadline`.
+def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, conn):
+    """Feed stdin, collect stdout/stderr and the runner's exit status.
 
-    Returns (exit code, stdout, stderr), or None when the deadline passed or the output
-    is too large. A SIGCHLD wakes the loop, so the runner's exit is seen at once even
-    while a grandchild still holds one of its pipes."""
+    Returns (exit code, stdout, stderr), or None as soon as the client's connection
+    closes (it sends nothing after GO). A SIGCHLD wakes the loop, so the runner's exit is
+    seen at once even while a grandchild still holds one of its pipes."""
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)
@@ -431,7 +472,8 @@ def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
         os.close(stdin_w)
     output = {out_r: [], err_r: []}
     readers = [out_r, err_r]
-    size, status = 0, None
+    client = conn.fileno()
+    status = None
     while True:
         if status is None:
             done, raw = os.waitpid(runner, os.WNOHANG)
@@ -439,12 +481,11 @@ def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
                 status = os.waitstatus_to_exitcode(raw)
         if status is not None and not readers:
             break
-        left = deadline - time.monotonic()
-        if left <= 0:
-            return None
         # After the runner exits, only what is already buffered counts as its output.
-        timeout = 0 if status is not None else left
-        ready_r, ready_w, _ = select.select(readers + [wake_r], writers, [], timeout)
+        timeout = 0 if status is not None else None
+        ready_r, ready_w, _ = select.select(readers + [wake_r, client], writers, [], timeout)
+        if client in ready_r:
+            return None  # the client closed: nobody waits for this answer
         if wake_r in ready_r:
             try:
                 while os.read(wake_r, 512):
@@ -469,9 +510,6 @@ def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
             chunk = os.read(fd, 1 << 16)
             if chunk:
                 output[fd].append(chunk)
-                size += len(chunk)
-                if size > MAX_OUTPUT:
-                    return None
             else:
                 drained.append(fd)
         for fd in drained:
@@ -482,8 +520,6 @@ def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
     for fd in readers + writers:
         os.close(fd)
     return status, b"".join(output[out_r]), b"".join(output[err_r])
-
-
 
 
 # ---------------------------------------------------------------- the helper
@@ -500,7 +536,7 @@ def serve(root, idle, check=CHECK_SECONDS):
         pass
     if not private_dir(folder):
         return 1
-    key = guard_key(root, sys.executable)
+    key = guard_key(root, sys.executable, sys.flags.utf8_mode)
     path = os.path.join(folder, key)
     lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
@@ -518,10 +554,6 @@ def serve(root, idle, check=CHECK_SECONDS):
     KEPT = kept
     _external.SourceLoader.source_to_code = _kept_source_to_code
     base_path = list(sys.path)
-    stdio = ("utf-8", ("strict", "strict", "backslashreplace"))
-    if sys.stdout is not None and getattr(sys.stdout, "encoding", None):
-        stdio = (sys.stdout.encoding, (sys.stdin.errors if sys.stdin else "strict",
-                                       sys.stdout.errors, sys.stderr.errors if sys.stderr else "backslashreplace"))
     for stale in (path, path + ".hung"):
         try:
             os.unlink(stale)
@@ -567,9 +599,11 @@ def serve(root, idle, check=CHECK_SECONDS):
                 try:
                     server.close()
                     os.close(lock)
-                    signal.signal(signal.SIGTERM, signal.SIG_DFL)
-                    _answer(conn, launcher, base_path, stdio)
-                except BaseException:  # noqa: BLE001 - no answer: the client runs the guard itself
+                    # A stopped question fork stops its guard first (_answer's finally).
+                    for number in (signal.SIGTERM, signal.SIGHUP):
+                        signal.signal(number, _stop)
+                    _answer(conn, launcher, base_path)
+                except BaseException:  # noqa: BLE001 - no answer: before GO the client runs the guard itself
                     status = 1
                 finally:
                     os._exit(status)
@@ -581,6 +615,10 @@ def serve(root, idle, check=CHECK_SECONDS):
             except OSError:
                 pass
         server.close()
+
+
+def _stop(*_):
+    raise SystemExit(1)
 
 
 def _clear_mark(mark):

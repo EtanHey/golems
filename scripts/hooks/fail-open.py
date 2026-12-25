@@ -62,21 +62,25 @@ FAIL_CLOSED = sys.argv[1:2] == ["--fail-closed"]
 CLIENT_INSTALL = sys.argv[1:3] == ["--fail-closed", "--client"]
 
 # Fast path (guard-helper.py): ask the helper of this guard's release folder first. Any
-# doubt, and the guard runs here as before.
+# doubt before the helper may have started the guard, and the guard runs here as before.
+#
+# One question, in order (the --budget watchdog has already forked; all of it runs inside
+# the watched child, so a hung stdin, helper or guard ends in the SLOW denial at the budget):
+#   1. read stdin, connect, send the question;
+#   2. the helper checks it and says READY; wait for that at most READY_WAIT (with --budget
+#      at most a quarter of it). No READY in time: close, mark the socket, run the guard here.
+#      The helper starts a guard only on GO, so it has not started this one and never will;
+#   3. say GO, then wait for the answer as long as the row allows (its budget, or as today
+#      until the harness stops it). After GO the guard never runs here: a connection that
+#      ends without an answer is a guard that died (a fail-closed row denies), and it marks
+#      the socket so that the next question runs here;
+#   4. when this process goes away, the helper stops that guard and its process group.
 HELPER_NAME = "guard-helper.py"
-HELPER_PROTOCOL = 1
-HELPER_WAIT = 2.0  # seconds; with --budget at most 40% of it, so today's path keeps the rest
-# The settings the guards read, by name (test_guard_helper.py checks every literal read
-# in the guard sources against this list). Names a tool input spells as $NAME go too.
-HELPER_ENV = (
-    "HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL",
-    "CDPATH", "CLAUDE_CODE_EXECPATH", "CLAUDE_PROJECT_DIR", "CLAUDE_WORKER", "GIT_GUARDIAN_LIB",
-    "HEREDOC_GUARD_LEDGER", "SECRET_READ_GUARD_LEDGER", "TMP_BLOCK_LEDGER",
-    "VOICELAYER_DAEMON_GATE_BASE_REF", "DRIVE_PATHS_FIXTURE", "DRIVE_PATHS_SIMULATE_TIMEOUT",
-    "GOOGLE_DRIVE_TOKENS_FILE", "GOOGLE_DRIVE_OAUTH_KEYS_FILE", "SSH_AUTH_SOCK",
-)
-# Families the guards' own git and gh calls read (git_config.py hashes GIT_CONFIG_*).
-HELPER_ENV_PREFIXES = ("GIT_", "GH_", "GOLEMS_", "TMP_BLOCK_")
+HELPER_PROTOCOL = 2
+READY_WAIT = 1.0  # seconds
+READY, GO = b"R", b"G"
+START_EVERY = 10.0  # seconds: at most one helper start per release in this time
+DIED = ("died",)  # _ask_helper: the helper had GO but sent no answer
 
 
 def _warn(message):
@@ -178,11 +182,12 @@ def _release_root(real_target):
 
 
 def _helper_key(root):
-    """Socket name for a release folder and interpreter; must equal guard-helper.py's
-    guard_key (tested). Two releases that share a name only cost the fast path: a
-    helper answers for its own folder alone."""
+    """Socket name for a release folder, interpreter and UTF-8 mode; must equal
+    guard-helper.py's guard_key (tested). Two releases that share a name only cost the
+    fast path: a helper answers for its own folder alone."""
     import zlib
-    raw = "\0".join((str(HELPER_PROTOCOL), root, sys.executable)).encode("utf-8", "surrogateescape")
+    raw = "\0".join((str(HELPER_PROTOCOL), root, sys.executable, str(sys.flags.utf8_mode))).encode(
+        "utf-8", "surrogateescape")
     return "%08x%08x" % (zlib.crc32(raw), zlib.adler32(raw))
 
 
@@ -195,9 +200,34 @@ def _private_dir(path):
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
 
 
-def _start_helper(root):
-    """Start the helper for `root` in the background; never wait for it."""
+def _start_helper(root, path):
+    """Start the helper for `root` (socket `path`) in the background; never wait for it.
+
+    At most one start in START_EVERY seconds, so a helper that cannot start is not started
+    again on every question; the first start is never delayed."""
     helper = os.path.join(root, "scripts", "hooks", HELPER_NAME)
+    folder = os.path.dirname(path)
+    try:
+        os.makedirs(os.path.dirname(folder), exist_ok=True)
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+        if not _private_dir(folder):
+            return
+        stamp = path + ".start"
+        try:
+            if abs(time.time() - os.lstat(stamp).st_mtime) < START_EVERY:
+                return
+        except FileNotFoundError:
+            pass
+        fd = os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.utime(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        return
     try:
         pid = os.fork()
     except OSError:
@@ -217,33 +247,21 @@ def _start_helper(root):
             os.dup2(null, fd)
         os.closerange(3, 1024)
         os.chdir("/")
+        # The helper process itself keeps no asking launcher's settings: each question
+        # brings its own, to a fork that ends with it.
         env = {name: os.environ[name] for name in ("HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE")
                if name in os.environ}
-        os.execve(sys.executable, [sys.executable, "-I", "-B", helper, root], env)
+        os.execve(sys.executable, [sys.executable, "-I", "-B", "-X", "utf8=%d" % sys.flags.utf8_mode,
+                                   helper, root], env)
     finally:
         os._exit(0)
 
 
-def _helper_env(payload):
-    """The settings a guard may read, by name: HELPER_ENV plus each $NAME the tool input
-    spells (tmp-block expands those from the environment). Never the whole environment."""
-    names = set(HELPER_ENV)
-    first = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
-    rest = first | frozenset(b"0123456789")
-    at = payload.find(b"$")
-    while at >= 0:
-        start = at + 1 + (payload[at + 1:at + 2] == b"{")
-        end = start
-        if payload[start:start + 1] and payload[start] in first:
-            end += 1
-            while end < len(payload) and payload[end] in rest:
-                end += 1
-            names.add(payload[start:end].decode("ascii"))
-        at = payload.find(b"$", max(end, at + 1))
-    found = {name: os.environ[name] for name in names if name in os.environ}
-    for name, value in os.environ.items():
-        if name.startswith(HELPER_ENV_PREFIXES):
-            found[name] = value
+def _stdio():
+    """This process's text encoding and error handler for stdin, stdout and stderr."""
+    found = []
+    for stream, errors in ((sys.stdin, "strict"), (sys.stdout, "strict"), (sys.stderr, "backslashreplace")):
+        found.append((getattr(stream, "encoding", None) or "utf-8", getattr(stream, "errors", None) or errors))
     return found
 
 
@@ -292,7 +310,7 @@ def _helper_running(lock):
         os.close(fd)
 
 
-MISS = None  # why the last _ask_helper gave no answer (the parity run counts these)
+MISS = None  # why the last _ask_helper gave no helper answer (the parity run counts these)
 
 
 def _miss(reason):
@@ -300,12 +318,26 @@ def _miss(reason):
     MISS = reason
 
 
-def _ask_helper(launcher_argv, args, fail_closed, client, wait):
-    """The helper's answer as (exit code, stdout, stderr), or None for no usable answer.
+def _recv_ready(sock, deadline):
+    """The helper's first byte before `deadline`: READY, b"" when it ended the question,
+    or TimeoutError."""
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    sock.settimeout(left)
+    return sock.recv(1)
 
-    Reads stdin; on None, sys.stdin is replaced by the same bytes so the guard can still
-    read them here. Never raises."""
-    data = None
+
+def _ask_helper(launcher_argv, args, fail_closed, client, ready_wait):
+    """Ask the helper of this guard's release folder.
+
+    Returns the helper's answer as (exit code, stdout, stderr); DIED when the helper had
+    GO but no answer came (the guard may have run, so it must not run again); or None when
+    the helper never started the guard, so it runs here. Reads stdin; on None, sys.stdin is
+    replaced by the same bytes so the guard can still read them. Never raises."""
+    data = answer = sock = None
+    gone = False  # True once GO has reached the helper
+    mark = stamp = None
     _miss("error")
     try:
         target = args[0]
@@ -319,73 +351,84 @@ def _ask_helper(launcher_argv, args, fail_closed, client, wait):
         if len(os.fsencode(path)) > 100:
             return _miss("path-too-long")
         if not os.path.lexists(folder) or not os.path.lexists(path):
-            _start_helper(root)
+            _start_helper(root, path)
             return _miss("no-helper")
         import stat
         info = os.lstat(path)
         if not _private_dir(folder) or not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
             return _miss("not-ours")
-        # A client that gave up on this socket left its stamp: skip it without waiting.
-        # Only the helper behind it clears the mark (its loop runs, so it was only slow);
-        # a new helper has a new socket, so an old mark never matches it.
+        # A client that got no READY, or lost a guard after GO, left this socket's stamp:
+        # skip it without waiting. Only the helper behind it clears the mark (its loop
+        # runs); a new helper has a new socket, so an old mark never matches it.
         mark, stamp = path + ".hung", "%d %d" % (info.st_ino, info.st_ctime_ns)
         if _read_mark(mark) == stamp:
             if not _helper_running(path + ".lock"):
-                _start_helper(root)  # the hung helper is gone; a new one replaces its socket
+                _start_helper(root, path)  # the marked helper is gone; a new one replaces its socket
             return _miss("marked-hung")
         import _socket
         import marshal
-        deadline = time.monotonic() + wait
+        data = sys.stdin.buffer.read()  # inside the watchdog: a stdin that never ends is stopped there
+        request = marshal.dumps((HELPER_PROTOCOL, {
+            "launcher": os.path.realpath(__file__), "launcher_argv": launcher_argv,
+            "argv": args, "fail_closed": fail_closed, "client": client, "cwd": os.getcwd(),
+            "umask": _umask(), "env": dict(os.environ), "stdio": _stdio(), "stdin": data,
+        }))
+        deadline = time.monotonic() + ready_wait
         sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        sock.settimeout(ready_wait)
         try:
-            sock.settimeout(wait)
-            try:
-                sock.connect(path)
-            except (ConnectionRefusedError, FileNotFoundError):
-                _start_helper(root)
-                return _miss("refused")
-            except TimeoutError:
-                _mark_hung(mark, stamp)
-                return _miss("timeout")
-            if _peer_uid(sock) != os.getuid():
-                return _miss("peer-uid")
-            data = sys.stdin.buffer.read()
-            request = marshal.dumps((HELPER_PROTOCOL, {
-                "launcher": os.path.realpath(__file__), "launcher_argv": launcher_argv,
-                "argv": args, "fail_closed": fail_closed, "client": client, "wait": wait,
-                "cwd": os.getcwd(), "umask": _umask(), "env": _helper_env(data), "stdin": data,
-            }))
-            reply = []
-            try:
-                sock.sendall(len(request).to_bytes(4, "big") + request)
-                sock.shutdown(_socket.SHUT_WR)
-                while True:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        raise TimeoutError
-                    sock.settimeout(left)
-                    chunk = sock.recv(1 << 16)
-                    if not chunk:
-                        break
-                    reply.append(chunk)
-            except TimeoutError:
-                _mark_hung(mark, stamp)
-                return _miss("timeout")
-        finally:
-            sock.close()
-        if not reply:
-            return _miss("no-reply")  # the helper ended the question without an answer
-        answer = marshal.loads(b"".join(reply))
-        if not (type(answer) is tuple and len(answer) == 4 and answer[0] == HELPER_PROTOCOL
-                and type(answer[1]) is int and 0 <= answer[1] <= 255
-                and type(answer[2]) is bytes and type(answer[3]) is bytes):
-            return _miss("bad-reply")
+            sock.connect(path)
+        except (ConnectionRefusedError, FileNotFoundError):
+            _start_helper(root, path)
+            return _miss("refused")
+        except TimeoutError:
+            _mark_hung(mark, stamp)
+            return _miss("no-ready")
+        if _peer_uid(sock) != os.getuid():
+            return _miss("peer-uid")
+        try:
+            sock.sendall(len(request).to_bytes(4, "big") + request)
+            ready = _recv_ready(sock, deadline)
+        except TimeoutError:
+            _mark_hung(mark, stamp)
+            return _miss("no-ready")
+        except OSError:
+            return _miss("turned-down")  # the helper ended the question before READY
+        if ready != READY:
+            return _miss("turned-down")
+        try:
+            sock.sendall(GO)
+        except OSError:  # it closed before GO arrived, so it never had GO
+            _mark_hung(mark, stamp)
+            return _miss("gone-before-go")
+        gone = True
+        sock.settimeout(None)  # the row's budget (the watchdog) or the harness ends the wait
+        reply = []
+        while True:
+            chunk = sock.recv(1 << 16)
+            if not chunk:
+                break
+            reply.append(chunk)
+        reply = marshal.loads(b"".join(reply))
+        if not (type(reply) is tuple and len(reply) == 4 and reply[0] == HELPER_PROTOCOL
+                and type(reply[1]) is int and 0 <= reply[1] <= 255
+                and type(reply[2]) is bytes and type(reply[3]) is bytes):
+            raise ValueError("bad reply")
         _miss(None)
-        return answer[1], answer[2], answer[3]
-    except BaseException as exc:  # noqa: BLE001 - any doubt: run the guard here
-        return _miss("error:" + type(exc).__name__)
+        answer = reply[1], reply[2], reply[3]
+        return answer
+    except BaseException as exc:  # noqa: BLE001 - before GO: run the guard here; after GO: it died
+        if not gone:
+            return _miss("error:" + type(exc).__name__)
+        if mark is not None:
+            _mark_hung(mark, stamp)
+        _miss("died:" + type(exc).__name__)
+        answer = DIED
+        return answer
     finally:
-        if data is not None and sys.stdin is not None:
+        if sock is not None:
+            sock.close()
+        if answer is None and data is not None and sys.stdin is not None:
             import io
             stream = sys.stdin
             sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding=stream.encoding, errors=stream.errors)
@@ -422,10 +465,19 @@ def main():
             client = True
             args = args[1:]
         budget, args = _budget(args)
-    started = time.monotonic()
+    if budget is not None:
+        # First, as before the helper: everything below runs in the watched child.
+        code = _watch(budget)
+        if code is not None:
+            return code
     if args and os.path.isfile(args[0]):
-        wait = HELPER_WAIT if budget is None else min(HELPER_WAIT, budget * 0.4)
+        wait = READY_WAIT if budget is None else min(READY_WAIT, budget * 0.25)
         answer = _ask_helper(launcher_argv, args, fail_closed, client, wait)
+        if answer is DIED:  # as for a guard that crashed here
+            if fail_closed:
+                return _block()
+            _warn(f"{os.path.basename(args[0])} failed: the guard helper ended without an answer")
+            return 0
         if answer is not None:
             code, out, err = answer
             sys.stdout.flush()
@@ -434,10 +486,6 @@ def main():
             sys.stderr.flush()
             sys.stderr.buffer.write(err)
             sys.stderr.buffer.flush()
-            return code
-    if budget is not None:
-        code = _watch(budget - (time.monotonic() - started))
-        if code is not None:
             return code
     return run_inline(args, fail_closed)
 

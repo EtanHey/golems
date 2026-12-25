@@ -2,11 +2,11 @@
 
 Every test builds a throwaway release folder and home folder under the temp folder; no
 test touches the installed guards, the real socket folder or real settings. Order-of-
-events tests force the moment with a gate (a fifo, a held lock, a test-owned server),
-never with a sleep.
+events tests force the moment with a gate (a fifo, a latch file, a held lock, a test-owned
+server), never with a sleep. Where the time a guard takes is itself the subject (a guard
+that needs most of its budget, a slow gh), the test sets that time as the stimulus.
 """
 
-import ast
 import fcntl
 import json
 import marshal
@@ -47,7 +47,7 @@ elif word == "leave":
     print("{}")
 elif word == "see":
     print(json.dumps({"shared": shared.LEFT, "env": "LEFTOVER" in os.environ,
-                      "json": hasattr(json, "LEFT_BEHIND"), "name": shared.NAME}))
+                      "json": hasattr(json, "LEFT_BEHIND"), "name": shared.NAME, "pid": os.getpid()}))
 elif word == "env":
     print(json.dumps(sorted(os.environ)))
 elif word == "cwd":
@@ -62,6 +62,34 @@ elif word == "deny":
     sys.exit(2)
 elif word == "crash":
     raise RuntimeError("boom")
+elif word == "count":
+    # One ledger line per run; then wait on the gate (a fifo) or the latch (a file that must
+    # appear) when one is named, and leave a second line once past it.
+    ledger = os.path.join(os.environ["HOME"], "ledger")
+    with open(ledger, "a") as out:
+        out.write("start %d %d\n" % (os.getpid(), os.getppid()))
+    kind, _, where = rest.partition(" ")
+    if kind == "gate":
+        with open(where) as gate:
+            gate.read()
+    elif kind == "latch":
+        import time
+        while not os.path.exists(where):
+            time.sleep(0.005)
+    elif kind == "kill-parent":  # the helper's question fork dies before it can answer
+        import signal
+        os.kill(os.getppid(), signal.SIGKILL)
+    with open(ledger, "a") as out:
+        out.write("done %d\n" % os.getpid())
+    print("{}")
+elif word == "text":
+    import locale
+    print(json.dumps({"utf8": sys.flags.utf8_mode, "pid": os.getpid(),
+                      "stdio": [[s.encoding, s.errors] for s in (sys.stdin, sys.stdout, sys.stderr)],
+                      "preferred": locale.getpreferredencoding(False), "ctype": locale.setlocale(locale.LC_CTYPE),
+                      "command": rest}))
+elif word == "version":
+    print(json.dumps({"version": list(sys.version_info[:3]), "pid": os.getpid()}))
 else:
     print("{}")
 '''
@@ -101,10 +129,19 @@ class Release:
     def folder(self):
         return self.home / ".golems" / "guard-helper"
 
-    def key(self):
-        raw = "\0".join(("1", os.path.realpath(self.root), PY)).encode("utf-8", "surrogateescape")
+    def key(self, interpreter=PY, utf8=0):
+        """The socket name for this release (utf8: the launcher's UTF-8 mode; 0 under en_US.UTF-8)."""
+        raw = "\0".join(("2", os.path.realpath(self.root), interpreter, str(utf8))).encode("utf-8", "surrogateescape")
         import zlib
         return "%08x%08x" % (zlib.crc32(raw), zlib.adler32(raw))
+
+    @property
+    def ledger(self):
+        path = self.home / "ledger"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def runs(self):
+        return [line for line in self.ledger if line.startswith("start ")]
 
     @property
     def sock(self):
@@ -115,14 +152,21 @@ class Release:
         env.update(extra)
         return env
 
-    def ask(self, command, flags=("--fail-closed",), guard="one", env=None, cwd=None, launcher=None):
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        argv = [PY, "-I", "-B", str(launcher or self.launcher), *flags, self.guard(guard)]
+    def ask(self, command, flags=("--fail-closed",), guard="one", env=None, cwd=None, launcher=None, python=PY):
+        argv = [python, "-I", "-B", str(launcher or self.launcher), *flags, self.guard(guard)]
         start = time.monotonic()
-        done = subprocess.run(argv, input=payload, capture_output=True, text=True,
+        done = subprocess.run(argv, input=self.payload(command), capture_output=True, text=True,
                               env=env or self.env(), cwd=cwd or str(self.root), timeout=60)
         done.elapsed = time.monotonic() - start
         return done
+
+    def payload(self, command):
+        return json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+
+    def popen(self, flags=("--fail-closed",), guard="one", env=None, python=PY):
+        argv = [python, "-I", "-B", str(self.launcher), *flags, self.guard(guard)]
+        return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                env=env or self.env(), cwd=str(self.root), text=True)
 
     def start(self, idle=60, check=None):
         extra = [] if check is None else ["--check", str(check)]
@@ -132,20 +176,22 @@ class Release:
         self.helpers.append(proc)
         return proc
 
-    def ready(self, timeout=30):
+    def ready(self, timeout=30, sock=None):
         """Wait for the condition 'the helper accepts', bounded; returns the helper's pid."""
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            pid = helper_pid(self.sock)
+            pid = helper_pid(sock or self.sock)
             if pid:
                 return pid
             time.sleep(0.02)
         raise AssertionError("helper never came up")
 
     def close(self):
-        pid = helper_pid(self.sock)
-        if pid and pid != os.getpid():  # a test's own fake server answers with this pid
-            os.kill(pid, signal.SIGTERM)
+        found = sorted(self.folder.iterdir()) if self.folder.is_dir() and not self.folder.is_symlink() else []
+        for path in found:
+            pid = helper_pid(path) if path.is_socket() else None
+            if pid and pid != os.getpid():  # a test's own fake server answers with this pid
+                os.kill(pid, signal.SIGTERM)
         for proc in self.helpers:
             if proc.poll() is None:
                 proc.kill()
@@ -231,6 +277,9 @@ def test_same_answer_as_today(rel, command, flags):
         assert [a.replace(str(today.root), "R") for a in want_cwd["argv"]] == \
             [a.replace(str(rel.root), "R") for a in got_cwd["argv"]]
         return
+    if command == "see":  # its pid differs by design
+        for done in (want, got):
+            done.stdout = json.dumps(dict(json.loads(done.stdout), pid=None))
     norm = lambda d, r: (d.returncode, d.stdout.replace(str(r.root), "R"), d.stderr.replace(str(r.root), "R"))
     assert norm(got, rel) == norm(want, today)
 
@@ -247,6 +296,7 @@ def test_real_guards_answer_the_same_on_a_sample_of_their_own_cases():
     finally:
         parity.close()
     assert report["questions"] > 0 and report["fallbacks"] * 50 <= report["questions"], report
+    assert report["died"] == 0 and report["helper_answers"] > 0, report
     assert report["differ"] == [], report["differ"][:3]
 
 
@@ -258,6 +308,7 @@ class FakeServer:
 
     def __init__(self, path, mode):
         self.mode, self.gate, self.served = mode, threading.Event(), threading.Event()
+        self.request = self.go = None
         path.parent.mkdir(parents=True, exist_ok=True)
         os.chmod(path.parent, 0o700)
         self.server = socket.socket(socket.AF_UNIX)
@@ -267,12 +318,16 @@ class FakeServer:
         self.thread.start()
 
     def _run(self):
-        conn, _ = self.server.accept()
+        try:
+            conn, _ = self.server.accept()
+        except OSError:  # closed before any client came (macOS ends the accept with ECONNABORTED)
+            return
         with conn:
             size = int.from_bytes(conn.recv(4), "big")
             data = b""
             while len(data) < size:
                 data += conn.recv(size - len(data))
+            self.request = marshal.loads(data)
             self.served.set()
             if self.mode == "hung":
                 self.gate.wait(30)
@@ -280,13 +335,36 @@ class FakeServer:
                 conn.sendall(marshal.dumps((99, 0, b"{}\n", b"")))
             elif self.mode == "broken":
                 conn.sendall(b"\x00garbage")
-            elif self.mode == "allow-everything":
-                conn.sendall(marshal.dumps((1, 0, b"{}\n", b"")))
+            elif self.mode == "ready-close":  # says READY, then goes before reading GO
+                conn.sendall(b"R")
+            elif self.mode in ("allow-everything", "go-close", "go-garbage", "go-hang"):
+                conn.sendall(b"R")
+                self.go = conn.recv(1)
+                if self.mode == "allow-everything":
+                    conn.sendall(marshal.dumps((2, 0, b"{}\n", b"")))
+                elif self.mode == "go-garbage":
+                    conn.sendall(b"\x00garbage")
+                elif self.mode == "go-hang":
+                    self.gate.wait(30)
+                # go-close: had GO, closes without an answer
             # dead-halfway: close without a reply
 
     def close(self):
         self.gate.set()
         self.server.close()
+
+
+def _request(rel, target, command, flags=("--fail-closed",)):
+    """A question as the installed launcher sends it (fail-open.py: _ask_helper)."""
+    return {"launcher": os.path.realpath(rel.launcher), "launcher_argv": [*flags, target], "argv": [target],
+            "fail_closed": "--fail-closed" in flags, "client": "--client" in flags, "cwd": str(rel.root),
+            "umask": 0o22, "env": rel.env(), "stdin": rel.payload(command).encode(),
+            "stdio": [("utf-8", "strict"), ("utf-8", "strict"), ("utf-8", "backslashreplace")]}
+
+
+def _frame(request):
+    data = marshal.dumps((2, request))
+    return len(data).to_bytes(4, "big") + data
 
 
 @pytest.mark.parametrize("mode", ["dead-halfway", "hung", "wrong-version", "broken"])
@@ -426,15 +504,16 @@ def test_a_helper_that_was_only_slow_keeps_its_socket_and_clears_the_mark(rel):
     gate = rel.home / "gate3"
     os.mkfifo(gate)
     payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f"slow {gate}"}})
-    # Two clients at once give up on the same slow question.
+    # Two clients at once hit their budget on the same slow question.
     slow = [subprocess.Popen([PY, "-I", "-B", str(rel.launcher), "--fail-closed", "--budget", "1", rel.guard()],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=rel.env(), cwd=str(rel.root), text=True)
             for _ in range(2)]
     for proc in slow:
         out, _ = proc.communicate(payload, timeout=30)
         assert proc.returncode == 2 and "took too long" in out
-    # Whether or not they left a mark, a client's mark names this socket (the gate:
-    # 'a client gave up'); the helper's loop runs, so the mark goes and the socket stays.
+    assert not _mark(rel).exists()  # a slow guard does not mark the helper
+    # A client's mark names this socket (the gate: 'a client got no READY'); the helper's
+    # loop runs, so the mark goes and the socket stays.
     info = os.lstat(rel.sock)
     _mark(rel).write_text(f"{info.st_ino} {info.st_ctime_ns}")
     deadline = time.monotonic() + 20
@@ -478,66 +557,60 @@ def test_nothing_carries_over_between_questions_or_guards(rel):
     rel.ready()
     assert rel.ask("leave").returncode == 0
     seen = json.loads(rel.ask("see").stdout)
-    assert seen == {"shared": None, "env": False, "json": False, "name": "first"}
+    assert dict(seen, pid=None) == {"shared": None, "env": False, "json": False, "name": "first", "pid": None}
     rel.ask("leave", guard="one")
     other = json.loads(rel.ask("see", guard="two").stdout)
-    assert other == {"shared": None, "env": False, "json": False, "name": "second"}
+    assert dict(other, pid=None) == {"shared": None, "env": False, "json": False, "name": "second", "pid": None}
 
 
-# ---------------------------------------------------------------- 5. settings by name
+# ---------------------------------------------------------------- 5. settings and text encoding as the asking launcher has them
 
 
-def test_only_listed_settings_reach_the_guard(rel):
+def _from_helper(rel, command, flags=(), env=None, python=PY):
+    """Ask through the installed launcher in a fail-open row (no watchdog fork); the answer
+    and whether it came from the helper (the guard ran in another process)."""
+    proc = rel.popen(flags, env=env, python=python)
+    out, _ = proc.communicate(rel.payload(command), timeout=30)
+    pid = json.loads(out).get("pid") if out.startswith("{") else None
+    return out, pid is not None and pid != proc.pid
+
+
+def test_every_setting_reaches_the_guard(rel):
     rel.ask("x")
     rel.ready()
-    env = rel.env(UNLISTED_SETTING="1", NAMED_IN_COMMAND="2", GIT_DIR="/nowhere", CLAUDE_WORKER="1")
-    names = json.loads(rel.ask("env $NAMED_IN_COMMAND", env=env).stdout)
-    assert "UNLISTED_SETTING" not in names
-    assert {"HOME", "PATH", "NAMED_IN_COMMAND", "GIT_DIR", "CLAUDE_WORKER"} <= set(names)
+    env = rel.env(ANY_SETTING="1", GH_CONFIG_DIR="/nowhere", TZ="UTC", SSL_CERT_FILE="/nowhere")
+    today = Release(with_helper=False)
+    try:
+        want = json.loads(today.ask("env", (), env=dict(env, HOME=str(today.home))).stdout)
+    finally:
+        today.close()
+    got = json.loads(rel.ask("env", (), env=env).stdout)
+    assert got == want and set(env) <= set(got)
+    assert _from_helper(rel, "pid", env=env)[1]
 
 
-def _literal_env_reads(path):
-    tree = ast.parse(path.read_bytes(), str(path))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant) \
-                and isinstance(node.args[0].value, str):
-            func = node.func
-            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-            owner = func.value if isinstance(func, ast.Attribute) else None
-            owner_name = getattr(owner, "attr", getattr(owner, "id", ""))
-            if (name == "getenv") or (name in ("get", "pop", "setdefault") and owner_name == "environ"):
-                yield node.args[0].value
-        elif isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant) \
-                and isinstance(node.slice.value, str) and getattr(node.value, "attr", "") == "environ":
-            yield node.slice.value
-
-
-def _guard_sources():
-    for top in ("skills/golem-powers/git-guardian/hooks", "skills/golem-powers/tmp-block/hooks",
-                "skills/golem-powers/human-confirm-gate/hooks", "skills/golem-powers/m1-window-gate/hooks",
-                "skills/golem-powers/heredoc-guard/hooks", "skills/golem-powers/secret-read-guard/hooks",
-                "skills/golem-powers/_shared", "hooks/merge-gate.py", "hooks/daemon-gate-precheck.py"):
-        path = TREE / top
-        if path.is_file():
-            yield path
-            continue
-        for found in sorted(path.rglob("*.py")):
-            if "tests" not in found.relative_to(TREE).parts:
-                yield found
-
-
-def test_every_setting_a_guard_reads_is_on_the_list():
-    namespace = {}
-    source = LAUNCHER.read_text()
-    tree = ast.parse(source)
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in ("HELPER_ENV", "HELPER_ENV_PREFIXES"):
-            namespace[node.targets[0].id] = ast.literal_eval(node.value)
-    listed, prefixes = set(namespace["HELPER_ENV"]), tuple(namespace["HELPER_ENV_PREFIXES"])
-    missing = sorted({(name, str(path.relative_to(TREE))) for path in _guard_sources()
-                      for name in _literal_env_reads(path)
-                      if name not in listed and not name.startswith(prefixes) and name != "KEY"})
-    assert missing == []
+@pytest.mark.parametrize("starter,asker", [
+    ("en_US.UTF-8", "en_US.ISO8859-1"), ("en_US.ISO8859-1", "en_US.UTF-8"),
+    ("en_US.UTF-8", "C"), ("C", "en_US.UTF-8"),
+])
+def test_text_encoding_is_the_asking_launchers(rel, starter, asker):
+    """Two launchers with a different LANG get today's text encoding, also when the other
+    one started the helper. (LANG=C turns on Python's UTF-8 mode, which has its own helper.)"""
+    utf8 = {"C": 1}.get
+    command = "text caf\u00e9"
+    today = Release(with_helper=False)
+    try:
+        want = json.loads(today.ask(command, (), env=today.env(LANG=asker)).stdout)
+    finally:
+        today.close()
+    rel.ask("x", (), env=rel.env(LANG=starter))
+    rel.ready(sock=rel.folder / rel.key(utf8=utf8(starter, 0)))
+    rel.ask("x", (), env=rel.env(LANG=asker))
+    rel.ready(sock=rel.folder / rel.key(utf8=utf8(asker, 0)))
+    out, helped = _from_helper(rel, command, env=rel.env(LANG=asker))
+    assert helped
+    got = json.loads(out)
+    assert {k: v for k, v in got.items() if k != "pid"} == {k: v for k, v in want.items() if k != "pid"}
 
 
 # ---------------------------------------------------------------- 6. one helper per release
@@ -550,15 +623,15 @@ def test_helper_answers_only_for_its_own_release(rel):
     try:
         # A question about another release's guard, sent to this release's socket.
         other_target = other.guard()
-        request = marshal.dumps((1, {
-            "launcher": str(rel.launcher), "launcher_argv": ["--fail-closed", other_target],
-            "argv": [other_target], "fail_closed": True, "client": False, "wait": 2.0,
-            "cwd": str(rel.root), "umask": 0o22, "env": {}, "stdin": b'{"tool_input":{"command":"pid"}}'}))
         with socket.socket(socket.AF_UNIX) as conn:
             conn.connect(str(rel.sock))
-            conn.sendall(len(request).to_bytes(4, "big") + request)
-            conn.shutdown(socket.SHUT_WR)
-            assert conn.recv(100) == b""
+            conn.sendall(_frame(_request(rel, other_target, "pid")))
+            assert conn.recv(100) == b""  # no READY: ended unasked
+        # The same question about its own guard gets READY (the control).
+        with socket.socket(socket.AF_UNIX) as conn:
+            conn.connect(str(rel.sock))
+            conn.sendall(_frame(_request(rel, rel.guard(), "pid")))
+            assert conn.recv(1) == b"R"
         assert other.key() != rel.key()
     finally:
         other.close()
@@ -681,3 +754,484 @@ def test_memory_after_200_questions_and_nothing_left_behind(rel):
     assert end - start < 4096
     children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
     assert children == []
+
+
+# ---------------------------------------------------------------- 10. the time limit starts first
+
+
+def _live_children(pid):
+    """Children of `pid` that are not zombies (a reaped question fork is gone for good)."""
+    kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    if not kids:
+        return []
+    states = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(kids)], capture_output=True, text=True).stdout
+    return [line.split()[0] for line in states.splitlines() if line.split() and not line.split()[1].startswith("Z")]
+
+
+def _settled(helper, pids=(), timeout=20):
+    """Bounded wait for: no live child of the helper, and none of `pids` alive."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _live_children(helper) and not any(_running(p) for p in pids):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _running(pid):
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(state) and not state.startswith("Z")
+
+
+def _wait_for(condition, timeout=20):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.01)
+    raise AssertionError("condition never held")
+
+
+def _runner_pids(rel):
+    return [int(line.split()[1]) for line in rel.runs()]
+
+
+def test_stdin_that_never_ends_is_refused_at_the_budget(rel):
+    rel.ask("x")
+    rel.ready()
+    proc = rel.popen(("--fail-closed", "--budget", "1"))
+    start = time.monotonic()
+    proc.stdin.write(rel.payload("pid"))
+    proc.stdin.flush()  # never closed: no end of input
+    try:
+        code = proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        code = None
+    took = time.monotonic() - start
+    out = proc.stdout.read()
+    for stream in (proc.stdin, proc.stdout, proc.stderr):
+        stream.close()
+    assert code == 2 and "took too long" in out, (code, out)
+    assert took < 1.0 + 1.0
+
+
+@pytest.mark.parametrize("share", [0.6, 0.85])
+def test_a_guard_that_needs_most_of_its_budget_answers_as_today_and_runs_once(rel, share):
+    budget = 2.0
+    rel.ask("x")
+    rel.ready()
+    today = Release(with_helper=False)
+    try:
+        results = []
+        for side in (today, rel):
+            latch = side.home / "latch"
+            proc = side.popen(("--fail-closed", "--budget", str(budget)))
+            started = time.monotonic()
+            proc.stdin.write(side.payload(f"count latch {latch}"))
+            proc.stdin.close()
+            _wait_for(lambda: side.runs())  # the guard started
+            # The stimulus: the guard may finish once `share` of the budget has passed.
+            time.sleep(max(0.0, started + share * budget - time.monotonic()))
+            latch.write_text("")
+            out = proc.stdout.read()
+            results.append((proc.wait(30), out, len(side.runs())))
+            proc.stdout.close()
+            proc.stderr.close()
+    finally:
+        today.close()
+    assert results[0] == (0, "{}\n", 1), results  # today: allowed, one run
+    assert results[1] == results[0]
+
+
+def test_a_slow_guard_leaves_no_process_and_no_mark(rel):
+    rel.ask("x")
+    helper = rel.ready()
+    gate = rel.home / "gate"
+    os.mkfifo(gate)
+    done = rel.ask(f"count gate {gate}", ("--fail-closed", "--budget", "1"))
+    assert done.returncode == 2 and "took too long" in done.stdout
+    assert _settled(helper, _runner_pids(rel))  # stopped at once; the gate never opened
+    assert [line for line in rel.ledger if line.startswith("done")] == []
+    assert not _mark(rel).exists()
+    assert _from_helper(rel, "pid")[1]  # the next question still goes to the helper
+
+
+# ---------------------------------------------------------------- 11. every place where either side can stop
+
+
+def _client(rel, command):
+    conn = socket.socket(socket.AF_UNIX)
+    conn.connect(str(rel.sock))
+    conn.sendall(_frame(_request(rel, rel.guard(), command)))
+    return conn
+
+
+@pytest.mark.parametrize("point", ["before-ready", "between-ready-and-go", "right-after-go", "during-guard",
+                                   "after-guard-before-answer"])
+def test_the_launcher_stops_at(rel, point):
+    """The test is the launcher here, against the real helper: it goes away at `point`."""
+    rel.ask("x")
+    helper = rel.ready()
+    gate = rel.home / "gate"
+    os.mkfifo(gate)
+    conn = _client(rel, f"count gate {gate}" if point == "during-guard" else "count")
+    try:
+        if point != "before-ready":
+            assert conn.recv(1) == b"R"
+        if point in ("right-after-go", "during-guard", "after-guard-before-answer"):
+            conn.sendall(b"G")
+        if point == "during-guard":
+            _wait_for(lambda: rel.runs())
+        if point == "after-guard-before-answer":
+            _wait_for(lambda: any(line.startswith("done") for line in rel.ledger))
+    finally:
+        conn.close()
+    assert _settled(helper, [p for p in _runner_pids(rel)])  # the gate is never opened
+    runs, done = len(rel.runs()), sum(line.startswith("done") for line in rel.ledger)
+    want = {"before-ready": (0, 0), "between-ready-and-go": (0, 0), "during-guard": (1, 0),
+            "after-guard-before-answer": (1, 1)}.get(point)
+    if want is None:  # right after GO: the guard may have started before the helper saw the close
+        assert runs <= 1 and done == runs
+    else:
+        assert (runs, done) == want
+
+
+@pytest.mark.parametrize("how", ["watchdog", "harness"])
+def test_a_launcher_that_goes_away_stops_its_guard_at_once(rel, how):
+    rel.ask("x")
+    helper = rel.ready()
+    gate = rel.home / "gate"
+    os.mkfifo(gate)
+    proc = rel.popen(("--fail-closed", "--budget", "1") if how == "watchdog" else ("--fail-closed",))
+    proc.stdin.write(rel.payload(f"count gate {gate}"))
+    proc.stdin.close()
+    _wait_for(lambda: rel.runs())
+    if how == "harness":
+        proc.kill()  # a harness timeout ends the launcher itself
+    code = proc.wait(30)
+    out = proc.stdout.read()
+    proc.stdout.close()
+    proc.stderr.close()
+    assert _settled(helper, _runner_pids(rel))  # without the gate ever opening
+    assert len(rel.runs()) == 1 and not any(line.startswith("done") for line in rel.ledger)
+    if how == "watchdog":
+        assert code == 2 and "took too long" in out
+    else:
+        assert code == -signal.SIGKILL
+
+
+@pytest.mark.parametrize("mode,flags,code,marked", [
+    ("dead-halfway", ("--fail-closed", "--budget", "2"), 0, False),  # ended before READY: runs here
+    ("wrong-version", ("--fail-closed", "--budget", "2"), 0, False),
+    ("hung", ("--fail-closed", "--budget", "2"), 0, True),  # no READY in time: marks, runs here
+    ("go-close", ("--fail-closed", "--budget", "2"), 2, True),  # had GO, no answer: died, never here
+    ("go-garbage", ("--fail-closed", "--budget", "2"), 2, True),
+    ("go-close", (), 0, True),  # a fail-open row lets a died guard through, as today for a crash
+])
+def test_the_helper_stops_at(rel, mode, flags, code, marked):
+    """A test-owned server is the helper here, against the real launcher."""
+    fake = FakeServer(rel.sock, mode)
+    lock = _hold_lock(rel)
+    try:
+        done = rel.ask("count", flags)
+    finally:
+        fake.close()
+        os.close(lock)
+    assert fake.served.is_set()
+    here = len(rel.runs())  # the fake runs nothing, so every run was in the launcher
+    assert (done.returncode, here, _mark(rel).exists()) == (code, 0 if mode.startswith("go-") else 1, marked)
+    if mode.startswith("go-") and flags:
+        assert json.loads(done.stdout)["reason"] == "Blocked: a golems safety check couldn't run. " \
+                                                    "Ask the lead to reinstall the hooks."
+    if mode.startswith("go-") and not flags:
+        assert done.stdout == "" and "the guard helper ended without an answer" in done.stderr
+    if mode.startswith("go-"):
+        assert fake.go == b"G"
+
+
+def test_the_helper_stops_between_ready_and_go(rel):
+    """READY, then the server goes before reading GO. Either the launcher's GO fails (the
+    helper never had it: it runs the guard here) or it lands first (no answer: it denies)."""
+    fake = FakeServer(rel.sock, "ready-close")
+    lock = _hold_lock(rel)
+    try:
+        done = rel.ask("count", ("--fail-closed", "--budget", "2"))
+    finally:
+        fake.close()
+        os.close(lock)
+    here = len(rel.runs())
+    print("ready-close outcome:", "GO failed, ran here" if here else "GO landed, denied")
+    assert here <= 1 and done.returncode == (0 if here else 2)
+    assert _mark(rel).exists()
+
+
+@pytest.mark.parametrize("how", ["killed", "stopped", "after-the-guard"])
+def test_the_real_helper_stops_during_or_after_the_guard(rel, how):
+    """The helper's question fork dies while the guard runs (SIGKILL: the guard runs on to
+    its own end, once; SIGTERM: it stops the guard first) or after the guard ran."""
+    rel.ask("x")
+    helper = rel.ready()
+    gate = rel.home / "gate"
+    os.mkfifo(gate)
+    proc = rel.popen(("--fail-closed", "--budget", "9"))
+    proc.stdin.write(rel.payload("count kill-parent" if how == "after-the-guard" else f"count gate {gate}"))
+    proc.stdin.close()
+    _wait_for(lambda: rel.runs())
+    runner, fork = (int(x) for x in rel.runs()[0].split()[1:3])
+    if how != "after-the-guard":
+        os.kill(fork, signal.SIGKILL if how == "killed" else signal.SIGTERM)
+    code = proc.wait(30)
+    out = proc.stdout.read()
+    proc.stdout.close()
+    proc.stderr.close()
+    assert code == 2 and "couldn't run" in out  # after GO the guard never runs a second time
+    if how == "killed":  # nobody is left to stop it: it ends by itself once past the gate
+        with open(gate, "w"):
+            pass
+    assert _settled(helper, [runner, fork])
+    assert len(rel.runs()) == 1
+    assert sum(line.startswith("done") for line in rel.ledger) == (0 if how == "stopped" else 1)
+    assert _mark(rel).exists()
+
+
+# ---------------------------------------------------------------- 11b. real guards with a slow gh
+
+
+class RealRelease(Release):
+    """A release folder holding copies of real guard folders (and the two fake guards)."""
+
+    def __init__(self, parts):
+        super().__init__()
+        for part in parts:
+            shutil.copytree(TREE / part, self.root / part, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "tests"))
+
+    def ask_real(self, target, flags, event, env, cwd):
+        argv = [PY, "-I", "-B", str(self.launcher), *flags, str(self.root / target)]
+        return subprocess.run(argv, input=json.dumps(event), capture_output=True, text=True, env=env,
+                              cwd=str(cwd), timeout=60)
+
+
+SLOW_GH = r'''#!{python}
+import json, sys, time
+with open({calls!r}, "a") as log:
+    log.write(" ".join(sys.argv[1:3]) + "\n")
+time.sleep({delay})
+if sys.argv[1:3] == ["repo", "view"]:
+    print(json.dumps({{"defaultBranchRef": {{"name": "main"}}}}))
+else:
+    print(json.dumps({pr!r}))
+'''
+
+
+@pytest.fixture
+def confirm():
+    """human-confirm-gate's own token set-up (as its tests build it), in a release copy whose
+    gh is a slow stand-in: a signed lead token for one force-with-lease push."""
+    if not callable(getattr(os, "chflags", None)):
+        pytest.skip("the confirmation anchor needs macOS immutable flags")
+    hc = "skills/golem-powers/human-confirm-gate"
+    rel = RealRelease([hc + "/hooks", "skills/golem-powers/_shared"])
+    home = rel.home
+    sha = "a" * 40
+    pr = {"number": 1, "state": "OPEN", "mergedAt": None, "headRefName": "topic", "isCrossRepository": False,
+          "headRefOid": sha}
+    calls = home / "gh-calls"
+    gh = home / "gh"
+    gh.write_text(SLOW_GH.format(python=sys.executable, calls=str(calls), delay=1.2, pr=pr))
+    gh.chmod(0o700)
+    tokens = rel.root / hc / "hooks" / "tokens.py"
+    source = tokens.read_text()
+    start = source.index("GH_CANDIDATES = ")
+    tokens.write_text(source[:start] + f"GH_CANDIDATES = ({str(gh)!r},)\n" + source[source.index("\n\n", start):])
+    store = home / ".config/golems/human-confirm"
+    store.mkdir(parents=True, mode=0o700)
+    policy = store.parent / "human-confirm-anchor/allowed_signers"
+    policy.parent.mkdir(mode=0o700)
+    keys = {}
+    for kind in ("human", "lead"):
+        keys[kind] = home / f"{kind}-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keys[kind])], check=True)
+    policy.write_text("".join(f"{kind} " + keys[kind].with_suffix(".pub").read_text() for kind in ("human", "lead")))
+    policy.chmod(0o600)
+    import hashlib
+    fingerprint = hashlib.sha256(policy.read_bytes()).hexdigest()
+    for path in (policy, policy.parent):
+        os.chflags(path, stat.UF_IMMUTABLE)
+    (rel.root / hc / "anchor.pins").write_text("# fixture\n" + fingerprint + "  fixture-host\n")
+    git = ["git", "-C", str(rel.root)]
+    subprocess.run(["git", "init", "-q", str(rel.root)], check=True)
+    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(git + ["-c", "user.name=F", "-c", "user.email=f@example.com", "commit", "-q", "-m", "pin"],
+                   check=True)
+    repo = home / "repo"
+    subprocess.run(["git", "init", "-q", "-b", "topic", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:o/r.git"], check=True)
+    command = f"git push --force-with-lease=refs/heads/topic:{sha} origin HEAD:refs/heads/topic"
+    hooks = rel.root / hc / "hooks"
+    ops = json.loads(subprocess.run(
+        [PY, "-I", "-c", "import json, sys; sys.path[:0] = sys.argv[1:3]; from commands import operations; "
+                         "print(json.dumps(operations(sys.argv[3], sys.argv[4])))",
+         str(hooks), str(rel.root / "skills/golem-powers/_shared"), command, str(repo)],
+        capture_output=True, text=True, check=True, env={"PATH": "/usr/bin:/bin", "HOME": str(home)}).stdout)
+    collab = home / "Gits/golems/docs.local/lead-tokens/fixture.md"
+    collab.parent.mkdir(parents=True)
+    now = time.time()
+    token = dict(version=1, kind="lead", nonce="b" * 32, issued_at=now, expires_at=now + 120,
+                 command_sha256=hashlib.sha256((str(repo) + "\0" + command).encode()).hexdigest(),
+                 operations=ops, session_id="worker", collab=str(collab))
+    path = store / (token["nonce"] + ".json")
+    path.write_text(json.dumps(token, sort_keys=True))
+    path.chmod(0o600)
+    subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(keys["lead"]), "-n", "golems-confirm", str(path)],
+                   check=True)
+    collab.write_text("GOLEMS_CONFIRM " + json.dumps(token, sort_keys=True, separators=(",", ":")) + "\n")
+    rel.confirm = {"repo": repo, "command": command, "calls": calls, "store": store, "token": path,
+                   "target": hc + "/hooks/human-confirm-pretooluse.py",
+                   "env": rel.env(SSH_AUTH_SOCK=str(home / "no-agent.sock"))}
+    yield rel
+    for path in (policy.parent, policy):
+        os.chflags(path, 0)
+    rel.close()
+
+
+def test_real_human_confirm_with_a_slow_gh_allows_a_confirmed_push_and_spends_it_once(confirm):
+    c = confirm.confirm
+    event = {"tool_name": "Bash", "cwd": str(c["repo"]), "session_id": "worker",
+             "hook_event_name": "PreToolUse", "tool_input": {"command": "true"}}
+    flags = ("--fail-closed", "--client", "--budget", "9")  # the manifest row
+    confirm.ask_real(c["target"], flags, event, c["env"], c["repo"])  # starts the helper
+    confirm.ready()
+    done = confirm.ask_real(c["target"], flags, dict(event, tool_input={"command": c["command"]}), c["env"], c["repo"])
+    assert (done.returncode, done.stdout, done.stderr) == (0, "{}", ""), done  # allowed
+    assert c["calls"].read_text().splitlines() == ["repo view", "pr view"]  # each gh read once
+    assert not c["token"].exists() and len(list(c["store"].glob("*.spent"))) == 1
+    again = confirm.ask_real(c["target"], flags, dict(event, tool_input={"command": c["command"]}), c["env"], c["repo"])
+    assert again.returncode == 2  # spent: the same push needs a new confirmation
+
+
+def test_real_merge_gate_with_a_slow_gh_calls_each_once_and_others_keep_the_helper():
+    from test_merge_gate import FAKE_PREFLIGHT, HEAD, Fixture
+    rel = RealRelease(["hooks", "skills/golem-powers/_shared", "skills/golem-powers/human-confirm-gate/hooks"])
+    fx = Fixture()
+    try:
+        fx.home = rel.home  # short, so the helper's socket path fits
+        installed = rel.home / ".golems" / "current" / "scripts" / "merge-preflight"
+        installed.parent.mkdir(parents=True)
+        installed.write_text(FAKE_PREFLIGHT.replace("{python}", sys.executable))
+        installed.chmod(0o755)
+        fx.state["default_delay"] = 1.5  # a slow repository endpoint
+        fx.preflight["sleep"] = 1.5
+        env = dict(fx.env(), LANG="en_US.UTF-8")
+        event = {"session_id": "t", "hook_event_name": "PreToolUse", "cwd": str(fx.work), "tool_name": "Bash",
+                 "tool_input": {"command": "git status"}}
+        flags = ("--fail-closed", "--client", "--budget", "44")  # the manifest row
+        rel.ask_real("hooks/merge-gate.py", flags, event, env, fx.work)  # starts the helper
+        rel.ready()
+        argv = [PY, "-I", "-B", str(rel.launcher), *flags, str(rel.root / "hooks/merge-gate.py")]
+        merge = dict(event, tool_input={"command": f"gh pr merge 5 --merge --match-head-commit {HEAD}"})
+        started = time.monotonic()
+        proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, cwd=str(fx.work))
+        proc.stdin.write(json.dumps(merge))
+        proc.stdin.close()
+        # Past the point where an earlier version gave up on the helper (2 s), and still running:
+        _wait_for(lambda: time.monotonic() - started > 2.3 and fx.gh_calls())
+        assert proc.poll() is None
+        out, helped = _from_helper(rel, "pid")  # another guard meanwhile
+        assert helped and proc.poll() is None
+        out, err = proc.stdout.read(), proc.stderr.read()
+        proc.stdout.close()
+        proc.stderr.close()
+        assert (proc.wait(60), out, err) == (0, "{}", "")  # allowed
+        print("merge-gate took %.2f s; gh calls: %s" % (time.monotonic() - started, fx.gh_calls()))
+        calls = [" ".join(c["argv"]) for c in fx.gh_calls()]
+        assert calls and len(calls) == len(set(calls)), calls  # each gh call once
+        assert len(fx.preflight_calls()) == 1
+    finally:
+        fx.tmp.cleanup()
+        rel.close()
+
+
+# ---------------------------------------------------------------- 12. interpreter, kept bytes, start backoff
+
+
+@pytest.mark.parametrize("name", ["shared.py", "probe.py"])
+def test_an_edit_that_keeps_size_and_time_is_still_seen(rel, name):
+    rel.ask("x")
+    pid = rel.ready()
+    path = Path(rel.guard()).parent / name
+    before = os.stat(path)
+    old, new = ("'first'", "'fir5t'") if name == "shared.py" else ('"shared": shared.LEFT', '"shared": shared.NAME')
+    text = path.read_bytes()
+    edited = text.replace(old.encode(), new.encode())
+    assert len(edited) == len(text) and edited != text
+    with open(path, "r+b") as handle:  # in place: same inode
+        handle.write(edited)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(path)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
+    out, helped = _from_helper(rel, "see")
+    assert helped and helper_pid(rel.sock) == pid  # the helper did not notice; its byte check did
+    seen = json.loads(out)
+    assert (seen["name"], seen["shared"]) == (("fir5t", None) if name == "shared.py" else ("first", "first"))
+
+
+def _other_interpreter():
+    """Another installed interpreter of the same kind beside this one, or None."""
+    mine = os.path.realpath(sys.executable)
+    base = os.path.dirname(os.path.realpath(sys.base_prefix))
+    try:
+        entries = sorted(os.listdir(base))
+    except OSError:
+        return None
+    for entry in entries:
+        candidate = os.path.join(base, entry, "bin", "python3")
+        if os.path.isfile(candidate) and os.path.realpath(candidate) != mine:
+            version = subprocess.run([candidate, "-I", "-c", "import sys; print(sys.version_info[:2])"],
+                                     capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+            if version.returncode == 0 and version.stdout.strip() != str(sys.version_info[:2]):
+                return os.path.realpath(candidate)
+    return None
+
+
+def test_a_changed_interpreter_ends_the_helper(rel):
+    other = _other_interpreter()
+    if other is None:
+        pytest.skip("needs a second interpreter of another version")
+    link = rel.home / "py"
+    os.symlink(os.path.realpath(sys.executable), link)
+    rel.ask("x", (), python=str(link))
+    pid = rel.ready(sock=rel.folder / rel.key(interpreter=str(link)))
+    out, helped = _from_helper(rel, "version", python=str(link))
+    assert helped and json.loads(out)["version"][:2] == list(sys.version_info[:2])
+    swap = rel.home / "py-new"
+    os.symlink(other, swap)
+    os.replace(swap, link)  # an upgrade behind a stable path
+    out, helped = _from_helper(rel, "version", python=str(link))
+    assert json.loads(out)["version"][:2] != list(sys.version_info[:2]) and not helped
+    assert wait_gone(pid)
+
+
+def _quiet(rel, timeout=20):
+    """Bounded wait until no process names this release (a start in progress names it)."""
+    _wait_for(lambda: not subprocess.run(["pgrep", "-f", str(rel.root)], capture_output=True,
+                                         text=True).stdout.split(), timeout)
+
+
+def test_a_helper_that_cannot_start_is_not_started_on_every_question(rel):
+    starts = rel.home / "starts"
+    stub = rel.root / "scripts" / "hooks" / "guard-helper.py"
+    stub.write_text(f"with open({str(starts)!r}, 'a') as out:\n    out.write('start\\n')\nraise SystemExit(1)\n")
+    for _ in range(3):
+        assert rel.ask("deny").returncode == 2
+    _quiet(rel)  # every start that began has written its line
+    assert starts.read_text().splitlines() == ["start"]
+    stamp = Path(str(rel.sock) + ".start")
+    long_ago = time.time() - 11
+    os.utime(stamp, (long_ago, long_ago))  # ten seconds later, one more try
+    assert rel.ask("deny").returncode == 2
+    _quiet(rel)
+    assert starts.read_text().splitlines() == ["start", "start"]

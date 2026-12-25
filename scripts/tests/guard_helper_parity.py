@@ -3,10 +3,11 @@
     python3 -I scripts/tests/guard_helper_parity.py [--old-launcher <file>] [--limit N]
 
 For every command case the guards' own tests hold (guard_helper_cases.py), every Claude
-client Bash row runs twice with the same payload, home folder and working folder:
+client Bash row runs twice with the same payload, settings, home folder and working folder:
   old - the launcher given by --old-launcher (default: fail-open.py at origin/master);
-  new - this tree's launcher, asked through its _ask_helper, which must get the helper's
-        answer (an inline fallback counts as a failure here, not as a pass).
+  new - this tree's installed launcher copy, run whole through its main() and finish(), as
+        the hook row runs it (watchdog fork included). A trace around _ask_helper records
+        where each answer came from: the helper, or today's path and why.
 Exit code, stdout and stderr must be equal. Prints the counts. Throwaway home folder.
 """
 
@@ -33,24 +34,24 @@ ROWS = [
     ("merge-gate", ["--fail-closed", "--client", "--budget", "44"], "hooks/merge-gate.py", []),
 ]
 
+# The launcher's own main() and finish(), unchanged; only _ask_helper is wrapped, to write
+# one trace line ("helper", "died" or "miss <reason>") in the process that asked.
 ASK = r'''
 import importlib.util, sys
-launcher, argv = sys.argv[1], sys.argv[2:]
+trace, launcher, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 sys.argv = [launcher] + argv
 spec = importlib.util.spec_from_file_location("golems_fail_open", launcher)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-args, fail_closed, client = list(argv), False, False
-if args[:1] == ["--fail-closed"]:
-    fail_closed, args = True, args[1:]
-    if args[:1] == ["--client"]:
-        client, args = True, args[1:]
-    budget, args = module._budget(args)
-answer = module._ask_helper(argv, args, fail_closed, client, 30.0)
-if answer is None:
-    sys.stderr.write("NO-HELPER-ANSWER " + str(module.MISS))
-    sys.exit(99)
-sys.stdout.buffer.write(answer[1]); sys.stderr.buffer.write(answer[2]); sys.exit(answer[0])
+ask = module._ask_helper
+def traced(*args, **kwargs):
+    answer = ask(*args, **kwargs)
+    kind = "died" if answer is module.DIED else "miss %s" % module.MISS if answer is None else "helper"
+    with open(trace, "a") as out:
+        out.write(kind + "\n")
+    return answer
+module._ask_helper = traced
+module.finish(module.main)
 '''
 
 
@@ -80,8 +81,8 @@ class Parity:
         probe = self.payload("true")
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
-            done = self._new(ROWS[4], probe)
-            if done.returncode != 99:
+            _, source = self._new(ROWS[4], probe)
+            if source == "helper":
                 return
             time.sleep(0.05)
         raise RuntimeError("helper never answered")
@@ -96,37 +97,45 @@ class Parity:
         return subprocess.run(argv, input=payload.encode(), capture_output=True, env=self.env, cwd=self.tree, timeout=120)
 
     def _new(self, row, payload):
+        """The installed launcher's answer through main(), and where it came from."""
         _, flags, path, tail = row
-        argv = [sys.executable, "-I", "-B", self.ask_script, self.launcher, *flags, os.path.join(self.tree, path), *tail]
-        return subprocess.run(argv, input=payload.encode(), capture_output=True, env=self.env, cwd=self.tree, timeout=120)
+        handle, trace = tempfile.mkstemp(prefix="gt-", dir=self.scratch)
+        os.close(handle)
+        try:
+            argv = [sys.executable, "-I", "-B", self.ask_script, trace, self.launcher, *flags,
+                    os.path.join(self.tree, path), *tail]
+            done = subprocess.run(argv, input=payload.encode(), capture_output=True, env=self.env, cwd=self.tree,
+                                  timeout=120)
+            with open(trace) as handle:
+                lines = handle.read().split("\n")
+        finally:
+            os.unlink(trace)
+        return done, lines[0] if len(lines) == 2 else "trace:%r" % lines
 
     def run(self, cases, workers=4):
         if self.helper is None:
             self._start()
-        report = {"cases": len(cases), "questions": 0, "helper_answers": 0, "fallbacks": 0, "reasons": {},
-                  "fallback_cases": [], "differ": []}
+        report = {"cases": len(cases), "questions": 0, "helper_answers": 0, "fallbacks": 0, "died": 0,
+                  "reasons": {}, "fallback_cases": [], "differ": []}
 
         def one(command):
             payload = self.payload(command)
             rows = []
             for row in ROWS:
-                old, new = self._old(row, payload), self._new(row, payload)
-                rows.append((row[0], old, new))
+                old, (new, source) = self._old(row, payload), self._new(row, payload)
+                rows.append((row[0], old, new, source))
             return command, rows
 
         with ThreadPoolExecutor(workers) as pool:
             for command, rows in pool.map(one, cases):
-                for name, old, new in rows:
+                for name, old, new, source in rows:
                     report["questions"] += 1
-                    if new.returncode == 99 and new.stderr.startswith(b"NO-HELPER-ANSWER"):
-                        report["fallbacks"] += 1  # today's path would answer; not a helper answer
-                        reason = new.stderr[len(b"NO-HELPER-ANSWER "):].decode("utf-8", "replace")
-                        report["reasons"][reason] = report["reasons"].get(reason, 0) + 1
-                        report["fallback_cases"].append({"guard": name, "reason": reason, "command": command[:200],
-                                                         "old": [old.returncode, old.stdout[:300].decode("utf-8", "replace"),
-                                                                 old.stderr[:300].decode("utf-8", "replace")]})
-                        continue
-                    report["helper_answers"] += 1
+                    if source == "helper":
+                        report["helper_answers"] += 1
+                    else:  # today's path answered (still compared below), or the guard died
+                        report["died" if source == "died" else "fallbacks"] += 1
+                        report["reasons"][source] = report["reasons"].get(source, 0) + 1
+                        report["fallback_cases"].append({"guard": name, "reason": source, "command": command[:200]})
                     if (old.returncode, old.stdout, old.stderr) != (new.returncode, new.stdout, new.stderr):
                         report["differ"].append({"guard": name, "command": command[:200],
                                                  "old": [old.returncode, old.stdout[:300].decode("utf-8", "replace"),
@@ -169,8 +178,9 @@ def main(argv):
     for item in report["differ"][:20] + report["fallback_cases"][:20]:
         print(json.dumps(item))
     # A fallback is today's path answering, never a wrong answer; more than 1% means the
-    # helper path was not really measured.
-    return 0 if not report["differ"] and report["fallbacks"] * 100 <= report["questions"] else 1
+    # helper path was not really measured. A died guard is a failure here.
+    return 0 if (not report["differ"] and not report["died"]
+                 and report["fallbacks"] * 100 <= report["questions"]) else 1
 
 
 if __name__ == "__main__":
