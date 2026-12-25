@@ -256,6 +256,7 @@ jobs:
                    ./scripts/tests/release-gate.test.mjs \
                    ./scripts/tests/ratchet-table.test.mjs \
                    ./scripts/tests/ratchet-run-rows.test.mjs \
+                   ./scripts/tests/ratchet-python-env.test.mjs \
                    ./scripts/tests/ratchet-check-comment.test.mjs \
                    ./scripts/tests/ratchet-mac.test.mjs \
                    ./scripts/tests/hc-probe.test.mjs \
