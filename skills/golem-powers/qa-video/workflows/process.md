@@ -4,6 +4,8 @@ Before media work, route named model/subagent requests through [SKILL.md](../SKI
 
 **qa** keeps the dense action pipeline below. **debrief / review / gems** normally uses TRANSCRIPT-FIRST: ≤12 transcript questions/claims/numbers/referenced-slide moments, at least a start and midpoint frame per cue window (containing transcript segment plus preceding three; use all available at the start), ≤24 initial stills total. Count frames and reader waves within the same budget; check decoded PTS inside each window and refine or mark NOT DETERMINED. No blanket 30s coverage and no scene sweep unless narration references visuals. Default debrief budget is max(600, 24 × video minutes) seconds wall-clock; explicit --budget-seconds overrides it. Preserve/read debrief.md whenever transcript.srt exists, including BUDGET_EXCEEDED/PARTIAL; missing visual reads stay NOT DETERMINED. For these modes use `scripts/debrief.py VIDEO --workdir FRESH_DIR --mode debrief` through run-step.sh. By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` so the judge hands the stills to its gatherers (it never reads them to plan); do not use --presort in any mode; hand off attachments through T3. Then read the full SRT, debrief.md and the gatherer text, and spot-check ≤2 stills behind each visual claim you keep, for the final synthesis. Skip QA phases 3–5. Never infer visual coverage for unsampled parts of the video. The judge writes root progress.txt at every phase and gatherer text lands in visual/; on delay questions read progress.txt. For manual qa steps, rewrite root progress.txt on every phase transition too.
 
+For debrief/review of an online source, first check [gems.md § Already recorded?](gems.md#already-recorded).
+
 For debrief/review/gems cues with small target text, follow the [Small-text crop rule](gems.md#small-text-crop-rule): read crops of both bracketed frames within the same deadline.
 
 For full-pass/full-coverage/rigorous/exhaustive asks, visual-reference/catalog goals, or a silent
@@ -147,8 +149,8 @@ Decision #2), then:
 ```bash
 SCRIPTS="<qa-video skill dir>/scripts"
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" "scene${SUFFIX}" -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-# Poll logs/scene${SUFFIX}.exit; require 0, then append its TSV:
-cat "$WORKDIR/logs/scene${SUFFIX}.log" >> "$WORKDIR/cues.tsv"
+# Poll logs/scene${SUFFIX}.exit; require 0, then append its TSV, naming the run folder and suffix literally:
+cat <workdir>/logs/scene<suffix>.log >> <workdir>/cues.tsv
 if [ "$WORKDIR" != "$MEDIADIR" ]; then cp "$WORKDIR/cues.tsv" "$MEDIADIR/cues.tsv"; fi
 python3 "$SCRIPTS/must-read.py" plan "$MEDIADIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$MEDIADIR"

@@ -444,8 +444,8 @@ bash "$SCRIPTS/run-step.sh" "$WORKDIR" extract -- bash "$SCRIPTS/extract.sh" "$V
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" coverage -- bash "$SCRIPTS/coverage.sh" "$VIDEO" "$WORKDIR"
 # Wait for coverage.exit=0. Read SRT; write chosen transcript hotspots to cues.tsv, then add scene cues.
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" scene -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-# After logs/scene.exit exists and is 0, append the scene TSV output:
-cat "$WORKDIR/logs/scene.log" >> "$WORKDIR/cues.tsv"
+# After logs/scene.exit exists and is 0, append the scene TSV output, naming the run folder literally:
+cat <workdir>/logs/scene.log >> <workdir>/cues.tsv
 python3 "$SCRIPTS/must-read.py" plan "$WORKDIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$WORKDIR"
 python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"
