@@ -22,6 +22,8 @@ import stat
 import time
 from collections import defaultdict, deque
 
+from plain_python import plain_python
+from python_division import division_offsets
 from secret_paths import canon as _canon
 from secret_write import Refusal, shown_text
 
@@ -325,6 +327,8 @@ class Context:
         self.alias_dirs = set()
         self.generated_docs = defaultdict(list)
         self.heredocs = {}
+        # The top-level command's Python, when it has the plain shape.
+        self.plain_python = None
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
@@ -1085,6 +1089,7 @@ def _private_code_reason(ctx, text, cwds):
     if s.private_exempt or not s.private_dirs:
         return None
     js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
+    code = text
     text = _without_own_transcript(ctx, str(text))
     joined = s.private_joined.search(text) if s.private_joined else None
     if joined:
@@ -1097,7 +1102,8 @@ def _private_code_reason(ctx, text, cwds):
             continue  # JSDoc `/** text */`; the comment's text and string literals are still judged
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
-            if reason:
+            # Offsets hold only while the text is the code as written.
+            if reason and not (text == code and _divides_numbers(ctx, code, match.start(), token)):
                 return reason
     # String literals resolve against the shell's folder, as the code would.
     for kind, value, _ in _code_tokens(text):
@@ -1205,7 +1211,7 @@ def _module_files(name):
     return [base + ".py", base + "/__main__.py"]
 
 
-def _named_script_texts(ctx, cmd, args, cwds):
+def _named_script_texts(ctx, cmd, args, cwds, plain=None):
     """The text of the script an interpreter runs by name (`python3 script.py`,
     `python3 -E script.py`, `python3 -m script` for a local module file,
     `bun run x.js`, `deno run --allow-read x.ts`): read once, read-only, at most
@@ -1230,7 +1236,8 @@ def _named_script_texts(ctx, cmd, args, cwds):
         except OSError:
             continue
         if len(data) <= SCRIPT_CAP:
-            texts.append(_inline(data.decode("utf-8", errors="replace"), cmd))
+            text = data.decode("utf-8", errors="replace")
+            texts.append(_inline(text, cmd, text if plain and plain.script else None))
     return texts
 
 
@@ -1426,12 +1433,40 @@ def _qx_bodies(text):
 class _InlineCode(str):
     """Inline code with the interpreter that runs it (for backtick meaning)."""
     lang = ""
+    python = None  # (offset, program) of the program in this text, when Python gets it exactly so
+    divisions = None  # offsets of the `/` that divide numbers in it, once asked
 
 
-def _inline(code, cmd):
+def _inline(code, cmd, program=None):
+    """`program`: the part of `code` that Python gets exactly as it is here
+    (plain_python.py decides), so it may be parsed. An option before it or an
+    argument after it is not Python."""
     code = _InlineCode(code)
     code.lang = cmd
+    if program and code.count(program) == 1:
+        code.python = (code.find(program), str(program))
     return code
+
+
+def _names_protected(ctx, program):
+    """Does the program name a listed secret file, or a folder that holds a
+    session folder (`.claude`)? Such a program keeps every refusal it had."""
+    homes = {name.split("/")[1] for name in ctx.secrets.private_names.values() if name.startswith("~/")}
+    folded = _canon(program)
+    tokens = (token.rstrip(".,") for token in PATHLIKE.findall(program))
+    return (any(_canon(home) in folded for home in homes)
+            or any(token and ctx.secrets.name_mentioned(token) for token in tokens))
+
+
+def _divides_numbers(ctx, code, start, token):
+    """Is every `/` of the `token` at `start` a division between numbers?"""
+    if getattr(code, "python", None) is None or "/" not in token:
+        return False
+    if code.divisions is None:
+        offset, program = code.python
+        found = () if _names_protected(ctx, program) else division_offsets(_unmark_braces(ctx, program))
+        code.divisions = {offset + at for at in found}
+    return all(start + k in code.divisions for k, char in enumerate(token) if char == "/")
 
 
 def _import_context(text, start):
@@ -1533,15 +1568,16 @@ def code_mentions(ctx, text, cwds, depth=0):
     reason = _code_exec_reason(ctx, text, cwds, depth)
     if reason:
         return _CodeToken(reason)
-    for token in PATHLIKE.findall(text):
-        token = token.rstrip(".,")
+    for match in PATHLIKE.finditer(text):
+        token = match.group(0).rstrip(".,")
         if not token:
             continue
         if s.is_helper(token) and re.search(
                 EXEC_CALL.pattern + r"[\s\S]*" + re.escape(token), text):
             return os.path.basename(token)
         paths = resolve(ctx, token, cwds) if ("/" in token or token.startswith("~")) else None
-        if paths and _first_protected_path(ctx, paths):
+        if (paths and _first_protected_path(ctx, paths)
+                and not _divides_numbers(ctx, text, match.start(), token)):
             return token
         if token.startswith("~/") and s.path_pattern_match(ctx.home + token[1:]):
             return token
@@ -1597,7 +1633,7 @@ def _inline_mode(cmd, args):
     return cmd in ("deno", "bun") and "eval" in args
 
 
-def _inline_code(ctx, args, redirects, cmd="", cwds=()):
+def _inline_code(ctx, args, redirects, cmd="", cwds=(), plain=None):
     """Code an interpreter runs from argv, a heredoc or a here-string.
 
     With inline mode on, the whole argv text is the code (attached and
@@ -1606,16 +1642,17 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
     """
     codes = []
     if _inline_mode(cmd, args):
-        codes.append(" ".join(a for a in args if isinstance(a, str)))
+        codes.append(_inline(" ".join(a for a in args if isinstance(a, str)), cmd, plain and plain.program))
     positional = [a for a in args if isinstance(a, str) and not a.startswith("-")]
     script = any(os.path.isfile(p) for word in positional[:1] for p in (resolve(ctx, word, list(cwds)) or []))
     for op, target in redirects:
         op = op.lstrip("0123456789")
         if op in HEREDOC_OPS and not script:
-            codes.append(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd))
+            body = _heredoc_body(getattr(ctx, "raw", "") or "", target, cmd)
+            codes.append(_inline(body, cmd, body if plain and plain.document == body + "\n" else None))
         elif op == "<<<" and not script:
-            codes.append(str(target))
-    return [_inline(code, cmd) for code in codes if code]
+            codes.append(_inline(str(target), cmd))
+    return [code for code in codes if code]
 
 
 _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
@@ -1695,6 +1732,8 @@ def _judge_command(ctx, command, cwds, depth):
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
     tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    if depth == 0:  # another program or shell may change the text of a nested command
+        ctx.plain_python = plain_python(active, tokens, docs, ctx.operator, parser._tokens._SingleQuotedWord)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
         return reason
@@ -2146,7 +2185,9 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if dynamic:
         args = args + [DYNAMIC]
     is_interp = bool(INTERPRETER_RE.fullmatch(cmd))
-    interpreter = _inline_code(ctx, args, redirects, cmd, cwds) if is_interp else []
+    # The same token object, so an equal word elsewhere in the command never counts.
+    plain = ctx.plain_python if ctx.plain_python and ctx.plain_python.word is raw else None
+    interpreter = _inline_code(ctx, args, redirects, cmd, cwds, plain) if is_interp else []
 
     reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
@@ -2165,7 +2206,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if cmd == "tee" and documents:
         _record_tee(ctx, args, documents, cwds)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
-        for script in _named_script_texts(ctx, cmd, args, cwds):
+        for script in _named_script_texts(ctx, cmd, args, cwds, plain):
             reason = _private_code_reason(ctx, script, cwds)
             if reason:
                 return reason, cwds, interpreter

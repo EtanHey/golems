@@ -168,12 +168,15 @@ jobs:
           python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q
           python -m pytest scripts/tests/test_guarded_remove.py -q
           python -m pytest scripts/tests/test_guarded_remove_hub_model.py -q
+          python -m pytest scripts/tests/test_guarded_remove_model_graph.py -q
+          python -m pytest scripts/tests/test_guarded_remove_moved_aside.py -q
           python -m pytest scripts/tests/test_guarded_remove_work_copy.py -q
           python -m pytest scripts/tests/test_heavy_suite_lock.py -q
           python -m pytest scripts/tests/test_heavy_suite_nested_records.py -q
           python -m pytest scripts/tests/test_heavy_suite_optin.py -q
           python -m pytest scripts/tests/test_heavy_suite_setuid.py -q
           python -m pytest scripts/tests/test_heavy_suite_timeout.py -q
+          python -m pytest scripts/tests/test_heavy_survivors.py -q
           python -m pytest scripts/tests/test_hook_import_fail_closed.py -q
           python -m pytest scripts/tests/test_installed_skill_live_config.py -q
           python -m pytest scripts/tests/test_installed_skill_parity.py -q
@@ -201,6 +204,7 @@ jobs:
         run: |
           bun test ./scripts/tests/ratchet-codex-native.test.mjs
           bun test ./scripts/tests/refusal-count.test.mjs
+          bun test ./scripts/tests/skill-recipes.test.mjs
           bun test ./scripts/tests/ratchet-parity-expiry.test.mjs
           bun test ./scripts/tests/stalker-launchd-adoption.test.mjs
           bun test ./scripts/tests/t3-project-parity.test.mjs
@@ -304,6 +308,7 @@ jobs:
           node --test scripts/tests/stalker-run-contract.test.mjs
           node --test scripts/vercel-budget.test.mjs
           node --test scripts/tests/prepush-touched.test.mjs
+          node --test scripts/tests/prepush-packages.test.mjs
           node --test scripts/tests/boundary-prepush.test.mjs scripts/tests/boundary-destination.test.mjs scripts/tests/boundary-published-history.test.mjs scripts/tests/boundary-upstream.test.mjs
           node --test scripts/tests/ratchet-guarded-set.test.mjs
           node --test scripts/tests/prune-runs.test.mjs

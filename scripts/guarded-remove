@@ -17,9 +17,11 @@ import base64
 from contextlib import contextmanager
 import csv
 import ctypes
+from datetime import datetime
 import errno
 import fcntl
 import fnmatch
+import functools
 import getpass
 import hashlib
 import http.client
@@ -51,7 +53,7 @@ except ImportError:
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
-         'drive-verified-raw', 'hub-model', 'archive-work-copy')
+         'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
 RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy'}
 RECEIPT_KINDS = {'verified-archive', 'archive-work-copy'}
@@ -60,6 +62,7 @@ APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
+             'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
@@ -88,12 +91,56 @@ MAX_AUTHORITY_BYTES = 16 * 1024 * 1024
 LAUNCH_SERVICES_JXA = ('ObjC.import("AppKit"); function run(argv) { var u = '
                        '$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); '
                        'return u.isNil() ? "none" : "path:" + u.path.js; }')
+# moved-aside-app: a VoiceBar update moves stray copies of the app to ~/<root>/<YYYYMMDD-HHMMSS>/bundles/<name>.app.
+MOVED_ASIDE_ROOT = ('.voicelayer', 'voicebar-dedupe-backup')
+MOVED_ASIDE_ID = 'com.voicelayer.voicebar'
+MOVED_ASIDE_DAYS = 7
+# What codesign must find: a certificate Apple issued to VoiceBar's team, and VoiceBar's id. An ad-hoc signature names
+# no signer.
+MOVED_ASIDE_SIGNER = (f'anchor apple generic and certificate leaf[subject.OU] = "PPN23G925Y" '
+                      f'and identifier "{MOVED_ASIDE_ID}"')
+# codesign does not look at extended attributes, so data could sit in one. Only the names macOS itself adds may be there.
+MOVED_ASIDE_ATTRIBUTES = frozenset(('com.apple.quarantine', 'com.apple.provenance', 'com.apple.macl',
+                                    'com.apple.lastuseddate#PS'))
+MAX_ATTRIBUTE_NAMES = 64 * 1024
+# Finder's own flags, always this long: allowed on a small .DS_Store file alone.
+FINDER_INFO, FINDER_INFO_BYTES = 'com.apple.FinderInfo', 32
+# Apple's signing rules leave Finder's .DS_Store off the file list; one up to this size may stay on the age route.
+MAX_DS_STORE_BYTES = 64 * 1024
+# A signature's own file list (paths relative to Contents), and Apple's notarization ticket: stapled on after signing,
+# so the list cannot name it; it is known by its first bytes and size.
+SEAL_FILE, TICKET_FILE = 'Contents/_CodeSignature/CodeResources', 'Contents/CodeResources'
+TICKET_MAGIC, MAX_TICKET_BYTES, MAX_SEAL_BYTES = b's8ch', 64 * 1024, 16 * 1024 * 1024
 BUILD_OUTPUT_NAMES = frozenset(
     (Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt').read_text().split())
 # <checkout>/.build.noindex is a mixed build parent: SwiftPM build folders beside QA evidence and models. It never
 # goes as one row; a folder directly inside it goes as build-output when it is a proven SwiftPM build folder. The
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
+# model-graph: how a state graph that TLC (the TLA+ model checker) dumped begins. From the tlaplus repository,
+# tlatools/org.lamport.tlatools/src/tlc2: util/DotStateWriter.java writes the header in its constructor and an initial
+# state in writeState(TLCState): the fingerprint (a Java long), then the state's text through states2dot, which doubles
+# each backslash, escapes each quote and writes a newline as \n. tool/liveness/DotLivenessStateWriter.java writes the
+# <name>_liveness.dot beside it: the same header without 'strict', and "<fingerprint>.<tableau index>", which it
+# repeats after the text. The text is tool/TLCStateMut.java's toString: '/\ variable = value' lines. A model with one
+# variable gets no '/\' there, so its graph stays unproven.
+GRAPH_STATE = rb'/\\\\ [A-Za-z0-9_]+ = (?:[^"\\\n]|\\.)*'
+GRAPH_HEADER = (rb'digraph DiskGraph \{\nnode \[shape=box,style=rounded\]\n(?:edge \[colorscheme="paired12"\]\n)?'
+                rb'nodesep=0\.35;\nsubgraph cluster_graph \{\ncolor="white";\n')
+# The .json is that graph as a script saves it with json.dumps: {"nodes": {fingerprint: text}, "edges": [[from, to]]}.
+# Its start and its end are both checked. A plain list of states is not a graph: a failed check's trace looks the same.
+# Anyone can save that JSON shape, so its name must say graph too (validate_entry). Any .dot name is right: whoever runs
+# TLC picks it (-dump dot <name>; TLC.java getDumpFile only adds .dot), and the header is one only TLC's writers use.
+GRAPH_HEADS = {
+    '.dot': re.compile(rb'(?:strict ' + GRAPH_HEADER + rb'-?[0-9]{1,19} \[label="' + GRAPH_STATE
+                       + rb'",style = filled\]\n|' + GRAPH_HEADER + rb'"(-?[0-9]{1,19}\.[0-9]+)" \[style = filled\] '
+                       rb'\[label="' + GRAPH_STATE + rb'\n#\1#"\]\n)'),
+    '.json': re.compile(rb'\{"nodes": \{"-?[0-9]{1,19}": "' + GRAPH_STATE
+                        + rb'"(?:, "-?[0-9]{1,19}": "/|\}, "edges": \[\[")'),
+}
+GRAPH_JSON_END = re.compile(rb'\["-?[0-9]{1,19}", "-?[0-9]{1,19}"\]\]\}\Z')
+# The part of a graph that is read: its start, up to the end of the first state, and the last edge of a .json.
+MAX_GRAPH_HEAD, GRAPH_TAIL = 1024 * 1024, 128
 # The native build system's products folder is Triple.platformBuildPathComponent, on Darwin the triple without its
 # OS version (swift-package-manager Sources/SPMBuildCore/Triple+Extensions.swift), as in the real native builds on
 # the M4: arm64-apple-macosx/{debug,release}. Closed list, the two Mac architectures, exact names only.
@@ -117,6 +164,13 @@ INDEX_FILE = re.compile(r'.+-([0-9A-Z]{8,16})')
 # The name classes compiler output trips (SDK header names such as NSURLCredential.h in index records, and the
 # build database). Model and session-history classes are never lifted.
 SWIFTPM_LIFT = frozenset(('database', 'backup', 'secret'))
+# Where the Swift Build backend writes what it compiles from one source file: <source name><ending>, directly in this
+# folder. Read from real builds; closed lists, exact depth (compiler_products says which names count there).
+PRODUCT_PLACE = re.compile(r'out/Intermediates\.noindex/[^/]+\.build/(?:Debug|Release)/[^/]+\.build/Objects-normal/'
+                           r'(?:arm64|x86_64)/[^/]+')
+# The endings of those files, by the ending of the source file they are compiled from.
+SOURCE_PRODUCTS = {'.swift': ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps'),
+                   **dict.fromkeys(('.c', '.cc', '.cpp', '.cxx', '.m', '.mm'), ('.d', '.dia', '.o', '.o.scan'))}
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
@@ -721,10 +775,15 @@ class NameRules:
     *.crt, *.cer) passes only when it holds certificates alone. Every cleared file is read in full and gets the
     credential scan (plus CLEARED_TOKENS); its sha512 goes into the preview (digest) and its unlink key binds it at
     removal, with every other name of the same inode in the tree. Folder parts are relative to the walked root; base
-    (the root's home-relative parts) only shows the structure above it."""
+    (the root's home-relative parts) only shows the structure above it.
+    products, given for a proven SwiftPM build folder in .build.noindex, returns the names compiler_products allows,
+    and is asked only when a listed name sits in PRODUCT_PLACE. It turns every other rule here off: swiftpm_lift
+    decides the rest there."""
 
-    def __init__(self, root_fd, base, kind, homebrew=False):
+    def __init__(self, root_fd, base, kind, homebrew=False, products=None):
         self.root_fd, self.base, self.kind, self.homebrew = root_fd, tuple(base), kind, homebrew
+        self.products = products
+        self.compiled = set()  # names cleared as compiler products: the removal asks Git about their sources again
         self.files, self.listings = {}, {}
         self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
         self.below = set()  # package folders cleared by name: every file below is scanned, whatever its name
@@ -885,6 +944,14 @@ class NameRules:
             self.inode_names.setdefault((info.st_dev, info.st_ino), []).append(rel)
         if never_exempt(name, stat.S_ISREG(mode)):
             return frozenset(), None
+        if self.products is not None:
+            hits = frozenset(pattern for label in SWIFTPM_LIFT for pattern in DENY_PATTERNS[label]
+                             if fnmatch.fnmatchcase(folded, pattern))
+            if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel) and name in self.products():
+                self.compiled.add(name)
+                self.cleared.add(rel)
+                return hits, 'credentials'
+            return frozenset(), None
         words = frozenset(pattern for pattern in PLACE_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
         if stat.S_ISDIR(mode):
             if not words or folded in NEVER_CLEARED_FOLDERS:
@@ -1013,12 +1080,29 @@ def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
 
 # ---------------------------------------------------------------- manifest shape
 
-def t3_scratch_checkout(home, relative):
+def in_t3_worktrees(relative):
     """The only eligible path shape in ~/.t3. Filesystem and Git checks follow."""
-    parts = relative.parts
-    if len(parts) > 4 and parts[:2] == ('.t3', 'worktrees'):
-        return home.joinpath(*parts[:4])
-    return None
+    return len(relative.parts) > 4 and relative.parts[:2] == ('.t3', 'worktrees')
+
+
+def t3_scratch_checkout(home, relative):
+    """The checkout that holds a path in ~/.t3/worktrees, or None for a path elsewhere. T3 puts it at
+    <project>/<id> or <project>/<id>/<repo>. The first folder with a .git entry of any kind is the only
+    candidate: t3_scratch_main proves it, and a fake one refuses instead of being passed over."""
+    if not in_t3_worktrees(relative):
+        return None
+    for depth in range(3, min(6, len(relative.parts))):
+        folder = home.joinpath(*relative.parts[:depth])
+        try:
+            os.lstat(folder / '.git')
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Refused(f'worktree-scratch: cannot read a .git entry ({type(error).__name__})') from None
+        if depth == 3:
+            raise Refused('worktree-scratch: a checkout directly in ~/.t3/worktrees is not a T3 worktree layout')
+        return folder
+    raise Refused('worktree-scratch: expected a readable linked worktree .git file')
 
 
 def require_listed_path(kind, relative, listed):
@@ -1065,7 +1149,7 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
-            if root == '.t3' and kind in SCRATCH_KINDS and t3_scratch_checkout(home, rel) is not None:
+            if root == '.t3' and kind in SCRATCH_KINDS and in_t3_worktrees(rel):
                 continue
             raise Refused(f'path is inside protected root ~/{root}')
     if kind == 'ignored-eval-run':
@@ -1096,6 +1180,11 @@ def validate_entry(entry, home):
                                                                                             target.parent.name):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
                       f'folder directly inside {NOINDEX}')
+    if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
+        raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
+    if kind == 'model-graph' and target.suffix == '.json' and not (
+            target.name == 'graph.json' or target.name.endswith('-graph.json')):
+        raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
     if kind == 'hub-model':
@@ -1126,17 +1215,27 @@ def validate_entry(entry, home):
             raise Refused('app-bundle-with-release path must end in .app')
         if fold(rel.parts[0]) == fold('Applications'):
             raise Refused('app-bundle-with-release never removes an installed app under ~/Applications')
-        release = entry.get('release')
-        if not isinstance(release, dict) or set(release) != RELEASE_KEYS or not all(
-                isinstance(release[k], str) and release[k] for k in RELEASE_KEYS):
-            raise Refused('release must be {"repo", "tag", "asset"} strings')
-        if release['repo'].count('/') != 1 or set(release['asset']) & GLOB_CHARS or '/' in release['asset']:
-            raise Refused('release repo must be owner/name and asset a literal file name')
-        if release['tag'] not in (entry['version'], 'v' + entry['version']):
-            raise Refused('release tag does not match the bundle version')
+        validate_release(entry.get('release'), entry['version'])
+    if kind == 'moved-aside-app':
+        if len(rel.parts) != 5 or (*rel.parts[:2], rel.parts[3]) != (*MOVED_ASIDE_ROOT, 'bundles') or (
+                not target.name.endswith('.app')):
+            raise Refused(f'moved-aside-app: expected ~/{"/".join(MOVED_ASIDE_ROOT)}/<YYYYMMDD-HHMMSS>/bundles/<name>.app')
+        moved_aside_time(target)
+        if 'release' in entry:
+            validate_release(entry['release'])
     if kind == 'unreleased-bundle':
         validate_unreleased(entry, target, rel)
     return target
+
+
+def validate_release(release, version=None):
+    if not isinstance(release, dict) or set(release) != RELEASE_KEYS or not all(
+            isinstance(release[k], str) and release[k] for k in RELEASE_KEYS):
+        raise Refused('release must be {"repo", "tag", "asset"} strings')
+    if release['repo'].count('/') != 1 or set(release['asset']) & GLOB_CHARS or '/' in release['asset']:
+        raise Refused('release repo must be owner/name and asset a literal file name')
+    if version is not None and release['tag'] not in (version, 'v' + version):
+        raise Refused('release tag does not match the bundle version')
 
 
 def validate_unreleased(entry, target, rel):
@@ -1290,19 +1389,22 @@ def open_parent(target, *, mount_root=None):
 
 
 def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False,
-               work_copy=False):
+               work_copy=False, moved_aside=False, graph=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds. work_copy judges no name here: every file in it is
-    proven by its bytes (inspect_work_copy)."""
+    proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
+    came from, and its signature says what it is (inspect_moved_aside)."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled or raw or work_copy else None)
+    own_volume = archive_file or scratch or ruled or raw or work_copy or graph
+    parent_fd = open_parent(target, mount_root=home if own_volume else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        is_file = archive_file or raw or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
-        file_kind = 'drive-verified-raw' if raw else 'archive-work-copy' if work_copy else 'verified-archive'
+        is_file = archive_file or raw or graph or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
+        file_kind = ('drive-verified-raw' if raw else 'archive-work-copy' if work_copy else
+                     'model-graph' if graph else 'verified-archive')
         if is_file:
             if not stat.S_ISREG(info.st_mode):
                 raise Refused(f'{file_kind}: expected one regular file')
@@ -1315,13 +1417,14 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
     except BaseException:
         os.close(parent_fd)
         raise
-    bound = Bound(target, parent_fd, root_fd, os.fstat(root_fd))
+    bound = Bound(target, parent_fd, root_fd, info)
     try:
+        bound.info = os.fstat(root_fd)  # in the try: an error here must close both fds too
         if not os.path.samestat(info, bound.info):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        if (ruled or raw or work_copy) and bound.info.st_uid != os.getuid():
+        if (ruled or raw or work_copy or graph) and bound.info.st_uid != os.getuid():
             kind = 'ruled-folder' if ruled else file_kind
             raise Refused(f'{kind}: other owner (.)')
         if is_file:
@@ -1338,7 +1441,7 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
             except FileNotFoundError:
                 if retired:
                     raise Refused('retired-checkout: missing .git directory') from None
-        if work_copy:
+        if work_copy or moved_aside:
             return bound
         label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, is_file)
         if scratch or ruled:
@@ -1792,7 +1895,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1805,15 +1908,19 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     scratch_ids and check the scratch caps, credentials and link destinations in that same walk.
     A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings. name_rules (a kind
     in NAME_RULE_KINDS) judges secret-looking names by place and file kind (NameRules), except where a uv RECORD,
-    the pnpm store proof or a SwiftPM lift already decides; name_out, when given, receives what its scan read:
-    'proofs' ({rel: (unlink_key, sha512)}), 'digest' (NameRules.finish) and 'cleared' (the rels it newly clears)."""
+    the pnpm store proof or a SwiftPM lift already decides; products, given beside that lift, clears the build's
+    compiler products alone (compiler_products). name_out, when given, receives what the scan read: 'proofs' ({rel:
+    (unlink_key, sha512)}), 'digest' (NameRules.finish), 'cleared' (the rels it newly clears) and 'compiled' (the names
+    of the compiler products among them)."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
     packages = PackageRecords(bound.root_fd, depth) if depth else None
     names = None
-    if name_rules in NAME_RULE_KINDS and packages is None and store_proof is None and lift is None:
-        names = NameRules(bound.root_fd, ancestors, name_rules, homebrew='/'.join(ancestors) == HOMEBREW_CACHE)
+    if (name_rules in NAME_RULE_KINDS and packages is None and store_proof is None
+            and (lift is None or products is not None)):
+        names = NameRules(bound.root_fd, ancestors, name_rules, homebrew='/'.join(ancestors) == HOMEBREW_CACHE,
+                          products=products)
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     ruled = ruled_accepts is not None
     if ruled:
@@ -1893,7 +2000,7 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     if packages is not None:
         packages.finish()
     if names is not None and name_out is not None:
-        name_out.update(digest=names.finish(), proofs=names.proofs, cleared=names.cleared)
+        name_out.update(digest=names.finish(), proofs=names.proofs, cleared=names.cleared, compiled=names.compiled)
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -1906,16 +2013,16 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     return size, sha256_bytes(canonical_json(identity))
 
 
-def check_scratch_link(root, rel, link):
+def check_scratch_link(root, rel, link, kind='worktree-scratch', place='scratch directory'):
     destination = (root / rel).parent / link
     if not Path(os.path.normpath(destination)).is_relative_to(root):
-        raise Refused(f'worktree-scratch: symlink leaves the scratch directory ({rel})')
+        raise Refused(f'{kind}: symlink leaves the {place} ({rel})')
     try:
         resolved = destination.resolve(strict=True)
     except (OSError, RuntimeError):
-        raise Refused(f'worktree-scratch: cannot resolve symlink ({rel})') from None
+        raise Refused(f'{kind}: cannot resolve symlink ({rel})') from None
     if not resolved.is_relative_to(root):
-        raise Refused(f'worktree-scratch: symlink leaves the scratch directory ({rel})')
+        raise Refused(f'{kind}: symlink leaves the {place} ({rel})')
 
 
 def tree_identity(bound):
@@ -1950,13 +2057,17 @@ def describe(dir_fd, name, info):
     return ('file', digest.hexdigest(), bool(info.st_mode & 0o111))
 
 
+class Differs(Refused):
+    """The release was read in full and the bundle is not it."""
+
+
 def compare_trees(observed, release):
     missing = sorted(set(release) - set(observed))
     extra = sorted(set(observed) - set(release))
     changed = sorted(p for p in set(observed) & set(release) if observed[p] != release[p])
     if missing or extra or changed:
         sample = (extra + changed + missing)[:3]
-        raise Refused(f'bundle differs from the release asset ({len(extra)} extra, {len(changed)} changed, '
+        raise Differs(f'bundle differs from the release asset ({len(extra)} extra, {len(changed)} changed, '
                       f'{len(missing)} missing; e.g. {", ".join(sample)})')
 
 
@@ -2124,6 +2235,27 @@ def tracked_inside(target):
         if root == root.parent:
             return nearest, tracked
         folder = root.parent
+
+
+def compiler_products(target):
+    """The names the compiler gives its files (SOURCE_PRODUCTS) for the source files Git tracks in the checkout around
+    target, a folder in a .build.noindex that sits at the checkout's top (decide_build_output). A name counts only
+    through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
+    refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
+    try:
+        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage').stdout
+    except Refused as error:
+        raise Refused(f'build-output: {error}, asked because a compiler product is named like a secret, backup or '
+                      'database') from None
+    names = set()
+    for row in os.fsdecode(listed).split('\0')[:-1]:
+        about, path = row.split('\t', 1)
+        # A regular file's mode is 100...; stages 1 to 3 are an unfinished merge's versions, maybe of a file now gone.
+        mode, _, stage = about.split(' ')
+        source, ending = os.path.splitext(path.rsplit('/', 1)[-1])
+        if mode.startswith('100') and stage == '0':
+            names.update(source + product for product in SOURCE_PRODUCTS.get(ending, ()))
+    return names
 
 
 def decide_build_output(target):
@@ -3239,6 +3371,185 @@ def check_no_process(target):
             raise Refused(f'process {pid} runs {executable} from inside the bundle')
 
 
+# ---------------------------------------------------------------- moved-aside-app
+
+def moved_aside_time(target):
+    """When the stamp folder says the copy was moved in: local time, as the update writes it."""
+    stamp = target.parts[-3]
+    try:
+        if not re.fullmatch('[0-9]{8}-[0-9]{6}', stamp):
+            raise ValueError
+        return datetime.strptime(stamp, '%Y%m%d-%H%M%S').timestamp()
+    except (ValueError, OverflowError, OSError):
+        raise Refused(f'moved-aside-app: the stamp folder {stamp!r} is not a YYYYMMDD-HHMMSS time') from None
+
+
+def moved_aside_age(bound):
+    """Seconds since the copy was moved in. The stamp and the change time of the bundle's own folder (a move sets it)
+    must both be in the past, and the younger one decides."""
+    now, times = time.time(), (moved_aside_time(bound.target), os.fstat(bound.root_fd).st_ctime)
+    if max(times) > now:
+        raise Refused('moved-aside-app: the stamp folder or the change time of the bundle is in the future')
+    return now - max(times)
+
+
+def entry_keys(bound):
+    """unlink_key of the root and of every entry below it: any later write, move or replacement shows."""
+    return {'.': unlink_key(os.fstat(bound.root_fd)),
+            **{rel: unlink_key(info) for rel, info, _, _ in walk_fd(bound.root_fd)}}
+
+
+def attribute_names(fd):
+    """The names of the extended attributes on an open file, folder or symlink."""
+    if hasattr(os, 'listxattr'):  # Linux
+        return os.listxattr(fd)
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.flistxattr.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int)
+    lib.flistxattr.restype = ctypes.c_ssize_t
+    names = ctypes.create_string_buffer(MAX_ATTRIBUTE_NAMES)
+    size = lib.flistxattr(fd, names, len(names), 0)
+    if size < 0:
+        raise Refused(f'cannot list extended attributes ({os.strerror(ctypes.get_errno())})')
+    return [os.fsdecode(name) for name in names.raw[:size].split(b'\0') if name]
+
+
+def attribute_size(fd, name):
+    if hasattr(os, 'getxattr'):  # Linux
+        return len(os.getxattr(fd, name))
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.fgetxattr.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+                              ctypes.c_int)
+    lib.fgetxattr.restype = ctypes.c_ssize_t
+    size = lib.fgetxattr(fd, os.fsencode(name), None, 0, 0, 0)
+    if size < 0:
+        raise Refused(f'cannot read an extended attribute ({os.strerror(ctypes.get_errno())})')
+    return size
+
+
+def check_attributes(fd, rel, *, ds_store=False):
+    for name in attribute_names(fd):
+        if name in MOVED_ASIDE_ATTRIBUTES or (
+                ds_store and name == FINDER_INFO and attribute_size(fd, name) == FINDER_INFO_BYTES):
+            continue
+        raise Refused(f'moved-aside-app: extended attribute {name!r} ({rel})')
+
+
+def is_small_ds_store(name, info):
+    return name == '.DS_Store' and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_DS_STORE_BYTES
+
+
+def check_entry_attributes(dir_fd, name, info, rel):
+    """The same for one walked entry. Only macOS can open a symlink itself; elsewhere a symlink is not looked at."""
+    link = stat.S_ISLNK(info.st_mode)
+    if link and not hasattr(os, 'O_SYMLINK'):
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_SYMLINK if link else os.O_NOFOLLOW),
+                 dir_fd=dir_fd)
+    try:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'{rel} changed while it was read')
+        check_attributes(fd, rel, ds_store=is_small_ds_store(name, info))
+    finally:
+        os.close(fd)
+
+
+def unsealed_files(bound, plist):
+    """The files the bundle's signature does not list, as (extra files, small .DS_Store files). Besides the list, a
+    signed app holds its main executable (which carries the signature), Info.plist, the list itself and a notarization
+    ticket; codesign checks the first three. Refuses what no app copy of the user's holds: another owner, an unknown
+    extended attribute, a hard link, a symlink that leaves the bundle."""
+    files, seal, own = [], b'', {'Contents/Info.plist', SEAL_FILE, f'Contents/MacOS/{plist.get("CFBundleExecutable")}'}
+    stores = set()
+    if bound.info.st_uid != os.getuid():
+        raise Refused('moved-aside-app: other owner (.)')
+    check_attributes(bound.root_fd, '.')
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        if info.st_uid != os.getuid():
+            raise Refused(f'moved-aside-app: other owner ({rel})')
+        check_entry_attributes(fd, name, info, rel)
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        files.append(rel)
+        if stat.S_ISLNK(info.st_mode):
+            check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd), 'moved-aside-app', 'bundle')
+        elif info.st_nlink != 1:
+            raise Refused(f'moved-aside-app: hard link ({rel})')
+        elif rel == SEAL_FILE:
+            seal = read_regular(fd, name, info, MAX_SEAL_BYTES, stable=True)
+        elif rel == TICKET_FILE and info.st_size <= MAX_TICKET_BYTES and (
+                read_regular(fd, name, info, MAX_TICKET_BYTES, stable=True).startswith(TICKET_MAGIC)):
+            own.add(rel)
+        elif is_small_ds_store(name, info):
+            stores.add(rel)
+    try:
+        listed = {f'Contents/{rel}' for rel in dict(plistlib.loads(seal)['files2'])}
+    except Exception:
+        raise Refused('moved-aside-app: the bundle has no readable signature file list') from None
+    unlisted = [rel for rel in files if rel not in listed | own]
+    return [rel for rel in unlisted if rel not in stores], [rel for rel in unlisted if rel in stores]
+
+
+def check_signature(target):
+    """codesign accepts the bundle, everything nested in it and every file its signature lists."""
+    try:
+        result = subprocess.run(['codesign', '--verify', '--deep', '--strict', f'-R={MOVED_ASIDE_SIGNER}', str(target)],
+                                capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f'cannot run codesign ({type(error).__name__})') from None
+    if result.returncode != 0:
+        why = (result.stderr.strip().splitlines() or [f'exit {result.returncode}'])[0].removeprefix(f'{target}: ')
+        raise Refused(f'the signature is not valid ({why})')
+
+
+def moved_aside_release(bound, home, entry, version, releases):
+    """((bytes, digest), '') when the copy equals the release the row names; (None, why) when the row names none or
+    the release was read and the copy differs. A named release that could not be read or checked refuses the row."""
+    if 'release' not in entry:
+        return None, 'the row names no release'
+    try:
+        validate_release(entry['release'], str(version))
+        tree = releases.tree(entry['release'])
+    except Refused as error:
+        raise Refused(f'moved-aside-app: the release the row names could not be checked: {error}') from None
+    try:
+        return inspect_tree(bound, home, tree), ''
+    except Differs as error:
+        return None, str(error)
+
+
+def inspect_moved_aside(bound, home, entry, releases):
+    """A signed copy goes at once when it equals a published release (route 'release'), else after MOVED_ASIDE_DAYS
+    full days when its signature lists every file in it but Finder's .DS_Store (route 'age'). The entry keys are read
+    before any proof; removal accepts nothing newer."""
+    keys, age, plist = entry_keys(bound), moved_aside_age(bound), read_info_plist(bound)
+    if plist.get('CFBundleIdentifier') != MOVED_ASIDE_ID:
+        raise Refused(f'bundle id {plist.get("CFBundleIdentifier")!r} != {MOVED_ASIDE_ID!r}')
+    extra, stores = unsealed_files(bound, plist)
+    extra = f'{count_of(len(extra), "file", "files")} the signature does not list: {listing(extra)}' if extra else ''
+    try:
+        check_signature(bound.target)
+    except Refused as error:
+        raise Refused(f'moved-aside-app: {error}' + (f'; holds {extra}' if extra else '')) from None
+    route = 'release'
+    proof, no_proof = moved_aside_release(bound, home, entry, plist.get('CFBundleShortVersionString'), releases)
+    if proof:
+        why = 'equal to the published release {repo} {tag} {asset} byte for byte'.format(**entry['release'])
+    else:
+        route, days = 'age', f'{age / 86400:.1f} days'
+        if extra:
+            raise Refused(f'moved-aside-app: holds {extra}; no release proof: {no_proof}')
+        if age <= MOVED_ASIDE_DAYS * 86400:
+            raise Refused(f'moved-aside-app: moved in {days} ago, and only a copy older than {MOVED_ASIDE_DAYS} full '
+                          f'days goes without a release proof: {no_proof}')
+        proof = inspect_tree(bound, home, None, frozenset())  # no name lists: the signature lists every file
+        why = f'moved in {days} ago (more than {MOVED_ASIDE_DAYS}); no release proof: {no_proof}'
+        if stores:
+            why += f'; the signature does not list {", ".join(stores)}'
+    confirm_root(bound)
+    return {'bytes': proof[0], 'tree_sha256': proof[1], 'root': bound.root_id(), 'unlink_keys': keys, 'why': why,
+            'route': route, 'ds_store': stores}
+
+
 def run_check(checks, name, check, *args):
     """Run one unreleased-bundle check and record pass/fail; any error is a failure, never a pass."""
     try:
@@ -3344,7 +3655,13 @@ def t3_scratch_main(repo):
     return main, gitdir
 
 
-def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
+def one_bytecode_file(bound):
+    """A single .pyc directly inside __pycache__. check_path already required one regular file with one link."""
+    return (stat.S_ISREG(bound.info.st_mode) and bound.target.suffix == '.pyc'
+            and bound.target.parent.name == '__pycache__')
+
+
+def scratch_git(target, ids, t3_repo=None, ignored_eval=False, bytecode=False):
     """Confirm registration, index/status and ancestry using only local Git metadata."""
     if t3_repo is None:
         top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
@@ -3415,6 +3732,10 @@ def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
     status = retirement_git(repo, '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
                             '--untracked-files=all', '--ignored=matching', '--no-renames',
                             '--ignore-submodules=none', '--', relative).split(b'\0')[:-1]
+    # Git names the ignored __pycache__ itself, not the file in it. Any other row takes the rules below.
+    # None, not a count: the target itself is the ignored entry.
+    if bytecode and status == [b'!! ' + os.fsencode(relative_path.parent.as_posix()) + b'/']:
+        return short_ref, None
     untracked, ignored_count = False, 0
     prefix = relative + '/'
     for row in status:
@@ -3439,7 +3760,7 @@ def inspect_worktree_scratch(bound, home, *, ignored_eval=False):
     ids = {}
     size, digest = inspect_tree(bound, home, None, scratch_ids=ids)
     t3_repo = t3_scratch_checkout(home, bound.target.relative_to(home))
-    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval)
+    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval, one_bytecode_file(bound))
     confirm_root(bound)
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('worktree-scratch: target changed during verification')
@@ -3461,6 +3782,18 @@ def bind_unused_scratch(target, home, *, ruled=False):
         kind = 'ruled-folder' if ruled else 'worktree-scratch'
         raise Refused(f'{kind}: target changed during the busy check')
     return bound
+
+
+@contextmanager
+def refusals_name(kind):
+    """The SCRATCH_KINDS share their checks, whose refusals start with worktree-scratch: name the row's kind."""
+    try:
+        yield
+    except Refused as error:
+        shared, text = 'worktree-scratch:', str(error)
+        if text.startswith(shared):
+            error.args = (f'{kind}:{text.removeprefix(shared)}',)
+        raise
 
 
 def recheck_worktree_scratch(bound, home, plan, *, ignored_eval=False):
@@ -3606,6 +3939,57 @@ def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
         if file_identity(bound.info) != identity or file_identity(now) != identity:
             raise Refused('drive-verified-raw: file changed during verification')
         yield bound, digest, ruling
+
+
+# ---------------------------------------------------------------- model-graph: a state graph TLC wrote
+
+def graph_place(target):
+    """The file is below .build.noindex at the top of the nearest checkout, which ignores it, and no checkout around it
+    tracks it."""
+    try:
+        top, tracked = tracked_inside(target)
+        if top is None or target.relative_to(top).parts[0] != NOINDEX:
+            raise Refused(f'the file is not below {NOINDEX} at the top of a Git checkout')
+        if tracked:
+            raise Refused('Git tracks this file')
+        # ./ for the same reason as in decide_build_output
+        if ask_git(top, 'check-ignore', '-q', '--', f'./{target.relative_to(top).as_posix()}', codes=(0, 1)).returncode:
+            raise Refused('Git does not ignore this file')
+    except Refused as error:
+        raise Refused(f'model-graph: {error}') from None
+
+
+def graph_content(bound):
+    """The file starts as TLC's graph does, and a .json also ends as one. Reads a bounded part, never the whole."""
+    suffix = bound.target.suffix
+    if not GRAPH_HEADS[suffix].match(os.pread(bound.root_fd, MAX_GRAPH_HEAD, 0)):
+        raise Refused(f'model-graph: the file does not start like a state graph TLC wrote ({suffix})')
+    if suffix == '.json' and not GRAPH_JSON_END.search(
+            os.pread(bound.root_fd, GRAPH_TAIL, max(0, bound.info.st_size - GRAPH_TAIL))):
+        raise Refused('model-graph: the file does not end like a saved state graph (.json)')
+
+
+@contextmanager
+def proven_graph(entry, home, *, plan=None, idents=None, index=None):
+    """Like verified_raw: prove the content and close our own file, ask Git, run lsof last of the slow checks, then bind
+    the file again and compare its identity at once."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, graph=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        identity = file_identity(bound.info)
+        digest = sha256_bytes(canonical_json(identity))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest):
+            raise Refused('model-graph: file changed since preview')
+        graph_content(bound)
+    graph_place(target)
+    check_lsof(['--', str(target)])
+    with check_path(target, home, graph=True) as bound:
+        confirm_root(bound)
+        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+        if file_identity(bound.info) != identity or file_identity(now) != identity:
+            raise Refused('model-graph: file changed during verification')
+        yield bound, digest
 
 
 # ---------------------------------------------------------------- archive-work-copy
@@ -4344,6 +4728,11 @@ def evaluate(entries, home, releases, drive_host=None):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
                                   root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
                 continue
+            if entry['kind'] == 'model-graph':
+                with proven_graph(entry, home, idents=idents, index=index) as (bound, digest):
+                    result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, root=bound.root_id(),
+                                  verdict='ELIGIBLE', why='all checks passed')
+                continue
             if entry['kind'] == 'archive-work-copy':
                 with proven_work_copy(entry, home, drive, idents=idents, index=index) as (
                         bound, size, digest, ruling, ids, lifted, copy):
@@ -4369,7 +4758,7 @@ def evaluate(entries, home, releases, drive_host=None):
                 continue
             if entry['kind'] in SCRATCH_KINDS:
                 ignored_eval = entry['kind'] == 'ignored-eval-run'
-                with bind_unused_scratch(target, home) as bound:
+                with refusals_name(entry['kind']), bind_unused_scratch(target, home) as bound:
                     require_bound_as_checked(bound, idents, index)
                     result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(
                         bound, home, ignored_eval=ignored_eval)
@@ -4378,6 +4767,9 @@ def evaluate(entries, home, releases, drive_host=None):
                     result['root'] = bound.root_id()
                 if ignored_eval:
                     git_status = 'ignored with no tracked or staged paths, exact target named by ruling_file'
+                    cache_note = ''
+                elif ignored is None:
+                    git_status = 'one bytecode file in an ignored __pycache__ with no tracked or staged path'
                     cache_note = ''
                 else:
                     git_status = 'untracked with no tracked children'
@@ -4402,20 +4794,28 @@ def evaluate(entries, home, releases, drive_host=None):
                 result.update(verdict='ELIGIBLE', why='all checks passed')
                 hub_rows.append(index)
                 continue
+            if entry['kind'] == 'moved-aside-app':
+                with check_path(target, home, moved_aside=True) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    result.update(inspect_moved_aside(bound, home, entry, releases))
+                unused(target)
+                check_no_process(target)
+                result['verdict'] = 'ELIGIBLE'
+                continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
             retired = entry['kind'] == 'retired-checkout'
             with check_path(target, home, retired=retired) as bound:
                 require_bound_as_checked(bound, idents, index)
-                release_tree, deny_labels, deny_skip, lift = None, None, frozenset(), None
+                release_tree, deny_labels, deny_skip, lift, products = None, None, frozenset(), None, None
                 if entry['kind'] == 'build-output' and target.name == NOINDEX:
                     noindex_parent(bound, home)
                 if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
                     why = swiftpm_layout(bound.root_fd)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
-                    lift = swiftpm_lift
+                    lift, products = swiftpm_lift, functools.cache(functools.partial(compiler_products, target))
                 if entry['kind'] == 'build-output':
                     decide_build_output(target)
                 if entry['kind'] == 'app-bundle-with-release':
@@ -4438,7 +4838,8 @@ def evaluate(entries, home, releases, drive_host=None):
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
                     own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
-                    name_rules=entry['kind'], name_out=name_out)
+                    name_rules=entry['kind'], name_out=name_out, products=products)
+                result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
                 if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
                 if name_out.get('digest'):
@@ -4584,7 +4985,8 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
+                 compiled=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -4594,6 +4996,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     file only while it still matches unlink_keys, the stat its content proof read during this apply."""
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'model-graph':
+        with proven_graph(entry, home, plan=plan) as (bound, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'archive-work-copy':
@@ -4610,7 +5016,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         return
     if entry['kind'] in SCRATCH_KINDS:
         target = validate_entry(entry, home)
-        with bind_unused_scratch(target, home) as bound:
+        with refusals_name(entry['kind']), bind_unused_scratch(target, home) as bound:
             if entry['kind'] == 'ignored-eval-run':
                 ids = recheck_worktree_scratch(bound, home, plan, ignored_eval=True)
                 if check_eval_ruling(entry, bound) != plan.get('ruling_sha256'):
@@ -4636,7 +5042,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
     retired = entry['kind'] == 'retired-checkout'
-    with check_path(target, home, retired=retired) as bound:
+    with check_path(target, home, retired=retired, moved_aside=entry['kind'] == 'moved-aside-app') as bound:
         if entry['kind'] == 'app-bundle-with-release':
             check_app(bound, entry)
         if unreleased:
@@ -4667,7 +5073,15 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         elif scan_proofs:  # a file the name rules cleared goes only while it is still the file their scan read
             ids = {rel: ident + (scan_proofs[rel],) if rel in scan_proofs else ident for rel, ident in ids.items()}
         if entry['kind'] == 'build-output':
+            if compiled and (lost := compiled - compiler_products(target)):
+                raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
             decide_build_output(target)
+        if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
+            if unlink_keys is None or entry_keys(bound) != unlink_keys:
+                raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
+            ids = {rel: ident + ((unlink_keys[rel], None),) if ident[2] == stat.S_IFREG else ident
+                   for rel, ident in ids.items()}
+            check_no_process(target)
         remove_bound(bound, ids)
 
 
@@ -5469,6 +5883,8 @@ def row(mode, entry, result, preview_id):
         ruling.update(receipt_dir=entry.get('receipt_dir'), drive_id=result.get('drive_id'))
     if result.get('drive_host') and result.get('kind') in DRIVE_KINDS:
         ruling.update(drive_host=result['drive_host'])
+    if result.get('kind') == 'moved-aside-app':
+        ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -5514,6 +5930,7 @@ def preview(raw, entries, home, state, drive_host=None):
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
                            'proof_sha256': r.get('proof_sha256'),
+                           **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
@@ -5575,6 +5992,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                                     or r.get('root') != p.get('root')
                                                     or r.get('authority_sha256') != p.get('authority_sha256')
                                                     or r.get('proof_sha256') != p.get('proof_sha256')
+                                                    or r.get('route') != p.get('route')
                                                     or r.get('ruling_sha256') != p.get('ruling_sha256'))]
     receipts = Receipts(state)
     status = 0
@@ -5584,10 +6002,14 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
-                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy')
+                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
+                                           'model-graph')
                             and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
+                        elif result.get('route') != plan.get('route'):
+                            ruled_reasons.append(f"{result['kind']}: route {plan.get('route')} at the preview, "
+                                                 f"{result.get('route')} now")
                         elif result.get('ruling_sha256') != plan.get('ruling_sha256'):
                             ruled_reasons.append(f"{result['kind']}: ruling_file changed since the preview")
                         else:
@@ -5608,7 +6030,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             try:
                 note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                     hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                    drive_host=drive_host)
+                                    drive_host=drive_host, compiled=result.get('compiled'))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
