@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 
 import { scoreCase } from "./score.mjs";
 
-const suite = JSON.parse(readFileSync(new URL("./cases.json", import.meta.url), "utf8"));
+const suite = JSON.parse(readFileSync(new URL("./evals.json", import.meta.url), "utf8"));
 const byId = (id) => suite.cases.find((c) => c.id === id);
 let n = 0;
 const use = (name, input) => ({ type: "tool_use", id: `t${++n}`, name, input });
