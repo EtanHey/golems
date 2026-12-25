@@ -1,0 +1,117 @@
+#!/usr/bin/env node
+// A golems fix PR names its defect class, the sibling places it searched and two variant tests,
+// so a fix closes the kind of defect and not only the reported example.
+// Template: skills/golem-powers/pr-loop/references/pr-creation.md § Defect class template.
+// Reads JSON on stdin from merge-preflight. Without `files`, it answers SKIP or NEED-FILES.
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { visibleText } from './pr-loop-record.mjs';
+
+// AIDEV-NOTE: PRs open before this check stay untouched. The lead sets this at merge.
+export const FIRST_PR = 1802;
+const TEMPLATE = 'fill in the "## Defect class" section from pr-loop/references/pr-creation.md#defect-class-template';
+
+export function isFixPr({ title, branch }) {
+  return /^fix\//.test(branch ?? '') || /^\s*fix(?:e[sd])?(?=$|[\s:(!])/i.test(title ?? '');
+}
+
+export function skipReason({ repo, number, title, branch, author }) {
+  if (String(repo).toLowerCase() !== 'etanhey/golems') return 'another repo';
+  if (['app/dependabot', 'dependabot[bot]'].includes(author)) return 'Dependabot exempt';
+  if (!isFixPr({ title, branch })) return 'not a fix PR';
+  if (!(Number(number) >= FIRST_PR)) return `opened before #${FIRST_PR}`;
+  return null;
+}
+
+export function isTestFile(path) {
+  const parts = path.split('/');
+  const name = parts.at(-1);
+  return parts.slice(0, -1).some(part => ['test', 'tests', '__tests__'].includes(part))
+    || /^test_.*\.py$|_test\.(?:py|go)$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$/.test(name);
+}
+
+const placeholder = text => !text.trim() || /^<.*>$/.test(text.trim());
+
+// The visible section: not in a comment or code fence (visibleText). A quoted line starts with `>`,
+// so it never matches the heading or a part's prefix.
+function section(body) {
+  const lines = visibleText(body ?? '').split('\n');
+  const starts = lines.flatMap((line, at) => /^ {0,3}##\s+Defect class\s*#*\s*$/i.test(line) ? [at] : []);
+  if (starts.length !== 1) return { count: starts.length };
+  const rest = lines.slice(starts[0] + 1);
+  const end = rest.findIndex(line => /^ {0,3}#{1,2}\s/.test(line));
+  return { count: 1, lines: (end < 0 ? rest : rest.slice(0, end)).map(line => line.trim()) };
+}
+
+function rowProblem(cells) {
+  if (cells.length !== 2 || placeholder(cells[0])) return 'name the place in the first cell';
+  const state = cells[1];
+  if (/^fixed$/i.test(state)) return null;
+  const notAffected = /^not affected\s*:\s*(.*)$/i.exec(state);
+  if (notAffected) return placeholder(notAffected[1]) ? 'give the reason after "not affected:"' : null;
+  if (/^filed\s+#[1-9]\d*$/i.test(state)) return null;
+  return 'use fixed, not affected: <why> or filed #<number>';
+}
+
+export function problems({ body, files, changedFiles }) {
+  const found = section(body);
+  if (found.count === 0) return ['no "## Defect class" section'];
+  if (found.count > 1) return ['keep one "## Defect class" section'];
+  const out = [];
+  const { lines } = found;
+  const line = prefix => lines.find(text => text.toLowerCase().startsWith(prefix.toLowerCase()));
+  const value = text => text.slice(text.indexOf(':') + 1).trim();
+
+  const klass = line('Class:');
+  if (!klass || placeholder(value(klass))) out.push('Class: name the kind of defect in one sentence');
+
+  const search = line('Search:');
+  const command = search && /`([^`]+)`/.exec(value(search));
+  if (!command || placeholder(command[1])) out.push('Search: put the command that looked for sibling places in backticks');
+
+  const rows = lines.filter(text => /^\|.*\|$/.test(text)).map(text => text.slice(1, -1).split('|').map(cell => cell.trim()))
+    .filter(cells => !cells.every(cell => /^:?-+:?$/.test(cell)) && !(cells[0] === 'Place' && cells[1] === 'State'));
+  if (!rows.length) out.push('table: add at least one | Place | State | row');
+  rows.forEach((cells, at) => {
+    const problem = rowProblem(cells);
+    if (problem) out.push(`table row ${at + 1}: ${problem}`);
+  });
+
+  const variants = line('Variant tests:');
+  const names = [...new Set([...(variants ? value(variants) : '').matchAll(/`([^`]+)`/g)]
+    .map(match => match[1].trim()).filter(name => !placeholder(name)))];
+  if (names.length < 2) {
+    out.push('Variant tests: name two different tests in backticks');
+    return out;
+  }
+  if (!Array.isArray(files) || !(files.length >= changedFiles)) {
+    out.push(`the diff could not be read (${Array.isArray(files) ? files.length : 0} of ${changedFiles} files), so the variant tests cannot be checked`);
+    return out;
+  }
+  const tests = files.filter(file => typeof file?.filename === 'string' && isTestFile(file.filename));
+  const added = tests.flatMap(file => typeof file.patch === 'string'
+    ? file.patch.split('\n').filter(text => text.startsWith('+') && !text.startsWith('+++')) : []);
+  const unread = tests.filter(file => typeof file.patch !== 'string' && file.status !== 'removed').map(file => file.filename);
+  for (const name of names.slice(0, 2)) {
+    if (added.some(text => text.includes(name))) continue;
+    out.push(unread.length
+      ? `Variant tests: the diff of ${unread.join(', ')} could not be read, so \`${name}\` cannot be checked`
+      : `Variant tests: \`${name}\` is not on an added line of a test file in this PR`);
+  }
+  return out;
+}
+
+function main(input) {
+  const skip = skipReason(input);
+  if (skip) return console.log(`SKIP defect-class: ${skip}`);
+  if (!('files' in input)) return console.log('NEED-FILES');
+  const found = problems(input);
+  if (!found.length) return console.log('OK defect-class');
+  for (const problem of found) console.log(`NOT READY: defect-class: ${problem}`);
+  console.log(`NOT READY: defect-class: this is a fix PR, so ${TEMPLATE}`);
+  process.exitCode = 1;
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+  main(JSON.parse(readFileSync(0, 'utf8')));
+}
