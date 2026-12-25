@@ -183,13 +183,45 @@ GREEN_COMMANDS = {
 
 # RED: destructive SQL DDL — matched as REAL SQL statements (word-boundaried +
 # required object keyword), NOT bare substrings. This stops benign English like
-# "truncated"/"dropped" and search/grep text from false-positiving, while still
+# "truncated"/"dropped" from false-positiving, while still
 # catching real `psql -c "TRUNCATE TABLE x"` / `sqlite3 db "DROP TABLE y"`.
 RED_SQL_REGEXES = [
     (r"\bdrop\s+table\b", "DROP TABLE"),
     (r"\bdrop\s+database\b", "DROP DATABASE"),
     (r"\btruncate\s+table\b", "TRUNCATE TABLE"),
 ]
+
+
+# Only bare search commands with known no-argument flags, one quoted pattern
+# and plain paths. In particular, -E takes a value in rg but not in git grep.
+_SEARCH_PATH = r"[ \t]+[a-zA-Z0-9_./][a-zA-Z0-9_./{},-]*"
+_LITERAL_SEARCH = re.compile(
+    r"(?:git[ \t]+grep(?:[ \t]+-[niwFEIP]+)*|rg(?:[ \t]+-[niwFIP]+)*)"
+    r"(?:[ \t]+-e)?[ \t]+"
+    r"""(?P<pattern>'(?!-)[^'\r\n]+'|"(?!-)[^"$`\\\r\n]+")"""
+    r"(?:[ \t]+--)?"
+    rf"(?:{_SEARCH_PATH})*"
+)
+# A batch of independent reads can interleave searches with line excerpts.
+_PRINT_LINES = re.compile(
+    r"sed[ \t]+-n[ \t]+'(?:[0-9]+(?:,[0-9]+)?p;)*[0-9]+(?:,[0-9]+)?p'"
+    rf"(?:{_SEARCH_PATH})+"
+)
+
+
+def sql_scan_text(command):
+    """Mask only pattern spans. Never treat a line in an unknown shell context as argv."""
+    lines = []
+    for line in command.split("\n"):
+        line = line.strip(" \t")
+        match = _LITERAL_SEARCH.fullmatch(line)
+        if match:
+            start, end = match.span("pattern")
+            line = line[:start] + "''" + line[end:]
+        elif line and not _PRINT_LINES.fullmatch(line):
+            return command
+        lines.append(line)
+    return "\n".join(lines)
 
 
 # RED: file access patterns — matched as file paths, not substrings.
@@ -1142,9 +1174,10 @@ def classify_tool(tool_name, tool_input):
                 else f"Dangerous command: {guardian_reason}"
             )
             return "RED", reason
-        # Check destructive SQL DDL (real-SQL-shaped match — avoids 'truncated' etc.)
+        # Never infer argument boundaries from a rewritten heredoc.
+        sql_text = sql_scan_text(command) if command == raw_command else command
         for sql_re, label in RED_SQL_REGEXES:
-            if re.search(sql_re, command, re.IGNORECASE):
+            if re.search(sql_re, sql_text, re.IGNORECASE):
                 return "RED", f"Dangerous command: {label}"
 
         # Redirects remain writes even on inline-code commands.
@@ -1253,6 +1286,10 @@ def block(reason, rule=None):
             "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
             "Name the paths explicitly, or ask the lead."
         )
+    if (reason or '').startswith(('Dangerous command: nested worktrees:',
+                                  'Dangerous command: cannot list worktrees')):
+        rule = 'gg.worktree-remove-nested'
+        result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     _record_refusal(given or rule)
     sys.exit(2)

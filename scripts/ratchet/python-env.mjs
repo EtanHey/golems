@@ -31,6 +31,7 @@ export const INDIRECT_PYTHON_ROWS = new Set([
   "disk-free-floor", // mac/disk-free-floor.sh runs worktree-disk-floor.py
   "owner-catalog-skill-links", // catalog-skill-links.test.mjs spawns python3
   "stalker-completion", // stalker-complete-run.test.mjs -> stalker-complete-run.mjs: its run lock is a python3 flock
+  "explicit-top-level-settle", // thread-settle.test.mjs spawns python3
 ]);
 
 // Files that execute host interpreters only to INSPECT them, never a workload that needs the

@@ -4,19 +4,29 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-// AIDEV-NOTE: Routing data must match what T3 actually offers on each Mac. The snapshot is the
-// checked-in, dated catalog (ids and option names only). It tests JSON and template output, never prose.
+// AIDEV-NOTE: Routing data must match what T3 actually offers on each Mac. The snapshots are the
+// checked-in, dated catalogs (ids and option names only). It tests JSON and template output, never prose.
+// Claude roles read the 2026-12-22 snapshot (both Macs list claude-opus-5-6 and claude-sonnet-5-6 with
+// effort and ultracode only, no fastMode). Antigravity roles still read the 2026-11-19 snapshot on purpose:
+// on 2026-12-22 gemini-3.8-flash, the first model of both gemini.gather.* roles, is in neither Mac's
+// antigravity catalog, so those roles list a model that is gone. Fixing the Gemini roles is a separate row.
 const root = new URL('../../', import.meta.url).pathname;
 const roles = JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles;
 const snapshot = JSON.parse(readFileSync(join(root, 'standards/evidence/t3-catalogs-2026-11-19.json'), 'utf8'));
+const claudeSnapshot = JSON.parse(readFileSync(join(root, 'standards/evidence/t3-catalogs-2026-12-22.json'), 'utf8'));
 const macs = Object.entries(snapshot.macs);
-const claudeCatalogs = macs.filter(([, mac]) => mac.claudeAgent).map(([name, mac]) => [name, mac.claudeAgent]);
+const claudeCatalogs = Object.entries(claudeSnapshot.macs).filter(([, mac]) => mac.claudeAgent).map(([name, mac]) => [name, mac.claudeAgent]);
 const optionNames = new Set(macs.flatMap(([, mac]) => Object.values(mac.antigravity ?? {}).flat()));
 
-test('snapshot covers both Macs and at least one Claude catalog', () => {
+test('snapshots cover both Macs, and the Claude snapshot has both Macs\' Claude catalogs', () => {
   assert.deepEqual(macs.map(([name]) => name).sort(), ['M1', 'M4']);
   for (const [, mac] of macs) assert.ok(Object.keys(mac.antigravity ?? {}).length);
-  assert.ok(claudeCatalogs.length);
+  assert.deepEqual(claudeCatalogs.map(([name]) => name).sort(), ['M1', 'M4']);
+});
+
+test('the 2026-12-22 snapshot records that gemini-3.8-flash left both antigravity catalogs', () => {
+  for (const [, mac] of Object.entries(claudeSnapshot.macs)) assert.ok(!Object.hasOwn(mac.antigravity, 'gemini-3.8-flash'));
+  assert.match(claudeSnapshot.scope, /gemini-3\.8-flash/);
 });
 
 test('every gather role resolves an Antigravity model on every Mac, with no hard-coded option name', () => {
@@ -40,8 +50,8 @@ test('every gather role resolves an Antigravity model on every Mac, with no hard
   }
 });
 
-// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the five Antigravity uses (owner rulings 2026-12-01,
-// 2026-12-16 and 21 Dec 2026).
+// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the six Antigravity uses (owner rulings 2026-12-01,
+// 2026-12-16, 21 Dec 2026 and 23 Dec 2026).
 // Same catalog rules as the other Gemini roles, plus the hard-rules pointer: an Antigravity thread runs without
 // guard hooks, so the check must send briefs to them.
 test('the Neon role resolves on every Mac, reads its option name from the catalog and names the hard rules', () => {

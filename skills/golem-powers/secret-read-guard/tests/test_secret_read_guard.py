@@ -243,7 +243,9 @@ ALLOW = [
     ("test -f .env && echo present", "repo"),
     ("chmod 600 .env", "repo"),
     ("set -a; . ~/.config/golems/openai-api.env; set +a; true", "repo"),
-    ("cp .env .env.bak-2026-11-24", "repo"),
+    # A backup beside a key file outside any repo; inside a repo it is a new
+    # secret file there (test_secret_repo_writes.py: bash-cp-backup-in-repo).
+    ("cp ~/.config/golems/openai-api.env ~/.config/golems/openai-api.env.bak-2026-11-24", "repo"),
     ("cat src/*.ts", "repo"),
     ("cd src && cat app.ts", "repo"),
     ("echo ~/.codex/auth.json", "repo"),

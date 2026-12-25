@@ -22,36 +22,40 @@ import stat
 import time
 from collections import defaultdict, deque
 
+from plain_python import plain_python
+from python_division import division_offsets
 from secret_paths import canon as _canon
+from secret_write import Refusal, shown_text
 
 DYNAMIC = object()  # an operand whose value only exists at run time
 
-REASON_FILE = "it would print a file that holds a secret ({path})"
-REASON_DYNAMIC = ("it prints a file whose name is only known when it runs ({word}), so it can't be checked; "
-                  "run the lookup first, then name the file literally")
-REASON_HELPER = "it runs {name}, whose output is a live secret"
-REASON_TOKEN = ("it runs {what}, which prints a stored {family} token. To use a key, load it for one "
-                "command in a subshell: ( set -a; . ~/.config/golems/<name>.env; set +a; <command> )")
-REASON_KEYCHAIN = "it would print a keychain password (security {sub} {flag})"
-REASON_ENV = "it would print environment variables, which can hold secrets ({what})"
-REASON_CODE = ("inline {lang} code here touches the environment or names a secret file ({what}); "
-               "code that needs a key belongs in a script file")
-REASON_COPY = "it copies a secret file to a place the secret list does not cover ({path})"
-REASON_SEARCH = "it searches a folder that holds secret files and prints matching lines ({path})"
+# Every template with a field is a Refusal: a credential inside a path or a word never shows.
+REASON_FILE = Refusal("it would print a file that holds a secret ({path})")
+REASON_DYNAMIC = Refusal("it prints a file whose name is only known when it runs ({word}), so it can't be checked; "
+                         "run the lookup first, then name the file literally")
+REASON_HELPER = Refusal("it runs {name}, whose output is a live secret")
+REASON_TOKEN = Refusal("it runs {what}, which prints a stored {family} token. To use a key, load it for one "
+                       "command in a subshell: ( set -a; . ~/.config/golems/<name>.env; set +a; <command> )")
+REASON_KEYCHAIN = Refusal("it would print a keychain password (security {sub} {flag})")
+REASON_ENV = Refusal("it would print environment variables, which can hold secrets ({what})")
+REASON_CODE = Refusal("inline {lang} code here touches the environment or names a secret file ({what}); "
+                      "code that needs a key belongs in a script file")
+REASON_COPY = Refusal("it copies a secret file to a place the secret list does not cover ({path})")
+REASON_SEARCH = Refusal("it searches a folder that holds secret files and prints matching lines ({path})")
 REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be checked and fails closed; "
                "split it, or write long content to a file and pass it by path")
-REASON_LINK = "it links or moves a secret file, which would let a later read skip this check ({path})"
-REASON_ALIAS = "it reads {path}, which this same command links or copies from a file it can't vouch for"
-REASON_PRIVATE = ("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
-                  "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
-                  "for past sessions, ask BrainLayer or a brain-worker sub-agent")
-REASON_PRIVATE_SEARCH = ("it searches {path}, which holds the agent session folder {folder}. Past sessions' logs "
-                         "are off limits to agents; search a narrower folder, or ask BrainLayer or a brain-worker "
-                         "sub-agent")
-REASON_ARGS = ("it would print whole process command lines, which carry any key passed as an argument ({what}). "
-               "Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> without -f/-a "
-               "(pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the masked listing "
-               "python3 {reader} --ps [filter] (command lines with credential shapes redacted)")
+REASON_LINK = Refusal("it links or moves a secret file, which would let a later read skip this check ({path})")
+REASON_ALIAS = Refusal("it reads {path}, which this same command links or copies from a file it can't vouch for")
+REASON_PRIVATE = Refusal("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
+                         "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
+                         "for past sessions, ask BrainLayer or a brain-worker sub-agent")
+REASON_PRIVATE_SEARCH = Refusal("it searches {path}, which holds the agent session folder {folder}. Past sessions' "
+                                "logs are off limits to agents; search a narrower folder, or ask BrainLayer or a "
+                                "brain-worker sub-agent")
+REASON_ARGS = Refusal("it would print whole process command lines, which carry any key passed as an argument "
+                      "({what}). Safe forms: pgrep -x <name> or pgrep -f <pattern> (pids only), pgrep -l <name> "
+                      "without -f/-a (pid and name), ps -axo pid,ppid,stat,etime,comm (no args column), or the "
+                      "masked listing python3 {reader} --ps [filter] (command lines with credential shapes redacted)")
 
 # ps keywords that print a process's arguments (BSD and procps spellings).
 PS_ARG_COLUMNS = frozenset(("args", "command", "cmd"))
@@ -323,6 +327,8 @@ class Context:
         self.alias_dirs = set()
         self.generated_docs = defaultdict(list)
         self.heredocs = {}
+        # The top-level command's Python, when it has the plain shape.
+        self.plain_python = None
         # Patterns for words a wrapper fills in at run time (xargs -I %, find {}).
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
@@ -783,9 +789,9 @@ _WALKERS = {
 for _alias, _name in (("gtar", "tar"), ("bsdtar", "tar"), ("gcp", "cp"), ("gmv", "mv"), ("gln", "ln"),
                       ("gls", "ls"), ("gdu", "du")):
     _WALKERS[_alias] = _WALKERS[_name]
-REASON_PRIVATE_WALK = ("it walks {path} ({cmd}), which holds the agent session folder {folder}. Past sessions' "
-                       "logs are off limits to agents; name a narrower folder, or ask BrainLayer or a brain-worker "
-                       "sub-agent")
+REASON_PRIVATE_WALK = Refusal("it walks {path} ({cmd}), which holds the agent session folder {folder}. Past sessions' "
+                              "logs are off limits to agents; name a narrower folder, or ask BrainLayer or a "
+                              "brain-worker sub-agent")
 
 
 def _private_walk_reason(ctx, cmd, args, cwds):
@@ -893,9 +899,9 @@ def _private_reason(ctx, cmd, raw, args, redirects, cwds):
     return None
 
 
-REASON_PRIVATE_FIND = ("it lists names under {path} ({cmd}), which holds the agent session folder {folder}. Past "
-                       "sessions' file names are off limits to agents; start in a narrower folder, keep -maxdepth "
-                       "above it, or prune it first (-path '*/{name}' -prune -o ...)")
+REASON_PRIVATE_FIND = Refusal("it lists names under {path} ({cmd}), which holds the agent session folder {folder}. Past "
+                              "sessions' file names are off limits to agents; start in a narrower folder, keep "
+                              "-maxdepth above it, or prune it first (-path '*/{name}' -prune -o ...)")
 _FD_VALUES = frozenset(("-e", "--extension", "-E", "--exclude", "-t", "--type", "-d", "--max-depth", "--maxdepth",
                         "--min-depth", "--exact-depth", "-S", "--size", "--changed-within", "--changed-before",
                         "--change-newer-than", "--change-older-than", "-o", "--owner", "--max-results", "-j",
@@ -1096,6 +1102,7 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
         return None
     js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
     path_only = node_test and _TEMP_PATH_ONLY.fullmatch(text)
+    code = text
     text = _without_own_transcript(ctx, str(text))
     joined = s.private_joined.search(text) if s.private_joined else None
     if joined and not path_only:
@@ -1108,7 +1115,8 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
             continue  # JSDoc `/** text */`; the comment's text and string literals are still judged
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
-            if reason:
+            # Offsets hold only while the text is the code as written.
+            if reason and not (text == code and _divides_numbers(ctx, code, match.start(), token)):
                 return reason
     # String literals resolve against the shell's folder, as the code would.
     for kind, value, _ in _code_tokens(text):
@@ -1216,7 +1224,7 @@ def _module_files(name):
     return [base + ".py", base + "/__main__.py"]
 
 
-def _named_script_texts(ctx, cmd, args, cwds):
+def _named_script_texts(ctx, cmd, args, cwds, plain=None):
     """The text of the script an interpreter runs by name (`python3 script.py`,
     `python3 -E script.py`, `python3 -m script` for a local module file,
     `bun run x.js`, `deno run --allow-read x.ts`): read once, read-only, at most
@@ -1241,7 +1249,8 @@ def _named_script_texts(ctx, cmd, args, cwds):
         except OSError:
             continue
         if len(data) <= SCRIPT_CAP:
-            texts.append(_inline(data.decode("utf-8", errors="replace"), cmd))
+            text = data.decode("utf-8", errors="replace")
+            texts.append(_inline(text, cmd, text if plain and plain.script else None))
     return texts
 
 
@@ -1437,12 +1446,40 @@ def _qx_bodies(text):
 class _InlineCode(str):
     """Inline code with the interpreter that runs it (for backtick meaning)."""
     lang = ""
+    python = None  # (offset, program) of the program in this text, when Python gets it exactly so
+    divisions = None  # offsets of the `/` that divide numbers in it, once asked
 
 
-def _inline(code, cmd):
+def _inline(code, cmd, program=None):
+    """`program`: the part of `code` that Python gets exactly as it is here
+    (plain_python.py decides), so it may be parsed. An option before it or an
+    argument after it is not Python."""
     code = _InlineCode(code)
     code.lang = cmd
+    if program and code.count(program) == 1:
+        code.python = (code.find(program), str(program))
     return code
+
+
+def _names_protected(ctx, program):
+    """Does the program name a listed secret file, or a folder that holds a
+    session folder (`.claude`)? Such a program keeps every refusal it had."""
+    homes = {name.split("/")[1] for name in ctx.secrets.private_names.values() if name.startswith("~/")}
+    folded = _canon(program)
+    tokens = (token.rstrip(".,") for token in PATHLIKE.findall(program))
+    return (any(_canon(home) in folded for home in homes)
+            or any(token and ctx.secrets.name_mentioned(token) for token in tokens))
+
+
+def _divides_numbers(ctx, code, start, token):
+    """Is every `/` of the `token` at `start` a division between numbers?"""
+    if getattr(code, "python", None) is None or "/" not in token:
+        return False
+    if code.divisions is None:
+        offset, program = code.python
+        found = () if _names_protected(ctx, program) else division_offsets(_unmark_braces(ctx, program))
+        code.divisions = {offset + at for at in found}
+    return all(start + k in code.divisions for k, char in enumerate(token) if char == "/")
 
 
 def _import_context(text, start):
@@ -1544,15 +1581,16 @@ def code_mentions(ctx, text, cwds, depth=0):
     reason = _code_exec_reason(ctx, text, cwds, depth)
     if reason:
         return _CodeToken(reason)
-    for token in PATHLIKE.findall(text):
-        token = token.rstrip(".,")
+    for match in PATHLIKE.finditer(text):
+        token = match.group(0).rstrip(".,")
         if not token:
             continue
         if s.is_helper(token) and re.search(
                 EXEC_CALL.pattern + r"[\s\S]*" + re.escape(token), text):
             return os.path.basename(token)
         paths = resolve(ctx, token, cwds) if ("/" in token or token.startswith("~")) else None
-        if paths and _first_protected_path(ctx, paths):
+        if (paths and _first_protected_path(ctx, paths)
+                and not _divides_numbers(ctx, text, match.start(), token)):
             return token
         if token.startswith("~/") and s.path_pattern_match(ctx.home + token[1:]):
             return token
@@ -1608,7 +1646,7 @@ def _inline_mode(cmd, args):
     return cmd in ("deno", "bun") and "eval" in args
 
 
-def _inline_code(ctx, args, redirects, cmd="", cwds=()):
+def _inline_code(ctx, args, redirects, cmd="", cwds=(), plain=None):
     """Code an interpreter runs from argv, a heredoc or a here-string.
 
     With inline mode on, the whole argv text is the code (attached and
@@ -1617,16 +1655,17 @@ def _inline_code(ctx, args, redirects, cmd="", cwds=()):
     """
     codes = []
     if _inline_mode(cmd, args):
-        codes.append(" ".join(a for a in args if isinstance(a, str)))
+        codes.append(_inline(" ".join(a for a in args if isinstance(a, str)), cmd, plain and plain.program))
     positional = [a for a in args if isinstance(a, str) and not a.startswith("-")]
     script = any(os.path.isfile(p) for word in positional[:1] for p in (resolve(ctx, word, list(cwds)) or []))
     for op, target in redirects:
         op = op.lstrip("0123456789")
         if op in HEREDOC_OPS and not script:
-            codes.append(_heredoc_body(getattr(ctx, "raw", "") or "", target, cmd))
+            body = _heredoc_body(getattr(ctx, "raw", "") or "", target, cmd)
+            codes.append(_inline(body, cmd, body if plain and plain.document == body + "\n" else None))
         elif op == "<<<" and not script:
-            codes.append(str(target))
-    return [_inline(code, cmd) for code in codes if code]
+            codes.append(_inline(str(target), cmd))
+    return [code for code in codes if code]
 
 
 _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)=(.*)", re.S)
@@ -1706,6 +1745,8 @@ def _judge_command(ctx, command, cwds, depth):
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
     tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    if depth == 0:  # another program or shell may change the text of a nested command
+        ctx.plain_python = plain_python(active, tokens, docs, ctx.operator, parser._tokens._SingleQuotedWord)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
     if reason:
         return reason
@@ -2157,7 +2198,9 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if dynamic:
         args = args + [DYNAMIC]
     is_interp = bool(INTERPRETER_RE.fullmatch(cmd))
-    interpreter = _inline_code(ctx, args, redirects, cmd, cwds) if is_interp else []
+    # The same token object, so an equal word elsewhere in the command never counts.
+    plain = ctx.plain_python if ctx.plain_python and ctx.plain_python.word is raw else None
+    interpreter = _inline_code(ctx, args, redirects, cmd, cwds, plain) if is_interp else []
 
     reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
@@ -2176,7 +2219,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if cmd == "tee" and documents:
         _record_tee(ctx, args, documents, cwds)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
-        for script in _named_script_texts(ctx, cmd, args, cwds):
+        for script in _named_script_texts(ctx, cmd, args, cwds, plain):
             node_test = cmd in ("node", "nodejs") and len(args) == 2 and args[0] == "--test"
             reason = _private_code_reason(ctx, script, cwds, node_test=node_test)
             if reason:
@@ -2647,7 +2690,8 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
 def _args_reason(cmd, args):
     from secret_paths import MASKED_READER
     what = " ".join([cmd] + [w if isinstance(w, str) else "<run-time input>" for w in args])
-    return REASON_ARGS.format(what=what[:120], reader=MASKED_READER)
+    # Hidden before the cut: half a credential no longer looks like one.
+    return REASON_ARGS.format(what=shown_text(what)[:120], reader=MASKED_READER)
 
 
 def _ps_prints_args(args):

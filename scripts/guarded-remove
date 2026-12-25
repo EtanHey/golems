@@ -4,6 +4,7 @@
 Usage:
   guarded-remove --manifest FILE                  # preview: verdict per entry + preview id
   guarded-remove --manifest FILE --apply --preview ID
+  Add --drive-host HOST to both when this Mac has no Drive sign-in: HOST answers the Drive lookups over ssh.
 
 Needs Python 3.11+. See docs/guarded-remove.md. Exit 0 = every entry ELIGIBLE (preview) or
 REMOVED (apply); 1 = at least one entry refused, skipped or failed; 2 = the manifest or the
@@ -13,13 +14,17 @@ from __future__ import annotations
 
 import argparse
 import base64
+from contextlib import contextmanager
 import csv
 import ctypes
+from datetime import datetime
 import errno
 import fcntl
 import fnmatch
+import functools
 import getpass
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -29,12 +34,16 @@ import posixpath
 import pwd
 import re
 import socket
+import ssl
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 
 try:  # CPython's keyed source hash for hash-based pycs; without it those pycs stay unproven
@@ -43,17 +52,22 @@ except ImportError:
     pyc_source_hash = None
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
-         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder')
+         'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
+         'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
-RULING_KINDS = {'ignored-eval-run', 'ruled-folder'}
+RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy'}
+RECEIPT_KINDS = {'verified-archive', 'archive-work-copy'}
 ENTRY_KEYS = {'path', 'kind', 'reason', 'authority'}
 APP_KEYS = {'release', 'bundle_id', 'version'}
 RELEASE_KEYS = {'repo', 'tag', 'asset'}
 UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'authority_line'}
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
+             'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
-             **dict.fromkeys(RULING_KINDS, {'ruling_file'})}
+             **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
+             'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'},
+             'archive-work-copy': {'ruling_file', 'receipt_dir'}}
 # unreleased-bundle: the five checks, in receipt order. Every one must pass.
 UNRELEASED_CHECKS = ('authority', 'identity', 'not_installed', 'no_process', 'rollback_store')
 # Rollback/backup store folders, relative to the home. An unreleased-bundle target must sit inside
@@ -77,12 +91,56 @@ MAX_AUTHORITY_BYTES = 16 * 1024 * 1024
 LAUNCH_SERVICES_JXA = ('ObjC.import("AppKit"); function run(argv) { var u = '
                        '$.NSWorkspace.sharedWorkspace.URLForApplicationWithBundleIdentifier(argv[0]); '
                        'return u.isNil() ? "none" : "path:" + u.path.js; }')
+# moved-aside-app: a VoiceBar update moves stray copies of the app to ~/<root>/<YYYYMMDD-HHMMSS>/bundles/<name>.app.
+MOVED_ASIDE_ROOT = ('.voicelayer', 'voicebar-dedupe-backup')
+MOVED_ASIDE_ID = 'com.voicelayer.voicebar'
+MOVED_ASIDE_DAYS = 7
+# What codesign must find: a certificate Apple issued to VoiceBar's team, and VoiceBar's id. An ad-hoc signature names
+# no signer.
+MOVED_ASIDE_SIGNER = (f'anchor apple generic and certificate leaf[subject.OU] = "PPN23G925Y" '
+                      f'and identifier "{MOVED_ASIDE_ID}"')
+# codesign does not look at extended attributes, so data could sit in one. Only the names macOS itself adds may be there.
+MOVED_ASIDE_ATTRIBUTES = frozenset(('com.apple.quarantine', 'com.apple.provenance', 'com.apple.macl',
+                                    'com.apple.lastuseddate#PS'))
+MAX_ATTRIBUTE_NAMES = 64 * 1024
+# Finder's own flags, always this long: allowed on a small .DS_Store file alone.
+FINDER_INFO, FINDER_INFO_BYTES = 'com.apple.FinderInfo', 32
+# Apple's signing rules leave Finder's .DS_Store off the file list; one up to this size may stay on the age route.
+MAX_DS_STORE_BYTES = 64 * 1024
+# A signature's own file list (paths relative to Contents), and Apple's notarization ticket: stapled on after signing,
+# so the list cannot name it; it is known by its first bytes and size.
+SEAL_FILE, TICKET_FILE = 'Contents/_CodeSignature/CodeResources', 'Contents/CodeResources'
+TICKET_MAGIC, MAX_TICKET_BYTES, MAX_SEAL_BYTES = b's8ch', 64 * 1024, 16 * 1024 * 1024
 BUILD_OUTPUT_NAMES = frozenset(
     (Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt').read_text().split())
 # <checkout>/.build.noindex is a mixed build parent: SwiftPM build folders beside QA evidence and models. It never
 # goes as one row; a folder directly inside it goes as build-output when it is a proven SwiftPM build folder. The
 # name stays off trim-build-output-names.txt: worktree-archive's strict close would drop a listed name whole.
 NOINDEX = '.build.noindex'
+# model-graph: how a state graph that TLC (the TLA+ model checker) dumped begins. From the tlaplus repository,
+# tlatools/org.lamport.tlatools/src/tlc2: util/DotStateWriter.java writes the header in its constructor and an initial
+# state in writeState(TLCState): the fingerprint (a Java long), then the state's text through states2dot, which doubles
+# each backslash, escapes each quote and writes a newline as \n. tool/liveness/DotLivenessStateWriter.java writes the
+# <name>_liveness.dot beside it: the same header without 'strict', and "<fingerprint>.<tableau index>", which it
+# repeats after the text. The text is tool/TLCStateMut.java's toString: '/\ variable = value' lines. A model with one
+# variable gets no '/\' there, so its graph stays unproven.
+GRAPH_STATE = rb'/\\\\ [A-Za-z0-9_]+ = (?:[^"\\\n]|\\.)*'
+GRAPH_HEADER = (rb'digraph DiskGraph \{\nnode \[shape=box,style=rounded\]\n(?:edge \[colorscheme="paired12"\]\n)?'
+                rb'nodesep=0\.35;\nsubgraph cluster_graph \{\ncolor="white";\n')
+# The .json is that graph as a script saves it with json.dumps: {"nodes": {fingerprint: text}, "edges": [[from, to]]}.
+# Its start and its end are both checked. A plain list of states is not a graph: a failed check's trace looks the same.
+# Anyone can save that JSON shape, so its name must say graph too (validate_entry). Any .dot name is right: whoever runs
+# TLC picks it (-dump dot <name>; TLC.java getDumpFile only adds .dot), and the header is one only TLC's writers use.
+GRAPH_HEADS = {
+    '.dot': re.compile(rb'(?:strict ' + GRAPH_HEADER + rb'-?[0-9]{1,19} \[label="' + GRAPH_STATE
+                       + rb'",style = filled\]\n|' + GRAPH_HEADER + rb'"(-?[0-9]{1,19}\.[0-9]+)" \[style = filled\] '
+                       rb'\[label="' + GRAPH_STATE + rb'\n#\1#"\]\n)'),
+    '.json': re.compile(rb'\{"nodes": \{"-?[0-9]{1,19}": "' + GRAPH_STATE
+                        + rb'"(?:, "-?[0-9]{1,19}": "/|\}, "edges": \[\[")'),
+}
+GRAPH_JSON_END = re.compile(rb'\["-?[0-9]{1,19}", "-?[0-9]{1,19}"\]\]\}\Z')
+# The part of a graph that is read: its start, up to the end of the first state, and the last edge of a .json.
+MAX_GRAPH_HEAD, GRAPH_TAIL = 1024 * 1024, 128
 # The native build system's products folder is Triple.platformBuildPathComponent, on Darwin the triple without its
 # OS version (swift-package-manager Sources/SPMBuildCore/Triple+Extensions.swift), as in the real native builds on
 # the M4: arm64-apple-macosx/{debug,release}. Closed list, the two Mac architectures, exact names only.
@@ -106,6 +164,13 @@ INDEX_FILE = re.compile(r'.+-([0-9A-Z]{8,16})')
 # The name classes compiler output trips (SDK header names such as NSURLCredential.h in index records, and the
 # build database). Model and session-history classes are never lifted.
 SWIFTPM_LIFT = frozenset(('database', 'backup', 'secret'))
+# Where the Swift Build backend writes what it compiles from one source file: <source name><ending>, directly in this
+# folder. Read from real builds; closed lists, exact depth (compiler_products says which names count there).
+PRODUCT_PLACE = re.compile(r'out/Intermediates\.noindex/[^/]+\.build/(?:Debug|Release)/[^/]+\.build/Objects-normal/'
+                           r'(?:arm64|x86_64)/[^/]+')
+# The endings of those files, by the ending of the source file they are compiled from.
+SOURCE_PRODUCTS = {'.swift': ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps'),
+                   **dict.fromkeys(('.c', '.cc', '.cpp', '.cxx', '.m', '.mm'), ('.d', '.dia', '.o', '.o.scan'))}
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
@@ -115,10 +180,13 @@ CACHE_DIRS = frozenset((
 # The pnpm 11 content store. Only this exact cache entry gets the content proof (pnpm_store_proof).
 PNPM_STORE = 'Library/pnpm/store/v11'
 # The database files a listed cache may hold, by cache path: the cache tool's own regenerable index.
-# Exact on-disk names, at the cache root only, regular files only; every other database name refuses.
-# pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install.
+# Exact on-disk paths relative to the cache, regular files only; every other database name refuses.
+# pnpm 11 keeps its content index in SQLite (WAL mode) at the store root and rebuilds it on install. SwiftPM keeps
+# its manifest-loading index in manifests/manifest.db (WAL mode) and rebuilds it on the next resolve.
 CACHE_OWN_DATABASES = {
     PNPM_STORE: frozenset(('index.db', 'index.db-wal', 'index.db-shm')),
+    'Library/Caches/org.swift.swiftpm': frozenset(('manifests/manifest.db', 'manifests/manifest.db-wal',
+                                                   'manifests/manifest.db-shm')),
 }
 # A pnpm content file is files/<2 hex>/<126 hex>[-exec]: the bucket and the name spell its sha512.
 PNPM_BUCKET = re.compile('[0-9a-f]{2}')
@@ -190,8 +258,15 @@ MAX_SCRATCH_BYTES = 100 * 1024 * 1024
 MAX_SCRATCH_ENTRIES = 10_000
 MAX_RULED_BYTES = 512 * 1024 * 1024
 MAX_RULED_ENTRIES = 10_000
+MAX_COPY_BYTES = 4 * 1024 ** 3
+MAX_COPY_ENTRIES = 20_000
+# The kinds that read Drive, and --drive-host: a plain ssh host name, never an option, a user or shell text.
+DRIVE_KINDS = {'drive-verified-raw', 'archive-work-copy'}
+DRIVE_HOST = re.compile(r'[A-Za-z0-9._][A-Za-z0-9._-]*')
+# Exit codes of the lookup: raw-metadata.mjs found no usable sign-in; the far side has no golems checkout.
+NO_SIGN_IN, NO_CHECKOUT = 3, 4
 RULED_WEB_SUFFIXES = ('.js', '.js.map', '.mjs', '.css')
-RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*'))
+RULED_NAME_LIFTS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
 RULED_CERT_SUFFIXES = ('.cer', '.crt', '.cert', '.der', '.p7b', '.p7c', '.p7s')
 # Byte patterns adapt the credential forms in the publication-boundary policy.
 SCRATCH_CREDENTIALS = (
@@ -203,6 +278,48 @@ SCRATCH_CREDENTIALS = (
         rb'(?:sk-|gh[pousr]_|github_pat_|sbp_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_./+\-]{16,}'
     )),
 )
+# Kinds build-output and cache judge a secret-looking name by where it sits and what kind of file it is, not by the
+# word alone (owner ruling, 23 Dec 2026; NameRules). The uv caches and the pnpm store keep their own proofs instead.
+NAME_RULE_KINDS = frozenset(('build-output', 'cache'))
+WORD_PATTERNS = frozenset(('*token*', '*secret*', '*credential*', '*password*'))
+# A package file named *backup* (lucide's cloud-backup.js) or id_* (google's id_token.py) is judged under the same
+# conditions as the four words (owner ruling, 23 Dec 2026). A folder named exactly Backup or backups is never cleared,
+# and a never-exempt name (id_rsa*, id_ed25519*, ...) never is.
+PLACE_PATTERNS = WORD_PATTERNS | frozenset(('*backup*', 'id_*'))
+NEVER_CLEARED_FOLDERS = frozenset(('backup', 'backups'))
+CERT_PATTERN = '*.pem'
+# Closed list of endings a word-named file may have: source, declaration, map, bytecode, header and documentation.
+# Data endings (.json, .yml, .txt, .env, no ending) are not here, so token.json and secrets.txt still refuse.
+CODE_SUFFIXES = (
+    '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx', '.flow', '.vue', '.svelte', '.css', '.scss',
+    '.less', '.py', '.pyi', '.pyx', '.pxd', '.pyc', '.rs', '.go', '.swift', '.c', '.h', '.hh', '.hpp', '.hxx', '.cc',
+    '.cpp', '.cxx', '.m', '.mm', '.java', '.kt', '.rb', '.php', '.lua', '.zig', '.map', '.md', '.mdx', '.rst',
+)
+# bun's install cache names each package folder <name>@<version>@@@<n>.
+BUN_PACKAGE = re.compile(r'.+@@@[0-9]+')
+BUN_CACHE = '.bun/install/cache'
+# Every file the name rules clear is read in full, in chunks; a match may straddle a chunk edge by up to the overlap.
+SCAN_CHUNK = 1024 * 1024
+SCAN_OVERLAP = 64 * 1024
+# Certificate files (*.pem, *.crt, *.cer) in kinds build-output and cache pass only when they hold certificates alone
+# (certificate_problem). A whole certificate bundle is read into memory, so it has a bound.
+CERT_SUFFIXES = ('.pem', '.crt', '.cer')
+MAX_CERT_BYTES = 4 * 1024 * 1024
+PEM_BLOCK = re.compile(rb'-----BEGIN ([^\r\n-]*)-----\r?\n(.*?)-----END \1-----', re.DOTALL)
+PRIVATE_KEY_WORDS = re.compile(rb'private[\s_-]*key', re.IGNORECASE)
+# Extra live-token shapes the scan knows for cleared files only (the other kinds keep SCRATCH_CREDENTIALS as it is):
+# Stripe live secret and restricted keys, npm tokens, Hugging Face tokens.
+CLEARED_TOKENS = (
+    ('provider token', re.compile(rb'(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,}')),
+    ('provider token', re.compile(rb'(?<![A-Za-z0-9_])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])')),
+    ('provider token', re.compile(rb'(?<![A-Za-z0-9_])hf_[A-Za-z0-9]{30,}')),
+)
+# A node_modules or .next removed as build-output must be regenerable: Git-ignored in its checkout, nothing tracked
+# inside, and one of these beside it.
+REGENERABLE_OUTPUT = frozenset(('node_modules', '.next'))
+JS_MANIFESTS = ('package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml',
+                'bun.lock', 'bun.lockb')
+HOMEBREW_CACHE = 'Library/Caches/Homebrew'
 MAX_ZIP_BYTES = 4 * 1024 ** 3
 PREVIEW_MAX_AGE = 24 * 3600
 PREVIEW_VERSION = 2
@@ -575,6 +692,375 @@ class PackageRecords:
             os.close(fd)
 
 
+def der_elements(data, start, end):
+    """(tag, content start, content end) for each DER element in data[start:end], or None when it does not parse."""
+    elements, at = [], start
+    while at < end:
+        if at + 2 > end:
+            return None
+        tag, length, at = data[at], data[at + 1], at + 2
+        if length & 0x80:
+            count = length & 0x7f
+            if not 1 <= count <= 4 or at + count > end:
+                return None
+            length, at = int.from_bytes(data[at:at + count], 'big'), at + count
+        if at + length > end:
+            return None
+        elements.append((tag, at, at + length))
+        at += length
+    return elements
+
+
+def is_certificate(der):
+    """The bytes start like an X.509 certificate (not a full parse): SEQUENCE { tbsCertificate, signatureAlgorithm,
+    signature BIT STRING }, where tbsCertificate is SEQUENCE { [0] version (optional), INTEGER serial, SEQUENCE
+    signature, SEQUENCE issuer, SEQUENCE validity, SEQUENCE subject, SEQUENCE subjectPublicKeyInfo, ... }, the
+    signature algorithm opens with an OID and the signature is not empty. A private key (PKCS#1, PKCS#8, SEC 1)
+    opens with an INTEGER and fails at once."""
+    outer = der_elements(der, 0, len(der))
+    if not outer or len(outer) != 1 or outer[0][0] != 0x30:
+        return False
+    inner = der_elements(der, outer[0][1], outer[0][2])
+    if not inner or [tag for tag, _, _ in inner] != [0x30, 0x30, 0x03]:
+        return False
+    tbs = der_elements(der, inner[0][1], inner[0][2])
+    tags = [tag for tag, _, _ in tbs or ()]
+    if tags[:1] == [0xa0]:
+        tags = tags[1:]
+    algorithm = der_elements(der, inner[1][1], inner[1][2])
+    return (tags[:6] == [0x02, 0x30, 0x30, 0x30, 0x30, 0x30] and bool(algorithm) and algorithm[0][0] == 0x06
+            and inner[2][2] - inner[2][1] >= 2)
+
+
+def certificate_problem(data):
+    """None when the bytes hold certificates alone, else why not. PEM: one or more CERTIFICATE blocks, each decoding to
+    bytes that start like a certificate (is_certificate), no other block, and outside the blocks only blank lines and
+    lines starting with # (certifi's # Issuer: comments). The words PRIVATE KEY anywhere, in any armor or case, refuse
+    (an RFC 4716 '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' has no five-dash BEGIN). A file with no PEM armor
+    must be one DER certificate."""
+    if PRIVATE_KEY_WORDS.search(data):
+        return 'names a private key'
+    if b'-----BEGIN' not in data:
+        return None if is_certificate(data) else 'is neither PEM certificate blocks nor one DER certificate'
+    if b'\0' in data:
+        return 'holds a NUL byte'
+    blocks = list(PEM_BLOCK.finditer(data))
+    if not blocks:
+        return 'holds no complete certificate block'
+    if data.count(b'-----BEGIN ') != len(blocks):
+        return 'holds an unterminated PEM block or PEM armor outside a block'
+    for block in blocks:
+        if block[1] != b'CERTIFICATE':
+            return f'holds a {block[1].decode("ascii", "replace")} block, not a certificate'
+        try:
+            der = base64.b64decode(b''.join(block[2].split()), validate=True)
+        except ValueError:
+            return 'holds a certificate block that is not base64'
+        if not is_certificate(der):
+            return 'holds a block that does not decode to a certificate'
+    for line in PEM_BLOCK.sub(b'', data).splitlines():
+        line = line.strip()
+        if line and not line.startswith(b'#'):
+            return 'holds text outside the certificate blocks that is not a # comment line'
+    return None
+
+
+class NameRules:
+    """Kinds build-output and cache (not the uv caches or the pnpm store, which keep their own proofs): a name that
+    hits only the place patterns (PLACE_PATTERNS) is cleared of them when it is a source, declaration, map, bytecode,
+    header or documentation file (CODE_SUFFIXES) inside a dependency folder known by its structure, or a SwiftPM
+    index record. A folder with such a name is cleared when it is a package folder, and every file below it is then
+    scanned; one deeper inside a package is cleared too, and every file below it must then be such a file. A link with
+    such a name is cleared in a package slot (pnpm and bun link dependencies by name). A certificate file (*.pem,
+    *.crt, *.cer) passes only when it holds certificates alone. Every cleared file is read in full and gets the
+    credential scan (plus CLEARED_TOKENS); its sha512 goes into the preview (digest) and its unlink key binds it at
+    removal, with every other name of the same inode in the tree. Folder parts are relative to the walked root; base
+    (the root's home-relative parts) only shows the structure above it.
+    products, given for a proven SwiftPM build folder in .build.noindex, returns the names compiler_products allows,
+    and is asked only when a listed name sits in PRODUCT_PLACE. It turns every other rule here off: swiftpm_lift
+    decides the rest there."""
+
+    def __init__(self, root_fd, base, kind, homebrew=False, products=None):
+        self.root_fd, self.base, self.kind, self.homebrew = root_fd, tuple(base), kind, homebrew
+        self.products = products
+        self.compiled = set()  # names cleared as compiler products: the removal asks Git about their sources again
+        self.files, self.listings = {}, {}
+        self.lifted = set()  # inner folders cleared by name: every file below must be a cleared kind of file
+        self.below = set()  # package folders cleared by name: every file below is scanned, whatever its name
+        self.cleared = set()  # files and links this rule newly clears (Git must not track them)
+        # rel -> (unlink_key, sha512) of each file the scan read: apply unlinks it only while it is still exactly that
+        # file (require_checked), so a rewrite in place after the scan stops the run.
+        self.proofs = {}
+        self.links = {}  # rel -> target bytes (hex) of each cleared link, for the preview digest
+        self.by_inode = {}  # (dev, ino) -> (unlink_key, sha512, scan): one read per inode
+        self.inode_names = {}  # (dev, ino) -> every walked name of a regular file with more than one link
+
+    def is_file(self, dirs, name):
+        key = (*dirs, name)
+        if key not in self.files:
+            try:
+                info = os.stat('/'.join(key), dir_fd=self.root_fd, follow_symlinks=False)
+            except OSError:
+                self.files[key] = False
+            else:
+                self.files[key] = stat.S_ISREG(info.st_mode)
+        return self.files[key]
+
+    def listing(self, dirs):
+        """{name: mode} for a folder inside the root ((), the root itself), read without following links."""
+        key = tuple(dirs)
+        if key not in self.listings:
+            entries = None
+            try:
+                fd = os.open('/'.join(key) or '.', DIR_FLAGS, dir_fd=self.root_fd)
+            except OSError:
+                fd = None
+            if fd is not None:
+                try:
+                    entries = {name: os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode for name in os.listdir(fd)}
+                except OSError:
+                    entries = None
+                finally:
+                    os.close(fd)
+            self.listings[key] = entries
+        return self.listings[key]
+
+    def has_dist_info(self, dirs):
+        entries = self.listing(dirs) or {}
+        return any(name.endswith('.dist-info') and stat.S_ISDIR(mode) for name, mode in entries.items())
+
+    @staticmethod
+    def in_slot(full, at):
+        """full[at] sits where a package manager puts one package: in node_modules, node_modules/@scope or
+        node_modules/.pnpm. A folder there is a package (or pnpm entry) or nothing."""
+        parent = full[at - 1] if at else ''
+        return parent in ('node_modules', '.pnpm') or (parent.startswith('@') and at >= 2
+                                                       and full[at - 2] == 'node_modules')
+
+    def bun_slot(self, full, at):
+        """full[at] sits where bun's install cache puts a package: directly in the cache, or in an @scope folder
+        there. Only the bun cache itself (BUN_CACHE, the walked root) has these slots."""
+        base = len(self.base)
+        return '/'.join(self.base) == BUN_CACHE and (at == base or (at == base + 1 and full[at - 1].startswith('@')))
+
+    def in_package(self, dirs):
+        """The innermost dependency marker above the folder dirs names a proven package root inside the walk:
+        node_modules/<pkg> or node_modules/@scope/<pkg> with a package.json, a bun cache <pkg>@<v>@@@<n> with a
+        package.json, a crate registry/src/<index>/<crate> with a Cargo.toml, or site-packages/<top> beside a
+        *.dist-info. Only the innermost marker counts."""
+        full, base = self.base + tuple(dirs), len(self.base)
+        for at in range(len(full) - 1, -1, -1):
+            part = full[at]
+            if part == 'node_modules':
+                root = at + 1 + (at + 1 < len(full) and full[at + 1].startswith('@'))
+                manifest = 'package.json'
+            elif BUN_PACKAGE.fullmatch(part) and self.bun_slot(full, at):
+                root, manifest = at, 'package.json'
+            elif part == 'src' and at and full[at - 1] == 'registry':
+                root, manifest = at + 2, 'Cargo.toml'
+            elif part == 'site-packages':
+                root, manifest = at + 1, None
+            else:
+                continue
+            if root >= len(full) or root < base or (manifest is None and at < base):
+                return False
+            if manifest is None:
+                return self.has_dist_info(full[base:at + 1])
+            return self.is_file(full[base:root + 1], manifest)
+        return False
+
+    def next_chunk(self, dirs):
+        """Inside a chunks folder of the Next.js build being removed (the walked root is the .next): the bundler names
+        chunks after the modules in them."""
+        return self.base[-1:] == ('.next',) and 'chunks' in dirs
+
+    def index_record(self, dirs, name):
+        """A SwiftPM index record <...>/.build/.../index/store/v<N>/records/<BB>/<name>-<hash> or unit
+        .../index/store/v<N>/units/<name>-<hash>: a real index store inside a .build."""
+        full = self.base + tuple(dirs)
+        match = INDEX_FILE.fullmatch(name)
+        if not match:
+            return False
+        if len(full) >= 5 and full[-2] == 'records' and full[-1] == match[1][-2:]:
+            store = full[:-2]
+        elif len(full) >= 4 and full[-1] == 'units':
+            store = full[:-1]
+        else:
+            return False
+        return (store[-3:-1] == ('index', 'store') and re.fullmatch(r'v[0-9]+', store[-1]) is not None
+                and '.build' in store[:-3])
+
+    @staticmethod
+    def bun_versions(entries):
+        """bun's cache keeps <name>/ (or @scope/<name>/) holding only links named <version>@@@<n> to the packages."""
+        return bool(entries) and all(stat.S_ISLNK(mode) and BUN_PACKAGE.fullmatch(entry)
+                                     for entry, mode in entries.items())
+
+    def package_folder(self, dirs, name):
+        """The folder is itself a package folder (or a container of nothing but package folders)."""
+        inside = (*dirs, name)
+        full = self.base + inside
+        at = len(full) - 1
+        entries = self.listing(inside)
+        if entries is None:
+            return False
+        if self.bun_slot(full, at) and self.bun_versions(entries):
+            return True
+        if at >= 2 and full[at - 1] == '.pnpm' and full[at - 2] == 'node_modules':
+            return set(entries) == {'node_modules'} and stat.S_ISDIR(entries['node_modules'])
+        # An @scope folder, and bun's <name>@<v>@@@<n>, count only in a node_modules or at the bun cache root.
+        if name.startswith('@') and ((at and full[at - 1] == 'node_modules') or self.bun_slot(full, at)):
+            return bool(entries) and all(stat.S_ISDIR(mode) and (self.is_file((*inside, entry), 'package.json')
+                                                                 or self.bun_versions(self.listing((*inside, entry))))
+                                         for entry, mode in entries.items())
+        if self.in_slot(full, at) or (BUN_PACKAGE.fullmatch(name) and self.bun_slot(full, at)):
+            return stat.S_ISREG(entries.get('package.json', 0))
+        if self.in_package(dirs) and stat.S_ISREG(entries.get('package.json', 0)):
+            return True  # a package vendored or re-exported inside another (next/dist/compiled/<pkg>, effect/Secret)
+        if at >= 3 and full[at - 2] == 'src' and full[at - 3] == 'registry':
+            return stat.S_ISREG(entries.get('Cargo.toml', 0))
+        if at >= 1 and full[at - 1] == 'site-packages' and len(dirs) >= 1 and self.has_dist_info(dirs):
+            if name.endswith('.dist-info'):
+                return stat.S_ISREG(entries.get('RECORD', 0)) or stat.S_ISREG(entries.get('METADATA', 0))
+            return stat.S_ISREG(entries.get('__init__.py', 0))
+        return False
+
+    @staticmethod
+    def holder(dirs, folders):
+        """The innermost folder of folders that holds the folder dirs, or None."""
+        for depth in range(len(dirs), 0, -1):
+            folder = '/'.join(dirs[:depth])
+            if folder in folders:
+                return folder
+        return None
+
+    def clear(self, rel, parts, info, name):
+        """(patterns, scan): the name patterns this entry is cleared of, and the content check its bytes then owe
+        ('credentials', 'certificate' or None). Raises Refused for a file in a cleared folder that is not code."""
+        # Only PLACE_PATTERNS and CERT_PATTERN are ever cleared. id_* would also clear the never-exempt key names
+        # (id_rsa*, id_ed25519*, ...), so a never-exempt name clears nothing.
+        dirs, mode, folded = parts[:-1], info.st_mode, name.casefold()
+        if stat.S_ISREG(mode) and info.st_nlink > 1:
+            self.inode_names.setdefault((info.st_dev, info.st_ino), []).append(rel)
+        if never_exempt(name, stat.S_ISREG(mode)):
+            return frozenset(), None
+        if self.products is not None:
+            hits = frozenset(pattern for label in SWIFTPM_LIFT for pattern in DENY_PATTERNS[label]
+                             if fnmatch.fnmatchcase(folded, pattern))
+            if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel) and name in self.products():
+                self.compiled.add(name)
+                self.cleared.add(rel)
+                return hits, 'credentials'
+            return frozenset(), None
+        words = frozenset(pattern for pattern in PLACE_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
+        if stat.S_ISDIR(mode):
+            if not words or folded in NEVER_CLEARED_FOLDERS:
+                return frozenset(), None
+            if self.package_folder(dirs, name):
+                self.below.add(rel)
+                return words, None
+            full = self.base + tuple(parts)
+            if not self.in_slot(full, len(full) - 1) and self.in_package(dirs):
+                self.lifted.add(rel)
+                return words, None
+            return frozenset(), None
+        if stat.S_ISLNK(mode):
+            # pnpm and bun link each dependency into a package slot under its package name (js-tokens). Any other link
+            # below a folder cleared by its name goes only because of that folder. Either way the link is never
+            # followed: its target text is bound in the preview digest and Git must not track it.
+            full = self.base + tuple(parts)
+            if words and self.in_slot(full, len(full) - 1):
+                self.cleared.add(rel)
+                return words, 'link'
+            if not words and (self.below or self.lifted) and self.holder(dirs, self.below | self.lifted):
+                self.cleared.add(rel)
+                return frozenset(), 'link'
+            return frozenset(), None
+        if not stat.S_ISREG(mode):
+            return frozenset(), None
+        lifted = self.holder(dirs, self.lifted) if self.lifted else None
+        cleared, scan = set(), None
+        if words or lifted:
+            code = folded.endswith(CODE_SUFFIXES) and (self.in_package(dirs) or self.next_chunk(dirs))
+            if code or self.index_record(dirs, name):
+                cleared |= words
+                scan = 'credentials'
+            elif lifted:
+                raise Refused(f'contains secret ({lifted}): a folder named like a secret is cleared inside a package '
+                              f'only while it holds source, declaration or documentation files, and {rel} is not one')
+        if self.below and self.holder(dirs, self.below):
+            scan = 'credentials'  # master refused the whole package through its folder name: every file is read
+        if folded.endswith(CERT_SUFFIXES):
+            if fnmatch.fnmatchcase(folded, CERT_PATTERN):
+                cleared.add(CERT_PATTERN)
+            scan = 'certificate'
+        if scan:
+            self.cleared.add(rel)
+        return frozenset(cleared), scan
+
+    def scan(self, fd, name, info, rel, scan):
+        """Read the whole file once per inode; refuse a credential (SCRATCH_CREDENTIALS, CLEARED_TOKENS) or, for a
+        certificate file, anything but certificates. Records (unlink_key, sha512) for rel."""
+        if scan == 'link':
+            try:
+                target = os.fsencode(os.readlink(name, dir_fd=fd))
+                now = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError:
+                raise Refused(f'{self.kind}: cannot read link ({rel})') from None
+            if not stat.S_ISLNK(now.st_mode) or unlink_key(now) != unlink_key(info):
+                raise Refused(f'{self.kind}: link changed while it was read ({rel})')
+            self.links[rel] = target.hex()
+            return
+        inode = (info.st_dev, info.st_ino)
+        known = self.by_inode.get(inode)
+        if known is not None and known[0] == unlink_key(info) and (known[2] == scan or known[2] == 'certificate'):
+            self.proofs[rel] = known[:2]
+            return
+        if scan == 'certificate':
+            if info.st_size > MAX_CERT_BYTES:
+                raise Refused(f'contains secret ({rel}): a certificate file over {MAX_CERT_BYTES >> 20} MiB is not '
+                              'read, so it cannot pass')
+            data = read_scanned_file(fd, name, info, rel, self.kind)
+            hit = cleared_credential(data)
+            if hit:
+                raise Refused(f'contains {hit} ({rel})')
+            if why := certificate_problem(data):
+                raise Refused(f'contains secret ({rel}): a certificate file passes only when it holds certificates '
+                              f'alone; this one {why}')
+            digest = hashlib.sha512(data).hexdigest()
+        else:
+            digest = scan_stream(fd, name, info, rel, self.kind)
+        self.by_inode[inode] = (unlink_key(info), digest, scan)
+        self.proofs[rel] = (unlink_key(info), digest)
+
+    def lift_exact(self, rel, scan):
+        """An exact-path lift (CACHE_OWN_DATABASES in a name-rule kind) ends where every cleared file does: read in
+        full, credential-scanned, in the digest, bound at unlink and checked in Git. Returns the scan it owes."""
+        self.cleared.add(rel)
+        return scan or 'credentials'
+
+    def finish(self):
+        """Bind every walked name of a scanned inode (hard links in the same tree), so apply counts the names it
+        unlinks and never stops half way. Returns the preview digest of what the rules let through: sha256 over each
+        cleared file's (rel, sha512) and each cleared link's (rel, target), in order, or None when there is none."""
+        for inode, rels in self.inode_names.items():
+            proof = next((self.proofs[rel] for rel in rels if rel in self.proofs), None)
+            if proof is not None:
+                for rel in rels:
+                    self.proofs.setdefault(rel, proof)
+        if not self.proofs and not self.links:
+            return None
+        rows = [[rel, 'file', digest] for rel, (_, digest) in self.proofs.items()]
+        rows += [[rel, 'link', target] for rel, target in self.links.items()]
+        return sha256_bytes(canonical_json(sorted(rows)))
+
+    def advice(self, label, name, mode):
+        if self.homebrew and label == 'backup' and stat.S_ISDIR(mode) and name.casefold() == 'backup':
+            return ('; a Backup folder is never cleared, not even in the Homebrew cache: look at what it holds, have '
+                    'the owner remove that one folder by hand if nothing in it is needed, then preview the cache again')
+        return ''
+
+
 def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
     """deny_class for one walked entry, with two narrow exemptions: a Python path file is not a
     model, and in kind cache on a uv cache a package file is judged by PackageRecords.
@@ -594,12 +1080,29 @@ def content_deny(name, ancestors, info, deny_labels, deny_skip, place=None):
 
 # ---------------------------------------------------------------- manifest shape
 
-def t3_scratch_checkout(home, relative):
+def in_t3_worktrees(relative):
     """The only eligible path shape in ~/.t3. Filesystem and Git checks follow."""
-    parts = relative.parts
-    if len(parts) > 4 and parts[:2] == ('.t3', 'worktrees'):
-        return home.joinpath(*parts[:4])
-    return None
+    return len(relative.parts) > 4 and relative.parts[:2] == ('.t3', 'worktrees')
+
+
+def t3_scratch_checkout(home, relative):
+    """The checkout that holds a path in ~/.t3/worktrees, or None for a path elsewhere. T3 puts it at
+    <project>/<id> or <project>/<id>/<repo>. The first folder with a .git entry of any kind is the only
+    candidate: t3_scratch_main proves it, and a fake one refuses instead of being passed over."""
+    if not in_t3_worktrees(relative):
+        return None
+    for depth in range(3, min(6, len(relative.parts))):
+        folder = home.joinpath(*relative.parts[:depth])
+        try:
+            os.lstat(folder / '.git')
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            raise Refused(f'worktree-scratch: cannot read a .git entry ({type(error).__name__})') from None
+        if depth == 3:
+            raise Refused('worktree-scratch: a checkout directly in ~/.t3/worktrees is not a T3 worktree layout')
+        return folder
+    raise Refused('worktree-scratch: expected a readable linked worktree .git file')
 
 
 def require_listed_path(kind, relative, listed):
@@ -617,6 +1120,10 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if key == 'size' and kind == 'drive-verified-raw':
+            if type(entry.get(key)) is not int or entry[key] < 1:
+                raise Refused('drive-verified-raw: size must be a positive integer')
+            continue
         if key in ('release', 'identity', 'bundles', 'patches'):
             continue
         if not isinstance(entry.get(key), str) or not entry[key].strip():
@@ -642,7 +1149,7 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
-            if root == '.t3' and kind in SCRATCH_KINDS and t3_scratch_checkout(home, rel) is not None:
+            if root == '.t3' and kind in SCRATCH_KINDS and in_t3_worktrees(rel):
                 continue
             raise Refused(f'path is inside protected root ~/{root}')
     if kind == 'ignored-eval-run':
@@ -651,6 +1158,14 @@ def validate_entry(entry, home):
     if kind in RULING_KINDS and not clean_absolute(entry['ruling_file']):
         raise Refused(f'{kind}: ruling_file must be an absolute, normalized path')
     rel_posix = rel.as_posix()
+    if kind == 'drive-verified-raw':
+        require_listed_path(kind, rel.parts[0], Path(__file__).resolve().parent / 'lib/drive-raw-roots.txt')
+        if target.suffix.lower() not in {'.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3'}:
+            raise Refused('drive-verified-raw: unsupported media extension')
+        for key, pattern in [('drive_id', r'[A-Za-z0-9_-]+'), ('parent_id', r'[A-Za-z0-9_-]+'),
+                             ('md5', r'[0-9a-f]{32}'), ('sha256', r'[0-9a-f]{64}')]:
+            if not re.fullmatch(pattern, entry[key]):
+                raise Refused(f'drive-verified-raw: invalid {key}')
     if kind == 'ruled-folder':
         require_listed_path(kind, rel_posix, Path(__file__).resolve().parent / 'lib/ruled-folders.txt')
     if kind == 'retired-checkout':
@@ -665,16 +1180,26 @@ def validate_entry(entry, home):
                                                                                             target.parent.name):
         raise Refused('build-output name is not in scripts/lib/trim-build-output-names.txt, and the path is not a '
                       f'folder directly inside {NOINDEX}')
+    if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
+        raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
+    if kind == 'model-graph' and target.suffix == '.json' and not (
+            target.name == 'graph.json' or target.name.endswith('-graph.json')):
+        raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
     if kind == 'cache' and rel_posix not in CACHE_DIRS:
         raise Refused('cache path is not on the closed cache list')
-    if kind == 'verified-archive':
+    if kind == 'hub-model':
+        org, name = hub_repo_id(rel)
+        if f'{org}/{name}'.casefold() in kept_models():
+            raise Refused(f'hub-model: {org}/{name} is on scripts/lib/kept-models.txt (a live service uses it); '
+                          'take it off that list in a reviewed change first')
+    if kind in RECEIPT_KINDS:
         folder = entry['receipt_dir']
         if (not Path(folder).is_relative_to(home) or str(Path(folder)) != folder or
                 '..' in Path(folder).parts or any(c in folder for c in '\0\n\r\t$') or set(folder) & GLOB_CHARS):
-            raise Refused('verified-archive: receipt_dir must be a literal absolute path under the home')
+            raise Refused(f'{kind}: receipt_dir must be a literal absolute path under the home')
         if target.is_relative_to(folder):
-            raise Refused('verified-archive: cannot remove a receipt')
-        if 'docs.local' not in rel.parts[1:-1]:
+            raise Refused(f'{kind}: cannot remove a receipt')
+        if kind == 'verified-archive' and 'docs.local' not in rel.parts[1:-1]:
             raise Refused('verified-archive: expected a file inside a repository docs.local')
     if kind == 'release-asset-copy':
         release = entry.get('release')
@@ -690,17 +1215,27 @@ def validate_entry(entry, home):
             raise Refused('app-bundle-with-release path must end in .app')
         if fold(rel.parts[0]) == fold('Applications'):
             raise Refused('app-bundle-with-release never removes an installed app under ~/Applications')
-        release = entry.get('release')
-        if not isinstance(release, dict) or set(release) != RELEASE_KEYS or not all(
-                isinstance(release[k], str) and release[k] for k in RELEASE_KEYS):
-            raise Refused('release must be {"repo", "tag", "asset"} strings')
-        if release['repo'].count('/') != 1 or set(release['asset']) & GLOB_CHARS or '/' in release['asset']:
-            raise Refused('release repo must be owner/name and asset a literal file name')
-        if release['tag'] not in (entry['version'], 'v' + entry['version']):
-            raise Refused('release tag does not match the bundle version')
+        validate_release(entry.get('release'), entry['version'])
+    if kind == 'moved-aside-app':
+        if len(rel.parts) != 5 or (*rel.parts[:2], rel.parts[3]) != (*MOVED_ASIDE_ROOT, 'bundles') or (
+                not target.name.endswith('.app')):
+            raise Refused(f'moved-aside-app: expected ~/{"/".join(MOVED_ASIDE_ROOT)}/<YYYYMMDD-HHMMSS>/bundles/<name>.app')
+        moved_aside_time(target)
+        if 'release' in entry:
+            validate_release(entry['release'])
     if kind == 'unreleased-bundle':
         validate_unreleased(entry, target, rel)
     return target
+
+
+def validate_release(release, version=None):
+    if not isinstance(release, dict) or set(release) != RELEASE_KEYS or not all(
+            isinstance(release[k], str) and release[k] for k in RELEASE_KEYS):
+        raise Refused('release must be {"repo", "tag", "asset"} strings')
+    if release['repo'].count('/') != 1 or set(release['asset']) & GLOB_CHARS or '/' in release['asset']:
+        raise Refused('release repo must be owner/name and asset a literal file name')
+    if version is not None and release['tag'] not in (version, 'v' + version):
+        raise Refused('release tag does not match the bundle version')
 
 
 def validate_unreleased(entry, target, rel):
@@ -853,20 +1388,26 @@ def open_parent(target, *, mount_root=None):
         raise
 
 
-def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False):
+def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False,
+               work_copy=False, moved_aside=False, graph=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
-    The caller closes the parent and target fds."""
+    The caller closes the parent and target fds. work_copy judges no name here: every file in it is
+    proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
+    came from, and its signature says what it is (inspect_moved_aside)."""
     if archive_file and retired:
         raise Refused('archive_file and retired cannot both be set')
-    parent_fd = open_parent(target, mount_root=home if archive_file or scratch or ruled else None)
+    own_volume = archive_file or scratch or ruled or raw or work_copy or graph
+    parent_fd = open_parent(target, mount_root=home if own_volume else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        is_file = archive_file or (scratch and stat.S_ISREG(info.st_mode))
+        is_file = archive_file or raw or graph or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
+        file_kind = ('drive-verified-raw' if raw else 'archive-work-copy' if work_copy else
+                     'model-graph' if graph else 'verified-archive')
         if is_file:
             if not stat.S_ISREG(info.st_mode):
-                raise Refused('verified-archive: expected one regular file')
+                raise Refused(f'{file_kind}: expected one regular file')
             root_fd = os.open(target.name, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW | os.O_CLOEXEC,
                               dir_fd=parent_fd)
         else:
@@ -876,17 +1417,19 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
     except BaseException:
         os.close(parent_fd)
         raise
-    bound = Bound(target, parent_fd, root_fd, os.fstat(root_fd))
+    bound = Bound(target, parent_fd, root_fd, info)
     try:
+        bound.info = os.fstat(root_fd)  # in the try: an error here must close both fds too
         if not os.path.samestat(info, bound.info):
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
-        if ruled and bound.info.st_uid != os.getuid():
-            raise Refused('ruled-folder: other owner (.)')
+        if (ruled or raw or work_copy or graph) and bound.info.st_uid != os.getuid():
+            kind = 'ruled-folder' if ruled else file_kind
+            raise Refused(f'{kind}: other owner (.)')
         if is_file:
             if bound.info.st_nlink != 1:
-                kind = 'worktree-scratch' if scratch else 'verified-archive'
+                kind = 'worktree-scratch' if scratch else file_kind
                 raise Refused(f'{kind}: link count must be one')
         else:
             try:
@@ -898,6 +1441,8 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
             except FileNotFoundError:
                 if retired:
                     raise Refused('retired-checkout: missing .git directory') from None
+        if work_copy or moved_aside:
+            return bound
         label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, is_file)
         if scratch or ruled:
             label = never_exempt(target.name, is_file) or label
@@ -1248,6 +1793,44 @@ def credential_hit(data):
     return None
 
 
+def cleared_credential(data, pos=0):
+    """credential_hit plus CLEARED_TOKENS, for the files the name rules clear. Matches start at pos or later; the
+    bytes before pos are context for the look-behinds only."""
+    for kind, pattern in SCRATCH_CREDENTIALS + CLEARED_TOKENS:
+        if pattern.search(data, pos):
+            return kind
+    return None
+
+
+def scan_stream(fd, name, info, rel, kind):
+    """Read the whole regular file name (opened without following links, and still the file info describes, before
+    and after) in SCAN_CHUNK pieces; refuse a cleared_credential hit, also one across a piece edge (SCAN_OVERLAP).
+    Returns the sha512 of the bytes read."""
+    context = 8  # bytes of the carried tail that only feed look-behinds: a match there was searched already
+    digest, tail, total, hit = hashlib.sha512(), b'', 0, None
+    changed = Refused(f'{kind}: file changed while it was read ({rel})')
+    try:
+        handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+        with os.fdopen(handle_fd, 'rb') as handle:
+            now = os.fstat(handle.fileno())
+            if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or unlink_key(now) != unlink_key(info):
+                raise changed
+            while not hit and (chunk := handle.read(SCAN_CHUNK)):
+                digest.update(chunk)
+                total += len(chunk)
+                buffer = tail + chunk
+                hit = cleared_credential(buffer, min(context, len(tail)))
+                tail = buffer[-(SCAN_OVERLAP + context):]
+            if not hit and (total != info.st_size or unlink_key(os.fstat(handle.fileno())) != unlink_key(info)
+                            or unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != unlink_key(info)):
+                raise changed
+    except OSError:
+        raise Refused(f'{kind}: cannot read file ({rel})') from None
+    if hit:
+        raise Refused(f'contains {hit} ({rel})')
+    return digest.hexdigest()
+
+
 def check_scratch_file(fd, name, info, rel):
     data = read_scanned_file(fd, name, info, rel, 'worktree-scratch')
     if hit := credential_hit(data):
@@ -1284,6 +1867,8 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
     extra_hit = ruled_extra_name(name)
     denied = never_exempt(name, is_file)
     if may_lift:
+        if '.env.' in name.casefold():
+            raise Refused(f'{kind}: contains environment file ({rel})')
         denied = denied or deny_class(name, ancestors, info.st_size, is_file, skip=RULED_NAME_LIFTS)
         if extra_hit == 'certificate':
             denied = denied or extra_hit
@@ -1310,7 +1895,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1321,11 +1906,21 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     of the name deny classes. Asset copies keep the full deny lists and are hashed in the same
     walk that records their identity. For worktree scratch, collect checked entry IDs in
     scratch_ids and check the scratch caps, credentials and link destinations in that same walk.
-    A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings."""
+    A ruled-folder uses the same walk and checked IDs, with its own caps and exact-file rulings. name_rules (a kind
+    in NAME_RULE_KINDS) judges secret-looking names by place and file kind (NameRules), except where a uv RECORD,
+    the pnpm store proof or a SwiftPM lift already decides; products, given beside that lift, clears the build's
+    compiler products alone (compiler_products). name_out, when given, receives what the scan read: 'proofs' ({rel:
+    (unlink_key, sha512)}), 'digest' (NameRules.finish), 'cleared' (the rels it newly clears) and 'compiled' (the names
+    of the compiler products among them)."""
     root_info = bound.info
     ancestors = bound.target.relative_to(home).parts
     depth = UV_CACHES.get('/'.join(ancestors)) if cache else None
     packages = PackageRecords(bound.root_fd, depth) if depth else None
+    names = None
+    if (name_rules in NAME_RULE_KINDS and packages is None and store_proof is None
+            and (lift is None or products is not None)):
+        names = NameRules(bound.root_fd, ancestors, name_rules, homebrew='/'.join(ancestors) == HOMEBREW_CACHE,
+                          products=products)
     identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
     ruled = ruled_accepts is not None
     if ruled:
@@ -1382,11 +1977,16 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             lifted = lift(parts, mode) if lift else frozenset()
             if lifted:
                 labels = (DENY_CLASSES if labels is None else labels) - lifted
-            label = content_deny(name, ancestors + tuple(folders), info, labels, skip, (fd, rel, packages))
+            cleared, scan = names.clear(rel, parts, info, name) if names else (frozenset(), None)
+            label = content_deny(name, ancestors + tuple(folders), info, labels, skip | cleared, (fd, rel, packages))
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
                 label = None
+                if names:  # the SwiftPM cache's own index: an exact-path lift, so read, bound and Git-checked too
+                    scan = names.lift_exact(rel, scan)
             if label:
-                raise Refused(f'contains {label} ({rel})')
+                raise Refused(f'contains {label} ({rel})' + (names.advice(label, name, mode) if names else ''))
+            if scan:
+                names.scan(fd, name, info, rel, scan)
         if asset_release is not None and not stat.S_ISREG(mode):
             raise Refused(f'release-asset-copy: {rel} is not a regular file')
         if release_tree is not None or asset_release is not None:
@@ -1399,6 +1999,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         seen[key] = (info, previous[1] + 1)
     if packages is not None:
         packages.finish()
+    if names is not None and name_out is not None:
+        name_out.update(digest=names.finish(), proofs=names.proofs, cleared=names.cleared, compiled=names.compiled)
     for info, links in seen.values():
         if stat.S_ISDIR(info.st_mode) or info.st_nlink <= links:
             size += info.st_blocks * 512
@@ -1411,16 +2013,16 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
     return size, sha256_bytes(canonical_json(identity))
 
 
-def check_scratch_link(root, rel, link):
+def check_scratch_link(root, rel, link, kind='worktree-scratch', place='scratch directory'):
     destination = (root / rel).parent / link
     if not Path(os.path.normpath(destination)).is_relative_to(root):
-        raise Refused(f'worktree-scratch: symlink leaves the scratch directory ({rel})')
+        raise Refused(f'{kind}: symlink leaves the {place} ({rel})')
     try:
         resolved = destination.resolve(strict=True)
     except (OSError, RuntimeError):
-        raise Refused(f'worktree-scratch: cannot resolve symlink ({rel})') from None
+        raise Refused(f'{kind}: cannot resolve symlink ({rel})') from None
     if not resolved.is_relative_to(root):
-        raise Refused(f'worktree-scratch: symlink leaves the scratch directory ({rel})')
+        raise Refused(f'{kind}: symlink leaves the {place} ({rel})')
 
 
 def tree_identity(bound):
@@ -1455,13 +2057,17 @@ def describe(dir_fd, name, info):
     return ('file', digest.hexdigest(), bool(info.st_mode & 0o111))
 
 
+class Differs(Refused):
+    """The release was read in full and the bundle is not it."""
+
+
 def compare_trees(observed, release):
     missing = sorted(set(release) - set(observed))
     extra = sorted(set(observed) - set(release))
     changed = sorted(p for p in set(observed) & set(release) if observed[p] != release[p])
     if missing or extra or changed:
         sample = (extra + changed + missing)[:3]
-        raise Refused(f'bundle differs from the release asset ({len(extra)} extra, {len(changed)} changed, '
+        raise Differs(f'bundle differs from the release asset ({len(extra)} extra, {len(changed)} changed, '
                       f'{len(missing)} missing; e.g. {", ".join(sample)})')
 
 
@@ -1567,30 +2173,144 @@ def swiftpm_layout(fd):
     return None
 
 
-def swiftpm_git(target):
-    """The folder sits in <checkout>/.build.noindex, Git ignores it, and it holds no tracked or unignored file."""
-    repo, rel = target.parent.parent, f'{NOINDEX}/{target.name}'
+# Every Git question about a target runs with these: no fsmonitor hook, and no hint on stderr when a sparse index is
+# read in full (any other output there still refuses).
+GIT_QUIET = ('-c', 'core.fsmonitor=false', '-c', 'advice.sparseIndexExpanded=false')
+# Git's whole answer when it looked in the folder and everywhere above it. Any other 'not a git repository' message is
+# about a .git it found and cannot use, and it looks no further up then.
+NO_REPO_AROUND = re.compile(
+    re.escape(NOT_A_REPO) + r' \((?:or any of the parent directories\): \.git|or any parent up to mount point [^\n]*\)\n'
+    r'Stopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.)\n')
 
-    def git(*args, codes=(0,)):
+
+def no_repository(result):
+    """Whether this finished rev-parse says that no repository holds the folder it was asked from."""
+    return (result.returncode == 128 and not result.stdout
+            and NO_REPO_AROUND.fullmatch(os.fsdecode(result.stderr)) is not None)
+
+
+def tracked_under(listed, rel):
+    """The paths at or below rel in listed, Git's whole index (ls-files -z from the checkout's top), relative to rel,
+    '' for rel itself. fold compares, because Git's own icase knows ASCII letters only."""
+    count, wanted, tracked = len(rel.parts), fold(rel.as_posix()), []
+    for path in os.fsdecode(listed).split('\0')[:-1]:
+        parts = path.split('/')
+        if fold('/'.join(parts[:count])) == wanted:
+            tracked.append('/'.join(parts[count:]))
+    return tracked
+
+
+def ask_git(folder, *args, codes=(0,), outside=False):
+    """Git's answer from folder. Any error or warning refuses; with outside, None when no repository holds folder."""
+    try:
+        result = subprocess.run(['git', '-C', str(folder), *GIT_QUIET, *args], capture_output=True, timeout=60,
+                                env=git_env())
+    except (OSError, subprocess.SubprocessError):
+        raise Refused('cannot run git') from None
+    if outside and no_repository(result):
+        return None
+    if result.returncode not in codes or result.stderr:
+        raise Refused(f'git {args[0]} failed or warned (exit {result.returncode})')
+    return result
+
+
+def tracked_inside(target):
+    """(root of the nearest checkout or None, paths inside target that Git tracks). Every enclosing checkout is asked,
+    from its own root with the target's full path, so a nested checkout or another spelling of a parent folder hides
+    nothing. A path is relative to target, '' for the target itself. A bare repository above the nearest checkout has
+    no files of its own to track."""
+    nearest, tracked, folder = None, [], target.parent
+    while True:
+        bare = ask_git(folder, 'rev-parse', '--is-bare-repository', outside=True)
+        if bare is None:
+            return nearest, tracked
+        if nearest and bare.stdout == b'true\n':
+            root = folder
+        else:
+            root = Path(os.fsdecode(ask_git(folder, 'rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')))
+            if not folder.is_relative_to(root):  # so root.parent is always strictly above folder, and the walk ends
+                raise Refused('the path is not inside the Git checkout at its parent')
+            nearest = nearest or root
+            tracked += tracked_under(ask_git(root, 'ls-files', '-z').stdout, target.relative_to(root))
+        if root == root.parent:
+            return nearest, tracked
+        folder = root.parent
+
+
+def compiler_products(target):
+    """The names the compiler gives its files (SOURCE_PRODUCTS) for the source files Git tracks in the checkout around
+    target, a folder in a .build.noindex that sits at the checkout's top (decide_build_output). A name counts only
+    through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
+    refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
+    try:
+        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage').stdout
+    except Refused as error:
+        raise Refused(f'build-output: {error}, asked because a compiler product is named like a secret, backup or '
+                      'database') from None
+    names = set()
+    for row in os.fsdecode(listed).split('\0')[:-1]:
+        about, path = row.split('\t', 1)
+        # A regular file's mode is 100...; stages 1 to 3 are an unfinished merge's versions, maybe of a file now gone.
+        mode, _, stage = about.split(' ')
+        source, ending = os.path.splitext(path.rsplit('/', 1)[-1])
+        if mode.startswith('100') and stage == '0':
+            names.update(source + product for product in SOURCE_PRODUCTS.get(ending, ()))
+    return names
+
+
+def decide_build_output(target):
+    """Every quick question about a build-output row that its own files do not settle, asked at preview and again
+    right before the removal. The folder sits in a Git checkout, and no enclosing checkout tracks a file in it. Git
+    also ignores a node_modules, a .next or a folder in .build.noindex, and lists no file inside it. The first two can
+    be made again: a manifest or lockfile (JS_MANIFESTS) sits beside them. The last sits at the checkout's top."""
+    noindex, regenerable = target.parent.name == NOINDEX, target.name in REGENERABLE_OUTPUT
+    name = 'folder' if noindex else target.name
+    hint = (f'{NOINDEX} must sit at the top of a Git checkout' if noindex else
+            f'a {name} goes as build-output only from a Git checkout that '
+            + ('ignores it' if regenerable else 'tracks nothing in it'))
+    try:
+        top, tracked = tracked_inside(target)
+        if top is None:
+            raise Refused(f'{name} is outside any Git checkout')
+        if noindex and top != target.parent.parent:
+            raise Refused(f'{NOINDEX} is not at the top of a Git checkout')
+        if tracked:
+            raise Refused(f'Git tracks files in this {name}')
+        if not (noindex or regenerable):
+            return
+        rel = target.relative_to(top).as_posix()
+        if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
+            raise Refused(f'this {name} holds files Git does not ignore')
+        # check-ignore reads a leading colon as pathspec syntax even after --, and takes no literal magic: hence ./
+        if ask_git(top, 'check-ignore', '-q', '--', f'./{rel}/', codes=(0, 1)).returncode:
+            raise Refused(f'Git does not ignore this {name}')
+    except Refused as error:
+        raise Refused(f'build-output: {error}; {hint}') from None
+    if noindex:
+        return
+    for manifest in JS_MANIFESTS:
         try:
-            result = subprocess.run(['git', '-C', str(repo), '-c', 'core.fsmonitor=false', *args],
-                                    capture_output=True, timeout=60, env=git_env())
-        except (OSError, subprocess.SubprocessError):
-            raise Refused('build-output: cannot run git') from None
-        if result.returncode not in codes or result.stderr:
-            raise Refused(f'build-output: git {args[0]} failed or warned (exit {result.returncode}); '
-                          f'{NOINDEX} must sit at the top of a Git checkout')
-        return result
+            if stat.S_ISREG(os.lstat(target.parent / manifest).st_mode):
+                return
+        except OSError:
+            continue
+    raise Refused(f'build-output: nothing beside this {name} says how to make it again '
+                  f'(expected one of {", ".join(JS_MANIFESTS)})')
 
-    if os.fsdecode(git('rev-parse', '--show-toplevel').stdout.removesuffix(b'\n')) != str(repo):
-        raise Refused(f'build-output: {NOINDEX} is not at the top of a Git checkout')
-    spec = ':(literal,icase)' + rel
-    if git('ls-files', '-z', '--', spec).stdout:
-        raise Refused('build-output: Git tracks files in this folder')
-    if git('ls-files', '-z', '--others', '--exclude-standard', '--', spec).stdout:
-        raise Refused('build-output: this folder holds files Git does not ignore')
-    if git('check-ignore', '-q', '--', rel + '/', codes=(0, 1)).returncode:
-        raise Refused('build-output: Git does not ignore this folder')
+
+def untracked_cleared(target, cleared):
+    """Git tracks none of the files and links the name rules newly clear in a cache (cleared: rels inside target): a
+    tracked file is someone's own and does not come back with a download. Outside any Git checkout there is nothing
+    tracked. A build folder may hold no tracked file at all (decide_build_output)."""
+    try:
+        _, tracked = tracked_inside(target)
+    except Refused as error:
+        raise Refused(f'{error} while checking that the files the name rules clear are untracked') from None
+    wanted = {fold(rel): rel for rel in cleared}
+    for path in tracked:
+        if fold(path) in wanted:
+            raise Refused(f'Git tracks {wanted[fold(path)]}, which only the name rules would clear: a '
+                          'tracked file is not build output')
 
 
 def swiftpm_lift(parts, mode):
@@ -1650,7 +2370,7 @@ def archive_repo(target):
     """Ask Git from the actual parent so a nested checkout cannot borrow an outer ignore rule."""
     def git(folder, *args, data=None):
         try:
-            result = subprocess.run(['git', '-C', str(folder), *args], input=data, capture_output=True,
+            result = subprocess.run(['git', '-C', str(folder), *GIT_QUIET, *args], input=data, capture_output=True,
                                     timeout=30, env=git_env())
         except (OSError, subprocess.SubprocessError):
             raise Refused('verified-archive: cannot run git') from None
@@ -1760,11 +2480,26 @@ def archive_members(rows, label):
     return members
 
 
+def recorded_repo(source, folder):
+    """The repository a recorded source belongs to, read from its path alone (an archive-work-copy's originals and
+    their checkout may be gone): the one folder named like the receipt folder that holds a docs.local above it."""
+    parts = Path(source).parts
+    repos = [Path(*parts[:at]) for at in range(1, len(parts)) if parts[at] == 'docs.local'
+             and parts[at - 1] == folder.name]
+    archive_require(clean_absolute(source) and len(repos) == 1, 'receipt unit does not match the repository source')
+    return repos[0]
+
+
 def archive_index(folder, repo):
+    """repo None (archive-work-copy): the originals may be gone, so the repository comes from the recorded path and
+    a staged receipt binds neither the source nor a stage that is gone. Every other check is the same."""
     records, pin, pins = read_archive_records(folder)
     verify, recovery = records['verify.json'], records['recovery.json']
     manifest, pack = records['MANIFEST.json'], records['pack.json']
     scans = records['receipt.json']
+    work_copy = repo is None
+    if work_copy:
+        repo = recorded_repo(manifest['source'], folder)
     archive_require(isinstance(scans, list) and len(scans) == 1, 'expected one scanner result in receipt.json')
     scan = scans[0]
     archive_require(verify['step'] == 'verify' and verify['status'] == 'ok'
@@ -1823,8 +2558,17 @@ def archive_index(folder, repo):
     units = None
     if staged:
         units = StagedUnits(folder, manifest, pack, recovery, pins, source, packed, archive, download, members,
-                            repo)
-    return source, members, pin, units
+                            repo, work_copy=work_copy)
+    return source, members, pin, units, records
+
+
+def load_archive_index(folder, repo):
+    try:
+        return archive_index(folder, repo)
+    except KeyError as error:
+        raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
+    except (TypeError, ValueError, IndexError):
+        raise Refused('verified-archive: malformed receipt fields') from None
 
 
 # ---------------------------------------------------------------- staged receipts (verified-archive)
@@ -1908,15 +2652,19 @@ class StagedUnits:
     """The staged-shape index of one receipt folder: every link that holds for the receipt as a whole,
     checked once, and each unit's verdict, computed the first time a target in it is checked."""
 
-    def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members, repo):
+    def __init__(self, folder, manifest, pack, recovery, pins, source, stage, archive, download, members, repo, *,
+                 work_copy=False):
         self.source, self.stage, self.members, self.verdicts = source, stage, members, {}
+        # An archive-work-copy row reads no original, and its own apply may already have removed the stage: a stage
+        # that is gone is not bound. One that is there must still be the directory the pack read.
+        self.stage_gone = work_copy and not os.path.lexists(stage)
         # (st_dev, st_ino) of the stage and the source, from this run's binding open. Every later member
         # read opens the root again and must land on this same pair (open_bound): two stats from one
         # run, so a reboot's new st_dev never matters.
         self.bound_ids = {}
         self.bind_pack_manifest(manifest, pack, pins, archive, members)
         for role, path in (('stage', stage), ('source', source)):
-            if role not in self.bound_ids:
+            if role not in self.bound_ids and not (work_copy if role == 'source' else self.stage_gone):
                 self.bind(role, path)
         listing = pack['listing']
         staged_require(all(clean_absolute(p) for p in (listing, recovery['download'], str(archive))),
@@ -1940,7 +2688,7 @@ class StagedUnits:
         expected = pack['manifest_sha256']
         staged_require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
                        'pack.json has no manifest_sha256')
-        self.pack_manifest = None
+        self.pack_manifest, self.packed_folders = None, set()
         if pins['MANIFEST.json'] == expected:
             return
         path = pack['manifest']
@@ -1964,6 +2712,10 @@ class StagedUnits:
                 staged_require(row['rel'] not in files, 'the pack manifest lists a file twice')
                 files[row['rel']] = row['size'], row['sha256']
         staged_require(files == members, 'MANIFEST.json disagrees with the pack manifest')
+        self.packed_folders = {row['rel'] for row in packed['entries'] if row['kind'] == 'd'}
+        self.pack_manifest = Path(path)
+        if self.stage_gone:
+            return
         info = self.bind('stage', self.stage)
         # The stage is the directory the pack read: the same path (local_path == stage, above) and the
         # same inode. The recorded dev is not compared: macOS numbers a volume's st_dev at mount time,
@@ -1971,7 +2723,6 @@ class StagedUnits:
         root = packed['root']
         staged_require(isinstance(root, dict) and type(root.get('ino')) is int and root['ino'] == info.st_ino,
                        'the stage is not the directory the pack read')
-        self.pack_manifest = Path(path)
 
     def bind(self, role, path):
         """Open the root once, without symlinks, and record its (st_dev, st_ino) for this run."""
@@ -2086,9 +2837,9 @@ class StagedUnits:
                 copy = member_proof(roots[1], rel, 'staged copy')
                 if original[:2] == copy[:2]:
                     raise Refused('a member\'s staged copy is the original itself')
-                if original[2:] != (size, digest):
+                if original[2:4] != (size, digest):
                     raise Refused('a member\'s original no longer matches MANIFEST.json')
-                if copy[2:] != (size, digest):
+                if copy[2:4] != (size, digest):
                     raise Refused('a member\'s staged copy differs from MANIFEST.json')
         except Refused:
             raise
@@ -2098,20 +2849,24 @@ class StagedUnits:
             for fd in roots:
                 os.close(fd)
 
-    def check_copy(self, rel, bound):
+    def check_copy(self, rel, bound, hashed=None):
         """At removal time, the target's own staged copy alone: it exists, it is not the target, and its
-        size and sha256 still match MANIFEST.json. Siblings removed earlier in the apply are not read."""
+        size and sha256 still match MANIFEST.json. Siblings removed earlier in the apply are not read. Returns
+        its full stat. With hashed, that stat from an earlier call, it must be the same again and no byte is read."""
         size, digest = self.members[rel]
         try:
             root = self.open_bound('stage', self.stage)
             try:
-                copy = member_proof(root, rel, 'staged copy')
+                copy = member_proof(root, rel, 'staged copy', read=hashed is None)
             finally:
                 os.close(root)
+            if hashed is not None and copy[4] != hashed:
+                raise Refused('a member\'s staged copy changed during verification')
             if copy[:2] == (bound.info.st_dev, bound.info.st_ino):
                 raise Refused('a member\'s staged copy is the original itself')
-            if copy[2:] != (size, digest):
+            if hashed is None and copy[2:4] != (size, digest):
                 raise Refused('a member\'s staged copy differs from MANIFEST.json')
+            return copy[4]
         except Refused as error:
             raise Refused(f'verified-archive: staged receipt: {error}') from None
         except OSError:
@@ -2119,8 +2874,9 @@ class StagedUnits:
                           'without symlinks') from None
 
 
-def member_proof(root_fd, rel, role):
-    """(st_dev, st_ino, size, sha256) of the regular file at rel under root_fd, reached without symlinks."""
+def member_proof(root_fd, rel, role, *, read=True):
+    """(st_dev, st_ino, size, sha256, file_identity) of the regular file at rel under root_fd, reached without
+    symlinks. Without read, no byte is read and the sha256 is None."""
     parts = rel.split('/')
     fd = root_fd
     try:
@@ -2145,31 +2901,26 @@ def member_proof(root_fd, rel, role):
         before = os.fstat(handle)
         if not stat.S_ISREG(before.st_mode):
             raise Refused(f'a member\'s {role} is not a regular file')
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest() if read else None
         if file_identity(os.fstat(handle)) != file_identity(before):
             raise Refused(f'a member\'s {role} changed while it was read')
-    return before.st_dev, before.st_ino, before.st_size, digest
+    return before.st_dev, before.st_ino, before.st_size, digest, file_identity(before)
 
 
 def file_identity(info):
     return [info.st_dev, *identity_row('.', info)[1:], info.st_ctime_ns, info.st_nlink]
 
 
-def inspect_archive(bound, entry, cache, *, whole_units=True):
-    """whole_units=False only at removal time: the apply run already checked every unit, before any
-    removal, in its own evaluate pass, and a removed sibling must not refuse the rest of its unit. The
-    target's own staged copy is still checked again then, as the last read before the unlink."""
-    repo = archive_repo(bound.target)
+def decide_archive(bound, entry, repo, cache):
+    """Every quick decision about the bound original that its own bytes do not settle, apart from Git (archive_repo):
+    the receipts with the pack manifest, the paths no receipt may remove, and which member it is. A new quick check
+    belongs here, so that proven_archive makes it again after the slow work. Returns (member path, members, receipt
+    pin, StagedUnits or None)."""
     folder = Path(entry['receipt_dir'])
     key = folder, repo
     if key not in cache:
-        try:
-            cache[key] = archive_index(folder, repo)
-        except KeyError as error:
-            raise Refused(f'verified-archive: missing receipt key {error.args[0]}') from None
-        except (TypeError, ValueError, IndexError):
-            raise Refused('verified-archive: malformed receipt fields') from None
-    source, members, pin, units = cache[key]
+        cache[key] = load_archive_index(folder, repo)
+    source, members, pin, units, _ = cache[key]
     if units is not None:
         units.check_target(bound)
     archive_require(bound.target.is_relative_to(source), 'file is outside the archived unit')
@@ -2177,6 +2928,16 @@ def inspect_archive(bound, entry, cache, *, whole_units=True):
     archive_require(relative in members, 'file absent from recovery members')
     if units is not None:
         units.check_source(bound, relative)
+    return relative, members, pin, units
+
+
+def inspect_archive(bound, entry, cache, *, whole_units=True):
+    """whole_units=False only at removal time: the apply run already checked every unit, before any
+    removal, in its own evaluate pass, and a removed sibling must not refuse the rest of its unit. The
+    target's own staged copy is still checked again then, as the last hash before the unlink. Returns
+    (bytes, digest, what proven_archive must find again)."""
+    repo, copy = archive_repo(bound.target), None
+    relative, members, pin, units = decided = decide_archive(bound, entry, repo, cache)
     if units is not None and whole_units:
         units.check_unit(units.unit_of[relative])
     size, expected = members[relative]
@@ -2187,8 +2948,35 @@ def inspect_archive(bound, entry, cache, *, whole_units=True):
     identity = file_identity(bound.info)
     archive_require(file_identity(os.fstat(bound.root_fd)) == identity, 'file changed while checking it')
     if units is not None and not whole_units:
-        units.check_copy(relative, bound)
-    return bound.info.st_blocks * 512, sha256_bytes(canonical_json([identity, digest, pin]))
+        copy = units.check_copy(relative, bound)
+    return bound.info.st_blocks * 512, sha256_bytes(canonical_json([identity, digest, pin])), (repo, decided, copy)
+
+
+@contextmanager
+def proven_archive(entry, home, plan):
+    """The whole proof right before removal, in the shape of proven_work_copy: the slow work (the hashes, then lsof
+    with our own descriptors closed) sits between two bindings of the file. After it the receipts, the pack manifest
+    and Git must answer the same again, and last the staged copy and the file must still be what was hashed."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, archive_file=True) as bound:
+        archive_require(bound.root_id() == plan['root'], 'file replaced since preview')
+        _, digest, (repo, decided, copy) = inspect_archive(bound, entry, {}, whole_units=False)
+        archive_require(digest == plan['tree_sha256'], 'file or receipts changed since preview')
+        identity = file_identity(bound.info)
+    check_lsof(['--', str(target)])
+    with check_path(target, home, archive_file=True) as bound:
+        *decided_now, units_now = decide_archive(bound, entry, repo, {})
+        *decided, units = decided
+        archive_require(decided_now == decided, 'receipts changed during verification')
+        archive_require(units is None or vars(units_now) == vars(units), 'stage or source changed during verification')
+        archive_require(archive_repo(target) == repo, 'repository changed during verification')
+        if units is not None:
+            units_now.check_copy(decided[0], bound, copy)
+        confirm_root(bound)
+        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+        archive_require(file_identity(bound.info) == identity and file_identity(now) == identity,
+                        'file changed during verification')
+        yield bound
 
 
 # ---------------------------------------------------------------- release verification
@@ -2583,6 +3371,185 @@ def check_no_process(target):
             raise Refused(f'process {pid} runs {executable} from inside the bundle')
 
 
+# ---------------------------------------------------------------- moved-aside-app
+
+def moved_aside_time(target):
+    """When the stamp folder says the copy was moved in: local time, as the update writes it."""
+    stamp = target.parts[-3]
+    try:
+        if not re.fullmatch('[0-9]{8}-[0-9]{6}', stamp):
+            raise ValueError
+        return datetime.strptime(stamp, '%Y%m%d-%H%M%S').timestamp()
+    except (ValueError, OverflowError, OSError):
+        raise Refused(f'moved-aside-app: the stamp folder {stamp!r} is not a YYYYMMDD-HHMMSS time') from None
+
+
+def moved_aside_age(bound):
+    """Seconds since the copy was moved in. The stamp and the change time of the bundle's own folder (a move sets it)
+    must both be in the past, and the younger one decides."""
+    now, times = time.time(), (moved_aside_time(bound.target), os.fstat(bound.root_fd).st_ctime)
+    if max(times) > now:
+        raise Refused('moved-aside-app: the stamp folder or the change time of the bundle is in the future')
+    return now - max(times)
+
+
+def entry_keys(bound):
+    """unlink_key of the root and of every entry below it: any later write, move or replacement shows."""
+    return {'.': unlink_key(os.fstat(bound.root_fd)),
+            **{rel: unlink_key(info) for rel, info, _, _ in walk_fd(bound.root_fd)}}
+
+
+def attribute_names(fd):
+    """The names of the extended attributes on an open file, folder or symlink."""
+    if hasattr(os, 'listxattr'):  # Linux
+        return os.listxattr(fd)
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.flistxattr.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_int)
+    lib.flistxattr.restype = ctypes.c_ssize_t
+    names = ctypes.create_string_buffer(MAX_ATTRIBUTE_NAMES)
+    size = lib.flistxattr(fd, names, len(names), 0)
+    if size < 0:
+        raise Refused(f'cannot list extended attributes ({os.strerror(ctypes.get_errno())})')
+    return [os.fsdecode(name) for name in names.raw[:size].split(b'\0') if name]
+
+
+def attribute_size(fd, name):
+    if hasattr(os, 'getxattr'):  # Linux
+        return len(os.getxattr(fd, name))
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.fgetxattr.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint32,
+                              ctypes.c_int)
+    lib.fgetxattr.restype = ctypes.c_ssize_t
+    size = lib.fgetxattr(fd, os.fsencode(name), None, 0, 0, 0)
+    if size < 0:
+        raise Refused(f'cannot read an extended attribute ({os.strerror(ctypes.get_errno())})')
+    return size
+
+
+def check_attributes(fd, rel, *, ds_store=False):
+    for name in attribute_names(fd):
+        if name in MOVED_ASIDE_ATTRIBUTES or (
+                ds_store and name == FINDER_INFO and attribute_size(fd, name) == FINDER_INFO_BYTES):
+            continue
+        raise Refused(f'moved-aside-app: extended attribute {name!r} ({rel})')
+
+
+def is_small_ds_store(name, info):
+    return name == '.DS_Store' and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_DS_STORE_BYTES
+
+
+def check_entry_attributes(dir_fd, name, info, rel):
+    """The same for one walked entry. Only macOS can open a symlink itself; elsewhere a symlink is not looked at."""
+    link = stat.S_ISLNK(info.st_mode)
+    if link and not hasattr(os, 'O_SYMLINK'):
+        return
+    fd = os.open(name, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | (os.O_SYMLINK if link else os.O_NOFOLLOW),
+                 dir_fd=dir_fd)
+    try:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'{rel} changed while it was read')
+        check_attributes(fd, rel, ds_store=is_small_ds_store(name, info))
+    finally:
+        os.close(fd)
+
+
+def unsealed_files(bound, plist):
+    """The files the bundle's signature does not list, as (extra files, small .DS_Store files). Besides the list, a
+    signed app holds its main executable (which carries the signature), Info.plist, the list itself and a notarization
+    ticket; codesign checks the first three. Refuses what no app copy of the user's holds: another owner, an unknown
+    extended attribute, a hard link, a symlink that leaves the bundle."""
+    files, seal, own = [], b'', {'Contents/Info.plist', SEAL_FILE, f'Contents/MacOS/{plist.get("CFBundleExecutable")}'}
+    stores = set()
+    if bound.info.st_uid != os.getuid():
+        raise Refused('moved-aside-app: other owner (.)')
+    check_attributes(bound.root_fd, '.')
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        if info.st_uid != os.getuid():
+            raise Refused(f'moved-aside-app: other owner ({rel})')
+        check_entry_attributes(fd, name, info, rel)
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        files.append(rel)
+        if stat.S_ISLNK(info.st_mode):
+            check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd), 'moved-aside-app', 'bundle')
+        elif info.st_nlink != 1:
+            raise Refused(f'moved-aside-app: hard link ({rel})')
+        elif rel == SEAL_FILE:
+            seal = read_regular(fd, name, info, MAX_SEAL_BYTES, stable=True)
+        elif rel == TICKET_FILE and info.st_size <= MAX_TICKET_BYTES and (
+                read_regular(fd, name, info, MAX_TICKET_BYTES, stable=True).startswith(TICKET_MAGIC)):
+            own.add(rel)
+        elif is_small_ds_store(name, info):
+            stores.add(rel)
+    try:
+        listed = {f'Contents/{rel}' for rel in dict(plistlib.loads(seal)['files2'])}
+    except Exception:
+        raise Refused('moved-aside-app: the bundle has no readable signature file list') from None
+    unlisted = [rel for rel in files if rel not in listed | own]
+    return [rel for rel in unlisted if rel not in stores], [rel for rel in unlisted if rel in stores]
+
+
+def check_signature(target):
+    """codesign accepts the bundle, everything nested in it and every file its signature lists."""
+    try:
+        result = subprocess.run(['codesign', '--verify', '--deep', '--strict', f'-R={MOVED_ASIDE_SIGNER}', str(target)],
+                                capture_output=True, text=True, timeout=600)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise Refused(f'cannot run codesign ({type(error).__name__})') from None
+    if result.returncode != 0:
+        why = (result.stderr.strip().splitlines() or [f'exit {result.returncode}'])[0].removeprefix(f'{target}: ')
+        raise Refused(f'the signature is not valid ({why})')
+
+
+def moved_aside_release(bound, home, entry, version, releases):
+    """((bytes, digest), '') when the copy equals the release the row names; (None, why) when the row names none or
+    the release was read and the copy differs. A named release that could not be read or checked refuses the row."""
+    if 'release' not in entry:
+        return None, 'the row names no release'
+    try:
+        validate_release(entry['release'], str(version))
+        tree = releases.tree(entry['release'])
+    except Refused as error:
+        raise Refused(f'moved-aside-app: the release the row names could not be checked: {error}') from None
+    try:
+        return inspect_tree(bound, home, tree), ''
+    except Differs as error:
+        return None, str(error)
+
+
+def inspect_moved_aside(bound, home, entry, releases):
+    """A signed copy goes at once when it equals a published release (route 'release'), else after MOVED_ASIDE_DAYS
+    full days when its signature lists every file in it but Finder's .DS_Store (route 'age'). The entry keys are read
+    before any proof; removal accepts nothing newer."""
+    keys, age, plist = entry_keys(bound), moved_aside_age(bound), read_info_plist(bound)
+    if plist.get('CFBundleIdentifier') != MOVED_ASIDE_ID:
+        raise Refused(f'bundle id {plist.get("CFBundleIdentifier")!r} != {MOVED_ASIDE_ID!r}')
+    extra, stores = unsealed_files(bound, plist)
+    extra = f'{count_of(len(extra), "file", "files")} the signature does not list: {listing(extra)}' if extra else ''
+    try:
+        check_signature(bound.target)
+    except Refused as error:
+        raise Refused(f'moved-aside-app: {error}' + (f'; holds {extra}' if extra else '')) from None
+    route = 'release'
+    proof, no_proof = moved_aside_release(bound, home, entry, plist.get('CFBundleShortVersionString'), releases)
+    if proof:
+        why = 'equal to the published release {repo} {tag} {asset} byte for byte'.format(**entry['release'])
+    else:
+        route, days = 'age', f'{age / 86400:.1f} days'
+        if extra:
+            raise Refused(f'moved-aside-app: holds {extra}; no release proof: {no_proof}')
+        if age <= MOVED_ASIDE_DAYS * 86400:
+            raise Refused(f'moved-aside-app: moved in {days} ago, and only a copy older than {MOVED_ASIDE_DAYS} full '
+                          f'days goes without a release proof: {no_proof}')
+        proof = inspect_tree(bound, home, None, frozenset())  # no name lists: the signature lists every file
+        why = f'moved in {days} ago (more than {MOVED_ASIDE_DAYS}); no release proof: {no_proof}'
+        if stores:
+            why += f'; the signature does not list {", ".join(stores)}'
+    confirm_root(bound)
+    return {'bytes': proof[0], 'tree_sha256': proof[1], 'root': bound.root_id(), 'unlink_keys': keys, 'why': why,
+            'route': route, 'ds_store': stores}
+
+
 def run_check(checks, name, check, *args):
     """Run one unreleased-bundle check and record pass/fail; any error is a failure, never a pass."""
     try:
@@ -2688,7 +3655,13 @@ def t3_scratch_main(repo):
     return main, gitdir
 
 
-def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
+def one_bytecode_file(bound):
+    """A single .pyc directly inside __pycache__. check_path already required one regular file with one link."""
+    return (stat.S_ISREG(bound.info.st_mode) and bound.target.suffix == '.pyc'
+            and bound.target.parent.name == '__pycache__')
+
+
+def scratch_git(target, ids, t3_repo=None, ignored_eval=False, bytecode=False):
     """Confirm registration, index/status and ancestry using only local Git metadata."""
     if t3_repo is None:
         top = retirement_git(target.parent, 'rev-parse', '--show-toplevel').removesuffix(b'\n')
@@ -2759,6 +3732,10 @@ def scratch_git(target, ids, t3_repo=None, ignored_eval=False):
     status = retirement_git(repo, '--literal-pathspecs', 'status', '--porcelain=v1', '-z',
                             '--untracked-files=all', '--ignored=matching', '--no-renames',
                             '--ignore-submodules=none', '--', relative).split(b'\0')[:-1]
+    # Git names the ignored __pycache__ itself, not the file in it. Any other row takes the rules below.
+    # None, not a count: the target itself is the ignored entry.
+    if bytecode and status == [b'!! ' + os.fsencode(relative_path.parent.as_posix()) + b'/']:
+        return short_ref, None
     untracked, ignored_count = False, 0
     prefix = relative + '/'
     for row in status:
@@ -2783,7 +3760,7 @@ def inspect_worktree_scratch(bound, home, *, ignored_eval=False):
     ids = {}
     size, digest = inspect_tree(bound, home, None, scratch_ids=ids)
     t3_repo = t3_scratch_checkout(home, bound.target.relative_to(home))
-    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval)
+    ref, ignored_count = scratch_git(bound.target, ids, t3_repo, ignored_eval, one_bytecode_file(bound))
     confirm_root(bound)
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('worktree-scratch: target changed during verification')
@@ -2805,6 +3782,18 @@ def bind_unused_scratch(target, home, *, ruled=False):
         kind = 'ruled-folder' if ruled else 'worktree-scratch'
         raise Refused(f'{kind}: target changed during the busy check')
     return bound
+
+
+@contextmanager
+def refusals_name(kind):
+    """The SCRATCH_KINDS share their checks, whose refusals start with worktree-scratch: name the row's kind."""
+    try:
+        yield
+    except Refused as error:
+        shared, text = 'worktree-scratch:', str(error)
+        if text.startswith(shared):
+            error.args = (f'{kind}:{text.removeprefix(shared)}',)
+        raise
 
 
 def recheck_worktree_scratch(bound, home, plan, *, ignored_eval=False):
@@ -2835,6 +3824,396 @@ def read_ruling(entry, bound):
 
 def check_eval_ruling(entry, bound):
     return sha256_bytes(read_ruling(entry, bound))
+
+
+def drive_answer(command, reasons, where='', keep=()):
+    """The metadata JSON the helper printed. reasons: {exit code: refusal}. Its raw output is never repeated."""
+    env = {key: os.environ[key] for key in ('HOME', 'PATH', *keep) if key in os.environ}
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, timeout=45, env=env)
+    except subprocess.TimeoutExpired:
+        raise Refused(f'Drive request timed out{where}') from None
+    except (OSError, subprocess.SubprocessError):
+        raise Refused(f'cannot run {command[0]} for the Drive lookup') from None
+    if result.returncode:
+        raise Refused(reasons.get(result.returncode, f'Drive lookup failed{where}'))
+    try:
+        return json.loads(result.stdout, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+    except (ValueError, RecursionError):
+        raise Refused(f'Drive lookup returned invalid metadata{where}') from None
+
+
+def drive_metadata(file_id):
+    helper = Path(__file__).resolve().parent / 'drive/raw-metadata.mjs'
+    return drive_answer(['node', str(helper), file_id], {
+        NO_SIGN_IN: 'no usable Drive sign-in on this Mac; pass --drive-host <ssh host> to ask a Mac that has one'})
+
+
+def remote_drive_metadata(host, file_id):
+    """The same helper, from the golems checkout in host's own home. ssh gets the host after '--', and the one
+    command string holds nothing of ours but the id, whose pattern has no character a shell reads."""
+    if not DRIVE_HOST.fullmatch(host) or not re.fullmatch('[A-Za-z0-9_-]+', file_id):
+        raise Refused('invalid Drive host or id')
+    remote = (f'cd ~/Gits/golems || exit {NO_CHECKOUT}; '
+              f'PATH=/opt/homebrew/bin:$PATH node scripts/drive/raw-metadata.mjs {file_id}')
+    options = [part for option in ('BatchMode=yes', 'ConnectTimeout=10', 'ForwardAgent=no', 'ForwardX11=no',
+                                   'ClearAllForwardings=yes', 'ControlMaster=no') for part in ('-o', option)]
+    return drive_answer(['ssh', '-n', '-T', *options, '--', host, remote],
+                        {NO_SIGN_IN: f'no usable Drive sign-in on {host}',
+                         NO_CHECKOUT: f'no ~/Gits/golems checkout on {host}',
+                         127: f'node was not found on {host}',
+                         255: f'cannot reach or log in to {host} over ssh'}, f' on {host}', keep=('SSH_AUTH_SOCK',))
+
+
+class DriveLookups:
+    """Drive metadata by id, read on this Mac or on host. Each id is asked once in one instance's life, and a refusal
+    is kept too: evaluate uses one instance for its whole pass, a removal a new one for its own fresh answer."""
+
+    def __init__(self, host=None):
+        self.host, self.answers = host, {}
+
+    def metadata(self, file_id):
+        if file_id not in self.answers:
+            try:
+                answer = drive_metadata(file_id) if self.host is None else remote_drive_metadata(self.host, file_id)
+            except Refused as error:
+                answer = error
+            self.answers[file_id] = answer
+        if isinstance(self.answers[file_id], Refused):
+            raise Refused(str(self.answers[file_id]))
+        return self.answers[file_id]
+
+
+def check_drive_copy(drive, kind, file_id, name, size, md5, parent):
+    """Drive holds this exact file, in this one folder, and it is not in the trash."""
+    try:
+        metadata = drive.metadata(file_id)
+    except Refused as error:
+        raise Refused(f'{kind}: {error}') from None
+    if not isinstance(metadata, dict) or 'error' in metadata:
+        raise Refused(f'{kind}: invalid Drive response')
+    expected = {'id': file_id, 'name': name, 'size': str(size), 'md5Checksum': md5, 'parents': [parent]}
+    for key, value in expected.items():
+        if metadata.get(key) != value:
+            raise Refused(f'{kind}: missing or mismatched Drive {key}')
+    if metadata.get('trashed') is not False:
+        raise Refused(f'{kind}: Drive trashed must be false')
+
+
+@contextmanager
+def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
+    """Close our own file before lsof. The slow checks end with the Drive answer; then rebind, ask the quick questions
+    and compare the hashed identity last. Nothing slow follows the Drive answer."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, raw=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        ruling = check_eval_ruling(entry, bound)
+        identity = file_identity(bound.info)
+        digest = sha256_bytes(canonical_json(identity))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest
+                                 or plan['ruling_sha256'] != ruling):
+            raise Refused('drive-verified-raw: file or ruling changed since preview')
+        if bound.info.st_size != entry['size']:
+            raise Refused('drive-verified-raw: local size mismatch')
+        md5, sha256 = hashlib.md5(), hashlib.sha256()
+        size = 0
+        while chunk := os.read(bound.root_fd, 1 << 20):
+            size += len(chunk)
+            md5.update(chunk)
+            sha256.update(chunk)
+        for key, value in [('size', size), ('md5', md5.hexdigest()), ('sha256', sha256.hexdigest())]:
+            if value != entry[key]:
+                raise Refused(f'drive-verified-raw: local {key} mismatch')
+        if file_identity(os.fstat(bound.root_fd)) != identity:
+            raise Refused('drive-verified-raw: file changed during hashing')
+
+    check_lsof(['--', str(target)])
+    check_drive_copy(drive, entry['kind'], entry['drive_id'], target.name, size, entry['md5'], entry['parent_id'])
+    with check_path(target, home, raw=True) as bound:
+        outside_every_repo(target.parent, role='drive-verified-raw target')
+        if check_eval_ruling(entry, bound) != ruling:
+            raise Refused('drive-verified-raw: ruling_file changed during verification')
+        confirm_root(bound)
+        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+        if file_identity(bound.info) != identity or file_identity(now) != identity:
+            raise Refused('drive-verified-raw: file changed during verification')
+        yield bound, digest, ruling
+
+
+# ---------------------------------------------------------------- model-graph: a state graph TLC wrote
+
+def graph_place(target):
+    """The file is below .build.noindex at the top of the nearest checkout, which ignores it, and no checkout around it
+    tracks it."""
+    try:
+        top, tracked = tracked_inside(target)
+        if top is None or target.relative_to(top).parts[0] != NOINDEX:
+            raise Refused(f'the file is not below {NOINDEX} at the top of a Git checkout')
+        if tracked:
+            raise Refused('Git tracks this file')
+        # ./ for the same reason as in decide_build_output
+        if ask_git(top, 'check-ignore', '-q', '--', f'./{target.relative_to(top).as_posix()}', codes=(0, 1)).returncode:
+            raise Refused('Git does not ignore this file')
+    except Refused as error:
+        raise Refused(f'model-graph: {error}') from None
+
+
+def graph_content(bound):
+    """The file starts as TLC's graph does, and a .json also ends as one. Reads a bounded part, never the whole."""
+    suffix = bound.target.suffix
+    if not GRAPH_HEADS[suffix].match(os.pread(bound.root_fd, MAX_GRAPH_HEAD, 0)):
+        raise Refused(f'model-graph: the file does not start like a state graph TLC wrote ({suffix})')
+    if suffix == '.json' and not GRAPH_JSON_END.search(
+            os.pread(bound.root_fd, GRAPH_TAIL, max(0, bound.info.st_size - GRAPH_TAIL))):
+        raise Refused('model-graph: the file does not end like a saved state graph (.json)')
+
+
+@contextmanager
+def proven_graph(entry, home, *, plan=None, idents=None, index=None):
+    """Like verified_raw: prove the content and close our own file, ask Git, run lsof last of the slow checks, then bind
+    the file again and compare its identity at once."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, graph=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        identity = file_identity(bound.info)
+        digest = sha256_bytes(canonical_json(identity))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest):
+            raise Refused('model-graph: file changed since preview')
+        graph_content(bound)
+    graph_place(target)
+    check_lsof(['--', str(target)])
+    with check_path(target, home, graph=True) as bound:
+        confirm_root(bound)
+        now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
+        if file_identity(bound.info) != identity or file_identity(now) != identity:
+            raise Refused('model-graph: file changed during verification')
+        yield bound, digest
+
+
+# ---------------------------------------------------------------- archive-work-copy
+# What an archive job leaves behind: the stage it packed, the pack files, and the download it fetched back to
+# check, with the tree extracted from it. The receipts are the ones verified-archive reads. Every byte removed is
+# a manifest member at its own path, or the archive itself, and Drive holds that archive now.
+
+def copy_require(ok, message):
+    if not ok:
+        raise Refused('archive-work-copy: ' + message)
+
+
+class WorkCopy:
+    """One target placed among its receipt's copies. files: the only files it may hold, {rel: (size, sha256)};
+    tree: the folder in it that holds the members ('' the target itself); role: which copy it is."""
+
+    def __init__(self, bound, folder):
+        target, held = bound.target, bound.info
+        try:
+            source, self.members, self.pin, units, records = load_archive_index(folder, None)
+        except Refused as error:
+            raise Refused(str(error).replace('verified-archive:', 'archive-work-copy:', 1)) from None
+        pack, verify = records['pack.json'], records['verify.json']
+        self.unit, self.packed_folders = source.name, units.packed_folders if units else set()
+        self.archive, self.size, self.sha256 = Path(pack['archive']), pack['bytes'], pack['sha256']
+        self.md5, self.drive_id, self.parent = pack.get('md5'), verify['drive_id'], verify.get('drive_folder_id')
+        copy_require(isinstance(self.md5, str) and re.fullmatch('[0-9a-f]{32}', self.md5)
+                     and verify.get('md5') == self.md5, 'pack md5 is missing or mismatched')
+        for name, value in (('drive_id', self.drive_id), ('drive_folder_id', self.parent)):
+            copy_require(isinstance(value, str) and re.fullmatch('[A-Za-z0-9_-]+', value), f'invalid {name}')
+        download = Path(records['recovery.json']['download'])
+        places = [('pack', self.archive), ('sha256', self.beside('.sha256')), ('download', download.parent)]
+        if pack.get('listing') == str(self.beside('.listing.txt')):
+            places.append(('listing', self.beside('.listing.txt')))
+        if units:
+            places += [('stage', units.stage), ('stage parent', units.stage.parent)]
+        roles = [role for role, path in places if path == target]
+        copy_require(len(roles) == 1, 'target is not the stage, its parent, the verification download folder or a '
+                                      'pack file of this receipt')
+        self.role, self.is_file = roles[0], roles[0] in ('pack', 'sha256', 'listing')
+        self.tree = {'stage parent': self.unit, 'download': f'extracted/{self.unit}'}.get(self.role, '')
+        prefix = self.tree + '/' if self.tree else ''
+        self.files = {prefix + rel: proof for rel, proof in self.members.items()}
+        if self.role == 'download':
+            self.files[download.name] = self.size, self.sha256
+        for role, path in (('receipt folder', folder), ('pack manifest', units and units.pack_manifest),
+                           ('original', source)):
+            info = present(path) if path else None
+            copy_require(not path or not path.is_relative_to(target) and not (info and (
+                os.path.samestat(info, held) or inside_by_identity(os.path.realpath(path), held))),
+                f'target is or holds the {role}')
+
+    def beside(self, suffix):
+        return self.archive.with_name(self.archive.name + suffix)
+
+    def allows_folder(self, rel):
+        """The folders above the tree, the tree, and any folder in it (an empty one holds no bytes)."""
+        return not self.tree or (self.tree + '/').startswith(rel + '/') or rel.startswith(self.tree + '/')
+
+    def check_listing(self, data):
+        """The listing the pack wrote: one '<unit>/<path>' line per entry, folders ending in '/'. Its files are
+        exactly the members, and each folder is above a member or one the pack manifest lists."""
+        lines = data.split(b'\n')
+        copy_require(lines.pop() == b'' and len(lines) == len(set(lines)), 'listing is malformed')
+        names = {os.fsdecode(line) for line in lines}
+        folders = {f'{self.unit}/{rel}/' for rel in self.packed_folders} | {self.unit + '/'}
+        for rel in self.members:
+            parts = rel.split('/')
+            folders |= {'/'.join((self.unit, *parts[:n])) + '/' for n in range(1, len(parts))}
+        listed = {name for name in names if name.endswith('/')}
+        copy_require(names - listed == {f'{self.unit}/{rel}' for rel in self.members} and listed <= folders,
+                     'listing disagrees with MANIFEST.json')
+
+
+def copy_digests(fd, name, info, rel):
+    """(sha256, md5) of the regular file name in fd, which must stay the file info describes throughout."""
+    changed = Refused(f'archive-work-copy: file changed while it was read ({rel})')
+    handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
+    with os.fdopen(handle_fd, 'rb') as handle:
+        if unlink_key(os.fstat(handle_fd)) != unlink_key(info):
+            raise changed
+        sha256, md5 = hashlib.sha256(), hashlib.md5()
+        while chunk := handle.read(1 << 20):
+            sha256.update(chunk)
+            md5.update(chunk)
+        if unlink_key(os.fstat(handle_fd)) != unlink_key(info):
+            raise changed
+    return sha256.hexdigest(), md5.hexdigest()
+
+
+def copy_rows(bound):
+    """(rel, stat, dir fd, name) for the target ('.') and everything below it, checked for shape and caps."""
+    entries, size = 0, 0
+    below = walk_fd(bound.root_fd) if stat.S_ISDIR(bound.info.st_mode) else ()
+    for rows in ([('.', bound.info, bound.parent_fd, bound.name)], below):
+        for rel, info, fd, name in rows:
+            is_file = stat.S_ISREG(info.st_mode)
+            copy_require(is_file or stat.S_ISDIR(info.st_mode), f'symlink or special file ({rel})')
+            copy_require(info.st_dev == bound.info.st_dev, f'contains a mount point ({rel})')
+            copy_require(info.st_uid == os.getuid(), f'other owner ({rel})')
+            copy_require(not is_file or info.st_nlink == 1, f'hard link ({rel})')
+            copy_require(fold(name) != '.git', f'contains Git metadata ({rel})')
+            entries += 1
+            size += info.st_size if is_file else 0
+            copy_require(entries <= MAX_COPY_ENTRIES, 'entry limit exceeded')
+            copy_require(size <= MAX_COPY_BYTES, 'size limit exceeded')
+            yield rel, info, fd, name
+
+
+def copy_identity(bound):
+    """The stat-only identity of the target: any write, rename, addition or removal below it changes it."""
+    return [[rel, *unlink_key(info)] for rel, info, _, _ in copy_rows(bound)]
+
+
+def inspect_work_copy(bound, home, copy):
+    """Prove every file by its bytes. Returns (bytes, identity, ids for remove_bound, {deny class: names matched})."""
+    copy_require(stat.S_ISREG(bound.info.st_mode) == copy.is_file, 'target has the wrong type')
+    ancestors = bound.target.relative_to(home).parts
+    blocks, identity, ids, lifted = 0, [], {}, {}
+    for rel, info, fd, name in copy_rows(bound):
+        blocks += info.st_blocks * 512
+        identity.append([rel, *unlink_key(info)])
+        is_file = stat.S_ISREG(info.st_mode)
+        above = ancestors if rel != '.' else ancestors[:-1]
+        for label in sorted(DENY_CLASSES if is_file or rel != '.' else ()):  # work_copy_note names the target folder
+            if deny_class(name, above + tuple(rel.split('/')[:-1]), info.st_size, is_file, {label}):
+                lifted[label] = lifted.get(label, 0) + 1
+        if not is_file:
+            if rel != '.':
+                copy_require(copy.allows_folder(rel), f'unexpected folder ({rel})')
+                ids[rel] = entry_id(info)
+            continue
+        if copy.role in ('sha256', 'listing'):
+            copy_require(info.st_size <= MAX_RECEIPT_BYTES, f'{copy.role} file is too large')
+            data = read_regular(fd, name, info, MAX_RECEIPT_BYTES, stable=True)
+            if copy.role == 'listing':
+                copy.check_listing(data)
+            else:
+                copy_require(data == os.fsencode(f'{copy.sha256}  {copy.archive.name}\n'),
+                             'sha256 file disagrees with the pack')
+        else:
+            proof = (copy.size, copy.sha256) if copy.role == 'pack' else copy.files.get(rel)
+            copy_require(proof, f'file is not in the archive ({rel})')
+            copy_require(info.st_size == proof[0], f'size differs from the archive ({rel})')
+            sha256, md5 = copy_digests(fd, name, info, rel)
+            copy_require(sha256 == proof[1], f'sha256 differs from the archive ({rel})')
+            is_archive = copy.role == 'pack' or (copy.role == 'download' and rel == copy.archive.name)
+            copy_require(not is_archive or md5 == copy.md5, f'md5 differs from the pack ({rel})')
+        ids[rel] = (*entry_id(info), (unlink_key(info), None))
+    return blocks, identity, ids, lifted
+
+
+def work_copy_git(target):
+    """In a checkout, Git must ignore the target and track nothing in it. Asked from the actual parent, so a nested
+    checkout cannot borrow an outer ignore rule. Outside every checkout there is nothing tracked."""
+    def git(folder, *args):
+        try:
+            return subprocess.run(['git', '-C', str(folder), *GIT_QUIET, *args],
+                                  capture_output=True, timeout=60, env=git_env())
+        except (OSError, subprocess.SubprocessError):
+            raise Refused('archive-work-copy: cannot run git') from None
+
+    top = git(target.parent, 'rev-parse', '--show-toplevel')
+    if no_repository(top):
+        return
+    copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
+    root = Path(os.fsdecode(top.stdout.removesuffix(b'\n')))
+    copy_require(target.parent.is_relative_to(root), 'target is not inside the Git checkout at its parent')
+    listed = git(root, 'ls-files', '-z')
+    copy_require(listed.returncode == 0 and not listed.stderr, 'git ls-files failed')
+    copy_require(not tracked_under(listed.stdout, target.relative_to(root)), 'Git tracks the target or a file in it')
+    ignored = git(target.parent, 'check-ignore', '-q', '--', './' + target.name)
+    copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
+
+
+def decide_work_copy(entry, bound):
+    """Every quick decision about the bound target that its own bytes do not settle: the ruling, the receipts with the
+    pack manifest, which copy it is and that it holds no original, and Git. A new quick check belongs here, so that
+    proven_work_copy makes it before the slow work and again after it. Returns (ruling sha256, WorkCopy)."""
+    ruling = check_eval_ruling(entry, bound)
+    copy = WorkCopy(bound, Path(entry['receipt_dir']))
+    work_copy_git(bound.target)
+    return ruling, copy
+
+
+@contextmanager
+def proven_work_copy(entry, home, drive, *, plan=None, idents=None, index=None):
+    """The whole proof, for preview and again right before removal. The slow work (hashing, lsof with our own
+    descriptors closed, Drive) sits between two bindings of the target. After it decide_work_copy must decide the same
+    again, the target is listed, the ruling is read once more, and every entry must still be what was hashed. Nothing
+    slow follows."""
+    target = validate_entry(entry, home)
+    with check_path(target, home, work_copy=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        ruling, copy = decide_work_copy(entry, bound)
+        blocks, identity, ids, lifted = inspect_work_copy(bound, home, copy)
+        digest = sha256_bytes(canonical_json([identity, copy.pin]))
+        if plan is not None and (plan['root'] != bound.root_id() or plan['tree_sha256'] != digest
+                                 or plan['ruling_sha256'] != ruling):
+            raise Refused('archive-work-copy: target, receipts or ruling changed since preview')
+    if copy.is_file:
+        check_lsof(['--', str(target)])
+    else:
+        unused(target)
+    check_drive_copy(drive, entry['kind'], copy.drive_id, copy.archive.name, copy.size, copy.md5, copy.parent)
+    with check_path(target, home, work_copy=True) as bound:
+        _, copy_now = decide_work_copy(entry, bound)
+        copy_require(vars(copy_now) == vars(copy), 'receipts changed during verification')
+        identity_now = copy_identity(bound)
+        copy_require(check_eval_ruling(entry, bound) == ruling, 'ruling_file changed during verification')
+        copy_require(identity_now == identity, 'target changed during verification')
+        confirm_root(bound)
+        yield bound, blocks, digest, ruling, ids, lifted, copy
+
+
+def work_copy_note(copy, target, ids, lifted):
+    files = sum(len(ident) > 3 for ident in ids.values())
+    names = ', '.join(f'{label} {count}' for label, count in sorted(lifted.items())) or 'none'
+    own = [label for label in sorted(DENY_CLASSES)
+           if not copy.is_file and deny_class(target.name, (), labels={label})]
+    return (f'all checks passed: {copy.role}, {count_of(files, "file", "files")} proven by the archive on Drive; '
+            f'files and folders a deny class would have matched: {names}'
+            + (f'; the target folder name matches {", ".join(own)}' if own else ''))
 
 
 def ruled_acceptances(data):
@@ -2873,6 +4252,31 @@ def inspect_ruled_folder(bound, home, entry, plan=None):
     if unlink_key(os.fstat(bound.root_fd)) != unlink_key(bound.info):
         raise Refused('ruled-folder: target changed during verification')
     return size, digest, ids, ruling_sha, count
+
+
+@contextmanager
+def proven_ruled_folder(entry, home, plan):
+    """The whole proof right before removal, in the shape of proven_work_copy: the slow work (lsof, the content scan,
+    lsof again with our own descriptors closed) sits between two bindings of the folder. After it Git must answer the
+    same again, the folder is listed, the ruling is read, and every entry must still be what was scanned."""
+    target = validate_entry(entry, home)
+    with bind_unused_scratch(target, home, ruled=True) as bound:
+        if bound.root_id() != plan.get('root'):
+            raise Refused('ruled-folder: target replaced since preview')
+        root = unlink_key(bound.info)
+        _, digest, ids, ruling, _ = inspect_ruled_folder(bound, home, entry, plan)
+        if digest != plan['tree_sha256']:
+            raise Refused('ruled-folder: tree changed right before deletion')
+    unused(target)
+    with check_path(target, home, ruled=True) as bound:
+        outside_every_repo(target, role='ruled-folder target')
+        now = {rel: (*entry_id(info), (unlink_key(info), None)) if stat.S_ISREG(info.st_mode) else entry_id(info)
+               for rel, info, _, _ in walk_fd(bound.root_fd)}
+        if check_eval_ruling(entry, bound) != ruling:
+            raise Refused('ruled-folder: ruling_file changed during verification')
+        if unlink_key(bound.info) != root or now != ids:
+            raise Refused('ruled-folder: target changed during verification')
+        yield bound, ids
 
 
 def archive_stamp(path, bound):
@@ -3106,6 +4510,14 @@ def manifest_proofs(entries, targets):
                 blind.append((index, folder))
         elif entry['kind'] == 'unreleased-bundle':
             proofs.append((index, 'authority file', entry['authority_file']))
+        elif entry['kind'] == 'archive-work-copy':
+            folder = entry['receipt_dir']
+            folders.append((index, 'receipt_dir', folder))
+            proofs += [(index, 'receipt', os.path.join(folder, name)) for name in RECEIPT_FILES]
+            proofs.append((index, 'ruling file', entry['ruling_file']))
+            pack = readable_records(Path(folder)).get('pack.json')
+            if isinstance(pack, dict) and clean_absolute(pack.get('manifest')):
+                proofs.append((index, 'pack manifest', pack['manifest']))
         elif entry['kind'] in RULING_KINDS:
             proofs.append((index, 'ruling file', entry['ruling_file']))
     return proofs, folders, blind
@@ -3286,13 +4698,15 @@ def require_bound_as_checked(bound, idents, index):
         raise Refused('path changed after the manifest conflict check')
 
 
-def evaluate(entries, home, releases):
+def evaluate(entries, home, releases, drive_host=None):
     """Return one result dict per manifest entry. Never deletes."""
-    results, targets = [], {}
+    results, targets, drive = [], {}, DriveLookups(drive_host)
     archive_cache, files = {}, []
+    hub_cache, hub_rows = {'hash': {}, 'listing': {}, 'access': {}}, []
     for index, entry in enumerate(entries):
         result = {'index': index, 'path': entry.get('path') if isinstance(entry, dict) else None,
-                  'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None}
+                  'kind': entry.get('kind') if isinstance(entry, dict) else None, 'bytes': None,
+                  'drive_host': drive_host}
         try:
             targets[index] = str(validate_entry(entry, home))
         except Refused as error:
@@ -3309,10 +4723,27 @@ def evaluate(entries, home, releases):
             continue
         entry, target = entries[index], Path(path)
         try:
+            if entry['kind'] == 'drive-verified-raw':
+                with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
+                    result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
+                                  root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
+                continue
+            if entry['kind'] == 'model-graph':
+                with proven_graph(entry, home, idents=idents, index=index) as (bound, digest):
+                    result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, root=bound.root_id(),
+                                  verdict='ELIGIBLE', why='all checks passed')
+                continue
+            if entry['kind'] == 'archive-work-copy':
+                with proven_work_copy(entry, home, drive, idents=idents, index=index) as (
+                        bound, size, digest, ruling, ids, lifted, copy):
+                    result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling, root=bound.root_id(),
+                                  drive_id=copy.drive_id, verdict='ELIGIBLE',
+                                  why=work_copy_note(copy, target, ids, lifted))
+                continue
             if entry['kind'] == 'verified-archive':
                 with check_path(target, home, archive_file=True) as bound:
                     require_bound_as_checked(bound, idents, index)
-                    result['bytes'], result['tree_sha256'] = inspect_archive(bound, entry, archive_cache)
+                    result['bytes'], result['tree_sha256'], _ = inspect_archive(bound, entry, archive_cache)
                     result['root'] = bound.root_id()
                 result.update(verdict='ELIGIBLE', why='all checks passed')
                 files.append(result)
@@ -3327,7 +4758,7 @@ def evaluate(entries, home, releases):
                 continue
             if entry['kind'] in SCRATCH_KINDS:
                 ignored_eval = entry['kind'] == 'ignored-eval-run'
-                with bind_unused_scratch(target, home) as bound:
+                with refusals_name(entry['kind']), bind_unused_scratch(target, home) as bound:
                     require_bound_as_checked(bound, idents, index)
                     result['bytes'], result['tree_sha256'], _, ref, ignored = inspect_worktree_scratch(
                         bound, home, ignored_eval=ignored_eval)
@@ -3336,6 +4767,9 @@ def evaluate(entries, home, releases):
                     result['root'] = bound.root_id()
                 if ignored_eval:
                     git_status = 'ignored with no tracked or staged paths, exact target named by ruling_file'
+                    cache_note = ''
+                elif ignored is None:
+                    git_status = 'one bytecode file in an ignored __pycache__ with no tracked or staged path'
                     cache_note = ''
                 else:
                     git_status = 'untracked with no tracked children'
@@ -3347,21 +4781,43 @@ def evaluate(entries, home, releases):
                                   'links stay inside, protected path and name and size checks passed '
                                   f'(including entry count), unused{cache_note}')
                 continue
+            if entry['kind'] == 'hub-model':
+                with check_path(target, home) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    ruling_sha = check_eval_ruling(entry, bound)
+                    hub = inspect_hub_model(bound, home, hub_cache)
+                    if check_eval_ruling(entry, bound) != ruling_sha:
+                        raise Refused('hub-model: ruling_file changed during verification')
+                    result.update(bytes=hub['bytes'], tree_sha256=hub['tree'], root=bound.root_id(),
+                                  ruling_sha256=ruling_sha, hub=hub)
+                hub_busy(target, hub, home)
+                result.update(verdict='ELIGIBLE', why='all checks passed')
+                hub_rows.append(index)
+                continue
+            if entry['kind'] == 'moved-aside-app':
+                with check_path(target, home, moved_aside=True) as bound:
+                    require_bound_as_checked(bound, idents, index)
+                    result.update(inspect_moved_aside(bound, home, entry, releases))
+                unused(target)
+                check_no_process(target)
+                result['verdict'] = 'ELIGIBLE'
+                continue
             checks = None
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
             retired = entry['kind'] == 'retired-checkout'
             with check_path(target, home, retired=retired) as bound:
                 require_bound_as_checked(bound, idents, index)
-                release_tree, deny_labels, deny_skip, lift = None, None, frozenset(), None
+                release_tree, deny_labels, deny_skip, lift, products = None, None, frozenset(), None, None
                 if entry['kind'] == 'build-output' and target.name == NOINDEX:
                     noindex_parent(bound, home)
                 if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
                     why = swiftpm_layout(bound.root_fd)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
-                    swiftpm_git(target)
-                    lift = swiftpm_lift
+                    lift, products = swiftpm_lift, functools.cache(functools.partial(compiler_products, target))
+                if entry['kind'] == 'build-output':
+                    decide_build_output(target)
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
                     release_tree = releases.tree(entry['release'])
@@ -3371,7 +4827,7 @@ def evaluate(entries, home, releases):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
-                own_databases, store_proof = frozenset(), None
+                own_databases, store_proof, name_out = frozenset(), None, {}
                 if entry['kind'] == 'cache':
                     own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
                     if target.relative_to(home).as_posix() == PNPM_STORE:
@@ -3381,7 +4837,18 @@ def evaluate(entries, home, releases):
                         store_proof, result['proof_sha256'], result['unlink_keys'] = pnpm_store_proof(bound)
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
-                    own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache')
+                    own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
+                    name_rules=entry['kind'], name_out=name_out, products=products)
+                result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
+                if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
+                    untracked_cleared(target, name_out['cleared'])
+                if name_out.get('digest'):
+                    # The proofs stay in memory only, like unlink_keys; the digest of the bytes and link targets read
+                    # goes into the preview, and apply's repeat scan must reach the same one (a rewrite that keeps
+                    # size and time stamp, or a retargeted link, still refuses).
+                    result['proof_sha256'] = name_out['digest']
+                    if name_out['proofs']:
+                        result['scan_proofs'] = name_out['proofs']
                 if retired:
                     check_retired(bound, entry, releases.work_root)
                     if tree_identity(bound)[0] != result['tree_sha256']:
@@ -3397,6 +4864,7 @@ def evaluate(entries, home, releases):
             result.update(verdict='REFUSED', why=f'unexpected error: {type(error).__name__}: {error}')
     for start in range(0, len(files), 128):
         check_archive_busy(files[start:start + 128])
+    settle_hub_shares(results, entries, targets, hub_rows, home)
     return results
 
 
@@ -3517,7 +4985,8 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     os.rmdir(bound.name, dir_fd=bound.parent_fd)
 
 
-def remove_entry(entry, home, plan, work_root, unlink_keys=None):
+def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
+                 compiled=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -3525,21 +4994,29 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
     the last reads before the removal, so neither can change unseen behind a slow check.
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
     file only while it still matches unlink_keys, the stat its content proof read during this apply."""
-    if entry['kind'] == 'verified-archive':
-        target = validate_entry(entry, home)
-        check_lsof(['--', str(target)])
-        with check_path(target, home, archive_file=True) as bound:
-            archive_require(bound.root_id() == plan['root'], 'file replaced since preview')
-            _, digest = inspect_archive(bound, entry, {}, whole_units=False)
-            archive_require(digest == plan['tree_sha256'], 'file or receipts changed since preview')
-            confirm_root(bound)
+    if entry['kind'] == 'drive-verified-raw':
+        with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'model-graph':
+        with proven_graph(entry, home, plan=plan) as (bound, _):
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'archive-work-copy':
+        with proven_work_copy(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _, _, ids, _, copy):
+            if not copy.is_file:
+                return remove_bound(bound, ids)
             now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
-            archive_require(file_identity(now) == file_identity(bound.info), 'file changed before unlink')
+            copy_require(unlink_key(now) == ids['.'][3][0], 'file changed before unlink')
+            os.unlink(bound.name, dir_fd=bound.parent_fd)
+        return
+    if entry['kind'] == 'verified-archive':
+        with proven_archive(entry, home, plan) as bound:
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] in SCRATCH_KINDS:
         target = validate_entry(entry, home)
-        with bind_unused_scratch(target, home) as bound:
+        with refusals_name(entry['kind']), bind_unused_scratch(target, home) as bound:
             if entry['kind'] == 'ignored-eval-run':
                 ids = recheck_worktree_scratch(bound, home, plan, ignored_eval=True)
                 if check_eval_ruling(entry, bound) != plan.get('ruling_sha256'):
@@ -3556,20 +5033,16 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
                 os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'ruled-folder':
-        target = validate_entry(entry, home)
-        with bind_unused_scratch(target, home, ruled=True) as bound:
-            if bound.root_id() != plan.get('root'):
-                raise Refused('ruled-folder: target replaced since preview')
-            _, digest, ids, _, _ = inspect_ruled_folder(bound, home, entry, plan)
-            if digest != plan['tree_sha256']:
-                raise Refused('ruled-folder: tree changed right before deletion')
+        with proven_ruled_folder(entry, home, plan) as (bound, ids):
             remove_bound(bound, ids)
         return
+    if entry['kind'] == 'hub-model':
+        return remove_hub_model(entry, home, plan, hub)
     unused(Path(entry['path']))
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
     retired = entry['kind'] == 'retired-checkout'
-    with check_path(target, home, retired=retired) as bound:
+    with check_path(target, home, retired=retired, moved_aside=entry['kind'] == 'moved-aside-app') as bound:
         if entry['kind'] == 'app-bundle-with-release':
             check_app(bound, entry)
         if unreleased:
@@ -3597,7 +5070,749 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None):
         if pnpm_store:  # a regular file the proof did not read gets None, which no stat matches
             ids = {rel: ident + (unlink_keys.get(rel),) if ident[2] == stat.S_IFREG else ident
                    for rel, ident in ids.items()}
+        elif scan_proofs:  # a file the name rules cleared goes only while it is still the file their scan read
+            ids = {rel: ident + (scan_proofs[rel],) if rel in scan_proofs else ident for rel, ident in ids.items()}
+        if entry['kind'] == 'build-output':
+            if compiled and (lost := compiled - compiler_products(target)):
+                raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
+            decide_build_output(target)
+        if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
+            if unlink_keys is None or entry_keys(bound) != unlink_keys:
+                raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
+            ids = {rel: ident + ((unlink_keys[rel], None),) if ident[2] == stat.S_IFREG else ident
+                   for rel, ident in ids.items()}
+            check_no_process(target)
         remove_bound(bound, ids)
+
+
+# ---------------------------------------------------------------- hub-model: a downloaded Hugging Face model
+
+# The one place a hub-model lives, relative to the home: <hub>/models--<org>--<name>. A hub repo name holds
+# letters, digits, '.', '_' and '-', never '--' or '..'.
+HUB_DIR = ('.cache', 'huggingface', 'hub')
+HUB_NAME_PART = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?')
+# Folders under the hub whose links can use a shared file (<hub>/blobs/<2 hex>/<64 hex>), compared case-folded.
+HUB_USER_PREFIXES = ('models--', 'datasets--', 'spaces--')
+# The public listing. Tests point HUB_API at a local stand-in; it is never read from the environment, and no
+# token, cookie or login header is ever sent, so only what anyone can download counts as public.
+HUB_API = 'https://huggingface.co'
+HUB_TIMEOUT = 30
+HUB_MAX_PAGES = 100
+HUB_MAX_HOPS = 5
+HUB_MAX_LISTING_BYTES = 64 * 1024 * 1024
+HUB_HASH_BLOCK = 8 * 1024 * 1024
+HUB_HEX40 = re.compile('[0-9a-f]{40}')
+HUB_HEX64 = re.compile('[0-9a-f]{64}')
+# A model's blobs/<name> that is a link to a shared file: exactly this text, the bucket being the first two hex.
+HUB_SHARED_LINK = re.compile(r'\.\./\.\./blobs/([0-9a-f]{2})/([0-9a-f]{64})')
+HUB_TOP = ('blobs', 'snapshots', 'refs', 'trees', '.no_exist')
+# One line of a shared file's .refs, as the client writes it: <folder>/blobs/<blob name>.
+HUB_REFS_LINE = re.compile(rb'(?:models|datasets|spaces)--[A-Za-z0-9._-]+/blobs/(?:[0-9a-f]{40}|[0-9a-f]{64})')
+HUB_SIDECARS = ('.lock', '.refs')
+MAX_HUB_REF_BYTES = 256
+MAX_HUB_TREE_BYTES = 16 * 1024 * 1024
+MAX_HUB_SIDECAR_BYTES = 64 * 1024
+MAX_HUB_SCAN_ENTRIES = 2_000_000
+HUB_STATUS_HINTS = {
+    401: 'the model is gated, private or gone, so it cannot be proven public',
+    403: 'the model is gated, private or gone, so it cannot be proven public',
+    404: 'no such public model or commit; a local, renamed or deleted model cannot be proven public',
+}
+
+
+def hub_repo_id(rel):
+    """(org, name) for a home-relative path that is exactly <hub>/models--<org>--<name>; else Refused."""
+    parts = rel.parts
+    pieces = parts[3].split('--') if len(parts) == 4 and parts[:3] == HUB_DIR else ()
+    if len(pieces) != 3 or pieces[0] != 'models' or not all(
+            HUB_NAME_PART.fullmatch(piece) and '..' not in piece for piece in pieces[1:]):
+        raise Refused('hub-model: path must be exactly ~/.cache/huggingface/hub/models--<org>--<name>')
+    return pieces[1], pieces[2]
+
+
+def kept_models():
+    """The org/name pairs on the tracked keep list, case-folded: a live service uses them."""
+    listed = Path(__file__).resolve().parent / 'lib/kept-models.txt'
+    return {line.partition('#')[0].strip().casefold() for line in listed.read_text().splitlines()} - {''}
+
+
+def hub_digest(dir_fd, name, info, algo, hashes):
+    """sha256 hex, or the git blob sha1 hex (sha1 of 'blob <size>\\0' + bytes), of the regular file name, which
+    must stay the file info describes. Read in large blocks, once per run per file and algorithm (hashes)."""
+    key = unlink_key(info), algo
+    if key in hashes:
+        return hashes[key]
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb', buffering=0) as handle:
+        if not os.path.samestat(info, os.fstat(fd)):
+            raise Refused(f'hub-model: {name} changed while it was read')
+        digest = hashlib.sha256() if algo == 'sha256' else hashlib.sha1(b'blob %d\0' % info.st_size)
+        while chunk := handle.read(HUB_HASH_BLOCK):
+            digest.update(chunk)
+        if unlink_key(os.fstat(fd)) != unlink_key(info):
+            raise Refused(f'hub-model: {name} changed while it was read')
+    hashes[key] = digest.hexdigest()
+    return hashes[key]
+
+
+def blob_algo(blob):
+    """The hub names a large (LFS) file's blob by its sha256 and a small file's by its git blob sha1."""
+    return 'sha256' if len(blob) == 64 else 'git-sha1'
+
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect (a renamed or moved model) is answered as the HTTP error it is, never followed."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def hub_listing_row(item, rows, where):
+    if not isinstance(item, dict) or not isinstance(item.get('path'), str) or not item['path']:
+        raise Refused(f'hub-model: {where} has a row with no path')
+    path, kind = item['path'], item.get('type')
+    if kind == 'directory':
+        return
+    if kind != 'file':
+        raise Refused(f'hub-model: {where} has a row of an unknown type ({path})')
+    size, oid, lfs, xet = item.get('size'), item.get('oid'), item.get('lfs'), item.get('xetHash')
+    if '*' * 64 in (xet, lfs.get('oid') if isinstance(lfs, dict) else None):
+        raise Refused(f'hub-model: {where} hides the hash of {path}, as it does for a gated model; a copy only a '
+                      'login can fetch again stays')
+    ok = (isinstance(size, int) and not isinstance(size, bool) and size >= 0
+          and isinstance(oid, str) and HUB_HEX40.fullmatch(oid) is not None)
+    if lfs is not None:
+        ok = ok and isinstance(lfs, dict) and isinstance(lfs.get('oid'), str) and bool(
+            HUB_HEX64.fullmatch(lfs['oid'])) and lfs.get('size') == size
+    if xet is not None:
+        ok = ok and isinstance(xet, str) and HUB_HEX64.fullmatch(xet) is not None
+    if not ok:
+        raise Refused(f'hub-model: {where} has a malformed file row ({path})')
+    if path in rows:
+        raise Refused(f'hub-model: {where} lists {path} twice')
+    rows[path] = {'blob': lfs['oid'] if lfs else oid, 'size': size, 'xet': xet, 'oid': oid,
+                  'lfs': lfs['oid'] if lfs else None}
+
+
+def hub_next_page(links, base, where):
+    """The next page's URL from the Link headers, or None. A next page this run cannot read refuses."""
+    for header in links:
+        for match in re.finditer(r'<([^>]*)>\s*;([^,]*)', header):
+            if re.search(r'(?:^|;)\s*rel\s*=\s*"?next"?\s*(?:;|$)', match.group(2)):
+                url = urllib.parse.urljoin(base, match.group(1))
+                if not url.startswith(base + '?'):
+                    raise Refused(f'hub-model: {where} has a next page that was not read (it points elsewhere)')
+                return url
+    return None
+
+
+def hub_open(url, where, ranged=False):
+    """(status, headers, body) of one GET with no token, cookie or login header and no redirect followed (a
+    3xx comes back as its status). ranged asks for the first byte only and reads no body. A network failure
+    refuses."""
+    opener = urllib.request.build_opener(_RefuseRedirect)
+    headers = {'Accept': '*/*' if ranged else 'application/json', 'User-Agent': 'golems-guarded-remove'}
+    if ranged:
+        headers['Range'] = 'bytes=0-0'
+    request = urllib.request.Request(url, method='GET', headers=headers)
+    try:
+        with opener.open(request, timeout=HUB_TIMEOUT) as response:
+            data = b'' if ranged else response.read(HUB_MAX_LISTING_BYTES + 1)
+            return response.status, response.headers, data
+    except urllib.error.HTTPError as error:
+        error.close()
+        return error.code, error.headers, b''
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as error:
+        reason = getattr(error, 'reason', None) or error
+        if isinstance(reason, ssl.SSLCertVerificationError) or isinstance(error, ssl.SSLCertVerificationError):
+            raise Refused(f'hub-model: cannot verify the TLS certificate of {where} with the Python at '
+                          f'{sys.executable} (its CA file is {ssl.get_default_verify_paths().cafile}); run the '
+                          'remover with Homebrew\'s /opt/homebrew/bin/python3') from None
+        raise Refused(f'hub-model: cannot read {where} ({reason or type(error).__name__}); nothing is proven '
+                      'public') from None
+
+
+def hub_json(url, where):
+    """The JSON body of a 200 answer. Any other answer refuses with what it means."""
+    status, headers, data = hub_open(url, where)
+    if status != 200:
+        hint = HUB_STATUS_HINTS.get(status, 'the answer proves nothing; try again later')
+        if 300 <= status < 400:
+            hint = 'the model moved or was renamed; name the folder of the model as it is now'
+        raise Refused(f'hub-model: {where} answered HTTP {status}: {hint}')
+    if len(data) > HUB_MAX_LISTING_BYTES:
+        raise Refused(f'hub-model: {where} is larger than {HUB_MAX_LISTING_BYTES} bytes a page')
+    try:
+        return json.loads(data), headers
+    except ValueError:
+        raise Refused(f'hub-model: {where} is not JSON') from None
+
+
+def hub_quote(part, safe=''):
+    return urllib.parse.quote(part, safe=safe)
+
+
+def hub_listing(org, name, commit, cache):
+    """{path: {'blob', 'size', 'xet', 'oid', 'lfs'}} for every file at exactly this commit, from the public tree
+    listing, read with no token or login header, every page followed. Any answer but a readable 200 refuses."""
+    if (org, name, commit) in cache:
+        return cache[org, name, commit]
+    base = f'{HUB_API}/api/models/{hub_quote(org)}/{hub_quote(name)}/tree/{commit}'
+    where = f'the public listing of {org}/{name} at {commit[:12]}'
+    url, rows, pages = base + '?recursive=true', {}, 0
+    while url is not None:
+        pages += 1
+        if pages > HUB_MAX_PAGES:
+            raise Refused(f'hub-model: {where} has more than {HUB_MAX_PAGES} pages; a next page was not read')
+        page, headers = hub_json(url, where)
+        if not isinstance(page, list):
+            raise Refused(f'hub-model: {where} is not a list of rows')
+        for item in page:
+            hub_listing_row(item, rows, where)
+        url = hub_next_page(headers.get_all('Link') or [], base, where)
+    cache[org, name, commit] = rows
+    return rows
+
+
+def hub_etag(headers, key):
+    """The value of an ETag-like header with any W/ prefix and quotes removed, or None."""
+    value = (headers.get(key) or '').strip()
+    value = value[2:] if value.startswith('W/') else value
+    return value.strip('"') or None
+
+
+def hub_full_size(status, headers):
+    """The whole file's size an answer states: the total of Content-Range (bytes a-b/total, or bytes */total
+    on a 416), or Content-Length on a 200. None when it states none."""
+    match = re.fullmatch(r'bytes (?:\d+-\d+|\*)/(\d+)', (headers.get('Content-Range') or '').strip())
+    if match and status in (206, 416):
+        return int(match.group(1))
+    length = (headers.get('Content-Length') or '').strip()
+    return int(length) if status == 200 and length.isdigit() else None
+
+
+def hub_download(org, name, commit, path, row):
+    """Prove anyone can fetch exactly this file at exactly this commit: a GET of its resolve URL for byte 0,
+    with no login header, redirects followed here (at most HUB_MAX_HOPS, https only, each Location required).
+    The hub's own first answer must name the commit (X-Repo-Commit) and the file's blob id (X-Linked-Etag, or
+    ETag when it serves the file itself); the last answer must be 200 or 206 and state the file's full size.
+    An empty file is settled by the hub's etag and a stated size of 0 (a 416 for byte 0 then is right)."""
+    where = f'the download of {path} at {commit[:12]}'
+    hub = urllib.parse.urlsplit(HUB_API)
+    url = f'{HUB_API}/{hub_quote(org)}/{hub_quote(name)}/resolve/{commit}/{hub_quote(path, safe="/")}'
+    for hop in range(HUB_MAX_HOPS + 1):
+        status, headers, _ = hub_open(url, where, ranged=True)
+        if hop == 0:
+            if status not in (200, 206, 301, 302, 303, 307, 308) and not (status == 416 and row['size'] == 0):
+                raise Refused(f'hub-model: {where} answered HTTP {status} with no login; a copy only a login can '
+                              'fetch again stays')
+            if (headers.get('X-Repo-Commit') or '').strip() != commit:
+                raise Refused(f'hub-model: {where} does not answer for commit {commit[:12]} (X-Repo-Commit)')
+            etag = hub_etag(headers, 'X-Linked-Etag') or hub_etag(headers, 'ETag')
+            if etag != row['blob']:
+                raise Refused(f'hub-model: {where} names another file (etag {etag}, the listing says '
+                              f'{row["blob"]})')
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get('Location')
+            if not location:
+                raise Refused(f'hub-model: {where} redirects ({status}) with no Location')
+            url = urllib.parse.urljoin(url, location.strip())
+            target = urllib.parse.urlsplit(url)
+            if target.scheme != 'https' and (target.scheme, target.netloc) != (hub.scheme, hub.netloc):
+                raise Refused(f'hub-model: {where} redirects to an address that is not https ({target.scheme})')
+            continue
+        if status not in (200, 206) and not (status == 416 and row['size'] == 0):
+            raise Refused(f'hub-model: {where} ends at HTTP {status} with no login; a copy only a login can fetch '
+                          'again stays')
+        size = hub_full_size(status, headers)
+        if size != row['size']:
+            raise Refused(f'hub-model: {where} ends at an answer that does not state {row["size"]} bytes (it '
+                          f'states {size}); a login page or another page proves nothing')
+        return
+    raise Refused(f'hub-model: {where} redirects more than {HUB_MAX_HOPS} times')
+
+
+def hub_access(org, name, commit, rows, cache):
+    """Anyone can download these files at exactly this commit, with no login: the revision says private,
+    gated and disabled are each exactly false (anything else, or missing, refuses), and each file (rows maps
+    path to its listing row) passes hub_download."""
+    where = f'the public page of {org}/{name} at {commit[:12]}'
+    if (org, name, commit) not in cache:
+        info, _ = hub_json(f'{HUB_API}/api/models/{hub_quote(org)}/{hub_quote(name)}/revision/{commit}', where)
+        if not isinstance(info, dict):
+            raise Refused(f'hub-model: {where} is not a JSON object')
+        for key in ('private', 'gated', 'disabled'):
+            if info.get(key) is not False:
+                raise Refused(f'hub-model: {org}/{name} is not downloadable by anyone ({key} is '
+                              f'{json.dumps(info.get(key))}, not false); a copy only a login can fetch again stays')
+        if info.get('sha', commit) != commit:
+            raise Refused(f'hub-model: {where} answers for another commit')
+        cache[org, name, commit] = set()
+    for path in sorted(set(rows) - cache[org, name, commit]):
+        hub_download(org, name, commit, path, rows[path])
+        cache[org, name, commit].add(path)
+
+
+def hub_tree_cache(raw, rel, rows):
+    """trees/<commit>.json, the client's copy of a listing: format_version 1 and only rows that match the public
+    listing for that commit by path, size, oid and (for a large file) sha256, size and xet hash. Every held row
+    is an object for a listed path; a key twice in any object refuses (a reader could take either copy)."""
+    def unique(pairs):
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise Refused(f'hub-model: {rel} holds a key twice in one object')
+        return dict(pairs)
+
+    try:
+        data = json.loads(raw, object_pairs_hook=unique)
+    except (ValueError, UnicodeDecodeError):
+        raise Refused(f'hub-model: {rel} is not JSON') from None
+    if not isinstance(data, dict) or set(data) != {'format_version', 'files'} \
+            or type(data['format_version']) is not int or data['format_version'] != 1 \
+            or not isinstance(data['files'], dict):
+        raise Refused(f'hub-model: {rel} is not a format_version 1 tree cache')
+    for path, held in data['files'].items():
+        row = rows.get(path)
+        if row is None or not isinstance(held, dict):
+            raise Refused(f'hub-model: {rel} holds a row that does not match the public listing ({path})')
+        want = {'blob_id': row['oid'], 'size': row['size']}
+        if row['lfs']:
+            want.update(lfs_sha256=row['lfs'], lfs_size=row['size'], xet_hash=row['xet'])
+        if json.dumps(held, sort_keys=True) != json.dumps(want, sort_keys=True):  # true is not 1, 1.0 is not 1
+            raise Refused(f'hub-model: {rel} holds a row that does not match the public listing ({path})')
+
+
+def hub_shared_file(blobs_fd, shared, blob, root_dev, hashes):
+    """Bind and prove <hub>/blobs/<2 hex>/<shared>: a regular file whose content hashes to blob (the model's
+    name for it), plus its .lock and .refs when present. Never follows a link."""
+    label = f'shared file {shared[:12]} (blobs/{blob[:12]})'
+    try:
+        bucket = os.open(shared[:2], DIR_FLAGS, dir_fd=blobs_fd)
+    except FileNotFoundError:
+        raise Refused(f'hub-model: {label} is missing; the link dangles') from None
+    except OSError:
+        raise Refused(f'hub-model: the folder of {label} is not a plain folder') from None
+    try:
+        if os.fstat(bucket).st_dev != root_dev:
+            raise Refused(f'hub-model: the folder of {label} is on another device')
+        try:
+            info = os.stat(shared, dir_fd=bucket, follow_symlinks=False)
+        except FileNotFoundError:
+            raise Refused(f'hub-model: {label} is missing; the link dangles') from None
+        if not stat.S_ISREG(info.st_mode) or info.st_dev != root_dev:
+            raise Refused(f'hub-model: {label} is not a regular file on the hub device')
+        if hub_digest(bucket, shared, info, blob_algo(blob), hashes) != blob:
+            raise Refused(f'hub-model: {label} differs by content from what the model names; '
+                          'it was changed after download')
+        sidecars = {}
+        for suffix in HUB_SIDECARS:
+            try:
+                side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(side.st_mode) or side.st_size > MAX_HUB_SIDECAR_BYTES or side.st_nlink != 1:
+                raise Refused(f'hub-model: unknown entry beside {label} ({shared[:12]}{suffix})')
+            data = read_regular(bucket, shared + suffix, side, MAX_HUB_SIDECAR_BYTES, stable=True)
+            if suffix == '.lock' and data:
+                raise Refused(f'hub-model: {shared[:12]}.lock is not empty')
+            if suffix == '.refs' and not (data == b'' or (data.endswith(b'\n') and all(
+                    HUB_REFS_LINE.fullmatch(line) for line in data[:-1].split(b'\n')))):
+                raise Refused(f'hub-model: {shared[:12]}.refs holds a line that is not <folder>/blobs/<name>')
+            sidecars[suffix] = unlink_key(side), side.st_blocks * 512
+    finally:
+        os.close(bucket)
+    return {'key': unlink_key(info), 'id': (info.st_dev, info.st_ino), 'nlink': info.st_nlink, 'size': info.st_size,
+            'bytes': info.st_blocks * 512 if info.st_nlink == 1 else 0, 'sidecars': sidecars,
+            'sidecar_bytes': sum(blocks for _, blocks in sidecars.values())}
+
+
+def hub_fits(row, blob, held):
+    """Why the listing row does not describe this blob, or None when it does."""
+    if row['blob'] != blob:
+        return 'the listing names another file at that path'
+    if row['size'] != held['size']:
+        return f'the listing says {row["size"]} bytes, the file has {held["size"]}'
+    if held['shared'] and row['xet'] != held['shared']:
+        return 'its shared file is not the one the listing names'
+    return None
+
+
+def inspect_hub_model(bound, home, cache):
+    """Prove every byte of a hub model folder public, read through the bound descriptors.
+
+    Every blob's content hashes to its own name (sha256 for a large file, git blob sha1 for a small one), a
+    shared one through its <hub>/blobs file. Every snapshot link is a relative link to a blob of this folder
+    and its path is a row of the public listing for exactly that snapshot's commit, naming that blob, its size
+    and its shared file. A blob no snapshot reaches must fit a row of a listed commit. refs, trees and
+    .no_exist hold only what the hub client writes there. Anything else refuses."""
+    org, name = hub_repo_id(bound.target.relative_to(home))
+    root_info, hashes = bound.info, cache['hash']
+    identity = [['.', root_info.st_dev] + identity_row('.', root_info)[1:]]
+    blobs, links, commits, unlink_keys, seen, trees = {}, [], set(), {}, {}, {}
+    owned_ids = {(root_info.st_dev, root_info.st_ino)}  # the folder and every name in it: all of it goes
+    for rel, info, fd, entry_name in walk_fd(bound.root_fd):
+        identity.append(identity_row(rel, info))
+        owned_ids.add((info.st_dev, info.st_ino))
+        previous = seen.get((info.st_dev, info.st_ino), (info, 0))
+        seen[info.st_dev, info.st_ino] = (info, previous[1] + 1)
+        mode, parts = info.st_mode, rel.split('/')
+        is_dir, is_file, is_link = stat.S_ISDIR(mode), stat.S_ISREG(mode), stat.S_ISLNK(mode)
+        if not (is_dir or is_file or is_link):
+            raise Refused(f'contains a special file: {rel}')
+        if info.st_dev != root_info.st_dev:
+            raise Refused(f'contains a mount point: {rel}')
+        if fold(entry_name) == '.git':
+            raise Refused(f'contains Git metadata: {rel}')
+        if label := never_exempt(entry_name, not is_dir):
+            raise Refused(f'hub-model: contains {label} ({rel}); key and login names are never lifted')
+        unknown = f'hub-model: unknown entry ({rel})'
+        top = parts[0]
+        if len(parts) == 1:
+            if top not in HUB_TOP or not is_dir:
+                raise Refused(f'{unknown}; a model folder holds only the folders {", ".join(HUB_TOP)}')
+            continue
+        if is_file:
+            unlink_keys[rel] = unlink_key(info), None
+        if top == 'blobs':
+            if entry_name.endswith('.incomplete'):
+                raise Refused(f'hub-model: partial download ({rel}); finish or delete the download first')
+            if len(parts) != 2 or not (HUB_HEX40.fullmatch(entry_name) or HUB_HEX64.fullmatch(entry_name)):
+                raise Refused(unknown)
+            if is_file:
+                if hub_digest(fd, entry_name, info, blob_algo(entry_name), hashes) != entry_name:
+                    raise Refused(f'hub-model: content differs from its name ({rel}); it was changed after download')
+                blobs[entry_name] = {'size': info.st_size, 'shared': None}
+            elif is_link:
+                text = os.readlink(entry_name, dir_fd=fd)
+                match = HUB_SHARED_LINK.fullmatch(text)
+                if match is None or match.group(2)[:2] != match.group(1):
+                    raise Refused(f'hub-model: link leaves the hub or is not a shared-file link ({rel} -> {text})')
+                blobs[entry_name] = {'size': None, 'shared': match.group(2)}
+            else:
+                raise Refused(unknown)
+        elif top == 'snapshots':
+            if len(parts) == 2:
+                if not (is_dir and HUB_HEX40.fullmatch(entry_name)):
+                    raise Refused(f'{unknown}; snapshots holds only <commit> folders')
+                commits.add(entry_name)
+            elif is_link:
+                text = os.readlink(entry_name, dir_fd=fd)
+                prefix = '../' * (len(parts) - 1) + 'blobs/'
+                blob = text[len(prefix):] if text.startswith(prefix) else ''
+                if not (HUB_HEX40.fullmatch(blob) or HUB_HEX64.fullmatch(blob)):
+                    raise Refused(f'hub-model: link leaves the model folder ({rel} -> {text})')
+                links.append((parts[1], '/'.join(parts[2:]), blob, rel))
+            elif not is_dir:
+                raise Refused(f'{unknown}; a snapshot holds only links to downloaded blobs')
+        elif top == 'refs':
+            if label := deny_class(entry_name, (), info.st_size, is_file):
+                raise Refused(f'hub-model: contains {label} ({rel})')
+            if is_dir:
+                continue
+            if not is_file or info.st_size > MAX_HUB_REF_BYTES:
+                raise Refused(unknown)
+            data = read_regular(fd, entry_name, info, MAX_HUB_REF_BYTES, stable=True)
+            if not HUB_HEX40.fullmatch(data.decode('ascii', 'replace').strip()):
+                raise Refused(f'hub-model: {rel} does not hold a commit')
+        elif top == 'trees':
+            if (len(parts) != 2 or not is_file or not entry_name.endswith('.json')
+                    or not HUB_HEX40.fullmatch(entry_name[:-5]) or info.st_size > MAX_HUB_TREE_BYTES):
+                raise Refused(f'{unknown}; trees holds only <commit>.json files')
+            trees[entry_name[:-5]] = rel, read_regular(fd, entry_name, info, MAX_HUB_TREE_BYTES, stable=True)
+        else:  # .no_exist/<commit>/...: empty markers for files the hub said do not exist
+            if len(parts) == 2 and not (is_dir and HUB_HEX40.fullmatch(entry_name)):
+                raise Refused(f'{unknown}; .no_exist holds only <commit> folders')
+            if is_link or (is_file and info.st_size):
+                raise Refused(f'{unknown}; .no_exist holds only empty marker files')
+    for _, _, blob, rel in links:
+        if blob not in blobs:
+            raise Refused(f'hub-model: snapshot link to a missing blob ({rel})')
+    shared = {}
+    if any(held['shared'] for held in blobs.values()):
+        try:
+            blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=bound.parent_fd)
+        except OSError:
+            raise Refused('hub-model: the hub blobs folder is missing or is not a plain folder') from None
+        try:
+            if os.fstat(blobs_fd).st_dev != root_info.st_dev:
+                raise Refused('hub-model: the hub blobs folder is on another device')
+            for blob, held in sorted(blobs.items()):
+                if held['shared']:
+                    proof = shared.get(held['shared']) or hub_shared_file(blobs_fd, held['shared'], blob,
+                                                                          root_info.st_dev, hashes)
+                    shared[held['shared']] = proof
+                    held['size'] = proof['size']
+        finally:
+            os.close(blobs_fd)
+    for commit in sorted(commits | set(trees)):  # gated, private or disabled refuses before any listing row is read
+        hub_access(org, name, commit, {}, cache['access'])
+    listings = {commit: hub_listing(org, name, commit, cache['listing']) for commit in sorted(commits | set(trees))}
+    reached, downloads = set(), {}
+    for commit, path, blob, rel in links:
+        row = listings[commit].get(path)
+        if row is None:
+            raise Refused(f'hub-model: {path} is not in the public listing of {org}/{name} at {commit[:12]}; '
+                          'a local file (a fine-tune, an edit) cannot be proven public')
+        if why := hub_fits(row, blob, blobs[blob]):
+            raise Refused(f'hub-model: {rel} differs from the public listing: {why}')
+        reached.add(blob)
+        downloads.setdefault(commit, {})[path] = row
+    for blob in sorted(set(blobs) - reached):
+        fits = [(commit, path) for commit, rows in sorted(listings.items()) for path, row in sorted(rows.items())
+                if hub_fits(row, blob, blobs[blob]) is None]
+        if not fits:
+            raise Refused(f'hub-model: blobs/{blob} is reached by no snapshot and fits no row of a listed commit')
+        downloads.setdefault(fits[0][0], {})[fits[0][1]] = listings[fits[0][0]][fits[0][1]]
+    for commit, (rel, raw) in sorted(trees.items()):
+        hub_tree_cache(raw, rel, listings[commit])
+    for commit, rows in sorted(downloads.items()):
+        hub_access(org, name, commit, rows, cache['access'])
+    digest = sha256_bytes(canonical_json(identity))
+    if tree_identity(bound)[0] != digest:
+        raise Refused('hub-model: tree changed during verification')
+    confirm_root(bound)
+    size = root_info.st_blocks * 512 + sum(info.st_blocks * 512 for info, count in seen.values()
+                                           if stat.S_ISDIR(info.st_mode) or info.st_nlink <= count)
+    hub_info = os.fstat(bound.parent_fd)
+    proof = [sorted([c, p, b] for c, p, b, _ in links), sorted([b, h['size'], h['shared']] for b, h in blobs.items())]
+    return {'bytes': size, 'tree': digest, 'shared': shared, 'unlink_keys': unlink_keys, 'folder': bound.name,
+            'hub_id': (hub_info.st_dev, hub_info.st_ino), 'proof': proof, 'files': len(links), 'owned_ids': owned_ids,
+            'blobs': len(blobs), 'commits': sorted(commits)}
+
+
+def hub_shared_paths(hub, home):
+    """Every shared file of the row and its sidecars, as absolute paths, for the busy check."""
+    folder = home.joinpath(*HUB_DIR, 'blobs')
+    paths = []
+    for shared, proof in sorted(hub['shared'].items()):
+        paths.append(str(folder / shared[:2] / shared))
+        paths += [str(folder / shared[:2] / (shared + suffix)) for suffix in proof['sidecars']]
+    return paths
+
+
+def hub_busy(target, hub, home):
+    """The model folder and every shared file it links (going or staying) must be closed: a process that uses
+    this model through a shared file has that file open, not anything under the folder."""
+    unused(target)
+    paths = hub_shared_paths(hub, home)
+    try:
+        if paths:
+            check_lsof(['--', *paths])
+    except Busy:
+        raise Busy('hub-model: busy: a process has a shared file of this model open') from None
+
+
+def hub_link_hops(directory, text):
+    """lstat of every name the kernel passes resolving the link text read in directory (a path with no link in
+    it), name by name: each link met is spliced in (at most MAX_SYMLINK_HOPS), and '..' steps back from the
+    real folder reached, as the kernel does. Read only; stops where the chain leaves existing names."""
+    current, pending, hops = ('/' if text.startswith('/') else directory), text.split('/'), 0
+    while pending:
+        part = pending.pop(0)
+        if part in ('', '.'):
+            continue
+        if part == '..':
+            current = os.path.dirname(current)
+            continue
+        path = os.path.join(current, part)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return
+        yield info
+        if not stat.S_ISLNK(info.st_mode):
+            current = path
+            continue
+        hops += 1
+        try:
+            link = os.readlink(path)
+        except OSError:
+            return
+        if hops > MAX_SYMLINK_HOPS:
+            return
+        current, pending = ('/' if link.startswith('/') else current), link.split('/') + pending
+
+
+def hub_scan(hub_fd, users, owned=None, hub_path=None):
+    """Add to users[(st_dev, st_ino)] every models--*, datasets--* or spaces--* folder under the hub with a link
+    that resolves (the kernel resolving it from the link's own folder) to that file. Links are never opened;
+    a link that resolves nowhere uses nothing. owned maps (st_dev, st_ino) of a row's folder and of every name in
+    it (folders, links, files) to that row's folder; a link from any other folder whose chain passes one is
+    returned as {owner folder: ['<folder>/<link>', ...]}: it would dangle once the row goes. hub_path is the
+    hub's real path (no link in it). A link to a shared file in the hub's blobs/ passes no owned name."""
+    count, into = 0, {}
+    for folder in sorted(os.listdir(hub_fd)):
+        if not fold(folder).startswith(HUB_USER_PREFIXES):
+            continue
+        info = os.stat(folder, dir_fd=hub_fd, follow_symlinks=False)
+        if stat.S_ISLNK(info.st_mode):
+            raise Refused(f'hub folder {folder} is a symlink, so the folders that use a shared file cannot all be '
+                          'found')
+        if not stat.S_ISDIR(info.st_mode):
+            continue
+        fd = os.open(folder, DIR_FLAGS, dir_fd=hub_fd)
+        try:
+            for rel, entry, dir_fd, entry_name in walk_fd(fd):
+                count += 1
+                if count > MAX_HUB_SCAN_ENTRIES:
+                    raise Refused(f'the hub holds more than {MAX_HUB_SCAN_ENTRIES} entries to scan for users')
+                if not stat.S_ISLNK(entry.st_mode):
+                    continue
+                if owned:
+                    text = os.readlink(entry_name, dir_fd=dir_fd)
+                    for hop in hub_link_hops(os.path.join(hub_path, folder, os.path.dirname(rel)), text):
+                        owner = owned.get((hop.st_dev, hop.st_ino))
+                        if owner is not None and fold(owner) != fold(folder):
+                            into.setdefault(owner, []).append(f'{folder}/{rel}')
+                            break
+                try:
+                    reached = os.stat(entry_name, dir_fd=dir_fd)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                except OSError as error:
+                    if error.errno == errno.ELOOP:
+                        continue
+                    raise Refused(f'cannot resolve the link {folder}/{rel}: {error.strerror}') from None
+                key = reached.st_dev, reached.st_ino
+                if key in users:
+                    users[key].add(folder)
+        finally:
+            os.close(fd)
+    return into
+
+
+def settle_hub_shares(results, entries, targets, hub_rows, home):
+    """Decide, after every row's own checks, which shared files go with which hub-model row.
+
+    A shared file goes only when no folder outside the manifest's hub-model targets links it and it has one
+    link (its own name). When several rows link it, it goes with the last of them, and only when all of them
+    are eligible. The row's bytes then count it and its .lock and .refs; proof_sha256 binds which files go,
+    so a change between preview and apply refuses the apply."""
+    if not hub_rows:
+        return
+    manifest = {fold(Path(targets[i]).name): i for i in targets if entries[i]['kind'] == 'hub-model'}
+    wanted = {proof['id'] for i in hub_rows for proof in results[i]['hub']['shared'].values()}
+    owned = {key: results[i]['hub']['folder'] for i in hub_rows for key in results[i]['hub']['owned_ids']}
+    try:
+        users = {key: set() for key in wanted}
+        hub_fd = open_root(home.joinpath(*HUB_DIR))
+        try:
+            into = hub_scan(hub_fd, users, owned, os.path.realpath(home.joinpath(*HUB_DIR)))
+        finally:
+            os.close(hub_fd)
+    except (Refused, OSError) as error:
+        why = str(error) if isinstance(error, Refused) else error.strerror
+        for i in hub_rows:
+            results[i].update(verdict='REFUSED', bytes=None, why=f'hub-model: cannot tell which folders use its '
+                                                                 f'files: {why}')
+        return
+    for i in list(hub_rows):
+        if links := into.get(results[i]['hub']['folder']):
+            results[i].update(verdict='REFUSED', bytes=None, why=f'hub-model: {listing(sorted(links), 3)} links into '
+                                                                 "this model's folder and would dangle")
+            hub_rows.remove(i)
+    for i in hub_rows:
+        result, hub = results[i], results[i]['hub']
+        own = fold(hub['folder'])
+        go, later, stay = {}, [], []
+        for shared, proof in sorted(hub['shared'].items()):
+            others = sorted(folder for folder in users[proof['id']] if fold(folder) != own)
+            outside = [folder for folder in others if fold(folder) not in manifest]
+            rows = sorted(manifest[fold(folder)] for folder in others if fold(folder) in manifest)
+            if proof['nlink'] > 1:
+                outside.append('another hard link')
+            outside += [f'row {j} (refused)' for j in rows if results[j].get('verdict') != 'ELIGIBLE']
+            if outside:
+                stay.append((shared, proof, outside))
+            elif rows and rows[-1] > i:
+                later.append(rows[-1])
+            else:
+                go[shared] = proof
+        hub['go'] = go
+        go_bytes = sum(proof['bytes'] + proof['sidecar_bytes'] for proof in go.values())
+        result['bytes'] = hub['bytes'] + go_bytes
+        result['proof_sha256'] = sha256_bytes(canonical_json(
+            [hub['proof'], sorted(go), sorted(shared for shared, _, _ in stay), later]))
+        commits = hub['commits']
+        why = [f'all checks passed: {count_of(hub["files"], "snapshot file", "snapshot files")} and '
+               f'{count_of(hub["blobs"], "blob", "blobs")} proven public by content against '
+               f'{count_of(len(commits), "listing", "listings")}'
+               + (f' ({", ".join(c[:12] for c in commits)})' if commits else '')
+               + ', every file downloadable with no login',
+               f'{count_of(len(go), "shared file", "shared files")} ({go_bytes} bytes) go with this row']
+        if later:
+            why.append(f'{count_of(len(later), "shared file", "shared files")} go with row {max(later)}')
+        if stay:
+            kept = sum(proof['bytes'] for _, proof, _ in stay)
+            names = sorted({user for _, _, users_of in stay for user in users_of})
+            why.append(f'{count_of(len(stay), "shared file", "shared files")} ({kept} bytes) stay, used by '
+                       f'{listing(names)}')
+        result['why'] = '; '.join(why)
+
+
+def remove_hub_model(entry, home, plan, hub):
+    """Busy check, the bound folder against the preview, the folder's removal, then its shared files."""
+    if hub is None:
+        raise Refused('hub-model: the proof did not run in this apply; nothing removed')
+    target = validate_entry(entry, home)
+    hub_busy(target, hub, home)
+    with check_path(target, home) as bound:
+        if bound.root_id() != plan.get('root'):
+            raise Refused('the directory at the path is not the one previewed')
+        if check_eval_ruling(entry, bound) != plan.get('ruling_sha256'):
+            raise Refused('hub-model: ruling_file changed since the preview')
+        hub_info = os.fstat(bound.parent_fd)
+        if (hub_info.st_dev, hub_info.st_ino) != hub['hub_id']:
+            raise Refused('hub-model: the hub folder is not the one checked; nothing removed')
+        digest, ids = tree_identity(bound)
+        if digest != plan['tree_sha256']:
+            raise Refused('tree changed right before deletion')
+        keys = hub['unlink_keys']  # a regular file the proof did not read gets None, which no stat matches
+        ids = {rel: ident + (keys.get(rel),) if ident[2] == stat.S_IFREG else ident for rel, ident in ids.items()}
+        remove_bound(bound, ids)
+        return remove_hub_shared(bound.parent_fd, hub)
+
+
+def remove_hub_shared(hub_fd, hub):
+    """Unlink each shared file planned to go (and its .lock and .refs) through held descriptors, after one more
+    scan for users: a folder that started to link it, a new hard link or a rewrite since the proof keeps it.
+    Returns a note for the receipt."""
+    go = hub.get('go') or {}
+    if not go:
+        return ''
+    users = {proof['id']: set() for proof in go.values()}
+    hub_scan(hub_fd, users)
+    kept, removed = [], 0
+    blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=hub_fd)
+    try:
+        for shared, proof in sorted(go.items()):
+            if users[proof['id']]:
+                kept.append(f'{shared[:12]} (now used by {listing(sorted(users[proof["id"]]))})')
+                continue
+            bucket = os.open(shared[:2], DIR_FLAGS, dir_fd=blobs_fd)
+            try:
+                try:
+                    now = os.stat(shared, dir_fd=bucket, follow_symlinks=False)
+                except FileNotFoundError:
+                    kept.append(f'{shared[:12]} (already gone)')
+                    continue
+                if unlink_key(now) != proof['key']:
+                    kept.append(f'{shared[:12]} (changed or linked again since its proof)')
+                    continue
+                os.unlink(shared, dir_fd=bucket)
+                removed += 1
+                for suffix, (key, _) in proof['sidecars'].items():
+                    try:
+                        side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
+                    if unlink_key(side) == key:
+                        os.unlink(shared + suffix, dir_fd=bucket)
+            finally:
+                os.close(bucket)
+    finally:
+        os.close(blobs_fd)
+    note = f'; {count_of(removed, "shared file", "shared files")} removed'
+    return note + (f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}' if kept else '')
 
 
 # ---------------------------------------------------------------- receipts
@@ -3612,12 +5827,12 @@ def outside_every_repo(directory, *, role='receipt directory'):
     """Only git's own 'not a git repository' answer proves it; anything else refuses."""
     try:
         result = subprocess.run(['git', '-C', str(directory), 'rev-parse', '--is-inside-work-tree'],
-                                capture_output=True, text=True, timeout=30, env=git_env())
+                                capture_output=True, timeout=30, env=git_env())
     except (OSError, subprocess.SubprocessError):
         raise Refused(f'cannot run git to prove the {role} is outside every repo') from None
     if result.returncode == 0:
         raise Refused(f'{role} is inside a Git work tree, a bare repository or Git metadata')
-    if result.returncode != 128 or result.stdout.strip() or not result.stderr.startswith(NOT_A_REPO):
+    if not no_repository(result):
         raise Refused(f'git could not prove the {role} is outside every repo '
                       f'(exit {result.returncode})')
 
@@ -3662,6 +5877,14 @@ def row(mode, entry, result, preview_id):
     entry = entry if isinstance(entry, dict) else {}
     ruling = ({'ruling_file': entry.get('ruling_file'), 'ruling_sha256': result.get('ruling_sha256')}
               if result.get('kind') in RULING_KINDS else {})
+    if result.get('kind') == 'drive-verified-raw':
+        ruling.update(drive_id=entry.get('drive_id'), md5=entry.get('md5'))
+    if result.get('kind') == 'archive-work-copy':
+        ruling.update(receipt_dir=entry.get('receipt_dir'), drive_id=result.get('drive_id'))
+    if result.get('drive_host') and result.get('kind') in DRIVE_KINDS:
+        ruling.update(drive_host=result['drive_host'])
+    if result.get('kind') == 'moved-aside-app':
+        ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -3697,15 +5920,17 @@ def print_results(results):
         print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{r["why"]}')
 
 
-def preview(raw, entries, home, state):
-    results = evaluate(entries, home, ReleaseCache(state / 'work'))
+def preview(raw, entries, home, state, drive_host=None):
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host)
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
+              'drive_host': drive_host,
               'manifest_sha256': manifest_sha, 'script_sha256': script_sha256(),
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
                            'proof_sha256': r.get('proof_sha256'),
+                           **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
@@ -3724,11 +5949,12 @@ def preview(raw, entries, home, state):
     eligible = [r for r in results if r['verdict'] == 'ELIGIBLE']
     print(f'preview {preview_id}: {len(eligible)} eligible, {len(results) - len(eligible)} refused, '
           f'{sum(r["bytes"] or 0 for r in eligible)} bytes eligible')
-    print(f'apply with: guarded-remove --manifest <same file> --apply --preview {preview_id}')
+    print('apply with: guarded-remove --manifest <same file>' + (f' --drive-host {drive_host}' if drive_host else '')
+          + f' --apply --preview {preview_id}')
     return 0 if len(eligible) == len(results) else 1
 
 
-def load_preview(state, preview_id, raw, count):
+def load_preview(state, preview_id, raw, count, drive_host=None):
     if not all(c in '0123456789abcdef' for c in preview_id) or len(preview_id) != 32:
         raise Refused('preview id must be 32 lowercase hex characters')
     preview_path = state / 'previews' / f'{preview_id}.json'
@@ -3741,6 +5967,9 @@ def load_preview(state, preview_id, raw, count):
         raise Refused('preview was made by another version of this tool; preview again')
     if record.get('host') != socket.gethostname():
         raise Refused('preview was made on another host')
+    if record.get('drive_host') != drive_host:
+        raise Refused(f'preview was made with --drive-host {record.get("drive_host") or "unset"}, this apply with '
+                      f'{drive_host or "unset"}; use the same one or preview again')
     if time.time() - float(record.get('created', 0)) > PREVIEW_MAX_AGE:
         raise Refused('preview is older than 24 hours; preview again')
     if record.get('manifest_sha256') != sha256_bytes(raw):
@@ -3755,14 +5984,15 @@ def load_preview(state, preview_id, raw, count):
     return planned
 
 
-def apply(raw, entries, home, state, preview_id):
-    planned = load_preview(state, preview_id, raw, len(entries))
-    results = evaluate(entries, home, ReleaseCache(state / 'work'))
+def apply(raw, entries, home, state, preview_id, drive_host=None):
+    planned = load_preview(state, preview_id, raw, len(entries), drive_host)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host)
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')
                                                     or r.get('authority_sha256') != p.get('authority_sha256')
                                                     or r.get('proof_sha256') != p.get('proof_sha256')
+                                                    or r.get('route') != p.get('route')
                                                     or r.get('ruling_sha256') != p.get('ruling_sha256'))]
     receipts = Receipts(state)
     status = 0
@@ -3772,13 +6002,18 @@ def apply(raw, entries, home, state, preview_id):
             for entry, result, plan in zip(entries, results, planned):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
-                    if result['kind'] == 'ruled-folder' and result['path'] in drift:
+                    if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
+                                           'model-graph')
+                            and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
+                        elif result.get('route') != plan.get('route'):
+                            ruled_reasons.append(f"{result['kind']}: route {plan.get('route')} at the preview, "
+                                                 f"{result.get('route')} now")
                         elif result.get('ruling_sha256') != plan.get('ruling_sha256'):
-                            ruled_reasons.append('ruled-folder: ruling_file changed since the preview')
+                            ruled_reasons.append(f"{result['kind']}: ruling_file changed since the preview")
                         else:
-                            ruled_reasons.append('ruled-folder: tree changed since the preview')
+                            ruled_reasons.append(f"{result['kind']}: tree changed since the preview")
                         why = f'{why}; {ruled_reasons[-1]}'
                     result = dict(result, verdict='REFUSED', why=why)
                 Receipts.write(log, row('apply', entry, result, preview_id))
@@ -3793,8 +6028,10 @@ def apply(raw, entries, home, state, preview_id):
                 status = 1
                 continue
             try:
-                remove_entry(entry, home, plan, state / 'work', result.get('unlink_keys'))
-                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks')
+                note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
+                                    hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
+                                    drive_host=drive_host, compiled=result.get('compiled'))
+                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
                 Receipts.write(log, row('apply', entry, result, preview_id))
@@ -3811,18 +6048,22 @@ def main(argv=None):
     parser.add_argument('--manifest', required=True)
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--preview', metavar='ID')
+    parser.add_argument('--drive-host', metavar='HOST', help='ssh host whose golems checkout reads Drive for this run')
     args = parser.parse_args(argv)
     if args.apply != bool(args.preview):
         parser.error('--apply and --preview <id> go together')
     try:
         if sys.version_info < (3, 11):
             raise Refused('guarded-remove needs Python 3.11+ (fd-bound removal)')
+        if args.drive_host is not None and not DRIVE_HOST.fullmatch(args.drive_host):
+            raise Refused('--drive-host must be a plain ssh host name: letters, digits, dots, dashes and underscores, '
+                          'with no leading dash and no user')
         home = home_dir()
         state = home / '.golems' / 'guarded-remove'
         raw, entries = load_manifest(args.manifest)
         if args.apply:
-            return apply(raw, entries, home, state, args.preview)
-        return preview(raw, entries, home, state)
+            return apply(raw, entries, home, state, args.preview, args.drive_host)
+        return preview(raw, entries, home, state, args.drive_host)
     except Exception as error:
         why = str(error) if isinstance(error, Refused) else f'{type(error).__name__}: {error}'
         print(f'REFUSED\t{why}', file=sys.stderr)

@@ -27,8 +27,8 @@ class LaneTests(unittest.TestCase):
             'HOME': str(self.home),
         }
 
-    def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False):
-        bootstrap = (f'import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); '
+    def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False, prelude=''):
+        bootstrap = (f'{prelude}\nimport sys,runpy;sys.path.insert(0,{str(HOOKS)!r}); '
             f'import heavy_watchdog as w; w.lane_host=lambda: {host!r}; '
             f'runpy.run_path({str(HOOKS/"heavy-suite.py")!r},run_name="__main__")')
         launcher = [sys.executable, str(HOOKS/'heavy-run')] if entry else [sys.executable, '-c', bootstrap, '--lane-slots']
@@ -618,13 +618,17 @@ class LaneTests(unittest.TestCase):
                 stale.kill()
                 self.finish(stale)
 
-    def test_receipt_save_failure_preserves_job_status(self):
+    def test_receipt_save_failure_refuses_start(self):
+        # Only the run record lets --release-dead free a lane slot the job leaves dead, so without it no job starts.
         runs = self.home / '.local/state/golems/runs'
         runs.parent.mkdir(parents=True)
         runs.touch()
-        status, _, error = self.finish(self.launch('raise SystemExit(17)', entry=True, wait='4'))
-        self.assertEqual(status, 17, error)
-        self.assertIn('WARNING outer record unavailable', error)
+        status, _, error = self.finish(self.launch(
+            'from pathlib import Path; (Path.home()/"ran").touch(); raise SystemExit(17)', entry=True, wait='4'))
+        self.assertEqual(status, 75, error)
+        self.assertIn('REFUSED START: the run record could not be saved', error)
+        self.assertFalse((self.home / 'ran').exists())
+        self.assertFalse((self.home / '.m1-heavy.lock').exists(), 'the slot is given back')
 
     def test_detached_workload_marker_refuses_release(self):
         ready = self.home / 'detached-ready'
@@ -827,6 +831,176 @@ class LaneTests(unittest.TestCase):
         finally:
             if child.poll() is None: child.terminate(); self.finish(child)
 
+    def test_notice_never_swallows_a_cancel(self):
+        import importlib.util
+        from unittest.mock import patch
+        sys.path.insert(0,str(HOOKS))
+        import heavy_lane
+        spec=importlib.util.spec_from_file_location('cancel_notice_suite',HOOKS/'heavy-suite.py')
+        suite=importlib.util.module_from_spec(spec); spec.loader.exec_module(suite)
+        class Cancelling:
+            def write(self,text): return len(text)
+            def flush(self): signal.raise_signal(signal.SIGTERM)
+        previous=signal.signal(signal.SIGTERM,heavy_lane.interrupted)
+        try:
+            with patch.object(sys,'stderr',Cancelling()), self.assertRaises(heavy_lane.Cancelled) as caught:
+                suite.notice('WAIT fixture')
+        finally: signal.signal(signal.SIGTERM,previous)
+        self.assertEqual(caught.exception.signum,signal.SIGTERM)
+
+    def cancel_while_printing(self, words):
+        """Run a lane job whose stderr sends SIGTERM to it from inside the flush of the first line with these words."""
+        ran=self.home/'ran'
+        prelude=dedent(f'''\
+            import signal, sys
+            class Cancelling:
+                def __init__(self, stream): self.stream, self.text, self.sent = stream, '', False
+                def write(self, text): self.text += text; return self.stream.write(text)
+                def flush(self):
+                    self.stream.flush()
+                    text, self.text = self.text, ''
+                    if {words!r} in text and not self.sent:
+                        self.sent = True
+                        signal.raise_signal(signal.SIGTERM)
+                def __getattr__(self, name): return getattr(self.stream, name)
+            sys.stderr = Cancelling(sys.stderr)
+            ''')
+        result,_,err=self.finish(self.launch(f'open({str(ran)!r},"w").close()',prelude=prelude))
+        self.assertIn(words,err)
+        self.assertEqual(result,143,err)
+        self.assertNotIn('Traceback',err)
+        self.assertFalse(ran.exists(),'the cancelled job must not run')
+        self.assertEqual([path.name for path in (self.home/'.m1-heavy.queue').iterdir()],['guard'])
+
+    def test_cancel_inside_wait_notice_preserves_foreign(self):
+        slot=self.home/'.m1-heavy.lock'; slot.mkdir(); (slot/'owner').write_text('foreign')
+        self.cancel_while_printing('WAIT ')
+        self.assertEqual([path.name for path in slot.iterdir()],['owner'])
+        self.assertEqual((slot/'owner').read_text(),'foreign')
+
+    def test_cancel_inside_refusal_notice_is_still_a_cancel(self):
+        slot=self.home/'.m1-heavy.lock'; slot.mkdir()
+        self.cancel_while_printing('lane admission failed')
+        self.assertTrue(slot.is_dir())
+
+    def test_cancel_inside_took_notice_releases_own_slot(self):
+        self.cancel_while_printing(' took ')
+        self.assertFalse((self.home/'.m1-heavy.lock').exists())
+
+    def cancel_at_mask(self, *gates, every=False, sig=signal.SIGTERM, host='m1', withheld=False, foreign=False, teardown=None):
+        """Run a lane job that gets `sig` at an exact step of a real pthread_sigmask call in LaneSlot.
+
+        A gate is (method, step). 'early': the signal lands before the block. 'entering': CPython noticed it just
+        before the block and runs its handler as pthread_sigmask returns, with the signals already blocked.
+        'pending': it lands inside the blocked part, so its handler runs at the restore. The first arrival at a gate
+        sends one signal, with `every` each arrival does. `foreign` puts another holder's directory at the slot path
+        at the first gate. `teardown` sends a SIGHUP too as run() ends: just before it blocks signals ('block') or puts
+        back handler number n; 'both' sends SIGINT and SIGHUP together. The slot must end free (or still foreign),
+        with the caller's handlers and signal mask back. Returns the stderr and whether the job ran.
+        """
+        slot,ran,reached=self.home/f'.{host}-heavy.lock',self.home/'ran',self.home/'gates'
+        for path in (slot/'owner',ran,reached): path.unlink(missing_ok=True)
+        if slot.exists(): slot.rmdir()
+        prelude=dedent(f'''\
+            import pathlib, signal, sys
+            sys.path.insert(0, {str(HOOKS)!r})
+            import heavy_lane
+            home, sig, sent = pathlib.Path.home(), signal.Signals({int(sig)}), []
+            set_mask = signal.pthread_sigmask
+            def gated(how, signals):
+                method = sys._getframe(1).f_code.co_name
+                if method == 'run' and how == signal.SIG_BLOCK and signals and sent and {teardown == 'block'}:
+                    signal.raise_signal(signal.SIGHUP)
+                steps = ('early', 'entering') if how == signal.SIG_BLOCK else ('pending',)
+                step = next((step for step in steps if (method, step) in {gates!r}), None)
+                if step is None or sent and not {every!r}: return set_mask(how, signals)
+                sent.append(step)
+                with (home/'gates').open('a') as log: log.write(f'{{method}} {{step}}\\n')
+                slot = home/'.{host}-heavy.lock'
+                if {foreign!r} and len(sent) == 1:
+                    if slot.exists(): slot.rename(home/'original')
+                    slot.mkdir(); (slot/'owner').write_text('foreign')
+                if step == 'entering':
+                    mask = set_mask(how, signals)
+                    signal.getsignal(sig)(sig, None)
+                    return mask
+                signal.raise_signal(sig)
+                return set_mask(how, signals)
+            signal.pthread_sigmask = gated
+            run, set_handler, restored = heavy_lane.run, signal.signal, []
+            def handlers(): return [signal.getsignal(each) for each in heavy_lane.SIGNALS]
+            def checked_run(*args):
+                before = handlers()
+                def restore(signum, handler):
+                    if handler in before and sys._getframe(1).f_code is run.__code__:
+                        restored.append(signum)
+                        if len(restored) - 1 == {teardown!r}: signal.raise_signal(signal.SIGHUP)
+                        if len(restored) == 1 and {teardown == 'both'}:
+                            for each in (signal.SIGINT, signal.SIGHUP): signal.raise_signal(each)
+                    return set_handler(signum, handler)
+                signal.signal = restore
+                try: return run(*args)
+                finally:
+                    blocked = set_mask(signal.SIG_BLOCK, ()).intersection(heavy_lane.SIGNALS)
+                    (home/'after').write_text(f'handlers back: {{handlers() == before}}, blocked: {{len(blocked)}}')
+            heavy_lane.run = checked_run
+            if {withheld!r}:
+                reasons = iter([None])
+                heavy_lane.primary_withhold_reason = lambda *_: next(reasons, 'withheld by the fixture')
+            ''')
+        status,_,err=self.finish(self.launch(f'open({str(ran)!r},"w").close()',wait='10',host=host,prelude=prelude))
+        self.assertTrue(reached.exists(),err)
+        if foreign: self.assertEqual((slot/'owner').read_text(),'foreign')
+        else: self.assertFalse(slot.exists(),'the slot is still held by a process that ended')
+        self.assertEqual(len(reached.read_text().splitlines()),2 if every else 1)
+        last={None:(sig,),'both':(signal.SIGINT,signal.SIGHUP)}.get(teardown,(signal.SIGHUP,))
+        self.assertIn(status,[128+each for each in last],err)
+        self.assertNotIn('Traceback',err)
+        self.assertEqual([path.name for path in (self.home/f'.{host}-heavy.queue').iterdir()],['guard'])
+        self.assertEqual((self.home/'after').read_text(),'handlers back: True, blocked: 0')
+        return err,ran.exists()
+
+    def test_cancel_while_the_handlers_are_put_back(self):
+        for teardown in ('block',0,1,2,'both'):
+            with self.subTest(teardown=teardown):
+                err,_=self.cancel_at_mask(('release','early'),teardown=teardown)
+                self.assertEqual(err.count('fixture released '),1,err)
+
+    def test_cancel_as_the_job_ends_releases_own_slot(self):
+        for sig in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):
+            # Only 'early' can repeat: at 'entering' the signals are blocked already.
+            for step,every in (('early',False),('early',True),('entering',False)):
+                with self.subTest(sig=sig.name,step=step,every=every):
+                    err,ran=self.cancel_at_mask(('release',step),every=every,sig=sig)
+                    self.assertEqual(err.count('fixture released '),1,err)
+                    self.assertTrue(ran)
+
+    def test_cancel_as_a_withheld_slot_is_returned_releases_it(self):
+        for every in (False,True):
+            with self.subTest(every=every):
+                err,ran=self.cancel_at_mask(('release','early'),every=every,host='m4',withheld=True)
+                self.assertEqual(err.count('fixture released '),1,err)
+                self.assertFalse(ran,'the cancelled job must not run')
+
+    def test_cancel_as_the_slot_is_taken_leaves_none_held(self):
+        for step in ('early','entering','pending'):
+            with self.subTest(step=step):
+                err,ran=self.cancel_at_mask(('take',step))
+                self.assertEqual(err.count('fixture released '),step=='pending',err)
+                self.assertFalse(ran,'the cancelled job must not run')
+
+    def test_second_cancel_while_the_first_unwinds_still_releases(self):
+        err,ran=self.cancel_at_mask(('take','pending'),('release','early'),every=True)
+        self.assertEqual(err.count('fixture released '),1,err)
+        self.assertFalse(ran,'the cancelled job must not run')
+
+    def test_cancel_near_release_never_frees_another_holder(self):
+        # 'early': replaced before our release. 'pending': the next holder took the path right after our release.
+        for step in ('early','pending'):
+            with self.subTest(step=step):
+                err,_=self.cancel_at_mask(('release',step),foreign=True)
+                self.assertEqual('WARNING lane directory replaced; refusing release' in err,step=='early',err)
+
     def test_nested_suite_reuses_lane(self):
         helper = str(HOOKS / 'heavy-suite.py')
         source=(f'import subprocess,sys; from pathlib import Path; '
@@ -858,6 +1032,36 @@ class LaneTests(unittest.TestCase):
         for brand, expected in [('Apple M1 Pro','m1'),('Apple M4 Max','m4')]:
             with patch.object(heavy_watchdog.sys,'platform','darwin'), patch.object(subprocess,'check_output',return_value=brand):
                 self.assertEqual(heavy_watchdog.lane_host(),expected)
+
+    def slow_ps(self):
+        # A `ps` that cannot answer within the watchdog's timeout, like one starved of memory.
+        bin_dir = self.home / 'bin'
+        bin_dir.mkdir()
+        (bin_dir / 'ps').write_text('#!/bin/sh\ntouch "$HOME/ps-started"\nexec sleep 30\n')
+        (bin_dir / 'ps').chmod(0o755)
+        self.env['PATH'] = f'{bin_dir}{os.pathsep}{os.defpath}'
+        return self.home / 'ps-started'
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS reads memory natively')
+    def test_slow_ps_does_not_stop_healthy_job(self):
+        started = self.slow_ps()
+        # A long admission wait: under load the real wrapper's reservation probe can be slow, which is not this test.
+        result, _, err = self.finish(self.launch('import time; time.sleep(3); raise SystemExit(7)', wait='10', entry=True))
+        self.assertEqual(result, 7, err)
+        self.assertIn('SUITE START', err)
+        self.assertIn('reason=child-exit cleanup=ok', err)
+        self.assertFalse(started.exists(), 'a memory reading started ps on macOS')
+        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+
+    def test_broken_stderr_keeps_exit_code(self):
+        # The reader of heavy-run's stderr is gone, so every notice fails with EPIPE. Reporting can never change
+        # the job's result or skip its cleanup: the job's own exit code comes back and the slot is released.
+        child = self.launch('import time; time.sleep(1); raise SystemExit(7)', wait='10', entry=True)
+        child.stderr.close()
+        child.stdout.read()
+        self.assertEqual(child.wait(timeout=30), 7)
+        child.stdout.close()
+        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
 
     def test_entry_point(self):
         result,_,err=self.finish(self.launch(entry=True))

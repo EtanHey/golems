@@ -1571,7 +1571,7 @@ const callHook = (fx, command, input = "{}") => spawnSync("sh", ["-c", command],
   { input, encoding: "utf8", env: { ...fixtureEnv(fx), HOME: fx.home } });
 
 test("policy gates, including thread-group-gate, opt into fail-closed on every host where they run", () => {
-  const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "pre_tool_use", "secret-read-guard", "thread-group-gate", "tmp-block"];
+  const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "merge-gate", "pre_tool_use", "secret-read-guard", "thread-group-gate", "tmp-block"];
   for (const entries of Object.values(realManifest.hosts)) {
     expect(entries.filter((e) => e.command?.includes("--fail-closed")).map((e) => e.id).sort()).toEqual(closed);
     for (const id of closed) {
@@ -2086,7 +2086,9 @@ test("R1 F2: a hanging fail-closed gate denies (exit 2, static) before its 5 s h
   const started = Date.now();
   const r = callHook(fx, closedCommand(fx));
   const elapsed = Date.now() - started;
-  expect([r.status, JSON.parse(r.stdout)]).toEqual([2, closedDeny]);
+  const slow = "Blocked: a golems safety check took too long and was stopped (often a busy machine). Retry the command in a minute.";
+  expect([r.status, JSON.parse(r.stdout)]).toEqual([2, { decision: "block", reason: slow, hookSpecificOutput: {
+    hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: slow } }]);
   expect(elapsed).toBeGreaterThan(3_500);
   expect(elapsed).toBeLessThan(5_000);
   const grandchild = Number(readFileSync(pidFile, "utf8"));
@@ -2399,7 +2401,7 @@ test('scratch HOME fleet install never calls launchctl in the real user domain',
   const manifest = manifestFor(); manifest.fleet_hosts = ['mbp'];
   writeFileSync(fx.manifest, JSON.stringify(manifest));
   const fleet = path.join(fx.repo, 'scripts/fleet'); mkdirSync(fleet, { recursive: true });
-  for (const name of ['worktree-sweeper', 'disk-guard']) {
+  for (const name of ['worktree-sweeper']) {
     cpSync(path.join(here, `../fleet/com.golems.${name}.plist.template`), path.join(fleet, `com.golems.${name}.plist.template`));
   }
   git(fx.repo, 'add', '.'); git(fx.repo, 'commit', '-qm', 'fleet fixture'); git(fx.repo, 'push', '-q', 'origin', 'HEAD:master');
@@ -2415,8 +2417,8 @@ test('scratch HOME fleet install never calls launchctl in the real user domain',
   expect(calls.filter(call => call.startsWith('bootstrap '))).toEqual([]);
   expect(calls).toEqual([]);
   expect(result.out).toContain('fleet launchd: skipped');
-  for (const name of ['worktree-sweeper', 'disk-guard']) {
-    const wrapper = path.join(fx.home, '.local/lib/golems', name === 'disk-guard' ? 'Golems Disk Guard' : 'Golems Worktree Sweeper');
+  for (const name of ['worktree-sweeper']) {
+    const wrapper = path.join(fx.home, '.local/lib/golems', 'Golems Worktree Sweeper');
     expect(readFileSync(path.join(fx.home, `Library/LaunchAgents/com.golems.${name}.plist`), 'utf8')).toContain(`<string>${wrapper}</string>`);
     expect(readFileSync(wrapper, 'utf8')).toContain(`exec '${stableNode}' "$@"`);
   }

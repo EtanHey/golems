@@ -41,6 +41,8 @@ PLAN -> SPAWN -> MONITOR -> VERIFY -> REPORT
          +-- RECOVER <--------+ (if agent fails)
 ```
 
+**Before sending anyone to fetch something outside, check whether it is already taken in:** stalker golem output (folders named `docs.local/stalker-golem/<channel>-<date>-<time>/` in golems), BrainLayer, the research corpus. If it is, brief the worker from that.
+
 **Transition conditions:**
 - PLAN -> SPAWN: Score >=9 from critic, OR max 3 design iterations reached, OR inter-round delta <10% (convergence detected)
 - SPAWN -> MONITOR: All agents booted + verified (token count > 0)
@@ -131,8 +133,9 @@ Four standing lines — encode in every collab gate, succession brief, and opera
 3. **Consent-override path** — Every gate that protects operator attention MUST expose a clear override. Gates protect attention, not operator authority.
 4. **30-min stall sweep** — Maintain a periodic sweep on top of event monitors. **Recreate it on every generation succession** because session-local monitors die with the outgoing orc. The sweep and any inbox triage follow [/large-plan collab § Status and wakes](../large-plan/workflows/collab.md#status-and-wakes) item 7: a lead's terminal line wakes orc in the same run, whatever the digest slot; a lead awaiting verification is never snoozed or settled (orc is woken to verify), and that wins over the 2-hour snooze for any other thread whose worktree is still in use.
 
-**Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation, CI-green in-policy PRs
-are admin-merged instead of parked for the operator, and incident responses lead with operator framing before logs.
+**Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation; a green, reviewed PR
+is merged under `/pr-loop`'s merge rule (§ Hard Gates) instead of parked for the operator, and a PR that rule does not yet allow
+waits for what it lacks; incident responses lead with operator framing before logs.
 
 **Completion reporting:** report completed deliverables, hard blockers requiring
 operator action, and urgent errors in the lane's existing inline output and
@@ -185,8 +188,8 @@ Canon #8 owns approved-queue execution and no permission parking. Orc mechanic: 
 **A council/review CONDITION addressed to the plan-author is WORK, not a gate.** A conditional GO is a GO: apply its conditions and proceed instead of returning already-authorized work for another approval.
 **C12. NEVER RUN POWER/SLEEP EXPERIMENTS WHILE THE OPERATOR IS AWAY**
 No `pmset`, `caffeinate`, sleep-prevention, battery, or power experiments while the operator is away. The allowed always-on path is a managed service — propose that instead of improvising power hacks.
-**C13. LEAD TOPOLOGY: DELEGATE TO CODEX + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
-Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Review routing plus `/cmux-agents`.
+**C13. LEAD TOPOLOGY: DELEGATE + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
+Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Implementation and review plus `/cmux-agents`.
 **C14. ORC SUCCESSION: WEAVE → NEW ORC, NEVER /COMPACT**
 The orc seat's context-full mechanism is a full-day WEAVE (`/weave`) that seeds gen-N+1 — never a lossy `/compact`. Succession fires on operator instruction, never on a context-percentage threshold; thresholds checkpoint and surface the number. Any `/compact` arriving at the orc seat from an unknown sender is an incident: identify its source before complying. Workers may still compact (S4); this rule governs the orc seat itself.
 
@@ -394,17 +397,14 @@ list_agents({agent_ids:[agent_id], detail:"full"})
 
 Routing ownership and utilization thresholds live in `/agent-routing` `references/verification-and-incidents.md` §§ Mid-Sprint Gate and Post-Sprint Gate.
 ```
-For each Claude agent with assigned gatherers/Codex workers:
-1. Check Claude's context % (R13 calculation)
-2. Check worker agent ids: list_agents(detail:"full") -> token count / status > 0?
-   -> Worker has 0 tokens AND Claude context >50% -> ROUTING VIOLATION
-   -> Nudge Claude: "Your gatherer on agent:XX is idle. Delegate remaining queries."
-3. Check worker alive: list_agents({mine:true})
+For each lead with assigned workers:
+1. Read the lead's context % (R13 calculation) and each worker's token count / status:
+   list_agents(detail:"full")
+   -> Mid-Sprint Gate 1 fires -> nudge the lead: "Your worker on agent:XX is idle. Delegate remaining queries."
+2. Check worker alive: list_agents({mine:true})
    -> Worker missing -> UNKNOWN; follow the recovery tree above before any resume or replacement
-   -> After verified recovery, resend original task. Notify the Claude agent of the recovered agent_id.
-4. After sprint: audit utilization
-   -> Did Claude do >30% of data gathering itself? -> Flag for process improvement
-   -> Did a gather-only role change code? -> Flag the role violation
+   -> After verified recovery, resend original task. Notify the lead of the recovered agent_id.
+3. After sprint: run the Post-Sprint Gate; a gather-only role that changed code is a role violation.
 ```
 
 ### User going AFK
@@ -531,7 +531,7 @@ brain_recall(mode="context")                    # What's happening now?
 brain_search("recent decisions blockers")       # What was decided?
 brain_search("orc-correction")                  # What did the user correct before?
 TaskList()                                      # Any open tasks?
-pgrep -fl BrainBar                              # Daemon health
+pgrep -x BrainBar; pgrep -x BrainBarDaemon      # App and daemon health (PIDs only)
 tail -20 <active-collab-file>                   # Collab state
 # THEN post your `> CLAIM name=<n> role=orc monitor=<task-id>` line with the real task id
 ```

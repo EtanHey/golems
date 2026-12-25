@@ -81,7 +81,7 @@ If "not signed in" or error: See [workflows/troubleshoot.md](workflows/troublesh
 | One-time scripts | Overkill | ✅ Quick and easy |
 | Template configs | N/A | ✅ `op inject` with `.tpl` |
 
-### Mounted .env vs op inject
+### Mounted .env vs op run
 
 **Mounted .env (Environments):**
 ```bash
@@ -90,23 +90,21 @@ npm run dev
 # Variables available automatically via dotenv
 ```
 
-**op inject (CLI):**
-```bash
-# Template file with secret references (.env.template)
+**op run (CLI; Etan's own interactive runs only, since each call is a Touch ID prompt; agents load `~/.config/golems/*.env`):**
+
+`.env.template` holds secret references, never values:
+```
 DATABASE_URL=op://prod/db/url
 API_KEY=op://prod/api/key
-
-# Inject at runtime
-op inject -i .env.template -o .env && npm run build
-# Remember to delete .env after!
 ```
 
-**op run (CLI; Etan's own interactive runs only, since each call is a Touch ID prompt; agents load `~/.config/golems/*.env`):**
 ```bash
-# Pass secrets as environment variables
-op run --env-file .env.template -- npm run build
-# No temp file created, secrets in process env only
+op run --env-file ".env.template" -- npm run build
 ```
+
+The values reach only that command's environment. No resolved file is written, and nothing is run as shell code.
+
+**op inject:** only for a tool that must read a file on disk. Follow the one worked example in [workflows/migrate-env.md](workflows/migrate-env.md#only-if-a-tool-needs-a-file-on-disk-op-inject), and never `source` the result.
 
 ### Working Example: songscript
 

@@ -211,6 +211,47 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   (`open('.env')`) or runs the helper. Code that needs a key belongs in a
   script file; `( set -a; . x.env; set +a; python3 tool.py )` keeps working.
 
+## No secret is written inside a repo folder
+
+Owner ruling, 23 Dec 2026: a secret lives outside every repo folder, under
+`~/.config/<tool>/`, never in one, git-ignored or not. `hooks/secret_write.py`
+refuses a write whose target lies in a Git working tree (linked worktrees and
+ignored folders included) when the target is a listed secret name (except
+`.mcp.json`, judged by content, and any name ending in `.example`, `.sample`
+or `.template`, such as `.env.dev.example`, whose content is still judged), or
+the new text holds a real-looking credential: a provider format, a
+Stripe/GitLab/Supabase/Google key, a private key, a URL password, or a
+credential-named key with a mixed letters-and-digits value. Covered: Write,
+Edit/MultiEdit (new text), NotebookEdit, Codex `apply_patch` (added lines),
+and shell redirects, heredocs, `tee`, `cp`/`mv`/`ln`/`install`, `sed -i`.
+The refusal never repeats the path or file name; for a patch it gives the
+file's position ("file 2 of 3 in this patch").
+A Codex patch reaches the guard through tmp-block's existing Codex
+registration, checked inside the adapter once per patch (no extra process),
+and it also gets the provider-value scan from "What it refuses" over its whole
+input, context and removed lines included, wherever it writes.
+
+The credential-named rule (only that rule) skips a value that is a number
+(floats and exponents too), a hostname (all lower or all upper case, digit-only
+labels and a root dot allowed, the last label letters only), or a scheme name
+after `Authorization` (`AWS4-HMAC-SHA256`), and a key whose credential word is
+followed by `_id`, `_name`, `_domain`, `_url`, `_uri`, `_type`, `_hint`,
+`_count`, `_address`, `_contract`, `_cache` or a `_per_` (`clientId`,
+`CookieName`, `tokenAddress`, `authCacheKey` too). `token` counts only as a
+whole word of the key name, so `tokenizer` does not. A value with a JWT shape
+(three parts, an `eyJ` header), after `Bearer` too, is left to the JWT rule. A
+provider format, a private key or a URL password is refused under every key
+name.
+
+Not credentials: `$VAR`, `<your-key>`, `process.env.X`, empty names, hex
+hashes, commit ids and `0x` hex addresses, and invented keys: the placeholder form above, a body
+holding one of the words example, fake, dummy, placeholder, redacted, your,
+here, changeme, replace, sample, mock, invalid, xxxx or test (any case), a
+`...` cut, few distinct characters (a short unit repeated), a run of six
+ascending characters, or a key assembled at run time. Read rules run first;
+deleting or emptying a secret file already there stays allowed. Measure with
+`python3 scripts/measure-repo-writes.py [repo]` (paths and rules only).
+
 ## Session folders are off limits
 
 `~/.claude/projects`, `~/.codex/sessions` and `~/.codex/archived_sessions`
@@ -268,7 +309,17 @@ worker ran `ls`, `find` and a `python3 -c` read under
   `os.path.join(home, '.claude',\n 'projects')`,
   `Path.home() / '.codex' / 'sessions'`), or names a string that resolves
   there from the shell's folder (`cd ~/.claude && python3 -c
-  "os.listdir('projects')"`).
+  "os.listdir('projects')"`). In Python, a `/` that divides numbers is not a
+  path: `print((a+b)/2**10)` is allowed. The guard parses the code to tell
+  (`hooks/python_division.py`). Code that does not parse, builds a path with
+  `/`, defines a class or names a listed file or `.claude`/`.codex` is judged
+  as text, as is a division where a string or a pathlib value takes part.
+  Code is parsed only in one plain shape (`hooks/plain_python.py`): Python is
+  the first command, with nothing before it but `cd <dir> &&`, and runs
+  `-c '...'` in single quotes, a heredoc with a quoted delimiter (`<<'PY'`),
+  or a script file. A wrapper, a variable, double quotes, `<<<`, parentheses,
+  or a word such as `alias`, `eval` or `set` in the command keeps the text
+  check.
 - **A named script** (`python3 script.py`, `node x.js`, `bun run x.js`,
   `deno run x.ts`): the guard reads the script once, read-only, at most
   256 KB, and applies the same code check to its text. It follows no imports.
@@ -360,7 +411,7 @@ the reader's path.
 `ls`, `stat`, `test -f`, `wc -c`, `shasum`, `chmod`, `grep -c`, `jq 'keys'`,
 `. file.env` / `source` with a script or binary after it (the sanctioned way
 to use a key), `env NAME=value cmd`,
-`cp x.env x.env.bak-<date>`, reading `.env.example`, `jq '.mcpServers | keys'
+`cp x.env x.env.bak-<date>` outside a repo, reading `.env.example`, `jq '.mcpServers | keys'
 .mcp.json`, `pgrep -x`/`-f`/`-l` (without `-f` and `-l` together, and without
 `-a`), `ps -axo pid,ppid,stat,etime,comm`, and every command that names no
 listed file.

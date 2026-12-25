@@ -711,6 +711,24 @@
     "reason": "Protected root removal now reports the direct repository-root reason before the legacy generic removal reason."
   },
   {
+    "authority": "golems#1743",
+    "candidate_sha256": {
+      "darwin": "4ce912a61587992645ed23eef336b4164bde1f5f7eda475baf09193a5fd766fc",
+      "linux": "4ce912a61587992645ed23eef336b4164bde1f5f7eda475baf09193a5fd766fc"
+    },
+    "case": "parser-028",
+    "reason": "Continued lines are joined as Bash does: the backslash-newline is dropped inside double quotes, so the case pattern is ab, not a, newline, b. Token text only; exit unchanged."
+  },
+  {
+    "authority": "golems#1743",
+    "candidate_sha256": {
+      "darwin": "9bd2db2cc25799e63622246104c2a3742ee3979d456150d2a340c1eb1e106335",
+      "linux": "9bd2db2cc25799e63622246104c2a3742ee3979d456150d2a340c1eb1e106335"
+    },
+    "case": "parser-041",
+    "reason": "Continued lines are joined as Bash does: the backslash-newline is dropped outside quotes, so the word after echo is fi without a leading newline. Token text only; exit unchanged."
+  },
+  {
     "authority": "golems#412",
     "candidate_sha256": {
       "darwin": "1c01bea200487a9465101bc51b813aa8178d6cadcf38c2a0b4d19deacf92cbd4",
@@ -763,6 +781,15 @@
     },
     "case": "parser-topup-backtick-escaped",
     "reason": "Quoted data masking retains the executable outer backtick substitution while removing its literal argument text from policy input."
+  },
+  {
+    "authority": "golems#1743",
+    "candidate_sha256": {
+      "darwin": "3ba07717e5500aedf3c4dbac05a3e30404d736e05188129f9c65d825fe380516",
+      "linux": "3ba07717e5500aedf3c4dbac05a3e30404d736e05188129f9c65d825fe380516"
+    },
+    "case": "parser-topup-line-continuation",
+    "reason": "Continued lines are joined as Bash does: the backslash-newline is dropped outside quotes, so a trailing continuation no longer adds a newline word after f. The function call is still found; exit unchanged."
   },
   {
     "authority": "golems#412",

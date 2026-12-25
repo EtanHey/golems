@@ -1,9 +1,10 @@
 # Fleet launchd jobs
 
-The checkout hook installer can install worktree-sweeper and disk-guard when a
+The checkout hook installer can install worktree-sweeper when a
 host is explicitly enabled in the pinned manifest's fleet_hosts. The shipped
 manifest has fleet_hosts: [], so merging and post-merge --apply activate nothing.
-Both jobs execute from the locked hooks-live pin, independent of the root
+(launchd/install.sh owns the disk keeper, which replaced disk-guard.)
+The job executes from the locked hooks-live pin, independent of the root
 checkout's branch, using the installer's vetted stable Node path. No relay
 config is provisioned. The client/release-source installer is unchanged.
 

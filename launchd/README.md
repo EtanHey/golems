@@ -2,7 +2,11 @@
 
 gui-path retired 2026-10-31; T3 providers use absolute binaryPath.
 
-`install.sh` installs worktree cleanup and the Drive OAuth guard. Design skill
+`install.sh` installs worktree cleanup, marketplace cleanup, the
+[disk keeper](../scripts/fleet/README.md#disk-keeper) and the Drive OAuth guard.
+`install.sh --status` changes nothing and exits 1 when one of the first three is missing, not
+loaded, differs from what this checkout would install, or starts a file that is not there, and
+when a retired job is still there. It shows each job's last log time and last exit status. It ignores the program path and app association, which the installer swaps. Design skill
 updates and the morning digest have dedicated installers. To install an adopted
 stream watcher/guard, ComfyUI, or the ratchet relay explicitly, run from the
 persistent root checkout (`~/Gits/golems`), never a scratch worktree. The stream
@@ -16,9 +20,9 @@ launchd/install-job.sh com.golems.stream-watcher
 launchd/install-job.sh com.golems.stream-watcher --skip-launchctl
 ```
 
-The guarded hook installer owns fleet disk guard and worktree sweeper activation;
+The guarded hook installer owns worktree sweeper activation;
 its existing host-admission policy still applies. `render-plist.sh` stays a pure
-renderer, so rendering alone does not create wrappers or change installed jobs.
+renderer (it asks the disk keeper for its interval), so rendering alone does not create wrappers or change installed jobs.
 Do not install a raw rendered plist: use an installer above.
 
 ## Naming a job in Login Items
@@ -91,10 +95,13 @@ node launchd/build-job-app.mjs --label com.example.worker --name 'Example Worker
 The builder emits `<Name>.app`, a universal arm64/x86_64 launcher, a bundled
 icon (default: plain blue placeholder), LSUIElement=true and bundle id
 `<label>.app`. It signs with hardened runtime and verifies `codesign --verify
---strict`. No entitlements are added. Existing apps are refused, including
-partial failed builds; choose a fresh output directory to rebuild and review
-before replacing an installed artifact. Compiler scratch is created next to the
-bundle in a unique `.job-build-*` directory and removed on success or failure.
+--strict`. No entitlements are added. The builder compiles, signs and verifies
+in a unique sibling `.job-build-*` directory, then renames the verified bundle
+into place only if the destination is still absent. After a signing failure,
+fix the cause and retry the same command. Normal exits clean up staging.
+A hard kill can leave staging behind, but the next build uses a fresh directory.
+The builder refuses existing apps, including partial bundles from older builds.
+Inspect them before moving anything, or use a fresh `--out` directory for comparison.
 If cleanup also fails, both errors are reported and the original build error
 is preserved.
 This helper never activates jobs.
@@ -253,6 +260,58 @@ between runs, so the reload doesn't cut a run short. A job that is installed but
 not loaded gets its plist adopted and stays unloaded. On the M4 every job without
 an owner installer was adopted this way (Dec 2026), except the `needs-loader` ones
 and the deferred `com.tokenlayer.ship`.
+
+### Change the program an adopted job starts
+
+The program is compiled into the signed launcher, so an owner's plist template
+that names a new program does not reach an adopted job. `--reprogram` does it:
+
+```sh
+node launchd/adopt-job-app.mjs com.example.worker --reprogram /opt/homebrew/bin/bun --dry-run
+node launchd/adopt-job-app.mjs com.example.worker --reprogram /opt/homebrew/bin/bun
+```
+
+It works only on a job whose plist already starts its own verified app. The path
+must be absolute and name an existing executable file outside the jobs app
+folders. A symlink is fine and is recorded as given. The dry run prints the old
+program, the new program and whether the job would restart. The same program again
+changes nothing.
+
+The new app is built, signed and checked in a staging folder beside the old one.
+Then the apps are exchanged in the same transaction as an adoption: a loaded job is
+reloaded, an unloaded one stays unloaded, and a failure puts the old app and the
+old loaded state back and says so. The launcher path does not change, so the plist
+is never rewritten. Two failures leave the job stopped, with that in the message:
+
+- Another writer changed the plist after the run first read it and before the job
+  was started again. The old app comes back and the newer plist stays. (If the
+  edit is seen before the job is stopped, nothing changes at all.)
+- The old app could not be put back. The job is not started with an app that was
+  just rejected. The message names where the old app is and the `--rollback`
+  command that restores it.
+
+The old app and the plist are saved first in the backups folder, as
+`<label>.<stamp>.reprogram.app.zip` and `<label>.<stamp>.reprogram.<state>.plist`.
+The state is `pending` until the exchange settles, then `backup` if it succeeded,
+or `failed` if the old app came back. `--rollback` never chooses a `failed` pair,
+nor a `writing` one, which a crash during the save can leave (delete it by hand).
+
+`--rollback` afterwards restores the app saved by the newest reprogram. It prints
+both programs, and refuses if the archive is missing. The old program must pass the
+same rules as a new one: an existing executable file, outside the jobs app folders,
+and not this job's own launcher. Both directions check the program again after the
+exchange, just before the job is started or left unloaded. If it fails, the exchange
+is undone.
+The replaced app, if there was one, is archived beside the replaced plist.
+Rollback keeps the load state it finds, says which it is, and prints the
+`launchctl bootstrap` command if the job is not loaded.
+
+If the Mac dies during the exchange, the app can be missing and the job stopped.
+Remove the stale lock by hand and run `--rollback`: it finds the `pending` pair,
+says the reprogram did not finish, restores it and removes the pair. Start the job
+with the printed command, then remove the leftover `.reprogram-*` folder in the
+apps folder. The same applies after the "could not be put back" failure, which
+leaves no lock.
 
 ### Retire a job's launcher app
 

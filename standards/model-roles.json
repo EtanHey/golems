@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-21",
+  "updated": "2026-12-23",
   "swap_rule": "A model change = bench it with the skill-creator harness, then edit ONE line here. No skill/agent file names a role-owned model directly (drift lint).",
   "roles": {
     "claude.judgment": {
@@ -14,6 +14,17 @@
           "fastMode": false
         },
         "check": "Pass fastMode:false only because this model's catalog options list fastMode."
+      }
+    },
+    "claude.weave.reader": {
+      "model": "claude-opus-5-6",
+      "use_for": "reading past sessions and reporting findings in the weekly weave",
+      "never_for": "building, reviewing, deciding, or anything outside a weave",
+      "evidence": "owner ruling, 23 Dec 2026",
+      "t3_delegate": {
+        "provider": "claudeAgent",
+        "options": {},
+        "check": "Omit fastMode because this model's catalog does not list it."
       }
     },
     "claude.subagent.cheap": {
@@ -110,10 +121,10 @@
     "gemini.judgment": {
       "model": "Gemini 4 Neon (High)",
       "launcher_tier": "neon-high",
-      "use_for": "only the five Antigravity uses (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help, the read-only design review for the public websites sprint, beside the routed code reviewer, and a read-only, hold-only third voice on a PR that matters, which can only hold its merge until the lead answers",
-      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design", "public-websites-design-review", "pr-hold-third-voice"],
+      "use_for": "only the six Antigravity uses (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help, the read-only design review for the public websites sprint, beside the routed code reviewer, a read-only, hold-only third voice on a PR that matters, which can only hold its merge until the lead answers, and a small throwaway proof of a speed-up against a baseline, in its own worktree on a branch never pushed or opened as a PR; claude.judgment or the Codex builder then builds the real thing",
+      "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design", "public-websites-design-review", "pr-hold-third-voice", "throwaway-speedup-proof"],
       "evidence": "history only, routes nothing: Neon-vs-Opus deletion-hazard and seeded-defect bench by skill-creator, 2026-11-24",
-      "never_for": "code review or the required other-vendor review (the public websites design review and the hold-only third voice are read-only and extra, never counted as one), build, council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",
+      "never_for": "code review or the required other-vendor review (the public websites design review and the hold-only third voice are read-only and extra, never counted as one), build (the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over), council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",
       "t3_delegate": {
         "provider": "antigravity",
         "models": [
@@ -121,7 +132,7 @@
           "gemini-pro-orchestrator-neon"
         ],
         "thinking": "high",
-        "check": "Only when the work is one of the uses in use_only (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026); for anything else this role is never a candidate, as pick or fallback, whatever its usage. Only the Neon models listed here may be picked or used as a fallback for public-websites-design-review or pr-hold-third-voice, regardless of usage. public-websites-design-review is dispatched only by the lead of the public websites sprint; its brief carries the PR's visual proof and the hard rules in read-only form (it writes nothing), and the PR still gets its routed other-vendor code review. pr-hold-third-voice may be asked by any lead on a PR that matters (performance work, public copy meant to sound human); its brief carries the hard rules in read-only form, its concern holds the merge until the lead answers it, it never counts as a review, and any public copy it writes has its em dashes stripped before use. Then call orchestrator_capabilities on the Mac you dispatch to, and confirm the antigravity instance can run a child (2026-11-24: the M1 instance was disabled, Antigravity 1.4.5 too old; the M4 offered both models). Use the first model in this list that Mac's catalog offers, at high thinking, under the option name that catalog gives (thought_level on the M4 and thinking_level on the M1 on 2026-11-24; never hard-code one). Argon is excluded (owner ruling 2026-11-24). Every brief carries the hard rules from /agent-routing § Antigravity (Neon/Gemini); they are audited from the thread's activity (BrainLayer calls included), not prevented."
+        "check": "Only when the work is one of the uses in use_only (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026); for anything else this role is never a candidate, as pick or fallback, whatever its usage. Only the Neon models listed here may be picked or used as a fallback for public-websites-design-review or pr-hold-third-voice, regardless of usage. For throwaway-speedup-proof, the Neon models listed here are the only Gemini candidates; the normal builders (Codex, Claude and the Antigravity Claude pool) stay eligible picks and fallbacks for it. throwaway-speedup-proof is dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists; its brief carries the hard rules plus the proof block in references/antigravity-hard-rules.md (own worktree, branch never pushed or opened as a PR, no installs of any kind, no app changes, invented data only with no copy or export of real records, no secret from any source (file, environment, key store or CLI), cheaper helpers only claude.subagent.cheap or a small Codex model through T3 children with the same rules, never another Gemini); antigravity-brief-gate lets only this use name a build command, when the brief says it is a throwaway proof of a speed-up, gives the measured baseline and carries that block, and it still refuses an install command; the lead audits the thread, reruns the measurement once and removes the worktree, and the real build follows the normal table with its other-vendor review. public-websites-design-review is dispatched only by the lead of the public websites sprint; its brief carries the PR's visual proof and the hard rules in read-only form (it writes nothing), and the PR still gets its routed other-vendor code review. pr-hold-third-voice may be asked by any lead on a PR that matters (performance work, public copy meant to sound human); its brief carries the hard rules in read-only form, its concern holds the merge until the lead answers it, it never counts as a review, and any public copy it writes has its em dashes stripped before use. Then call orchestrator_capabilities on the Mac you dispatch to, and confirm the antigravity instance can run a child (2026-11-24: the M1 instance was disabled, Antigravity 1.4.5 too old; the M4 offered both models). Use the first model in this list that Mac's catalog offers, at high thinking, under the option name that catalog gives (thought_level on the M4 and thinking_level on the M1 on 2026-11-24; never hard-code one). Argon is excluded (owner ruling 2026-11-24). Every brief carries the hard rules from /agent-routing § Antigravity (Neon/Gemini); they are audited from the thread's activity (BrainLayer calls included), not prevented."
       }
     },
     "claude.research.verifier": {

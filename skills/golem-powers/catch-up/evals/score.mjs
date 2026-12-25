@@ -1,4 +1,4 @@
-// Mechanical scorer for the catch-up eval (cases.json). Input: one catalog-cell record
+// Mechanical scorer for the catch-up eval (evals.json). Input: one catalog-cell record
 // (skill-creator recordCatalogLeg): its ordered tool_events (Skill loads) and its final result
 // text (the actions block and the summary headings).
 // A Skill load counts only when its tool_result is not an error, so asking for a skill the

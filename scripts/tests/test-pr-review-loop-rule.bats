@@ -152,7 +152,7 @@ teardown() {
   [ "$status" -eq 1 ]
 }
 
-@test "Loop-record is a readiness gate and template records same-vendor reason" {
+@test "Loop-record is a readiness gate and the docs give the same-vendor allowance lines" {
   [ ! -e "$REPO_ROOT/skills/golem-powers/pr-loop/adapters/cursor.md" ]
   grep -F 'Missing Loop-record = not ready.' "$PR_LOOP"
   for adapter in claude.md capabilities.yaml codex.md; do
@@ -160,7 +160,8 @@ teardown() {
   done
   CREATION="$REPO_ROOT/skills/golem-powers/pr-loop/references/pr-creation.md"
   grep -F 'Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> rounds=<inner>/<remote> defects=<n> role=<lead|worker>' "$CREATION"
-  grep -F 'A same-vendor review states its reason.' "$CREATION"
+  grep -F 'Vendor-refusal: pr=<N> vendor=<vendor> category=<word>' "$CREATION"
+  grep -F 'Same-vendor-allowance: pr=<N> allowed-by=<owner|orc> evidence=<link to that comment> reason=<text>' "$CREATION"
 }
 
 @test "cron example never dispatches merge solely on MERGEABLE" {

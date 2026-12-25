@@ -2,6 +2,40 @@
   "schema": 1,
   "rows": [
     {
+      "id": "guards-detached-feature-push",
+      "metric": "Source hook permits one named feature destination from detached HEAD and refuses bare, empty and protected targets",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "95f8d0c6e7ce0f5907660ea47b17894209d4bf00",
+      "fix_sha": "b26eb2e5184fb09eb402584a40a97cbcba3b4d8e",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider scripts/tests/test_block_dangerous_commands.py",
+      "timeout_s": 60
+    },
+    {
+      "id": "explicit-top-level-settle",
+      "metric": "Claude alone requires an explicit settle target for known top-level callers and allow delegates and unknown state",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "7afebc458ba609f5c609ccfcdef6624f4f20aa03",
+      "command": "bun test ./scripts/tests/thread-settle.test.mjs"
+    },
+    {
+      "id": "mac-display-power",
+      "metric": "Claude and Codex shell hooks refuse display locks and power changes while allowing diagnostics and plain text",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "53e02e6c576c368ea203bd7b1b433cdcc69c0046",
+      "command": "python3 -B skills/golem-powers/m1-window-gate/tests/test_display_power.py"
+    },
+    {
       "id": "guards-daily-refusal-accounting",
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",
@@ -24,6 +58,18 @@
       "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_dead_slot_alarm_and_release LaneTests.test_dead_release_rechecks_claim_after_new_holder LaneTests.test_alarm_retries_until_settings_file_is_available"
     },
     {
+      "id": "heavy-run-slow-memory-reading",
+      "metric": "real heavy-run with a ps that never answers: a healthy job keeps its own exit code; readings failing for good stop it after the window with the exception logged; a runaway is still stopped while readings flap",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "e2192458a81b04d7225ef845e6c0a11ab0a990d4",
+      "fix_sha": "482f909c7cc246680c0010e36670a463d85d9924",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_slow_ps_does_not_stop_healthy_job && python3 -B scripts/tests/test_heavy_watchdog.py WatchdogTests.test_readings_failing_for_good_stop_after_window WatchdogTests.test_runaway_stopped_while_readings_flap",
+      "timeout_s": 120
+    },
+    {
       "id": "publication-boundary-vocabulary",
       "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
       "kind": "real",
@@ -33,6 +79,18 @@
       "bug_sha": "d55a60ac983ba3617cbe89aec161ebef55257dad",
       "fix_sha": "2647fdcfd5a28e733d875c7520d216b047e22848",
       "command": "out=$(node --test --test-reporter=tap --test-name-pattern='publication boundary vocabulary' scripts/tests/boundary-prepush.test.mjs) && printf '%s\\n' \"$out\" | grep -qx '# pass 16'"
+    },
+    {
+      "id": "git-guardian-sql-search",
+      "metric": "Source hook accepts literal Git and ripgrep search patterns and refuses destructive SQL outside patterns",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "69e4443b0142c401ebe9cfbdf9f86c156c18aa55",
+      "fix_sha": "c6e08bc7f5f66d2f1389261108dc55867cba3f70",
+      "command": "python3 -B -m pytest -q --tb=no -p no:cacheprovider skills/golem-powers/git-guardian/hooks/tests/test_pre_tool_use.py -k sql_search",
+      "timeout_s": 60
     },
     {
       "id": "git-guardian-secret-write-targets",
@@ -387,6 +445,18 @@
       "timeout_s": 60
     },
     {
+      "id": "secret-write-in-repo",
+      "metric": "Real Claude hook and Codex adapter refuse every covered secret write inside a Git working tree and allow placeholders, references, hashes, invented keys and writes outside repos",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "d70e36dedc49c759405348d0802711cdecb2905c",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_secret_repo_writes.py",
+      "timeout_s": 120
+    },
+    {
       "id": "secret-read-temp-home",
       "metric": "Source hook allows an unused temporary home path and refuses directory listings, reads and unknown uses",
       "kind": "real",
@@ -524,6 +594,18 @@
       "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
       "command": "python3 -B scripts/ratchet/test-subprocess-env.py",
       "timeout_s": 300
+    },
+    {
+      "id": "merge-gate-unchecked-merge",
+      "metric": "every PreToolUse hook the manifest registers, run through the real launcher with a stubbed gh and preflight, refuses an unpinned or not-ready merge into an EtanHey default branch and passes a ready pinned one",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "ae5c4ee3f73824196d40501a2c1578b27ab2f10f",
+      "command": "python3 -B scripts/tests/test_merge_gate.py RegisteredChain -v",
+      "timeout_s": 120
     }
   ]
 }

@@ -54,12 +54,13 @@ test('schema requires Gemini launcher tiers and retains generic allOf and not va
   assert.ok(validate({}, { allOf: [{ required: ['ok'] }] }).length);
   assert.ok(validate({ forbidden: true }, { not: { required: ['forbidden'] } }).length);
 });
-// AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026: Antigravity (Neon or any Gemini) has exactly
-// five uses. gemini.judgment (Neon) carries all five in use_only; the gemini.gather.* roles (Flash, Hydrogen) carry the
-// first three, because the public websites design review and the hold-only third voice are Neon's alone. Every role
-// names the forbidden routes in never_for (Neon's says code review); the schema refuses a gemini role without them.
+// AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026: Antigravity (Neon or any Gemini)
+// has exactly six uses. gemini.judgment (Neon) carries all six in use_only; the gemini.gather.* roles (Flash,
+// Hydrogen) carry the first three, because the public websites design review, the hold-only third voice and the
+// throwaway speed-up proof are Neon's alone. Every role names the forbidden routes in never_for (Neon's says code
+// review); the schema refuses a gemini role without them.
 const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
-const NEON_USES = [...ANTIGRAVITY_USES, 'public-websites-design-review', 'pr-hold-third-voice'];
+const NEON_USES = [...ANTIGRAVITY_USES, 'public-websites-design-review', 'pr-hold-third-voice', 'throwaway-speedup-proof'];
 const usesFor = name => (name === 'gemini.judgment' ? NEON_USES : ANTIGRAVITY_USES);
 test('every Gemini role is restricted to its Antigravity uses and never_for names review, build, council, lead, gather and recon', () => {
   const gemini = Object.entries(config().roles).filter(([name]) => name.startsWith('gemini.'));
@@ -84,6 +85,8 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
     assert.ok(validate(c, schema()).some(e => e.includes('use_only')), `${name}: design review must be refused`);
     const h = config(); h.roles[name].use_only = [...ANTIGRAVITY_USES.slice(1), 'pr-hold-third-voice'];
     assert.ok(validate(h, schema()).some(e => e.includes('use_only')), `${name}: the hold must be refused`);
+    const p = config(); p.roles[name].use_only = [...ANTIGRAVITY_USES.slice(1), 'throwaway-speedup-proof'];
+    assert.ok(validate(p, schema()).some(e => e.includes('use_only')), `${name}: the throwaway proof must be refused`);
     const d = config(); d.roles[name].never_for = config().roles['gemini.judgment'].never_for;
     assert.ok(validate(d, schema()).some(e => e.includes('never_for')), `${name}: Neon's never_for must be refused`);
   }
@@ -92,6 +95,18 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   // Owner ruling 21 Dec 2026: Neon without the hold-only third voice (master's four uses) is refused too.
   const four = config(); four.roles['gemini.judgment'].use_only = NEON_USES.slice(0, 4);
   assert.ok(validate(four, schema()).some(e => e.includes('use_only')), 'Neon without the hold is refused');
+  // Owner ruling, 23 Dec 2026: Neon without the throwaway speed-up proof (master's five uses) is refused too.
+  const five = config(); five.roles['gemini.judgment'].use_only = NEON_USES.slice(0, 5);
+  assert.ok(validate(five, schema()).some(e => e.includes('use_only')), 'Neon without the throwaway proof is refused');
+  const proof = config().roles['gemini.judgment'];
+  assert.match(proof.never_for, /build \(the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over\)/);
+  assert.match(proof.use_for, /branch never pushed or opened as a PR; claude\.judgment or the Codex builder then builds the real thing/);
+  for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate lets only this use name a build command', 'still refuses an install command', 'reruns the measurement once',
+    // Codex r1 on #1720: Neon is the only Gemini candidate for a proof, the normal builders stay eligible; invented
+    // data only and no secret from any source.
+    'For throwaway-speedup-proof, the Neon models listed here are the only Gemini candidates; the normal builders (Codex, Claude and the Antigravity Claude pool) stay eligible picks and fallbacks for it.',
+    'invented data only with no copy or export of real records', 'no secret from any source (file, environment, key store or CLI)']) assert.ok(proof.t3_delegate.check.includes(rule), rule);
+  assert.doesNotMatch(proof.t3_delegate.check, /fallback for public-websites-design-review, pr-hold-third-voice or throwaway-speedup-proof/);
   const hold = config().roles['gemini.judgment'];
   assert.match(hold.never_for, /hold-only third voice are read-only and extra, never counted as one/);
   for (const rule of ['its concern holds the merge until the lead answers it', 'it never counts as a review', 'em dashes stripped']) assert.ok(hold.t3_delegate.check.includes(rule), rule);
@@ -171,6 +186,7 @@ test('resolver known, unknown, candidate and optional fields', () => {
   const known = run('claude.judgment'); assert.equal(known.status, 0); assert.equal(known.stdout, 'claude-opus-5-5\n');
   assert.equal(run('unknown').status, 2);
   const candidate = run('codex.subagent.mechanical'); assert.equal(candidate.status, 2); assert.equal(candidate.stdout, ''); assert.match(candidate.stderr, /unbenched model role/);
+  assert.equal(run('claude.weave.reader', '--field', 'model').stdout, 'claude-opus-5-6\n');
   assert.equal(run('claude.subagent.cheap', '--field', 'alias').stdout, 'sonnet\n');
   const rejected = run('codex.implement', '--field', 'effort');
   assert.equal(rejected.status, 2);

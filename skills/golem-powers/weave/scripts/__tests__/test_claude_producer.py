@@ -28,10 +28,14 @@ def message(role, content, **extra):
 ASK = message("user", "garden")
 ANSWER = message("assistant", "rain")
 TEXT_ASK = message("user", "pick a garden")
-SHAPE_LEVELS = 8
+SHAPE_LEVELS = 32
+SHAPE_BYTES = 1_048_576
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
+# Text spellings of the fixture folder, and originals that must hold however they are mixed.
+SPELLINGS = ("/sample/", "/sample//", "//sample", "///sample", "/./sample", "/sample/.", "//./sample/.//")
+DOTDOT = ("/a/../sample", "/sample/..", "//a/../sample", "/a/./../sample/", "/a//..//sample/.")
 INVALID_TAGS = ("Upper", "under_score", "1first", "a"*41, "newline\n", 1, [], None, "")
 
 
@@ -94,7 +98,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                           receipt="receipt", receipt_sha256=digest(self.root / "receipt"))
 
     def invoke(self, *rows, child=False, parent=True, mutate=None, reason=None, prior_mac="M4", flags=(),
-               encode_row=json.dumps):
+               encode_row=json.dumps, folders=None, pin_cwd="/sample", tools=None):
         path = self.inputs / "main.jsonl"
         if child:
             if parent:
@@ -104,7 +108,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             rows = [dict(r, isSidechain=True, agentId="a") for r in rows]
         path.write_text("".join(encode_row(row) + "\n" for row in rows))
         config = self.root / "domain"
-        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"], tools={}, commands={})))
+        config.write_text(json.dumps(dict(schema_version=1, domain="sample", paths=["/sample"],
+                                          tools=tools or {}, commands={})))
         for folder, args in [("prior", []), ("domain-out", ["--domain", "sample", "--as-of", END,
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
@@ -121,11 +126,13 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             coverage.write_text(json.dumps(dict(json.loads(coverage.read_bytes()), sha256=digest(units))))
         pin = self.root / "pin"
         prior = self.root / "prior/session-inventory.jsonl"
-        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd="/sample", domain="sample",
+        info = dict(unit="U0001", unit_id=unit["unit_id"], cwd=pin_cwd, domain="sample",
                     inventory=str(inv), coverage_sha256=digest(inv / "coverage.json"),
                     edges_sha256=digest(inv / "edges.jsonl"), prior=str(prior), prior_sha256=digest(prior),
                     scripts={p.name: digest(p) for p in (S / (n+".py") for n in SCRIPTS) if p.exists()},
                     root=str(self.root), scanner_versions=self.versions, index=self.index)
+        if folders is not None:
+            info["folders"] = folders
         pin.write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
                                 capture_output=True, timeout=45)
@@ -170,6 +177,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         result = message("user", [dict(type="tool_result", tool_use_id="a", content="sun"*1800)])
         events = self.invoke(ASK, call, result, ANSWER)
         self.assertEqual([e["kind"] for e in events], ["ask", "call", "result", "outcome"])
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertNotIn("moves", checks)
+        self.assertNotIn("folder_rows", checks)
         self.assertEqual(events[1]["call_id"], events[2]["call_id"])
         self.assertEqual(json.loads(events[1]["text"]), query)
         self.assertEqual(events[2]["text"], "sun"*1800)
@@ -414,6 +424,31 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             dated("api-request-shape", shape={}, version="123456.2.3+" + "A.0"*8),
         ], [marker])
 
+    def test_larger_shapes_admitted(self):
+        deep = 0
+        for _ in range(19):
+            deep = [deep]
+        numbers = {"n": [[123456789]*3000 for _ in range(10)]}
+        text = "garden rain " * 25
+        rows = [dated("api-request-shape", shape=shape)
+                for shape in ({"n": deep}, numbers, {"n": [text]*1000})]
+        self.invoke(message("user", text), *rows, ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 3)
+
+    def test_shape_structure_budget(self):
+        producer = load_producer()
+        words = [[f"word{i:04d}" for i in range(3000)] for _ in range(10)]
+        keys = {f"word{i:06d}": None for i in range(18750)}
+        # One key byte plus 1023 full tokens and a 63-byte tail.
+        exact = {"n": ["x"*64]*1023 + ["y"*63, True, None, 42, "garden rain"]}
+        for label, shape in [("words", {"n": words}), ("keys", keys),
+                             ("one_over", {"nn": exact["n"]})]:
+            with self.subTest(case=label):
+                self.assertEqual(producer.valid_shape(shape), "size")
+        row = dated("api-request-shape", shape=exact)
+        self.invoke(message("user", "garden rain"), row, row, ANSWER)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 2)
+
     def test_structural_shape_limits(self):
         producer = load_producer()
         deep = {"id": "x"*64}
@@ -433,7 +468,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         cases = [
             ([text], "not_object"), ({"n": deep}, "depth"), ({"n": [text] + [0]*4096}, "list_length"),
             ({"items": [{"bad name": text}]}, "key_name"), ({"x"*65: text}, "key_name"),
-            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*65536}, "size"),
+            ({"n": float("inf"), "t": text}, "leaf_type"), ({"t": text, "n": "x"*SHAPE_BYTES}, "size"),
         ]
         for i, (shape, rule) in enumerate(cases):
             with self.subTest(case=i, rule=rule):
@@ -460,9 +495,9 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                 value = [value]
             return {"n": value}
 
-        room = 65536 - len('{"n":""}')
+        room = SHAPE_BYTES - len('{"n":""}')
         for i, (shape, failure) in enumerate([
-            (nest(8), None), (nest(9), "depth"),
+            (nest(32), None), (nest(33), "depth"),
             ({"n": [0]*4096}, None), ({"n": [0]*4097}, "list_length"),
             ({"n": "x"*room}, None), ({"n": "x"*(room + 1)}, "size"),
             # Escapes are charged as json.dumps writes them: two bytes for a tab, six for é.
@@ -481,7 +516,8 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         shape = {"a": ["x y", "ok", {"b": "x y", "c": 1.5, "d": None}, "é", True]}
         self.assertIsNone(producer.valid_shape(shape, texts))
         self.assertEqual(texts, {"x y", "é"})
-        self.assertEqual(producer.validate_api_request(dated("api-request-shape", shape=shape)), {"x y", "é"})
+        self.assertEqual(producer.validate_api_request(dated("api-request-shape", shape=shape)),
+                         {("shape", "x y"), ("shape", "é")})
 
     def test_covered_shape_admitted(self):
         marker = "SyntheticNode_7"
@@ -498,7 +534,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             # Thinking text never covers (test_coverage_admission_table), so the shape leaves it out.
             {"role": "assistant", "content": [{"type": "text", "text": "rain falls today"}]}]}
         deep = "a garden"
-        for _ in range(SHAPE_LEVELS - 2):  # the deepest list the eight-level limit allows here
+        for _ in range(SHAPE_LEVELS - 1):  # the root object counts as level one
             deep = [deep]
         rows = [dated("api-request-shape", shapeHash="a"*16, version="2.1.0", shape=shape),
                 TEXT_ASK, call, result, dated("api-request-shape", shape=dict(shape, tail=deep)), answer]
@@ -519,13 +555,13 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     self.assertNotIn(value.encode(), path.read_bytes(), path)
 
     def test_short_token_shape_limits_hold(self):
-        # Structure strings need no coverage, so the walk limits are all that bound them, as on master.
+        # Short tokens still obey list, depth and byte limits.
         words = [f"w{i}" for i in range(5000)]
         word = "w0"
         for _ in range(SHAPE_LEVELS):
             word = [word]
         for shape, rule in [({"m": words}, "list_length"), ({"m": word}, "depth"),
-                            ({f"k{i}": words[:4000] for i in range(3)}, "size")]:
+                            ({f"k{i}": words[:4000] for i in range(36)}, "size")]:
             with self.subTest(rule=rule):
                 row = dated("api-request-shape", shape=shape)
                 report = self.invoke(ASK, row, ANSWER, reason="unsupported_record", flags=["--name-api-fields"])
@@ -577,7 +613,10 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
     def test_coverage_admission_table(self):
         # Coverage comes only from text a reader is shown. The projection excludes thinking.
         marker = "hidden marker"
-        shape = dated("api-request-shape", shape={"t": marker})
+        deep = marker
+        for _ in range(SHAPE_LEVELS - 1):
+            deep = [deep]
+        shape = dated("api-request-shape", shape={"t": deep})
         for label, blocks, reason in [
                 ("visible", [dict(type="thinking", thinking="other"), dict(type="text", text=f"a {marker} here")],
                  None),
@@ -787,14 +826,15 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
         for typ in ("api-request-shape", "api-request"):
             cases = [dict(request=dict(messages=[message])), dict(messages=[message]),
                      dict(message=message), dict(content=marker), dict(text=marker),
-                     dict(system=marker), dict(tail=marker), dict(keep=1), dict(base=False),
-                     dict(params={}), dict(cacheControl={}), dict(unlisted=marker),
+                     dict(system=marker), dict(tail=marker), dict(keep=True), dict(base=False),
+                     dict(params=[]), dict(cacheControl={}), dict(unlisted=marker),
                      dict(shapeHash=marker*20), dict(shapeHash=["a"*16]), dict(shapeHash="sha256:bad")]
             if typ == "api-request":
-                cases.extend([dict(shape={}), dict(version="1.0"), dict(querySource=marker), dict(querySource="x"*65),
+                cases.extend([dict(shape={}), dict(version="v1"), dict(querySource=marker), dict(querySource="x"*65),
                               dict(requestDigest=marker), dict(querySource={})])
             else:
-                cases.extend([dict(querySource="source"), dict(requestDigest="a"*16)])
+                cases.extend([dict(querySource="source"), dict(requestDigest="a"*16), dict(keep=1), dict(params={}),
+                              dict(shape=[])])
             for fields in cases:
                 with self.subTest(typ=typ, fields=fields):
                     case = ClaudeProducer()
@@ -804,6 +844,179 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                     self.assertEqual(report["record_type"], typ)
                     self.assertEqual(report["skipped"].get(typ, 0), 0)
                     self.assertNotIn(marker, json.dumps(report))
+
+    def test_api_request_new_format(self):
+        # Every listed field at once, with shown free text in each walked field.
+        text = TEXT_ASK["message"]["content"]
+        marker = "SyntheticNode_7"
+        request = dated("api-request", shapeHash="a"*16, requestDigest="b"*64, id="req_-" + "Z"*11, base="b"*128,
+                        version="2.1.0", querySource="agent:custom:one", keep=0, echoWireToolInputs=False,
+                        cacheControl=[{"type": marker, "note": text}], tail=[{"role": "user", "content": text}, []],
+                        params={"max": 5, "system": [{"text": text}]}, thread={"n": None, "t": text})
+        shape = dated("api-request-shape", shape={"tools": [{"$schema": "https://json-schema.org/draft/2020-12/schema"}]})
+        self.assertEqual(len(self.invoke(TEXT_ASK, request, shape, ANSWER)), 2)
+        self.assertEqual(self.report["skipped"]["api-request"], 1)
+        self.assertEqual(self.report["skipped"]["api-request-shape"], 1)
+        for path in self.output.rglob("*"):
+            if path.is_file():
+                self.assertNotIn(marker.encode(), path.read_bytes(), path)
+
+    def test_api_request_field_rules(self):
+        producer = load_producer()
+        token = [("x"*15, "pattern_mismatch", "alnum/1-15"), ("x"*129, "pattern_mismatch", "alnum/129+"),
+                 ("x"*15 + ":", "pattern_mismatch", "other/16-128"), (1, "not_string", "int")]
+        cases = {
+            "id": token, "base": token,
+            "version": [("v1", "pattern_mismatch", "alnum/1-15"), (1, "not_string", "int")],
+            "querySource": [(":a", "pattern_mismatch", "other/1-15"), ("a b", "pattern_mismatch", "other/1-15"),
+                            ("a"*65, "pattern_mismatch", "hex/16-128"), (True, "not_string", "bool")],
+            "keep": [(True, "not_int", "bool"), (1.0, "not_int", "float"), ("1", "not_int", "string"),
+                     (None, "not_int", "null"), ([], "not_int", "list")],
+            "echoWireToolInputs": [(0, "not_bool", "int"), (1, "not_bool", "int"), ("true", "not_bool", "string"),
+                                   (None, "not_bool", "null"), ({}, "not_bool", "dict")],
+            **{key: [(bad, "shape_rule", "not_list") for bad in ({}, "ab", None, 1)] for key in ("cacheControl", "tail")},
+            **{key: [(bad, "shape_rule", "not_object") for bad in ([], "ab", None, 1)] for key in ("params", "thread")},
+        }
+        for key, bads in cases.items():
+            for bad, kind, shape in bads:
+                with self.subTest(key=key, bad=bad):
+                    row = dated("api-request", **{key: bad})
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                    self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                     [dict(key=key, kind=kind, shape=shape)])
+        # The CLI names every failure of one record, in closed classes, and counts them.
+        for i in range(2):
+            bad = {key: values[i] for key, values in cases.items()}
+            row = dated("api-request", unlisted="private marker", **{key: value for key, (value, _, _) in bad.items()})
+            report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+            expected = [dict(key=key, kind=kind, shape=shape) for key, (_, kind, shape) in bad.items()]
+            expected.append(dict(key="unlisted", kind="unlisted_key", shape="other/1-15"))
+            self.assertEqual(report["api_fields"], sorted(expected, key=lambda f: f["key"]))
+            self.assertNotIn("private", self.stdout.decode())
+            self.assertEqual(self.count_holds([report], "--name-api-fields")["api_fields"],
+                             {f"{f['key']}|{f['kind']}|{f['shape']}": 1 for f in expected})
+        report = self.invoke(ASK, dated("api-request-shape", shape=[]), reason="unsupported_record",
+                             flags=["--name-api-fields"])
+        self.assertEqual(report["api_fields"], [dict(key="shape", kind="shape_rule", shape="not_object")])
+
+    def test_walked_schema_key(self):
+        # Only $schema, and only inside shape.
+        producer = load_producer()
+        roots = {"cacheControl": list, "tail": list, "params": dict, "thread": dict}
+        producer.validate_api_request(dated("api-request-shape", shape={"$schema": "a", "n": [{"$schema": "a"}]}))
+        rows = [("shape", dated("api-request-shape", shape={"n": [{key: "a"}]}))
+                for key in ("$ref", "$", "$schema2", "$Schema", "$schema\n", "a$schema")]
+        rows += [(key, dated("api-request", **{key: [{"$schema": "a"}] if root is list else {"$schema": "a"}}))
+                 for key, root in roots.items()]
+        for key, row in rows:
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                    producer.validate_api_request(row)
+                self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                 [dict(key=key, kind="shape_rule", shape="key_name")])
+        for key, row in (rows[0], rows[-1]):
+            report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+            self.assertEqual(report["api_fields"], [dict(key=key, kind="shape_rule", shape="key_name")])
+
+    def test_walked_text_needs_coverage(self):
+        marker = "hidden marker"
+        fields = {"cacheControl": [marker], "tail": [{"t": marker}], "params": {"t": [marker]}, "thread": {"t": marker}}
+        thinking = message("assistant", [dict(type="thinking", thinking=marker), dict(type="text", text="rain")])
+
+        def named(keys):
+            return [dict(key=key, kind=kind, shape=shape) for key in sorted(keys)
+                    for kind, shape in (("shape_leaf", "char:space"), ("shape_leaf", "leaves:1"),
+                                        ("shape_rule", "uncovered_text"))]
+        for key, value in fields.items():
+            for label, answer in (("absent", ANSWER), ("thinking_only", thinking)):
+                with self.subTest(key=key, case=label):
+                    report = self.invoke(ASK, dated("api-request", **{key: value}), answer, reason="uncovered_text",
+                                         flags=["--name-api-fields"])
+                    self.assertRegex(report["at"], r"^covered:\d+$")
+                    self.assertEqual(report["record_type"], "api-request")
+                    self.assertEqual(report["api_fields"], named([key]))
+                    self.assertNotIn("marker", self.stdout.decode())
+        # One hold can span both record types, and the counts accept it.
+        rows = [dated("api-request", **fields), dated("api-request-shape", shape={"t": marker})]
+        report = self.invoke(ASK, *rows, ANSWER, reason="uncovered_text", flags=["--name-api-fields"])
+        self.assertEqual(report["record_type"], "api-request-shape")
+        self.assertEqual(report["api_fields"], named([*fields, "shape"]))
+        self.assertEqual(len(self.count_holds([report], "--name-api-fields")["api_fields"]), 15)
+        # Control: shown text covers every field.
+        self.invoke(ASK, *rows, message("assistant", marker))
+
+    def test_walked_fields_share_budgets(self):
+        producer = load_producer()
+        words = ["x"*64]*512  # half the structure budget
+        # Numbers use only the overall budget: 17 bytes each with the comma.
+        numbers = [[10**15]*4000]*8
+        self.assertTrue(SHAPE_BYTES // 2 < 17*4000*8 < SHAPE_BYTES)
+        roots = {"cacheControl": list, "tail": list, "params": dict, "thread": dict}
+        for label, value in (("structure", words), ("bytes", numbers)):
+            fields = {key: value if root is list else {"n": value} for key, root in roots.items()}
+            for key in fields:
+                producer.validate_api_request(dated("api-request", **{key: fields[key]}))
+            for first, second in (("cacheControl", "params"), ("params", "thread"), ("tail", "thread")):
+                with self.subTest(budget=label, pair=(first, second)):
+                    row = dated("api-request", **{second: fields[second], first: fields[first]})
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                    # The walk order is fixed, so the same field is named on every run.
+                    self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                     [dict(key=second, kind="shape_rule", shape="size")])
+        # Exactly the structure budget across two fields passes. One byte more holds.
+        producer.validate_api_request(dated("api-request", cacheControl=words, tail=words))
+        row = dated("api-request", cacheControl=words, tail=words + ["x"])
+        report = self.invoke(ASK, row, reason="unsupported_record", flags=["--name-api-fields"])
+        self.assertEqual(report["api_fields"], [dict(key="tail", kind="shape_rule", shape="size")])
+        # The budget is per record: two full records pass.
+        full = dated("api-request", cacheControl=words, tail=words)
+        self.invoke(ASK, full, full, ANSWER)
+
+    def test_walked_field_limits(self):
+        producer = load_producer()
+        deep = 0
+        for _ in range(SHAPE_LEVELS - 1):
+            deep = [deep]
+        for key, root in {"cacheControl": list, "tail": list, "params": dict, "thread": dict}.items():
+            wrap = (lambda v: [v]) if root is list else (lambda v: {"n": v})
+            producer.validate_api_request(dated("api-request", **{key: wrap(deep)}))
+            for bad, rule in ((wrap([deep]), "depth"), (wrap([0]*4097), "list_length"),
+                              (wrap({"bad name": 1}), "key_name"), (wrap(float("inf")), "leaf_type")):
+                with self.subTest(key=key, rule=rule):
+                    row = dated("api-request", **{key: bad})
+                    with self.assertRaisesRegex(producer.Hold, "^unsupported_record$"):
+                        producer.validate_api_request(row)
+                    self.assertEqual(producer.add_api_fields({}, row)["api_fields"],
+                                     [dict(key=key, kind="shape_rule", shape=rule)])
+
+    def test_walked_counts_closed(self):
+        producer = load_producer()
+
+        def report(typ, *fields, site="validate_api_request:527", held="unsupported_record"):
+            return dict(held=held, at=site, record_type=typ,
+                        api_fields=[dict(zip(("key", "kind", "shape"), f)) for f in fields])
+        covered = dict(site="covered:1", held="uncovered_text")
+        good = [report("api-request", ("tail", "shape_rule", "not_list"), ("keep", "not_int", "bool")),
+                report("api-request", ("tail", "shape_leaf", "char:space"), **covered),
+                report("api-request-shape", ("shape", "shape_leaf", "char:space"),
+                       ("tail", "shape_leaf", "char:space"), **covered)]
+        for row in good:
+            self.assertEqual(len(list(producer.api_field_counts(row))), len(row["api_fields"]))
+        for bad in (report("api-request", ("params", "shape_rule", "not_list")),
+                    report("api-request", ("tail", "shape_rule", "not_object")),
+                    report("api-request", ("id", "shape_rule", "size")),
+                    report("api-request", ("shape", "shape_rule", "size")),
+                    report("api-request-shape", ("tail", "shape_rule", "size")),
+                    report("api-request", ("keep", "not_int", "int")),
+                    report("api-request", ("keep", "not_bool", "int")),
+                    report("api-request", ("id", "not_int", "bool")),
+                    report("api-request", ("shape", "shape_leaf", "char:space"), **covered),
+                    report("api-request-shape", ("tail", "shape_leaf", "char:space"), **covered),
+                    report("api-request", ("id", "shape_leaf", "char:space"), **covered)):
+            with self.subTest(bad=bad), self.assertRaises(producer.Hold):
+                list(producer.api_field_counts(bad))
 
     def test_api_request_shape_selector_drift(self):
         producer = load_producer()
@@ -954,6 +1167,134 @@ print(obj if"""))
 
     def test_other_cwd(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")
+
+    def test_folder_moves_private(self):
+        missing = dict(ANSWER)
+        del missing["cwd"]
+        events = self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), missing, ASK, folders="any")
+        self.assertEqual([e["native_line"] for e in events], [1, 2, 3, 4])
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertEqual(checks["folder_rows"], {"/sample": 2, "/elsewhere": 1})
+        self.assertEqual(checks["moves"], [
+            {"line": 2, "from": "/sample", "to": "/elsewhere"},
+            {"line": 4, "from": "/elsewhere", "to": "/sample"},
+        ])
+        for path in self.output.rglob("*"):
+            if path.is_file() and path.name != "checks.json":
+                self.assertNotIn(b"/elsewhere", path.read_bytes(), path)
+        self.assertNotIn(b"/elsewhere", self.stdout)
+        self.assertNotIn("moves", self.report)
+        self.assertNotIn("folder_rows", self.report)
+
+    def test_folder_pin_absent(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders="any",
+                    pin_cwd="/never-visited", reason="other_cwd")
+        for path in (b"/never-visited", b"/sample", b"/elsewhere"):
+            self.assertNotIn(path, self.stdout)
+
+    def test_folder_pin_once(self):
+        events = self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders="any", pin_cwd="/elsewhere")
+        self.assertEqual([e["text"] for e in events], ["garden", "rain"])
+
+    def test_no_observed_folders(self):
+        # Select by tool so the census needs no working directory.
+        call = dict(type="tool_use", id="a", name="lookup", input={})
+        rows = [message("assistant", [call]), message("user", [dict(type="tool_result", tool_use_id="a",
+                                                                   content="sun")])]
+        for row in rows:
+            del row["cwd"]
+        baseline = self.invoke(*rows, tools={"lookup": "build"})
+        self.output = self.output.with_name("opt-in")
+        self.assertEqual(self.invoke(*rows, tools={"lookup": "build"}, folders="any"), baseline)
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertEqual(checks["moves"], [])
+        self.assertEqual(checks["folder_rows"], {})
+
+    def test_folder_holds(self):
+        self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), folders=True, reason="scope")
+        self.invoke(ASK, dict(ANSWER, cwd="relative"), folders="any", reason="uncertainty")
+        for cwd in (None, False, "", "/bad\nname", "/bad\x7f", "/bad\x85"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), folders="any", reason="other_cwd")
+                self.assertNotIn(b"/bad", self.stdout)
+        for fields, reason in ((dict(session_id="other"), "identity"),
+                               (dict(message=dict(content=[dict(type="image")])), "media")):
+            with self.subTest(reason=reason):
+                self.invoke(ASK, dict(ANSWER, cwd="/elsewhere", **fields), folders="any", reason=reason)
+                self.assertNotIn(b"/elsewhere", self.stdout)
+
+    def fresh(self):
+        self.runs = getattr(self, "runs", 0) + 1
+        self.output = self.output.with_name(f"candidate-{self.runs}")
+
+    def folders_of(self, *cwds, pin_cwd="/sample"):
+        """Admit ASK in /sample, then one row per folder. Return the private folder record."""
+        self.fresh()
+        self.invoke(ASK, *(dict(ANSWER, cwd=cwd) for cwd in cwds), folders="any", pin_cwd=pin_cwd)
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        return checks["moves"], checks["folder_rows"]
+
+    @staticmethod
+    def clear_flags(unit):
+        unit.update(uncertainty=[])
+        unit["copies"][0].update(uncertainty=[])
+
+    def test_folder_spelling_rows(self):
+        self.assertEqual(self.folders_of(*SPELLINGS), ([], {"/sample": 1 + len(SPELLINGS)}))
+
+    def test_folder_spelling_rows_strict(self):
+        self.invoke(ASK, *(dict(ANSWER, cwd=cwd) for cwd in SPELLINGS))
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertFalse(checks.keys() & {"moves", "folder_rows"})
+
+    def test_folder_spelling_pin(self):
+        for cwd in SPELLINGS:
+            with self.subTest(cwd=cwd):
+                self.assertEqual(self.folders_of("/sample", pin_cwd=cwd), ([], {"/sample": 2}))
+
+    def test_folder_spelling_pin_strict(self):
+        for cwd in SPELLINGS:
+            with self.subTest(cwd=cwd):
+                self.fresh()
+                self.invoke(ASK, ANSWER, pin_cwd=cwd)
+
+    def test_folder_real_moves(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real, target_is_directory=True)
+        # Different folders by text: same prefix, case, Unicode form, link, names made of dots, root.
+        path = ["/sample", "/a/b", "/a/bc", "/a/b", "/a/B", "/a/caf\u00e9", "/a/cafe\u0301",
+                str(real), str(link), "/a/b", "/a/.b", "/a/b", "/a/b/...", "/"]
+        # Each stop is reported in two spellings, so it is one move and two rows.
+        moves, rows = self.folders_of(*(cwd for stop in path[1:] for cwd in (stop, "/" + stop + "/.")))
+        self.assertEqual(moves, [{"line": 2 * i, "from": path[i - 1], "to": path[i]} for i in range(1, len(path))])
+        self.assertEqual(rows, {cwd: 1 if cwd == "/sample" else 2 * path.count(cwd) for cwd in path})
+
+    def test_folder_real_moves_strict(self):
+        for cwd in ("/sampler", "/sample/b", "/Sample", "/"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), reason="other_cwd")
+
+    def test_folder_refusals_see_original(self):
+        # The census flags these rows first. Clear its flags to reach the producer's own refusal.
+        for cwd in (*DOTDOT, "sample", "./sample", "/sample/\n", "/sample/\x85/.", 7):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), mutate=self.clear_flags, folders="any", reason="other_cwd")
+        for cwd in (DOTDOT[0], DOTDOT[2], "sample", None):
+            with self.subTest(cwd=cwd, strict=True):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), mutate=self.clear_flags, reason="other_cwd")
+
+    def test_folder_pin_refusals(self):
+        for cwd in (*DOTDOT, "sample", "/sample/\n"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, ANSWER, pin_cwd=cwd, folders="any", reason="scope")
+        # A strict pin is refused even when every row repeats its exact text.
+        for cwd in ("/sample/\n", "/sample/\x85/."):
+            with self.subTest(cwd=cwd, strict=True):
+                self.fresh()
+                self.invoke(dict(ASK, cwd=cwd), dict(ANSWER, cwd=cwd), pin_cwd=cwd, reason="scope")
+        self.fresh()
+        self.invoke(ASK, ANSWER, pin_cwd=DOTDOT[0], reason="scope")
 
     def test_bad_block(self):
         self.invoke(ASK, message("assistant", [dict(type="text", text="x"), dict(type="future")]),

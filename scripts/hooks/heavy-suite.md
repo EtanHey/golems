@@ -1,6 +1,6 @@
 # Heavy suite queue
 
-Opt in by replacing the suite command in each repository's pre-push hook (omit `GOLEMS_HEAVY_PRE_PUSH=1` in release hooks):
+Golems queues guarded CI rows and touched suites together. GitHub runs the full suites when the PR is ready. The following example is for other repositories that queue a package suite (omit `GOLEMS_HEAVY_PRE_PUSH=1` in release hooks):
 
 ```sh
 if command -v git >/dev/null; then unset $(git rev-parse --local-env-vars); fi; HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"; if [ -f "$HS" ] && command -v python3 >/dev/null; then GOLEMS_HEAVY_PRE_PUSH=1 python3 "$HS" -- bun run test; else echo "heavy-suite: helper missing; running unqueued" >&2; bun run test; fi
@@ -144,9 +144,9 @@ is checked again immediately before TERM/KILL (Linux retains a pidfd). A reused
 PGID, UID exclusions and unresolved identity evidence cannot establish cleanup.
 Nested wrappers retain the root ID but clean only their observed inner tree;
 they do not classify the root's other marker processes. Two empty observations
-and a reaped child are required for successful cleanup. The slot is also
-released after a bounded failed attempt; cleanup failure returns 70 only when
-the command would otherwise succeed.
+and a reaped child are required for successful cleanup. Cleanup failure returns 70 only when
+the command would otherwise succeed. What happens to the slot then is under
+[Held slots](#held-slots).
 
 Private, atomic run records live in `~/.local/state/golems/runs/<suite_id>.json`;
 terminal `<suite_id>.cleanup.json` receipts retain identities seen, signals,
@@ -172,7 +172,16 @@ even if outer cleanup succeeds. All outer record operations (directory creation,
 successful-cleanup unlink), inner diagnostics writes and pointer discovery are
 best-effort: exceptions preserve the command result. Outer record failures emit
 at most one warning per wrapper run. A failed outer START write still lets
-that admitted outer command run: cleanup decides from live process state.
+that admitted outer command run: cleanup decides from live process state. The
+one exception is `heavy-run`: its job does not start unless the record with the
+job's process group is saved ([Held slots](#held-slots)).
+When supervision itself fails, its notice ends with
+`; cause=<class>(<errno name>) at <file>:<line> suite_id=<id>`, plus
+`from <class>` for a direct cause; the failure record stores the same text as
+`cause` beside `reason`. Record warnings name their cause the same way. None of
+them prints an error's message, since it can hold a path or a command, and
+`<file>` is `other` unless it is one of heavy-suite's own scripts. If the
+cause cannot be named, the notice is printed without it.
 Nested admission now reads the active outer record and refuses reuse when
 the record is missing, unreadable or cannot be corroborated with live ownership
 and ancestry; best-effort outer writes do not grant nested admission.
@@ -183,6 +192,60 @@ size. Collections longer than 200 keep the first 100 and last 100 entries
 Identity-reason lists per retained PID are also capped at 200, with counts
 in `identity_unavailable_reasons_totals`. Caps affect stored diagnostics only,
 never cleanup decisions. The existing inner `members_seen_count` remains available.
+
+## Held slots
+
+A slot goes to the next job only when nothing of the last one is known to be running. After a failed
+cleanup the wrapper looks once more at every process it had recorded for the job, by PID and birth, and at
+any other process in the job's session or with its marker. If nothing is left, the slot is freed as usual.
+Otherwise the wrapper exits with its normal status and leaves the slot **held**, with the PID and birth of
+every such process stored for it, however many fit in 16 MiB, about 200,000 (lane slot: a file `held`
+beside `owner`; flock slot: the whole name of its lock file plus `.held`, such as `heavy-suite.slot0.lock.held`,
+so no two `GOLEMS_HEAVY_LOCK` values share a note; a `GOLEMS_HEAVY_LOCK` that contains `.held` or `.first` is
+refused with exit 75, so no lock file can bear a note's name). It writes one `HELD slot=... pids=...` line to
+stderr, and for a lane slot also to the heavy log. A process that cannot be verified counts as running. In the
+last look, a process the system lists but cannot describe counts only if its session or group is the job's; if
+neither can be read, it does not count, so an unreadable process of another user never holds a slot. If the
+cleanup itself breaks, every process the wrapper knew of goes into the hold.
+
+Only a missing hold file means that nothing is held. A hold that cannot be read keeps the slot for that look,
+and the `WAIT` line says why; the next look reads it again. A hold that was read but is damaged keeps the slot
+too, and the `WAIT` line prints the release command, which gives it up without checking anything in it.
+
+A `heavy-run` job does not start when its run record cannot be saved, for example on a full disk: that record
+is what lets `--release-dead` free a slot the job leaves dead. The wrapper prints `REFUSED START: the run
+record could not be saved`, gives the slot back and exits 75.
+
+The hold is on disk before a second cancel can act. If it cannot be written, for example on a full disk, the
+wrapper prints `HOLD NOT WRITTEN` with the PIDs instead of `HELD`:
+
+- A lane slot stays taken as a dead slot. Free it with `--release-dead` once those processes are gone.
+- For a flock slot, a note written before the job started (`heavy-suite.slotN.lock.first`) takes the hold's place.
+  It keeps the slot for processes in the job's session or with its marker. For any other one the line says
+  `The slot is NOT kept for pids=...`.
+
+A hold ends in one of three ways:
+
+- **By itself.** The next waiter checks the recorded births on every poll and takes the slot once those
+  processes are gone. A reused PID has another birth, so it holds nothing; neither does an entry that names
+  no process. An entry whose birth could never be read holds for as long as its PID is in use.
+- **You stop the processes** named in the `HELD` or `WAIT` line, if they are the job's.
+- **You give the slot up** although they run, for processes that are not the job's. The `HELD` line, the
+  `WAIT` lines and the time-out line of a waiting job all print the command: `--release-dead SLOT
+  --ignore-pids 123,456` with the full paths, every PID still there and, where one is set, `GOLEMS_HEAVY_LOCK`.
+  Paste it as printed. It refuses until every PID still there is named, and then prints the command again
+  with the new ones. A lane release writes the ignored PIDs to the heavy log.
+
+A long-lived server started inside a heavy job is stopped with the job, so start it outside.
+
+On macOS the marker of Apple's own programs, such as `/bin/sh` and `/bin/sleep`, cannot be read. One of
+those that left the job's session before any scan saw it is therefore missed, and the slot is freed.
+
+A held lane slot also gets the dead-slot alarm after an hour. If its `held` file is missing, it is an
+ordinary dead slot, which `--release-dead` frees through the run receipt. An older installed release
+sees a held lane slot as occupied, but does not know a held flock slot. SIGKILL of the wrapper leaves no hold:
+the flock slot is free at once and the lane slot stays dead until `--release-dead`. Worktree GC does not
+look at holds.
 
 ## Memory watchdog (`heavy-run`)
 
@@ -222,7 +285,10 @@ A directory without `owner` stays foreign; no timestamp or PID permits reclaim. 
 and birth token. Release requires the original directory inode, owner-file inode,
 PID, birth token and random token, and uses nonrecursive rmdir. Foreign, ownerless,
 replaced or nonempty directories are never reclaimed. Catchable INT/TERM/HUP,
-normal/nonzero exit and watchdog cleanup release the owned slot. SIGKILL or a
+normal/nonzero exit and watchdog cleanup release the owned slot, unless processes of the job
+are left ([Held slots](#held-slots)). A cancel that lands
+as the slot is being released, or a second one during the first, still ends the run
+with 128+N, after the release. SIGKILL or a
 host crash cannot clean a mkdir slot: inspect its ownership before manual repair.
 Like the lanes' mkdir protocol, this assumes cooperating same-user writers;
 concurrent malicious renaming between ownership verification and rmdir is not
@@ -242,8 +308,12 @@ The trampoline starts a new session. It handles TERM/INT/HUP until the wrapper
 finishes TERM, up to a five-second grace (ending early when only the leader
 remains), and KILL to its process group, then reaps it.
 The unreaped direct child reserves its PID/group ID; processes outside its
-session cannot join. Watchdog cleanup never signals individual PIDs or other
-groups. An already-reaped leader is refused. Catchable wrapper signals use the
+session cannot join. Members that moved to a group or session of their own get the same two
+signals one by one, each after a check that the PID still has the recorded birth and user. A process whose
+identity changed or cannot be read is not signalled. After KILL, cleanup waits up to five seconds for all of
+them to disappear, and looks for processes in the job's session or with its marker that no scan had linked to
+the job. Those are reported and hold the slot; they are never signalled.
+An already-reaped leader is refused. Catchable wrapper signals use the
 same cleanup. For direct heavy-suite flock callers, SIGKILL releases kernel
 descriptors. With a mkdir slot, waiters record the first time the owner is
 observed dead and send one alarm per owner after an hour, even when a different
@@ -264,8 +334,8 @@ keeps every record while any slot owner is unreadable.
 `heavy-run --release-dead SLOT` accepts a local slot name. It requires a dead
 wrapper, exactly one readable run receipt matching the owner and slot, an exited
 workload leader, and no process in the recorded group or session or with the
-readable suite marker. The best-effort receipt records the workload group before
-the command can start. The release locks the slot directory, checks ownership
+readable suite marker. The receipt records the workload group before the
+command can start; without it the command does not start ([Held slots](#held-slots)). The release locks the slot directory, checks ownership
 again, then writes the owner record to the heavy log before freeing the slot.
 Release is manual because the killed wrapper's workload can keep running.
 A process that left the session and hides its marker cannot be seen.
@@ -282,15 +352,15 @@ memory pressure and can double count shared pages.
 At threshold, one line goes to the Mac's heavy log (Linux: `~/.heavy-run.log`)
 with lane, metric, total GiB, and the top process executable name. If log writing
 fails, the alarm is printed to stderr and the threshold exit code is retained.
-Exit 125 denotes a memory limit; 126 denotes `ALARM unkillable escapee` when any
-measured member is outside the owned group. Both kill only the owned group.
-Escapees are NEVER signaled.
+Exit 125 denotes a memory limit; 126 denotes `ALARM escapee outside the job group` when any
+measured member is outside the owned group. Both stop the whole job as
+described above.
 A tracked escapee may exit before cleanup; its alarm still stands. Normal command
 exit codes pass through (so a command may itself return 125/126; use the log to
 disambiguate). Cleanup uncertainty changes successful exit to 70.
 
 Tracking is best effort: an escapee that detaches and reparents between scans
 before ever being observed may escape measurement. Processes in the session can
-create other groups; their memory counts when observed, but only the original
-group is signaled. Alarm handling requires an operator; this is not a sandbox.
+create other groups; their memory counts when observed, and they are stopped with the job.
+Alarm handling requires an operator; this is not a sandbox.
 Logging includes commands, so avoid secrets in command arguments.

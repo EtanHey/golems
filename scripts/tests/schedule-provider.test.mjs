@@ -19,7 +19,7 @@ const FIRE = '2026-11-19T20:00:00.000Z';
 const codex = { provider: 'codex-worker', model: 'gpt-6.1-sol' };
 const opus = { provider: 'claudeAgent', model: 'claude-opus-5-5' };
 const flash = { provider: 'antigravity', model: 'gemini-3.8-flash' };
-// Antigravity candidates need one of its five uses (owner rulings 2026-12-01, 2026-12-16 and 21 Dec 2026); usage tests use narration.
+// Antigravity candidates need one of its six uses (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026); usage tests use narration.
 const NARRATION = { use: 'narration-scripts' };
 
 function account(over = {}) {
@@ -191,7 +191,7 @@ const withVendors = vendors => ({ ...tokenlayer([account()]), vendors });
 const pickFrom = (usage, candidates, at = FIRE) => pickScheduleProvider(usageFromTokenlayer(usage, at), candidates, at, NARRATION);
 
 // AIDEV-NOTE: Codex r1 on #1454: with Codex out and Antigravity available, the usage-only selector picked
-// Antigravity for any work. Eligibility now runs first: Antigravity serves only its five uses.
+// Antigravity for any work. Eligibility now runs first: Antigravity serves only its six uses.
 test('eligibility: with Codex out and Antigravity available, a review is never routed to Gemini', () => {
   const usage = withVendors({ codex: fullCodex('2026-11-20T00:02:00.000Z'), antigravity: vendor({ source: 't3-cache:antigravity' }) });
   const only = pickScheduleProvider(usageFromTokenlayer(usage, FIRE), [codex, flash], FIRE, { use: 'review' });
@@ -203,9 +203,9 @@ test('eligibility: with Codex out and Antigravity available, a review is never r
   assert.equal(withClaude.fallback, null, 'Antigravity is never the fallback for recon');
 });
 
-test('eligibility: each of the five uses may pick Antigravity; any other use or a missing use may not', () => {
+test('eligibility: each of the six uses may pick Antigravity; any other use or a missing use may not', () => {
   const usage = { 'codex-worker': { state: 'exhausted', resets_at: null }, antigravity: { state: 'ok' } };
-  const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use));
+  const shared = sp.ANTIGRAVITY_USES.filter(use => !sp.NEON_ONLY_USES.includes(use) && !sp.NEON_AMONG_GEMINI_USES.includes(use));
   assert.equal(shared.length, 3);
   for (const use of shared) assert.deepEqual(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).pick, flash, use);
   // Owner ruling 2026-12-16: the public websites design review is Neon's alone; Flash is skipped, Neon is picked.
@@ -222,14 +222,44 @@ test('eligibility: each of the five uses may pick Antigravity; any other use or 
   assert.equal(hold.fallback, null, 'Flash is never the fallback for the hold');
   assert.match(hold.skipped[1].reason, /Neon's alone/);
   assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'pr-hold-third-voice' }).ok, false);
-  // Neither the design review nor the hold makes Antigravity a candidate for a code review.
-  for (const use of ['review', 'core-pr-review', 'non-core-pr-review']) assert.equal(pickScheduleProvider(usage, [codex, neon], FIRE, { use }).ok, false, use);
+  // Owner ruling, 23 Dec 2026: the throwaway speed-up proof is Neon's alone too.
+  const proof = pickScheduleProvider(usage, [codex, flash, neon], FIRE, { use: 'throwaway-speedup-proof' });
+  assert.deepEqual(proof.pick, neon);
+  assert.equal(proof.fallback, null, 'Flash is never the fallback for the proof');
+  assert.match(proof.skipped[1].reason, /Neon's alone/);
+  assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use: 'throwaway-speedup-proof' }).ok, false);
+  // None of the design review, the hold or the proof makes Antigravity a candidate for a code review or a real build.
+  for (const use of ['review', 'core-pr-review', 'non-core-pr-review', 'build']) assert.equal(pickScheduleProvider(usage, [codex, neon], FIRE, { use }).ok, false, use);
   for (const use of ['review', 'build', 'council', 'lead', 'gather', 'recon']) {
     assert.equal(pickScheduleProvider(usage, [codex, flash], FIRE, { use }).ok, false, use);
   }
   assert.throws(() => pickScheduleProvider(usage, [codex, flash], FIRE), /antigravity candidate needs a use/);
   assert.deepEqual(pickScheduleProvider({}, [codex], FIRE).pick, codex, 'no Antigravity candidate needs no use');
   assert.deepEqual(sp.ANTIGRAVITY_USES, JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles['gemini.judgment'].use_only);
+});
+
+// Codex r1 on #1720 (BLOCKING 1): the throwaway speed-up proof is Neon's alone only among the Gemini models. With
+// healthy Codex and Claude candidates the normal builders are the pick and the fallback; a non-Neon Gemini is refused.
+test('eligibility: the throwaway proof keeps the normal builders as picks and fallbacks; only Neon among Gemini', () => {
+  const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
+  const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
+  const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
+  const use = 'throwaway-speedup-proof';
+  const normal = pickScheduleProvider(healthy, [codex, opus], FIRE, { use });
+  assert.equal(normal.ok, true, 'healthy Codex and Claude may take a proof');
+  assert.deepEqual(normal.pick, codex);
+  assert.deepEqual(normal.fallback, opus);
+  assert.deepEqual(normal.skipped, []);
+  assert.deepEqual(pickScheduleProvider(healthy, [opus, agOpus], FIRE, { use }).fallback, agOpus, 'the Antigravity Claude pool is a normal builder');
+  const mixed = pickScheduleProvider(healthy, [flash, codex, neon], FIRE, { use });
+  assert.deepEqual(mixed.pick, codex);
+  assert.deepEqual(mixed.fallback, neon);
+  assert.deepEqual(mixed.skipped.map(s => [s.model, s.state]), [['gemini-3.8-flash', 'ineligible']]);
+  assert.match(mixed.skipped[0].reason, /Neon's alone among the Gemini models/);
+  assert.equal(pickScheduleProvider(healthy, [flash], FIRE, { use }).ok, false, 'Flash alone is refused');
+  assert.deepEqual(sp.NEON_AMONG_GEMINI_USES, [use]);
+  assert.ok(!sp.NEON_ONLY_USES.includes(use), 'uses 4 and 5 stay exclusive; use 6 is not');
+  assert.deepEqual(sp.NEON_ONLY_USES, ['public-websites-design-review', 'pr-hold-third-voice']);
 });
 
 // Check each Neon-only use before ranking, regardless of candidate usage or order.
@@ -279,7 +309,7 @@ test('eligibility: the Antigravity Claude pool follows normal Claude routing; un
   const agOpus = { provider: 'antigravity', model: 'claude-opus-5-5' };
   const neon = { provider: 'antigravity', model: 'gemini-4-neon' };
   const healthy = { 'codex-worker': { state: 'ok' }, claudeAgent: { state: 'ok' }, antigravity: { state: 'ok' } };
-  // The reviewer's command: Claude work outside the five uses runs on the Antigravity Claude pool.
+  // The reviewer's command: Claude work outside the six uses runs on the Antigravity Claude pool.
   const cli = spawnSync('node', [join(root, 'scripts/schedule-provider.mjs'), '--at', '2026-12-21T10:00:00Z',
     '--use', 'skill-text-edits', 'antigravity:claude-opus-5-5'], { encoding: 'utf8' });
   assert.equal(cli.status, 0, cli.stdout + cli.stderr);

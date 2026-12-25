@@ -35,6 +35,15 @@ TARGETS = {
     "git-guardian": "skills/golem-powers/git-guardian/hooks/pre_tool_use.py",
     "human-confirm": "skills/golem-powers/human-confirm-gate/hooks/human-confirm-pretooluse.py",
 }
+# The human-confirm entry runs it for Bash; the merge-gate entry for T3's merge tool.
+MERGE_GATE = "hooks/merge-gate.py"
+# merge-gate's own T3_MERGE spelling. Codex names an MCP tool mcp__<server>__<tool>,
+# with a server name's hyphens turned into underscores (0.180: mcp__t3_code__...).
+T3_MERGE_TOOL = re.compile(r"^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$")
+MERGE_INPUT_REASON = (
+    "Blocked: the merge check could not read this pull_request_merge call, and a merge it "
+    "cannot read is never let through. Give repository, number and expectedHeadSha as plain values."
+)
 REPAIR_REASON = (
     "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
 )
@@ -494,10 +503,57 @@ def guardian_batch():
     return result
 
 
+def patch_write_denial(items):
+    """secret-read-guard's value scan and secret-in-repo write check for a patch.
+
+    Codex registers secret-read-guard on Bash only, and a new codex_hosts entry
+    needs the owner's trust on each Mac, so a patch reaches the guard through
+    tmp-block, which is registered on apply_patch. It runs here, in the adapter
+    process, once per patch: no extra Python start per call
+    (test_patch_policy_process_count_is_bounded).
+    """
+    patch = next((item for item in items if item["tool_name"] == "apply_patch"), None)
+    if patch is None:
+        return None
+    raw = json.dumps(patch)
+    module = load_parser(TARGETS["secret-read-guard"], "codex_patch_write")
+    values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_patch_value_kinds")
+    output = StringIO()
+    with redirect_stdout(output):
+        reason = values.input_value_reason(patch["tool_input"])
+        if reason:
+            module.deny(reason, raw, "secret-value", include_reader_hint=False)
+        else:
+            module.allow_unless_secret_write(patch, raw)
+    result = json.loads(output.getvalue())
+    return result if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
+
+
+def t3_merge(raw, started):
+    """T3's pull_request_merge, for the merge-gate entry only. --static: like Bash merges
+    through human-confirm, a merge into the default branch needs the fresh green receipt
+    an earlier merge-preflight call left; this never runs preflight itself."""
+    if len(raw) > 1024 * 1024:  # a complete event can end inside the limit, junk after it
+        raise ValueError("payload budget exceeded")
+    p = json.loads(raw)
+    if not T3_MERGE_TOOL.match(str(p.get("tool_name"))):  # not an object: .get raises, refused
+        raise ValueError("invalid tool")
+    cwd = p.get("cwd")
+    if not isinstance(p.get("tool_input"), dict) or not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return denial(MERGE_INPUT_REASON)
+    if not os.path.isdir(cwd):
+        return denial("Blocked: the working directory doesn't exist, so the merge check cannot run there. "
+                      "Use an existing working directory, then retry the merge.")
+    command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
+    return run_child(command, p, cwd, os.environ.copy(), started)
+
+
 def evaluate():
     started = time.monotonic()
     args = sys.argv[1:]
     gate = args[0] if args else None
+    if gate == "merge-gate" and not args[1:]:
+        return t3_merge(sys.stdin.read(1024 * 1024 + 1), started)
     if gate not in TARGETS:
         raise ValueError("unknown gate")
     mode = args[1:]
@@ -551,6 +607,10 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
+    if gate == "tmp-block":
+        refused = patch_write_denial(items)
+        if refused:
+            return refused
     for item in items:
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
         data = item
@@ -559,27 +619,41 @@ def evaluate():
             if not data:
                 continue
             command = [sys.executable, *ISOLATED, str(Path(__file__).resolve()), "--guardian-batch"]
-        # Leave a cleanup margin: simultaneous child/global deadlines can throw
-        # SIGALRM inside Popen.__del__, leaking an unraisable traceback to stderr.
-        remaining = BUDGET_SECONDS - 1 - (time.monotonic() - started)
-        if remaining <= 0:
-            raise TimeoutError("gate budget exceeded")
-        proc = subprocess.Popen(command,
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, cwd=item["cwd"], env=env, start_new_session=True)
-        try:
-            stdout, stderr = proc.communicate(json.dumps(data), timeout=remaining)
-        finally:
-            # A broken gate must not leave descendants executing after denial.
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-            proc.wait()
-        result = gate_result(subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr))
+        result = run_child(command, data, item["cwd"], env, started)
         if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
-            break
+            return result
+    if gate == "human-confirm" and p["tool_name"] == "Bash":
+        # Codex reaches merge-gate through this already-registered Bash entry, so
+        # hooks.json gains no entry and needs no new owner trust step. --static:
+        # preflight takes longer than the 10 s Codex hook (12-17 s on a ready
+        # golems PR), so instead of running it, a merge into the default branch
+        # needs the fresh green receipt a preflight run in an earlier call left
+        # (see hooks/merge-gate.py). T3's merge tool comes in through the
+        # merge-gate entry instead (t3_merge).
+        command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
+        result = run_child(command, p, p["cwd"], env, started) or result  # an empty allow keeps an advisory
     return result
+
+
+def run_child(command, data, cwd, env, started):
+    # Leave a cleanup margin: simultaneous child/global deadlines can throw
+    # SIGALRM inside Popen.__del__, leaking an unraisable traceback to stderr.
+    remaining = BUDGET_SECONDS - 1 - (time.monotonic() - started)
+    if remaining <= 0:
+        raise TimeoutError("gate budget exceeded")
+    proc = subprocess.Popen(command,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=cwd, env=env, start_new_session=True)
+    try:
+        stdout, stderr = proc.communicate(json.dumps(data), timeout=remaining)
+    finally:
+        # A broken gate must not leave descendants executing after denial.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+    return gate_result(subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr))
 
 
 if __name__ == "__main__":

@@ -23,7 +23,8 @@ import unittest
 from unittest import mock
 import zipfile
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'guarded-remove'
+# GUARDED_REMOVE_SCRIPT runs the same cases against another copy of the remover.
+SCRIPT = Path(os.environ.get('GUARDED_REMOVE_SCRIPT') or Path(__file__).resolve().parents[1] / 'guarded-remove')
 BUNDLE_ID = 'com.example.fixture'
 COMMIT = '0123456789abcdef0123456789abcdef01234567'
 STORE = 'VoiceBar-rollback.noindex'
@@ -115,12 +116,23 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * len(manifest), preview.stdout + preview.stderr)
         return self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview), patches=patches)
 
-    def entry(self, path, kind='build-output', **extra):
-        row = {'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
+    def fixture_git(self, *args):
+        subprocess.run(['git', *map(str, args)], check=True, capture_output=True, env=self.module.git_env())
+
+    def entry(self, path, kind='build-output', *, checkout=True, **extra):
+        """One manifest row. A build-output row must sit in a Git checkout, so its top folder in the home becomes one
+        unless it is in one already, or the test says checkout=False."""
+        target = Path(path)
+        if kind == 'build-output' and checkout and target.is_relative_to(self.home):
+            top = self.home.joinpath(*target.relative_to(self.home).parts[:1])
+            if top != target and target.parent.is_dir() and not any((up / '.git').exists() for up in target.parents):
+                self.fixture_git('init', '-q', top)
+        row ={'path': str(path), 'kind': kind, 'reason': 'fixture', 'authority': 'test ruling, row 0'}
         row.update(extra)
         return row
 
-    def build_output(self, rel='proj/node_modules'):
+    def build_output(self, rel='proj/dist'):
+        # Not node_modules: a node_modules row must also prove its checkout (test_node_modules_*).
         path = self.home / rel
         path.mkdir(parents=True)
         (path / 'pkg.js').write_text('rebuild me')
@@ -159,6 +171,146 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
+
+    def raw_fixture(self):
+        target = self.home / 'qa-inbox/session/clip.mov'
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b'abc')
+        ruling = self.home / 'approved.txt'
+        ruling.write_text(f'{target}\n')
+        entry = self.entry(target, 'drive-verified-raw', drive_id='file_1', parent_id='folder-2',
+                           size=3, md5=hashlib.md5(b'abc').hexdigest(), sha256=hashlib.sha256(b'abc').hexdigest(),
+                           ruling_file=str(ruling))
+        self.remote = dict(id='file_1', name='clip.mov', size='3', md5Checksum=entry['md5'],
+                           parents=['folder-2'], trashed=False)
+        self.original_reader = getattr(self.module, 'drive_metadata', None)
+        reader = mock.patch.object(self.module, 'drive_metadata', return_value=self.remote, create=True)
+        self.reader = reader.start()
+        self.addCleanup(reader.stop)
+        return target, ruling, entry
+
+    def test_drive_raw_preview_and_removal(self):
+        target, ruling, entry = self.raw_fixture()
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.reader.call_args_list, [mock.call('file_1')] * 3)
+        receipt = self.receipts()[-1]
+        self.assertEqual(receipt['verdict'], 'REMOVED')
+        self.assertEqual(receipt['drive_id'], 'file_1')
+        self.assertEqual(receipt['md5'], entry['md5'])
+        self.assertEqual(receipt['ruling_sha256'], hashlib.sha256(ruling.read_bytes()).hexdigest())
+
+    def test_drive_raw_remote_refusals(self):
+        target, _, entry = self.raw_fixture()
+        for key, wrong in [('id', 'other'), ('name', 'Clip.mov'), ('size', '4'), ('md5Checksum', '0' * 32),
+                           ('trashed', True), ('trashed', 0), ('parents', ['wrong']),
+                           ('parents', ['folder-2', 'other'])]:
+            with self.subTest(key=key, wrong=wrong):
+                self.reader.return_value = dict(self.remote, **{key: wrong})
+                self.assert_refused(entry, key)
+        for key in self.remote:
+            with self.subTest(missing=key):
+                self.reader.return_value = {k: v for k, v in self.remote.items() if k != key}
+                self.assert_refused(entry, key)
+        self.reader.return_value = None
+        self.assert_refused(entry, 'Drive')
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_transport_refusals(self):
+        _, _, entry = self.raw_fixture()
+        with mock.patch.object(self.module, 'drive_metadata', self.original_reader):
+            for body in ('exit 1', 'exit 0', 'echo invalid'):
+                self.stub('node', body)
+                self.assert_refused(entry, 'Drive')
+            with mock.patch.object(subprocess, 'run', side_effect=subprocess.TimeoutExpired('node', 45)):
+                with self.assertRaisesRegex(self.module.Refused, 'Drive'):
+                    self.module.drive_metadata('file_1')
+
+    def test_drive_raw_local_refusals(self):
+        target, ruling, entry = self.raw_fixture()
+        for key, value in [('size', 4), ('size', True), ('md5', '0' * 32), ('sha256', '0' * 64),
+                           ('parent_id', '../x'), ('drive_id', 'a?query')]:
+            with self.subTest(field=key):
+                self.assert_refused(dict(entry, **{key: value}), key)
+        for path, why in [(self.home / 'qa-inbox2/clip.mov', 'roots'), (target.with_suffix('.txt'), 'extension'),
+                          (target.parent / 'folder.mp4', 'regular file'), (target.parent / 'alias.mov', 'symlink'),
+                          (self.home / 'qa-inbox/link/clip.mov', 'symlink')]:
+            with self.subTest(path=path):
+                if why == 'regular file':
+                    path.mkdir()
+                elif why == 'symlink':
+                    if path.name == 'alias.mov':
+                        path.symlink_to(target)
+                    else:
+                        path.parent.symlink_to(target.parent)
+                self.assert_refused(dict(entry, path=str(path)), why)
+        with mock.patch.object(os, 'getuid', return_value=target.stat().st_uid + 1), \
+                mock.patch.object(self.module, 'caller', return_value='fixture'):
+            self.assert_refused(entry, 'owner')
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+        self.stub('lsof', 'exit 1')
+        ruling.write_text(f'{target}.other\n')
+        self.assert_refused(entry, 'exact target')
+        ruling.write_text(f'{target}\n')
+        os.link(target, self.home / 'other')
+        self.assert_refused(entry, 'link count')
+
+    def test_drive_raw_inside_checkout(self):
+        target, _, entry = self.raw_fixture()
+        subprocess.run(['git', 'init', '-q', str(target.parent)], check=True)
+        self.assert_refused(entry, 'inside a Git')
+
+    def test_drive_raw_changed_after_preview(self):
+        target, ruling, entry = self.raw_fixture()
+        for path in (ruling, target):
+            preview = self.run_tool([entry])
+            path.write_bytes(path.read_bytes() + b'\n')
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertTrue(target.exists())
+
+    def test_drive_raw_final_drive_check(self):
+        target, _, entry = self.raw_fixture()
+        self.reader.side_effect = [self.remote, self.remote, dict(self.remote, trashed=True)]
+        result = self.apply_with([entry])
+        self.assertIn('trashed', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_write_during_final_get(self):
+        target, _, entry = self.raw_fixture()
+        def read(_):
+            if self.reader.call_count == 3:
+                target.write_bytes(b'xyz')
+            return self.remote
+        self.reader.side_effect = read
+        result = self.apply_with([entry])
+        self.assertIn('changed', result.stderr)
+        self.assertEqual(target.read_bytes(), b'xyz')
+
+    def test_drive_raw_final_busy_check(self):
+        target, ruling, entry = self.raw_fixture()
+        def busy(args):
+            self.assertEqual(args, ['--', str(target)])
+            if self.reader.call_count == 2:  # the last open-file check comes right before the third Drive lookup
+                ruling.write_text(f'{target}\nchanged\n')
+        with mock.patch.object(self.module, 'check_lsof', busy):
+            result = self.apply_with([entry])
+        self.assertIn('ruling_file changed', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_drive_raw_final_stat(self):
+        target, _, entry = self.raw_fixture()
+        confirm = self.module.confirm_root
+        def change(bound):
+            confirm(bound)
+            if self.reader.call_count == 3:
+                os.link(target, self.home / 'late-link')
+        with mock.patch.object(self.module, 'confirm_root', change):
+            result = self.apply_with([entry])
+        self.assertIn('changed', result.stderr)
+        self.assertTrue(target.exists())
 
     def archive_fixture(self, relative='notes/page.txt', *, ignored=True, repository='sample'):
         repo = self.home / repository
@@ -922,11 +1074,11 @@ class GuardedRemoveTests(unittest.TestCase):
         staged copy of rel with same-length bytes."""
         real, calls = self.module.remove_entry, []
 
-        def wrapped(*args):
+        def wrapped(*args, **kwargs):
             calls.append(args)
             if len(calls) == on_call:
                 (self.stage / rel).write_bytes(data)
-            return real(*args)
+            return real(*args, **kwargs)
         return mock.patch.object(self.module, 'remove_entry', wrapped)
 
     def test_staged_copy_rewritten_before_unlink_refuses(self):
@@ -1018,6 +1170,451 @@ class GuardedRemoveTests(unittest.TestCase):
                 got = str(error)
         self.assertNotEqual(got, planned)
         self.assertIn('the target is not inside the bound source', got)
+
+    # ------------------------------------------------------------ the quick questions, again right before the removal
+    def during_removal(self, owner, step, call, action):
+        """Patches that run action right after the call-th call of owner.step inside apply's removal of a row
+        returns. Apply's own first pass over the manifest does not count."""
+        real_remove, real_step, calls = self.module.remove_entry, getattr(owner, step), []
+
+        def remove(*args, **options):
+            calls.append('removal')
+            return real_remove(*args, **options)
+
+        def wrapped(*args, **options):
+            result = real_step(*args, **options)
+            if calls:
+                calls.append(step)
+                if len(calls) == call + 1:
+                    action()
+            return result
+        return [mock.patch.object(self.module, 'remove_entry', remove), mock.patch.object(owner, step, wrapped)]
+
+    def new_home(self, name):
+        self.home = self.base / name
+        self.home.mkdir()
+
+    def assert_kept(self, entry, patches, needle):
+        result = self.apply_with([entry], patches=patches)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(needle, result.stderr)
+        self.assertTrue(Path(entry['path']).exists())
+
+    def test_drive_raw_asks_drive_and_git_after_the_open_file_check(self):
+        cases = [('Drive', 'check_lsof', 'Drive trashed must be false'), ('Git', 'check_lsof', 'inside a Git'),
+                 ('Git', 'drive_metadata', 'inside a Git')]
+        for index, (change, step, needle) in enumerate(cases):
+            with self.subTest(change=change, step=step):
+                self.new_home(f'raw{index}')
+                target, _, entry = self.raw_fixture()
+                action = {'Drive': lambda: self.remote.update(trashed=True),
+                          'Git': lambda: self.fixture_git('init', '-q', target.parent)}[change]
+                self.assert_kept(entry, self.during_removal(self.module, step, 1, action), needle)
+
+    def test_verified_archive_asks_git_and_receipts_after_the_last_hash(self):
+        def tracked():
+            self.fixture_git('-C', self.home / 'sample', 'add', '-f', target)
+
+        def not_ignored():
+            (self.home / 'sample/.gitignore').write_text('')
+
+        def other_repository():
+            self.fixture_git('init', '-q', target.parent)
+
+        def receipt_emptied():
+            (self.folder / 'verify.json').write_text('{}')
+
+        def receipt_rewritten():
+            path = self.folder / 'verify.json'
+            path.write_bytes(path.read_bytes() + b'\n')
+
+        def pack_manifest():
+            self.packed_manifest.write_bytes(b'{}')
+
+        def protected_folder():
+            (self.source / 'collab').symlink_to(target.parent)
+
+        both = [(tracked, 'not ignored by the repository'), (not_ignored, 'not ignored by the repository'),
+                (other_repository, 'outside the repository docs.local'), (receipt_emptied, 'missing receipt key'),
+                (receipt_rewritten, 'receipts changed during verification')]
+        staged = [(pack_manifest, 'the pack manifest differs from pack.json manifest_sha256'),
+                  (protected_folder, 'target is or lies inside the active collab folder')]
+        # The direct shape hashes the original; the staged one hashes the original, then its staged copy.
+        for shape, hashes, changes in (('direct', (1,), both), ('staged', (1, 2), both + staged)):
+            for change, needle in changes:
+                for call in hashes:
+                    with self.subTest(shape=shape, change=change.__name__, hash=call):
+                        self.new_home(f'{shape}-{change.__name__}-{call}')
+                        entry = self.archive_fixture() if shape == 'direct' else self.staged_fixture()[0]
+                        target = Path(entry['path'])
+                        self.assert_kept(entry, self.during_removal(hashlib, 'file_digest', call, change), needle)
+
+    def test_staged_folders_are_the_same_after_the_last_hash(self):
+        """MANIFEST.json bound by its own bytes records no stage inode, so this run's own binding is what holds."""
+        rows = self.staged_fixture()
+        self.proof['pack']['manifest_sha256'] = hashlib.sha256((self.folder / 'MANIFEST.json').read_bytes()).hexdigest()
+        self.write_archive_proof()
+
+        def swap():
+            moved = self.stage.rename(self.stage.with_name('docs.local.old'))
+            shutil.copytree(moved, self.stage)
+        self.assert_kept(rows[0], self.during_removal(hashlib, 'file_digest', 2, swap), 'stage or source changed')
+
+    def test_verified_archive_asks_for_open_files_after_the_hashes(self):
+        for shape, call in (('direct', 1), ('staged', 1), ('staged', 2)):
+            with self.subTest(shape=shape, hash=call):
+                self.new_home(f'open-{shape}-{call}')
+                self.stub('lsof', 'exit 1')
+                entry = self.archive_fixture() if shape == 'direct' else self.staged_fixture()[0]
+                opened = self.during_removal(hashlib, 'file_digest', call, lambda: self.stub('lsof', 'exit 0'))
+                self.assert_kept(entry, opened, 'busy: a process has a file open')
+
+    def test_staged_copy_is_the_hashed_one_after_the_last_git_question(self):
+        rows = self.staged_fixture()
+        copy = self.stage / 'notes/a.txt'
+        for name, change in (('same size', lambda: copy.write_bytes(b'ALPHA')), ('gone', copy.unlink)):
+            with self.subTest(name=name):
+                late = self.during_removal(self.module, 'archive_repo', 2, change)
+                self.assert_kept(rows[0], late, "a member's staged copy")
+                copy.write_bytes(b'alpha')
+
+    # What apply does after it last binds the target, up to the removal: only quick questions, in this order. A hash, a
+    # content scan, an open-file check or a Drive lookup there would show up in the list and fail the test.
+    SLOW_STEPS = ('copy_digests', 'inspect_tree', 'check_lsof', 'check_drive_copy')
+
+    def last_steps(self, entry, quick):
+        steps = []
+
+        def note(owner, step):
+            real = getattr(owner, step)
+
+            def noted(*args, **options):
+                steps.append(step)
+                return real(*args, **options)
+            return mock.patch.object(owner, step, noted)
+        patches = [note(self.module, step) for step in ('remove_entry', 'check_path', 'remove_bound', *self.SLOW_STEPS,
+                                                        *quick)]
+        patches += [note(hashlib, step) for step in ('file_digest', 'md5')] + [note(os, 'unlink')]
+        patches.append(note(self.module.StagedUnits, 'check_copy'))
+        # The quick questions hash receipts and rulings whole. A hash fed in pieces, or one of the target's own bytes
+        # (a staged copy has the same ones), is a file being hashed.
+        target, sha256 = Path(entry['path']), hashlib.sha256
+        held = {path.read_bytes() for path in (target, *target.rglob('*')) if path.is_file()}
+
+        def hashed(*data, **options):
+            if not data or data[0] in held:
+                steps.append('sha256 of a file')
+            return sha256(*data, **options)
+        patches.append(mock.patch.object(hashlib, 'sha256', hashed))
+        result = self.apply_with([entry], patches=patches)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = steps[steps.index('remove_entry'):]
+        steps = steps[:min(steps.index(end) for end in ('remove_bound', 'unlink') if end in steps)]
+        return steps[len(steps) - steps[::-1].index('check_path'):]
+
+    def test_only_quick_questions_after_the_last_binding(self):
+        def ruled():
+            target, _, entry = self.ruled_folder()
+            (target / 'a.txt').write_text('x')
+            return entry
+        archive, build = ['decide_archive', 'archive_repo'], ['tree_identity', 'decide_build_output']
+        for index, (name, make, expected) in enumerate((
+                ('raw', lambda: self.raw_fixture()[2], ['outside_every_repo', 'check_eval_ruling']),
+                ('archive', self.archive_fixture, archive),
+                ('staged archive', lambda: self.staged_fixture()[0], [*archive, 'check_copy']),
+                ('ruled folder', ruled, ['outside_every_repo', 'walk_fd', 'check_eval_ruling']),
+                ('dist', lambda: self.entry(self.build_output()), build),
+                ('node_modules', lambda: self.entry(self.node_modules_row()), build),
+                ('.build.noindex', lambda: self.entry(self.swiftpm_folder()), build))):
+            with self.subTest(name=name):
+                self.new_home(f'order{index}')
+                quick = {step for step in expected if step != 'check_copy'}
+                self.assertEqual(self.last_steps(make(), quick), expected)
+
+    def test_ruled_folder_asks_for_open_files_after_the_scan(self):
+        target, _, entry = self.ruled_folder()
+        (target / 'a.txt').write_text('x')
+        opened = self.during_removal(self.module, 'inspect_tree', 1, lambda: self.stub('lsof', 'exit 0'))
+        self.assert_kept(entry, opened, 'busy: a process has a file open')
+        self.assertTrue((target / 'a.txt').exists())
+
+    def test_ruled_folder_decides_again_after_the_last_open_file_check(self):
+        for index, (change, needle) in enumerate((
+                ('new file', 'target changed'), ('rewrite', 'target changed'), ('ruling', 'ruling_file changed'),
+                ('Git', 'inside a Git'))):
+            with self.subTest(change=change):
+                self.new_home(f'ruled{index}')
+                target, ruling, entry = self.ruled_folder()
+                (target / 'a.txt').write_text('x')
+                action = {'new file': lambda: (target / 'z.txt').write_text('x'),
+                          'rewrite': lambda: (target / 'a.txt').write_text('y'),
+                          'ruling': lambda: ruling.write_text(f'{target}\nmore\n'),
+                          'Git': lambda: self.fixture_git('init', '-q', target.parent)}[change]
+                self.assert_kept(entry, self.during_removal(self.module, 'unused', 2, action), needle)
+                self.assertTrue((target / 'a.txt').exists())
+
+    def test_ruled_folder_reads_the_ruling_after_the_last_git_question(self):
+        target, ruling, entry = self.ruled_folder()
+        (target / 'a.txt').write_text('x')
+        late = self.during_removal(self.module, 'outside_every_repo', 2, lambda: ruling.write_text('withdrawn\n'))
+        self.assert_kept(entry, late, 'ruling_file must name the exact target')
+
+    PLAIN_BUILD_NAMES = ('.build', '.pytest_cache', '.venv', 'DerivedData', '__pycache__', 'dist', 'venv')
+
+    def test_build_output_needs_a_checkout_that_tracks_nothing_in_it(self):
+        self.assertEqual(self.module.BUILD_OUTPUT_NAMES - self.module.REGENERABLE_OUTPUT, set(self.PLAIN_BUILD_NAMES))
+        for name in self.PLAIN_BUILD_NAMES:
+            with self.subTest(name=name):
+                target = self.build_output(f'plain-{name}/{name}')
+                (target / 'own.txt').write_text('mine')
+                self.assert_refused(self.entry(target, checkout=False), f'{name} is outside any Git checkout')
+                row, checkout = self.entry(target), target.parent
+                self.fixture_git('-C', checkout, 'add', '-f', target / 'own.txt')
+                self.assert_refused(row, f'Git tracks files in this {name}')
+                self.fixture_git('-C', checkout, 'rm', '-q', '--cached', target / 'own.txt')
+                result = self.apply_with([row])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(target.exists())
+
+    def test_build_output_asks_git_last(self):
+        for name, make in (('dist', lambda: self.build_output('late/dist')),
+                           ('node_modules', lambda: self.node_modules_row('late-modules')),
+                           ('.build.noindex', lambda: self.swiftpm_folder('swift-late'))):
+            for step in ('unused', 'tree_identity'):
+                with self.subTest(name=name, step=step):
+                    self.new_home(f'{step}-{name}')
+                    target = make()
+                    child = next(path for path in sorted(target.rglob('*')) if path.is_file())
+                    checkout = target.parent.parent if name == '.build.noindex' else target.parent
+                    late = self.during_removal(self.module, step, 1,
+                                               lambda: self.fixture_git('-C', checkout, 'add', '-f', child))
+                    self.assert_kept(self.entry(target), late, 'Git tracks files in this')
+                    self.assertTrue(child.exists())
+
+    def commit_all(self, repo):
+        self.fixture_git('-C', repo, 'add', '-A')
+        self.fixture_git('-C', repo, '-c', 'user.name=f', '-c', 'user.email=f@example.invalid', 'commit', '-qm', 'f')
+
+    def test_every_enclosing_checkout_is_asked(self):
+        def nested(target, child, *inner):
+            """home/<first folder> tracks child; each inner folder then becomes a checkout of its own."""
+            outer = self.home / target.relative_to(self.home).parts[0]
+            self.fixture_git('init', '-q', outer)
+            self.fixture_git('-C', outer, 'add', '-f', child)
+            for folder in inner:
+                self.fixture_git('init', '-q', folder)
+            return target
+
+        def dist():
+            target = self.build_output('one/sub/dist')
+            return self.entry(nested(target, target / 'pkg.js', target.parent))
+
+        def dist_two_levels():
+            target = self.build_output('two/a/b/dist')
+            return self.entry(nested(target, target / 'pkg.js', target.parent, target.parent.parent))
+
+        def renamed_parent():
+            target = self.build_output('three/sub/dist')
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('Sub'))
+            return self.entry(self.home / 'three/Sub/dist')
+
+        def noindex():
+            folder = self.swiftpm_folder('swift', repository='four/voicelayer')
+            self.eligible(self.entry(folder))
+            inner, outer = folder.parent.parent / '.git', self.home / folder.relative_to(self.home).parts[0]
+            aside = inner.rename(self.home / 'aside')  # else Git adds the inner checkout as a submodule, not its files
+            self.fixture_git('init', '-q', outer)
+            self.fixture_git('-C', outer, 'add', '-f', folder / 'workspace-state.json')
+            aside.rename(inner)
+            return self.entry(folder)
+
+        def sparse_index():
+            target = self.put_tree(self.home / 'five/other/dist', {'pkg.js': 'x'})
+            repo = target.parent.parent
+            self.put_tree(repo, {'keep/k': 'k', 'more/m': 'm'})
+            self.fixture_git('init', '-q', repo)
+            self.commit_all(repo)
+            self.fixture_git('-C', repo, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'keep')
+            return self.entry(self.build_output('five/other/dist'))
+
+        def cache():
+            target = self.put_tree(self.home / '.bun/install/cache', {'left@1@@@1/package.json': '{}',
+                                                                      'left@1@@@1/token.js': 'x'})
+            self.eligible(self.entry(target, 'cache'))
+            return self.entry(nested(target, target / 'left@1@@@1/token.js', target.parent), 'cache')
+
+        def renamed_non_ascii_parent():
+            target = self.build_output('six/école/dist')
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('École'))
+            return self.entry(self.home / 'six/École/dist')
+
+        def non_ascii_index_for_an_ascii_parent():
+            target = self.build_output('seven/\u212aeep/dist')  # the Kelvin sign: the volume finds it as K and k
+            nested(target, target / 'pkg.js')
+            target.parent.rename(target.parent.with_name('temp')).rename(target.parent.with_name('keep'))
+            return self.entry(self.home / 'seven/keep/dist')
+
+        for make in (dist, dist_two_levels, renamed_parent, renamed_non_ascii_parent, non_ascii_index_for_an_ascii_parent,
+                     noindex, sparse_index, cache):
+            with self.subTest(make.__name__):
+                self.new_home(f'enclosing-{make.__name__}')
+                self.assert_refused(make(), 'Git tracks ')
+
+    def test_a_git_file_that_leads_nowhere_refuses(self):
+        for name, link in (('gone', 'gitdir: {outer}/.git/worktrees/gone\n'), ('relative', 'gitdir: nowhere\n')):
+            for tracked in (True, False):
+                with self.subTest(name=name, tracked=tracked):
+                    self.new_home(f'nowhere-{name}-{tracked}')
+                    target = self.build_output('outer/middle/inner/dist')
+                    outer = self.home / 'outer'
+                    self.fixture_git('init', '-q', outer)
+                    if tracked:
+                        self.fixture_git('-C', outer, 'add', '-f', target / 'pkg.js')
+                    self.fixture_git('init', '-q', target.parent)
+                    if not tracked:
+                        self.eligible(self.entry(target))
+                    (outer / 'middle/.git').write_text(link.format(outer=outer))
+                    self.assert_refused(self.entry(target), 'git rev-parse failed or warned (exit 128)')
+
+    def test_a_git_file_that_leads_nowhere_does_not_prove_outside(self):
+        def raw():
+            target, _, entry = self.raw_fixture()
+            return entry, target.parent.parent, 'drive-verified-raw target'
+
+        def ruled():
+            target, _, entry = self.ruled_folder()
+            (target / 'a.txt').write_text('x')
+            return entry, target.parent, 'ruled-folder target'
+        for make in (raw, ruled):
+            with self.subTest(make.__name__):
+                self.new_home(f'outside-{make.__name__}')
+                entry, folder, role = make()
+                self.eligible(entry)
+                (folder / '.git').write_text('gitdir: nowhere\n')
+                self.assert_refused(entry, f'git could not prove the {role} is outside every repo (exit 128)')
+                (folder / '.git').unlink()
+                late = self.during_removal(self.module, 'check_lsof', 1,
+                                           lambda: (folder / '.git').write_text('gitdir: nowhere\n'))
+                self.assert_kept(entry, late, f'git could not prove the {role} is outside every repo')
+                (folder / '.git').unlink()
+                result = self.apply_with([entry])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(Path(entry['path']).exists())
+        with self.subTest('receipts'):
+            self.new_home('outside-receipts')
+            entry = self.entry(self.build_output())
+            folder = self.home / '.golems'
+            folder.mkdir()
+            (folder / '.git').write_text('gitdir: nowhere\n')
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertIn('git could not prove the receipt directory is outside every repo', result.stderr)
+            self.assertFalse(self.receipts_path().exists())
+            (folder / '.git').unlink()
+            self.eligible(entry)
+
+    def test_only_an_answer_about_every_folder_above_means_no_repository(self):
+        nowhere, around = 'fatal: not a git repository', '(or any of the parent directories): .git\n'
+        mount = ('(or any parent up to mount point /)\n'
+                 'Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n')
+        for out, error, none in (('', f'{nowhere} {around}', True), ('', f'{nowhere} {mount}', True),
+                                 ('', f'{nowhere}: (null)\n', False), ('', f'{nowhere}: /gone {around}', False),
+                                 ('', f'{nowhere} {around}warning: more\n', False), ('', f'{nowhere}\n', False),
+                                 ('true\n', f'{nowhere} {around}', False)):
+            with self.subTest(out=out, error=error):
+                answer = subprocess.CompletedProcess([], 128, out.encode(), error.encode())
+                with mock.patch.object(self.module.subprocess, 'run', return_value=answer):
+                    if none:
+                        self.assertIsNone(self.module.ask_git(self.home, 'rev-parse', outside=True))
+                    else:
+                        with self.assertRaises(self.module.Refused):
+                            self.module.ask_git(self.home, 'rev-parse', outside=True)
+
+    def test_a_checkout_that_points_below_its_own_folder_refuses(self):
+        for name, inner in (('one checkout', None), ('nested checkout', 'outer/sub')):
+            with self.subTest(name=name):
+                self.new_home(f'below-{bool(inner)}')
+                target = self.build_output('outer/sub/deep/dist')
+                self.fixture_git('init', '-q', self.home / 'outer')
+                if inner:
+                    self.fixture_git('init', '-q', self.home / inner)
+                self.fixture_git('-C', self.home / 'outer', 'config', 'core.worktree', target.parent)
+                real, asked = self.module.ask_git, []
+
+                def ask(*args, **options):
+                    asked.append(args)
+                    self.assertLess(len(asked), 40, 'the walk up the folders does not end')
+                    return real(*args, **options)
+                with mock.patch.object(self.module, 'ask_git', ask):
+                    with self.assertRaisesRegex(self.module.Refused, 'not inside the Git checkout'):
+                        self.module.decide_build_output(target)
+
+    def test_a_project_folder_named_like_a_pathspec(self):
+        for index, name in enumerate((':xyz', ':!xyz', ':(glob)xyz', ':(icase)xyz')):
+            for ignored in (True, False):
+                with self.subTest(name=name, ignored=ignored):
+                    self.new_home(f'pathspec{index}-{ignored}')
+                    target = self.build_output(f'outer/{name}/node_modules')
+                    self.fixture_git('init', '-q', self.home / 'outer')
+                    (self.home / 'outer/.gitignore').write_text(f'/{name}/node_modules/\n' if ignored else '/xyz/\n')
+                    (target.parent / 'package.json').write_text('{}')
+                    if not ignored:
+                        (target / 'pkg.js').unlink()  # an empty folder: no file in it for Git to list
+                        self.assert_refused(self.entry(target), 'Git does not ignore this node_modules')
+                        continue
+                    result = self.apply_with([self.entry(target)])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(target.exists())
+
+    def test_enclosing_checkouts_that_track_nothing_in_the_folder(self):
+        def source(name):
+            repo = self.home / name
+            repo.mkdir()
+            (repo / 'kept.txt').write_text('kept')
+            self.fixture_git('init', '-q', repo)
+            self.commit_all(repo)
+            return repo
+
+        def nested():
+            target = self.build_output('outer/sub/dist')
+            for folder in (target.parent.parent, target.parent):
+                self.fixture_git('init', '-q', folder)
+            return target
+
+        def submodule():
+            outer = source('outer')
+            self.fixture_git('-C', outer, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source('lib'), 'lib')
+            return self.build_output('outer/lib/dist')
+
+        def linked_worktree():
+            main = source('main')
+            self.fixture_git('-C', main, 'worktree', 'add', '-q', '--detach', main / '.worktrees/lane')
+            return self.build_output('main/.worktrees/lane/dist')
+
+        def worktree_in_a_bare_folder():
+            folder = self.home / 'project'
+            folder.mkdir()
+            self.fixture_git('clone', '-q', '--bare', source('origin'), folder / '.bare')
+            (folder / '.git').write_text('gitdir: ./.bare\n')
+            self.fixture_git('-C', folder, 'worktree', 'add', '-q', '--detach', folder / 'lane')
+            return self.build_output('project/lane/dist')
+
+        def sparse_index():
+            repo = source('sparse')
+            self.put_tree(repo, {'keep/k': 'k', 'other/deep/o': 'o'})
+            self.commit_all(repo)
+            self.fixture_git('-C', repo, 'sparse-checkout', 'set', '--cone', '--sparse-index', 'keep')
+            return self.build_output('sparse/other/dist')
+
+        for make in (nested, submodule, linked_worktree, worktree_in_a_bare_folder, sparse_index):
+            with self.subTest(make.__name__):
+                self.new_home(f'honest-{make.__name__}')
+                target = make()
+                result = self.apply_with([self.entry(target)])
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(target.exists())
 
     # app bundle + release fixture
     def app_bundle(self, name='Fixture-1.2.3-before.app', version='1.2.3', parent='rollback.noindex'):
@@ -1232,7 +1829,7 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_ruled_folder_acceptance_does_not_lift_other_denials(self):
         material = b'-----BEGIN ' + b'PRIVATE KEY-----'
-        for name, data, needle in (('.env.js', b'', 'secret'), ('certificate.crt', b'', 'certificate'),
+        for name, data, needle in (('certificate.crt', b'', 'certificate'),
                                    ('secret.js', material, 'PEM private key'), ('secret-dir.js', None, 'secret'),
                                    ('backup-token.js', b'', 'backup'), ('credential.db', b'', 'database'),
                                    ('token.txt', b'', 'secret'), ('id_example-token.js', b'', 'secret')):
@@ -1241,6 +1838,68 @@ class GuardedRemoveTests(unittest.TestCase):
                 child = self.accept_ruled_file(target, ruling, name, data)
                 self.assert_refused(entry, f'{needle} ({name})')
                 child.rmdir() if data is None else child.unlink()
+
+    def test_ruled_folder_password_assets(self):
+        target, ruling, entry = self.ruled_folder()
+        for suffix in ('.js', '.js.map'):
+            name = 'assets/FilePasswordPrompt-x' + suffix
+            self.accept_ruled_file(target, ruling, name, name.encode())
+        applied = self.apply_with([entry])
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertIn('REMOVED', applied.stdout)
+        self.assertFalse(target.exists())
+
+    def test_ruled_folder_password_limits(self):
+        self.scratch_worktree()
+        for suffix in ('.js', '.js.map'):
+            name = 'FilePasswordPrompt-x' + suffix
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = target / name
+                child.touch()
+                self.assert_refused(entry, f'secret ({name})')
+                self.accept_ruled_file(target, ruling, name, b'original')
+                child.write_bytes(b'changed')
+                self.assert_refused(entry, f'accept hash differs ({name})')
+                child.unlink()
+                target, ruling, entry = self.ruled_folder()
+                self.accept_ruled_file(target, ruling, name, None)
+                self.assert_refused(entry, f'secret ({name})')
+                child.rmdir()
+                scratch = self.scratch / name
+                scratch.touch()
+                self.assert_scratch_refused(self.scratch, f'secret ({name})')
+                scratch.unlink()
+        target, ruling, entry = self.ruled_folder()
+        self.accept_ruled_file(target, ruling, 'FilePasswordPrompt-x.txt', b'')
+        self.assert_refused(entry, 'secret (FilePasswordPrompt-x.txt)')
+
+    def test_ruled_folder_environment_assets(self):
+        for name in ('token.env.css', 'x.env.js', '.env.js', 'prod.env.mjs', 'password.ENV.js.map'):
+            with self.subTest(name=name):
+                target, ruling, entry = self.ruled_folder()
+                child = self.accept_ruled_file(target, ruling, name, b'')
+                try:
+                    self.assert_refused(entry, f'environment file ({name})')
+                finally:
+                    child.unlink()
+
+    def test_ruled_folder_rechecks_nested_files_at_removal(self):
+        target, _, entry = self.ruled_folder()
+        assets = target / 'assets'
+        child = assets / 'app.js'
+        replacement = self.base / 'replacement'
+        replacement.write_text('original')
+        for change, action in (('replace', lambda: replacement.replace(child)),
+                               ('edit', lambda: child.write_text('changed')),
+                               ('add', lambda: (assets / 'extra.js').touch())):
+            with self.subTest(change=change):
+                assets.mkdir(parents=True, exist_ok=True)
+                child.write_text('original')
+                applied = self.apply_with([entry], patches=[self.unused_hook(2, action)])
+                self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+                self.assertIn('tree changed right before deletion', applied.stderr)
+                self.assertTrue(child.is_file())
 
     def test_ruled_folder_refuses_stale_acceptance(self):
         target, ruling, entry = self.ruled_folder()
@@ -1402,6 +2061,20 @@ class GuardedRemoveTests(unittest.TestCase):
         _, _, entry = self.eval_run_fixture()
         self.repo_git('commit', '--allow-empty', '-m', 'unpublished fixture')
         self.assert_refused(entry, 'HEAD is not reachable from origin/main')
+
+    def test_ignored_eval_run_refusals_name_their_own_kind(self):
+        target, _, entry = self.eval_run_fixture()
+        child = target / 'result.txt'
+        with self.subTest('at apply'):
+            patch = self.unused_hook(2, lambda: child.write_text('changed after the preview\n'))
+            result = self.apply_with([entry], patches=[patch])
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('ignored-eval-run: tree changed right before deletion', result.stderr)
+            self.assertNotIn('worktree-scratch', result.stderr)
+        with self.subTest('at preview'):
+            (self.repo / '.git').write_text('synthetic')
+            result = self.assert_refused(entry, 'ignored-eval-run: expected a readable linked worktree .git file')
+            self.assertNotIn('worktree-scratch', result.stdout)
 
     def test_ignored_eval_run_requires_absolute_regular_ruling(self):
         target, ruling, entry = self.eval_run_fixture()
@@ -1744,6 +2417,70 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_scratch_refused(
             cache, "ignored path is not an allowed cache directory ('scratch/__pycache__')")
 
+    def bytecode_file(self, name='fixture.cpython-314.pyc', folder='__pycache__'):
+        file = self.scratch / 'scripts' / folder / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b'synthetic bytecode')
+        return file
+
+    def test_scratch_one_bytecode_file_is_removed_alone(self):
+        for number, parent in enumerate(('checkouts', '.t3/worktrees/project', '.t3/worktrees/Gits/t3-fixture')):
+            with self.subTest(parent=parent):
+                home = self.home / f'case{number}'
+                home.mkdir()
+                with mock.patch.object(self, 'home', home):
+                    self.scratch_worktree(parent=parent, home=home)
+                    target, sibling = self.bytecode_file(), self.bytecode_file('keep.pyc')
+                    code, output, _ = self.scratch_preview(target)
+                    self.assertEqual(code, 0, output)
+                    self.assertIn('one bytecode file in an ignored __pycache__', output)
+                    result = self.apply_with([self.entry(target, 'worktree-scratch')])
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertFalse(target.exists())
+                    self.assertTrue(sibling.is_file())
+
+    def test_scratch_other_ignored_files_still_refuse(self):
+        self.t3_scratch_worktree()
+        self.bytecode_file()
+        (self.main_checkout / '.git/info').mkdir(exist_ok=True)
+        # plain/ is ignored as a folder, so Git names the folder and only its name can refuse the file in it.
+        (self.main_checkout / '.git/info/exclude').write_text('*.pyc\nplain/\n')
+        for name, folder in (('fixture.txt', '__pycache__'), ('fixture.PYC', '__pycache__'),
+                             ('fixture.pyc', '__pycache__/deeper'), ('fixture.pyc', 'plain')):
+            with self.subTest(name=name, folder=folder):
+                self.assert_scratch_refused(self.bytecode_file(name, folder),
+                                            'ignored path is not an allowed cache directory')
+        folder = self.scratch / 'scripts/__pycache__/folder.pyc'
+        folder.mkdir()
+        (folder / 'file').touch()
+        with self.subTest('a folder named .pyc'):
+            self.assert_scratch_refused(folder, 'ignored path is not an allowed cache directory')
+
+    def test_scratch_bytecode_file_must_be_ignored_untracked_and_single(self):
+        self.t3_scratch_worktree()
+        target = self.bytecode_file()
+        relative = str(target.relative_to(self.repo))
+        with self.subTest('a second hard link'):
+            alias = self.scratch / 'alias'
+            os.link(target, alias)
+            self.assert_scratch_refused(target, 'link count must be one')
+            alias.unlink()
+        with self.subTest('a symlink'):
+            link = target.with_name('link.pyc')
+            link.symlink_to(target.name)
+            self.assert_scratch_refused(link, 'path is a symlink')
+        with self.subTest('a key inside'):
+            holder = self.bytecode_file('holder.pyc')
+            holder.write_bytes(b'-----BEGIN ' + b'PRIVATE KEY-----')
+            self.assert_scratch_refused(holder, 'contains PEM private key')
+        with self.subTest('staged'):
+            self.repo_git('add', '-f', relative)
+            self.assert_scratch_refused(target, 'contains a tracked or staged path')
+            self.repo_git('rm', '--cached', relative)
+        with self.subTest('only the file pattern is ignored, not the folder'):
+            (self.repo / '.gitignore').write_text('*.pyc\n')
+            self.assert_scratch_refused(target, 'ignored path is not an allowed cache directory')
+
     def test_scratch_rechecks_ignored_entries_after_preview(self):
         self.t3_scratch_worktree()
         (self.scratch / 'extra').touch()
@@ -1871,6 +2608,120 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assert_scratch_refused(nested.parent, 'contains Git metadata')
         code, output, _ = self.scratch_preview(self.scratch)
         self.assertEqual(code, 0, output)
+
+    def nested_t3_worktree(self, home=None):
+        """T3's newer layout: ~/.t3/worktrees/<project>/<t3-id>/<repo>."""
+        self.scratch_worktree(parent='.t3/worktrees/Gits/t3-fixture', home=home)
+
+    def add_worktree(self, path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.repo_git('-C', str(self.main_checkout), 'worktree', 'add', '--detach', str(path), 'HEAD')
+        (path / 'note').write_text('synthetic scratch')
+        return path / 'note'
+
+    def test_t3_nested_layout_previews_and_removes(self):
+        self.nested_t3_worktree(home=self.home)
+        (self.scratch / 'other').write_text('synthetic scratch')
+        for path in (self.scratch / 'note', self.scratch):
+            with self.subTest(path=path.name):
+                result = self.apply_with([self.entry(path, 'worktree-scratch')])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertFalse(path.exists())
+        self.assertEqual((self.repo / 'tracked').read_text(), 'tracked')
+
+    def test_t3_nested_layout_rechecks_which_checkout_holds_the_target(self):
+        self.nested_t3_worktree(home=self.home)
+        fake = self.repo.parent / '.git'
+        self.assert_scratch_apply_refuses_after_change(self.scratch, lambda: fake.write_text('synthetic'))
+        self.assertEqual((self.scratch / 'note').read_text(), 'synthetic scratch')
+
+    def test_t3_nested_layout_refuses_its_own_levels(self):
+        self.nested_t3_worktree()
+        self.assert_scratch_refused(self.repo, 'path is a Git repository root')
+        for path in (self.repo.parent, self.repo.parent.parent):
+            with self.subTest(path=path.name):
+                self.assert_scratch_refused(path, 'path is inside protected root ~/.t3')
+
+    def test_t3_nested_layout_plain_folders_belong_to_no_checkout(self):
+        self.nested_t3_worktree()
+        missing = 'expected a readable linked worktree .git file'
+        for name in ('t3-fixture/plain', 't3-other', 't3-other/linked'):
+            with self.subTest(name=name):
+                folder = self.repo.parent.parent / name
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / 'note').touch()
+                self.assert_scratch_refused(folder / 'note', missing)
+
+    def test_t3_layout_has_a_depth_limit(self):
+        self.t3_scratch_worktree()
+        root = self.scratch_home / '.t3/worktrees'
+        deep = self.add_worktree(root / 'a/b/c/deep')
+        self.assert_scratch_refused(deep, 'expected a readable linked worktree .git file')
+        shallow = self.add_worktree(root / 'shallow')
+        (shallow.parent / 'folder').mkdir()
+        file = shallow.parent / 'folder/note'
+        file.touch()
+        self.assert_scratch_refused(file, 'a checkout directly in ~/.t3/worktrees')
+
+    def test_t3_worktree_inside_a_worktree_is_not_judged_by_either(self):
+        for number, make in enumerate((self.t3_scratch_worktree, self.nested_t3_worktree)):
+            with self.subTest(make.__name__):
+                home = self.home / f'case{number}'
+                home.mkdir()
+                make(home=home)
+                # Both are registered and both commits are published: only the folder decides whose file this is.
+                inner = self.add_worktree(self.repo / 'inner')
+                self.assert_scratch_refused(inner, 'target belongs to a nested Git checkout')
+                code, output, _ = self.scratch_preview(self.scratch)
+                self.assertEqual(code, 0, output)
+
+    def test_t3_nested_layout_refuses_fake_git_entries(self):
+        self.nested_t3_worktree()
+        level = self.repo.parent / '.git'
+        pointer = (self.repo / '.git').read_bytes()
+        missing = 'expected a readable linked worktree .git file'
+        for label, make, why in (
+                ('text', lambda: level.write_text('synthetic'), missing),
+                ('a copied pointer', lambda: level.write_bytes(pointer), 'backlink does not match'),
+                ('a symlink', lambda: level.symlink_to(self.repo / '.git'), missing),
+                ('a broken symlink', lambda: level.symlink_to('gone'), missing)):
+            with self.subTest('at the id level: ' + label):
+                make()
+                self.assert_scratch_refused(self.scratch, why)
+                level.unlink()
+        with self.subTest('at the id level: a folder'):
+            level.mkdir()
+            self.assert_scratch_refused(self.scratch, missing)
+            level.rmdir()
+        with self.subTest('at the checkout itself'):
+            (self.repo / '.git').write_text('synthetic')
+            self.assert_scratch_refused(self.scratch, missing)
+
+    def test_t3_nested_layout_refuses_an_unreadable_level(self):
+        self.nested_t3_worktree()
+        for level in (self.repo.parent.parent, self.repo.parent, self.repo):
+            with self.subTest(level=level.name):
+                level.chmod(0)
+                try:
+                    self.assert_scratch_refused(self.scratch, 'filesystem error: PermissionError')
+                    # The path walk refuses first. The checkout lookup must not pass over the level either.
+                    with self.assertRaisesRegex(self.module.Refused, 'cannot read a .git entry'):
+                        self.module.t3_scratch_checkout(self.scratch_home, self.scratch.relative_to(self.scratch_home))
+                finally:
+                    level.chmod(0o755)
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+
+    def test_t3_nested_layout_refuses_a_symlinked_level(self):
+        self.nested_t3_worktree()
+        ids = self.repo.parent.parent
+        (ids / 't3-alias').symlink_to(self.repo.parent, target_is_directory=True)
+        (ids / 't3-real').mkdir()
+        (ids / 't3-real/linked').symlink_to(self.repo, target_is_directory=True)
+        for name in ('t3-alias', 't3-real'):
+            with self.subTest(name=name):
+                self.assert_scratch_refused(ids / name / 'linked/scratch/note',
+                                            'path is a symlink or is reached through one')
 
     def test_t3_scratch_rechecks_registration_after_preview(self):
         self.t3_scratch_worktree()
@@ -4626,7 +5477,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             ('missing reason', dict(self.entry(target), reason=''), "'reason'"),
             ('wrong build name', self.entry(self.home / 'proj/src', 'build-output'), 'not in scripts/lib'),
             ('cache not listed', self.entry(self.home / 'Library/Caches/Other', 'cache'), 'closed cache list'),
-            ('missing path', self.entry(self.home / 'proj/dist'), 'does not exist'),
+            ('missing path', self.entry(self.home / 'proj/gone/dist'), 'does not exist'),
         ]
         for label, entry, needle in cases:
             with self.subTest(label):
@@ -4656,7 +5507,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         ]
         for index, (label, rel, needle) in enumerate(cases):
             with self.subTest(label):
-                target = self.build_output(f'c{index}/node_modules')
+                target = self.build_output(f'c{index}/dist')
                 path = target / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 if rel.endswith('/.git'):
@@ -4678,7 +5529,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.run_tool([self.entry(parent), self.entry(child)])
         self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
         self.assertIn('nests inside another entry', result.stdout)
-        other = self.build_output()
+        other = self.build_output('other/dist')
         result = self.run_tool([self.entry(other), self.entry(other)])
         self.assertIn('duplicate entry', result.stdout)
 
@@ -4828,7 +5679,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(self.receipts()[-1]['verdict'], 'REFUSED')
 
     def test_change_before_delete_stops_at_first_failure(self):
-        first, second = self.build_output('a/node_modules'), self.build_output('b/node_modules')
+        first, second = self.build_output('a/dist'), self.build_output('b/dist')
         manifest = [self.entry(first), self.entry(second)]
         # lsof call 3 is entry 1's final busy check in apply (1 and 2 ran at apply start).
         tamper = self.unused_hook(3, lambda: (first / 'late.js').write_text('written right before deletion'))
@@ -4877,12 +5728,12 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
         def swap():
             (self.home / 'proj').rename(self.home / 'proj-moved')
-            (self.home / 'proj/node_modules').mkdir(parents=True)
-            (self.home / 'proj/node_modules/unpreviewed.db').write_text('irreplaceable fixture')
+            (self.home / 'proj/dist').mkdir(parents=True)
+            (self.home / 'proj/dist/unpreviewed.db').write_text('irreplaceable fixture')
         applied = self.apply_with([self.entry(target)], patches=[self.unused_hook(2, swap)])
         self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
-        self.assertTrue((self.home / 'proj-moved/node_modules/pkg.js').exists())
+        self.assertTrue((self.home / 'proj/dist/unpreviewed.db').exists())
+        self.assertTrue((self.home / 'proj-moved/dist/pkg.js').exists())
 
     def test_root_swapped_after_the_final_check_touches_only_the_checked_tree(self):
         # Injected at the very boundary: after confirm_root, before the first unlink.
@@ -4909,13 +5760,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         def confirm_then_swap(bound):
             real(bound)
             (self.home / 'proj').rename(self.home / 'proj-moved')
-            (self.home / 'proj/node_modules').mkdir(parents=True)
-            (self.home / 'proj/node_modules/unpreviewed.db').write_text('irreplaceable fixture')
+            (self.home / 'proj/dist').mkdir(parents=True)
+            (self.home / 'proj/dist/unpreviewed.db').write_text('irreplaceable fixture')
         patch = mock.patch.object(self.module, 'confirm_root', confirm_then_swap)
         applied = self.apply_with([self.entry(target)], patches=[patch])
         self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
-        self.assertTrue((self.home / 'proj/node_modules/unpreviewed.db').exists())
-        self.assertFalse((self.home / 'proj-moved/node_modules').exists(), 'the checked inode is the one removed')
+        self.assertTrue((self.home / 'proj/dist/unpreviewed.db').exists())
+        self.assertFalse((self.home / 'proj-moved/dist').exists(), 'the checked inode is the one removed')
 
     # ------------------------------------------------------------ child-level binding (post-round-2)
     def after_final_check(self, action):
@@ -5091,7 +5942,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
     def test_preview_from_a_different_script_is_refused(self):
         for index, other in enumerate(('0' * 64, None)):
             with self.subTest(script_sha256=other):
-                target = self.build_output(f'proj{index}/node_modules')
+                target = self.build_output(f'proj{index}/dist')
                 manifest = [self.entry(target)]
                 preview_id = self.preview_id(self.run_tool(manifest))
                 applied = self.run_tool(manifest, '--apply', '--preview',
@@ -5161,7 +6012,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_refused_entries_are_skipped_on_apply_and_exit_1(self):
         good = self.build_output()
-        bad = self.build_output('other/node_modules')
+        bad = self.build_output('other/dist')
         (bad / 'db.sqlite').write_text('x')
         manifest = [self.entry(good), self.entry(bad)]
         preview = self.preview_id(self.run_tool(manifest))
@@ -6059,10 +6910,808 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         nested.mkdir(parents=True)
         self.assert_refused(self.entry(nested), 'not a folder directly inside .build.noindex')
 
+    # A Swift build named each compiled file after its source, VoiceBarNotchGlyphTokenTests.swift, and seven real build
+    # folders were refused for the word. The shapes below are the real ones; every byte is invented.
+    PRODUCTS = 'out/Intermediates.noindex/VoiceBar.build/Debug/VoiceBarUITests-p.build/Objects-normal/arm64'
+    SWIFT_ENDINGS = ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps')
+
+    def compiled_folder(self, sources=('GlyphTokenTests.swift',), products=None):
+        """A Swift Build folder in the .build.noindex of a checkout that tracks sources, holding products (all five
+        files of GlyphTokenTests.swift unless given) in the compiler's own folder."""
+        folder = self.swiftpm_folder('swift', 'swiftbuild')
+        repo = self.noindex_repo()
+        for source in sources:
+            self.put_tree(repo, {f'flow-bar/Tests/{source}': 'code'})
+            self.fixture_git('-C', repo, 'add', f'flow-bar/Tests/{source}')
+        if products is None:
+            products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
+        return self.put_tree(folder, dict.fromkeys(products, 'product'))
+
+    def test_compiler_products_of_a_tracked_source_go(self):
+        release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
+        cases = [
+            ('the real case', {}),
+            ('a release build for Intel', {'products': [f'{release}/GlyphTokenTests.o']}),
+            ('a C source', {'sources': ('id_token.c',),
+                            'products': [f'{self.PRODUCTS}/id_token{end}' for end in ('.d', '.dia', '.o', '.o.scan')]}),
+            ('a backup and a database word', {'sources': ('CloudBackup.swift', 'Store.sqlite.swift'),
+                                              'products': [f'{self.PRODUCTS}/CloudBackup.o',
+                                                           f'{self.PRODUCTS}/Store.sqlite.o']}),
+        ]
+        for index, (label, options) in enumerate(cases):
+            with self.subTest(label):
+                self.new_home(f'compiled{index}')
+                folder = self.compiled_folder(**options)
+                applied = self.apply_with([self.entry(folder)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(folder.exists())
+                self.assertTrue((self.noindex_repo() / 'flow-bar/Tests').is_dir(), 'the sources must stay')
+
+    def test_compiler_product_twins_refuse(self):
+        at, name = self.PRODUCTS, 'GlyphTokenTests'
+        cases = [
+            # The same name anywhere the compiler does not write it.
+            ('beside the folder', f'out/Products/Debug/{name}.o', None),
+            ('deeper', f'{at}/copied/{name}.o', None),
+            ('another first folder', at.replace('out/', 'plugins/', 1) + f'/{name}.o', None),
+            ('another configuration', at.replace('/Debug/', '/Mine/') + f'/{name}.o', None),
+            ('a project folder without .build', at.replace('VoiceBar.build', 'VoiceBar') + f'/{name}.o', None),
+            ('a target folder without .build',at.replace('-p.build', '-p') + f'/{name}.o', None),
+            ('another architecture', at.replace('arm64', 'notes') + f'/{name}.o', None),
+            # A name no tracked source has, and a wrong ending.
+            ('no such source', f'{at}/OtherTokenTests.o', None),
+            ('another case', f'{at}/glyphTokenTests.o', None),
+            ('a longer name', f'{at}/{name}-2.o', None),
+            ('an unknown ending', f'{at}/{name}.json', None),
+            ('no ending', f'{at}/{name}', None),
+            ('the ending of another language', f'{at}/{name}.o.scan', None),
+            ('a copied key file', f'{at}/{name}.pem', None),
+            ('a tracked file that is not source', f'{at}/api-token.o', ('api-token.json',)),
+            # Names no proof clears, even with a tracked source.
+            ('an environment file', f'{at}/.env.o', ('.env.swift',)),
+            ('a key name', f'{at}/id_rsa.o', ('id_rsa.swift',)),
+        ]
+        for index, (label, rel, sources) in enumerate(cases):
+            with self.subTest(label):
+                self.new_home(f'twin{index}')
+                folder = self.compiled_folder(sources=(f'{name}.swift', *(sources or ())), products=[rel])
+                self.assert_refused(self.entry(folder), f'contains secret ({rel})')
+
+    def unfinished_merge(self):
+        """GlyphTokenTests.swift as an unresolved conflict: a regular file in the merge base (stage 1), a link on our
+        side (stage 2) and in the checkout, and no stage 0."""
+        repo, source = self.noindex_repo(), 'flow-bar/Tests/GlyphTokenTests.swift'
+
+        def git(*args, text=None):
+            return subprocess.run(['git', '-C', str(repo), *args], check=True, capture_output=True, text=True, input=text,
+                                  env=self.module.git_env()).stdout
+        base = git('hash-object', '-w', source).strip()
+        ours = git('hash-object', '-w', '--stdin', text='Other.swift').strip()
+        git('rm', '-q', '--cached', source)
+        (repo / source).unlink()
+        os.symlink('Other.swift', repo / source)
+        git('update-index', '--index-info', text=f'100644 {base} 1\t{source}\n120000 {ours} 2\t{source}\n')
+        self.assertEqual([row.split()[::2] for row in git('ls-files', '--stage', source).splitlines()],
+                         [['100644', '1'], ['120000', '2']])
+
+    def test_compiler_product_must_be_a_file_with_a_source_git_tracks(self):
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        certificate = 'out/Products/Debug/cacert.pem'
+
+        def link(folder, repo):
+            (folder / product).unlink()
+            os.symlink('GlyphTokenTests.d', folder / product)
+
+        def directory(folder, repo):
+            (folder / product).unlink()
+            (folder / product).mkdir()
+
+        def untracked(folder, repo):
+            self.fixture_git('-C', repo, 'rm', '-q', '--cached', 'flow-bar/Tests/GlyphTokenTests.swift')
+
+        def tracked_link(folder, repo):
+            source = repo / 'flow-bar/Tests/GlyphTokenTests.swift'
+            source.unlink()
+            os.symlink('Other.swift', source)
+            self.fixture_git('-C', repo, 'add', source)
+
+        def model(folder, repo):
+            (folder / self.PRODUCTS / 'GlyphTokenTests.onnx').write_bytes(b'model')
+
+        def session(folder, repo):
+            self.put_tree(folder, {'out/sessions/rollout.jsonl': '{}'})
+
+        def credential(folder, repo):
+            (folder / product).write_bytes(b'\0' + self.KEY_PEM)
+
+        def conflict(folder, repo):
+            self.unfinished_merge()
+
+        def cleared_by_another_rule(folder, repo):  # certificates alone pass in a .build, never here
+            self.put_tree(folder, {certificate: self.pem(self.certificate_der())})
+
+        cases = [
+            (conflict, f'contains secret ({product})'),
+            (cleared_by_another_rule, f'contains secret ({certificate})'),
+            (link, f'contains secret ({product})'), (directory, f'contains secret ({product})'),
+            (untracked, f'contains secret ({product})'), (tracked_link, f'contains secret ({product})'),
+            (model, f'contains model ({self.PRODUCTS}/GlyphTokenTests.onnx)'),
+            (session, 'contains session history (out/sessions/rollout.jsonl)'),
+            (credential, f'contains PEM private key ({product})'),
+        ]
+        for change, needle in cases:
+            with self.subTest(change.__name__):
+                self.new_home(change.__name__)
+                folder = self.compiled_folder(products=[product])
+                entry = self.entry(folder)
+                self.eligible(entry)
+                change(folder, self.noindex_repo())
+                self.assert_refused(entry, needle)
+
+    def test_compiler_product_in_a_plain_build_still_refuses(self):
+        # A plain .build has no exception for the build database beside these files either: it keeps its own rules.
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+        folder = self.compiled_folder(products=[product])
+        (folder / 'out/Intermediates.noindex/XCBuildData/build.db').unlink()
+        shutil.rmtree(folder / 'out/v5')
+        self.eligible(self.entry(folder))
+        plain = folder.rename(self.noindex_repo() / 'flow-bar/.build')
+        self.assert_refused(self.entry(plain), f'contains secret ({product})')
+
+    def test_compiler_product_refuses_when_git_cannot_say(self):
+        real = self.module.ask_git
+
+        def failing(folder, *args, **options):
+            if '--stage' in args:
+                raise self.module.Refused('git ls-files failed or warned (exit 128)')
+            return real(folder, *args, **options)
+        folder = self.compiled_folder()
+        result = self.run_tool([self.entry(folder)], patches=[mock.patch.object(self.module, 'ask_git', failing)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        self.assertIn('git ls-files failed or warned (exit 128), asked because', result.stdout)
+
+    def test_compiler_product_is_checked_again_at_apply(self):
+        source = 'flow-bar/Tests/GlyphTokenTests.swift'
+        product = f'{self.PRODUCTS}/GlyphTokenTests.o'
+
+        def untrack():
+            self.fixture_git('-C', self.noindex_repo(), 'rm', '-q', '--cached', source)
+
+        def rewrite():
+            path = self.noindex_repo() / '.build.noindex/swift' / product
+            before = path.stat()
+            path.write_text('PRODUCT')  # same size, and the time stamp is put back
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        for change, late in ((untrack, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (self.unfinished_merge, 'Git no longer tracks the source file of GlyphTokenTests.d'),
+                             (rewrite, f'{product} is not the entry that was checked')):
+            with self.subTest(change.__name__):
+                self.new_home(f'again-{change.__name__}')
+                folder = self.compiled_folder()
+                manifest = [self.entry(folder)]
+                preview = self.run_tool(manifest)
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                change()
+                applied = self.run_tool(manifest, '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+                self.assertIn('nothing removed', applied.stderr)
+                self.assertTrue((folder / product).exists())
+            with self.subTest(change.__name__, late=True):  # after apply's own first pass, right before the removal
+                self.new_home(f'late-{change.__name__}')
+                folder = self.compiled_folder()
+                self.assert_kept(self.entry(folder), self.during_removal(self.module, 'unused', 1, change), late)
+                self.assertTrue((folder / product).exists())
+
     def test_noindex_name_stays_off_the_shared_trim_list(self):
         # trim-builds and worktree-archive read this list; worktree-archive's strict close would drop a listed
         # .build.noindex whole, evidence included. The remover keeps its own rule (docs/guarded-remove.md).
         self.assertNotIn('.build.noindex', self.module.BUILD_OUTPUT_NAMES)
+
+    # ------------------------------------------------------------ names judged by place (build-output, cache)
+    # Owner ruling, 23 Dec 2026: one file named like a secret refused ~60 approved folders. Each row below is a real
+    # refusal's shape with invented bytes; each twin must still refuse. All fixtures are synthetic.
+    KEY_PEM = b'-----BEGIN ' + b'RSA PRIVATE' + b' KEY-----\nMIIBfixture\n-----END ' + b'RSA PRIVATE' + b' KEY-----\n'
+    TOKEN = b'gh' + b'p_' + b'fixture0123456789abcdef'
+
+    @staticmethod
+    def der(tag, body):
+        size = len(body)
+        head = bytes([size]) if size < 0x80 else bytes([0x80 | 2]) + size.to_bytes(2, 'big')
+        return bytes([tag]) + head + body
+
+    def pem(self, der, label=b'CERTIFICATE'):
+        text = base64.b64encode(der)
+        lines = b'\n'.join(text[i:i + 64] for i in range(0, len(text), 64))
+        return b'-----BEGIN ' + label + b'-----\n' + lines + b'\n-----END ' + label + b'-----\n'
+
+    def certificate_der(self):
+        algorithm = self.der(0x30, self.der(0x06, b'\x2a\x86\x48\xce\x3d\x04\x03\x02'))
+        tbs = self.der(0x30, self.der(0xa0, self.der(0x02, b'\x02')) + self.der(0x02, b'\x01') + algorithm
+                       + self.der(0x30, b'') + self.der(0x30, b'') + self.der(0x30, b'') + self.der(0x30, b''))
+        return self.der(0x30, tbs + algorithm + self.der(0x03, b'\x00' + b'\x11' * 70))
+
+    def key_der(self):
+        """PKCS#8's shape: SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING }."""
+        return self.der(0x30, self.der(0x02, b'\x00') + self.der(0x30, self.der(0x06, b'\x2b\x65\x70'))
+                        + self.der(0x04, b'\x22' * 34))
+
+    def put_tree(self, root, files):
+        for rel, data in files.items():
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data if isinstance(data, bytes) else data.encode())
+        return root
+
+    def js_checkout(self, rel, name='node_modules', ignore=True, manifest='package.json'):
+        """A Git checkout at home/rel that ignores name, with a manifest beside it; returns home/rel/name."""
+        repo = self.home / rel
+        repo.mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env=self.module.git_env())
+        if ignore:
+            (repo / '.gitignore').write_text(f'{name}/\n')
+        if manifest:
+            (repo / manifest).write_text('{}')
+        (repo / name).mkdir()
+        return repo / name
+
+    def eligible(self, entry):
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        return result
+
+    def node_modules_row(self, rel='review'):
+        modules = self.js_checkout(rel)
+        return self.put_tree(modules, {
+            '@ai-sdk/gateway/package.json': '{}',
+            '@ai-sdk/gateway/src/redact-gateway-request-credentials.ts': 'export const redact = (h) => h;\n',
+            '@modelcontextprotocol/sdk/package.json': '{}',
+            '@modelcontextprotocol/sdk/dist/cjs/examples/client/simpleClientCredentials.d.ts': 'export {};\n',
+            '@alcalzone/ansi-tokenize/package.json': '{}',
+            '@alcalzone/ansi-tokenize/build/index.js': 'module.exports = 1;\n',
+            '.bun/@better-auth+core@1.4.0/node_modules/@better-auth/core/package.json': '{}',
+            '.bun/@better-auth+core@1.4.0/node_modules/@better-auth/core/dist/oauth2/basic-credentials.d.mts':
+                'export {};\n',
+            '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/package.json': '{}',
+            '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js': 'module.exports = /x/;\n',
+            'css-tree/package.json': '{}',
+            'css-tree/lib/tokenizer/index.js': 'export const tokenize = 1;\n',
+            'css-tree/lib/tokenizer/README.md': '# tokenizer\n',
+            '.pnpm/@radix-ui+react-one-time-password-field@0.2.1/node_modules/@radix-ui/'
+            'react-one-time-password-field/package.json': '{}',
+            '.pnpm/@babel+code-frame@7.29.7/node_modules/@babel/code-frame/package.json': '{}',
+            'next/package.json': '{}',
+            'next/dist/compiled/jsonwebtoken/package.json': '{}',
+            'next/dist/compiled/jsonwebtoken/LICENSE': 'MIT\n',
+        })
+
+    def node_modules_with_links(self, rel='review'):
+        modules = self.node_modules_row(rel)
+        os.symlink('../../js-tokens@4.0.0/node_modules/js-tokens',
+                   modules / '.pnpm/@babel+code-frame@7.29.7/node_modules/js-tokens')
+        return modules
+
+    def test_names_node_modules_in_an_ignored_checkout_pass(self):
+        self.eligible(self.entry(self.node_modules_with_links()))
+
+    def test_names_node_modules_twins_still_refuse(self):
+        cases = [
+            ('key in a cleared source file', '@ai-sdk/gateway/src/redact-gateway-request-credentials.ts',
+             self.KEY_PEM, 'contains PEM private key (@ai-sdk/gateway/src/redact-gateway-request-credentials.ts)'),
+            ('provider token in a cleared declaration', '@modelcontextprotocol/sdk/dist/x/token.d.ts', self.TOKEN,
+             'contains provider token (@modelcontextprotocol/sdk/dist/x/token.d.ts)'),
+            ('token.json in a package', '@ai-sdk/gateway/token.json', '{}', 'contains secret (@ai-sdk/gateway/token.json)'),
+            ('credentials.yml in a package', 'css-tree/credentials.yml', 'a: 1', 'contains secret (css-tree/credentials.yml)'),
+            ('a word name with no ending', 'css-tree/bin/get-token', '#!/bin/sh', 'contains secret (css-tree/bin/get-token)'),
+            ('.env.local in a package', 'css-tree/.env.local', 'A=1', 'contains secret (css-tree/.env.local)'),
+            ('.env.ts never exempt', 'css-tree/.env.ts', 'export {}', 'contains secret (css-tree/.env.ts)'),
+            ('a never-exempt key name with a code ending', 'css-tree/lib/id_rsa.js', 'x',
+             'contains secret (css-tree/lib/id_rsa.js)'),
+            ('a source file outside any package', 'token.js', 'x', 'contains secret (token.js)'),
+            ('a data file in a cleared inner folder', 'css-tree/lib/tokenizer/vocab.json', '{}',
+             'contains secret (css-tree/lib/tokenizer): a folder named like a secret'),
+            ('a package-slot folder without package.json', 'js-tokens/index.js', 'x', 'contains secret (js-tokens)'),
+            ('a scope holding a stray file', '@tokenizer/config', 'x', 'contains secret (@tokenizer)'),
+            ('a pnpm entry holding more than node_modules', '.pnpm/js-tokens@4.0.0/notes.txt', 'x',
+             'contains secret (.pnpm/js-tokens@4.0.0)'),
+            ('a vendored folder named like a secret without package.json', 'next/dist/compiled/secrets/config', 'x',
+             'contains secret (next/dist/compiled/secrets): a folder named like a secret'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.node_modules_with_links(f'twin{index}')
+                self.put_tree(modules, {rel: data})
+                result = self.assert_refused(self.entry(modules), needle)
+                self.assertNotIn('fixture0123456789', result.stdout, 'credential bytes leaked')
+        with self.subTest('a link named like a secret outside a package slot'):
+            modules = self.node_modules_with_links('twin-link')
+            os.symlink('index.js', modules / 'css-tree/lib/token-link')
+            self.assert_refused(self.entry(modules), 'contains secret (css-tree/lib/token-link)')
+
+    def test_names_backup_and_id_names_pass_in_packages(self):
+        # Owner ruling, 23 Dec 2026 (addition): *backup* and id_* package files come back with an install too.
+        site = 'lib/python3.12/site-packages'
+        rows = [
+            ('lucide cloud-backup.js', lambda: self.put_tree(self.js_checkout('lucide'), {
+                'lucide-react/package.json': '{}', 'lucide-react/dist/esm/icons/cloud-backup.js': 'export default 1;\n'})),
+            ("better-sqlite3's backup.js", lambda: self.put_tree(self.js_checkout('sqlite'), {
+                'better-sqlite3/package.json': '{}',
+                'better-sqlite3/lib/methods/backup.js': 'module.exports = function backup() {};\n'})),
+            ("google's id_token.py", lambda: self.put_tree(self.home / 'py-id/.venv', {
+                f'{site}/google_auth-2.0.dist-info/RECORD': '',
+                f'{site}/google/oauth2/id_token.py': 'def verify_token(): ...\n'})),
+            ("faker's id_ID locale folder", lambda: self.put_tree(self.home / 'py-faker/.venv', {
+                f'{site}/Faker-30.0.dist-info/RECORD': '', f'{site}/faker/__init__.py': '',
+                f'{site}/faker/providers/address/id_ID/__init__.py': 'class Provider: ...\n'})),
+            ('the BackupCore.h index record', lambda: self.put_tree(self.home / 'swift-backup/.build', {
+                'index-build/arm64-apple-macosx/debug/index/store/v5/records/YY/BackupCore.h-VID7AQKAB8YY':
+                    b'\x00IDXR'})),
+        ]
+        for label, make in rows:
+            with self.subTest(label):
+                self.eligible(self.entry(make()))
+
+    def test_names_backup_and_id_twins_still_refuse(self):
+        cases = [
+            ('id_rsa', 'better-sqlite3/id_rsa', 'contains secret (better-sqlite3/id_rsa)'),
+            ('id_ed25519', 'better-sqlite3/keys/id_ed25519', 'contains secret (better-sqlite3/keys/id_ed25519)'),
+            ('backup.db', 'better-sqlite3/backup.db', 'contains database (better-sqlite3/backup.db)'),
+            ('backup.sql', 'better-sqlite3/backup.sql', 'contains backup (better-sqlite3/backup.sql)'),
+            ('x.backup', 'better-sqlite3/x.backup', 'contains backup (better-sqlite3/x.backup)'),
+            ('backup.tar.gz', 'better-sqlite3/backup.tar.gz', 'contains backup (better-sqlite3/backup.tar.gz)'),
+            ('a Backup folder in a package', 'better-sqlite3/lib/Backup/index.js', 'contains backup (better-sqlite3/lib/Backup)'),
+            ('a backups folder in a package', 'better-sqlite3/backups/index.js', 'contains backup (better-sqlite3/backups)'),
+            ('a backup source outside any package', 'backup.js', 'contains backup (backup.js)'),
+            ('an id_ source outside any package', 'id_token.py', 'contains secret (id_token.py)'),
+            ('a key in a cleared backup source', 'better-sqlite3/lib/methods/backup.js', 'contains PEM private key'),
+        ]
+        for index, (label, rel, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.put_tree(self.node_modules_row(f'backup-twin{index}'), {
+                    'better-sqlite3/package.json': '{}', 'better-sqlite3/lib/methods/backup.js': 'module.exports = 1;\n'})
+                data = self.KEY_PEM if 'PEM' in needle else b'x'
+                self.put_tree(modules, {rel: data})
+                self.assert_refused(self.entry(modules), needle)
+        with self.subTest('an id_ name in a venv outside site-packages'):
+            venv = self.put_tree(self.home / 'py-twin/.venv', {'bin/id_tool.py': 'x'})
+            self.assert_refused(self.entry(venv), 'contains secret (bin/id_tool.py)')
+
+    def test_names_apply_removes_a_proven_node_modules(self):
+        modules = self.node_modules_with_links('apply')
+        applied = self.apply_with([self.entry(modules)])
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(modules.exists())
+        self.assertTrue((modules.parent / 'package.json').exists())
+
+    def test_names_apply_refuses_a_cleared_file_rewritten_in_place(self):
+        # The scan read the file clean; a same-size rewrite with the mtime put back keeps the stat-only tree
+        # identity. Apply must still stop: the cleared file is bound by its unlink key (ctime) from the scan.
+        modules = self.node_modules_with_links('race')
+        victim = modules / 'css-tree/lib/tokenizer/index.js'
+        victim.write_bytes(b'export const tokenize = 1;\n'.ljust(256, b' '))
+        before = victim.stat()
+
+        def rewrite():
+            with open(victim, 'r+b') as handle:
+                handle.write(self.KEY_PEM.ljust(256, b'A'))
+            os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        applied = self.apply_with([self.entry(modules)], patches=[self.unused_hook(2, rewrite)])
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertTrue(victim.exists(), 'a file rewritten after its scan was removed')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
+    def test_names_node_modules_must_prove_its_checkout(self):
+        def outside():
+            return self.put_tree(self.home / 'loose/node_modules', {'left-pad/package.json': '{}'})
+
+        def outside_next():
+            return self.put_tree(self.home / 'site/.next', {'BUILD_ID': 'x'})
+
+        def tracked():
+            modules = self.node_modules_row('tracked')
+            subprocess.run(['git', '-C', str(modules.parent), 'add', '-f', 'node_modules/css-tree/package.json'],
+                           check=True, env=self.module.git_env())
+            return modules
+
+        cases = [
+            ('outside any checkout', outside, 'node_modules is outside any Git checkout'),
+            ('a tracked file inside', tracked, 'Git tracks files in this node_modules'),
+            ('not ignored, with files', lambda: self.put_tree(self.js_checkout('open', ignore=False), {'a/package.json': '{}'}),
+             'this node_modules holds files Git does not ignore'),
+            ('not ignored, empty', lambda: self.js_checkout('empty', ignore=False), 'Git does not ignore this node_modules'),
+            ('nothing beside it', lambda: self.js_checkout('bare', manifest=None),
+             'nothing beside this node_modules says how to make it again'),
+            ('.next outside any checkout', outside_next, '.next is outside any Git checkout'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make(), checkout=make not in (outside, outside_next)), needle)
+        self.eligible(self.entry(self.js_checkout('locked', manifest='bun.lock')))
+
+    def test_names_next_chunks_pass_and_twins_refuse(self):
+        chunk = 'dev/server/chunks/node_modules_@vercel_oidc_dist_token_1o4m7ms78h_w1.js'
+        self.eligible(self.entry(self.put_tree(self.js_checkout('web', '.next'), {chunk: 'export {}', chunk + '.map': '{}'})))
+        cases = [
+            ('key in a chunk', chunk, self.KEY_PEM, 'contains PEM private key'),
+            ('token.json in server', 'server/token.json', '{}', 'contains secret (server/token.json)'),
+            ('a page outside chunks', 'server/app/token.js', 'x', 'contains secret (server/app/token.js)'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.js_checkout(f'web{index}', '.next'), {rel: data})), needle)
+
+    def venv_row(self, rel='py/.venv'):
+        site = 'lib/python3.12/site-packages'
+        return self.put_tree(self.home / rel, {
+            f'{site}/certifi-2026.1.1.dist-info/RECORD': 'certifi/cacert.pem,,\n',
+            f'{site}/certifi/__init__.py': '',
+            f'{site}/certifi/cacert.pem': b'# Issuer: CN=Fixture Root\n' + self.pem(self.certificate_der()) * 2,
+            f'{site}/tokenizers/__init__.py': '',
+            f'{site}/tokenizers/tokenizers.pyi': 'class Tokenizer: ...\n',
+        })
+
+    def test_names_venv_certificates_pass_and_twins_refuse(self):
+        self.eligible(self.entry(self.venv_row()))
+        pem = 'lib/python3.12/site-packages/certifi/cacert.pem'
+        cases = [
+            ('a private key named cacert.pem', self.KEY_PEM),
+            ('a certificate and a private key', self.pem(self.certificate_der()) + self.KEY_PEM),
+            ('a key shape under a CERTIFICATE label', self.pem(self.key_der())),
+            ('a public key, not a certificate', self.pem(self.certificate_der(), b'PUBLIC KEY')),
+            ('no certificate at all', b'# empty\n'),
+        ]
+        for index, (label, data) in enumerate(cases):
+            with self.subTest(label):
+                venv = self.venv_row(f'py{index}/.venv')
+                (venv / pem).write_bytes(data)
+                self.assert_refused(self.entry(venv), f'({pem})')
+
+    def swiftpm_build_row(self, rel):
+        record = 'arm64-apple-macosx/debug/index/store/v5/records/5A/NSURLCredential.h-19L78X3TZKB5A'
+        return self.put_tree(self.home / rel, {record: b'\x00IDXR' + b'NSURLCredential' * 4,
+                                          'arm64-apple-macosx/debug/index/store/v5/units/main.o-1Q2W3E4R5T6Y': b'\x00'})
+
+    def test_names_swiftpm_index_records_pass_and_twins_refuse(self):
+        self.eligible(self.entry(self.swiftpm_build_row('app/.build')))
+        self.eligible(self.entry(self.swiftpm_build_row('app/Packages/Core/.build')))
+        records = 'arm64-apple-macosx/debug/index/store/v5/records'
+        cases = [
+            ('a key inside a record', f'{records}/5A/LASecret.h-OR63I80WKQ5A', self.KEY_PEM, 'contains PEM private key'),
+            ('a record in the wrong bucket', f'{records}/QQ/NSURLCredential.h-19L78X3TZKB5A', b'x', 'contains secret'),
+            ('a record without a hash', f'{records}/5A/NSURLCredential.h', b'x', 'contains secret'),
+            ('token.json beside the index', 'arm64-apple-macosx/debug/token.json', b'{}', 'contains secret'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                build = self.swiftpm_build_row(f'app{index}/.build')
+                self.put_tree(build, {rel: data})
+                self.assert_refused(self.entry(build), needle)
+
+    def homebrew_row(self):
+        crates = 'cargo_cache/registry/src/index.crates.io-1949cf8c6b5b557f'
+        return self.put_tree(self.home / 'Library/Caches/Homebrew', {
+            f'{crates}/cc-1.11.3/Cargo.toml': '[package]\n',
+            f'{crates}/cc-1.11.3/src/parallel/job_token.rs': 'pub struct JobToken;\n',
+            f'{crates}/windows-sys-0.61.2/Cargo.toml': '[package]\n',
+            f'{crates}/windows-sys-0.61.2/src/Windows/Win32/Security/Credentials/mod.rs': 'pub mod x {}\n',
+        })
+
+    def test_names_homebrew_crates_pass_and_twins_refuse(self):
+        cache = self.homebrew_row()
+        self.eligible(self.entry(cache, 'cache'))
+        crates = 'cargo_cache/registry/src/index.crates.io-1949cf8c6b5b557f'
+        cases = [
+            ('a key in a crate source', f'{crates}/cc-1.11.3/src/token_key.rs', self.KEY_PEM,
+             'contains PEM private key'),
+            ('a crate without Cargo.toml', f'{crates}/loose-0.1.0/src/token.rs', 'x',
+             f'contains secret ({crates}/loose-0.1.0/src/token.rs)'),
+            ('a word file outside the registry', 'downloads/token.rs', 'x', 'contains secret (downloads/token.rs)'),
+        ]
+        for label, rel, data, needle in cases:
+            with self.subTest(label):
+                path = self.put_tree(cache, {rel: data}) / rel
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                path.unlink()
+
+    def test_names_homebrew_backup_of_links_refuses_with_advice(self):
+        cache = self.homebrew_row()
+        (cache / 'Backup').mkdir()
+        os.symlink('../downloads/x.tar.gz', cache / 'Backup' / 'x')
+        result = self.assert_refused(self.entry(cache, 'cache'), 'contains backup (Backup)')
+        self.assertIn('have the owner remove that one folder by hand', result.stdout)
+
+    def test_names_bun_cache_passes_and_twins_refuse(self):
+        cache = self.put_tree(self.home / '.bun/install/cache', {
+            '.bunx-501/typescript@latest/node_modules/typescript/package.json': '{}',
+            '.bunx-501/typescript@latest/node_modules/typescript/enums/tokenFlags.d.ts': 'export {};\n',
+            'gtoken@8.0.0@@@1/package.json': '{}',
+            'gtoken@8.0.0@@@1/build/index.js': 'module.exports = 1;\n',
+            '@alcalzone/ansi-tokenize@0.1.3@@@1/package.json': '{}',
+            '@alcalzone/ansi-tokenize@0.1.3@@@1/build/tokenize.js.map': '{}',
+        })
+        (cache / '@alcalzone/ansi-tokenize').mkdir()
+        os.symlink('../ansi-tokenize@0.1.3@@@1', cache / '@alcalzone/ansi-tokenize/0.1.3@@@1')
+        self.eligible(self.entry(cache, 'cache'))
+        cases = [
+            ('a version folder holding a file', '@alcalzone/ansi-tokenize/notes', 'x',
+             'contains secret (@alcalzone/ansi-tokenize)'),
+            ('tokens.json in a package', 'gtoken@8.0.0@@@1/tokens.json', '{}', 'contains secret (gtoken@8.0.0@@@1/tokens.json)'),
+            ('a package folder without package.json', 'secret-thing@1.0.0@@@1/index.js', 'x',
+             'contains secret (secret-thing@1.0.0@@@1)'),
+        ]
+        for label, rel, data, needle in cases:
+            with self.subTest(label):
+                path = self.put_tree(cache, {rel: data}) / rel
+                self.assert_refused(self.entry(cache, 'cache'), needle)
+                path.unlink()
+                if path.parent.name.endswith('@@@1') and not any(path.parent.iterdir()):
+                    path.parent.rmdir()
+
+    def test_names_swiftpm_cache_own_manifest_index_passes(self):
+        cache = self.put_tree(self.home / 'Library/Caches/org.swift.swiftpm', {
+            'manifests/manifest.db': b'SQLite format 3\x00', 'manifests/manifest.db-wal': b'',
+            'manifests/ManifestLoading/x.json': '{}'})
+        self.eligible(self.entry(cache, 'cache'))
+        for rel in ('manifests/other.db', 'repositories/manifest.db', 'manifest.db'):
+            with self.subTest(rel):
+                path = self.put_tree(cache, {rel: b'SQLite format 3\x00'}) / rel
+                self.assert_refused(self.entry(cache, 'cache'), f'contains database ({rel})')
+                path.unlink()
+
+    # Review round 1 (fixes). Each case below passed on the round-1 head.
+    def test_names_certificate_files_hold_certificates_alone(self):
+        site = 'lib/python3.12/site-packages'
+        cert = self.pem(self.certificate_der())
+        not_a_certificate = bytes.fromhex('3009300302010130000300')  # SEQ{SEQ{INT}, SEQ, BIT STRING}: no tbs fields
+        # The outer shape right (an algorithm OID, a signature), but the tbsCertificate holds a serial alone.
+        hollow = self.der(0x30, self.der(0x30, self.der(0x02, b'\x01'))
+                          + self.der(0x30, self.der(0x06, b'\x2a\x86\x48\xce\x3d\x04\x03\x02')) + self.der(0x03, b'\x00\x11'))
+        armor = b'---- BEGIN SSH2 ENCRYPTED ' + b'PRIVATE KEY ----\nAAAAfixture\n---- END SSH2 ENCRYPTED ' + b'PRIVATE KEY ----\n'
+        lower = b'-----BEGIN ' + b'private key-----\nMIIBfixture\n-----END ' + b'private key-----\n'
+        passing = [
+            ('a .crt bundle', 'certifi/cacert.crt', b'# Issuer: CN=Fixture\n\n' + cert + cert),
+            ('a DER .cer', 'certifi/root.cer', self.certificate_der()),
+        ]
+        for index, (label, rel, data) in enumerate(passing):
+            with self.subTest(label):
+                self.eligible(self.entry(self.put_tree(self.venv_row(f'cert-ok{index}/.venv'), {f'{site}/{rel}': data})))
+        cases = [
+            ('a block that is no certificate', 'certifi/cacert.pem', cert + self.pem(not_a_certificate),
+             'holds a block that does not decode to a certificate'),
+            ('a block with a hollow tbsCertificate', 'certifi/cacert.pem', self.pem(hollow),
+             'holds a block that does not decode to a certificate'),
+            ('a DER .cer that is no certificate', 'certifi/root.cer', not_a_certificate,
+             'is neither PEM certificate blocks nor one DER certificate'),
+            ('text between blocks', 'certifi/cacert.pem', cert + b'notes: rotate yearly\n' + cert,
+             'holds text outside the certificate blocks that is not a # comment line'),
+            ('an SSH2 four-dash key armor', 'certifi/cacert.pem', cert + armor, 'names a private key'),
+            ('a lower-case key armor', 'certifi/cacert.pem', cert + lower, 'names a private key'),
+            ('a commented armor with no END', 'certifi/cacert.pem', cert + b'# -----BEGIN PGP MESSAGE-----\n',
+             'holds an unterminated PEM block or PEM armor outside a block'),
+            ('a key in a .crt', 'certifi/cacert.crt', self.KEY_PEM, 'contains PEM private key'),
+            ('a key beside a certificate in a .cer', 'certifi/root.cer', cert + self.KEY_PEM, 'contains PEM private key'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                venv = self.put_tree(self.venv_row(f'cert{index}/.venv'), {f'{site}/{rel}': data})
+                result = self.assert_refused(self.entry(venv), f'({site}/{rel})')
+                self.assertIn(needle, result.stdout)
+
+    def test_names_every_file_below_a_word_package_folder_is_scanned(self):
+        cases = [
+            ('a key in index.js of a pnpm entry', '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js', self.KEY_PEM,
+             'contains PEM private key (.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js)'),
+            ('a token in a scoped package', '@alcalzone/ansi-tokenize/build/index.js', self.TOKEN,
+             'contains provider token (@alcalzone/ansi-tokenize/build/index.js)'),
+            ('a key in a data file', '@alcalzone/ansi-tokenize/build/data.json', self.KEY_PEM, 'contains PEM private key'),
+        ]
+        for index, (label, rel, data, needle) in enumerate(cases):
+            with self.subTest(label):
+                modules = self.put_tree(self.node_modules_with_links(f'below{index}'), {rel: data})
+                self.assert_refused(self.entry(modules), needle)
+        modules = self.node_modules_with_links('below-bound')
+        out = {}
+        with self.module.check_path(modules, self.home) as bound:
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+        for rel in ('.pnpm/js-tokens@4.0.0/node_modules/js-tokens/index.js', '@alcalzone/ansi-tokenize/build/index.js',
+                    '.pnpm/js-tokens@4.0.0/node_modules/js-tokens/package.json'):
+            self.assertIn(rel, out['proofs'], 'a file below a cleared folder is not bound')
+
+    def test_names_preview_binds_the_cleared_bytes(self):
+        # A clean edit that keeps the size, with the time stamp put back, keeps the stat-only tree identity.
+        modules = self.node_modules_with_links('bytes')
+        victim = modules / 'css-tree/lib/tokenizer/index.js'
+        victim.write_bytes(b"export const note = 'only edit';\n")
+        entry = self.entry(modules)
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        before = victim.stat()
+        with open(victim, 'r+b') as handle:
+            handle.write(b"export const note = 'different';\n")
+        os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertIn('tree or verdict changed since preview', applied.stdout + applied.stderr)
+        self.assertTrue(victim.exists(), 'a cleared file with other bytes than the preview read was removed')
+
+    def test_names_cleared_files_know_more_token_shapes(self):
+        tokens = [b'sk' + b'_live_' + b'fixture0123456789AB', b'rk' + b'_live_' + b'fixture0123456789AB',
+                  b'np' + b'm_' + b'fixture0123456789abcdefghijklmnopqrs', b'h' + b'f_' + b'fixture0123456789abcdefghijklmn']
+        for index, token in enumerate(tokens):
+            with self.subTest(token[:3]):
+                modules = self.put_tree(self.node_modules_with_links(f'shape{index}'),
+                                        {'css-tree/lib/tokenizer/index.js': b'const k = "' + token + b'";\n'})
+                result = self.assert_refused(self.entry(modules), 'contains provider token (css-tree/lib/tokenizer/index.js)')
+                self.assertNotIn('fixture0123456789', result.stdout, 'credential bytes leaked')
+                self.assertIsNone(self.module.credential_hit(token), 'the other kinds keep their own scan')
+        with self.subTest('a token across a read boundary'):
+            modules = self.node_modules_with_links('shape-edge')
+            edge = self.module.SCAN_CHUNK - 6
+            self.put_tree(modules, {'css-tree/lib/tokenizer/index.js': b'/' * edge + b' ' + tokens[2] + b'\n'})
+            self.assert_refused(self.entry(modules), 'contains provider token')
+
+    def test_names_index_records_and_chunks_need_their_real_places(self):
+        cases = [
+            ('a units folder outside an index store', 'ir/dist', 'notes/v5/units/passwords.txt-ABCDEFGH'),
+            ('an index store outside a .build', 'ir2/dist', 'index/store/v5/units/password.h-ABCDEFGH'),
+            ('a records bucket outside an index store', 'ir3/.build', 'arm64/debug/notes/v5/records/GH/password.h-ABCDEFGH'),
+            ('a units folder in a .build outside an index store', 'ir4/.build', 'arm64/debug/notes/v5/units/password.h-ABCDEFGH'),
+            ('chunks of a .next inside another folder', 'nc/dist', '.next/chunks/secret-notes.md'),
+        ]
+        for label, root, rel in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.home / root, {rel: b'x'})), f'contains secret ({rel})')
+        self.eligible(self.entry(self.put_tree(self.home / 'ir-ok/.build', {
+            'debug/index/store/v7/units/password.h-ABCDEFGH': b'\x00'})))
+
+    def test_names_cleared_files_must_be_untracked(self):
+        def tracked(rel, name, files, add):
+            folder = self.put_tree(self.js_checkout(rel, name), files)
+            subprocess.run(['git', '-C', str(folder.parent), 'add', '-f', f'{name}/{add}'], check=True,
+                           env=self.module.git_env())
+            return folder
+        site = 'lib/python3.12/site-packages'
+        cases = [
+            ('a dist', lambda: tracked('trk-dist', 'dist', {'node_modules/foo/package.json': '{}',
+                                                            'node_modules/foo/token.js': 'x'}, 'node_modules/foo/token.js'),
+             'Git tracks files in this dist'),
+            ('a .venv', lambda: tracked('trk-venv', '.venv', {f'{site}/google_auth-2.0.dist-info/RECORD': '',
+                                                              f'{site}/google/oauth2/id_token.py': 'x'},
+                                        f'{site}/google/oauth2/id_token.py'),
+             'Git tracks files in this .venv'),
+        ]
+        for label, make, needle in cases:
+            with self.subTest(label):
+                self.assert_refused(self.entry(make()), needle)
+        with self.subTest('a cache'):
+            cache = self.put_tree(self.js_checkout('.npm', '_cacache'), {
+                'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})
+            self.eligible(self.entry(cache, 'cache'))
+            self.fixture_git('-C', cache.parent, 'add', '-f', '_cacache/node_modules/foo/token.js')
+            self.assert_refused(self.entry(cache, 'cache'),
+                                'Git tracks node_modules/foo/token.js, which only the name rules would clear')
+        self.eligible(self.entry(self.put_tree(self.js_checkout('trk-ok', 'dist'), {
+            'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})))
+
+    def test_names_hard_links_in_the_tree_are_bound_together(self):
+        # Two names of one inode, one cleared and scanned, one plain: apply must finish, in either order.
+        for label, plain, cleared in (('plain name first', 'a/index.js', 'b/lib/token.js'),
+                                      ('cleared name first', 'b/index.js', 'a/lib/token.js')):
+            with self.subTest(label):
+                modules = self.put_tree(self.js_checkout(f'link-{label[:5]}'), {
+                    'a/package.json': '{}', 'b/package.json': '{}', plain: 'module.exports = 1;\n'})
+                (modules / cleared).parent.mkdir(parents=True, exist_ok=True)
+                os.link(modules / plain, modules / cleared)
+                applied = self.apply_with([self.entry(modules)])
+                self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertFalse(modules.exists(), 'apply stopped half way')
+        with self.subTest('a link into a store outside the tree'):
+            store = self.put_tree(self.home / 'store', {'files/ab': 'module.exports = 2;\n'})
+            modules = self.put_tree(self.js_checkout('link-store'), {'a/package.json': '{}'})
+            os.link(store / 'files/ab', modules / 'a/token.js')
+            applied = self.apply_with([self.entry(modules)])
+            self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertFalse(modules.exists())
+            self.assertTrue((store / 'files/ab').exists())
+
+    def test_names_package_root_must_be_inside_the_walk(self):
+        # A dist inside a package: the package.json above the walk proves nothing, and the dist's own does not
+        # make it a package.
+        dist = self.put_tree(self.home / 'proj/node_modules/foo', {'package.json': '{}'}) / 'dist'
+        self.put_tree(dist, {'package.json': '{}', 'token.js': 'x'})
+        self.assert_refused(self.entry(dist), 'contains secret (token.js)')
+
+    # Review round 2 (fixes). Each case below passed on the round-2 head.
+    def test_names_swiftpm_cache_own_index_is_read_and_bound(self):
+        # The exact-path exception ends where every cleared file does: scan, digest, unlink binding.
+        for rel in ('manifests/manifest.db', 'manifests/manifest.db-wal', 'manifests/manifest.db-shm'):
+            with self.subTest(rel):
+                cache = self.home / 'Library/Caches/org.swift.swiftpm'
+                shutil.rmtree(cache, ignore_errors=True)
+                victim = self.put_tree(cache, {rel: b'SQLite format 3\x00' + b'only edit'}) / rel
+                entry = self.entry(cache, 'cache')
+                preview = self.run_tool([entry])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+                before = victim.stat()
+                with open(victim, 'r+b') as handle:
+                    handle.seek(-9, os.SEEK_END)
+                    handle.write(b'different')
+                os.utime(victim, ns=(before.st_atime_ns, before.st_mtime_ns))
+                applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+                self.assertIn('tree or verdict changed since preview', applied.stdout + applied.stderr)
+                self.assertTrue(victim.exists(), 'an index with other bytes than the preview read was removed')
+        with self.subTest('a key in the index'):
+            cache = self.home / 'Library/Caches/org.swift.swiftpm'
+            shutil.rmtree(cache, ignore_errors=True)
+            self.put_tree(cache, {'manifests/manifest.db': b'SQLite format 3\x00' + self.KEY_PEM})
+            self.assert_refused(self.entry(cache, 'cache'), 'contains PEM private key (manifests/manifest.db)')
+
+    def test_names_links_below_a_cleared_folder_are_checked(self):
+        def package(rel, pkg, name='dist'):
+            dist = self.put_tree(self.js_checkout(rel, name), {
+                f'node_modules/{pkg}/package.json': '{}', f'node_modules/{pkg}/index.js': 'module.exports = 1;\n'})
+            os.symlink('index.js', dist / f'node_modules/{pkg}/current')
+            return dist
+
+        for index, pkg in enumerate(('js-tokens', '@alcalzone/ansi-tokenize')):
+            with self.subTest(f'a modified tracked link in {pkg}'):
+                self.new_home(f'link-trk{index}')
+                cache = package('.npm', pkg, '_cacache')
+                self.fixture_git('-C', cache.parent, 'add', '-f', f'_cacache/node_modules/{pkg}/current')
+                (cache / f'node_modules/{pkg}/current').unlink()
+                os.symlink('package.json', cache / f'node_modules/{pkg}/current')
+                self.assert_refused(self.entry(cache, 'cache'), f'Git tracks node_modules/{pkg}/current')
+        with self.subTest('a retargeted untracked link changes the preview digest'):
+            dist = package('link-untracked', 'js-tokens')
+            link = dist / 'node_modules/js-tokens/current'
+
+            def digest():
+                out = {}
+                with self.module.check_path(dist, self.home) as bound:
+                    self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+                return out.get('digest')
+            first = digest()
+            link.unlink()
+            os.symlink('package.json', link)
+            self.assertNotEqual(digest(), first, 'a link target is not bound in the preview digest')
+        with self.subTest('apply stops on a retargeted untracked link'):
+            dist = package('link-apply', 'js-tokens')
+            entry = self.entry(dist)
+            preview = self.run_tool([entry])
+            self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+            link = dist / 'node_modules/js-tokens/current'
+            link.unlink()
+            os.symlink('package.json', link)
+            applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+            self.assertNotEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+            self.assertTrue(dist.exists())
+
+    def test_names_bun_and_scope_shapes_count_only_in_their_slots(self):
+        cases = [
+            ('a word @scope folder in a dist', {'@secret-plans/mine/package.json': '{}', '@secret-plans/mine/plan.md': 'x'},
+             'contains secret (@secret-plans)'),
+            ('a bun-shaped word folder in a dist', {'secret-notes@1@@@1/package.json': '{}',
+                                                    'secret-notes@1@@@1/plan.md': 'x'},
+             'contains secret (secret-notes@1@@@1)'),
+            ('a word file in a bun-shaped folder in a dist', {'left@1@@@1/package.json': '{}', 'left@1@@@1/token.js': 'x'},
+             'contains secret (left@1@@@1/token.js)'),
+        ]
+        for index, (label, files, needle) in enumerate(cases):
+            with self.subTest(label):
+                self.assert_refused(self.entry(self.put_tree(self.home / f'shape{index}/dist', files)), needle)
+        with self.subTest('a word folder of bun version links in a dist'):
+            dist = self.put_tree(self.home / 'shape-links/dist', {'keep/package.json': '{}'})
+            (dist / 'secret-x').mkdir()
+            os.symlink('../keep', dist / 'secret-x/1.0.0@@@1')
+            self.assert_refused(self.entry(dist), 'contains secret (secret-x)')
+
+    def test_names_rules_stay_off_other_kinds(self):
+        # The same package tree, judged as another kind's content, keeps the word patterns.
+        modules = self.node_modules_row('other-kind')
+        with self.module.check_path(modules, self.home) as bound:
+            with self.assertRaisesRegex(self.module.Refused, r'contains secret'):
+                self.module.inspect_tree(bound, self.home, None, name_rules='retired-checkout')
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output')
 
 
 GH_STUB = r'''

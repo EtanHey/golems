@@ -20,7 +20,7 @@ ls -la "$SKILL_PATH"
 
 Check:
 - [ ] `SKILL.md` exists
-- [ ] `evals/evals.json` exists for active skills
+- [ ] `node scripts/ci/check-skill-evals.mjs --skill YOUR_SKILL_NAME` passes (without `--skill` it excuses known short skills)
 - [ ] `scripts/` exists when the skill has `execute:` frontmatter
 - [ ] `workflows/`, `references/`, and adapters are referenced from `SKILL.md`
       when present
@@ -28,7 +28,7 @@ Check:
 ## 2. SKILL.md Frontmatter
 
 ```bash
-head -20 "$SKILL_PATH/SKILL.md"
+head -20 <skill-path>/SKILL.md   # name the skill folder literally; the guards refuse a file known only at run time
 ```
 
 Check:
@@ -65,8 +65,9 @@ looks correct in review on either seat. See [create-skill.md](create-skill.md)
 For shell-backed skills:
 
 ```bash
-find "$SKILL_PATH/scripts" -type f -name '*.sh' -maxdepth 1 -print -exec head -5 {} \;
-shellcheck "$SKILL_PATH"/scripts/*.sh
+ls <skill-path>/scripts/*.sh
+head -5 <skill-path>/scripts/<name>.sh   # each script listed above, named literally
+shellcheck <skill-path>/scripts/*.sh
 ```
 
 Check:
@@ -156,7 +157,7 @@ even without the flag.
 
 ```bash
 rg -n "/OLD_SKILL|OLD_SKILL" skills/golem-powers --glob 'SKILL.md'
-rg -n "workflows/|references/|adapters/" "$SKILL_PATH/SKILL.md"
+rg -n "workflows/|references/|adapters/" <skill-path>/SKILL.md
 ```
 
 Check:

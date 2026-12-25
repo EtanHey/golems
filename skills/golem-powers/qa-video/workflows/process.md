@@ -4,6 +4,8 @@ Before media work, route named model/subagent requests through [SKILL.md](../SKI
 
 **qa** keeps the dense action pipeline below. **debrief / review / gems** normally uses TRANSCRIPT-FIRST: ≤12 transcript questions/claims/numbers/referenced-slide moments, at least a start and midpoint frame per cue window (containing transcript segment plus preceding three; use all available at the start), ≤24 initial stills total. Count frames and reader waves within the same budget; check decoded PTS inside each window and refine or mark NOT DETERMINED. No blanket 30s coverage and no scene sweep unless narration references visuals. Default debrief budget is max(600, 24 × video minutes) seconds wall-clock; explicit --budget-seconds overrides it. Preserve/read debrief.md whenever transcript.srt exists, including BUDGET_EXCEEDED/PARTIAL; missing visual reads stay NOT DETERMINED. For these modes use `scripts/debrief.py VIDEO --workdir FRESH_DIR --mode debrief` through run-step.sh. By default debrief.py calls no helper: it extracts the targeted stills, writes frames.tsv and exits `STILLS_READY` so the judge hands the stills to its gatherers (it never reads them to plan); do not use --presort in any mode; hand off attachments through T3. Then read the full SRT, debrief.md and the gatherer text, and spot-check ≤2 stills behind each visual claim you keep, for the final synthesis. Skip QA phases 3–5. Never infer visual coverage for unsampled parts of the video. The judge writes root progress.txt at every phase and gatherer text lands in visual/; on delay questions read progress.txt. For manual qa steps, rewrite root progress.txt on every phase transition too.
 
+For debrief/review of an online source, first check [gems.md § Already recorded?](gems.md#already-recorded).
+
 For debrief/review/gems cues with small target text, follow the [Small-text crop rule](gems.md#small-text-crop-rule): read crops of both bracketed frames within the same deadline.
 
 For full-pass/full-coverage/rigorous/exhaustive asks, visual-reference/catalog goals, or a silent
@@ -24,7 +26,7 @@ command reference and troubleshooting notes.
 
 ## Execution Contract: Agent-Owned Iterative Loop
 
-Default pipeline: one `claude.judgment` judge, a delegate child of the requesting seat, for QA/debrief/review
+Default pipeline: one judge, a delegate child of the requesting seat, for QA/debrief/review
 (on the machine holding the recording; SKILL.md § Execution routing gives the exact calls), and
 `Agent(video-gems)` for gems. The judge is "the QA seat" and "you" below. It runs the packaged
 extraction scripts in its **own shell** (a script, not a read), then gathers: gatherers read every
@@ -147,8 +149,8 @@ Decision #2), then:
 ```bash
 SCRIPTS="<qa-video skill dir>/scripts"
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" "scene${SUFFIX}" -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-# Poll logs/scene${SUFFIX}.exit; require 0, then append its TSV:
-cat "$WORKDIR/logs/scene${SUFFIX}.log" >> "$WORKDIR/cues.tsv"
+# Poll logs/scene${SUFFIX}.exit; require 0, then append its TSV, naming the run folder and suffix literally:
+cat <workdir>/logs/scene<suffix>.log >> <workdir>/cues.tsv
 if [ "$WORKDIR" != "$MEDIADIR" ]; then cp "$WORKDIR/cues.tsv" "$MEDIADIR/cues.tsv"; fi
 python3 "$SCRIPTS/must-read.py" plan "$MEDIADIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$MEDIADIR"
@@ -215,9 +217,10 @@ carries from one window to the next. For each window (sheet), state from the gat
 at most 2 spot-check frames per reported finding. Append each finding to the text ledger as you go,
 so a stop loses no evidence; stop with honest partial coverage before the deadline.
 
-**Spot-check, then cite or label.** For each finding you report, Read at most 2 full-size frames (the
-cited before and after), one image per call, and log each with
-`scripts/inspected.sh "$MEDIADIR" <frame> 'spot: before' <finding-id>` (it accepts only frames recorded in
+**Spot-check, then cite or label.** For each finding you report, Read at most 2 images (the
+cited before and after), one image per call. Each is a full-size frame or a `crop.sh` crop of one; a crop
+counts as one of the two and finalize accepts it. Log each with
+`scripts/inspected.sh "$MEDIADIR" <frame or crop> 'spot: before' <finding-id>` (it accepts only frames recorded in
 that ledger). A disagreeing spot-check sends the window back to a gatherer; a second disagreement is NOT
 DETERMINED. **Too small to read:** cut a crop with `scripts/crop.sh <frame> <x> <y> <w> <h> <out>`
 (`<out>` must be `.png`) or re-densify, and gather the crop. **Measurements** (bar height/length/colour,

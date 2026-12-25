@@ -12,31 +12,32 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Service prefix mapping
-declare -A SERVICE_MAP=(
-    ["ANTHROPIC"]="anthropic"
-    ["OPENAI"]="openai"
-    ["SUPABASE"]="supabase"
-    ["DATABASE"]="db"
-    ["DB"]="db"
-    ["POSTGRES"]="db"
-    ["MYSQL"]="db"
-    ["MONGO"]="db"
-    ["MONGODB"]="db"
-    ["REDIS"]="redis"
-    ["STRIPE"]="stripe"
-    ["AWS"]="aws"
-    ["VERCEL"]="vercel"
-    ["GITHUB"]="github"
-    ["LINEAR"]="linear"
-    ["FIGMA"]="figma"
-    ["TWILIO"]="twilio"
-    ["SENDGRID"]="sendgrid"
-    ["SLACK"]="slack"
-    ["FIREBASE"]="firebase"
-    ["GOOGLE"]="google"
-    ["AZURE"]="azure"
-    ["CLOUDFLARE"]="cloudflare"
+# Service prefix mapping, PREFIX:service. A plain list, because macOS ships bash 3.2, which has no
+# associative arrays.
+SERVICE_MAP=(
+    "ANTHROPIC:anthropic"
+    "OPENAI:openai"
+    "SUPABASE:supabase"
+    "DATABASE:db"
+    "DB:db"
+    "POSTGRES:db"
+    "MYSQL:db"
+    "MONGO:db"
+    "MONGODB:db"
+    "REDIS:redis"
+    "STRIPE:stripe"
+    "AWS:aws"
+    "VERCEL:vercel"
+    "GITHUB:github"
+    "LINEAR:linear"
+    "FIGMA:figma"
+    "TWILIO:twilio"
+    "SENDGRID:sendgrid"
+    "SLACK:slack"
+    "FIREBASE:firebase"
+    "GOOGLE:google"
+    "AZURE:azure"
+    "CLOUDFLARE:cloudflare"
 )
 
 # Global variables (not project-specific)
@@ -129,21 +130,13 @@ fi
 # Detect service from key
 detect_service() {
     local key="$1"
-    local prefix
+    # Everything before the first underscore
+    local prefix="${key%%_*}"
+    local entry
 
-    # Extract prefix (everything before first underscore)
-    prefix="${key%%_*}"
-
-    # Check service map
-    if [[ -n "${SERVICE_MAP[$prefix]}" ]]; then
-        echo "${SERVICE_MAP[$prefix]}"
-        return
-    fi
-
-    # Check for multi-word prefixes
-    for svc_prefix in "${!SERVICE_MAP[@]}"; do
-        if [[ "$key" == "${svc_prefix}_"* ]]; then
-            echo "${SERVICE_MAP[$svc_prefix]}"
+    for entry in "${SERVICE_MAP[@]}"; do
+        if [[ "${entry%%:*}" == "$prefix" ]]; then
+            echo "${entry#*:}"
             return
         fi
     done
@@ -156,9 +149,12 @@ normalize_key() {
     local key="$1"
     local service="$2"
 
+    local entry prefix
+
     # Find the matching prefix
-    for prefix in "${!SERVICE_MAP[@]}"; do
-        if [[ "${SERVICE_MAP[$prefix]}" == "$service" && "$key" == "${prefix}_"* ]]; then
+    for entry in "${SERVICE_MAP[@]}"; do
+        prefix="${entry%%:*}"
+        if [[ "${entry#*:}" == "$service" && "$key" == "${prefix}_"* ]]; then
             echo "${key#${prefix}_}"
             return
         fi
@@ -227,7 +223,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         value="${value#\'}"
         value="${value%\'}"
 
-        ((total++))
+        total=$((total + 1))  # not ((total++)): from 0 that returns 1, and set -e exits
 
         # Determine scope and path
         if is_global_var "$key"; then
@@ -257,23 +253,23 @@ while IFS= read -r line || [[ -n "$line" ]]; do
                 if [[ "$confirm" =~ ^[Yy]$ ]]; then
                     if op item edit "$item_title" --vault "$VAULT" "password=$value" &>/dev/null; then
                         echo -e "  ${GREEN}Updated${NC}"
-                        ((updated++))
+                        updated=$((updated + 1))
                     else
                         echo -e "  ${RED}Failed to update${NC}"
-                        ((skipped++))
+                        skipped=$((skipped + 1))
                     fi
                 else
                     echo -e "  ${YELLOW}Skipped${NC}"
-                    ((skipped++))
+                    skipped=$((skipped + 1))
                 fi
             else
                 # Create new item
                 if op item create --category "Password" --title "$item_title" --vault "$VAULT" "password=$value" &>/dev/null; then
                     echo -e "${GREEN}CREATED:${NC} $item_title"
-                    ((migrated++))
+                    migrated=$((migrated + 1))
                 else
                     echo -e "${RED}FAILED:${NC} $item_title"
-                    ((skipped++))
+                    skipped=$((skipped + 1))
                 fi
             fi
 
@@ -302,6 +298,5 @@ else
     echo -e "Template created: ${GREEN}$TEMPLATE_FILE${NC}"
     echo ""
     echo "Usage:"
-    echo "  op inject -i $TEMPLATE_FILE -o .env"
-    echo "  op run --env-file=$TEMPLATE_FILE -- npm run dev"
+    printf '  op run --env-file %q -- npm run dev\n' "$TEMPLATE_FILE"
 fi

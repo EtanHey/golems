@@ -76,6 +76,10 @@ without evidence of a temp write.
 Temp hints (#226 r2): `mktemp`, `mkdtemp`, `tempfile`, `gettempdir`, `.tmpdir(` (Node
 `os.tmpdir()`), `DARWIN_USER_TEMP_DIR`, `TMPDIR*`, `$TMP`, `$TEMP`, `/tmp`, `/var/folders`.
 
+For a single redirect, the hook can resolve `mktemp` with a literal, slash-containing
+template in a durable directory, directly or through one assignment immediately
+before the write. With `-d`, the write may name a file inside the new directory.
+
 **Residual (documented, not closed):** the hint check is lexical. A command that builds
 a temp path without naming one (`P=$(printf '/t''mp')`, a base64-decoded path, a value
 read from a file or from another command's output) gets the advisory, not a refusal.
@@ -329,8 +333,9 @@ hashes or overrides an existing disabled-hooks setting. Review `/hooks` from
 **plain `codex` with no `--profile`** so trust persists in base config.toml.
 repoGolem's per-launch profile is deleted on exit, taking trust given there
 with it. `--apply` prints this instruction; `--status` reports wiring and
-base-config trust as missing/disabled/present-unverified, with nonzero status for
-missing/disabled trust. A stored hash needs native review; positional hook keys
+base-config trust as missing/disabled/outdated/present-unverified, with nonzero
+status for missing/disabled/outdated trust. `outdated` names the hooks whose
+stored hash no longer matches, which Codex skips; positional hook keys
 change when groups are reordered. Profile/CLI overrides and managed requirements
 can change effective enablement and are outside this base-config status check.
 

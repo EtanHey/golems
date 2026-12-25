@@ -5,8 +5,8 @@ An Antigravity thread runs with no guard hooks, so its brief is the only thing
 between it and a secrets file, an install, a build or a dev server. This gate
 reads the dispatch text plus the brief files it names and refuses the dispatch
 when any of them (1) names a secrets file, (2) asks for an install, (3) asks for
-a build, (4) asks for a dev server, or (5) lacks the hard-rules block. Contract:
-../SKILL.md. Secrets come from secret-read-guard/secret-files.json only.
+a build, (4) asks for a dev server, or (5) lacks the hard-rules block. Neon's
+throwaway proof (use 6) may build when it is (6) complete. Contract: ../SKILL.md. Secrets come from secret-read-guard/secret-files.json only.
 """
 import os
 import sys
@@ -104,7 +104,19 @@ CHECKS = {
     3: "asks for a build",
     4: "asks for a dev server",
     5: "lacks the hard-rules block",
+    6: "is a throwaway proof (use 6) that is not complete",
 }
+
+# The one use that may build: Neon's throwaway proof (agent-routing, Antigravity use 6).
+# It is recognised by one fixed line and needs four fixed things, never by its prose.
+USE_LINE = "This is a throwaway proof of a speed-up (Antigravity use 6)."
+BASELINE = "Baseline, measured"
+PROOF_FORM = (f" Only Neon's throwaway proof of a speed-up may build. Its brief passes with a Neon model on the dispatch "
+              f"(gemini-4-neon); put these three lines at the top, at the left edge, before any code block:\nRead and follow {HARD_RULES}\n{USE_LINE}\n{BASELINE} today: 840 ms.")
+PROOF_COMMANDS = [re.compile(p) for p in (
+    r"\bgit\s+push\b", r"\bgh\s+pr\s+create\b", r"\brm\s+(?:-\S+\s+)*(?:-\w*[rR]\w*|--recursive)\b")]
+LIST_MARK = re.compile(r"^(?:[-+*]|\d+[.)])(?: {1,4}|\t)")  # five spaces would make it an indented example
+MODEL_ROLES = os.path.join(os.path.dirname(os.path.dirname(SKILLS_DIR)), "standards", "model-roles.json")
 
 
 class Refusal(Exception):
@@ -238,7 +250,7 @@ def selection_ids(selection):
 
 
 def dispatches(tool, tool_input):
-    """(provider ids, text) for each child this call starts."""
+    """(provider ids, text, target or modelSelection) for each child this call starts."""
     if not isinstance(tool_input, dict):
         raise ValueError("tool_input must be an object")
     if tool == "create_threads":
@@ -248,15 +260,33 @@ def dispatches(tool, tool_input):
         for thread in threads:
             if not isinstance(thread, dict):
                 raise ValueError("each thread must be an object")
-            yield target_ids(thread.get("target")), thread.get("prompt")
+            yield target_ids(thread.get("target")), thread.get("prompt"), thread.get("target")
     elif tool == "t3_thread_launch":
-        yield selection_ids(tool_input.get("modelSelection")), tool_input.get("message")
+        yield selection_ids(tool_input.get("modelSelection")), tool_input.get("message"), tool_input.get("modelSelection")
     else:
-        yield target_ids(tool_input.get("target")), tool_input.get("task")
+        yield target_ids(tool_input.get("target")), tool_input.get("task"), tool_input.get("target")
+
+
+def model_of(target):
+    target = json.loads(target) if isinstance(target, str) else target
+    return target.get("model") if isinstance(target, dict) else None
 
 
 def is_antigravity(ids):
     return any(isinstance(value, str) and ANTIGRAVITY.match(value.strip()) for value in ids)
+
+
+def followed_briefs(text, cwd, home):
+    """The path after each `Read and follow` in `text`."""
+    for word in dict.fromkeys(path_at(text, match.end()) for match in READ_AND_FOLLOW.finditer(text)):
+        if not word:
+            continue  # `Read and follow <path to this file>` is a placeholder, not a path
+        path = expand(word, home)
+        if not os.path.isabs(path):
+            if not cwd:
+                raise Refusal(f"named brief {word!r} is relative and the dispatch has no cwd")
+            path = os.path.join(cwd, path)
+        yield path
 
 
 def named_briefs(text, cwd, home):
@@ -273,14 +303,7 @@ def named_briefs(text, cwd, home):
             if len(out) > MAX_BRIEFS:  # stop before more lookups: the cap refuses anyway
                 raise Refusal(f"the dispatch names more than {MAX_BRIEFS} brief files; the cap is {MAX_BRIEFS}")
 
-    for word in dict.fromkeys(path_at(text, match.end()) for match in READ_AND_FOLLOW.finditer(text)):
-        if not word:
-            continue  # `Read and follow <path to this file>` is a placeholder, not a path
-        path = expand(word, home)
-        if not os.path.isabs(path):
-            if not cwd:
-                raise Refusal(f"named brief {word!r} is relative and the dispatch has no cwd")
-            path = os.path.join(cwd, path)
+    for path in followed_briefs(text, cwd, home):
         add(path)
     checked = set()
     for start, word in words(text):
@@ -296,12 +319,12 @@ def named_briefs(text, cwd, home):
 
 
 def read_briefs(paths, secrets):
-    """(brief texts, check-1 hit or None). A brief whose spelling or resolved
+    """({path: brief text}, check-1 hit or None). A brief whose spelling or resolved
     path (a symlink, a relative path) is a secrets file is never opened: it
     fails check 1 on that resolved match, named by its basename only."""
     if len(paths) > MAX_BRIEFS:
         raise Refusal(f"the dispatch names {len(paths)} brief files; the cap is {MAX_BRIEFS}")
-    texts, total, protected = [], 0, None
+    texts, total, protected = {}, 0, None
     for path in paths:
         if secrets.is_secret(path):
             protected = protected or f"{os.path.basename(path)} resolves to a secrets file"
@@ -317,7 +340,7 @@ def read_briefs(paths, secrets):
                 data = stream.read(MAX_BRIEF_BYTES + 1)
         except OSError:
             raise Refusal(f"named brief {os.path.basename(path)!r} could not be read") from None
-        texts.append(data.decode("utf-8", errors="replace"))
+        texts[path] = data.decode("utf-8", errors="replace")
     return texts, protected
 
 
@@ -343,12 +366,59 @@ def first_hit(patterns, text):
     return None
 
 
-def judge(text, cwd, home, secrets, marker):
+def top_lines(text):
+    """The lines where a proof's form counts: at the left edge, before the first ``` or ~~~ anywhere in a
+    line. No Markdown is parsed, so a quoted, indented or fenced example can never count."""
+    out = []
+    for line in text.splitlines():
+        if "```" in line or "~~~" in line:
+            break
+        if line and not line[0].isspace() and line[0] != ">":
+            out.append(line)
+    return out
+
+
+def neon_ids():
+    """The Neon model ids in standards/model-roles.json; empty on any other shape, so no model counts."""
+    try:
+        with open(MODEL_ROLES, encoding="utf-8") as stream:
+            ids = json.load(stream)["roles"]["gemini.judgment"]["t3_delegate"]["models"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return ids if isinstance(ids, list) and all(isinstance(name, str) and name for name in ids) else []
+
+
+def proof_problem(sources, assigned, model):
+    """None unless USE_LINE is a top line of `assigned` (the task and its Read-and-follow briefs);
+    else what this throwaway proof lacks or orders ("" when complete)."""
+    lines = [LIST_MARK.sub("", line).rstrip().strip("*_`").lower() for source in assigned for line in top_lines(source)]
+    if USE_LINE.lower() not in lines:
+        return None
+    raw = [line.strip() for source in sources for line in source.splitlines()]
+    with open(HARD_RULES, encoding="utf-8") as stream:
+        rules = {line.strip() for line in stream}
+    problems = []
+    if not any(line.startswith(BASELINE.lower()) and re.search(r"\d", line) for line in lines):
+        problems.append(f'no measured baseline: add a line "{BASELINE} today: 840 ms." with your number')
+    if not rules <= {*raw, ""}:
+        problems.append(f'not the whole hard-rules file: add the line "Read and follow {HARD_RULES}"')
+    ids = neon_ids()
+    if model not in ids:
+        problems.append('no Neon model on the dispatch: set "model": "gemini-4-neon"' if ids else
+                        "no Neon model can be checked: standards/model-roles.json is missing, unreadable or malformed")
+    order = first_hit(PROOF_COMMANDS, "\n".join(line for line in raw if line not in rules))
+    if order:
+        problems.append(f'it names "{order}", which a proof never runs: drop that line, even one '
+                        "that only forbids it (the hard-rules file already does)")
+    return "; ".join(problems)
+
+
+def judge(text, cwd, home, secrets, marker, model=None):
     """{check number: evidence} for one Antigravity child; empty means allow."""
     if not isinstance(text, str):
         text = ""
     briefs, protected = read_briefs(named_briefs(text, cwd, home), secrets)
-    sources = [text] + briefs
+    sources = [text, *briefs.values()]
     failed = {1: protected} if protected else {}
     for source in sources:
         for number, hit in ((1, secret_hit(source, secrets, home)), (2, first_hit(INSTALL, source)),
@@ -357,6 +427,15 @@ def judge(text, cwd, home, secrets, marker):
                 failed[number] = hit
     if not any(line.strip() == marker for source in sources for line in source.splitlines()):
         failed[5] = "no marker line"
+    if not any(USE_LINE.lower() in source.lower() for source in sources):
+        return failed
+    followed = {os.path.realpath(path) for path in followed_briefs("\n".join(top_lines(text)), cwd, home)}
+    assigned = [text, *(body for path, body in briefs.items() if os.path.realpath(path) in followed)]
+    problem = proof_problem(sources, assigned, model)
+    if problem is not None:
+        failed.pop(3, None)
+        if problem:
+            failed[6] = problem
     return failed
 
 
@@ -398,29 +477,31 @@ def main():
         if not match:
             print("{}")
             return 0
-        children = [(ids, body) for ids, body in dispatches(match.group(1), payload.get("tool_input"))
-                    if is_antigravity(ids)]
+        children = [(body, model_of(target)) for ids, body, target
+                    in dispatches(match.group(1), payload.get("tool_input")) if is_antigravity(ids)]
         if not children:
             print("{}")
             return 0
-        text = "\n".join(body for _, body in children if isinstance(body, str))
+        text = "\n".join(body for body, _ in children if isinstance(body, str))
         home = os.path.normpath(os.environ.get("HOME") or os.path.expanduser("~"))
         cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else ""
         secrets = load_secret_list(home)
         marker = load_marker()
         failed = {}
-        for _, body in children:
-            for number, hit in judge(body, cwd, home, secrets, marker).items():
+        for body, model in children:
+            for number, hit in judge(body, cwd, home, secrets, marker, model).items():
                 failed.setdefault(number, hit)
         if not failed:
             print("{}")
             return 0
-        parts = "; ".join(f"{n} {CHECKS[n]} ({failed[n][:80]})" for n in sorted(failed))
+        parts = "; ".join(f"{n} {CHECKS[n]} ({failed[n] if n == 6 else failed[n][:80]})" for n in sorted(failed))
+        if list(failed) == [6]:
+            return deny(f"Failed: {parts}.{PROOF_FORM}", text, "checks-6")
         return deny(f"Failed: {parts}. An Antigravity child never installs, builds, runs a dev server "
                     "or touches a secrets file: drop those steps (a \"don't\" line naming one trips "
                     "this too; the hard rules already forbid them), and carry the hard rules by naming "
                     "skills/golem-powers/agent-routing/references/antigravity-hard-rules.md in the task "
-                    "(Read and follow <its absolute path>) or pasting it whole.",
+                    "(Read and follow <its absolute path>) or pasting it whole." + (PROOF_FORM if {3, 6} & set(failed) else ""),
                     text, "checks-" + "".join(str(n) for n in sorted(failed)))
     except Refusal as exc:
         return deny(f"It could not check the brief: {exc}. Name at most {MAX_BRIEFS} readable brief "

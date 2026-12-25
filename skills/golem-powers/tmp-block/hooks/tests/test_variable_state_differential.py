@@ -73,8 +73,12 @@ def compare_states(hook, tmp_path):
     result = subprocess.run([sys.executable, '-B', str(script), str(Path(__file__).resolve()),
                              str(tmp_path / HOOK_REL)], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0 and result.stderr == '', result.stderr
-    expected = json.loads(result.stdout)
-    actual = json.loads(json.dumps(ordered_states(hook)))
+    # The pre-cut tree's lexer kept the newline of a continued line in the word;
+    # the shared lexer now joins continued lines as Bash does. That changes the
+    # words, not the builtin cut, so those rows leave the comparison.
+    continued = lambda rows: [row for row in rows if '\\\n' not in row[1]]
+    expected = continued(json.loads(result.stdout))
+    actual = continued(json.loads(json.dumps(ordered_states(hook))))
     assert actual == expected
     assert any(row[-1] for row in actual), 'closure trace must be exercised'
     return len(actual)

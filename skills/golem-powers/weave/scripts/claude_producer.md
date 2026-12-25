@@ -19,7 +19,8 @@ index paths relative to the scanner root. See the synthetic example in
 | Fields | Required evidence |
 | --- | --- |
 | `unit`, `unit_id` | Approved label matching `U[0-9]{4}` and exact domain census key |
-| `domain`, `cwd` | Census domain and allowed absolute working directory |
+| `domain`, `cwd` | Census domain and pinned absolute working directory |
+| `folders` (optional) | Set to `"any"` to allow multiple working directories in this unit |
 | `inventory`, `coverage_sha256`, `edges_sha256` | Domain inventory directory and digests of coverage.json and edges.jsonl. Coverage binds domain-units.jsonl. |
 | `prior`, `prior_sha256` | Independent session-inventory.jsonl path and digest |
 | `scripts` | Filename to digest for claude_producer.py, condense.py, domain_source.py, view_pack.py, view_owner.py, view_check.py and privacy_gate.py |
@@ -45,6 +46,19 @@ in the current turn. User text has mixed provenance. Thinking is counted
 and omitted. Unknown blocks, media, incomplete spans, ambiguous identities,
 adjudication, uncertainty and broken call links hold the whole unit.
 
+By default, every dated record that supplies a `cwd` must name the pinned
+directory. With `"folders": "any"`, other absolute paths are allowed,
+but at least one reported directory must match the pin or the unit holds
+with `other_cwd`. Non-string values, relative paths, control characters and
+`..` components still hold. Missing fields contribute no observations.
+In both modes, the pin and the records are compared after a text-only cleanup:
+repeated, leading and trailing slashes and `.` components do not make another
+directory, so `//sample/./` is `/sample`. The refusals see the original text.
+The disk is never read, so a link and its target are two directories, as are
+names that differ in case or Unicode form. A refused pin holds with `scope`.
+If no record reports a directory, the folder check passes in either mode.
+All other selection and screening checks still apply.
+
 After the usual identity, integrity, media, cutoff and directory checks,
 the producer skips a dated row only if the Claude selector yields no events
 and the type is one of `queue-operation`, `attachment`, `progress`, `summary`,
@@ -63,29 +77,45 @@ The Claude events gate cannot see the bodies of `api-request-shape` or
 `api-request`. Before consulting it, the producer checks a closed field list.
 Both types allow the checked envelope (`type`, `timestamp`, `sessionId`,
 `session_id`, `parentSessionId`, `parent_session_id`, `agentId`, `isSidechain`,
-`is_subagent`, `cwd`) and an optional `shapeHash`. Only `api-request` also
-allows `requestDigest` and `querySource`. Hashes must be 16–128 lowercase
-hex digits or a `sha256:` prefix followed by 64 lowercase hex digits.
-The source identifier must start with an ASCII letter and contain at most
-64 ASCII letters, digits, underscores or hyphens.
-
-Only `api-request-shape` allows optional `version` and `shape`. The version
-has one to three numeric parts and an optional suffix. It must fully match
+`is_subagent`, `cwd`) and an optional `shapeHash` and `version`. Hashes must be
+16–128 lowercase hex digits or a `sha256:` prefix followed by 64 lowercase hex
+digits. The version has one to three numeric parts and an optional suffix. It
+must fully match
 `[0-9]{1,6}(?:\.[0-9]{1,6}){0,2}(?:[-+][0-9A-Za-z.]{1,24})?`.
-Because the selector skips the body, the producer checks the entire shape
-so free text cannot ride along in a nested field unseen. The skip writes
-nothing from the record, so the check is not what keeps the text private.
-It does two jobs: an unknown format fails closed, and text the reader would
-lose by the skip must already be in the unit's view.
 
-- The root is an object. Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`.
-  Leaves are integers, finite floats, booleans, null or strings.
-- The walk stops and holds at the first object or list nested deeper than 8
-  levels including the root, the first list over 4,096 items, or once the
-  compact JSON charged so far (ASCII escapes, as `json.dumps` writes it)
-  passes 65,536 bytes. These are the limits the shape grammar had before the
-  coverage rule. Structure strings need no coverage, so a wider limit would
-  admit more unchecked text than before.
+Only `api-request-shape` allows `shape`, an object. Only `api-request` allows
+these fields, all optional:
+
+| Field | Rule |
+| --- | --- |
+| `requestDigest` | A hash as above |
+| `querySource` | String matching `[A-Za-z][A-Za-z0-9_:-]{0,63}` |
+| `id`, `base` | String matching `[A-Za-z0-9_-]{16,128}` |
+| `keep` | Integer. A boolean or float holds |
+| `echoWireToolInputs` | Boolean. 0 and 1 hold |
+| `cacheControl`, `tail` | List, walked |
+| `params`, `thread` | Object, walked |
+
+The selector skips both bodies, so the producer walks all of `shape` and of
+the four walked fields. Free text cannot ride along in a nested field unseen.
+The skip writes nothing from the record, so the check is not what keeps the
+text private. It does two jobs: an unknown format fails closed, and text the
+reader would lose by the skip must already be in the unit's view.
+
+- Keys fully match `[A-Za-z_][A-Za-z0-9_.:-]{0,63}`. Inside `shape` only, the
+  exact key `$schema` is also allowed. Leaves are integers, finite floats,
+  booleans, null or strings.
+- The walk stops and holds at the first object or list nested deeper than 32
+  levels including the field's root, the first list over 4,096 items, or once
+  the compact JSON charged so far (ASCII escapes, as `json.dumps` writes it)
+  passes 1,048,576 bytes.
+- Key names and structure strings get no coverage check. Raising the overall
+  limit alone would allow more unchecked text. Each record therefore
+  has a separate 65,536-byte UTF-8 budget for their combined contents.
+  Each occurrence counts, including repeats. Exceeding it holds with `size`.
+  Free text, numbers, booleans and null consume only the overall byte budget.
+- Both byte budgets belong to the record. Its walked fields share them, in
+  field name order, so two fields that each fit can hold together.
 - A string matching `[A-Za-z0-9_.:/+-]{0,64}` in full is structure. Any other
   string is free text. The producer keeps the distinct free-text strings in
   memory until the unit ends and never writes, hashes or reports them.
@@ -98,11 +128,17 @@ or a tool result) or any string inside a tool call's arguments, which the view s
 JSON-encoded. Thinking never counts: the projection excludes it, so a reader
 never sees it (a thinking block that also has a `text` or `refusal` key holds
 with `unsupported_block`). Text from skipped rows does not count. A record later in the
-unit can cover a shape that came before it. Any string not found holds the
-whole unit with `uncovered_text` at the `covered` site, with record type
-`api-request-shape`.
+unit can cover a skipped record that came before it. Any string not found holds
+the whole unit with `uncovered_text` at the `covered` site. The record type is
+`api-request-shape` if any `shape` text is uncovered, otherwise `api-request`.
 
 ## Outputs
+
+With `"folders": "any"`, private `checks.json` contains real folder paths.
+`folder_rows` counts dated records per reported directory, including skipped
+rows. `moves` lists changes in order with the source line and both paths.
+Both hold the cleaned-up path, not the spelling in the record.
+The scanners do not screen this file. Never copy it to readers.
 
 The producer screens complete event bodies, then the source, then twice
 screens the source, owner report, packed manifest and every overflow file.
@@ -153,18 +189,20 @@ classes only for failures in `validate_api_request`. Each entry in
 `api_fields` has a key (or `other` for names outside
 `[A-Za-z][A-Za-z0-9_]{0,39}`), failure kind and shape. String shapes
 combine a character class with a length bucket. Unlisted non-string
-values have a null shape. A failed `shape` reports `shape_rule` with one of
-`not_object`, `key_name`, `leaf_type`, `depth`, `list_length` or `size`.
+values have a null shape. `not_int` and `not_bool` report the JSON type found.
+A failed walked field, `shape` included, reports `shape_rule` with one of
+`not_object`, `not_list`, `key_name`, `leaf_type`, `depth`, `list_length` or `size`.
 
-An `uncovered_text` hold reports `shape_rule` `uncovered_text` and `shape_leaf`
-entries for the distinct uncovered strings across the unit: `char:<name>` for each
+An `uncovered_text` hold reports, for each walked field with uncovered text,
+`shape_rule` `uncovered_text` and `shape_leaf` entries for that field's distinct
+uncovered strings across the unit: `char:<name>` for each
 disallowed class seen (printable ASCII names, `control` or `non_ascii`), `len:65-128`,
 `len:129-1024` or `len:1025+` for strings over 64 characters, and one count,
 `leaves:1`, `leaves:2-15`, `leaves:16-128` or `leaves:129+`. `--counts` accepts
 `shape_leaf` and `uncovered_text` only from that site, and refuses an `uncovered_text`
 hold at any other site or any other reason at that site, with or without
 `--name-api-fields`. These entries print no value,
-path, key name or position. Counts total by `shape|shape_leaf|<token>`.
+path, nested key name or position. Counts total by `<field>|shape_leaf|<token>`.
 Nested names and values stay private. Pass the flag again with `--counts` for totals
 by `key|kind|shape`. Both diagnostic flags can be used together.
 
