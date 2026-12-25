@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync, cpSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, cpSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -14,6 +14,9 @@ test('batch CLI resolves guarded history, binds coverage, rejects wrong tip and 
     if (r.status !== 0) throw Error(r.stderr);
     return r.stdout.trim();
   };
+  // The fixture repo's worktrees. Only the repo itself may be listed: the CLI must remove every
+  // instrument worktree it adds. The repo's own path sits under .worktrees/ when the caller's does.
+  const worktrees = () => git('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
   try {
     mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
     mkdirSync(join(dir, 'scripts/hooks'), { recursive: true });
@@ -106,7 +109,7 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
     expect(sticky.body).toContain('"merges":[{"pr":1,"head":"'+heads[0]);
     expect(run('live-freshness.mjs', [], { ...scope, ...complete }).status).toBe(0); // undeclared candidate resumes after receipt
     expect(JSON.parse(readFileSync(macState,'utf8')).body).not.toContain('fixture trailer');
-    expect(git('worktree','list','--porcelain')).not.toContain('/.worktrees/');
+    expect(worktrees()).toEqual([realpathSync(dir)]);
     // Real forgotten-message histories at member 1 and at a middle member; PR bodies still declare them.
     for (const forgotten of [1, 2]) {
       git('checkout','-q','--detach',base);
@@ -131,7 +134,7 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
       expect(close.stderr).toBe(''); expect(close.status).toBe(0);
       expect(run('live-freshness.mjs',[],boundary).status).toBe(0);
       expect(JSON.parse(readFileSync(state,'utf8')).body).toContain('declaration_mismatches');
-      expect(git('worktree','list','--porcelain')).not.toContain('/.worktrees/');
+      expect(worktrees()).toEqual([realpathSync(dir)]);
     }
 
   } finally { rmSync(dir, { recursive: true, force: true }); }

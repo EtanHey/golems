@@ -1,7 +1,7 @@
 # catch-up eval, 2026-12-21
 
-Master's skill catalog against this PR's catalog, on the cases in `../../cases.json` (committed in
-`059bfbdd0`, repaired in `5f4cb88ee` before any scored run). Every leg ran in a skill-creator catalog
+Master's skill catalog against this PR's catalog, on the cases in `../../evals.json` (committed as
+`cases.json` in `059bfbdd0`, repaired in `5f4cb88ee` before any scored run). Every leg ran in a skill-creator catalog
 cell: a throwaway HOME whose `~/.claude/skills` is `skills/golem-powers` at the arm's commit, billed to
 the API key. The seat has only the `Skill` tool; every git, gh and T3 effect is a stub, written as an
 ` ```actions ` block and never run. Scoring is mechanical (`../../score.mjs`, unit-tested in
