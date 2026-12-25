@@ -67,7 +67,8 @@
       {"gate": "secret-read-guard", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^Bash$", "timeout": 10},
       {"gate": "tmp-block", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10},
       {"gate": "git-guardian", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10},
-      {"gate": "human-confirm", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10, "requiresPin": "skills/golem-powers/human-confirm-gate/anchor.pins"}
+      {"gate": "human-confirm", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^(Bash|apply_patch)$", "timeout": 10, "requiresPin": "skills/golem-powers/human-confirm-gate/anchor.pins"},
+      {"gate": "merge-gate", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$", "timeout": 10}
     ],
     "mbp": [
       {"gate": "secret-result-guard", "event": "PostToolUse", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "mcp__.*", "timeout": 10},
@@ -92,7 +93,8 @@
         "matcher": "^(Bash|apply_patch)$",
         "timeout": 10,
         "requiresPin": "skills/golem-powers/human-confirm-gate/anchor.pins"
-      }
+      },
+      {"gate": "merge-gate", "source": "scripts/hooks/codex-policy-hook.py", "matcher": "^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$", "timeout": 10}
     ]
   }
 }

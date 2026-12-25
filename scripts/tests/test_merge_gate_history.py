@@ -37,6 +37,16 @@ if args[:1] == ['--repo']:
 if args[:2] == ['pr', 'view']:
     if 'body' not in args[4]:  # merge-gate resolving the PR, before preflight; it knows only github.com
         state['pr']['url'] = 'https://github.com/EtanHey/golems/pull/5'
+    elif os.environ.get('FAKE_GH_BARRIER'):  # one preflight run stops at its Nth PR read until released
+        import pathlib, time
+        barrier = pathlib.Path(os.environ['FAKE_GH_BARRIER'])
+        reads = int((barrier / 'reads').read_text()) + 1 if (barrier / 'reads').exists() else 1
+        (barrier / 'reads').write_text(str(reads))
+        if reads == int(os.environ['FAKE_GH_STOP_AT']):
+            (barrier / 'stopped').touch()
+            end = time.monotonic() + 120
+            while not (barrier / 'go').exists() and time.monotonic() < end:
+                time.sleep(.02)
     print(json.dumps(state['pr'])); sys.exit(0)
 path = args[1].split('?')[0].replace('repos/EtanHey/golems', '', 1)
 if path.startswith('/tarball/'):
@@ -295,6 +305,100 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn('MERGE-READY', proc.stdout)
         self.assertEqual(self.gate(), '')
+
+    def codex(self):
+        """The same pinned merge from a Codex seat: the adapter's human-confirm entry, merge-gate --static."""
+        event = dict(session_id='t', hook_event_name='PreToolUse', cwd=str(self.root), tool_name='Bash',
+                     model='gpt', turn_id='1', tool_input=dict(
+                         command=f'gh pr merge 5 -R EtanHey/golems --merge --match-head-commit {self.head}'))
+        proc = subprocess.run([sys.executable, '-I', '-B', str(REPO / 'scripts/hooks/codex-policy-hook.py'),
+                               'human-confirm'], input=json.dumps(event), capture_output=True, text=True,
+                              cwd=self.root, env=self.env, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout).get('hookSpecificOutput', {}).get('permissionDecisionReason', '')
+
+    def test_codex_merges_after_a_green_preflight_run_and_not_after_a_red_one(self):
+        self.github()
+        self.assertIn('no preflight receipt', self.codex())
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn('MERGE-READY', proc.stdout)
+        self.assertEqual(self.codex(), '')
+        self.reviewed = 'f' * 40  # the review now names another commit: the next run is red
+        self.github()
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        reason = self.codex()
+        self.assertIn('its last run said NOT READY', reason)
+        self.assertIn(f'merge-preflight EtanHey/golems 5 --head {self.head} in a separate call', reason)
+
+    def test_codex_refuses_a_green_receipt_once_the_base_moves(self):
+        self.github()
+        self.assertEqual(self.preflight().returncode, 0)
+        self.assertEqual(self.codex(), '')
+        self.base = '1' * 40  # GitHub now reports a newer base commit for the PR
+        self.github()
+        self.assertIn('older base commit', self.codex())
+
+    def stopped_run(self, name, stop_at):
+        """merge-preflight run by hand, stopped at its Nth PR read (after it claimed the receipt) until go()."""
+        barrier = self.root / f'barrier-{name}'
+        barrier.mkdir()
+        env = {**self.env, 'FAKE_GH_BARRIER': str(barrier), 'FAKE_GH_STOP_AT': str(stop_at)}
+        proc = subprocess.Popen([sys.executable, '-B', str(self.home / '.golems/current/scripts/merge-preflight'),
+                                 'EtanHey/golems', '5', '--head', self.head], cwd=self.root, env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and os.killpg(proc.pid, 9))
+        end = time.monotonic() + 90
+        while not (barrier / 'stopped').exists():
+            if proc.poll() is not None:
+                self.fail(f'the run ended before its barrier: {proc.communicate()}')
+            self.assertLess(time.monotonic(), end, 'the run never reached its barrier')
+            time.sleep(.02)
+        return proc, barrier
+
+    def go(self, run):
+        proc, barrier = run
+        (barrier / 'go').touch()
+        out, err = proc.communicate(timeout=90)
+        return proc.returncode, out, err
+
+    def test_an_older_green_run_never_overwrites_a_newer_red_one(self):
+        self.github()
+        older = self.stopped_run('a', 2)  # green so far, stopped just before it would save its verdict
+        self.reviewed = 'f' * 40  # the newer run finds the review names another commit
+        self.github()
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        code, out, err = self.go(older)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('MERGE-READY', out)  # its own verdict and exit code are unchanged
+        self.assertIn('its last run said NOT READY', self.codex())
+        self.assertIn('was not saved there', err)
+
+    def test_a_newer_run_killed_after_its_start_leaves_the_merge_refused(self):
+        self.github()
+        older = self.stopped_run('a', 2)
+        newer, _ = self.stopped_run('b', 1)  # claimed the receipt, then killed
+        os.killpg(newer.pid, 9)
+        newer.communicate()
+        code, out, err = self.go(older)
+        self.assertEqual(code, 0, out + err)
+        self.assertIn('a preflight is still running or was killed', self.codex())
+        self.assertIn('was not saved there', err)
+
+    def test_a_newer_green_stands_after_an_older_red_finishes(self):
+        self.reviewed = 'f' * 40
+        self.github()
+        older = self.stopped_run('a', 2)  # red, stopped before it would save
+        self.reviewed = self.head
+        self.github()
+        proc = self.preflight()
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        code, out, err = self.go(older)
+        self.assertEqual(code, 1, out + err)
+        self.assertEqual(self.codex(), '')
+        self.assertIn('was not saved there', err)
 
     def test_unusable_history_folder_refuses_with_its_own_sentence(self):
         self.history.mkdir()
