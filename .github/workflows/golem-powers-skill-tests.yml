@@ -297,6 +297,20 @@ jobs:
                    ./skills/golem-powers/drive-filing/scripts \
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
 
+      # On a pull request the debt list is also held to the base: no new entry, no lower count.
+      - name: Check every skill ships evals
+        if: matrix.part == 'node'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node --test scripts/tests/check-skill-evals.test.mjs
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/ci/check-skill-evals.mjs --base "$BASE_SHA"
+          else
+            node scripts/ci/check-skill-evals.mjs
+          fi
+
       - name: Check canon routing SSOT
         if: matrix.part == 'node'
         run: |
