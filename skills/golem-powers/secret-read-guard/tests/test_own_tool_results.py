@@ -243,16 +243,38 @@ def _secret_paths():
     return SKILL, secret_paths
 
 
-def test_a_linked_home_still_reads_its_own_output(results):
-    # The transcript is named through a link; the file's real path then lies
-    # in the folder's real spelling, which counts too.
-    linked = results["base"] / "linked-home"
-    linked.symlink_to(results["home"])
-    _, secret_paths = _secret_paths()
-    secrets = secret_paths.load(str(linked))
-    secrets.allow_private(str(linked / f".claude/projects/{SLUG}/{OWN}"))
-    assert secrets.is_own_result(str(linked / f".claude/projects/{SLUG}/{OWN_STEM}/tool-results/b1x2y3z.txt"))
-    assert secrets.private_dir(str(linked / f".claude/projects/{SLUG}/{OWN_STEM}/tool-results/b1x2y3z.txt")) is None
+@pytest.fixture
+def linked(results, monkeypatch):
+    # HOME is a link to the made-up home; the payload names everything through
+    # the link, so the file's real path lies in the folder's real spelling.
+    link = results["base"] / "linked-home"
+    link.symlink_to(results["home"])
+    monkeypatch.setenv("HOME", str(link))
+    projects = link / ".claude/projects" / SLUG
+    return {"transcript": str(projects / OWN),
+            "own": str(projects / OWN_STEM / "tool-results/b1x2y3z.txt"),
+            "other": str(projects / OTHER_STEM / "tool-results/b9q8w7.txt")}
+
+
+def _linked_run(results, linked, target, host):
+    if host == "read":
+        body = payload(results, "Read", {"file_path": linked[target]})
+    else:
+        body = payload(results, "Bash", {"command": "cat " + linked[target]})
+    body["transcript_path"] = linked["transcript"]
+    return run(body, codex=host == "codex")
+
+
+@pytest.mark.parametrize("host", ["read", "claude", "codex"])
+def test_a_linked_home_still_reads_its_own_output(results, linked, host):
+    proc = _linked_run(results, linked, "own", host)
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("host", ["read", "claude", "codex"])
+def test_a_linked_home_still_cannot_read_another_sessions_output(results, linked, host):
+    proc = _linked_run(results, linked, "other", host)
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
 
 
 def test_the_list_keeps_tool_results_inside_the_session_folders(results):
