@@ -78,11 +78,21 @@ per name at the exact head must complete with SUCCESS. SKIPPED, NEUTRAL, queued,
 cancelled or missing required checks block. Marking a draft ready starts suites: wait for those
 runs with the parent-owned watch, then rerun preflight. A draft's skipped checks never count.
 
-If an advisory check fails, pass `--advisory-ruling <ref>` with the URL or short
-reference for the recorded disposition. Preflight emits `READY-WITH-NOTE` with the
-failed check names and ruling after the required checks and other gates pass and
-the PR has zero unresolved review threads. Pending checks still block.
-Security analyzers always gate readiness and never qualify as advisory.
+If an advisory (non-required) check fails, preflight names it and emits
+`READY-WITH-NOTE` with the failed check names once the required checks and other
+gates pass and the PR has zero unresolved review threads. No ruling is needed;
+`--advisory-ruling <ref>` still works and adds the recorded disposition to the
+receipt. Cancelled and timed-out optional checks count as red and get the note
+too. Pending checks still block. A branch with no required checks has no
+optional checks: any red check blocks there. Before a red check counts as
+optional, preflight also reads classic branch protection: a check it requires
+blocks when red, pending or missing, and protection that cannot be read blocks.
+Security analyzers always gate readiness and never qualify as advisory. They are
+recognised by check, workflow or app name: known scanners (CodeQL, Snyk,
+Semgrep, Sonar, Trivy, Checkmarx, GitGuardian, Gitleaks, TruffleHog, Dependabot,
+OSV, Bandit, Socket, Aikido, Veracode, Checkov, OWASP Dependency-Check and
+others), any word containing "vuln", and the whole words SAST, DAST, SCA,
+secret(s), security, audit and CVE.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
