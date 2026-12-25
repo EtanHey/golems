@@ -106,20 +106,22 @@ def test_executed_reads_stay_refused(world, command):
     assert verdict(proc) == "deny", proc.stdout + proc.stderr
 
 
-@pytest.mark.parametrize("extra,expected", [
-    ("", "allow"),
-    ("require('fs').readdirSync(sessions);", "deny"),
-    ("inspect(sessions);", "deny"),
-], ids=["path-only", "listing", "unknown-use"])
-def test_temporary_home_path(world, extra, expected):
+@pytest.mark.parametrize("runner,root,extra,expected", [
+    ("node --test", "home", "", "allow"),
+    ("node --test", "home", "require('fs').readdirSync(sessions);", "deny"),
+    ("node --test", "home", "inspect(sessions);", "deny"),
+    ("node", "home", "", "deny"),
+    ("node --test", "other", "", "deny"),
+], ids=["path-only", "listing", "unknown-use", "without-test-mode", "different-root"])
+def test_temporary_home_path(world, runner, root, extra, expected):
     repo = world["repo"]
     (repo / "test").mkdir()
     (repo / "test/read-fence.test.js").write_text(
         "const home = mkdtempSync('/fixture-home-');\n"
-        "const sessions = join(home, '.claude', 'projects');\n"
+        f"const sessions = join({root}, '.claude', 'projects');\n"
         + extra
     )
-    command = "node --test test/read-fence.test.js"
+    command = f"{runner} test/read-fence.test.js"
     proc = run(payload(world, "Bash", {"command": command}))
     assert verdict(proc) == expected, proc.stdout + proc.stderr
 
