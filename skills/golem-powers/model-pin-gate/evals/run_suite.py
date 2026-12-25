@@ -25,7 +25,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 HOOK = Path(os.environ.get("MODEL_PIN_GATE_HOOK", ROOT / "scripts" / "model-pin-gate-hook.mjs"))
-NODE = os.environ.get("MODEL_PIN_GATE_NODE") or shutil.which("node") or "node"
+def real_node() -> str:
+    """The binary behind the PATH node. A version-manager shim there can spend seconds setting up
+    each fresh HOME the T3 cases create, longer than the per-case timeout."""
+    found = shutil.which("node") or "node"
+    try:
+        path = subprocess.run([found, "-p", "process.execPath"], text=True, capture_output=True, timeout=30, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return found
+    return path if path and os.access(path, os.X_OK) else found
+
+
+NODE = os.environ.get("MODEL_PIN_GATE_NODE") or real_node()
 TIMEOUT_SECONDS = float(os.environ.get("MODEL_PIN_GATE_TIMEOUT_SECONDS", "0.5"))
 
 
