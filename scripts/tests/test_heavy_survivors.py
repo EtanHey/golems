@@ -1,4 +1,5 @@
 """A heavy slot is not handed on while the stopped job still runs. Real tool, real small processes, synthetic HOME."""
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -221,9 +222,24 @@ class Tool:
         if (self.home / 'detached').exists():
             # Only the child this test's own job started: same number and same program marker in its environment.
             pid = self.detached()
-            row = proc.identity(pid)
-            if row is not None and proc.has_env(pid, b'HOME', str(self.home).encode()) is True and proc.same_process(row):
-                os.kill(pid, signal.SIGKILL)
+            row, end = proc.identity(pid), time.monotonic() + 10
+            while row is not None:
+                try:
+                    if proc.has_env(pid, b'HOME', str(self.home).encode()) is True and proc.same_process(row):
+                        os.kill(pid, signal.SIGKILL)
+                    break
+                except proc.EnvHidden:  # Linux hides the environment of a process that is just exiting.
+                    if not proc.same_process(row): break
+                    if time.monotonic() > end: raise
+                    time.sleep(.02)
+
+
+def load_suite(name):
+    spec = importlib.util.spec_from_file_location(name, HOOKS / 'heavy-suite.py')
+    suite = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(suite)
+    assert suite.proc is proc and heavy_queue.proc is proc, 'a second proc_identity was loaded: patches would miss it'
+    return suite
 
 
 @pytest.fixture(params=['lane', 'flock'])
@@ -499,10 +515,7 @@ def test_unrecorded_processes_of_the_job_hold_the_slot():
 @pytest.mark.parametrize('case', ['reused', 'changed-user', 'unreadable'])
 def test_only_a_verified_process_is_signalled(monkeypatch, stranger, case):
     """The scan names the stranger's PID as a member. Right before the signal, its identity says otherwise."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('survivor_suite', HOOKS / 'heavy-suite.py')
-    suite = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(suite)
+    suite = load_suite('survivor_suite')
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, env=SMALL_ENV)
     leader, real = proc.identity(child.pid), proc.identity(stranger.pid)
     tree = suite.SuiteTree(leader, 'e' * 32, False)
@@ -531,10 +544,7 @@ def test_only_a_verified_process_is_signalled(monkeypatch, stranger, case):
 
 
 def test_no_process_is_left_out_of_a_long_hold(monkeypatch, stranger):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('survivor_suite_long', HOOKS / 'heavy-suite.py')
-    suite = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(suite)
+    suite = load_suite('survivor_suite_long')
     child = subprocess.Popen([sys.executable, '-c', 'pass'], start_new_session=True, env=SMALL_ENV)
     child.wait(timeout=20)
     tree, real = suite.SuiteTree(None, 'c' * 32, False), proc.identity(stranger.pid)
@@ -557,10 +567,7 @@ def test_a_failed_write_leaves_the_old_hold(monkeypatch, tmp_path):
 
 
 def test_stop_still_reaches_known_members_without_a_process_list(monkeypatch, stranger):
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('survivor_suite_blind', HOOKS / 'heavy-suite.py')
-    suite = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(suite)
+    suite = load_suite('survivor_suite_blind')
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, env=SMALL_ENV)
     tree = suite.SuiteTree(proc.identity(child.pid), 'f' * 32, False)
     member = proc.identity(stranger.pid)

@@ -1,0 +1,555 @@
+"""The skill-test workflow runs its parts side by side and closes them with one rule.
+
+Covers the closing rule (scripts/ci/parts-green.py), the mutant shards
+(pristine-harness.py --shard) and the skill-suite shards (run-skill-tests.sh).
+"""
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+PARTS_GREEN = ROOT / "scripts" / "ci" / "parts-green.py"
+RUNNER = ROOT / "scripts" / "ci" / "run-skill-tests.sh"
+WORKFLOW = ROOT / ".github" / "workflows" / "golem-powers-skill-tests.yml"
+MUTANTS = ROOT / "scripts" / "tests" / "fixtures" / "pristine-harness" / "semantic-mutants.json"
+DRAFT_GATE = "github.event_name != 'pull_request' || github.event.pull_request.draft == false"
+
+spec = importlib.util.spec_from_file_location("pristine", ROOT / "scripts/ci/pristine-harness.py")
+harness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(harness)
+
+
+def small_env(**extra: str) -> dict[str, str]:
+    return {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "LC_ALL": "C", **extra}
+
+
+def closing(needs, *args: str) -> subprocess.CompletedProcess:
+    env = small_env() if needs is None else small_env(NEEDS=needs if isinstance(needs, str) else json.dumps(needs))
+    return subprocess.run([sys.executable, str(PARTS_GREEN), *args], env=env, text=True,
+                          capture_output=True)
+
+
+SKILL_ROWS = ("skills_1", "skills_2", "skills_3", "pristine")
+SHARD_ROWS = ("shard_1", "shard_2", "shard_3", "shard_4")
+PY_ARGS = (f"python-skill-tests={','.join(SKILL_ROWS)}", "mutant-inputs",
+           f"mutants={','.join(SHARD_ROWS)}", "--not-needed", "mutants:mutant-inputs")
+
+
+def rows_done(rows):
+    return {row: "success" for row in rows}
+
+
+def py_needs(parts="success", inputs="success", needed="true", mutants="success"):
+    return {
+        "python-skill-tests": {"result": parts, "outputs": rows_done(SKILL_ROWS)},
+        "mutant-inputs": {"result": inputs, "outputs": {"needed": needed} if needed is not None else {}},
+        "mutants": {"result": mutants, "outputs": rows_done(SHARD_ROWS) if mutants == "success" else {}},
+    }
+
+
+# --- closing rule -------------------------------------------------------------
+
+def test_all_parts_success_is_green():
+    result = closing(py_needs(), *PY_ARGS)
+    assert result.returncode == 0, result.stderr
+    assert "ALL PARTS GREEN" in result.stdout
+
+
+@pytest.mark.parametrize("bad", ["failure", "cancelled", "skipped", "timed_out", "", None])
+def test_any_part_not_success_is_red(bad):
+    for part in ("script-tests",):
+        needs = {part: {"result": bad, "outputs": {}}} if bad is not None else {part: {}}
+        result = closing(needs, part)
+        assert result.returncode == 1, (bad, result.stdout)
+    needs = py_needs(parts=bad) if bad is not None else {k: v for k, v in py_needs().items()
+                                                          if k != "python-skill-tests"}
+    assert closing(needs, *PY_ARGS).returncode == 1, bad
+
+
+@pytest.mark.parametrize("needs", ["", "{}", "null", "[]", "not json", None])
+def test_empty_or_unreadable_needs_is_red(needs):
+    result = closing(needs, "script-tests")
+    assert result.returncode == 1
+    if needs != "{}":
+        assert "no part results given" in result.stdout
+
+
+def test_missing_part_is_red():
+    result = closing({"other": {"result": "success"}}, "script-tests")
+    assert result.returncode == 1
+    assert "script-tests: missing" in result.stdout
+
+
+def test_unlisted_extra_part_is_red():
+    needs = {"script-tests": {"result": "success"}, "late": {"result": "failure"}}
+    assert closing(needs, "script-tests").returncode == 1
+
+
+def test_mutants_skipped_is_green_only_when_detector_said_not_needed():
+    ok = closing(py_needs(needed="false", mutants="skipped"), *PY_ARGS)
+    assert ok.returncode == 0, ok.stderr
+    assert "not needed for this change" in ok.stdout
+    # Skipped while the detector said needed, or the detector itself did not succeed: red.
+    assert closing(py_needs(needed="true", mutants="skipped"), *PY_ARGS).returncode == 1
+    for inputs in ("failure", "cancelled", "skipped"):
+        assert closing(py_needs(inputs=inputs, needed="false", mutants="skipped"), *PY_ARGS).returncode == 1
+    assert closing(py_needs(needed=None, mutants="skipped"), *PY_ARGS).returncode == 1
+    assert closing(py_needs(needed="", mutants="skipped"), *PY_ARGS).returncode == 1
+    # "Not needed" never excuses a failed or cancelled shard.
+    for mutants in ("failure", "cancelled"):
+        assert closing(py_needs(needed="false", mutants=mutants), *PY_ARGS).returncode == 1
+    # Without --not-needed, a skipped mutants part is red even when not needed.
+    assert closing(py_needs(needed="false", mutants="skipped"), *PY_ARGS[:3]).returncode == 1
+    # The exemption is only for a skipped part: a "success" with no row outputs stays red.
+    needs = py_needs(needed="false")
+    needs["mutants"]["outputs"] = {}
+    assert closing(needs, *PY_ARGS).returncode == 1
+
+
+@pytest.mark.parametrize("value", [None, "", "failure", "cancelled", "skipped", "true", "Success"])
+def test_each_expected_row_must_report_success_even_when_aggregate_says_success(value):
+    for part, rows in (("python-skill-tests", SKILL_ROWS), ("mutants", SHARD_ROWS)):
+        for row in rows:
+            needs = py_needs()
+            if value is None:
+                del needs[part]["outputs"][row]
+            else:
+                needs[part]["outputs"][row] = value
+            result = closing(needs, *PY_ARGS)
+            assert result.returncode == 1, (part, row, value)
+            assert f"{part} row {row}:" in result.stdout and "(needs success)" in result.stdout
+
+
+def test_script_rows_reviewer_case_bun_row_never_ran():
+    # The bun row and its step deleted: the aggregate still says success.
+    args = ("script-tests=node,bun,python_1,python_2",)
+    needs = {"script-tests": {"result": "success", "outputs": rows_done(("python_1", "python_2", "node"))}}
+    result = closing(needs, *args)
+    assert result.returncode == 1
+    assert "script-tests row bun: missing or empty (needs success)" in result.stdout
+    # Even with no outputs at all.
+    assert closing({"script-tests": {"result": "success", "outputs": {}}}, *args).returncode == 1
+    ok = {"script-tests": {"result": "success", "outputs": rows_done(("python_1", "python_2", "bun", "node"))}}
+    assert closing(ok, *args).returncode == 0
+
+
+def test_unexpected_row_output_is_red():
+    needs = {"script-tests": {"result": "success",
+                              "outputs": rows_done(("python_1", "python_2", "bun", "node", "extra"))}}
+    result = closing(needs, "script-tests=node,bun,python_1,python_2")
+    assert result.returncode == 1
+    assert "rows not expected by this rule: extra" in result.stdout
+
+
+def test_closing_rule_refuses_bad_arguments():
+    for args, message in (((), "name every part"),
+                          (("mutants", "--not-needed", "mutants"), "PART:DETECTOR"),
+                          (("mutants", "--not-needed", "other:mutant-inputs"), "name every part"),
+                          (("mutants", "--not-needed", "mutants:mutant-inputs"), "name every part"),
+                          (("mutants=",), "bad part argument"),
+                          (("mutants=a,,b",), "bad part argument"),
+                          (("mutants=a,a",), "bad part argument"),
+                          (("mutants", "mutants=a"), "bad part argument"),
+                          (("=a",), "bad part argument")):
+        result = closing(py_needs(), *args)
+        assert result.returncode == 2 and message in result.stderr, (args, result.stderr)
+
+
+# --- mutant shards --------------------------------------------------------------
+
+def test_mutant_shards_cover_the_real_list_once():
+    mutants = json.loads(MUTANTS.read_text())
+    for shards in (1, 2, 3, 4, 5, len(mutants)):
+        seen = []
+        for index in range(1, shards + 1):
+            chosen = harness.shard_mutants(mutants, f"{index}/{shards}")
+            assert chosen, (index, shards)
+            seen.extend(row["id"] for row in chosen)
+        assert sorted(seen) == sorted(row["id"] for row in mutants), shards
+        assert len(seen) == len(set(seen)) == len(mutants), shards
+
+
+@pytest.mark.parametrize("bad", ["0/4", "5/4", "4/0", "1", "a/4", "1/4/2", "-1/4", " 1/4", "01/4", ""])
+def test_wrong_mutant_shard_is_refused(bad):
+    with pytest.raises(ValueError):
+        harness.shard_mutants(json.loads(MUTANTS.read_text()), bad)
+
+
+def test_mutant_shard_with_no_mutant_is_refused():
+    mutants = json.loads(MUTANTS.read_text())
+    with pytest.raises(ValueError, match="no mutants"):
+        harness.shard_mutants(mutants, f"{len(mutants) + 1}/{len(mutants) + 1}")
+
+
+def test_cli_refuses_wrong_shard_without_waiting_for_the_fixture_lock(monkeypatch, capsys):
+    over = len(json.loads(MUTANTS.read_text())) + 1
+    cases = ((["mutation-proof", "--shard", "5/4"], "--shard must be K/N"),
+             (["mutation-proof", "--shard", f"{over}/{over}"], "has no mutants"),
+             (["check", "--shard", "1/4"], "--shard applies to mutation-proof only"))
+    for args, message in cases:
+        # The refusal comes before main() takes the shared fixture lock.
+        monkeypatch.setattr(sys, "argv", ["pristine-harness.py", *args])
+        monkeypatch.setattr(harness.fcntl, "flock", lambda *a, **k: pytest.fail("took the fixture lock"))
+        with pytest.raises(SystemExit) as exit_info:
+            harness.main()
+        monkeypatch.undo()
+        assert exit_info.value.code == 2, args
+        assert message in capsys.readouterr().err, args
+
+
+def test_cli_refusal_messages():
+    over = len(json.loads(MUTANTS.read_text())) + 1
+    for args, message in ((["mutation-proof", "--shard", "5/4"], "--shard must be K/N"),
+                          (["mutation-proof", "--shard", f"{over}/{over}"], "has no mutants"),
+                          (["check", "--shard", "1/4"], "--shard applies to mutation-proof only")):
+        result = subprocess.run([sys.executable, str(ROOT / "scripts/ci/pristine-harness.py"), *args],
+                                cwd=ROOT, env=small_env(), text=True, capture_output=True, timeout=60)
+        assert result.returncode == 2, result.stderr
+        assert message in result.stderr, result.stderr
+
+
+# --- skill-suite shards ------------------------------------------------------------
+
+FAKE_PYTHON = r"""#!/bin/sh
+printf '%s\n' "${RUN_SKILL_TESTS_SHARD-unset}" >> "$CALLS.env"
+case " $* " in
+  *" --collect-only "*)
+    for f in $FILES; do printf '%s::test_a\n%s::test_b[x::y]\n' "$f" "$f"; done
+    printf '../outside/plugin::warning\n'
+    if [ -n "$COLLECT_FAIL" ]; then echo "ERROR collecting"; exit 2; fi
+    printf '\n%s tests collected in 0.01s\n' "$(echo $FILES | wc -w)"
+    ;;
+  *) printf '%s\n' "$*" >> "$CALLS" ;;
+esac
+"""
+
+
+def skill_tree(tmp_path: Path, n_files: int, n_evals: int) -> tuple[Path, list[str], list[str]]:
+    runner = tmp_path / "scripts" / "ci" / RUNNER.name
+    runner.parent.mkdir(parents=True)
+    shutil.copy2(RUNNER, runner)
+    suite = tmp_path / "skills" / "golem-powers" / "example" / "tests"
+    suite.mkdir(parents=True)
+    files = []
+    for i in range(n_files):
+        (suite / f"test_{i:02d}.py").write_text("# fixture\n")
+        files.append(f"skills/golem-powers/example/tests/test_{i:02d}.py")
+    evals = []
+    for i in range(n_evals):
+        path = tmp_path / "skills" / "golem-powers" / f"gate{i}" / "evals" / "run_suite.py"
+        path.parent.mkdir(parents=True)
+        path.write_text("# eval fixture\n")
+        evals.append(str(path.relative_to(tmp_path)))
+    fake = tmp_path / "python"
+    fake.write_text(FAKE_PYTHON)
+    fake.chmod(0o755)
+    return runner, files, sorted(evals)
+
+
+def run_shard(tmp_path, runner, files, shard, **extra):
+    calls = tmp_path / f"calls-{shard.replace('/', '-')}"
+    result = subprocess.run(["bash", str(runner)], cwd=tmp_path, text=True, capture_output=True,
+                            env=small_env(PYTHON_BIN=str(tmp_path / "python"), CALLS=str(calls),
+                                          FILES=" ".join(files), RUN_SKILL_TESTS_SHARD=shard, **extra))
+    lines = calls.read_text().splitlines() if calls.exists() else []
+    return result, lines
+
+
+def test_skill_shards_run_every_file_and_eval_once(tmp_path):
+    runner, files, evals = skill_tree(tmp_path, 7, 5)
+    seen_files, seen_evals = [], []
+    for index in (1, 2, 3):
+        result, lines = run_shard(tmp_path, runner, files, f"{index}/3")
+        assert result.returncode == 0, result.stderr
+        pytest_calls = [l for l in lines if l.startswith("-m pytest")]
+        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4")
+        seen_files.extend(pytest_calls[0].split()[2:-3])
+        seen_evals.extend(l for l in lines if not l.startswith("-m pytest"))
+    assert sorted(seen_files) == files and len(seen_files) == len(set(seen_files))
+    assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
+
+
+def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 4, 2)
+    for shard in ("1/2", "2/2", ""):
+        result, lines = run_shard(tmp_path, runner, files, shard)
+        assert result.returncode == 0, result.stderr
+        seen = (tmp_path / f"calls-{shard.replace('/', '-')}.env").read_text().splitlines()
+        assert seen and set(seen) == {"unset"}, (shard, seen)
+
+
+def test_skill_shard_without_env_runs_the_whole_list(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 3, 1)
+    result, lines = run_shard(tmp_path, runner, files, "")
+    assert result.returncode == 0, result.stderr
+    assert lines[0] == "-m pytest skills/golem-powers/example/tests -q -n 4"
+
+
+@pytest.mark.parametrize("bad", ["0/3", "4/3", "3/0", "1", "x/3", "1/3/1", "01/3"])
+def test_wrong_skill_shard_is_refused(tmp_path, bad):
+    runner, files, _ = skill_tree(tmp_path, 3, 1)
+    result, lines = run_shard(tmp_path, runner, files, bad)
+    assert result.returncode == 2, result.stdout
+    assert "must be K/N" in result.stderr
+    assert lines == []
+
+
+def test_skill_shard_with_nothing_to_run_is_refused(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 1, 1)
+    result, lines = run_shard(tmp_path, runner, files, "3/3")
+    assert result.returncode == 2
+    assert "has no test files" in result.stderr
+    assert lines == []
+
+
+def test_skill_shard_fails_when_collection_fails(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 3, 1)
+    result, lines = run_shard(tmp_path, runner, files, "1/2", COLLECT_FAIL="1")
+    assert result.returncode == 1
+    assert "pytest collection failed" in result.stderr
+    assert lines == []
+
+
+# --- workflow wiring ------------------------------------------------------------------
+
+def workflow():
+    # The repo's vendored workflow parser, through node: no PyYAML in the ratchet's Python.
+    script = ("import(process.argv[1]).then(m => process.stdout.write(JSON.stringify("
+              "m.parseDocument(require('fs').readFileSync(process.argv[2], 'utf8'), "
+              "{ uniqueKeys: true }).toJS())))")
+    parser = ROOT / "scripts" / "lib" / "vendor" / "actions-yaml.generated.mjs"
+    result = subprocess.run(["node", "-e", script, parser.as_uri(), str(WORKFLOW)], env=small_env(),
+                            text=True, capture_output=True, check=True)
+    return json.loads(result.stdout)
+
+
+def test_required_check_names_are_closing_jobs_over_all_parts():
+    jobs = workflow()["jobs"]
+    by_name = {job.get("name"): (ident, job) for ident, job in jobs.items()}
+    ident, job = by_name["Python skill test suites"]
+    assert set(job["needs"]) == {"python-skill-tests", "mutant-inputs", "mutants"}
+    assert job["if"] == f"always() && ({DRAFT_GATE})"
+    assert job["steps"][-1]["run"] == " ".join(("python3 scripts/ci/parts-green.py", *PY_ARGS))
+    ident, job = by_name["Script test suites (bun, node, sh)"]
+    assert job["needs"] == ["script-tests"]
+    assert job["if"] == f"always() && ({DRAFT_GATE})"
+    assert job["steps"][-1]["run"] == ("python3 scripts/ci/parts-green.py "
+                                       "script-tests=node,bun,python_1,python_2")
+    for closer in ("Python skill test suites", "Script test suites (bun, node, sh)"):
+        assert by_name[closer][1]["steps"][-1]["env"]["NEEDS"] == "${{ toJSON(needs) }}"
+
+
+def test_every_matrix_row_reports_its_own_output_as_its_last_step():
+    # GitHub combines job outputs across matrix rows when their names differ.
+    jobs = workflow()["jobs"]
+    expected = {"script-tests": ["python_1", "python_2", "bun", "node"],
+                "python-skill-tests": list(SKILL_ROWS), "mutants": list(SHARD_ROWS)}
+    for ident, rows in expected.items():
+        job = jobs[ident]
+        assert [row["row"] for row in job["strategy"]["matrix"]["include"]] == rows, ident
+        assert job["outputs"] == {row: f"${{{{ steps.done.outputs.{row} }}}}" for row in rows}, ident
+        last = job["steps"][-1]
+        assert last == {"name": "Row done", "id": "done", "env": {"ROW": "${{ matrix.row }}"},
+                        "run": 'echo "$ROW=success" >> "$GITHUB_OUTPUT"'}, ident
+    assert sorted(j for j, job in jobs.items() if "strategy" in job) == sorted(expected)
+
+
+def test_every_job_has_a_timeout_and_parts_keep_the_draft_gate():
+    jobs = workflow()["jobs"]
+    for ident, job in jobs.items():
+        assert isinstance(job.get("timeout-minutes"), int) and job["timeout-minutes"] > 0, ident
+    for ident in ("script-tests", "python-skill-tests", "mutant-inputs", "shell-skill-tests"):
+        assert jobs[ident]["if"] == DRAFT_GATE, ident
+
+
+def test_mutant_shards_run_only_on_the_explicit_decision():
+    jobs = workflow()["jobs"]
+    mutants = jobs["mutants"]
+    assert mutants["needs"] == ["mutant-inputs"]
+    assert mutants["if"] == "needs.mutant-inputs.outputs.needed == 'true'"
+    assert mutants["strategy"]["fail-fast"] is False
+    shards = [row["shard"] for row in mutants["strategy"]["matrix"]["include"]]
+    assert shards == list(range(1, len(shards) + 1))
+    run = mutants["steps"][-2]["run"]
+    assert run == ('python scripts/ci/pristine-harness.py mutation-proof '
+                   '--shard "${{ matrix.shard }}/${{ strategy.job-total }}"')
+    decide = jobs["mutant-inputs"]["steps"][-1]
+    assert decide["env"]["NEEDED"] == (
+        "${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'schedule' && "
+        "github.ref == 'refs/heads/master') || (github.event_name == 'pull_request' && "
+        "steps.mutant-paths.outputs.relevant == 'true') }}")
+    assert jobs["mutant-inputs"]["outputs"]["needed"] == "${{ steps.decide.outputs.needed }}"
+
+
+@pytest.mark.parametrize("event,relevant,needed,code,output", [
+    ("pull_request", "true", "true", 0, "needed=true"),
+    ("pull_request", "false", "false", 0, "needed=false"),
+    ("pull_request", "", "false", 1, ""),
+    ("pull_request", "maybe", "false", 1, ""),
+    ("schedule", "", "true", 0, "needed=true"),
+    ("push", "", "false", 0, "needed=false"),
+])
+def test_mutant_decision_step(tmp_path, event, relevant, needed, code, output):
+    step = workflow()["jobs"]["mutant-inputs"]["steps"][-1]
+    out = tmp_path / "out"
+    out.write_text("")
+    result = subprocess.run(["bash", "-e", "-c", step["run"]], text=True, capture_output=True,
+                            env=small_env(EVENT=event, RELEVANT=relevant, NEEDED=needed,
+                                          GITHUB_OUTPUT=str(out)))
+    assert result.returncode == code, result.stderr
+    assert out.read_text().strip() == output
+
+
+def test_skill_shards_in_the_matrix_are_complete():
+    job = workflow()["jobs"]["python-skill-tests"]
+    shards = [row["shard"] for row in job["strategy"]["matrix"]["include"] if row["part"] == "skills"]
+    total = len(shards)
+    assert shards == [f"{i}/{total}" for i in range(1, total + 1)]
+    assert job["strategy"]["fail-fast"] is False
+    step = next(s for s in job["steps"] if s.get("run") == "scripts/ci/run-skill-tests.sh")
+    assert step["if"] == "matrix.part == 'skills'"
+    assert step["env"] == {"RUN_SKILL_TESTS_SHARD": "${{ matrix.shard }}"}
+
+
+def test_every_step_of_a_part_job_runs_in_some_part():
+    jobs = workflow()["jobs"]
+    for ident, key in (("script-tests", "part"), ("python-skill-tests", "part")):
+        matrix = jobs[ident]["strategy"]["matrix"]
+        parts = set(matrix.get(key) or [row[key] for row in matrix["include"]])
+        for step in jobs[ident]["steps"]:
+            condition = step.get("if")
+            if condition is None:
+                continue
+            assert condition.startswith("matrix.part == '"), (ident, step.get("name"))
+            assert condition.split("'")[1] in parts, (ident, step.get("name"))
+
+
+# --- command inventory ------------------------------------------------------------------
+# Every test command of the workflow, written down per job and matrix row in
+# fixtures/ci-split/command-inventory.json, with the overlaps master already had.
+
+INVENTORY = ROOT / "scripts" / "tests" / "fixtures" / "ci-split" / "command-inventory.json"
+TEST_COMMAND = re.compile(
+    r"^(python3?(\.\d+)? (-B )?-m (pytest|unittest)|python3? scripts/|bun (--no-install )?test |"
+    r"bun run test$|node --test |node scripts/ci/|bash (scripts|skills)/\S+\.test\.sh|"
+    r"scripts/ci/run-skill-tests\.sh$)")
+EXPRESSION = re.compile(r"\$\{\{\s*(matrix\.[a-z_-]+|strategy\.job-total)\s*\}\}")
+
+
+def command_inventory(document):
+    """{"job" or "job/row": [test command, ...]} for every job and matrix row, in step order."""
+    found = {}
+    for ident, job in document["jobs"].items():
+        matrix = (job.get("strategy") or {}).get("matrix")
+        rows = matrix["include"] if matrix else [None]
+        for row in rows:
+            def render(text):
+                return EXPRESSION.sub(lambda m: str(len(rows)) if m.group(1) == "strategy.job-total"
+                                      else str(row[m.group(1)[len("matrix."):]]), text)
+            key = f"{ident}/{row['row']}" if row else ident
+            if key in found:
+                raise AssertionError(f"duplicate matrix row {key}")
+            commands = []
+            for step in job.get("steps", []):
+                condition, prefix = step.get("if"), ""
+                match = re.fullmatch(r"matrix\.part == '([^']+)'", condition or "")
+                if match and (not row or row.get("part") != match.group(1)):
+                    continue
+                if condition is not None and not match:
+                    prefix = f"[if {condition}] "
+                prefix += "".join(f"{name}={render(value)} " for name, value in sorted((step.get("env") or {}).items())
+                                 if name == "RUN_SKILL_TESTS_SHARD")
+                text = render(step.get("run") or "").replace("\\\n", " ")
+                for line in text.splitlines():
+                    line = " ".join(line.split())
+                    if TEST_COMMAND.match(line):
+                        commands.append(prefix + line)
+            found[key] = commands
+    return found
+
+
+def file_overlaps(inventory):
+    """Test files run by more than one command, and named Python files run-skill-tests also collects."""
+    counts = {}
+    for commands in inventory.values():
+        for command in commands:
+            for token in command.split():
+                path = token.removeprefix("./")
+                if re.fullmatch(r"(scripts|skills|launchd|packages)/(\S+/)?(test_[^/]+\.py|[^/]+\.test\.(mjs|ts|sh))", path):
+                    counts[path] = counts.get(path, 0) + 1
+    repeated = sorted(path for path, count in counts.items() if count > 1)
+    collected = sorted(path for path in counts
+                       if re.fullmatch(r"scripts/tests/(test_[^/]*|[^/]*_test)\.py", path))
+    return {"run_by_more_than_one_command": repeated, "named_and_collected_by_run_skill_tests": collected}
+
+
+def test_command_inventory_matches_the_written_down_list():
+    expected = json.loads(INVENTORY.read_text())
+    actual = command_inventory(workflow())
+    assert list(actual) == list(expected["rows"])
+    for key, commands in expected["rows"].items():
+        assert actual[key] == commands, key
+    assert file_overlaps(actual) == expected["overlaps"]
+
+
+def mutated(edit):
+    document = copy.deepcopy(workflow())
+    edit(document["jobs"])
+    return document
+
+
+def drop_bun(jobs):
+    jobs["script-tests"]["strategy"]["matrix"]["include"] = [
+        row for row in jobs["script-tests"]["strategy"]["matrix"]["include"] if row["part"] != "bun"]
+    jobs["script-tests"]["steps"] = [s for s in jobs["script-tests"]["steps"] if s.get("name") != "bun suites"]
+
+
+def drop_skill_shard(jobs):
+    jobs["python-skill-tests"]["strategy"]["matrix"]["include"].pop(1)
+
+
+def drop_mutant_shard(jobs):
+    jobs["mutants"]["strategy"]["matrix"]["include"].pop()
+
+
+def duplicate_step(jobs):
+    steps = jobs["script-tests"]["steps"]
+    index = next(i for i, s in enumerate(steps) if s.get("name") == "node suites")
+    steps.insert(index, copy.deepcopy(steps[index]))
+
+
+def duplicate_row(jobs):
+    rows = jobs["python-skill-tests"]["strategy"]["matrix"]["include"]
+    rows.append(copy.deepcopy(rows[0]))
+
+
+def move_step(jobs):
+    step = next(s for s in jobs["script-tests"]["steps"] if s.get("name") == "shell suites")
+    step["if"] = "matrix.part == 'bun'"
+
+
+def drop_command(jobs):
+    step = next(s for s in jobs["script-tests"]["steps"] if s.get("name") == "node suites")
+    step["run"] = step["run"].replace("node --test scripts/tests/prune-runs.test.mjs\n", "")
+
+
+@pytest.mark.parametrize("edit", [drop_bun, drop_skill_shard, drop_mutant_shard, duplicate_step,
+                                  duplicate_row, move_step, drop_command])
+def test_command_inventory_catches_a_deleted_duplicated_or_moved_step_or_row(edit):
+    expected = json.loads(INVENTORY.read_text())
+    try:
+        actual = command_inventory(mutated(edit))
+    except AssertionError:
+        return
+    assert (actual != expected["rows"] or list(actual) != list(expected["rows"])
+            or file_overlaps(actual) != expected["overlaps"])

@@ -83,16 +83,16 @@ Run via `$HOME/.golems/skills/golem-powers/skill-creator/scripts/cleaner-<rule>.
 
 ```bash
 cd $HOME/.golems/skills/golem-powers/skill-creator/scripts
-mkdir -p ~/Gits/golems/docs.local/skill-cleaner/scan
-./cleaner-detect-orphan-symlinks.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule8.txt
-./cleaner-detect-worktree-symlinks.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule9.txt
-./cleaner-detect-bloat.sh --descriptions > ~/Gits/golems/docs.local/skill-cleaner/scan/rule2.txt
-./cleaner-detect-bloat.sh --bodies > ~/Gits/golems/docs.local/skill-cleaner/scan/rule3.txt
-./cleaner-detect-dupes.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule1.txt
-./cleaner-detect-drift.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule5.txt
-./cleaner-detect-composition.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule6.txt
-./cleaner-detect-dead.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule4.txt
-./cleaner-detect-coverage-gaps.sh > ~/Gits/golems/docs.local/skill-cleaner/scan/rule7.txt
+mkdir -p $HOME/Gits/golems/docs.local/skill-cleaner/scan
+./cleaner-detect-orphan-symlinks.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule8.txt
+./cleaner-detect-worktree-symlinks.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule9.txt
+./cleaner-detect-bloat.sh --descriptions > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule2.txt
+./cleaner-detect-bloat.sh --bodies > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule3.txt
+./cleaner-detect-dupes.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule1.txt
+./cleaner-detect-drift.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule5.txt
+./cleaner-detect-composition.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule6.txt
+./cleaner-detect-dead.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule4.txt
+./cleaner-detect-coverage-gaps.sh > $HOME/Gits/golems/docs.local/skill-cleaner/scan/rule7.txt
 ```
 
 Combine `scan/rule*.txt` into a daily report at `$HOME/Gits/golems/docs.local/skill-cleaner/$(date +%Y-%m-%d)-scan.md`.
