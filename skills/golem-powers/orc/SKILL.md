@@ -41,6 +41,8 @@ PLAN -> SPAWN -> MONITOR -> VERIFY -> REPORT
          +-- RECOVER <--------+ (if agent fails)
 ```
 
+**Before sending anyone to fetch something outside, check whether it is already taken in:** stalker golem output (folders named `docs.local/stalker-golem/<channel>-<date>-<time>/` in golems), BrainLayer, the research corpus. If it is, brief the worker from that.
+
 **Transition conditions:**
 - PLAN -> SPAWN: Score >=9 from critic, OR max 3 design iterations reached, OR inter-round delta <10% (convergence detected)
 - SPAWN -> MONITOR: All agents booted + verified (token count > 0)
@@ -529,7 +531,7 @@ brain_recall(mode="context")                    # What's happening now?
 brain_search("recent decisions blockers")       # What was decided?
 brain_search("orc-correction")                  # What did the user correct before?
 TaskList()                                      # Any open tasks?
-pgrep -fl BrainBar                              # Daemon health
+pgrep -x BrainBar; pgrep -x BrainBarDaemon      # App and daemon health (PIDs only)
 tail -20 <active-collab-file>                   # Collab state
 # THEN post your `> CLAIM name=<n> role=orc monitor=<task-id>` line with the real task id
 ```

@@ -15,8 +15,8 @@ for (const helper of [false, true]) {
       const config = readFileSync(join(root, "bunfig.toml"), "utf8")
         .replace("./packages/shared/src/test-preload.ts", join(root, "packages/shared/src/test-preload.ts"));
       writeFileSync(join(cwd, "bunfig.toml"), config);
-      // The real hook also loads the ratchet entrypoint (empty stdin selects no refs here).
-      for (const file of ["ratchet/pre-push.mjs", "ratchet/run-rows.mjs", "ratchet/python-env.mjs", "ratchet/table.mjs", "hooks/machine-host.mjs"]) {
+      // The real hook also loads the package check and the ratchet entrypoint (empty stdin selects no refs here).
+      for (const file of ["ci/prepush-packages.mjs", "ratchet/pre-push.mjs", "ratchet/run-rows.mjs", "ratchet/python-env.mjs", "ratchet/table.mjs", "hooks/machine-host.mjs"]) {
         const target = join(cwd, "scripts", file);
         mkdirSync(dirname(target), { recursive: true });
         copyFileSync(join(root, "scripts", file), target);

@@ -11,7 +11,7 @@ if [ "${1:-}" = finalize ]; then
   [ $# -ge 5 ] && [ "$4" = --transcript ] || { echo 'usage: default.sh finalize <workdir> <qa-report.md> --transcript <judge-session.jsonl>' >&2; exit 2; }
   python3 "$SCRIPTS/reader-policy.py" "$2" "$5" "${@:6}"
   bash "$SCRIPTS/must-read-check.sh" "$2" "$3" --transcript "$5"
-  python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3"
+  python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3" "$5"
   exec bun "$SCRIPTS/../../qa-verdict-gate/scripts/qa-verdict-gate-cli.mjs" "$5"
 fi
 
@@ -101,7 +101,7 @@ EOF
   Zero valid reads: STOP with "no frames were read" and no QA verdict.
   With visual evidence, a stalled stage yields PARTIAL at the deadline: name the missing windows NOT DETERMINED, continue with what
   arrived, mark the report PARTIAL.
-Judge the gatherer text; spot-check <=2 full-size frames per reported finding (inspected.sh 'spot: ...' <id>).
+Judge the gatherer text; spot-check <=2 full-size frames or crops per reported finding (inspected.sh 'spot: ...' <id>).
 QA exception: open EVERY must-read frame yourself, one per call; log with inspected.sh 'judge: pointer ...',
 crop the identified pointer region via crop.sh and write MUST_READ report rows (references/must-read.md).
 Finalize QA automatically: bash "$SCRIPTS/default.sh" finalize "$WORKDIR" "$WORKDIR/qa-report.md" --transcript <judge-session.jsonl>
