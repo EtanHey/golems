@@ -32,9 +32,9 @@ Admission still uses the existing load threshold and 3900-second wait budget;
 waiting does not terminate the queued push or another holder.
 
 The runtime watchdog sums Darwin physical footprint (per-PID RSS fallback) or Linux RSS every two seconds and
-terminates only its new session's original process group on limit. Observed
-escapees count toward the limit but are never signaled: they produce an
-`ALARM unkillable escapee` log and exit 126. Group memory limits exit 125.
+stops the whole job on limit. A process of the job that moved to a group of its own counts toward the limit
+and is stopped too, after a check that it is still the same process; it produces an
+`ALARM escapee outside the job group` log and exit 126. Group memory limits exit 125.
 Unobserved escapees can evade measurement. RSS fallback may undercount compressed/swapped memory.
 Each acquired slot immediately receives `owner` with `lane`, `worker`, ISO UTC
 `start`, `pid`, `token`, `cmd` and the native process birth token `pid_start`
@@ -70,6 +70,11 @@ a wrong slot name. Ask the golems lead about those. The alarm uses the same two
 kinds. The command writes the full owner
 record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
+
+When a job ends but something of it cannot be stopped or verified, its slot stays held and a `HELD` line names
+the PIDs. The next waiter takes the slot by itself once they are gone. If they are not the job's, paste the
+release command that the `HELD` and `WAIT` lines print. See
+[Held slots](../scripts/hooks/heavy-suite.md#held-slots).
 
 A process that left the session and hides its marker cannot be seen, as with
 the watchdog. The lane queue and heavy-suite flock use separate namespaces.
