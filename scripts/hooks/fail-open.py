@@ -41,16 +41,14 @@ holds no command-classification policy. --status compares it byte-for-byte
 with this source; a missing or broken launcher itself cannot enforce a gate.
 """
 
-import json
 import os
-import pkgutil  # noqa: F401  runpy imports these lazily; load them before a hook dir joins sys.path
-import runpy
-import signal
 import sys
 import time
-import warnings  # noqa: F401
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
-from io import StringIO
+
+# AIDEV-NOTE: everything else this launcher needs is imported where it is used, and
+# today's path (run_inline) imports it before a hook dir joins sys.path. The helper
+# path imports only builtin modules (_socket, marshal), so asking the helper costs
+# little more than starting Python.
 
 FAIL_CLOSED_PROTOCOL = 2  # 2: --budget watchdog
 REPAIR_REASON = "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
@@ -63,12 +61,30 @@ SLOW_REASON = ("Blocked: a golems safety check took too long and was stopped (of
 FAIL_CLOSED = sys.argv[1:2] == ["--fail-closed"]
 CLIENT_INSTALL = sys.argv[1:3] == ["--fail-closed", "--client"]
 
+# Fast path (guard-helper.py): ask the helper of this guard's release folder first. Any
+# doubt, and the guard runs here as before.
+HELPER_NAME = "guard-helper.py"
+HELPER_PROTOCOL = 1
+HELPER_WAIT = 2.0  # seconds; with --budget at most 40% of it, so today's path keeps the rest
+# The settings the guards read, by name (test_guard_helper.py checks every literal read
+# in the guard sources against this list). Names a tool input spells as $NAME go too.
+HELPER_ENV = (
+    "HOME", "PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "SHELL",
+    "CDPATH", "CLAUDE_CODE_EXECPATH", "CLAUDE_PROJECT_DIR", "CLAUDE_WORKER", "GIT_GUARDIAN_LIB",
+    "HEREDOC_GUARD_LEDGER", "SECRET_READ_GUARD_LEDGER", "TMP_BLOCK_LEDGER",
+    "VOICELAYER_DAEMON_GATE_BASE_REF", "DRIVE_PATHS_FIXTURE", "DRIVE_PATHS_SIMULATE_TIMEOUT",
+    "GOOGLE_DRIVE_TOKENS_FILE", "GOOGLE_DRIVE_OAUTH_KEYS_FILE", "SSH_AUTH_SOCK",
+)
+# Families the guards' own git and gh calls read (git_config.py hashes GIT_CONFIG_*).
+HELPER_ENV_PREFIXES = ("GIT_", "GH_", "GOLEMS_", "TMP_BLOCK_")
+
 
 def _warn(message):
     print(f"golems-fail-open: {message} (allowing)".replace("\n", " "), file=sys.stderr)
 
 
 def _block(reason=None):
+    import json
     reason = reason or (CLIENT_REPAIR_REASON if CLIENT_INSTALL else REPAIR_REASON)
     print(json.dumps({"decision": "block", "reason": reason, "hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -113,6 +129,7 @@ def _budget(args):
 def _watch(seconds):
     """Fork: the child runs the hook in its own process group and returns None;
     the parent waits at most `seconds`, then kills the group and denies."""
+    import signal
     pid = os.fork()
     if pid == 0:
         # Both sides set the group; whichever loses the race gets EPERM/ESRCH,
@@ -147,18 +164,221 @@ def _watch(seconds):
     return code if code in (0, 2) else _block()
 
 
+def _release_root(real_target):
+    """The release folder holding this guard: the nearest folder above it with the helper."""
+    folder = os.path.dirname(real_target)
+    for _ in range(8):
+        if os.path.isfile(os.path.join(folder, "scripts", "hooks", HELPER_NAME)):
+            return folder
+        parent = os.path.dirname(folder)
+        if parent == folder:
+            return None
+        folder = parent
+    return None
+
+
+def _helper_key(root):
+    """Socket name for a release folder and interpreter; must equal guard-helper.py's
+    guard_key (tested). Two releases that share a name only cost the fast path: a
+    helper answers for its own folder alone."""
+    import zlib
+    raw = "\0".join((str(HELPER_PROTOCOL), root, sys.executable)).encode("utf-8", "surrogateescape")
+    return "%08x%08x" % (zlib.crc32(raw), zlib.adler32(raw))
+
+
+def _private_dir(path):
+    import stat
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
+def _start_helper(root):
+    """Start the helper for `root` in the background; never wait for it."""
+    helper = os.path.join(root, "scripts", "hooks", HELPER_NAME)
+    try:
+        pid = os.fork()
+    except OSError:
+        return
+    if pid:
+        try:
+            os.waitpid(pid, 0)
+        except OSError:
+            pass
+        return
+    try:
+        os.setsid()
+        if os.fork():
+            os._exit(0)
+        null = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        os.closerange(3, 1024)
+        os.chdir("/")
+        env = {name: os.environ[name] for name in ("HOME", "PATH", "LANG", "LC_ALL", "LC_CTYPE")
+               if name in os.environ}
+        os.execve(sys.executable, [sys.executable, "-I", "-B", helper, root], env)
+    finally:
+        os._exit(0)
+
+
+def _helper_env(payload):
+    """The settings a guard may read, by name: HELPER_ENV plus each $NAME the tool input
+    spells (tmp-block expands those from the environment). Never the whole environment."""
+    names = set(HELPER_ENV)
+    first = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_")
+    rest = first | frozenset(b"0123456789")
+    at = payload.find(b"$")
+    while at >= 0:
+        start = at + 1 + (payload[at + 1:at + 2] == b"{")
+        end = start
+        if payload[start:start + 1] and payload[start] in first:
+            end += 1
+            while end < len(payload) and payload[end] in rest:
+                end += 1
+            names.add(payload[start:end].decode("ascii"))
+        at = payload.find(b"$", max(end, at + 1))
+    found = {name: os.environ[name] for name in names if name in os.environ}
+    for name, value in os.environ.items():
+        if name.startswith(HELPER_ENV_PREFIXES):
+            found[name] = value
+    return found
+
+
+def _ask_helper(launcher_argv, args, fail_closed, client, wait):
+    """The helper's answer as (exit code, stdout, stderr), or None for no usable answer.
+
+    Reads stdin; on None, sys.stdin is replaced by the same bytes so the guard can still
+    read them here. Never raises."""
+    data = None
+    try:
+        target = args[0]
+        root = _release_root(os.path.realpath(target))
+        # Only the installed launcher copy asks (it lives outside every release folder). A
+        # checkout's own launcher, as its tests run it, runs guards here and starts nothing.
+        if root is None or os.path.realpath(__file__).startswith(root + os.sep):
+            return None
+        folder = os.path.join(os.path.expanduser("~"), ".golems", "guard-helper")
+        path = os.path.join(folder, _helper_key(root))
+        if len(os.fsencode(path)) > 100:
+            return None
+        if not os.path.lexists(folder) or not os.path.lexists(path):
+            _start_helper(root)
+            return None
+        import stat
+        info = os.lstat(path)
+        if not _private_dir(folder) or not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+            return None
+        import _socket
+        import marshal
+        deadline = time.monotonic() + wait
+        sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
+        try:
+            sock.settimeout(wait)
+            try:
+                sock.connect(path)
+            except (ConnectionRefusedError, FileNotFoundError):
+                _start_helper(root)
+                return None
+            if _peer_uid(sock) != os.getuid():
+                return None
+            data = sys.stdin.buffer.read()
+            request = marshal.dumps((HELPER_PROTOCOL, {
+                "launcher": os.path.realpath(__file__), "launcher_argv": launcher_argv,
+                "argv": args, "fail_closed": fail_closed, "client": client, "wait": wait,
+                "cwd": os.getcwd(), "umask": _umask(), "env": _helper_env(data), "stdin": data,
+            }))
+            sock.sendall(len(request).to_bytes(4, "big") + request)
+            sock.shutdown(_socket.SHUT_WR)
+            reply = []
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None
+                sock.settimeout(left)
+                chunk = sock.recv(1 << 16)
+                if not chunk:
+                    break
+                reply.append(chunk)
+        finally:
+            sock.close()
+        answer = marshal.loads(b"".join(reply))
+        if not (type(answer) is tuple and len(answer) == 4 and answer[0] == HELPER_PROTOCOL
+                and type(answer[1]) is int and 0 <= answer[1] <= 255
+                and type(answer[2]) is bytes and type(answer[3]) is bytes):
+            return None
+        return answer[1], answer[2], answer[3]
+    except BaseException:  # noqa: BLE001 - any doubt: run the guard here
+        return None
+    finally:
+        if data is not None and sys.stdin is not None:
+            import io
+            stream = sys.stdin
+            sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding=stream.encoding, errors=stream.errors)
+
+
+def _umask():
+    mask = os.umask(0o022)
+    os.umask(mask)
+    return mask
+
+
+def _peer_uid(sock):
+    """uid at the other end of a Unix socket (guard-helper.py: peer_uid), or None."""
+    try:
+        if sys.platform == "darwin":
+            # LOCAL_PEERCRED (SOL_LOCAL 0, option 1): struct xucred {u_int version; uid_t uid; ...}
+            return int.from_bytes(sock.getsockopt(0, 1, 76)[4:8], sys.byteorder)
+        import _socket
+        # SO_PEERCRED: struct ucred {pid_t pid; uid_t uid; gid_t gid}
+        return int.from_bytes(sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_PEERCRED, 12)[4:8], sys.byteorder)
+    except (OSError, ImportError, AttributeError):
+        return None
+
+
 def main():
+    launcher_argv = sys.argv[1:]
     args = sys.argv[1:]
-    fail_closed = args[:1] == ["--fail-closed"]
-    if fail_closed:
+    fail_closed = client = False
+    budget = None
+    if args[:1] == ["--fail-closed"]:
+        fail_closed = True
         args = args[1:]
         if args[:1] == ["--client"]:
+            client = True
             args = args[1:]
         budget, args = _budget(args)
-        if budget is not None:
-            code = _watch(budget)
-            if code is not None:
-                return code
+    started = time.monotonic()
+    if args and os.path.isfile(args[0]):
+        wait = HELPER_WAIT if budget is None else min(HELPER_WAIT, budget * 0.4)
+        answer = _ask_helper(launcher_argv, args, fail_closed, client, wait)
+        if answer is not None:
+            code, out, err = answer
+            sys.stdout.flush()
+            sys.stdout.buffer.write(out)
+            sys.stdout.buffer.flush()
+            sys.stderr.flush()
+            sys.stderr.buffer.write(err)
+            sys.stderr.buffer.flush()
+            return code
+    if budget is not None:
+        code = _watch(budget - (time.monotonic() - started))
+        if code is not None:
+            return code
+    return run_inline(args, fail_closed)
+
+
+def run_inline(args, fail_closed, main_code=None):
+    """Today's path: run the guard in this process. guard-helper.py's forks call this too,
+    with the kept code of the guard script as `main_code`."""
+    import json  # noqa: F401  _block's, loaded before a hook dir joins sys.path
+    import pkgutil  # noqa: F401  runpy imports these lazily; load them before a hook dir joins sys.path
+    import runpy
+    import warnings  # noqa: F401
+    from contextlib import nullcontext, redirect_stderr, redirect_stdout
+    from io import StringIO
     if not args:
         if fail_closed:
             return _block()
@@ -176,7 +396,10 @@ def main():
         _scrub_path(os.path.dirname(os.path.realpath(target)))
         with (redirect_stdout(output) if fail_closed else nullcontext()), \
              (redirect_stderr(errors) if fail_closed else nullcontext()):
-            runpy.run_path(target, run_name="__main__")
+            if main_code is None:
+                runpy.run_path(target, run_name="__main__")
+            else:
+                runpy._run_module_code(main_code, None, "__main__", pkg_name="", script_name=target)
     except SystemExit as exc:
         if fail_closed:
             if exc.code not in (None, 0, 2):
@@ -195,9 +418,10 @@ def main():
     return 0
 
 
-if __name__ == "__main__":
+def finish(entry):
+    """Exit the way this launcher exits; guard-helper.py's forks end through it too."""
     try:
-        code = main()
+        code = entry()
     except SystemExit:
         raise
     except BaseException:  # noqa: BLE001 - the launcher's own crash: a policy gate denies
@@ -205,3 +429,7 @@ if __name__ == "__main__":
             raise
         code = _block()
     sys.exit(code)
+
+
+if __name__ == "__main__":
+    finish(main)

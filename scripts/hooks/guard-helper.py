@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+"""Guard helper: answers fail-open.py's questions from compiled guard code kept loaded.
+
+Started by fail-open.py, in the background, the first time a guard runs from a release
+folder that holds this file. Never started by an installer or a launch agent.
+
+    <python> -I -B <release>/scripts/hooks/guard-helper.py <release> [--idle <s>]
+
+One helper per release folder and interpreter: the socket is
+~/.golems/guard-helper/<key>, key = guard_key(release, interpreter). A lock file next to
+it makes two simultaneous starts leave one helper.
+
+What stays loaded is only what cannot carry state from one question to the next:
+  - the compiled code of every Python file under the release's guard folders (compiled,
+    never run), handed to the import system only when the file on disk still has the
+    same bytes;
+  - standard-library modules the guards import.
+Every question is answered by a fresh fork: the guard's own modules run from the start
+in that fork, with the question's working folder, umask, arguments and the settings
+fail-open.py passed by name. The fork runs fail-open.py's own inline path, so the
+answer is the one fail-open.py would give in its own process. Nothing a guard changes
+reaches the next question or another guard: each fork ends after one answer.
+
+The helper ends after `--idle` seconds without a question (default 900), when its
+release folder is gone, or when any file it compiled changed. Changed files never give a
+stale answer: a fork compiles a file whose bytes differ from the kept copy.
+
+AIDEV-NOTE: the helper never writes a command, a payload or an answer anywhere but the
+asking client's own socket. It logs nothing.
+"""
+
+import ast
+import fcntl
+import importlib._bootstrap_external as _external
+import importlib.util
+import marshal
+import os
+import select
+import signal
+import socket
+import stat
+import struct
+import sys
+import sysconfig
+import time
+import zlib
+
+PROTOCOL = 1
+IDLE_SECONDS = 900.0
+CHECK_SECONDS = 5.0
+MAX_REQUEST = 8 << 20
+ANOTHER = 3  # exit status: another helper holds this release's lock
+MAX_OUTPUT = 4 << 20
+# Folders, relative to the release, whose Python files are compiled up front.
+GUARD_TREES = ("skills/golem-powers", "hooks")
+# Standard-library names that must never be imported just to warm up.
+NEVER_WARM = frozenset({"this", "antigravity", "__main__", "idlelib", "turtle", "turtledemo",
+                        "tkinter", "webbrowser", "pydoc", "ensurepip", "venv", "lib2to3"})
+
+
+def guard_key(root, interpreter):
+    """Socket name for one release folder and one interpreter (fail-open.py: _helper_key)."""
+    raw = "\0".join((str(PROTOCOL), os.path.realpath(root), interpreter)).encode("utf-8", "surrogateescape")
+    return "%08x%08x" % (zlib.crc32(raw), zlib.adler32(raw))
+
+
+def socket_dir(home):
+    return os.path.join(home, ".golems", "guard-helper")
+
+
+def private_dir(path):
+    """True when `path` is a real directory owned by us that nobody else can enter."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077
+
+
+def peer_uid(sock):
+    """The uid of the process at the other end of a Unix socket, or None."""
+    try:
+        if sys.platform == "darwin":
+            # LOCAL_PEERCRED (level SOL_LOCAL=0, option 1): struct xucred {u_int version; uid_t uid; ...}.
+            raw = sock.getsockopt(0, 1, 76)
+            return struct.unpack_from("=II", raw)[1]
+        raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        return struct.unpack("3i", raw)[1]
+    except (OSError, struct.error):
+        return None
+
+
+def _read_exact(sock, size, deadline):
+    chunks, have = [], 0
+    while have < size:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError
+        sock.settimeout(left)
+        chunk = sock.recv(min(size - have, 1 << 16))
+        if not chunk:
+            raise ConnectionError("short read")
+        chunks.append(chunk)
+        have += len(chunk)
+    return b"".join(chunks)
+
+
+def read_frame(sock, deadline, limit):
+    (size,) = struct.unpack(">I", _read_exact(sock, 4, deadline))
+    if size > limit:
+        raise ValueError("frame too large")
+    return _read_exact(sock, size, deadline)
+
+
+# ---------------------------------------------------------------- loaded state
+
+
+class Kept:
+    """Compiled guard files and the stat signature of every one of them."""
+
+    def __init__(self, root):
+        self.root = os.path.realpath(root)
+        self.code = {}       # realpath -> (source bytes, code object)
+        self.signature = {}  # realpath -> (ino, size, mtime_ns)
+        self.imports = set()
+        self.patterns = set()  # (pattern, flags) of literal re calls
+
+    def warm_patterns(self):
+        """Fill re's own cache with the guards' literal patterns: a fork's re.compile
+        then finds them compiled. The cache only maps a pattern to its compiled form."""
+        import re
+        re._MAXCACHE = max(re._MAXCACHE, 2 * len(self.patterns) + 512)
+        for pattern, flags in sorted(self.patterns, key=repr):
+            try:
+                re.compile(pattern, flags)
+            except (re.error, TypeError, ValueError, OverflowError, RecursionError):
+                pass
+
+    def load(self):
+        for tree in GUARD_TREES:
+            top = os.path.join(self.root, tree)
+            for folder, dirs, files in os.walk(top):
+                dirs[:] = sorted(d for d in dirs if d not in ("tests", "__pycache__", "node_modules"))
+                for name in sorted(files):
+                    if name.endswith(".py"):
+                        self._keep(os.path.join(folder, name))
+        self._keep(os.path.join(self.root, "scripts", "hooks", "fail-open.py"))
+        self._watch(os.path.realpath(__file__))
+
+    def _watch(self, path):
+        info = os.stat(path)
+        self.signature[path] = (info.st_ino, info.st_size, info.st_mtime_ns)
+
+    def _keep(self, path):
+        path = os.path.realpath(path)
+        try:
+            with open(path, "rb") as handle:
+                source = handle.read()
+            code = compile(source, path, "exec", dont_inherit=True)
+            self._watch(path)
+        except (OSError, SyntaxError, ValueError):
+            return
+        self.code[path] = (source, code)
+        try:
+            tree = ast.parse(source)
+        except (SyntaxError, ValueError):
+            return
+        for node in ast.walk(tree):
+            pattern = _literal_pattern(node)
+            if pattern is not None:
+                self.patterns.add(pattern)
+            if isinstance(node, ast.Import):
+                self.imports.update(alias.name for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                self.imports.add(node.module)
+
+    def changed(self):
+        if not os.path.isdir(self.root):
+            return True
+        for path, want in self.signature.items():
+            try:
+                info = os.stat(path)
+            except OSError:
+                return True
+            if (info.st_ino, info.st_size, info.st_mtime_ns) != want:
+                return True
+        return False
+
+    def warm_stdlib(self):
+        """Import the standard-library modules the guards name. Guard modules are never
+        imported here: the hook folders are not on this process's sys.path."""
+        stdlib = os.path.realpath(sysconfig.get_paths()["stdlib"])
+        for name in sorted(self.imports):
+            if name.split(".")[0] in NEVER_WARM or name in sys.modules:
+                continue
+            try:
+                spec = importlib.util.find_spec(name)
+            except (ImportError, ValueError, AttributeError):
+                continue
+            origin = getattr(spec, "origin", None) if spec else None
+            if spec is None or not (origin in ("built-in", "frozen")
+                                    or origin and os.path.realpath(origin).startswith(stdlib + os.sep)):
+                continue
+            try:
+                importlib.import_module(name)
+            except Exception:  # noqa: BLE001 - warming is an optimisation only
+                pass
+
+
+RE_CALLS = frozenset({"compile", "match", "fullmatch", "search", "sub", "subn", "split", "findall", "finditer"})
+
+
+def _re_flags(node):
+    """Value of a flags expression made of re.NAME and |, or None."""
+    import re
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if (isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "re"
+            and isinstance(getattr(re, node.attr, None), re.RegexFlag)):
+        return int(getattr(re, node.attr))
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        left, right = _re_flags(node.left), _re_flags(node.right)
+        return None if left is None or right is None else left | right
+    return None
+
+
+def _literal_pattern(node):
+    """(pattern, flags) of a call like re.compile("...", re.X), or None."""
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and isinstance(node.func.value, ast.Name) and node.func.value.id == "re"
+            and node.func.attr in RE_CALLS and node.args):
+        return None
+    first = node.args[0]
+    if not (isinstance(first, ast.Constant) and type(first.value) in (str, bytes)):
+        return None
+    flags = 0
+    position = {"compile": 1, "match": 2, "fullmatch": 2, "search": 2, "split": 3, "findall": 2,
+                "finditer": 2, "sub": 4, "subn": 4}[node.func.attr]
+    given = [k.value for k in node.keywords if k.arg == "flags"]
+    if len(node.args) > position:
+        given.append(node.args[position])
+    if given:
+        flags = _re_flags(given[0])
+        if flags is None:
+            return None
+    return first.value, flags
+
+
+KEPT = None
+_source_to_code = _external.SourceLoader.source_to_code
+
+
+def _kept_source_to_code(self, data, path, *args, **kwargs):
+    """The import system's compile step, answered from kept code when the bytes match."""
+    hit = KEPT.code.get(path) if KEPT is not None and isinstance(path, str) else None
+    # Newer Pythons pass the module name too; it only names the module in compile warnings.
+    if (hit is not None and hit[0] == bytes(data) and len(args) <= 1
+            and set(kwargs) <= {"_optimize"} and kwargs.get("_optimize", -1) == -1):
+        return hit[1]
+    return _source_to_code(self, data, path, *args, **kwargs)
+
+
+# ---------------------------------------------------------------- one question
+
+
+def _with_filename(code, filename):
+    """The same code object with co_filename set throughout (what compile(src, filename) gives)."""
+    consts = tuple(_with_filename(c, filename) if isinstance(c, type(code)) else c for c in code.co_consts)
+    return code.replace(co_filename=filename, co_consts=consts)
+
+
+def _run_guard(request, stdin_bytes, launcher, base_path, stdio):
+    """In the runner fork: become the question's process and run fail-open.py's inline path."""
+    os.setpgid(0, 0)
+    for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM, signal.SIGCHLD):
+        signal.signal(number, signal.SIG_DFL)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    os.environ.clear()
+    os.environ.update(request["env"])
+    os.umask(request["umask"])
+    os.chdir(request["cwd"])
+    sys.path[:] = base_path
+    sys.argv = [launcher] + request["launcher_argv"]
+    encoding, errors = stdio
+    sys.stdin = sys.__stdin__ = open(0, "r", encoding=encoding, errors=errors[0], closefd=False)
+    sys.stdout = sys.__stdout__ = open(1, "w", encoding=encoding, errors=errors[1], closefd=False)
+    sys.stderr = sys.__stderr__ = open(2, "w", encoding=encoding, errors=errors[2], closefd=False,
+                                       buffering=1)
+    source, code = KEPT.code[launcher]
+    module = {"__name__": "golems_fail_open", "__file__": launcher, "__builtins__": __builtins__}
+    exec(code, module)  # noqa: S102 - fail-open.py's own kept code, bytes checked by the caller
+    main_code = _main_code(request["argv"])
+    module["finish"](lambda: module["run_inline"](request["argv"], request["fail_closed"], main_code=main_code))
+
+
+def _main_code(argv):
+    """Kept code for the guard script itself, with the file name fail-open.py would compile it under."""
+    if not argv:
+        return None
+    target = argv[0]
+    try:
+        real = os.path.realpath(target)
+        hit = KEPT.code.get(real)
+        if hit is None:
+            return None
+        with open(target, "rb") as handle:
+            if handle.read() != hit[0]:
+                return None
+        return hit[1] if target == real else _with_filename(hit[1], target)
+    except OSError:
+        return None
+
+
+def _answer(conn, launcher, base_path, stdio):
+    """In the question fork: read the question, run it in a runner fork, send the answer."""
+    deadline = time.monotonic() + 5
+    message = marshal.loads(read_frame(conn, deadline, MAX_REQUEST))
+    if not (type(message) is tuple and len(message) == 2 and message[0] == PROTOCOL
+            and type(message[1]) is dict):
+        return
+    request = message[1]
+    if not _well_formed(request):
+        return
+    # The asking launcher must be this release's launcher, byte for byte: the fork runs
+    # the kept copy of fail-open.py, so a different launcher gets no answer here.
+    with open(request["launcher"], "rb") as handle:
+        if handle.read() != KEPT.code[launcher][0]:
+            return
+    stdin_bytes = request["stdin"]
+    argv = request["argv"]
+    target = os.path.realpath(argv[0])
+    if not target.startswith(KEPT.root + os.sep):
+        return
+    wait = float(request["wait"])
+    deadline = time.monotonic() + max(0.0, min(wait, 120.0))
+    pipes = [os.pipe() for _ in range(3)]
+    runner = os.fork()
+    if runner == 0:
+        try:
+            conn.close()
+            os.dup2(pipes[0][0], 0)
+            os.dup2(pipes[1][1], 1)
+            os.dup2(pipes[2][1], 2)
+            for read_end, write_end in pipes:
+                os.close(read_end)
+                os.close(write_end)
+            _run_guard(request, stdin_bytes, launcher, base_path, stdio)
+        except SystemExit as exc:
+            code = exc.code
+            if code is None:
+                status = 0
+            elif isinstance(code, int):
+                status = code & 0xFF
+            else:
+                try:
+                    print(code, file=sys.stderr)
+                except BaseException:  # noqa: BLE001
+                    pass
+                status = 1
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    stream.flush()
+                except BaseException:  # noqa: BLE001
+                    pass
+            os._exit(status)
+        except BaseException:  # noqa: BLE001 - a helper fault is never an answer
+            os._exit(125)
+        os._exit(0)
+    try:
+        os.setpgid(runner, runner)
+    except OSError:
+        pass
+    os.close(pipes[0][0])
+    os.close(pipes[1][1])
+    os.close(pipes[2][1])
+    stdin_w, out_r, err_r = pipes[0][1], pipes[1][0], pipes[2][0]
+    status = _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline)
+    if status is None:
+        try:
+            os.killpg(runner, signal.SIGKILL)
+        except OSError:
+            pass
+        os.waitpid(runner, 0)
+        return
+    code, out, err = status
+    if code == 125 or code < 0:
+        return
+    conn.settimeout(5)
+    conn.sendall(marshal.dumps((PROTOCOL, code, out, err)))
+
+
+REQUEST_TYPES = {"launcher": str, "launcher_argv": list, "argv": list, "fail_closed": bool, "client": bool,
+                 "wait": float, "cwd": str, "umask": int, "env": dict, "stdin": bytes}
+
+
+def _well_formed(request):
+    if set(request) != set(REQUEST_TYPES):
+        return False
+    if any(type(request[key]) is not kind for key, kind in REQUEST_TYPES.items()):
+        return False
+    lists = request["argv"] + request["launcher_argv"]
+    return (bool(request["argv"]) and all(type(a) is str for a in lists)
+            and all(type(k) is str and type(v) is str for k, v in request["env"].items())
+            and 0 <= request["umask"] <= 0o777 and 0 < request["wait"] <= 120)
+
+
+def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
+    """Feed stdin, collect stdout/stderr and the runner's exit status before `deadline`.
+
+    Returns (exit code, stdout, stderr), or None when the deadline passed or the output
+    is too large. A SIGCHLD wakes the loop, so the runner's exit is seen at once even
+    while a grandchild still holds one of its pipes."""
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
+    os.set_blocking(wake_w, False)
+    signal.signal(signal.SIGCHLD, lambda *_: None)
+    signal.set_wakeup_fd(wake_w)
+    os.set_blocking(stdin_w, False)
+    pending = memoryview(stdin_bytes)
+    writers = [stdin_w] if pending else []
+    if not pending:
+        os.close(stdin_w)
+    output = {out_r: [], err_r: []}
+    readers = [out_r, err_r]
+    size, status = 0, None
+    while True:
+        if status is None:
+            done, raw = os.waitpid(runner, os.WNOHANG)
+            if done:
+                status = os.waitstatus_to_exitcode(raw)
+        if status is not None and not readers:
+            break
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return None
+        # After the runner exits, only what is already buffered counts as its output.
+        timeout = 0 if status is not None else left
+        ready_r, ready_w, _ = select.select(readers + [wake_r], writers, [], timeout)
+        if wake_r in ready_r:
+            try:
+                while os.read(wake_r, 512):
+                    pass
+            except BlockingIOError:
+                pass
+        for fd in ready_w:
+            try:
+                sent = os.write(fd, pending[:1 << 16])
+            except BlockingIOError:
+                continue
+            except BrokenPipeError:
+                sent = len(pending)
+            pending = pending[sent:]
+            if not pending:
+                os.close(fd)
+                writers = []
+        drained = []
+        for fd in ready_r:
+            if fd == wake_r:
+                continue
+            chunk = os.read(fd, 1 << 16)
+            if chunk:
+                output[fd].append(chunk)
+                size += len(chunk)
+                if size > MAX_OUTPUT:
+                    return None
+            else:
+                drained.append(fd)
+        for fd in drained:
+            os.close(fd)
+            readers.remove(fd)
+        if status is not None and not ready_r:
+            break
+    for fd in readers + writers:
+        os.close(fd)
+    return status, b"".join(output[out_r]), b"".join(output[err_r])
+
+
+
+
+# ---------------------------------------------------------------- the helper
+
+
+def serve(root, idle):
+    global KEPT
+    home = os.path.expanduser("~")
+    folder = socket_dir(home)
+    os.makedirs(os.path.dirname(folder), exist_ok=True)
+    try:
+        os.mkdir(folder, 0o700)
+    except FileExistsError:
+        pass
+    if not private_dir(folder):
+        return 1
+    key = guard_key(root, sys.executable)
+    path = os.path.join(folder, key)
+    lock = os.open(path + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return ANOTHER  # another helper for this release is starting or running
+    kept = Kept(root)
+    kept.load()
+    launcher = os.path.realpath(os.path.join(kept.root, "scripts", "hooks", "fail-open.py"))
+    if launcher not in kept.code or os.path.realpath(os.path.dirname(os.path.dirname(
+            os.path.dirname(os.path.realpath(__file__))))) != kept.root:
+        return 1
+    kept.warm_stdlib()
+    kept.warm_patterns()
+    KEPT = kept
+    _external.SourceLoader.source_to_code = _kept_source_to_code
+    base_path = list(sys.path)
+    stdio = ("utf-8", ("strict", "strict", "backslashreplace"))
+    if sys.stdout is not None and getattr(sys.stdout, "encoding", None):
+        stdio = (sys.stdout.encoding, (sys.stdin.errors if sys.stdin else "strict",
+                                       sys.stdout.errors, sys.stderr.errors if sys.stderr else "backslashreplace"))
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        server.bind(path)
+    finally:
+        os.umask(old)
+    ours = os.lstat(path).st_ino
+    server.listen(128)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    last = checked = time.monotonic()
+    try:
+        while True:
+            now = time.monotonic()
+            if now - last >= idle:
+                return 0
+            if now - checked >= CHECK_SECONDS:
+                checked = now
+                if kept.changed() or _socket_moved(path, ours):
+                    return 0
+            ready, _, _ = select.select([server], [], [], min(CHECK_SECONDS, max(0.01, idle - (now - last))))
+            _reap()
+            if not ready:
+                continue
+            try:
+                conn, _ = server.accept()
+            except OSError:
+                continue
+            last = time.monotonic()
+            if peer_uid(conn) != os.getuid() or kept.changed() or _socket_moved(path, ours):
+                conn.close()
+                if kept.changed() or _socket_moved(path, ours):
+                    return 0
+                continue
+            child = os.fork()
+            if child == 0:
+                status = 0
+                try:
+                    server.close()
+                    os.close(lock)
+                    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                    _answer(conn, launcher, base_path, stdio)
+                except BaseException:  # noqa: BLE001 - no answer: the client runs the guard itself
+                    status = 1
+                finally:
+                    os._exit(status)
+            conn.close()
+    finally:
+        if not _socket_moved(path, ours):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        server.close()
+
+
+def _socket_moved(path, ours):
+    try:
+        return os.lstat(path).st_ino != ours
+    except OSError:
+        return True
+
+
+def _reap():
+    while True:
+        try:
+            done, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if not done:
+            return
+
+
+def main(argv):
+    if not argv:
+        return 2
+    root = argv[0]
+    idle = IDLE_SECONDS
+    if argv[1:2] == ["--idle"]:
+        idle = float(argv[2])
+    return serve(root, idle)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

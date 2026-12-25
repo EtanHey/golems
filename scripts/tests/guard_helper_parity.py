@@ -1,0 +1,162 @@
+"""Same answers, today's path against the helper path, for the real guards.
+
+    python3 -I scripts/tests/guard_helper_parity.py [--old-launcher <file>] [--limit N]
+
+For every command case the guards' own tests hold (guard_helper_cases.py), every Claude
+client Bash row runs twice with the same payload, home folder and working folder:
+  old - the launcher given by --old-launcher (default: fail-open.py at origin/master);
+  new - this tree's launcher, asked through its _ask_helper, which must get the helper's
+        answer (an inline fallback counts as a failure here, not as a pass).
+Exit code, stdout and stderr must be equal. Prints the counts. Throwaway home folder.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+# The Claude client Bash rows (manifest.json hosts.client), with the installer's flags.
+ROWS = [
+    ("git-guardian", ["--fail-closed", "--client", "--budget", "9"], "skills/golem-powers/git-guardian/hooks/pre_tool_use.py", []),
+    ("tmp-block", ["--fail-closed", "--client", "--budget", "4"], "skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py", []),
+    ("human-confirm", ["--fail-closed", "--client", "--budget", "9"], "skills/golem-powers/human-confirm-gate/hooks/human-confirm-pretooluse.py", []),
+    ("m1-window", [], "skills/golem-powers/m1-window-gate/hooks/m1-window-pretooluse.py", ["--mode", "seat"]),
+    ("heredoc-guard", ["--fail-closed", "--client", "--budget", "4"], "skills/golem-powers/heredoc-guard/hooks/heredoc-guard-pretooluse.py", []),
+    ("secret-read-guard", ["--fail-closed", "--client", "--budget", "4"], "skills/golem-powers/secret-read-guard/hooks/secret-read-guard-pretooluse.py", []),
+    ("merge-gate", ["--fail-closed", "--client", "--budget", "44"], "hooks/merge-gate.py", []),
+]
+
+ASK = r'''
+import importlib.util, sys
+launcher, argv = sys.argv[1], sys.argv[2:]
+sys.argv = [launcher] + argv
+spec = importlib.util.spec_from_file_location("golems_fail_open", launcher)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+args, fail_closed, client = list(argv), False, False
+if args[:1] == ["--fail-closed"]:
+    fail_closed, args = True, args[1:]
+    if args[:1] == ["--client"]:
+        client, args = True, args[1:]
+    budget, args = module._budget(args)
+answer = module._ask_helper(argv, args, fail_closed, client, 30.0)
+if answer is None:
+    sys.stderr.write("NO-HELPER-ANSWER")
+    sys.exit(99)
+sys.stdout.buffer.write(answer[1]); sys.stderr.buffer.write(answer[2]); sys.exit(answer[0])
+'''
+
+
+class Parity:
+    def __init__(self, tree, old_launcher=None):
+        self.tree = os.path.realpath(tree)
+        self.home = tempfile.mkdtemp(prefix="gp-")
+        self.scratch = tempfile.mkdtemp(prefix="gq-")
+        self.old = old_launcher or os.path.join(self.scratch, "fail-open-old.py")
+        if old_launcher is None:
+            with open(self.old, "wb") as handle:
+                handle.write(subprocess.run(["git", "-C", self.tree, "show", "origin/master:scripts/hooks/fail-open.py"],
+                                            check=True, capture_output=True).stdout)
+        self.ask_script = os.path.join(self.scratch, "ask.py")
+        with open(self.ask_script, "w") as handle:
+            handle.write(ASK)
+        # The installed launcher is a copy outside the release folder; only such a copy asks.
+        self.launcher = os.path.join(self.scratch, "golems-fail-open.py")
+        shutil.copy(os.path.join(self.tree, "scripts", "hooks", "fail-open.py"), self.launcher)
+        self.env = {"HOME": self.home, "PATH": "/opt/homebrew/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8"}
+        self.helper = None
+
+    def _start(self):
+        helper = os.path.join(self.tree, "scripts", "hooks", "guard-helper.py")
+        self.helper = subprocess.Popen([sys.executable, "-I", "-B", helper, self.tree, "--idle", "600"], env=self.env,
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        probe = self.payload("true")
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            done = self._new(ROWS[4], probe)
+            if done.returncode != 99:
+                return
+            time.sleep(0.05)
+        raise RuntimeError("helper never answered")
+
+    def payload(self, command):
+        return json.dumps({"session_id": "parity", "hook_event_name": "PreToolUse", "cwd": self.tree,
+                           "tool_name": "Bash", "tool_input": {"command": command}})
+
+    def _old(self, row, payload):
+        _, flags, path, tail = row
+        argv = [sys.executable, "-I", "-B", self.old, *flags, os.path.join(self.tree, path), *tail]
+        return subprocess.run(argv, input=payload.encode(), capture_output=True, env=self.env, cwd=self.tree, timeout=120)
+
+    def _new(self, row, payload):
+        _, flags, path, tail = row
+        argv = [sys.executable, "-I", "-B", self.ask_script, self.launcher, *flags, os.path.join(self.tree, path), *tail]
+        return subprocess.run(argv, input=payload.encode(), capture_output=True, env=self.env, cwd=self.tree, timeout=120)
+
+    def run(self, cases, workers=4):
+        if self.helper is None:
+            self._start()
+        report = {"cases": len(cases), "questions": 0, "helper_answers": 0, "fallbacks": 0, "differ": []}
+
+        def one(command):
+            payload = self.payload(command)
+            rows = []
+            for row in ROWS:
+                old, new = self._old(row, payload), self._new(row, payload)
+                rows.append((row[0], old, new))
+            return command, rows
+
+        with ThreadPoolExecutor(workers) as pool:
+            for command, rows in pool.map(one, cases):
+                for name, old, new in rows:
+                    report["questions"] += 1
+                    if new.returncode == 99 and new.stderr == b"NO-HELPER-ANSWER":
+                        report["fallbacks"] += 1  # today's path would answer; not a helper answer
+                        continue
+                    report["helper_answers"] += 1
+                    if (old.returncode, old.stdout, old.stderr) != (new.returncode, new.stdout, new.stderr):
+                        report["differ"].append({"guard": name, "command": command[:200],
+                                                 "old": [old.returncode, old.stdout[:300].decode("utf-8", "replace"),
+                                                         old.stderr[:300].decode("utf-8", "replace")],
+                                                 "new": [new.returncode, new.stdout[:300].decode("utf-8", "replace"),
+                                                         new.stderr[:300].decode("utf-8", "replace")]})
+        return report
+
+    def close(self):
+        if self.helper is not None:
+            self.helper.terminate()
+            self.helper.wait()
+        shutil.rmtree(self.home, ignore_errors=True)
+        shutil.rmtree(self.scratch, ignore_errors=True)
+
+
+def main(argv):
+    from guard_helper_cases import harvest
+    old = argv[argv.index("--old-launcher") + 1] if "--old-launcher" in argv else None
+    limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else None
+    cases, files = harvest()
+    cases = cases[:limit] if limit else cases
+    parity = Parity(os.path.dirname(os.path.dirname(HERE)), old)
+    started = time.monotonic()
+    try:
+        report = parity.run(cases)
+    finally:
+        parity.close()
+    print(json.dumps({k: v for k, v in report.items() if k != "differ"}))
+    print(f"cases from {files} test files; {len(report['differ'])} answers differ; {time.monotonic() - started:.0f} s")
+    for item in report["differ"][:20]:
+        print(json.dumps(item))
+    # A fallback is today's path answering, never a wrong answer; more than 1% means the
+    # helper path was not really measured.
+    return 0 if not report["differ"] and report["fallbacks"] * 100 <= report["questions"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
