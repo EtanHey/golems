@@ -79,7 +79,15 @@ function readConfigText(config) {
 const CODEX_GATES = { "m1-window-gate": undefined, "tmp-block": undefined, "git-guardian": undefined, "heredoc-guard": undefined,
   "secret-read-guard": undefined,
   "secret-result-guard": undefined,
-  "human-confirm": "skills/golem-powers/human-confirm-gate/anchor.pins" };
+  "human-confirm": "skills/golem-powers/human-confirm-gate/anchor.pins",
+  "merge-gate": undefined };
+// Each gate's one allowed matcher. merge-gate sees only T3's merge tool: Bash
+// merges already reach it through the human-confirm entry.
+const CODEX_MATCHERS = { "secret-result-guard": "mcp__.*", "m1-window-gate": "^Bash$", "secret-read-guard": "^Bash$",
+  "merge-gate": "^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$" };
+// Added after the owner had approved the others, so status names its own trust
+// state. Native trust keys are positional: it stays LAST among PreToolUse entries.
+const OWN_TRUST = ["merge-gate"];
 const STATUS_MESSAGES = {
   "tmp-block": "golems tmp-block: keeps work out of /tmp",
   "git-guardian": "golems git-guardian: stops destructive git commands",
@@ -88,6 +96,7 @@ const STATUS_MESSAGES = {
   "m1-window-gate": "golems m1-window-gate: waits while the M1 is installing",
   "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
   "secret-result-guard": "golems secret-read-guard: warns about key-shaped MCP results",
+  "merge-gate": "golems merge-gate: a merge into the default branch needs a fresh preflight",
 };
 
 export function planCodexHooks({ manifest, host, live, source: releaseSource, codexHome, python = "python3", refused = [], firecrawl = false }) {
@@ -97,13 +106,13 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   for (const list of Object.values(manifest.codex_hosts)) {
     const gates = Array.isArray(list) ? list.map(e => e.gate) : [];
     if (!Array.isArray(list) || new Set(gates).size !== list.length || !gates.includes("tmp-block") ||
-        !gates.includes("git-guardian") || list.length > 7) throw new Error("Invalid Codex policy manifest");
+        !gates.includes("git-guardian") || list.length > 8) throw new Error("Invalid Codex policy manifest");
     for (const e of list) {
       if (!Object.hasOwn(CODEX_GATES, e.gate) || e.requiresPin !== CODEX_GATES[e.gate] ||
           (e.mode !== undefined && (e.gate !== "m1-window-gate" || e.mode !== "seat")) ||
           e.source !== "scripts/hooks/codex-policy-hook.py" ||
           (e.event ?? "PreToolUse") !== (e.gate === "secret-result-guard" ? "PostToolUse" : "PreToolUse") ||
-          e.matcher !== (e.gate === "secret-result-guard" ? "mcp__.*" : ["m1-window-gate", "secret-read-guard"].includes(e.gate) ? "^Bash$" : "^(Bash|apply_patch)$") || e.timeout !== 10) throw new Error("Invalid Codex policy entry");
+          e.matcher !== (CODEX_MATCHERS[e.gate] ?? "^(Bash|apply_patch)$") || e.timeout !== 10) throw new Error("Invalid Codex policy entry");
     }
   }
   const entries = listed.filter(e => !(host === "client" && e.ownerOnly) && !refused.includes(e.gate));
@@ -167,16 +176,23 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   const source = entries.every(e => existsSync(path.join(live, e.source))) && existsSync(path.join(live, "scripts/hooks/codex-gate.sh"));
   // Native state keys are positional. Presence is evidence of persisted trust,
   // not proof that its hash still matches this definition (use native /hooks).
-  const managedStates = matches.map(m => states[`${at}:${m.event.replace(/[A-Z]/g, (c, i) => (i ? "_" : "") + c.toLowerCase())}:${m.groupIndex}:${m.handlerIndex}`]);
-  const trust = !enabled || managedStates.some(s => s?.enabled === false) ? "disabled"
-    : !registered || managedStates.some(s => typeof s?.trusted_hash !== "string" || !s.trusted_hash.trim()) ? "missing"
+  const stateOf = m => states[`${at}:${m.event.replace(/[A-Z]/g, (c, i) => (i ? "_" : "") + c.toLowerCase())}:${m.groupIndex}:${m.handlerIndex}`];
+  const managedStates = matches.map(stateOf);
+  const trustOf = (ok, list) => !enabled || list.some(s => s?.enabled === false) ? "disabled"
+    : !ok || list.some(s => typeof s?.trusted_hash !== "string" || !s.trusted_hash.trim()) ? "missing"
     : "present-unverified";
+  const trust = trustOf(registered, managedStates);
+  const gateTrust = Object.fromEntries(desired.flatMap(({ event, group }, i) => {
+    if (!OWN_TRUST.includes(entries[i].gate)) return [];
+    const found = matches.filter(m => m.event === event && isDeepStrictEqual(m.group, group));
+    return [[entries[i].gate, trustOf(found.length === 1, found.map(stateOf))]];
+  }));
   const backup = old && old !== next ? `${at}.golems-backup-${createHash("sha256").update(old).digest("hex")}` : null;
   if (backup) {
     regular(backup);
     if (existsSync(backup) && readFileSync(backup, "utf8") !== old) throw new Error("Codex hook backup collision");
   }
-  return { at, old, next, enabled, registered, source, trust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
+  return { at, old, next, enabled, registered, source, trust, gateTrust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
     backup, config, configOld, configNext, configWithoutFirecrawl, envScrub, firecrawl: firecrawlState,
     mode: old ? lstatSync(at).mode & 0o777 : 0o600 };
 }
@@ -225,5 +241,6 @@ export function codexStatus(plan) {
   console.log(`codex env-scrub=${plan.envScrub}`);
   if (plan.firecrawl) console.log(`codex firecrawl=${plan.firecrawl}`);
   console.log(`codex wiring=${ok ? "ok" : "drifted"} enabled=${plan.enabled} registered=${plan.registered} source=${plan.source} trust=${plan.trust} (verify definitions from plain codex with no --profile via /hooks)`);
+  for (const [gate, state] of Object.entries(plan.gateTrust ?? {})) console.log(`codex ${gate} trust=${state}`);
   return !ok || plan.trust !== "present-unverified" || plan.envScrub !== "ok" || Boolean(plan.firecrawl && plan.firecrawl !== "ok");
 }

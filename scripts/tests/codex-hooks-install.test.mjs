@@ -147,6 +147,7 @@ for (const host of Object.keys(realManifest.codex_hosts)) {
       "m1-window-gate": "golems m1-window-gate: waits while the M1 is installing",
       "secret-read-guard": "golems secret-read-guard: stops commands that would print a secret",
       "secret-result-guard": "golems secret-read-guard: warns about key-shaped MCP results",
+      "merge-gate": "golems merge-gate: a merge into the default branch needs a fresh preflight",
     };
     expect(groups.map(g => g.hooks[0].statusMessage)).toEqual(realManifest.codex_hosts[host].map(e => names[e.gate]));
     expect(groups.map(g => g.matcher)).toEqual(realManifest.codex_hosts[host].map(e => e.matcher));
@@ -167,6 +168,78 @@ test("Codex matcher validation requires the standard matcher for every gate", ()
     manifest.codex_hosts.mbp.find(e => e.gate === gate).matcher = "^Bash$";
     expect(() => planCodexHooks({ ...f, manifest })).toThrow("Invalid Codex policy entry");
   }
+});
+
+// Native trust is keyed by position and hashed over each definition. These are the entries the
+// owner approved before merge-gate: any edit or reorder of them throws those approvals away.
+const APPROVED = { client: "ff7e825bcd2c27de4abf098b2e0689fd0916b8e36567777aee849cf7b3ef8a8b",
+  mbp: "227ecdcf0767df25410860b695ad8d659d99829909b1dbf0808eefaa2d06df19" };
+for (const host of Object.keys(APPROVED)) {
+  test(`merge-gate comes last on ${host}; every approved entry keeps its position and exact text`, () => {
+    const listed = realManifest.codex_hosts[host];
+    expect(listed.at(-1).gate).toBe("merge-gate");
+    expect(createHash("sha256").update(JSON.stringify(listed.slice(0, -1))).digest("hex")).toBe(APPROVED[host]);
+    const f = fixture();
+    const plan = name => JSON.parse(planCodexHooks({ ...f, host, manifest: name, live: repo }).next).hooks;
+    const before = plan({ codex_hosts: { ...realManifest.codex_hosts, [host]: listed.slice(0, -1) } });
+    const after = plan(realManifest);
+    expect(after.PreToolUse.slice(0, -1)).toEqual(before.PreToolUse);
+    expect(after.PreToolUse.at(-1).hooks[0].command).toContain("'merge-gate'");
+    expect(after.PreToolUse.at(-1).matcher).toBe("^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$");
+    expect({ post: after.PostToolUse, permission: after.PermissionRequest }).toEqual({ post: before.PostToolUse, permission: before.PermissionRequest });
+  });
+}
+
+test("merge-gate accepts only T3's merge-tool matcher", () => {
+  const f = fixture();
+  for (const matcher of ["^(Bash|mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge)$",
+    "^(Bash|apply_patch)$", "mcp__.*", "^mcp__t3_code__pull_request_merge$"]) {
+    const manifest = structuredClone(realManifest);
+    manifest.codex_hosts.mbp.find(e => e.gate === "merge-gate").matcher = matcher;
+    expect(() => planCodexHooks({ ...f, manifest, live: repo })).toThrow("Invalid Codex policy entry");
+  }
+});
+
+test("status names merge-gate's own approval state: missing, disabled, present-unverified", () => {
+  const f = fixture();
+  const manifest = structuredClone(realManifest);
+  manifest.codex_hosts.mbp = manifest.codex_hosts.mbp.filter(e => !e.requiresPin);  // no anchor pin in a fixture
+  const opts = { ...f, manifest, live: repo };
+  applyCodexHooks(planCodexHooks(opts));
+  const at = path.join(f.codexHome, "hooks.json");
+  const hooks = JSON.parse(readFileSync(at)).hooks;
+  const mergeIndex = hooks.PreToolUse.findIndex(g => g.hooks[0].command.includes("'merge-gate'"));
+  expect(mergeIndex).toBe(hooks.PreToolUse.length - 1);
+  const key = (event, i) => `[hooks.state.${JSON.stringify(`${at}:${event}:${i}:0`)}]\ntrusted_hash = "synthetic-unverified-hash"\n`;
+  const others = [...hooks.PreToolUse.keys()].filter(i => i !== mergeIndex).map(i => key("pre_tool_use", i)).join("\n")
+    + key("post_tool_use", 0) + key("permission_request", 0);
+  const config = path.join(f.codexHome, "config.toml");
+  const installed = readFileSync(config, "utf8");
+  const status = () => {
+    const lines = [], log = console.log;
+    try { console.log = value => lines.push(value); return { failed: codexStatus(planCodexHooks(opts)), lines }; }
+    finally { console.log = log; }
+  };
+  writeFileSync(config, installed + others);  // the owner approved the earlier entries, not this one yet
+  let s = status();
+  expect(s.lines.filter(l => /^codex \S+ trust=/.test(l))).toEqual(["codex merge-gate trust=missing"]);
+  expect(s.lines.some(l => l.includes("trust=missing (verify"))).toBe(true);
+  expect(s.failed).toBe(true);
+  writeFileSync(config, installed + others + key("pre_tool_use", mergeIndex));
+  s = status();
+  expect(s.lines).toContain("codex merge-gate trust=present-unverified");
+  expect(s.failed).toBe(false);
+  writeFileSync(config, installed + others + key("pre_tool_use", mergeIndex) + "enabled = false\n");
+  s = status();
+  expect(s.lines).toContain("codex merge-gate trust=disabled");
+  expect(s.failed).toBe(true);
+  writeFileSync(config, installed + others.replace("trusted_hash", "enabled = false\ntrusted_hash") + key("pre_tool_use", mergeIndex));
+  expect(status().lines).toContain("codex merge-gate trust=present-unverified");  // another entry's state is not its own
+  // Installed before this entry existed: its own approval is missing, whatever the others say.
+  const old = { ...opts, manifest: { codex_hosts: { ...manifest.codex_hosts, mbp: manifest.codex_hosts.mbp.slice(0, -1) } } };
+  applyCodexHooks(planCodexHooks(old));
+  writeFileSync(config, installed + others + key("pre_tool_use", mergeIndex));
+  expect(status().lines).toContain("codex merge-gate trust=missing");
 });
 
 test("MCP result hook installs once on PostToolUse and validates its event", () => {

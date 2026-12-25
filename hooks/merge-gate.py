@@ -1058,10 +1058,11 @@ def decide(merge, deadline, static, event_cwd, landed):
                          'that its preflight still covers the base. Retry once GitHub answers fully.')
         problem = receipt_problem(repo, number, merge.sha, base, base_commit)
         if problem:
+            separate = ('as its own shell command' if merge.kind == 't3' else
+                        'in a separate call (not chained with the merge: this check runs before either)')
             raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
                          f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '
-                         f'{number} --head {merge.sha} in a separate call (not chained with the merge: this check '
-                         f'runs before either), then repeat the merge: {nxt}')
+                         f'{number} --head {merge.sha} {separate}, then repeat the merge: {nxt}')
         landed.add(repo.casefold())
         return
     code, lines = run_preflight(repo, number, merge.sha, merge.env, deadline)
