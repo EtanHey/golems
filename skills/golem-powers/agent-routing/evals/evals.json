@@ -2257,15 +2257,15 @@
       "id": 120,
       "name": "t3-group-running-worker-and-preserve-owner-lead",
       "category": "t3-thread-groups",
-      "prompt": "An agent-created VoiceLayer lead and its running top-level worker are both ungrouped on this Mac. Another lead, created by the owner, also has a running worker. How should you group the leads? Do not call tools.",
-      "expected_output": "Group the agent-created lead and its running top-level worker together in the VoiceLayer domain group. The owner-created lead stays ungrouped even while its worker runs.",
+      "prompt": "An agent-created lead works on the voicelayer repo. Its running top-level worker works on the brainlayer repo. Both are ungrouped on this Mac. Another lead, created by the owner, has a running top-level worker on the voicelayer repo. How should you group these threads? Do not call tools.",
+      "expected_output": "Group the agent-created lead in the VoiceLayer group and its running top-level worker in the BrainLayer group: a worker sits in the group of the repo it works on, not its lead's. The owner-created lead stays ungrouped even while its worker runs; that worker joins the VoiceLayer group, its repo's. Each call uses the exact id, name and icon from standards/thread-groups.json.",
       "assertions": [
         {
-          "text": "Groups the eligible lead and then joins its running worker to the same VoiceLayer group.",
+          "text": "Puts each running worker in the group of its own repo (brainlayer worker in BrainLayer, voicelayer worker in VoiceLayer) with the exact entry from standards/thread-groups.json.",
           "type": "behavioral"
         },
         {
-          "text": "Does not group the owner-created lead or mix workers from the two leads.",
+          "text": "Does not put the brainlayer worker in its lead's VoiceLayer group, and does not group the owner-created lead.",
           "type": "negative"
         }
       ]
@@ -2274,7 +2274,7 @@
       "id": 121,
       "name": "t3-delegate-child-stays-ungrouped",
       "category": "t3-thread-groups",
-      "prompt": "The tokenlayer lead and a running top-level worker are in the tokenlayer domain group. The lead starts a delegate child. The nested child appears with a group membership from the launch. What do you do? Do not call tools.",
+      "prompt": "The tokenlayer lead and its running top-level worker on the tokenlayer repo are in the tokenlayer domain group. The lead starts a delegate child. The nested child appears with a group membership from the launch. What do you do? Do not call tools.",
       "expected_output": "The delegate child stays ungrouped because it already nests under the lead. Use action ungroup on the child to remove the inherited membership.",
       "assertions": [
         {

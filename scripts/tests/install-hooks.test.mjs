@@ -1864,10 +1864,50 @@ test("thread-group-gate puts a lead with a repo entry in that repo's group only"
 
 test("thread-group-gate refuses a worker or lead whose project cannot be read", () => {
   groupingFixture(({ thread, launch, invoke }) => {
-    thread("lead", "Memory Lead", {}, { project: "gone" });
+    thread("lead", "Memory Lead", { group: asGroup(brainGroup) }, { project: "gone" });
     launch("worker", "lead", "running", {}, { project: "missing-project" });
     expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId: "worker" });
     expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup) });
+  });
+});
+
+test("thread-group-gate refuses a listed worker whose launching thread cannot be read", () => {
+  groupingFixture(({ thread, launch, invoke, db }) => {
+    thread("caller", "Caller");
+    launch("orphan", "missing-lead", "running", {}, { project: "brainlayer" });
+    thread("blank", "Blank Lead");
+    db.run("UPDATE orchestration_v2_projection_threads SET payload_json = NULL WHERE thread_id = 'blank'");
+    launch("blank-worker", "blank", "running", {}, { project: "brainlayer" });
+    thread("listy", "List Lead");
+    db.run("UPDATE orchestration_v2_projection_threads SET payload_json = '[]' WHERE thread_id = 'listy'");
+    launch("listy-worker", "listy", "running", {}, { project: "brainlayer" });
+    for (const threadId of ["orphan", "blank-worker", "listy-worker"]) {
+      expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId });
+    }
+  }, { caller: "caller" });
+});
+
+test("thread-group-gate lets a worker of a readable owner-made or settled lead join its repo's group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("caller", "Caller");
+    thread("owner", "Owner Lead", { createdBy: "user" });
+    thread("settled", "Settled Lead", { settledAt: "2026-12-21" });
+    launch("owner-worker", "owner", "running", {}, { project: "brainlayer" });
+    launch("settled-worker", "settled", "running", {}, { project: "brainlayer" });
+    for (const threadId of ["owner-worker", "settled-worker"]) {
+      expect(invoke({ action: "group", group: asGroup(brainGroup), threadId })).toEqual(allowed);
+    }
+  }, { caller: "caller" });
+});
+
+test("thread-group-gate takes only a non-blank string environmentId as the other Mac", () => {
+  groupingFixture(({ thread, invoke }) => {
+    thread("lead", "Infrastructure Lead");
+    thread("coach", "coach (5)", {}, { project: "brainlayer" });
+    for (const environmentId of ["", "  ", null, 0, 1, true, false, ["remote"], { id: "remote" }]) {
+      const result = invoke({ action: "group", group: asGroup(brainGroup), environmentId, threadId: "coach" });
+      expect({ environmentId, status: result.status }).toEqual({ environmentId, status: 2 });
+    }
   });
 });
 
@@ -1914,6 +1954,10 @@ for (const [label, content] of [
   ["oversized", groupsJson(repoGroups) + " ".repeat(64 * 1024)],
   ["deeply nested", "[".repeat(50_000)],
   ["without schema 1", JSON.stringify({ groups: repoGroups })],
+  ["with schema true", JSON.stringify({ schema: true, groups: repoGroups })],
+  ["with schema 1.0", '{"schema": 1.0, "groups": ' + JSON.stringify(repoGroups) + "}"],
+  ["with schema \"1\"", JSON.stringify({ schema: "1", groups: repoGroups })],
+  ["with a numeric id", groupsJson([{ ...brainGroup, id: 7 }])],
   ["with a duplicate repo", groupsJson([brainGroup, { ...brainGroup, id: "other" }])],
   ["with an entry missing its icon", groupsJson([{ repo: "brainlayer", id: brainGroup.id, name: brainGroup.name }])],
 ]) {

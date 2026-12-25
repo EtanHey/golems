@@ -109,7 +109,9 @@ def repo_groups():
         data = json.loads(raw) if len(raw) <= 64 * 1024 else None
     except (OSError, ValueError, RecursionError):
         return None
-    entries = data.get("groups") if isinstance(data, dict) and data.get("schema") == 1 else None
+    # type() is int: JSON true and 1.0 also compare equal to 1.
+    entries = data.get("groups") if isinstance(data, dict) and type(data.get("schema")) is int \
+        and data["schema"] == 1 else None
     if not isinstance(entries, list):
         return None
     groups = {}
@@ -149,6 +151,11 @@ def grouping_reason(db, target, group, groups):
             f"SELECT title FROM {THREADS} WHERE deleted_at IS NULL")):
         return "The group name matches a thread title. Use the domain name."
     workers = dict(db.execute(ACTIVE_WORKERS))
+    if target in workers:
+        # Any readable launcher may have launched it (orc, owner, settled); an unreadable one is refused.
+        lead_title, lead_state = thread(db, workers[target])
+        if not isinstance(lead_state, dict):
+            return UNKNOWN
     if target in workers.values() or target in workers:
         own = repo_group(db, target, groups)
         if own == UNKNOWN:
@@ -161,7 +168,6 @@ def grouping_reason(db, target, group, groups):
     if target in workers.values():
         return None
     if target in workers:
-        lead_title, lead_state = thread(db, workers[target])
         if not ineligible(lead_title, lead_state):
             lead_group = lead_state.get("group")
             if isinstance(lead_group, dict) and (lead_group.get("id"), lead_group.get("name")) == (
@@ -180,6 +186,8 @@ def check(tool_input):
         return GROUPS_UNREADABLE
     group = tool_input.get("group")
     if "environmentId" in tool_input:
+        if not normalized(tool_input["environmentId"]):
+            return UNKNOWN
         exact = (tool_input.get("action") == "group" and isinstance(group, dict)
                  and any(same_group(entry, group) for entry in groups.values()))
         return None if exact else REMOTE

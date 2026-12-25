@@ -52,7 +52,7 @@ test("thread-group evals cover active workers, ungrouping, and local evidence", 
   for (const [id, expectation] of [
     [118, localGrouping],
     [119, /lead stays ungrouped.+no top-level worker/i],
-    [120, /running top-level worker.+owner-created lead stays ungrouped/i],
+    [120, /running top-level worker.+BrainLayer group.+repo it works on, not its lead's.+owner-created lead stays ungrouped.+VoiceLayer group/i],
     [121, /delegate child stays ungrouped/i],
     [122, /ungroup.+lead.+same turn.+last worker settles/i],
   ]) {
