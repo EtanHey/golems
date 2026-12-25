@@ -93,10 +93,14 @@ def test_workflow_gates_only_the_mutant_step():
     assert "name: Python skill test suites" in workflow
     assert "schedule:" in workflow and "workflow_dispatch:" in workflow
     assert "scripts/ci/mutant-inputs-changed.sh" in workflow
-    step = workflow.split("- name: Catch all required semantic policy mutants", 1)[1].split("\n\n", 1)[0]
+    # The decision lives in the mutant-inputs job; the mutant shards run on its output.
+    step = workflow.split("- name: Mutants needed", 1)[1].split("\n\n", 1)[0]
     assert "steps.mutant-paths.outputs.relevant == 'true'" in step
     assert "github.event_name == 'schedule'" in step
     assert "github.event_name == 'workflow_dispatch'" in step
+    shards = workflow.split("\n  mutants:\n", 1)[1].split("\n\n  ", 1)[0]
+    assert "if: needs.mutant-inputs.outputs.needed == 'true'" in shards
+    assert "- name: Catch all required semantic policy mutants" in shards
     for gate in ("pristine-harness.py check", "pristine-harness.py verify-goldens", "run-skill-tests.sh"):
         line = next(l for l in workflow.splitlines() if gate in l)
         assert "if:" not in line
