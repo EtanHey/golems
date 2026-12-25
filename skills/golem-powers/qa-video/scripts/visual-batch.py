@@ -156,13 +156,29 @@ def reader_conflict(finding):
     return bool(re.search(r'\bCONFLICT\s*[:-]|(?m:^\s*CONFLICT\s*$)', unquoted))
 
 
-def validate(item, tile_count):
+def only_echo(item, question):
+    # Exact match only, with whitespace folded: no paraphrase guessing.
+    # Only the helper's own "Coverage: 1/1; ..." header goes, on both sides alike:
+    # other "Coverage:" lines are the reader's words or part of the question.
+    sheet = item.get('sheet', '')
+    def words(text):
+        lines = [line.removeprefix(sheet + ':') if sheet else line
+                 for line in text.splitlines() if not re.match(r'Coverage: \d+/\d+;', line)]
+        return ' '.join(' '.join(lines).split())
+    text, asked = words(item['finding']), words(question)
+    return bool(asked) and not text.replace(asked, ' ', 1).strip()
+
+
+def validate(item, tile_count, question=''):
     if item.get('fatal'):
         return dict(item, state='FAILED', ok=False, cause=item['fatal'], offending_indexes=[])
     try:
-        return validate_citations(item, tile_count)
+        item = validate_citations(item, tile_count)
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         return failed(item.get('sheet', ''), 'malformed output: ' + str(error))
+    if item['state'] == 'READ' and only_echo(item, question):
+        return dict(item, state='INVALID', ok=False, cause='reader only repeated the question')
+    return item
 
 
 def validate_citations(item, tile_count):
@@ -189,6 +205,10 @@ def validate_citations(item, tile_count):
                      lambda m: ' ' if re.search(r'[a-zA-Z_]', m[0]) else m[0], finding)
     finding = re.sub(r'\b[\w.-]+\.(?:jpe?g|png|gif|webp|bmp|heic|avif|tiff?)\b',
                      ' ', finding, flags=re.I)
+    # "From tile 0 to tile 9" is one range. Keep both numbers for the order
+    # and bounds checks; fold only when both nouns match.
+    finding = re.sub(r'\b(tile|frame)(\s+(?:#\s*)?-?\d+\s+to\s+)\1\b(?=\s+(?:#\s*)?-?\d)',
+                     r'\1\2', finding, flags=re.I)
     for citation in label.finditer(finding):
         prefix = finding[:citation.start()]
         if re.search(r'\b(?:\d+(?:st|nd|rd|th)|first|last|next|previous|second|third|fourth|'
@@ -273,6 +293,12 @@ def validate_citations(item, tile_count):
                 offending_intervals=offending_intervals, cause=cause)
 
 
+def bounded_question(question, tile_count):
+    # Readers may echo this sentence, so it must validate as written. Every
+    # attempt uses the same wording, with no colon between noun and range.
+    return question + f' Use zero-based tiles 0..{tile_count-1}.' if tile_count else question
+
+
 def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
                sleep=time.sleep, jitter=random.random, previous=None):
     clock = clock or time.monotonic
@@ -287,9 +313,9 @@ def retry_read(read, question, tile_count, deadline, timeout, *, clock=None,
         remaining = deadline - clock()
         if remaining <= 0:
             break
-        bound = f' Tile indexes are zero-based; valid range 0..{tile_count-1}.' if tile_count else ''
         try:
-            item = validate(read(question + bound, min(timeout, remaining)), tile_count)
+            asked = bounded_question(question, tile_count)
+            item = validate(read(asked, min(timeout, remaining)), tile_count, asked)
         except OSError as error:
             item = failed(previous['sheet'] if previous else '', visual.safe_cause(str(error), '.'))
         history.append({'attempt': attempt, 'state': item['state'], 'cause': item.get('cause', '')})
@@ -401,7 +427,8 @@ def run(args, sheets):
                         break
                     sheet = sheets[launched]
                     timeout = min(args.timeout, deadline - time.monotonic())
-                    active[pool.submit(read_sheet, args.helper, args.question + (f' Valid zero-based tiles: 0..{counts[sheet]-1}.' if sheet in counts else ''), timeout, sheet, model, work, **({'transcript_window': windows[sheet]} if windows else {}), **({'admission': admission_path} if builtin else {}))] = sheet
+                    question = bounded_question(args.question, counts.get(sheet))
+                    active[pool.submit(read_sheet, args.helper, question, timeout, sheet, model, work, **({'transcript_window': windows[sheet]} if windows else {}), **({'admission': admission_path} if builtin else {}))] = sheet
                     launched += 1
                 if not active:
                     break
@@ -419,7 +446,7 @@ def run(args, sheets):
                         item = {'sheet': sheet, 'finding': 'NOT DETERMINED (helper launch failed)', 'fatal': '', 'ok': False,
                                 'cause': visual.safe_cause(str(error), work), 'setup_failure': True}
                     active.pop(future)
-                    item = validate(item, counts.get(sheet))
+                    item = validate(item, counts.get(sheet), bounded_question(args.question, counts.get(sheet)))
                     item['attempts'] = 1
                     item['history'] = [{'attempt': 1, 'state': item['state'], 'cause': item.get('cause', '')}]
                     findings.append(item)
