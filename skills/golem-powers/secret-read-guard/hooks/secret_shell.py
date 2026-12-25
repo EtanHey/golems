@@ -23,7 +23,7 @@ import time
 from collections import defaultdict, deque
 
 from plain_python import plain_python
-from python_division import division_offsets
+from python_division import division_offsets, documentation_text
 from secret_paths import canon as _canon
 from secret_write import Refusal, shown_text
 
@@ -274,6 +274,10 @@ def _js_block_comments(text):
             if j >= n:
                 return None
             prev, i = c, j + 1
+        elif prev in ("{", ";") and text.startswith("return", i) and text[i + 6:i + 7] in (" ", "\t"):
+            # A regex literal can start a return expression. A quote inside
+            # it must not put the lexer into string mode.
+            prev, i = "", i + 6
         elif c == "/" and not (prev.isalnum() or prev in _JS_VALUE_END):
             j, in_class = i + 1, False  # a regex literal
             while j < n and (in_class or text[j] != "/"):
@@ -1095,6 +1099,10 @@ def _private_code_reason(ctx, text, cwds):
     if joined:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
+    if text == code and getattr(code, "python", None) and "/**" in text:
+        offset, program = code.python
+        if len(program) <= SCRIPT_CAP and not _names_protected(ctx, program):
+            text = text[:offset] + documentation_text(program) + text[offset + len(program):]
     comments = _js_block_comments(text) if js else None
     for match in PATHLIKE.finditer(text):
         token = match.group(0).rstrip(".,")
