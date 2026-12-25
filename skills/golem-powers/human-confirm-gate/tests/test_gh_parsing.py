@@ -1,5 +1,6 @@
 """R2 N2/N3: `gh api` argv read with gh's own (pflag) rules, endpoints as gh requests them,
 and GraphQL mutations denied unless they are routine review/comment traffic."""
+import shlex
 import unittest
 from test_commands import ROOT  # noqa: F401  (puts hooks/ on sys.path)
 from test_false_positives import decide
@@ -14,6 +15,36 @@ def parsed(argv):
 
 
 class ApiArgv(unittest.TestCase):
+    def test_escape_sequences_preserve_the_request(self):
+        from gh_policy import operations
+        flag = '--allow-escape-sequences'
+        with self.subTest(command='job logs'):
+            self.assertEqual(decide(f'gh api {flag} repos/acme/widget/actions/jobs/123456789012/logs | tail -2 | cut -c1-120'), 'allow')
+        for endpoint, options, verdict in [
+            ('repos/o/r', '-X GET', 'allow'),
+            ('repos/o/r/issues', '-f title=test', 'allow'),
+            ('repos/o/r', '-X DELETE', 'deny'),
+            ('repos/o/r', '--method PATCH', 'deny'),
+            ('repos/o/r', '-f description=test', 'deny'),
+            ('repos/o/r', '-F private=true', 'deny'),
+            ('repos/o/r', '--input body.json', 'deny'),
+            ('graphql', "-f query='mutation{createRef(input:{}){clientMutationId}}'", 'deny'),
+        ]:
+            for first, second in [(endpoint, options), (options, endpoint)]:
+                for args in [f'{flag} {first} {second}', f'{first} {flag} {second}', f'{first} {second} {flag}']:
+                    with self.subTest(args=args):
+                        self.assertEqual(decide('gh api ' + args), verdict)
+                        self.assertEqual(operations(['api', *shlex.split(args)], '.'),
+                                         operations(['api', *shlex.split(f'{first} {second}')], '.'))
+
+    def test_escape_sequences_only_as_exact_api_flag(self):
+        for command in ['gh api --allow-escape-sequences=x repos/o/r',
+                        'gh api --allow-escape-seq repos/o/r',
+                        'gh api --allow-escape-sequences --bogus repos/o/r',
+                        'gh repo edit --allow-escape-sequences --help']:
+            with self.subTest(command=command):
+                self.assertEqual(decide(command), 'deny')
+
     def test_short_flag_clusters_take_the_rest_or_the_next_word(self):
         from gh_policy import parse_api
         for argv, method in [(['-iX', 'DELETE', 'repos/o/r'], 'DELETE'), (['-iXDELETE', 'repos/o/r'], 'DELETE'),
