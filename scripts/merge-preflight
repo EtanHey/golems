@@ -1,11 +1,25 @@
 #!/usr/bin/env python3
-"""Read-only exact-head required-check receipt; never merges or waits."""
+"""Read-only exact-head required-check receipt; never merges or waits.
+
+Each run also leaves its verdict in ~/.golems/preflight-receipts/<owner>+<repo>+<pr>.json
+(lowercase, mode 0600, replaced atomically). At its start a run writes a RUNNING receipt with its
+own random run id; at its end it saves its verdict only while the file still carries that id. So
+the run that started last owns the receipt, an older run never overwrites a newer one, and a
+killed run leaves RUNNING, never green. merge-gate --static (the Codex path, which cannot run this
+script inside its hook time) merges only on a fresh green receipt for the pinned head and base.
+The receipt guards against a skipped step, not against a process that wants to forge one: any
+local process can write that file.
+"""
 import argparse
 import base64
+import contextlib
+import fcntl
 import io
 import json
+import os
 import re
 import runpy
+import secrets
 import subprocess
 import sys
 import tarfile
@@ -18,10 +32,15 @@ from urllib.parse import quote
 watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 # AIDEV-NOTE: UI PRs must name both design skills (pr-loop § Design skills); same checker as golems CI.
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
+# A red check this does not recognise becomes a note, so err toward matching:
+# a false match only blocks, with a NOT-OK security line naming the check.
 SECURITY_ANALYZER = re.compile(
     r'\banalyze\s*\(|\b(?:codeql|(?:code|secret|dependency|security|vulnerability) scan(?:ning|ner)?|'
     r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
-    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep)\b'
+    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep|checkmarx|sonar(?:qube|cloud)?|gitguardian|'
+    r'osv(?: scanner)?|bandit|socket|aikido|veracode|grype|anchore|mend|whitesource|black ?duck|fortify|'
+    r'dependency check|owasp|zap|checkov|tfsec|gosec|kics|terrascan|brakeman|zizmor|njsscan|nuclei|prowler|'
+    r'clamav|scorecard|cargo deny|sast|dast|sca|\w*vuln\w*|security|audit|cve)\b'
 )
 # These jobs run on every public Golems PR. Some are not required status
 # contexts, so the rollup alone cannot establish that they all reported.
@@ -49,6 +68,52 @@ def check_name(row):
     return row.get('context', row.get('name'))
 
 
+def check_result(row):
+    if 'status' in row:
+        result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
+    else:
+        result = row.get('state')
+    return str(result or '').upper()
+
+
+def classic_required(repo, branch, deadline):
+    """Contexts classic protection requires; None when it cannot be read."""
+    try:
+        protection = watch['gh_json'](['api', f'repos/{repo}/branches/{quote(branch, safe="")}/protection'],
+                                      timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
+        checks = protection['required_status_checks']
+        if checks is None:
+            return []
+        rows = [dict(context=context) for context in checks['contexts']] + list(checks.get('checks', []))
+        found = set()
+        for row in rows:
+            app = row.get('app_id', row.get('integration_id'))
+            if not isinstance(row['context'], str) or not row['context'] or (
+                    app is not None and (type(app) is not int or app < -1)):
+                return None
+            found.add((row['context'], app if app not in {None, -1} else None))
+        return sorted(found, key=lambda row: (row[0], row[1] or 0))
+    except Exception:
+        return None
+
+
+def require(checks, required, required_ids):
+    ok = True
+    for context, app in required:
+        matching = watch['required_sources'](checks, context, app)
+        if not matching:
+            print(f'NOT-OK {context} app={app}: MISSING')
+            ok = False
+        for row in matching:
+            required_ids.add(id(row))
+            passed = watch['check_success'](row)
+            print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
+                  f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
+                  f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
+            ok = ok and passed
+    return ok
+
+
 def classify_checks(repo, latest, required_ids):
     ok, advisory = bool(latest), []
     expected = GOLEMS_SECURITY_CHECKS.copy() if repo.lower() == 'etanhey/golems' else set()
@@ -63,11 +128,7 @@ def classify_checks(repo, latest, required_ids):
             expected.discard((workflow, name))
         if id(row) in required_ids:
             continue
-        if 'status' in row:
-            result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
-        else:
-            result = row.get('state')
-        result = str(result or '').upper()
+        result = check_result(row)
         if security and not watch['check_success'](row):
             print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
@@ -113,10 +174,7 @@ def unresolved_review_authors(repo, pr, deadline):
         cursor = ['-f', f'cursor={token}']
 
 
-def advisory_gate(repo, pr, ruling, deadline):
-    if not ruling:
-        print('NOT-OK advisory checks: pass --advisory-ruling <ref>')
-        return False
+def advisory_gate(repo, pr, deadline):
     unresolved = unresolved_review_authors(repo, pr, deadline)
     for author in sorted(unresolved):
         print(f'NOT-OK advisory checks: unresolved review thread by {author}')
@@ -355,7 +413,8 @@ def review_head_gate(repo, pr, before, deadline):
     return True
 
 
-def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False):
+def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False, result=None):
+    result = {} if result is None else result  # filled for the receipt: base, base_commit, verdict
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
@@ -366,29 +425,37 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
     before = read_pr()
+    result.update(base=before.get('baseRefName'), base_commit=before.get('baseRefOid'))
     if before.get('headRefOid') != head or before.get('state') != 'OPEN' or before.get('isDraft') is not False:
         print('NOT READY: expected open, ready PR at pinned head')
         return 1
     required, strict = watch['read_required_policy'](args, before['baseRefName'], deadline)
     checks = watch['read_checks'](args, deadline)
     print(f'PR #{pr} head {head} base {before["baseRefName"]}')
-    ok, required_ids = True, set()
-    for context, app in required:
-        matching = watch['required_sources'](checks, context, app)
-        if not matching:
-            print(f'NOT-OK {context} app={app}: MISSING')
+    required_ids = set()
+    ok = require(checks, required, required_ids)
+    latest = watch['latest_checks'](checks)
+    red = [row for row in latest if id(row) not in required_ids and check_result(row) in watch['RED']]
+    if red and required:
+        # A nonempty ruleset hides classic protection's contexts; before any red
+        # counts as optional, classic protection must not require it either.
+        classic = classic_required(repo, before['baseRefName'], deadline)
+        if classic is None:
+            print('NOT-OK classic branch protection unreadable, red checks block')
             ok = False
-        for row in matching:
-            required_ids.add(id(row))
-            passed = watch['check_success'](row)
-            print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
-                  f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
-                  f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
-            ok = ok and passed
-    checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
+        else:
+            ok = require(checks, [row for row in classic if row not in required], required_ids) and ok
+    if red and not required:
+        # With no required checks, nothing marks a red check as optional.
+        print('NOT-OK no required checks configured, red checks block')
+        ok = False
+    checks_ok, advisory = classify_checks(repo, latest, required_ids)
     ok = ok and checks_ok
-    if advisory and (ok or not advisory_ruling):
-        ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
+    if advisory:
+        names = ', '.join(sorted(set(advisory)))
+        print(f'NOTE non-required red: {names}')
+        if ok:
+            ok = advisory_gate(repo, pr, deadline)
     ok = ui_skills_gate(repo, pr, before, deadline) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok
@@ -408,13 +475,84 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     else:
         print('admin not allowed')
     if ok and advisory:
-        names = ', '.join(sorted(set(advisory)))
-        print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
+        suffix = f' (ruling: {advisory_ruling})' if advisory_ruling else ''
+        print(f'READY-WITH-NOTE {names}{suffix}')
+        result['verdict'] = 'READY-WITH-NOTE'
         return 0
     ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'
              else 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
     print(ready if ok else 'NOT READY')
+    result['verdict'] = 'MERGE-READY' if ok else 'NOT READY'
     return 0 if ok else 1
+
+
+# AIDEV-NOTE: hooks/merge-gate.py reads this file by the same name (receipt_path there).
+def receipt_path(repo, pr):
+    owner, name = repo.lower().split('/')
+    return Path.home() / '.golems' / 'preflight-receipts' / f'{owner}+{name}+{pr}.json'
+
+
+@contextlib.contextmanager
+def receipt_lock(path):
+    """One lock per PR, held only while the receipt is read and replaced, never during the checks."""
+    fd = os.open(path.with_name(path.name[:-len('.json')] + '.lock'), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def replace_receipt(path, receipt):
+    """Atomic 0600 replace of the receipt file."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix='.receipt-', suffix='.tmp')
+    try:
+        with os.fdopen(handle, 'w') as out:
+            json.dump(receipt, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def claim_receipt(path, receipt):
+    """At the start: a RUNNING receipt carrying this run's id replaces whatever was there, so the
+    run that started last owns the receipt, and a killed run leaves RUNNING, never green.
+    False (one stderr line) when it cannot be written; the verdict never depends on it."""
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with receipt_lock(path):
+            replace_receipt(path, receipt)
+        return True
+    except OSError as error:
+        print(f'merge-preflight: could not save a receipt in {path.parent} ({error.strerror or error}); '
+              'a Codex merge needs one, and an older green receipt there, if any, still counts '
+              'until a run can replace it', file=sys.stderr)
+        return False
+
+
+def publish_receipt(path, run, receipt):
+    """At the end: replace the receipt only while it still carries this run's id."""
+    try:
+        with receipt_lock(path):
+            try:
+                with open(path) as current:
+                    owner = json.load(current).get('run')
+            except (OSError, ValueError, AttributeError):
+                owner = None
+            if owner != run:
+                print(f'merge-preflight: a later preflight run for this PR owns {path}, so this run\'s verdict '
+                      f'({receipt["verdict"]}) was not saved there', file=sys.stderr)
+                return
+            replace_receipt(path, receipt)
+    except OSError as error:
+        print(f'merge-preflight: could not save the receipt {path} ({error.strerror or error}); it still says '
+              'RUNNING, so a Codex merge is refused until a run saves one', file=sys.stderr)
 
 
 def main():
@@ -432,11 +570,19 @@ def main():
         args.advisory_ruling = args.advisory_ruling.strip()
         if not args.advisory_ruling or len(args.advisory_ruling.splitlines()) != 1:
             parser.error('--advisory-ruling must be a nonempty, single-line reference')
+    receipt, run = receipt_path(args.repo, args.pr), secrets.token_hex(16)
+    stamp = dict(repo=args.repo.lower(), pr=args.pr, head=args.head, run=run, script=os.path.realpath(__file__))
+    claimed = claim_receipt(receipt, dict(stamp, base=None, base_commit=None, verdict='RUNNING', time=time.time()))
+    result = {}
     try:
-        return preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present)
+        code = preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present, result)
     except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: {error}', file=sys.stderr)
-        return 2
+        code = 2
+    if claimed:  # an error leaves no verdict in result: that run's receipt says NOT READY
+        publish_receipt(receipt, run, dict(stamp, base=result.get('base'), base_commit=result.get('base_commit'),
+                                           verdict=result.get('verdict') or 'NOT READY', time=time.time()))
+    return code
 
 
 if __name__ == '__main__':
