@@ -112,7 +112,13 @@ def test_executed_reads_stay_refused(world, command):
     ("node --test", "home", "inspect(sessions);", "deny"),
     ("node", "home", "", "deny"),
     ("node --test", "other", "", "deny"),
-], ids=["path-only", "listing", "unknown-use", "without-test-mode", "different-root"])
+    ("cd . && node --test", "home", "", "allow"),
+    ("FIXTURE=demo node --test", "home", "", "deny"),
+    ("export FIXTURE=demo; node --test", "home", "", "deny"),
+    ("env node --test", "home", "", "deny"),
+    ("NODE_OPTIONS='--import=fixture-only' node --test", "home", "", "deny"),
+], ids=["path-only", "listing", "unknown-use", "without-test-mode", "different-root",
+        "literal-cd", "assignment-prefix", "earlier-export", "env-prefix", "inline-import"])
 def test_temporary_home_path(world, runner, root, extra, expected):
     repo = world["repo"]
     (repo / "test").mkdir()

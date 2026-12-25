@@ -1081,6 +1081,16 @@ def _without_own_transcript(ctx, text):
     return text
 
 
+# Match the whole original command before relying on normalized arguments.
+# Only a literal directory change may precede the top-level test invocation.
+_LITERAL_TEST_PATH = r"""(?:[\w./-]+|'[\w ./-]+'|"[\w ./-]+")"""
+_PLAIN_NODE_TEST = re.compile(
+    rf"[ \t]*(?:cd[ \t]+{_LITERAL_TEST_PATH}[ \t]*(?:&&|;)[ \t]*)?"
+    rf"node(?:js)?[ \t]+--test[ \t]+{_LITERAL_TEST_PATH}[ \t]*",
+    re.ASCII,
+)
+
+
 # Recognize the *entire* test program before removing any allowed transcript
 # text. The join must use the fresh directory and its result must be unused.
 # Extra statements, expressions, escapes or indirect calls stay unclassified.
@@ -2220,7 +2230,9 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         _record_tee(ctx, args, documents, cwds)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
         for script in _named_script_texts(ctx, cmd, args, cwds, plain):
-            node_test = cmd in ("node", "nodejs") and len(args) == 2 and args[0] == "--test"
+            node_test = (depth == 0 and ci == 0 and cmd in ("node", "nodejs")
+                         and len(args) == 2 and args[0] == "--test"
+                         and _PLAIN_NODE_TEST.fullmatch(ctx.raw) is not None)
             reason = _private_code_reason(ctx, script, cwds, node_test=node_test)
             if reason:
                 return reason, cwds, interpreter
