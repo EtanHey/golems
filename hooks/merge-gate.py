@@ -20,7 +20,9 @@ default branch needs the receipt the installed preflight leaves behind
 READY-WITH-NOTE, 0 to 15 minutes old, written by the installed script, and for
 the PR's current base branch and base commit. So preflight runs first, in a
 separate call: a call that both runs merge-preflight and merges is refused even
-with a fresh green on disk, because this check runs before either. The receipt
+with a fresh green on disk, because this check runs before either. One call merges
+at most one PR into a repo's default branch: that merge moves the branch, so a
+second one's receipt would be for a base commit that is gone. The receipt
 stops a skipped step, not a forger: any local process can write it.
 On both paths a pin that is not the PR's current head is refused by name.
 --admin stays refused on this path. The Claude path runs preflight itself and
@@ -928,7 +930,7 @@ def receipt_problem(repo, number, sha, base, base_commit):
         return f'its receipt was not written by the installed merge-preflight ({PREFLIGHT_HINT})'
     if receipt.get('base') != base:  # base is GitHub's name, a string: anything else differs
         return 'its receipt is for another base branch'
-    if base_commit and receipt.get('base_commit') != base_commit:
+    if receipt.get('base_commit') != base_commit:
         return 'its receipt is for an older base commit'
     return None
 
@@ -972,7 +974,8 @@ def decide_branch(merge, deadline, event_cwd):
                      'so preflight cannot check it. Open a PR and merge it with gh pr merge.')
 
 
-def decide(merge, deadline, static, event_cwd):
+def decide(merge, deadline, static, event_cwd, landed):
+    """Refuse or allow one merge. landed: the repos whose default branch an earlier merge in this call moves."""
     if literal_other_owner(merge):
         return  # another owner's repo, named literally: allowed before anything else
     if merge.kind == 'branch':
@@ -1046,12 +1049,20 @@ def decide(merge, deadline, static, event_cwd):
                          'before either, so it can only read an older receipt, never this run\'s. Run '
                          f'{PREFLIGHT_HINT} {repo} {number} --head {head} as its own call, then the merge alone in '
                          f'a separate call: {nxt}')
+        if repo.casefold() in landed:
+            raise Refuse(f'Blocked: this call merges more than one PR into {repo} {shown}. The first merge moves '
+                         f'{shown}, so the preflight for #{number} no longer covers it. Merge one PR per call: '
+                         f'after the first, run {PREFLIGHT_HINT} {repo} {number} --head {head} again, then: {nxt}')
+        if not SHA.fullmatch(str(base_commit or '')):
+            raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no readable base commit, so nothing shows '
+                         'that its preflight still covers the base. Retry once GitHub answers fully.')
         problem = receipt_problem(repo, number, merge.sha, base, base_commit)
         if problem:
             raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
                          f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '
                          f'{number} --head {merge.sha} in a separate call (not chained with the merge: this check '
                          f'runs before either), then repeat the merge: {nxt}')
+        landed.add(repo.casefold())
         return
     code, lines = run_preflight(repo, number, merge.sha, merge.env, deadline)
     ready = code == 0 and any(line.startswith(('MERGE-READY', 'READY-WITH-NOTE')) for line in lines)
@@ -1097,8 +1108,9 @@ def evaluate(payload, static=False):
             return None
     else:
         return None
+    landed = set()
     for merge in merges:
-        decide(merge, deadline, static, cwd)
+        decide(merge, deadline, static, cwd, landed)
     return None
 
 
