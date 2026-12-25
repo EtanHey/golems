@@ -71,6 +71,26 @@ def test_loop_listing(command, tmp_path):
     assert loop_hook(command, tmp_path) == {}
 
 
+@pytest.mark.parametrize('command, expected', [
+    (LOOP + '; echo x', None),
+    (LOOP.replace('abc123456 def123456', 'main dev') + '; echo x', 'write out'),
+    (LISTING, 'write out'),
+    (LOOP + '; git reset --hard $s', 'reset --hard'),
+    ('git reset --hard $s; ' + LOOP, 'reset --hard'),
+    (LOOP + '; git branch -D $s', 'deleting a local branch'),
+    ('git branch -D $s; ' + LOOP, 'deleting a local branch'),
+    ('echo x; ' + LOOP.replace(LISTING, 'echo $(git branch -r --contains $s | tr a b) $(git reset --hard)'),
+     'reset --hard'),
+])
+def test_loop_diagnostic(command, expected, tmp_path):
+    result = loop_hook(command, tmp_path)
+    if expected is None:
+        assert result == {}
+    else:
+        assert result['decision'] == 'block'
+        assert expected in result['reason']
+
+
 @pytest.mark.parametrize('command', [
     LISTING, LISTING + '; ' + LOOP,
     *(LOOP.replace('abc123456 def123456', value) + '; echo x'

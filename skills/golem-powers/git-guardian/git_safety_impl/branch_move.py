@@ -27,6 +27,7 @@ from .update_ref_stdin import ANY_REF, NO_DEREF, visible_targets, with_raw_comma
 
 # Reads as reset --hard in the hook's operation names; never says "local branch".
 REASON = "Dangerous command: moving a checked-out branch is the same as git reset --hard"
+LISTING_REASON = "Dangerous command: unresolved git branch listing"
 SYMREF_REASON = "Dangerous command: git symbolic-ref can repoint HEAD or alias a checked-out branch"
 # The hook adds its own sentence for this case; keep the "update-ref --stdin input" needle.
 STDIN_UNSEEN_REASON = (REASON + "; the update-ref --stdin input is not in the command, "
@@ -338,7 +339,7 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
         if binding and arguments[2] == binding[0]:
             arguments = [*arguments[:2], binding[1]]
         elif "$" in arguments[2]:
-            reason = "Dangerous command: unresolved git branch listing"
+            reason = LISTING_REASON
     literal_targets = _targets(family, arguments)
     if (family == "branch" and _listing_requested(arguments) and not literal_targets
             and not any("$" in word or "`" in word for word in arguments)
