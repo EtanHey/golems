@@ -1113,5 +1113,173 @@ class RegisteredChain(Base):
         self.assertGreater(len(verdicts), 5)  # the whole Bash chain ran, not an empty selection
 
 
+GATE_SH = REPO / 'scripts' / 'hooks' / 'codex-gate.sh'
+T3_PIN = {'repository': 'EtanHey/golems', 'number': 5, 'expectedHeadSha': HEAD}
+
+
+class CodexT3Tool(Base):
+    """T3's merge tool on a Codex seat, through the adapter's merge-gate entry as the installer
+    registers it (codex-gate.sh), with Codex 0.180's payload: an MCP tool's server name has its
+    hyphens turned into underscores, and tool_input is the call's own arguments."""
+    TOOL = 'mcp__t3_code__pull_request_merge'
+
+    def t3(self, tool_input, tool=None, cwd=None, raw=None, gate=('merge-gate',)):
+        event = {'session_id': 't', 'turn_id': '1', 'hook_event_name': 'PreToolUse', 'model': 'gpt',
+                 'permission_mode': 'bypassPermissions', 'cwd': str(self.fx.work) if cwd is None else cwd,
+                 'tool_name': tool or self.TOOL, 'tool_input': tool_input, 'tool_use_id': 'exec-1'}
+        proc = subprocess.run(['/bin/sh', str(GATE_SH), gate[0], sys.executable, CODEX.name, *gate[1:]],
+                              input=json.dumps(event) if raw is None else raw, capture_output=True, text=True,
+                              cwd=self.fx.work, env=self.fx.env(), timeout=30)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ''), proc.stdout)
+        decision = json.loads(proc.stdout).get('hookSpecificOutput', {})
+        return ('deny', decision['permissionDecisionReason']) if decision.get('permissionDecision') == 'deny' else ('allow', '')
+
+    def refused(self, *needles, tool_input=T3_PIN):
+        result = self.t3(tool_input)
+        self.assertDenied(result, 'fresh MERGE-READY', *needles)
+        self.assertIn(f'merge-preflight EtanHey/golems 5 --head {HEAD} as its own shell command, then repeat the merge', result[1])
+        self.assertIn(f'pull_request_merge with repository "EtanHey/golems", number 5, expectedHeadSha "{HEAD}"', result[1])
+        self.assertNoPreflight()
+
+    def test_no_receipt_is_refused_with_the_shell_step(self):
+        self.refused('no preflight receipt')
+
+    def test_red_old_other_head_and_other_base_are_refused(self):
+        self.fx.state['prs']['EtanHey/golems#5']['base_oid'] = OTHER
+        for fields, needle in (({'verdict': 'NOT READY'}, 'said NOT READY'), ({'time': time.time() - 901}, 'older than 15 minutes'),
+                               ({'head': OTHER}, 'another head'), ({'base': 'feat/side'}, 'another base branch'),
+                               ({'base_commit': BASE_OID}, 'older base commit')):
+            with self.subTest(fields=fields):
+                self.fx.receipt(**{'base_commit': OTHER, **fields})
+                self.refused(needle)
+
+    def test_a_fresh_green_receipt_is_allowed_for_every_server_spelling(self):
+        for verdict in ('MERGE-READY', 'READY-WITH-NOTE'):
+            self.fx.receipt(verdict=verdict)
+            for server in ('t3_code', 't3-code', 't3_code_direct', 't3-code-direct', 't3code'):
+                with self.subTest(verdict=verdict, server=server):
+                    self.assertAllowed(self.t3(T3_PIN, tool=f'mcp__{server}__pull_request_merge'))
+        self.assertNoPreflight()
+
+    def test_side_branches_other_owners_and_missing_fields_decide_as_on_claude(self):
+        """Same verdict and reason both ways; the one difference is where green comes from: Claude runs
+        preflight, Codex reads its receipt (so the default-branch cases below get one)."""
+        self.fx.receipt()
+        cases = [{'repository': 'EtanHey/golems', 'number': 6, 'expectedHeadSha': HEAD},  # side branch
+                 {'repository': 'EtanHey/golems', 'number': 6},
+                 {'repository': 'octo/widgets', 'number': 3, 'expectedHeadSha': 'x', 'auto': True},  # other owner
+                 {'repository': 'octo/widgets', 'number': 3, 'environmentId': 'env-1'},
+                 T3_PIN, {'expectedHeadSha': HEAD}, {'number': 5, 'expectedHeadSha': HEAD},  # missing fields
+                 {'repository': 'EtanHey/golems', 'number': 5}, {},
+                 {**T3_PIN, 'expectedHeadSha': HEAD[:7]}, {**T3_PIN, 'expectedHeadSha': OTHER},
+                 {**T3_PIN, 'auto': True}, {**T3_PIN, 'stack': True}, {**T3_PIN, 'number': '5'},
+                 {**T3_PIN, 'repository': 7}, {'environmentId': 'env-1', 'expectedHeadSha': HEAD}]
+        codex = [self.t3(case) for case in cases]
+        self.assertNoPreflight()
+        claude = [self.claude('mcp__t3-code__pull_request_merge', case) for case in cases]
+        self.assertEqual(codex, claude)
+        self.assertEqual([verdict for verdict, _ in codex].count('allow'), 7, codex)
+
+    def test_an_input_it_cannot_read_is_refused(self):
+        self.fx.receipt()
+        for tool_input in ('{"number": 5}', ['EtanHey/golems', 5], None, 5):
+            with self.subTest(tool_input=tool_input):
+                self.assertDenied(self.t3(tool_input), 'could not read this pull_request_merge')
+        for cwd in ('', 'work', 7, None):
+            with self.subTest(cwd=cwd):
+                event = {'tool_name': self.TOOL, 'tool_input': T3_PIN, **({} if cwd is None else {'cwd': cwd})}
+                self.assertDenied(self.t3(None, raw=json.dumps(event)), 'could not read this pull_request_merge')
+        self.assertDenied(self.t3(T3_PIN, cwd=str(self.fx.work / 'gone')), "working directory doesn't exist")
+        for raw in ('{', '[]', '"x"', json.dumps({'tool_input': T3_PIN, 'cwd': str(self.fx.work)})):
+            with self.subTest(raw=raw):
+                self.assertDenied(self.t3(None, raw=raw), "couldn't run")
+        self.assertDenied(self.t3(None, raw=json.dumps({'tool_name': self.TOOL, 'cwd': str(self.fx.work),
+                                                        'tool_input': T3_PIN, 'x': 'y' * (1024 * 1024)})), "couldn't run")
+        self.assertEqual(self.fx.gh_calls(), [])
+
+    def test_a_complete_event_padded_past_the_limit_is_refused(self):
+        self.fx.receipt()  # green: only the length can refuse
+        event = json.dumps({'tool_name': self.TOOL, 'tool_input': T3_PIN, 'cwd': str(self.fx.work)})
+        limit = 1024 * 1024
+        self.assertAllowed(self.t3(None, raw=event + ' ' * (limit - len(event))))  # exactly the limit: judged
+        # One past it, still a complete event up to the read's cut, junk only after: refused on length.
+        self.assertDenied(self.t3(None, raw=event + ' ' * (limit + 1 - len(event)) + 'junk'), "couldn't run")
+
+    def test_no_side_branch_pass_without_githubs_default_branch(self):
+        """Codex T3 only: a base counts as a side branch only when the default branch was really read."""
+        self.fx.state['default']['EtanHey/golems'] = 'trunk'
+        self.fx.state['prs']['EtanHey/golems#5']['base'] = 'trunk'
+        self.fx.state['fail_default'] = True  # the PR reads; only the default-branch lookup fails
+        self.assertDenied(self.t3(T3_PIN), 'GitHub did not answer which branch is EtanHey/golems\'s default',
+                          'retry it')
+        side = {'repository': 'EtanHey/golems', 'number': 6, 'expectedHeadSha': HEAD}
+        self.assertDenied(self.t3(side), 'did not answer which branch')
+        for empty in ('', 'null'):  # an incomplete answer counts as none
+            with self.subTest(default=empty):
+                self.fx.state.update(fail_default=False)
+                self.fx.state['default']['EtanHey/golems'] = empty
+                self.assertDenied(self.t3(T3_PIN), 'did not answer which branch')
+        self.fx.state['default']['EtanHey/golems'] = 'trunk'
+        self.assertDenied(self.t3(T3_PIN), 'no preflight receipt')  # healthy lookup: the receipt rule
+        self.assertAllowed(self.t3(side))  # a real side branch, healthy lookup
+        self.assertNoPreflight()
+
+    def test_bash_and_claude_keep_todays_answer_when_only_the_default_lookup_fails(self):
+        """The older fallback, unchanged here: an unusual base name passes as a side branch."""
+        self.fx.state['default']['EtanHey/golems'] = 'trunk'
+        self.fx.state['prs']['EtanHey/golems#5']['base'] = 'trunk'
+        self.fx.state['fail_default'] = True
+        merge = f'gh pr merge 5 --merge --match-head-commit {HEAD}'
+        self.assertAllowed(self.codex(merge))
+        self.assertAllowed(self.claude(command=merge))
+        self.assertAllowed(self.claude('mcp__t3-code__pull_request_merge', T3_PIN))
+        self.assertNoPreflight()
+
+    def test_other_tools_stay_an_error(self):
+        self.fx.receipt()
+        for tool, tool_input in (('Bash', {'command': f'gh pr merge 5 --merge --match-head-commit {HEAD}'}),
+                                 ('apply_patch', {'command': '*** Begin Patch\n*** End Patch'}),
+                                 ('mcp__t3_code__pull_request_read', T3_PIN), ('mcp__other__pull_request_merge', T3_PIN),
+                                 (f'{self.TOOL}x', T3_PIN), (f'x{self.TOOL}', T3_PIN)):
+            with self.subTest(tool=tool):
+                self.assertDenied(self.t3(tool_input, tool=tool), "couldn't run")
+        self.assertDenied(self.t3(T3_PIN, gate=('merge-gate', '--static')), "couldn't run")
+        self.assertDenied(self.t3(T3_PIN, gate=('human-confirm',)), "couldn't run")  # only its own entry takes it
+        self.assertEqual(self.fx.gh_calls(), [])
+
+
+class CodexRegisteredChain(Base):
+    """Every Codex PreToolUse entry this checkout's manifest registers for T3's merge tool, run
+    as the installer registers it. Copied into a base export, it shows the merge let through."""
+
+    def chain(self, tool_input, host):
+        manifest = json.loads((REPO / 'scripts' / 'hooks' / 'manifest.json').read_text())
+        tool, verdicts = 'mcp__t3_code__pull_request_merge', []
+        for e in manifest['codex_hosts'][host]:
+            if e.get('event', 'PreToolUse') != 'PreToolUse' or not re.search(e['matcher'], tool):
+                continue
+            mode = ['--mode', e['mode']] if e.get('mode') else []
+            event = {'session_id': 't', 'turn_id': '1', 'hook_event_name': 'PreToolUse', 'cwd': str(self.fx.work),
+                     'tool_name': tool, 'tool_input': tool_input, 'tool_use_id': 'exec-1'}
+            proc = subprocess.run(['/bin/sh', str(GATE_SH), e['gate'], sys.executable, CODEX.name, *mode],
+                                  input=json.dumps(event), capture_output=True, text=True, cwd=self.fx.work,
+                                  env=self.fx.env(), timeout=e['timeout'] + 5)
+            denied = proc.returncode == 2 or json.loads(proc.stdout or '{}').get(
+                'hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+            verdicts.append((e['gate'], 'deny' if denied else 'allow'))
+        return verdicts
+
+    def test_an_unchecked_t3_merge_is_refused_on_every_codex_host(self):
+        for host in ('mbp', 'client'):
+            with self.subTest(host=host):
+                self.assertEqual(self.chain(T3_PIN, host), [('merge-gate', 'deny')])
+
+    def test_a_checked_t3_merge_passes_on_every_codex_host(self):
+        self.fx.receipt()
+        for host in ('mbp', 'client'):
+            with self.subTest(host=host):
+                self.assertEqual(self.chain(T3_PIN, host), [('merge-gate', 'allow')])
+
+
 if __name__ == '__main__':
     unittest.main()
