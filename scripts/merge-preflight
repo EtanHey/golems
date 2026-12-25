@@ -2,19 +2,24 @@
 """Read-only exact-head required-check receipt; never merges or waits.
 
 Each run also leaves its verdict in ~/.golems/preflight-receipts/<owner>+<repo>+<pr>.json
-(lowercase, mode 0600, replaced atomically). A run cancels the old receipt when it starts, so
-a killed run leaves no green behind, and every finished run replaces it. merge-gate --static
-(the Codex path, which cannot run this script inside its hook time) merges only on a fresh green
-receipt for the pinned head. The receipt guards against a skipped step, not against a process
-that wants to forge one: any local process can write that file.
+(lowercase, mode 0600, replaced atomically). At its start a run writes a RUNNING receipt with its
+own random run id; at its end it saves its verdict only while the file still carries that id. So
+the run that started last owns the receipt, an older run never overwrites a newer one, and a
+killed run leaves RUNNING, never green. merge-gate --static (the Codex path, which cannot run this
+script inside its hook time) merges only on a fresh green receipt for the pinned head and base.
+The receipt guards against a skipped step, not against a process that wants to forge one: any
+local process can write that file.
 """
 import argparse
 import base64
+import contextlib
+import fcntl
 import io
 import json
 import os
 import re
 import runpy
+import secrets
 import subprocess
 import sys
 import tarfile
@@ -436,42 +441,67 @@ def receipt_path(repo, pr):
     return Path.home() / '.golems' / 'preflight-receipts' / f'{owner}+{name}+{pr}.json'
 
 
-def cancel_receipt(path):
-    """Remove the old receipt before the run; a run that dies leaves no green behind."""
+@contextlib.contextmanager
+def receipt_lock(path):
+    """One lock per PR, held only while the receipt is read and replaced, never during the checks."""
+    fd = os.open(path.with_name(path.name[:-len('.json')] + '.lock'), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
-        path.unlink()
-    except (FileNotFoundError, NotADirectoryError):
-        pass  # nothing there to cancel
-    except OSError as error:
-        print(f'merge-preflight: could not cancel the earlier receipt {path} ({error.strerror or error}); '
-              'until this run replaces it, an older green there can still let a Codex merge through',
-              file=sys.stderr)
-        return False
-    return True
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
-def write_receipt(path, receipt, cancelled=True):
-    """Atomic 0600 write; a failure is one stderr line and never changes the verdict."""
+def replace_receipt(path, receipt):
+    """Atomic 0600 replace of the receipt file."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix='.receipt-', suffix='.tmp')
+    try:
+        with os.fdopen(handle, 'w') as out:
+            json.dump(receipt, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def claim_receipt(path, receipt):
+    """At the start: a RUNNING receipt carrying this run's id replaces whatever was there, so the
+    run that started last owns the receipt, and a killed run leaves RUNNING, never green.
+    False (one stderr line) when it cannot be written; the verdict never depends on it."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        handle, temporary = tempfile.mkstemp(dir=path.parent, prefix='.receipt-', suffix='.tmp')
-        try:
-            with os.fdopen(handle, 'w') as out:
-                json.dump(receipt, out)
-                out.flush()
-                os.fsync(out.fileno())
-            os.replace(temporary, path)
-        except BaseException:
-            try:
-                os.unlink(temporary)
-            except OSError:
-                pass
-            raise
+        with receipt_lock(path):
+            replace_receipt(path, receipt)
+        return True
     except OSError as error:
-        after = ('a Codex merge will be refused until a run writes one' if cancelled else
-                 'the older receipt there was not cancelled either, so remove it by hand before a Codex merge')
-        print(f'merge-preflight: could not write the receipt {path} ({error.strerror or error}); {after}',
-              file=sys.stderr)
+        print(f'merge-preflight: could not save a receipt in {path.parent} ({error.strerror or error}); '
+              'a Codex merge needs one, and an older green receipt there, if any, still counts '
+              'until a run can replace it', file=sys.stderr)
+        return False
+
+
+def publish_receipt(path, run, receipt):
+    """At the end: replace the receipt only while it still carries this run's id."""
+    try:
+        with receipt_lock(path):
+            try:
+                with open(path) as current:
+                    owner = json.load(current).get('run')
+            except (OSError, ValueError, AttributeError):
+                owner = None
+            if owner != run:
+                print(f'merge-preflight: a later preflight run for this PR owns {path}, so this run\'s verdict '
+                      f'({receipt["verdict"]}) was not saved there', file=sys.stderr)
+                return
+            replace_receipt(path, receipt)
+    except OSError as error:
+        print(f'merge-preflight: could not save the receipt {path} ({error.strerror or error}); it still says '
+              'RUNNING, so a Codex merge is refused until a run saves one', file=sys.stderr)
 
 
 def main():
@@ -489,18 +519,18 @@ def main():
         args.advisory_ruling = args.advisory_ruling.strip()
         if not args.advisory_ruling or len(args.advisory_ruling.splitlines()) != 1:
             parser.error('--advisory-ruling must be a nonempty, single-line reference')
-    receipt = receipt_path(args.repo, args.pr)
-    cancelled = cancel_receipt(receipt)
+    receipt, run = receipt_path(args.repo, args.pr), secrets.token_hex(16)
+    stamp = dict(repo=args.repo.lower(), pr=args.pr, head=args.head, run=run, script=os.path.realpath(__file__))
+    claimed = claim_receipt(receipt, dict(stamp, base=None, base_commit=None, verdict='RUNNING', time=time.time()))
     result = {}
     try:
         code = preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present, result)
     except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: {error}', file=sys.stderr)
         code = 2
-    # An error leaves no verdict in result: that run's receipt says NOT READY.
-    write_receipt(receipt, dict(repo=args.repo.lower(), pr=args.pr, head=args.head, base=result.get('base'),
-                                base_commit=result.get('base_commit'), verdict=result.get('verdict') or 'NOT READY',
-                                time=time.time(), script=os.path.realpath(__file__)), cancelled)
+    if claimed:  # an error leaves no verdict in result: that run's receipt says NOT READY
+        publish_receipt(receipt, run, dict(stamp, base=result.get('base'), base_commit=result.get('base_commit'),
+                                           verdict=result.get('verdict') or 'NOT READY', time=time.time()))
     return code
 
 

@@ -17,9 +17,12 @@ over literal words is checked once per word.
 run here, because it takes 12-17 s on a ready golems PR. Instead a merge into the
 default branch needs the receipt the installed preflight leaves behind
 (~/.golems/preflight-receipts/): this repo, PR and pinned head, MERGE-READY or
-READY-WITH-NOTE, at most 15 minutes old, written by the installed script, and for
-the PR's current base commit. So preflight runs first, in a separate call. The
-receipt stops a skipped step, not a forger: any local process can write it.
+READY-WITH-NOTE, 0 to 15 minutes old, written by the installed script, and for
+the PR's current base branch and base commit. So preflight runs first, in a
+separate call: a call that both runs merge-preflight and merges is refused even
+with a fresh green on disk, because this check runs before either. The receipt
+stops a skipped step, not a forger: any local process can write it.
+On both paths a pin that is not the PR's current head is refused by name.
 --admin stays refused on this path. The Claude path runs preflight itself and
 never reads a receipt.
 """
@@ -38,6 +41,7 @@ sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) not in _DROP]
 
 import importlib.util  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import re  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
@@ -72,7 +76,6 @@ ENV_KEYS = (RULING_VAR, OWNER_VAR, 'GH_REPO', 'GH_HOST')
 PREFLIGHT_HINT = '~/.golems/current/scripts/merge-preflight'
 RECEIPT_MAX_AGE = 15 * 60
 RECEIPT_MAX_BYTES = 4096
-RECEIPT_CLOCK_SLACK = 1.0  # same machine and clock; only float rounding and tiny clock steps
 GREEN = ('MERGE-READY', 'READY-WITH-NOTE')
 LOOP_HINT = ('Write the PR numbers out, one check per number: '
              'for n in 10 11; do gh pr merge "$n" -R <owner/repo> --merge; done '
@@ -91,6 +94,7 @@ class Merge:
         self.sha, self.delete, self.auto, self.queue, self.admin, self.stack = sha, delete, auto, queue, admin, stack
         self.problem, self.env, self.unknown, self.branch_base = problem, env or {}, unknown, branch_base
         self.retarget, self.environment = retarget, environment
+        self.with_preflight = False  # the same call also runs merge-preflight
 
 
 def dynamic(word):
@@ -116,11 +120,26 @@ def load_reader():
     return commands, gh_policy
 
 
+def runs_preflight(base, args):
+    """Is this command word merge-preflight, run directly or by a Python interpreter?"""
+    if base == 'merge-preflight':
+        return True
+    return re.fullmatch(r'python[0-9.]*', base or '') is not None and any(
+        isinstance(a, str) and os.path.basename(a) == 'merge-preflight' for a in args)
+
+
 def gh_invocations(command, cwd):
-    """[(argv after `gh`, cwd, literal bindings)] for every gh the shell would run."""
+    """([(argv after `gh`, cwd, literal bindings)] for every gh the shell would run, gh_policy,
+    whether any command in it runs merge-preflight)."""
     commands, gh_policy = load_reader()
-    seen, last = [], {}
+    seen, last, preflight = [], {}, []
     original = commands.assigned_bindings
+    payload = commands.syntax.wrapper_payload
+
+    def command_word(base, args):  # the reader calls this for every command word, wrappers included
+        if runs_preflight(base, args):
+            preflight.append(True)
+        return payload(base, args)
 
     def bindings(*args, **kwargs):
         values = original(*args, **kwargs)
@@ -134,10 +153,11 @@ def gh_invocations(command, cwd):
         return []
 
     commands.assigned_bindings, gh_policy.operations = bindings, record
+    commands.syntax.wrapper_payload = command_word
     with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
         with commands.shell.policy_evaluation_deadline(5):
             commands.operations(unroll_loops(command), cwd)
-    return seen, gh_policy
+    return seen, gh_policy, bool(preflight)
 
 
 # ---- literal loops ---------------------------------------------------------
@@ -637,7 +657,7 @@ def is_retarget(rest):
 
 
 def bash_merges(command, cwd):
-    invocations, gh_policy = gh_invocations(command, cwd)
+    invocations, gh_policy, preflight = gh_invocations(command, cwd)
     merges, retarget = [], False  # retarget: a base change seen BEFORE the merge, in shell order
     for args, where, env in invocations:
         repo, rest = strip_repo_flags(list(args))
@@ -663,7 +683,7 @@ def bash_merges(command, cwd):
         else:
             merge = None
         if merge:
-            merge.retarget = retarget
+            merge.retarget, merge.with_preflight = retarget, preflight
             merges.append(merge)
     return merges
 
@@ -866,8 +886,20 @@ def read_receipt(path):
     return data
 
 
-def receipt_problem(repo, number, sha, base_commit):
-    """None when a fresh green receipt covers this merge, else what is wrong with it."""
+def receipt_age(stamp):
+    """Seconds since a receipt's time, or None when that is not a finite number."""
+    if type(stamp) not in (int, float):
+        return None
+    try:
+        stamp = float(stamp)  # an integer too large for a float is malformed, not a crash
+    except OverflowError:
+        return None
+    return time.time() - stamp if math.isfinite(stamp) else None
+
+
+def receipt_problem(repo, number, sha, base, base_commit):
+    """None when a fresh green receipt covers this merge, else what is wrong with it.
+    A clock set back can lengthen a receipt's life; nothing guards against that."""
     path = receipt_path(repo, number)
     try:
         receipt = read_receipt(path)
@@ -876,22 +908,26 @@ def receipt_problem(repo, number, sha, base_commit):
     except (OSError, ValueError, RecursionError):
         return 'its receipt is unreadable (not a plain, small JSON file)'
     installed = installed_preflight()
-    stamp, script = receipt.get('time'), receipt.get('script')
+    script = receipt.get('script')
     if receipt.get('repo') != repo.lower() or type(receipt.get('pr')) is not int or receipt['pr'] != number:
         return 'its receipt is for another PR'
     if receipt.get('head') != sha:
-        return f'its receipt is for another head ({str(receipt.get("head"))[:40]})'
+        return 'its receipt is for another head'
+    if receipt.get('verdict') == 'RUNNING':
+        return 'a preflight is still running or was killed: run it again'
     if receipt.get('verdict') not in GREEN:
         return f'its last run said {str(receipt.get("verdict"))[:40]}'
-    if type(stamp) not in (int, float) or stamp != stamp:
+    age = receipt_age(receipt.get('time'))
+    if age is None:
         return 'its receipt has no readable time'
-    age = time.time() - stamp
-    if age < -RECEIPT_CLOCK_SLACK:
+    if age < 0:
         return 'its receipt is dated in the future'
     if age > RECEIPT_MAX_AGE:
-        return f'its receipt is {int(age // 60)} minutes old (at most {RECEIPT_MAX_AGE // 60})'
+        return f'its receipt is older than {RECEIPT_MAX_AGE // 60} minutes'
     if not installed.is_file() or script != os.path.realpath(installed):  # preflight records its real path
         return f'its receipt was not written by the installed merge-preflight ({PREFLIGHT_HINT})'
+    if receipt.get('base') != base:  # base is GitHub's name, a string: anything else differs
+        return 'its receipt is for another base branch'
     if base_commit and receipt.get('base_commit') != base_commit:
         return 'its receipt is for an older base commit'
     return None
@@ -995,11 +1031,22 @@ def decide(merge, deadline, static, event_cwd):
                      f'then: {nxt}')
     if not SHA.fullmatch(merge.sha):
         raise Refuse(f'Blocked: the pinned commit must be the full 40-character lowercase SHA. Next: {nxt}')
+    if not head or not SHA.fullmatch(head):
+        raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no readable head commit. '
+                     'Retry once GitHub answers fully.')
+    if merge.sha != head:  # from here on every refusal names one head: the pinned one, which is current
+        raise Refuse(f'Blocked: {repo}#{number} moved from {merge.sha} to {head}. Look at what changed, then run '
+                     f'{PREFLIGHT_HINT} {repo} {number} --head {head} and merge {head}: {nxt}')
     if static:
         if merge.admin:
             raise Refuse('Blocked: --admin needs merge-preflight to say ADMIN-ELIGIBLE, and this seat cannot run '
                          'preflight inside its hook time. Update the branch instead, or merge from a Claude seat.')
-        problem = receipt_problem(repo, number, merge.sha, base_commit)
+        if merge.with_preflight:
+            raise Refuse(f'Blocked: this call runs merge-preflight and merges {repo}#{number} together. This check runs '
+                         'before either, so it can only read an older receipt, never this run\'s. Run '
+                         f'{PREFLIGHT_HINT} {repo} {number} --head {head} as its own call, then the merge alone in '
+                         f'a separate call: {nxt}')
+        problem = receipt_problem(repo, number, merge.sha, base, base_commit)
         if problem:
             raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
                          f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '

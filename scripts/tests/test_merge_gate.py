@@ -273,11 +273,19 @@ class GhPrMerge(Base):
         self.assertDenied(self.claude(command='gh pr merge 5 --merge --match-head-commit 0123456'), 'full 40-character')
         self.assertDenied(self.claude(command=f'gh pr merge 5 --merge --match-head-commit {HEAD.upper()}'), 'full 40-character')
 
-    def test_stale_pin_is_preflights_to_refuse(self):
-        self.fx.preflight.update(rc=1, out=['NOT READY: expected open, ready PR at pinned head'])
-        self.assertDenied(self.claude(command=f'gh pr merge 5 --merge --match-head-commit {OTHER}'),
-                          'expected open, ready PR at pinned head')
-        self.assertInstalledPreflight('EtanHey/golems', '5', '--head', OTHER)
+    def test_a_stale_pin_is_refused_by_name_with_one_head(self):
+        """The PR moved from OTHER to HEAD: refused before preflight, on both paths, and both printed
+        commands carry the current head."""
+        self.fx.receipt(head=OTHER)
+        for path in ('claude', 'codex'):
+            with self.subTest(path=path):
+                command = f'gh pr merge 5 --merge --match-head-commit {OTHER}'
+                result = self.claude(command=command) if path == 'claude' else self.codex(command)
+                self.assertDenied(result, f'EtanHey/golems#5 moved from {OTHER} to {HEAD}', 'Look at what changed',
+                                  f'merge-preflight EtanHey/golems 5 --head {HEAD} and merge {HEAD}',
+                                  f'gh pr merge 5 -R EtanHey/golems --merge --match-head-commit {HEAD}')
+                self.assertEqual(set(re.findall(r'\b[0-9a-f]{40}\b', result[1].split(' Look at')[1])), {HEAD})
+        self.assertNoPreflight()
 
     def test_non_literal_pr_or_sha_is_refused(self):
         self.assertDenied(self.claude(command='gh pr merge $PR --merge'), 'never let through')
@@ -829,7 +837,7 @@ class CodexReceipt(Base):
 
     def test_too_old(self):
         self.fx.receipt(time=time.time() - 15 * 60 - 5)
-        self.refused('minutes old')
+        self.refused('older than 15 minutes')
 
     def test_from_the_future(self):
         self.fx.receipt(time=time.time() + 60)
@@ -919,9 +927,71 @@ class CodexReceipt(Base):
             with self.subTest(command=command):
                 self.assertAllowed(self.codex(command))
 
-    def test_preflight_chained_with_the_merge_is_refused(self):
-        result = self.codex(f'~/.golems/current/scripts/merge-preflight EtanHey/golems 5 --head {HEAD} && {self.MERGE}')
-        self.assertDenied(result, 'no preflight receipt', 'in a separate call')
+    def test_preflight_chained_with_the_merge_is_refused_even_with_a_green_on_disk(self):
+        self.fx.receipt()  # an older green: the chain would merge on it whatever this run finds
+        preflight = f'~/.golems/current/scripts/merge-preflight EtanHey/golems 5 --head {HEAD}'
+        for command in (f'{preflight} && {self.MERGE}', f'{preflight} ; {self.MERGE}', f'{preflight}\n{self.MERGE}',
+                        f'timeout 60 {preflight}; {self.MERGE}', f'bash -c "{preflight}" && {self.MERGE}',
+                        f'python3 -B {preflight}; {self.MERGE}', f'{self.MERGE}; {preflight}'):
+            with self.subTest(command=command):
+                self.assertDenied(self.codex(command), 'runs merge-preflight and merges EtanHey/golems#5 together',
+                                  f'merge-preflight EtanHey/golems 5 --head {HEAD} as its own call',
+                                  'the merge alone in a separate call')
+        self.assertNoPreflight()
+
+    def test_age_edges_with_a_frozen_clock(self):
+        """0 to 900 seconds, no grace for the future (in-process: a subprocess cannot freeze the clock)."""
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('merge_gate_clock', HOOK)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        now = 1_800_000_000.0
+        for stamp, expected in ((now + 0.5, 'its receipt is dated in the future'), (now + 1e-6, 'its receipt is dated in the future'),
+                                (now, None), (now - 900, None), (now - 900.5, 'its receipt is older than 15 minutes')):
+            with self.subTest(age=now - stamp):
+                self.fx.receipt(time=stamp)
+                with patch.dict(os.environ, {'HOME': str(self.fx.home)}), patch.object(time, 'time', return_value=now):
+                    self.assertEqual(gate.receipt_problem('EtanHey/golems', 5, HEAD, 'master', None), expected)
+
+    def test_a_merge_body_that_only_names_preflight_is_allowed(self):
+        self.fx.receipt()
+        for body in ('"checked with merge-preflight first"', 'merge-preflight'):
+            with self.subTest(body=body):
+                self.assertAllowed(self.codex(f'{self.MERGE} --body {body}'))
+        self.assertAllowed(self.codex(f'echo merge-preflight && {self.MERGE}'))
+
+    def test_no_head_in_githubs_answer(self):
+        self.fx.receipt()
+        self.fx.state['prs']['EtanHey/golems#5']['head'] = None
+        for path in ('claude', 'codex'):
+            with self.subTest(path=path):
+                result = self.claude(command=self.MERGE) if path == 'claude' else self.codex(self.MERGE)
+                self.assertDenied(result, 'had no readable head commit')
+        self.assertNoPreflight()
+
+    def test_a_running_or_killed_preflight(self):
+        self.fx.receipt(verdict='RUNNING')
+        self.refused('a preflight is still running or was killed: run it again')
+
+    def test_a_receipt_for_another_base_branch(self):
+        """Same head and base commit; the PR was retargeted to master after preflight read a side branch."""
+        self.fx.state['prs']['EtanHey/golems#5']['base_oid'] = OTHER
+        for base in ('feat/side', ['master'], None):
+            with self.subTest(base=base):
+                self.fx.receipt(base=base, base_commit=OTHER)
+                self.refused('another base branch')
+        self.fx.receipt(base='master', base_commit=OTHER)
+        self.assertAllowed(self.codex(self.MERGE))
+
+    def test_numbers_that_are_not_a_time(self):
+        for stamp in (10 ** 350, -10 ** 350, float('inf'), float('-inf')):
+            with self.subTest(stamp=str(stamp)[:12]):
+                self.fx.receipt(time=stamp)
+                self.refused('no readable time')
+        for stamp, needle in ((1e300, 'in the future'), (-1e300, 'older than 15 minutes')):
+            with self.subTest(stamp=stamp):
+                self.fx.receipt(time=stamp)
+                self.refused(needle)
 
     def test_side_branch_and_other_owner_need_no_receipt(self):
         for command in (f'gh pr merge 6 --merge --match-head-commit {HEAD}',
