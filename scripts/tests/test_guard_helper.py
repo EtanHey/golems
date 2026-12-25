@@ -95,6 +95,16 @@ else:
 '''
 
 
+# The launcher's own socket name for a release folder (fail-open.py: _helper_key).
+KEY = r'''
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("golems_fail_open", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(module._helper_key(os.path.realpath(sys.argv[2])))
+'''
+
+
 def _short_dir(prefix):
     return Path(tempfile.mkdtemp(prefix=prefix))
 
@@ -121,6 +131,7 @@ class Release:
         self.launcher = installed / "golems-fail-open.py"
         shutil.copy(launcher, self.launcher)
         self.helpers = []
+        self._keys = {}
 
     def guard(self, name="one"):
         return str(self.root / "skills" / "golem-powers" / name / "hooks" / "probe.py")
@@ -129,11 +140,14 @@ class Release:
     def folder(self):
         return self.home / ".golems" / "guard-helper"
 
-    def key(self, interpreter=PY, utf8=0):
-        """The socket name for this release (utf8: the launcher's UTF-8 mode; 0 under en_US.UTF-8)."""
-        raw = "\0".join(("2", os.path.realpath(self.root), interpreter, str(utf8))).encode("utf-8", "surrogateescape")
-        import zlib
-        return "%08x%08x" % (zlib.crc32(raw), zlib.adler32(raw))
+    def key(self, interpreter=PY, lang="en_US.UTF-8"):
+        """The socket name for this release, asked of the launcher under test itself (so the
+        tests also hold for another version of it), run by `interpreter` under `lang`."""
+        if (interpreter, lang) not in self._keys:
+            done = subprocess.run([interpreter, "-I", "-c", KEY, str(LAUNCHER), str(self.root)], capture_output=True,
+                                  text=True, check=True, env={"PATH": "/usr/bin:/bin", "LANG": lang, "HOME": str(self.home)})
+            self._keys[(interpreter, lang)] = done.stdout.strip()
+        return self._keys[(interpreter, lang)]
 
     @property
     def ledger(self):
@@ -596,7 +610,6 @@ def test_every_setting_reaches_the_guard(rel):
 def test_text_encoding_is_the_asking_launchers(rel, starter, asker):
     """Two launchers with a different LANG get today's text encoding, also when the other
     one started the helper. (LANG=C turns on Python's UTF-8 mode, which has its own helper.)"""
-    utf8 = {"C": 1}.get
     command = "text caf\u00e9"
     today = Release(with_helper=False)
     try:
@@ -604,9 +617,9 @@ def test_text_encoding_is_the_asking_launchers(rel, starter, asker):
     finally:
         today.close()
     rel.ask("x", (), env=rel.env(LANG=starter))
-    rel.ready(sock=rel.folder / rel.key(utf8=utf8(starter, 0)))
+    rel.ready(sock=rel.folder / rel.key(lang=starter))
     rel.ask("x", (), env=rel.env(LANG=asker))
-    rel.ready(sock=rel.folder / rel.key(utf8=utf8(asker, 0)))
+    rel.ready(sock=rel.folder / rel.key(lang=asker))
     out, helped = _from_helper(rel, command, env=rel.env(LANG=asker))
     assert helped
     got = json.loads(out)
