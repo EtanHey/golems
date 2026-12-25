@@ -196,6 +196,71 @@ def test_line_old_or_damaged(tmp_path, launch, damage):
     assert "max_wait=7520.05 ahead=2" in queued(tmp_path, "c")
 
 
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+@pytest.mark.parametrize("source", ["ticket", "holder", "thirteen"])
+def test_line_cap(tmp_path, launch, kind, source):
+    launch(kind, "holder", timeout=1e9 if source == "holder" else 3600)
+    observe((tmp_path / "holder.started").exists)
+    ahead = {"ticket": 2, "holder": 1, "thirteen": 13}[source]
+    for i in range(1, ahead):
+        launch(kind, str(i), wait=20000, poll=.2)
+        queued(tmp_path, str(i))
+    if source == "ticket":
+        queue = queue_path(tmp_path, kind)
+        note, = queue.glob("*.budget")
+        note.write_text("1e308\n")
+    launch(kind, "last", wait=None)
+    log = queued(tmp_path, "last")
+    assert f"max_wait=14400 ahead={ahead}" in log
+    assert log.count("background commands end after two hours") == 1
+
+
+def test_line_registration_sweeps_only_orphan_budgets(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_queue
+    path = tmp_path / "queue"
+    with heavy_queue.waiting(path, .01, time.monotonic() + 5) as first:
+        live = (path / first.ticket).with_suffix(".budget")
+        orphan = live.with_name(live.stem.rsplit("-", 1)[0] + "-" + "0" * 32 + ".budget")
+        keep = [live, orphan.with_suffix(""), path / "other.budget"]
+        for file in [orphan, *keep]:
+            file.touch()
+        assert list(first.tickets()) and orphan.exists()
+        with heavy_queue.waiting(path, .01, time.monotonic() + 5):
+            assert not orphan.exists()
+            assert all(file.exists() for file in keep)
+
+
+@pytest.mark.parametrize("explicit,seconds,total,warn", [
+    (None, 0, 3900, False), (None, 3300, 7200, False),
+    (None, 3610, 7510, True), (None, 1e308, 14400, True), (20000, 1e9, 20000, False),
+])
+def test_line_deadline(tmp_path, monkeypatch, explicit, seconds, total, warn):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_queue
+    messages = []
+    plan = heavy_queue.WaitPlan(3610, 3900, explicit, messages.append)
+    plan.initial = (int(seconds > 0), seconds)
+    deadline = plan.joined(type("Queue", (), {"pid": 1}), 100 + (explicit or 3900))
+    assert deadline == 100 + total
+    assert f"max_wait={total} " in messages[0]
+    assert any("background commands end after two hours" in line for line in messages) == warn
+
+
+def test_line_pressure_expiry(tmp_path, launch):
+    gate = tmp_path / ".local/bin/m4-heavy-gate"
+    gate.parent.mkdir(parents=True)
+    gate.write_text("#!/bin/sh\nexit 1\n")
+    gate.chmod(0o700)
+    child = launch("lane", "blocked", capacity=2, wait=.2)
+    assert child.wait(timeout=5) == 75
+    log = (tmp_path / "blocked.log").read_text()
+    assert "pressure gate did not open" in log and "last=load" in log
+    assert "--max-wait" not in log
+
+
 def test_line_exact_wait(tmp_path, launch):
     launch("suite", "a", timeout=10)
     observe((tmp_path / "a.started").exists)

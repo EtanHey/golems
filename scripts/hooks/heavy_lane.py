@@ -577,7 +577,7 @@ class LaneSlot:
                         self.log_event('took')
                         return self.path.name
                 else:
-                    detail = 'pressure gate not GO'
+                    detail = 'pressure gate did not open'
                     reason = 'load'
                 now = time.monotonic()
                 if now >= next_notice:

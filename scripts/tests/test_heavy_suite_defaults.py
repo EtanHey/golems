@@ -79,4 +79,5 @@ def test_line_load(tmp_path, limit, warn):
         assert result.stderr.index("max-load=9 below lowest 1/5/15-minute load=10") < result.stderr.index("WAIT load")
     if limit < 12:
         assert "last=load ahead_start=0 ahead_end=0" in result.stderr
-        assert "--max-wait 3900" in result.stderr
+        assert f"load gate timed out (load=12 limit={limit})" in result.stderr
+        assert "--max-wait" not in result.stderr

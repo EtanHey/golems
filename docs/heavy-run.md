@@ -17,7 +17,9 @@ and a returning caller joins at the tail. Before each slot
 sweep on M4 it runs `~/.local/bin/m4-heavy-gate --quiet` if present; only exit 0
 admits. Missing gates are recorded in the heavy log and stderr; admission relies on the slot alone.
 The default wait is 3900 seconds plus the time until a slot opens for you if every job ahead
-uses its full run limit and stop grace. Older jobs count as 3600 seconds plus 10 seconds to stop.
+uses its full run limit and stop grace, up to a total wait of four hours (14400 seconds).
+Older jobs count as 3600 seconds plus 10 seconds to stop. A default wait over two hours
+triggers a warning when you join because agent background commands end after two hours.
 An explicit `--max-wait` or `GOLEMS_HEAVY_MAX_WAIT_SECONDS` wins. A short wait prints a warning
 and keeps your place until expiry (75). The estimate cannot predict how long a gate will stay closed.
 
@@ -35,7 +37,7 @@ and is stopped too, after a check that it is still the same process; it produces
 `ALARM escapee outside the job group` log and exit 126. Group memory limits exit 125.
 Unobserved escapees can evade measurement. RSS fallback may undercount compressed/swapped memory.
 Each acquired slot immediately receives `owner` with `lane`, `worker`, ISO UTC
-`start`, `pid`, `token`, `cmd`, `run_seconds` (including grace) and the native process birth token `pid_start`
+`start`, `pid`, `token`, `cmd`, `pid_start` (native process birth token) and `run_seconds` (including grace)
 as separate `key=value` lines.
 Set `GOLEMS_HEAVY_WORKER` for a named worker (default `heavy-run:<pid>`).
 The wrapper releases its own slot after command exit or catchable signal

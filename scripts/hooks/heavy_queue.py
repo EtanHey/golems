@@ -19,6 +19,7 @@ import proc_identity as proc
 
 DEFAULT_TIMEOUT_SECONDS = 3600
 DEFAULT_KILL_GRACE_SECONDS = 10
+DEFAULT_WAIT_CAP_SECONDS = 14400
 
 START_TOKEN = r"v2:(?:darwin:[0-9]+\.[0-9]{6}|linux:[a-f0-9]+:[0-9]+)"
 TICKET = re.compile(rf"([0-9]{{20}})-([0-9]{{1,10}})-({START_TOKEN})-[a-f0-9]{{32}}\.ticket")
@@ -271,17 +272,21 @@ class WaitPlan:
     def joined(self, queue, deadline, label=""):
         count, seconds = self.initial
         recommended = self.floor + seconds
-        wait = recommended if self.explicit is None else self.explicit
+        wait = min(recommended, DEFAULT_WAIT_CAP_SECONDS) if self.explicit is None else self.explicit
         self.notice(f"QUEUED pid={queue.pid}{label} max_wait={wait:.12g} ahead={count}")
+        if self.explicit is None and wait > 7200:
+            self.notice("WARNING default wait exceeds two hours. Agent background commands end after two hours.")
         if wait < seconds:
             self.notice(f"WARNING ahead={count} could take up to {seconds:.12g}s, try --max-wait {math.ceil(recommended)}")
-        return deadline + seconds if self.explicit is None else deadline
+        return deadline + (wait - self.floor) if self.explicit is None else deadline
 
     def expiry(self, queue, reason):
         count, seconds = self.initial
         end, _ = self.snapshot(queue)
-        return (f"last={reason} ahead_start={count} ahead_end={end} "
-                f"queue budget --max-wait {math.ceil(self.floor + seconds)} (gates may take longer)")
+        context = f"last={reason} ahead_start={count} ahead_end={end}"
+        if reason == "load":
+            return context
+        return f"{context} queue budget --max-wait {math.ceil(self.floor + seconds)} (gates may take longer)"
 
 
 class Queue:
@@ -330,12 +335,18 @@ class Queue:
             except OSError as error:
                 raise ValueError(f"FIFO guard release failed: {error}") from error
 
-    def tickets(self):
+    def tickets(self, *, sweep=False):
         try:
-            names = os.listdir(self.directory)
+            names = set(os.listdir(self.directory))
         except OSError as error:
             raise ValueError(f"FIFO tickets unavailable; refusing START: {error}") from error
         for name in sorted(names):
+            # Older wrappers can reap a ticket without knowing about its budget.
+            if sweep and name.endswith(".budget"):
+                ticket = name.removesuffix(".budget") + ".ticket"
+                if TICKET.fullmatch(ticket) and ticket not in names:
+                    with suppress(OSError):
+                        os.unlink(name, dir_fd=self.directory)
             if not name.endswith(".ticket"):
                 continue
             match = TICKET.fullmatch(name)
@@ -347,7 +358,7 @@ class Queue:
         while True:
             with self.locked() as locked:
                 if locked:
-                    last = max((seq for _, seq, _, _ in self.tickets()), default=0)
+                    last = max((seq for _, seq, _, _ in self.tickets(sweep=True)), default=0)
                     self.ticket = f"{last + 1:020d}-{self.pid}-{self.pid_start}-{uuid.uuid4().hex}.ticket"
                     os.mkdir(self.ticket, 0o700, dir_fd=self.directory)
                     if plan is not None:

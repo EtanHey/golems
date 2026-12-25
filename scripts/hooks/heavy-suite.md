@@ -72,6 +72,8 @@ and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
 memory and load waits. By default the wrapper adds 3900 seconds to the time until its turn,
 assigning jobs ahead in FIFO order to the next available slot at their run limit plus stop grace.
+The default wait tops out at 14400 seconds. Above two hours it warns at registration
+that agent background commands end after two hours. Explicit waits keep their exact value.
 The optional `.budget` file beside each ticket and `run_seconds` in owner records carry that sum.
 Missing or damaged budgets count as 3610 seconds. A short explicit wait or a load threshold
 below all three load averages gets a warning. Slot, load and memory expiry
@@ -279,8 +281,8 @@ never starts unqueued. WAIT notices repeat every 30 seconds.
 
 Immediately after mkdir, each acquired directory receives a private file named
 exactly `owner`. Its fields are `lane=`, `worker=`, `start=` (ISO 8601 UTC),
-`pid=`, `token=`, `cmd=` (shell-quoted command), `run_seconds=`, and `pid_start=` (native
-process birth token).
+`pid=`, `token=`, `cmd=` (shell-quoted command), `pid_start=` (native
+process birth token), and `run_seconds=` (including stop grace).
 `GOLEMS_HEAVY_WORKER` supplies the worker identity, defaulting to `heavy-run:<pid>`.
 Backslashes and CR/LF inside values are escaped, keeping one field per line.
 A directory without `owner` stays foreign; no timestamp or PID permits reclaim. Took/released entries append to

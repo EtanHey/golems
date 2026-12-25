@@ -86,7 +86,7 @@ def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True, in
             return
         now = time.monotonic()
         if now >= deadline:
-            raise ValueError("load gate timed out; refusing execution")
+            raise ValueError(f"load gate timed out (load={load:g} limit={max_load:g}); refusing execution")
         if now >= next_notice:
             notice(f"WAIT load={load:.2f} max={max_load:g}")
             next_notice = now + 30
