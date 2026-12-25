@@ -275,11 +275,17 @@ test("the Script job runs the check on ready pull requests and nothing can swall
   assert.match(workflow.split("\njobs:\n")[0], /pull_request:\n\s+types: \[opened, synchronize, reopened, ready_for_review\]\n/);
   const job = workflow.split("\n  script-tests:\n")[1].split(/\n  [a-z-]+:\n/)[0];
   assert.match(job, /^    if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\n/);
-  assert.match(job, /name: Script test suites \(bun, node, sh\)\n/);
+  assert.match(job, /^          - \{ part: node, row: node \}$/m);
   assert.doesNotMatch(job, /continue-on-error/);
+  // The required check is the closing job; it is green only when the node part succeeded.
+  const closing = workflow.split("\n  script-tests-green:\n")[1].split(/\n  [a-z-]+:\n/)[0];
+  assert.match(closing, /name: Script test suites \(bun, node, sh\)\n    needs: \[script-tests\]\n/);
+  assert.match(closing, /run: python3 scripts\/ci\/parts-green\.py script-tests=node,/);
+  assert.doesNotMatch(closing, /continue-on-error/);
   const step = job.split("\n      - ").find((part) => part.startsWith("name: Check every skill ships evals\n"));
   assert.ok(step, "step missing");
   assert.deepEqual(step.trimEnd().split("\n").slice(1).map((line) => line.trim()).filter((line) => !line.startsWith("#")), [
+    "if: matrix.part == 'node'",
     "env:",
     "BASE_SHA: ${{ github.event.pull_request.base.sha }}",
     "run: |",
