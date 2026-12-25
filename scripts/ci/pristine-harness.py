@@ -748,6 +748,23 @@ def validate_baseline(cases, results):
                 raise RuntimeError("agy fixture did not merge both MCP sources")
 
 
+def shard_mutants(mutants, spec):
+    """Mutants of shard K of N (1-based): those at positions i with i % N == K - 1.
+
+    Taken over the full checked list, so every mutant falls in exactly one shard.
+    """
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", spec or "")
+    if not match:
+        raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {spec!r}")
+    index, count = int(match.group(1)), int(match.group(2))
+    if index > count:
+        raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {spec!r}")
+    selected = [row for position, row in enumerate(mutants) if position % count == index - 1]
+    if not selected:
+        raise ValueError(f"shard {spec} has no mutants ({len(mutants)} in the set)")
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "record-delta", "check", "verify-goldens",
@@ -755,9 +772,18 @@ def main():
     parser.add_argument("--candidate-root", type=Path, default=ROOT)
     for option in ("case", "reason", "authority"):
         parser.add_argument(f"--{option}")
+    parser.add_argument("--shard", help="mutation-proof only: run shard K of N, e.g. 2/4")
     args = parser.parse_args()
     if args.action == "record-delta" and any(not getattr(args, key) for key in ("case", "reason", "authority")):
         parser.error("record-delta requires --case, --reason and --authority")
+    if args.shard is not None and args.action != "mutation-proof":
+        parser.error("--shard applies to mutation-proof only")
+    if args.shard is not None:
+        # Refuse a wrong shard before waiting on the shared fixture lock below.
+        try:
+            shard_mutants(json.loads(SEMANTIC_MUTANTS.read_text()), args.shard)
+        except ValueError as error:
+            parser.error(str(error))
     cases = json.loads(CORPUS.read_text())
     ids = [case["id"] for case in cases]
     if len(ids) != len(set(ids)) or any(case["target"] not in
@@ -811,6 +837,12 @@ def run_locked(args, parser, cases, scratch):
         mutants = json.loads(SEMANTIC_MUTANTS.read_text())
         if not mutants or len({row["id"] for row in mutants}) != len(mutants):
             parser.error("the reviewer semantic set must contain distinct mutants")
+        total = len(mutants)
+        if args.shard is not None:
+            try:
+                mutants = shard_mutants(mutants, args.shard)
+            except ValueError as error:
+                parser.error(str(error))
         baseline = {}
         caught = {}
         candidate_mutation_tree = None
@@ -884,7 +916,8 @@ def run_locked(args, parser, cases, scratch):
                 parser.error(f"semantic mutant escaped: {row['id']} {row['description']}")
             caught[row["id"]] = changed
             print(f"CAUGHT {row['id']} {len(changed)} {changed[:3]}", flush=True)
-        print(f"SEMANTIC MUTATION PROOF PASS {len(caught)}/{len(mutants)}")
+        shard = f" shard {args.shard} of {total}" if args.shard is not None else ""
+        print(f"SEMANTIC MUTATION PROOF PASS {len(caught)}/{len(mutants)}{shard}")
         return 0
     expected = json.loads(GOLDENS.read_text())
     if expected["base"] != BASE or set(expected["results"]) != {case["id"] for case in cases}:
