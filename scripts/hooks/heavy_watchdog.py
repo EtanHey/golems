@@ -1,4 +1,4 @@
-"""Session-isolated watchdog helpers. Never signal tracked escapees."""
+"""Session-isolated watchdog helpers."""
 import ctypes
 import errno
 import re
@@ -297,7 +297,7 @@ def log_path(home=None):
 def log_limit(lane, total, rows, pgid, path=None):
     escapees = [(row, size, cmd, metric) for row, size, cmd, metric in rows if row.pgid != pgid]
     top = max(escapees or rows, key=lambda item: item[1], default=None)
-    prefix = 'ALARM unkillable escapee' if escapees else 'MEMORY_LIMIT'
+    prefix = 'ALARM escapee outside the job group' if escapees else 'MEMORY_LIMIT'
     detail = f'pid={top[0].pid} cmd={top[2] or process_name(top[0].pid)}' if top else 'pid=unknown'
     line = f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {prefix} lane={lane} peak={total / 1024**3:.3f}GiB {detail} metric={",".join(sorted({item[3] for item in rows}))}'
     # One record even if command/lane contains newlines.
@@ -311,17 +311,45 @@ def log_limit(lane, total, rows, pgid, path=None):
     return 126 if escapees else 125
 
 
-def cleanup_group(tree, child, grace, signum=None):
-    """The Popen direct child stays unreaped until BOTH group signals finish.
+STOP_WAIT_SECONDS = 5  # After KILL: how long a stopped process gets to disappear. A large one is not gone at once.
 
-    start_new_session prevents unrelated existing-session processes joining.
-    No poll/wait, individual PID signals, or escapee signals are allowed here.
+
+def cleanup_group(tree, child, grace, signum=None):
+    """Stop the job's group, and the known members that left it.
+
+    The Popen direct child stays unreaped until BOTH group signals finish: its PID reserves the group ID, and
+    start_new_session prevents unrelated existing-session processes joining. No poll/wait before that.
+    A member outside the group is signalled one by one through tree.send, which checks its birth again right
+    before each signal. One that cannot be verified is not signalled; it is returned as still there.
     """
     if child.returncode is not None:
         return False, []
     signal_ok = True
     scan_ok = True
+
+    def scan():
+        nonlocal scan_ok
+        try:
+            return tree.scan(markers=False)
+        except Exception:
+            scan_ok = False  # Still deliver every signal; observation never grants signal authority.
+            return None
+
+    def send(rows, sig):
+        """Signal each member once. Without a scan: every known one, for tree.send refuses the gone and replaced."""
+        if rows is None:
+            rows = {key: row for key, row in tree.known.items() if row.pid != child.pid and row.uid == os.geteuid()}
+        done = {(item['pid'], item.get('start')) for item in tree.signalled
+                if item['signal'] == int(sig) and not item.get('group')}
+        rows = {key: row for key, row in rows.items() if (row.pid, row.start) not in done}
+        if rows: tree.send(rows, sig)
+
+    def outside(rows):
+        return None if rows is None else {pid: row for pid, row in rows.items() if row.pgid != child.pid}
+
     for sig in (signum or signal.SIGTERM, signal.SIGKILL):
+        # Look before signalling: a parent that dies now would take the link to its detached child with it.
+        members = outside(scan())
         try:
             os.killpg(child.pid, sig)
             tree.signalled.append({'pid': child.pid, 'signal': int(sig), 'group': True})
@@ -329,22 +357,34 @@ def cleanup_group(tree, child, grace, signum=None):
             pass
         except OSError:
             signal_ok = False
+        send(members, sig)
         if sig != signal.SIGKILL:
             deadline = time.monotonic() + grace
             while time.monotonic() < deadline:
-                try:
-                    members = tree.scan(markers=False)
-                    if not tree.incomplete and all(pid == child.pid for pid in members):
-                        break
-                except Exception:
-                    scan_ok = False  # Still deliver KILL; observation never grants signal authority.
+                members = scan()
+                if members is not None and not tree.incomplete and all(pid == child.pid for pid in members):
+                    break
+                send(outside(members), sig)
                 time.sleep(min(.05, max(0, deadline - time.monotonic())))
+    deadline = time.monotonic() + STOP_WAIT_SECONDS
+    reaped, strays = True, ()
     try:
-        child.wait(timeout=5)
+        child.wait(timeout=STOP_WAIT_SECONDS)
     except subprocess.TimeoutExpired:
-        return False, [child.pid]
-    try:
-        escapees = [row.pid for row in tree.scan(markers=False).values() if row.pgid != child.pid]
-    except Exception:
-        return False, []
-    return signal_ok and scan_ok and not escapees and not tree.incomplete, escapees
+        reaped = False
+    while True:
+        # Now nothing may be left, in the group or outside it. A member that runs as another user is not in `rows`;
+        # it is in `uid_filtered` for as long as it lives. A child that detached between two scans was never a
+        # member: `strays` finds it by the job's session or marker. It is reported, never signalled.
+        rows = scan()
+        if rows is not None and not rows and not (tree.incomplete and tree.uid_filtered):
+            strays = tree.strays()
+            if strays is not None and not strays: break
+        send(rows, signal.SIGKILL)
+        if time.monotonic() >= deadline: break
+        time.sleep(.02)
+    tree.incomplete.update(['strays-unavailable'] if strays is None else
+                           [f'unattributed process of the job (not signalled):{pid}' for pid in strays])
+    survivors = list(rows or ())
+    if not reaped and child.pid not in survivors: survivors.append(child.pid)
+    return signal_ok and scan_ok and not survivors and not tree.incomplete, survivors
