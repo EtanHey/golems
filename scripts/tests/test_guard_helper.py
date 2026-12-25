@@ -124,9 +124,10 @@ class Release:
         done.elapsed = time.monotonic() - start
         return done
 
-    def start(self, idle=60):
+    def start(self, idle=60, check=None):
+        extra = [] if check is None else ["--check", str(check)]
         proc = subprocess.Popen([PY, "-I", "-B", str(self.root / "scripts/hooks/guard-helper.py"), str(self.root),
-                                 "--idle", str(idle)], env=self.env(), stdin=subprocess.DEVNULL,
+                                 "--idle", str(idle), *extra], env=self.env(), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.helpers.append(proc)
         return proc
@@ -143,7 +144,7 @@ class Release:
 
     def close(self):
         pid = helper_pid(self.sock)
-        if pid:
+        if pid and pid != os.getpid():  # a test's own fake server answers with this pid
             os.kill(pid, signal.SIGTERM)
         for proc in self.helpers:
             if proc.poll() is None:
@@ -342,6 +343,109 @@ def test_socket_not_ours_means_todays_path(rel, shape):
     assert done.returncode == 2 and json.loads(done.stdout)["reason"] == "no"
     if fake:
         assert not fake.served.is_set()
+
+
+# ---------------------------------------------------------------- 2b. a hung helper costs one question
+
+
+def _knocked(server):
+    """True when a client is waiting in the server's queue."""
+    import select
+    return bool(select.select([server], [], [], 0)[0])
+
+
+def _hold_lock(rel):
+    """Hold the release's lock as a running (hung) helper does."""
+    rel.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = os.open(str(rel.sock) + ".lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
+def _mark(rel):
+    return Path(str(rel.sock) + ".hung")
+
+
+def test_a_hung_helper_costs_one_question_not_every_question(rel):
+    fake = FakeServer(rel.sock, "hung")
+    lock = _hold_lock(rel)
+    try:
+        first = rel.ask("deny", ("--fail-closed", "--budget", "2"))
+        assert fake.served.is_set() and first.returncode == 2
+        info = os.lstat(rel.sock)
+        assert _mark(rel).read_text() == f"{info.st_ino} {info.st_ctime_ns}"
+        for _ in range(3):
+            again = rel.ask("deny", ("--fail-closed", "--budget", "2"))
+            assert again.returncode == 2 and json.loads(again.stdout)["reason"] == "no"
+        assert not _knocked(fake.server)  # no later question asked the hung helper
+        assert os.lstat(rel.sock).st_ino == info.st_ino  # and no client removed its socket
+    finally:
+        fake.close()
+        os.close(lock)
+
+
+def test_a_new_socket_in_the_hung_ones_place_is_asked_again(rel):
+    hung = FakeServer(rel.sock, "hung")
+    lock = _hold_lock(rel)
+    try:
+        try:
+            rel.ask("deny", ("--fail-closed", "--budget", "2"))
+        finally:
+            hung.close()
+        assert _mark(rel).exists()
+        os.unlink(rel.sock)
+        new = FakeServer(rel.sock, "allow-everything")
+        try:
+            done = rel.ask("deny", ("--fail-closed", "--budget", "2"))
+        finally:
+            new.close()
+        assert new.served.is_set() and done.returncode == 0  # the new socket's answer
+    finally:
+        os.close(lock)
+
+
+def test_a_marked_socket_whose_helper_is_gone_gets_a_new_helper(rel):
+    hung = FakeServer(rel.sock, "hung")
+    lock = _hold_lock(rel)
+    try:
+        rel.ask("deny", ("--fail-closed", "--budget", "2"))
+    finally:
+        hung.close()
+        os.close(lock)  # the hung helper is gone; its socket file and the mark stay
+    assert _mark(rel).exists()
+    done = rel.ask("deny", ("--fail-closed", "--budget", "2"))
+    assert done.returncode == 2 and json.loads(done.stdout)["reason"] == "no"
+    pid = rel.ready()
+    assert alive(pid) and not _mark(rel).exists()
+
+
+def test_a_helper_that_was_only_slow_keeps_its_socket_and_clears_the_mark(rel):
+    rel.start(check=0.2)
+    pid = rel.ready()
+    ino = os.lstat(rel.sock).st_ino
+    gate = rel.home / "gate3"
+    os.mkfifo(gate)
+    payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": f"slow {gate}"}})
+    # Two clients at once give up on the same slow question.
+    slow = [subprocess.Popen([PY, "-I", "-B", str(rel.launcher), "--fail-closed", "--budget", "1", rel.guard()],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=rel.env(), cwd=str(rel.root), text=True)
+            for _ in range(2)]
+    for proc in slow:
+        out, _ = proc.communicate(payload, timeout=30)
+        assert proc.returncode == 2 and "took too long" in out
+    # Whether or not they left a mark, a client's mark names this socket (the gate:
+    # 'a client gave up'); the helper's loop runs, so the mark goes and the socket stays.
+    info = os.lstat(rel.sock)
+    _mark(rel).write_text(f"{info.st_ino} {info.st_ctime_ns}")
+    deadline = time.monotonic() + 20
+    while _mark(rel).exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not _mark(rel).exists()
+    assert os.lstat(rel.sock).st_ino == ino and helper_pid(rel.sock) == pid
+    asker = subprocess.Popen([PY, "-I", "-B", str(rel.launcher), "--fail-closed", rel.guard()], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, env=rel.env(), cwd=str(rel.root), text=True)
+    out, _ = asker.communicate(json.dumps({"tool_name": "Bash", "tool_input": {"command": "pid"}}), timeout=30)
+    assert json.loads(out)["pid"] != asker.pid and alive(pid)  # the helper answers again
 
 
 # ---------------------------------------------------------------- 3. side by side

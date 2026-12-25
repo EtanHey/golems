@@ -48,7 +48,7 @@ if args[:1] == ["--fail-closed"]:
     budget, args = module._budget(args)
 answer = module._ask_helper(argv, args, fail_closed, client, 30.0)
 if answer is None:
-    sys.stderr.write("NO-HELPER-ANSWER")
+    sys.stderr.write("NO-HELPER-ANSWER " + str(module.MISS))
     sys.exit(99)
 sys.stdout.buffer.write(answer[1]); sys.stderr.buffer.write(answer[2]); sys.exit(answer[0])
 '''
@@ -103,7 +103,8 @@ class Parity:
     def run(self, cases, workers=4):
         if self.helper is None:
             self._start()
-        report = {"cases": len(cases), "questions": 0, "helper_answers": 0, "fallbacks": 0, "differ": []}
+        report = {"cases": len(cases), "questions": 0, "helper_answers": 0, "fallbacks": 0, "reasons": {},
+                  "fallback_cases": [], "differ": []}
 
         def one(command):
             payload = self.payload(command)
@@ -117,8 +118,13 @@ class Parity:
             for command, rows in pool.map(one, cases):
                 for name, old, new in rows:
                     report["questions"] += 1
-                    if new.returncode == 99 and new.stderr == b"NO-HELPER-ANSWER":
+                    if new.returncode == 99 and new.stderr.startswith(b"NO-HELPER-ANSWER"):
                         report["fallbacks"] += 1  # today's path would answer; not a helper answer
+                        reason = new.stderr[len(b"NO-HELPER-ANSWER "):].decode("utf-8", "replace")
+                        report["reasons"][reason] = report["reasons"].get(reason, 0) + 1
+                        report["fallback_cases"].append({"guard": name, "reason": reason, "command": command[:200],
+                                                         "old": [old.returncode, old.stdout[:300].decode("utf-8", "replace"),
+                                                                 old.stderr[:300].decode("utf-8", "replace")]})
                         continue
                     report["helper_answers"] += 1
                     if (old.returncode, old.stdout, old.stderr) != (new.returncode, new.stdout, new.stderr):
@@ -141,17 +147,26 @@ def main(argv):
     from guard_helper_cases import harvest
     old = argv[argv.index("--old-launcher") + 1] if "--old-launcher" in argv else None
     limit = int(argv[argv.index("--limit") + 1]) if "--limit" in argv else None
+    workers = int(argv[argv.index("--workers") + 1]) if "--workers" in argv else 4
+    out = argv[argv.index("--out") + 1] if "--out" in argv else None
     cases, files = harvest()
     cases = cases[:limit] if limit else cases
+    if "--shard" in argv:  # --shard i/n: every n-th case from i, so shards run side by side
+        index, count = map(int, argv[argv.index("--shard") + 1].split("/"))
+        cases = cases[index::count]
     parity = Parity(os.path.dirname(os.path.dirname(HERE)), old)
     started = time.monotonic()
     try:
-        report = parity.run(cases)
+        report = parity.run(cases, workers)
     finally:
         parity.close()
-    print(json.dumps({k: v for k, v in report.items() if k != "differ"}))
-    print(f"cases from {files} test files; {len(report['differ'])} answers differ; {time.monotonic() - started:.0f} s")
-    for item in report["differ"][:20]:
+    report["seconds"] = round(time.monotonic() - started)
+    if out:
+        with open(out, "w") as handle:
+            json.dump(report, handle, indent=1)
+    print(json.dumps({k: v for k, v in report.items() if k not in ("differ", "fallback_cases")}))
+    print(f"cases from {files} test files; {len(report['differ'])} answers differ; {report['seconds']} s")
+    for item in report["differ"][:20] + report["fallback_cases"][:20]:
         print(json.dumps(item))
     # A fallback is today's path answering, never a wrong answer; more than 1% means the
     # helper path was not really measured.

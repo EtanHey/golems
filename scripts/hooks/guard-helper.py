@@ -25,6 +25,11 @@ The helper ends after `--idle` seconds without a question (default 900), when it
 release folder is gone, or when any file it compiled changed. Changed files never give a
 stale answer: a fork compiles a file whose bytes differ from the kept copy.
 
+A client that waited too long leaves <key>.hung naming this socket, and later clients
+skip the socket. No client removes a socket. The helper clears the mark at its next
+check (its loop runs, so it was only slow). A mark naming an older socket at the same
+path never matches a new helper's socket.
+
 AIDEV-NOTE: the helper never writes a command, a payload or an answer anywhere but the
 asking client's own socket. It logs nothing.
 """
@@ -271,7 +276,11 @@ def _with_filename(code, filename):
 
 def _run_guard(request, stdin_bytes, launcher, base_path, stdio):
     """In the runner fork: become the question's process and run fail-open.py's inline path."""
-    os.setpgid(0, 0)
+    # Both sides set the group; when the parent's call came first, this one gets EPERM.
+    try:
+        os.setpgid(0, 0)
+    except OSError:
+        pass
     for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM, signal.SIGCHLD):
         signal.signal(number, signal.SIG_DFL)
     signal.signal(signal.SIGINT, signal.default_int_handler)
@@ -480,7 +489,7 @@ def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, deadline):
 # ---------------------------------------------------------------- the helper
 
 
-def serve(root, idle):
+def serve(root, idle, check=CHECK_SECONDS):
     global KEPT
     home = os.path.expanduser("~")
     folder = socket_dir(home)
@@ -513,10 +522,11 @@ def serve(root, idle):
     if sys.stdout is not None and getattr(sys.stdout, "encoding", None):
         stdio = (sys.stdout.encoding, (sys.stdin.errors if sys.stdin else "strict",
                                        sys.stdout.errors, sys.stderr.errors if sys.stderr else "backslashreplace"))
-    try:
-        os.unlink(path)
-    except FileNotFoundError:
-        pass
+    for stale in (path, path + ".hung"):
+        try:
+            os.unlink(stale)
+        except FileNotFoundError:
+            pass
     server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     old = os.umask(0o177)
     try:
@@ -532,11 +542,12 @@ def serve(root, idle):
             now = time.monotonic()
             if now - last >= idle:
                 return 0
-            if now - checked >= CHECK_SECONDS:
+            if now - checked >= check:
                 checked = now
                 if kept.changed() or _socket_moved(path, ours):
                     return 0
-            ready, _, _ = select.select([server], [], [], min(CHECK_SECONDS, max(0.01, idle - (now - last))))
+                _clear_mark(path + ".hung")
+            ready, _, _ = select.select([server], [], [], min(check, max(0.01, idle - (now - last))))
             _reap()
             if not ready:
                 continue
@@ -572,6 +583,15 @@ def serve(root, idle):
         server.close()
 
 
+def _clear_mark(mark):
+    """A client gave up waiting on this socket, so clients skip it. The socket at the
+    path is still ours and this loop runs, so the helper was only slow: clear the mark."""
+    try:
+        os.unlink(mark)
+    except OSError:
+        pass
+
+
 def _socket_moved(path, ours):
     try:
         return os.lstat(path).st_ino != ours
@@ -593,10 +613,15 @@ def main(argv):
     if not argv:
         return 2
     root = argv[0]
-    idle = IDLE_SECONDS
-    if argv[1:2] == ["--idle"]:
-        idle = float(argv[2])
-    return serve(root, idle)
+    idle, check = IDLE_SECONDS, CHECK_SECONDS
+    rest = argv[1:]
+    while rest[:1] in (["--idle"], ["--check"]) and len(rest) > 1:
+        if rest[0] == "--idle":
+            idle = float(rest[1])
+        else:
+            check = float(rest[1])
+        rest = rest[2:]
+    return serve(root, idle, check)
 
 
 if __name__ == "__main__":

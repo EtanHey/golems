@@ -247,30 +247,92 @@ def _helper_env(payload):
     return found
 
 
+def _mark_hung(mark, stamp):
+    """Tell the next questions to skip the socket with this stamp. Written whole by a
+    rename, so two clients at once leave one readable mark."""
+    part = "%s.%d" % (mark, os.getpid())
+    try:
+        fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.write(fd, stamp.encode("ascii"))
+        finally:
+            os.close(fd)
+        os.rename(part, mark)
+    except OSError:
+        try:
+            os.unlink(part)
+        except OSError:
+            pass
+
+
+def _read_mark(mark):
+    try:
+        fd = os.open(mark, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        return os.read(fd, 64).decode("ascii", "replace")
+    finally:
+        os.close(fd)
+
+
+def _helper_running(lock):
+    """True while some helper holds the release's lock (it may be hung, not dead)."""
+    import fcntl
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
+MISS = None  # why the last _ask_helper gave no answer (the parity run counts these)
+
+
+def _miss(reason):
+    global MISS
+    MISS = reason
+
+
 def _ask_helper(launcher_argv, args, fail_closed, client, wait):
     """The helper's answer as (exit code, stdout, stderr), or None for no usable answer.
 
     Reads stdin; on None, sys.stdin is replaced by the same bytes so the guard can still
     read them here. Never raises."""
     data = None
+    _miss("error")
     try:
         target = args[0]
         root = _release_root(os.path.realpath(target))
         # Only the installed launcher copy asks (it lives outside every release folder). A
         # checkout's own launcher, as its tests run it, runs guards here and starts nothing.
         if root is None or os.path.realpath(__file__).startswith(root + os.sep):
-            return None
+            return _miss("not-installed-copy")
         folder = os.path.join(os.path.expanduser("~"), ".golems", "guard-helper")
         path = os.path.join(folder, _helper_key(root))
         if len(os.fsencode(path)) > 100:
-            return None
+            return _miss("path-too-long")
         if not os.path.lexists(folder) or not os.path.lexists(path):
             _start_helper(root)
-            return None
+            return _miss("no-helper")
         import stat
         info = os.lstat(path)
         if not _private_dir(folder) or not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
-            return None
+            return _miss("not-ours")
+        # A client that gave up on this socket left its stamp: skip it without waiting.
+        # Only the helper behind it clears the mark (its loop runs, so it was only slow);
+        # a new helper has a new socket, so an old mark never matches it.
+        mark, stamp = path + ".hung", "%d %d" % (info.st_ino, info.st_ctime_ns)
+        if _read_mark(mark) == stamp:
+            if not _helper_running(path + ".lock"):
+                _start_helper(root)  # the hung helper is gone; a new one replaces its socket
+            return _miss("marked-hung")
         import _socket
         import marshal
         deadline = time.monotonic() + wait
@@ -281,37 +343,47 @@ def _ask_helper(launcher_argv, args, fail_closed, client, wait):
                 sock.connect(path)
             except (ConnectionRefusedError, FileNotFoundError):
                 _start_helper(root)
-                return None
+                return _miss("refused")
+            except TimeoutError:
+                _mark_hung(mark, stamp)
+                return _miss("timeout")
             if _peer_uid(sock) != os.getuid():
-                return None
+                return _miss("peer-uid")
             data = sys.stdin.buffer.read()
             request = marshal.dumps((HELPER_PROTOCOL, {
                 "launcher": os.path.realpath(__file__), "launcher_argv": launcher_argv,
                 "argv": args, "fail_closed": fail_closed, "client": client, "wait": wait,
                 "cwd": os.getcwd(), "umask": _umask(), "env": _helper_env(data), "stdin": data,
             }))
-            sock.sendall(len(request).to_bytes(4, "big") + request)
-            sock.shutdown(_socket.SHUT_WR)
             reply = []
-            while True:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    return None
-                sock.settimeout(left)
-                chunk = sock.recv(1 << 16)
-                if not chunk:
-                    break
-                reply.append(chunk)
+            try:
+                sock.sendall(len(request).to_bytes(4, "big") + request)
+                sock.shutdown(_socket.SHUT_WR)
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        raise TimeoutError
+                    sock.settimeout(left)
+                    chunk = sock.recv(1 << 16)
+                    if not chunk:
+                        break
+                    reply.append(chunk)
+            except TimeoutError:
+                _mark_hung(mark, stamp)
+                return _miss("timeout")
         finally:
             sock.close()
+        if not reply:
+            return _miss("no-reply")  # the helper ended the question without an answer
         answer = marshal.loads(b"".join(reply))
         if not (type(answer) is tuple and len(answer) == 4 and answer[0] == HELPER_PROTOCOL
                 and type(answer[1]) is int and 0 <= answer[1] <= 255
                 and type(answer[2]) is bytes and type(answer[3]) is bytes):
-            return None
+            return _miss("bad-reply")
+        _miss(None)
         return answer[1], answer[2], answer[3]
-    except BaseException:  # noqa: BLE001 - any doubt: run the guard here
-        return None
+    except BaseException as exc:  # noqa: BLE001 - any doubt: run the guard here
+        return _miss("error:" + type(exc).__name__)
     finally:
         if data is not None and sys.stdin is not None:
             import io
