@@ -2401,7 +2401,7 @@ test('scratch HOME fleet install never calls launchctl in the real user domain',
   const manifest = manifestFor(); manifest.fleet_hosts = ['mbp'];
   writeFileSync(fx.manifest, JSON.stringify(manifest));
   const fleet = path.join(fx.repo, 'scripts/fleet'); mkdirSync(fleet, { recursive: true });
-  for (const name of ['worktree-sweeper', 'disk-guard']) {
+  for (const name of ['worktree-sweeper']) {
     cpSync(path.join(here, `../fleet/com.golems.${name}.plist.template`), path.join(fleet, `com.golems.${name}.plist.template`));
   }
   git(fx.repo, 'add', '.'); git(fx.repo, 'commit', '-qm', 'fleet fixture'); git(fx.repo, 'push', '-q', 'origin', 'HEAD:master');
@@ -2417,8 +2417,8 @@ test('scratch HOME fleet install never calls launchctl in the real user domain',
   expect(calls.filter(call => call.startsWith('bootstrap '))).toEqual([]);
   expect(calls).toEqual([]);
   expect(result.out).toContain('fleet launchd: skipped');
-  for (const name of ['worktree-sweeper', 'disk-guard']) {
-    const wrapper = path.join(fx.home, '.local/lib/golems', name === 'disk-guard' ? 'Golems Disk Guard' : 'Golems Worktree Sweeper');
+  for (const name of ['worktree-sweeper']) {
+    const wrapper = path.join(fx.home, '.local/lib/golems', 'Golems Worktree Sweeper');
     expect(readFileSync(path.join(fx.home, `Library/LaunchAgents/com.golems.${name}.plist`), 'utf8')).toContain(`<string>${wrapper}</string>`);
     expect(readFileSync(wrapper, 'utf8')).toContain(`exec '${stableNode}' "$@"`);
   }

@@ -15,7 +15,10 @@ that is already there, invented keys in tests.
 
 AIDEV-NOTE: one entry point, `reason_for(payload)`, called once from the
 PreToolUse hook. Kept in its own file so other changes to the guard don't
-collide with it. Messages never quote any part of a matched value.
+collide with it. A write refusal repeats nothing from the input: it says what
+was found and, for a patch, the position of the file ("file 2 of 3 in this
+patch"). `Refusal` serves the read rules, which do show a path or a word from
+the input: it hides a credential that is part of one.
 """
 from __future__ import annotations
 
@@ -32,6 +35,49 @@ import secret_values  # noqa: E402
 
 RULE = "secret-in-repo"
 
+# --- What a refusal may repeat from the input ---------------------------------
+
+HIDDEN = "<redacted>"
+_SHOWN_LIMIT = 4096  # PATH_MAX on Linux: nothing longer is a usable path
+
+
+def _hides_credential(word: str) -> bool:
+    """One path part or shell word that is, or contains, a real-looking
+    credential by this module's own checks. Joined words are also judged piece
+    by piece, so plain words around a value do not carry it through. Hex ids
+    are no credential (see _HEXISH), also when joined to a short word: the
+    worktree folder t3-<8 hex>-<16 hex> still shows. Nor is a joined word
+    without one piece of 5+ characters mixing letters and digits:
+    2026-12-24-r2-review.md."""
+    if len(word) > 255 or credential_kind(word):
+        return True
+    for run in _VALUE_CHARS.findall(word):
+        pieces = [p for p in re.split(r"[._/+=~-]+", run) if not (len(p) >= 8 and _HEXISH.fullmatch(p))]
+        mixed = any(len(p) >= 5 and re.search(r"[0-9]", p) and re.search(r"[A-Za-z]", p) for p in pieces)
+        if any(real_looking(p, shape_only=True) for p in [*pieces, *(["-".join(pieces)] if mixed else [])]):
+            return True
+    return False
+
+
+def shown_text(text: str) -> str:
+    """`text` (a path, or command words) as a refusal may show it: every part
+    that looks like a credential becomes a fixed placeholder. The caller knows
+    the input, so the rest is enough to say which file is meant."""
+    if len(text) > _SHOWN_LIMIT:
+        return HIDDEN
+    parts = re.split(r"([/\s()'\"`]+)", text)
+    shown = "".join(HIDDEN if part and _hides_credential(part) else part for part in parts)
+    return HIDDEN if credential_kind(shown) else shown
+
+
+class Refusal(str):
+    """A refusal template. Whatever fills it from the input goes through
+    `shown_text`; `reader` is the guard's own masked-reader path."""
+
+    def format(self, *, reader="", **values):
+        return super().format(reader=reader, **{name: shown_text(str(value)) for name, value in values.items()})
+
+
 ADVICE = (
     "a secret never lives inside a repo folder, not even in a git-ignored file. "
     "Keep it outside, in ~/.config/<tool>/<name>.env, and load it per command in a subshell: "
@@ -44,9 +90,12 @@ INVENTED_ADVICE = (
     "('ghp_' + 'z' * 36)"
 )
 WRONG_REFUSAL = "A {thing} that is not a credential is a wrong refusal: report it to the lead"
-NAME_REASON = ("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
+# A write refusal repeats nothing from the input. `where` is empty, or the
+# file's position in a patch, counted here; `kind` is one of our fixed labels.
+_TARGET = "; the target{where} is inside a Git working tree; "
+NAME_REASON = ("it writes a secret file by name" + _TARGET + ADVICE + ". "
                + WRONG_REFUSAL.format(thing="file"))
-CONTENT_REASON = ("it writes {what} to {path}, inside a Git working tree; " + ADVICE + ". "
+CONTENT_REASON = ("it writes a real-looking credential ({kind})" + _TARGET + ADVICE + ". "
                   + INVENTED_ADVICE + ". " + WRONG_REFUSAL.format(thing="value"))
 
 # --- Credential shapes -------------------------------------------------------
@@ -118,16 +167,17 @@ def _invented(body: str) -> bool:
     return False
 
 
-def real_looking(value: str) -> bool:
+def real_looking(value: str, *, shape_only: bool = False) -> bool:
     """A literal that reads as a credential rather than a name, reference,
-    path, hash or placeholder."""
+    path, hash or placeholder. `shape_only` also counts invented spellings: a
+    write rule must let those through, but a message must not repeat them."""
     if not 16 <= len(value) <= 512 or not _VALUE_CHARS.fullmatch(value):
         return False  # `$VAR`, `<your-key>`, `process.env.X()`, prose, short words
     if value[0] in "/.~" or _HEXISH.fullmatch(value) or _DIGEST.match(value):
         return False
     if not (re.search(r"[0-9]", value) and re.search(r"[A-Za-z]", value)):
         return False
-    if _invented(value):
+    if not shape_only and _invented(value):
         return False
     # Words joined by separators (process.env.OPENAI_API_KEY, my-token-v2,
     # GH1_DEMO_HOST_TOKEN): a name, not a value. A credential is mostly pieces
@@ -299,18 +349,20 @@ def _secret_name(secrets, path: str) -> bool:
     return any(secrets.name_mentioned(p) for p in spellings)
 
 
-def judge_target(secrets, home: str, path: str, text: str | None, *, emptying_ok=True) -> str | None:
-    """Refusal for writing `text` (None: content unknown) to absolute `path`."""
+def judge_target(secrets, home: str, path: str, text: str | None, *, emptying_ok=True,
+                 where: str = "") -> str | None:
+    """Refusal for writing `text` (None: content unknown) to absolute `path`.
+    The path never goes into the refusal; `where` is the caller's own words."""
     root = repo_root(path, home)
     if root is None:
         return None
     if _secret_name(secrets, path):
         if emptying_ok and text is not None and not text.strip() and os.path.isfile(path):
             return None  # emptying a secret file that is already there
-        return NAME_REASON.format(what=f"a secret file by name ({os.path.basename(path)})", path=path)
+        return NAME_REASON.format(where=where)
     kind = credential_kind(text) if text else None
     if kind:
-        return CONTENT_REASON.format(what=f"a real-looking credential ({kind})", path=path)
+        return CONTENT_REASON.format(kind=kind, where=where)
     return None
 
 
@@ -339,7 +391,7 @@ def judge_patch(secrets, home: str, cwd: str, patch: str) -> str | None:
             continue
         if current is not None and line.startswith("+"):
             current["added"].append(line[1:])
-    for section in sections:
+    for number, section in enumerate(sections, 1):
         if section["op"] == "Delete":
             continue
         text = "\n".join(section["added"])
@@ -348,8 +400,9 @@ def judge_patch(secrets, home: str, cwd: str, patch: str) -> str | None:
             path = _abs(cwd, target)
             if not section["added"] and not moved_onto and section["op"] == "Update":
                 continue  # only removed lines
+            place = f"{'the new place of ' if moved_onto else ''}file {number} of {len(sections)} in this patch"
             reason = judge_target(secrets, home, path, text if section["added"] else None,
-                                  emptying_ok=False)
+                                  emptying_ok=False, where=f", {place},")
             if reason:
                 return reason
     return None

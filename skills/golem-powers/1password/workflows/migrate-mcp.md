@@ -40,12 +40,8 @@ find ~ -name "*.mcp.json" -o -name "mcp.json" -o -name "mcp_settings.json" 2>/de
 
 Run:
 ```bash
-for f in $(find ~/.config -name "*.json" 2>/dev/null | head -20); do
-  if grep -qE "(api[_-]?key|token|secret|password)" "$f" 2>/dev/null; then
-    echo "=== $f ==="
-    grep -E "(api[_-]?key|token|secret|password)" "$f"
-  fi
-done
+# File names only: printing the matching lines would print the keys
+find ~/.config -name "*.json" -exec grep -lE "(api[_-]?key|token|secret|password)" {} + 2>/dev/null | head -20
 ```
 
 ### Step 3: Identify services

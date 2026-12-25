@@ -2,7 +2,11 @@
 
 gui-path retired 2026-10-31; T3 providers use absolute binaryPath.
 
-`install.sh` installs worktree cleanup and the Drive OAuth guard. Design skill
+`install.sh` installs worktree cleanup, marketplace cleanup, the
+[disk keeper](../scripts/fleet/README.md#disk-keeper) and the Drive OAuth guard.
+`install.sh --status` changes nothing and exits 1 when one of the first three is missing, not
+loaded, differs from what this checkout would install, or starts a file that is not there, and
+when a retired job is still there. It shows each job's last log time and last exit status. It ignores the program path and app association, which the installer swaps. Design skill
 updates and the morning digest have dedicated installers. To install an adopted
 stream watcher/guard, ComfyUI, or the ratchet relay explicitly, run from the
 persistent root checkout (`~/Gits/golems`), never a scratch worktree. The stream
@@ -16,9 +20,9 @@ launchd/install-job.sh com.golems.stream-watcher
 launchd/install-job.sh com.golems.stream-watcher --skip-launchctl
 ```
 
-The guarded hook installer owns fleet disk guard and worktree sweeper activation;
+The guarded hook installer owns worktree sweeper activation;
 its existing host-admission policy still applies. `render-plist.sh` stays a pure
-renderer, so rendering alone does not create wrappers or change installed jobs.
+renderer (it asks the disk keeper for its interval), so rendering alone does not create wrappers or change installed jobs.
 Do not install a raw rendered plist: use an installer above.
 
 ## Naming a job in Login Items
@@ -91,10 +95,13 @@ node launchd/build-job-app.mjs --label com.example.worker --name 'Example Worker
 The builder emits `<Name>.app`, a universal arm64/x86_64 launcher, a bundled
 icon (default: plain blue placeholder), LSUIElement=true and bundle id
 `<label>.app`. It signs with hardened runtime and verifies `codesign --verify
---strict`. No entitlements are added. Existing apps are refused, including
-partial failed builds; choose a fresh output directory to rebuild and review
-before replacing an installed artifact. Compiler scratch is created next to the
-bundle in a unique `.job-build-*` directory and removed on success or failure.
+--strict`. No entitlements are added. The builder compiles, signs and verifies
+in a unique sibling `.job-build-*` directory, then renames the verified bundle
+into place only if the destination is still absent. After a signing failure,
+fix the cause and retry the same command. Normal exits clean up staging.
+A hard kill can leave staging behind, but the next build uses a fresh directory.
+The builder refuses existing apps, including partial bundles from older builds.
+Inspect them before moving anything, or use a fresh `--out` directory for comparison.
 If cleanup also fails, both errors are reported and the original build error
 is preserved.
 This helper never activates jobs.

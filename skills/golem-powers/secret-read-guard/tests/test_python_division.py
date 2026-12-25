@@ -6,6 +6,7 @@ folder. The guard now parses the code and asks what each `/` divides.
 Shell text reaches the hook as JSON on stdin and never runs.
 """
 import json
+import os
 import subprocess
 import sys
 
@@ -206,7 +207,9 @@ def test_a_script_too_slow_to_judge_is_refused(world):
         [sys.executable, "-B", "-c", _SHORT_LIMIT, str(SKILL.parent / "_shared"),
          str(SKILL / "hooks/secret-read-guard-pretooluse.py"), "0.1"],
         input=json.dumps(payload(world, "Bash", {"command": "python3 tool.py"})),
-        capture_output=True, text=True, timeout=30)
+        capture_output=True, text=True, timeout=30,
+        env={"PATH": os.defpath, "HOME": str(world["home"]),
+             "SECRET_READ_GUARD_LEDGER": os.environ["SECRET_READ_GUARD_LEDGER"]})
     assert verdict(proc) == "deny"
     assert "fails closed" in why(proc)
 

@@ -12,6 +12,11 @@ setDefaultTimeout(60_000);
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'golems-install-test-'))), source = join(root, 'source'), minimal = join(root, 'bin');
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let release, serial = 0;
+// The system's own tool first: the first match on the caller's PATH can be a wrapper that hands the
+// call on to the next one on PATH, which here would be this file's fake rm, so the two loop.
+// Tools found in no system folder still come from PATH.
+const systemTool = name => ['/usr/bin', '/bin', '/usr/sbin', '/sbin'].map(dir => join(dir, name)).find(path => existsSync(path))
+  ?? execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim();
 const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
 beforeAll(() => {
   mkdirSync(source); mkdirSync(minimal);
@@ -26,7 +31,7 @@ beforeAll(() => {
   git('add', '.'); git('commit', '-m', 'current payload');
   release = buildRelease({ repo: source, out: join(root, 'assets') });
   for (const name of ['awk', 'basename', 'cat', 'chmod', 'cmp', 'cp', 'curl', 'cut', 'date', 'dirname', 'find', 'gzip', 'ln', 'mkdir', 'mktemp', 'mv', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'shasum', 'sort', 'tar', 'xargs']) {
-    symlinkSync(execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim(), join(minimal, name));
+    symlinkSync(systemTool(name), join(minimal, name));
   }
 }, 60_000);
 function home() { const dir = join(root, `home-${serial++}`); mkdirSync(dir); return dir; }
@@ -840,6 +845,10 @@ test('client hooks survive four release installs: verified pins, drift zero and 
 test('failed client reinstallation restores previous current, receipts and partially rewritten hooks', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
   writeFileSync(join(dir, '.codex/config.toml'), 'model = "synthetic-pre-scrub"\n');
+  // Commands name the current link, so a release change alone leaves hooks.json as is;
+  // a compact layout makes this install rewrite it before the late failure.
+  const hooksJson = join(dir, '.codex/hooks.json');
+  writeFileSync(hooksJson, JSON.stringify(JSON.parse(readFileSync(hooksJson, 'utf8'))));
   const at = join(source, 'scripts/hooks/codex-hooks-install.mjs'), original = readFileSync(at, 'utf8');
   const next = upgrade(() => writeFileSync(at, original.replace('renameSync(stage, plan.at);', "renameSync(stage, plan.at); throw new Error('fixture: late Codex failure');")));
   const before = hookState(dir), result = update(dir, env, next);

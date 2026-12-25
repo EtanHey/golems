@@ -224,6 +224,8 @@ Stripe/GitLab/Supabase/Google key, a private key, a URL password, or a
 credential-named key with a mixed letters-and-digits value. Covered: Write,
 Edit/MultiEdit (new text), NotebookEdit, Codex `apply_patch` (added lines),
 and shell redirects, heredocs, `tee`, `cp`/`mv`/`ln`/`install`, `sed -i`.
+The refusal never repeats the path or file name; for a patch it gives the
+file's position ("file 2 of 3 in this patch").
 A Codex patch reaches the guard through tmp-block's existing Codex
 registration, checked inside the adapter once per patch (no extra process),
 and it also gets the provider-value scan from "What it refuses" over its whole

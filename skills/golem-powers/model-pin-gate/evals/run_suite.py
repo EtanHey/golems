@@ -25,7 +25,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 HOOK = Path(os.environ.get("MODEL_PIN_GATE_HOOK", ROOT / "scripts" / "model-pin-gate-hook.mjs"))
-NODE = os.environ.get("MODEL_PIN_GATE_NODE") or shutil.which("node") or "node"
+def real_node() -> str:
+    """The binary behind the PATH node. A version-manager shim there can spend seconds setting up
+    each fresh HOME the T3 cases create, longer than the per-case timeout."""
+    found = shutil.which("node") or "node"
+    try:
+        path = subprocess.run([found, "-p", "process.execPath"], text=True, capture_output=True, timeout=30, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return found
+    return path if path and os.access(path, os.X_OK) else found
+
+
+NODE = os.environ.get("MODEL_PIN_GATE_NODE") or real_node()
 TIMEOUT_SECONDS = float(os.environ.get("MODEL_PIN_GATE_TIMEOUT_SECONDS", "0.5"))
 
 
@@ -185,6 +196,36 @@ def verify_transcript_path_tail() -> tuple[bool, str]:
     return True, "block"
 
 
+def verify_dispatch_check() -> tuple[bool, str]:
+    """The dispatch check's core verdicts; dispatch-check.test.mjs has the full table."""
+    codex = {"providerInstanceId": "codex-worker", "options": {"serviceTier": "default"}}
+    claude = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "medium"}}
+    missing = "Read and follow /nonexistent-dispatch-check/brief.md. "
+    cases = (
+        ("elevated", {**codex, "options": {"serviceTier": "priority"}}, "", 'serviceTier: "default"'),
+        ("fast", {**claude, "options": {"fastMode": True}}, "", "fastMode: false"),
+        ("no tier", {**codex, "options": {}}, "", 'serviceTier: "default"'),
+        ("missing brief", claude, missing, "/nonexistent-dispatch-check/brief.md"),
+        ("codex default", codex, "", None),
+        ("claude effort only", claude, "", None),
+        ("other Mac", {**claude, "environmentId": "other-mac"}, missing, None),
+    )
+    for name, target, task, refusal in cases:
+        payload = {"tool_name": "mcp__t3-code__delegate_task", "tool_input": {
+            "title": "skillcreator-w93", "task": task + "Report to /collab.md.", "target": target}}
+        try:
+            proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                                  env=dict(os.environ, T3CODE_THREAD_ID=""), timeout=TIMEOUT_SECONDS, check=False)
+            parsed = json.loads(proc.stdout)
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+            return False, f"{name}: {exc}"
+        if refusal is None and parsed != {}:
+            return False, f"{name}: expected allow {{}}, got {parsed!r}"
+        if refusal and (parsed.get("decision") != "block" or refusal not in parsed.get("reason", "")):
+            return False, f"{name}: expected a refusal naming {refusal!r}, got {parsed!r}"
+    return True, f"{len(cases)} cases"
+
+
 def main() -> int:
     rows: list[tuple[str, str, str, str]] = []
     failures = 0
@@ -203,6 +244,7 @@ def main() -> int:
     for name, fn in (
         ("malformed-stdin-fail-open", verify_fail_open),
         ("transcript-path-tail", verify_transcript_path_tail),
+        ("dispatch-check", verify_dispatch_check),
     ):
         ok, detail = fn()
         status = "PASS" if ok else "FAIL"

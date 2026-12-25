@@ -1,0 +1,59 @@
+{
+  "about": "Refusals scripts/guards/skill-recipes.mjs does not count: deliberate bad examples and owner-only steps. The command must match the skill text exactly; an entry that stops matching fails the run.",
+  "entries": [
+    {
+      "file": "1password/workflows/troubleshoot.md",
+      "command": "eval $(op signin --raw)  # Only if you trust your shell history",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: a line for the owner's own .zshrc; the 1password skill runs only with the owner present"
+    },
+    {
+      "file": "cyber/references/shell.md",
+      "command": "eval \"$cmd\"",
+      "guard": "human-confirm-gate",
+      "reason": "deliberate bad example: the WRONG half of a WRONG/RIGHT pair about eval injection"
+    },
+    {
+      "file": "golem-install/SKILL.md",
+      "command": "curl -fsSL https://raw.githubusercontent.com/EtanHey/golems/master/scripts/release/install.sh | sh -s -- --channel nightly",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: the installer a person runs on a new machine"
+    },
+    {
+      "file": "golem-install/SKILL.md",
+      "command": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: Homebrew's own installer, run by a person on a new machine"
+    },
+    {
+      "file": "golem-install/workflows/check-deps.md",
+      "command": "curl -fsSL https://coderabbit.ai/install.sh | bash",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: a vendor installer a person runs during setup"
+    },
+    {
+      "file": "golem-install/workflows/install-deps.md",
+      "command": "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: Homebrew's own installer, run by a person on a new machine"
+    },
+    {
+      "file": "golem-install/workflows/install-deps.md",
+      "command": "curl -fsSL https://coderabbit.ai/install.sh | bash",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: a vendor installer a person runs during setup"
+    },
+    {
+      "file": "golem-install/workflows/setup-tokens.md",
+      "command": "mkdir -p ~/.config/golems",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: token setup; agents never write under ~/.config/golems"
+    },
+    {
+      "file": "golem-install/workflows/setup-tokens.md",
+      "command": "chmod 700 ~/.config/golems",
+      "guard": "human-confirm-gate",
+      "reason": "owner-only: token setup; agents never write under ~/.config/golems"
+    }
+  ]
+}

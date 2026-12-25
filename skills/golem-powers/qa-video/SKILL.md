@@ -206,9 +206,10 @@ at deadline permit only PARTIAL with coverage gaps. Late evidence is a dated add
 **The judge judges.** Gatherer text with frame refs is the evidence the judge judges, not a verdict
 (gatherers never form a verdict): the judge joins it with `frames.tsv` and the transcript, connects
 it over time (what changed across a cue, whether an element's state carries across windows) and
-decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 full-size
-frames — the cited before and after — one image per call, and logs each with
-`scripts/inspected.sh <workdir> <frame> 'spot: before' F4`. Why 2: a spot-check can catch a wrong frame reference
+decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 images —
+the cited before and after — one image per call: each a full-size frame or a `crop.sh` crop of one.
+A crop counts as one of the two; finalize accepts it for that finding. Log each with
+`scripts/inspected.sh <workdir> <frame or crop> 'spot: before' F4`. Why 2: a spot-check can catch a wrong frame reference
 or a misread; Flash-high's 44/44 visual bench (0 fabrications) supports trying this bounded policy, not a
 guarantee of reader accuracy. **Mandatory pointer exception:** the judge opens every must-read
 full-size cue-time frame itself (±0.5s optional), logs `inspected.sh ... 'judge: pointer ...' <srt_index>`,
@@ -372,7 +373,7 @@ If a provenance tool or column is missing, keep reading the frames directly, say
    `QA_COVERAGE_DOWNGRADE=1` records a ledger downgrade and forces COVERAGE FAIL.
    - **Build `cues.tsv`** (`start_s<TAB>end_s<TAB>label`) from:
      - (a) every transcript segment whose text matches action language: click, clicking, press, tap, hover, drag, drop, scroll, open, close, select, toggle, switch, type, "when I", "now I", "this", "here", "look", "watch"
-     - (b) `scripts/scene-cues.sh <video>` output — visual changes catch silent clicks and UI changes the narrator never mentions
+     - (b) `scripts/scene-cues.sh <video>` output — cuts plus sustained motion such as a swipe or scroll; an empty list is inconclusive, not proof nothing happened
      - (c) click logs, if `qa_click_logger` data exists for the session
    - **Run `scripts/dense-windows.sh <video> cues.tsv <outdir> [fps] [pre] [post]`** at 10 fps by default (1–120 accepted; it prints a WARN and repeats frames above `scripts/source-fps.sh`; use up to the source fps for animations). It merges overlapping `[start-1.0s, end+2.0s]` windows, tiles frames into 5x4 contact sheets, and writes `index.tsv` (`sheet_file<TAB>window_start_s<TAB>fps<TAB>tiles<TAB>label`) plus a headerless `frames.tsv` row per extracted frame (`sheet_file`, `tile`, `t_s`, `frame`, `pts_s`, `source`, `sheet`, `sha256`, `repeat_of`, `crop_of`; crop.sh rows use `source=crop` and fill `crop_of` with the parent frame; see [references/provenance.md](references/provenance.md)). Full-size JPEGs (`-q:v 3`) stay beside the sheets as `window_N-f_*.jpg`; `DENSE_FRAME_FORMAT=png` explicitly selects `window_N-f_*.png`. These ledger paths are durable inspection targets: cleanup deletes only unregistered files, never a ledger or keep-list reference. Before dense work, check `df -g` (macOS) or `df -k`; below 100 GB free, **2** parallel dense-window jobs are enforced by a slot lock (`DENSE_SLOTS=0` disables; `DENSE_LOCK_DIR` defaults to `$HOME/.cache/golems/dense-slots` across sessions; `DENSE_SLOT_FREE_GB` sets the threshold; `DENSE_SLOT_WAIT_S` bounds waiting, default 3600 s, with stale empty slots/reclaim guards recovered after 60 s). Times are the decoded pts, so `window_start_s` can be later than the padded cue start; take every timestamp from `frames.tsv`.
    - **Every contact sheet is read, in time order, by the gatherer batch that owns its window.** For each window the gatherer states what the cursor targets, the before/after UI state, what carried over from the previous window or changed since it, and any visual defect, citing tile, frame and `pts_s`. Work within the remaining wall-clock AND image-context budget: the judge's context holds text, plus at most 2 spot-check frames per reported finding; append findings to the text ledger as you go, and stop with honest partial coverage before the deadline. Sheets no gatherer read stay unread, never confirmed.
@@ -443,8 +444,8 @@ bash "$SCRIPTS/run-step.sh" "$WORKDIR" extract -- bash "$SCRIPTS/extract.sh" "$V
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" coverage -- bash "$SCRIPTS/coverage.sh" "$VIDEO" "$WORKDIR"
 # Wait for coverage.exit=0. Read SRT; write chosen transcript hotspots to cues.tsv, then add scene cues.
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" scene -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-# After logs/scene.exit exists and is 0, append the scene TSV output:
-cat "$WORKDIR/logs/scene.log" >> "$WORKDIR/cues.tsv"
+# After logs/scene.exit exists and is 0, append the scene TSV output, naming the run folder literally:
+cat <workdir>/logs/scene.log >> <workdir>/cues.tsv
 python3 "$SCRIPTS/must-read.py" plan "$WORKDIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$WORKDIR"
 python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"

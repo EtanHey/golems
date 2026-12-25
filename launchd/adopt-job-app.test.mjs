@@ -9,13 +9,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 27 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
+test('checked-in manifest: 28 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
   assert.ok(!manifest.jobs.some(job => job.label === 'com.golems.tts-daemon'), 'VoiceBar owns the speech daemon');
-  assert.equal(manifest.jobs.length, 27);
-  // The original M4 jobs are adopted. The hourly job still awaits installation on both Macs.
+  assert.equal(manifest.jobs.length, 28);
+  // The original M4 jobs are adopted. The two cleaning jobs still await installation on both Macs.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
   // Owner jobs await reinstall; VoiceLayer recordings backup needs a protected loader.
@@ -31,17 +31,20 @@ test('checked-in manifest: 27 active jobs, installer-owned jobs await owner rein
   for (const job of external) assert.deepEqual(job.adopted, [], `${job.label} still awaits owner reinstall`);
   assert.equal(manifest.jobs.find(j => j.label === 'com.voicelayer.f5-to-f18-hidutil').owner_installer, 'voicelayer scripts/install-voicebar-f5-hidutil.sh');
   assert.deepEqual(manifest.jobs.filter(j => j.owner_installer?.startsWith('golems ') && !j.deferred).map(j => j.label),
-    ['com.golems.design-skill-updates', 'com.golems.google-drive-oauth-guard', 'com.golems.marketplace-gc', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
+    ['com.golems.design-skill-updates', 'com.golems.disk-keeper', 'com.golems.google-drive-oauth-guard', 'com.golems.marketplace-gc', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
   // Relocation (Dec 2026): out of the Apps view and Spotlight, a real icon each, names that differ early.
   assert.equal(manifest.appsDir, '~/Library/Application Support/Golems/Jobs.noindex');
   assert.deepEqual(manifest.formerAppsDirs, ['~/Applications/Golems Jobs']);
   assert.ok(manifest.jobs.every(j => j.icon !== 'default'));
   assert.ok(manifest.jobs.every(j => /^\S.* \([A-Za-z]+\)$/.test(j.name)), 'names read "<Purpose> (<Owner>)"');
   const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred && !j.installer_emits_app);
-  const hourly = rest.find(j => j.label === 'com.golems.marketplace-gc');
-  assert.deepEqual(hourly.hosts, ['m4', 'm1']);
-  assert.deepEqual(hourly.adopted, [], 'hourly job still awaits installation');
-  for (const job of rest.filter(j => j !== hourly)) assert.deepEqual(job.adopted, ['m4'], job.label);
+  const waiting = rest.filter(j => ['com.golems.disk-keeper', 'com.golems.marketplace-gc'].includes(j.label));
+  assert.equal(waiting.length, 2);
+  for (const job of waiting) {
+    assert.deepEqual(job.hosts, ['m4', 'm1'], job.label);
+    assert.deepEqual(job.adopted, [], `${job.label} still awaits installation`);
+  }
+  for (const job of rest.filter(j => !waiting.includes(j)))assert.deepEqual(job.adopted, ['m4'], job.label);
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
   for (const job of loader) assert.ok(job.note, `${job.label} says why`);
 });

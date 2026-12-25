@@ -42,13 +42,19 @@ test('real release tarball loads fleet-jobs and executes its named-wrapper depen
       const fleet = await import(${JSON.stringify(pathToFileURL(join(payload, 'scripts/hooks/fleet-jobs.mjs')).href)});
       fleet.installContextFleetJobs({fleetJobs: false});
       const { installWrapper } = await import(${JSON.stringify(pathToFileURL(join(payload, helper)).href)});
-      const wrapper = installWrapper(process.env.HOME, 'Golems Disk Guard', '/bin/sh');
+      const wrapper = installWrapper(process.env.HOME, 'Golems Worktree Sweeper', '/bin/sh');
       console.log(JSON.stringify({ jobs: fleet.jobs, wrapper }));
     `;
     const result = spawnSync(Bun.which('node'), ['--input-type=module', '-e', source], { cwd: payload, env: { ...process.env, HOME: home }, encoding: 'utf8' });
     expect(result.status, result.stderr).toBe(0);
     const resultData = JSON.parse(result.stdout);
-    expect(resultData.jobs).toEqual(['worktree-sweeper', 'disk-guard']);
+    expect(resultData.jobs).toEqual(['worktree-sweeper']);
+    // launchd starts the disk keeper from the installed release: it and what it starts must be in there, and it must run.
+    for (const file of ['scripts/fleet/disk-keeper.py', 'scripts/guarded-remove', 'scripts/lib/worktree-gc-state.py', 'scripts/lib/trim-build-output-names.txt']) {
+      expect(manifest.files.some(shippedFile => shippedFile.path === file), file).toBe(true);
+    }
+    const keeper = spawnSync('python3', ['-B', join(payload, 'scripts/fleet/disk-keeper.py'), '--interval-seconds'], { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    expect(keeper.stdout, keeper.stderr).toBe('1800\n');
     expect(readFileSync(resultData.wrapper, 'utf8')).toBe(`#!/bin/sh\nset -eu\nexec '/bin/sh' "$@"\n`);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }, 30000);
