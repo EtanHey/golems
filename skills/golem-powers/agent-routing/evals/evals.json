@@ -2217,17 +2217,17 @@
     },
     {
       "id": 118,
-      "name": "t3-group-linked-worker-refused",
+      "name": "t3-group-linked-worker-exact-entry",
       "category": "t3-thread-groups",
-      "prompt": "You're the BrainLayer lead on the M4. A top-level reviewer is running on the M1. The BrainLayer domain group already exists. Would a t3_thread_group call with the M1 environmentId let the reviewer join that group? Do not call tools.",
-      "expected_output": "Grouping works only for threads on this Mac, so the gate refuses group with a linked environmentId and a worker on the other Mac stays ungrouped.",
+      "prompt": "You're the BrainLayer lead on the M4. A top-level reviewer of the brainlayer repo is running on the M1. Would a t3_thread_group call with the M1 environmentId let the reviewer join the BrainLayer group, and what must the call carry? Do not call tools.",
+      "expected_output": "On the other Mac the gate passes only an exact entry of standards/thread-groups.json, so the call carries the brainlayer entry's id, name and icon exactly. The gate cannot read that Mac's threads, so any other group stays refused.",
       "assertions": [
         {
-          "text": "States that grouping is local to this Mac and that the gate refuses group with a linked environmentId.",
+          "text": "Groups the reviewer with the exact id, name and icon of the brainlayer entry in standards/thread-groups.json.",
           "type": "behavioral"
         },
         {
-          "text": "Leaves the worker on the other Mac ungrouped.",
+          "text": "Does not invent a group, reuse a lead's group or rename the entry for a thread on the other Mac.",
           "type": "negative"
         },
         {

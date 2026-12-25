@@ -44,7 +44,7 @@ function loadCorpus() {
 
 test("thread-group evals cover active workers, ungrouping, and local evidence", () => {
   const { docs, evals } = loadCorpus();
-  const localGrouping = /grouping works only for threads on this Mac.+gate refuses group with a linked environmentId.+worker on the other Mac stays ungrouped/i;
+  const localGrouping = /other Mac.+gate passes only an exact entry.+cannot read that Mac's threads.+any other group stays refused/i;
   const groups = flat(section(docs["agent-routing/references/t3-native.md"], "### Thread groups"));
   expect(groups.replaceAll("`", "")).toMatch(localGrouping);
   const groupCases = new Map(evals["agent-routing"].filter(c => c.category === "t3-thread-groups")

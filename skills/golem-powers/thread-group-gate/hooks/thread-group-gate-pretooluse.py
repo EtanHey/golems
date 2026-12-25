@@ -18,6 +18,12 @@ TOOL = re.compile(r"mcp__(?:t3_code|t3-code|t3_code_direct|t3-code-direct|t3code
 PROTECTED_SEAT = re.compile(r"^(orc|triage|coach)(?:\b|_)")
 UNKNOWN = "Grouping is only for a lead with a running top-level worker or one awaiting review. If that is true here, ask the skills lead."
 THREADS = "orchestration_v2_projection_threads"
+# The repo groups ship with the release beside the skills tree:
+# <root>/skills/golem-powers/thread-group-gate/hooks -> <root>/standards.
+GROUPS_FILE = Path(_HERE).parents[3] / "standards" / "thread-groups.json"
+GROUPS_UNREADABLE = "The repo group list (standards/thread-groups.json) cannot be read. Ask the skills lead."
+REMOTE = ("Another Mac's threads cannot be read here, so its worker state, repo and thread titles were not "
+          "checked. Only an exact id and name from standards/thread-groups.json can be used there.")
 
 # t3_thread_launch gives the thread and its initial message the same ID and
 # records the local caller as senderThreadId. A later send is not launch
@@ -95,16 +101,63 @@ def ineligible(title, state):
     return None
 
 
-def grouping_reason(db, target, group):
+def repo_groups():
+    """Entries of standards/thread-groups.json keyed by repo, or None when unreadable."""
+    try:
+        with open(GROUPS_FILE, "rb") as handle:
+            raw = handle.read(64 * 1024 + 1)
+        data = json.loads(raw) if len(raw) <= 64 * 1024 else None
+    except (OSError, ValueError, RecursionError):
+        return None
+    entries = data.get("groups") if isinstance(data, dict) and data.get("schema") == 1 else None
+    if not isinstance(entries, list):
+        return None
+    groups = {}
+    for entry in entries:
+        if not (isinstance(entry, dict) and isinstance(entry.get("icon"), dict)
+                and all(normalized(entry.get(key)) for key in ("repo", "id", "name"))):
+            return None
+        groups[normalized(entry["repo"])] = entry
+    return groups if len(groups) == len(entries) else None
+
+
+def same_group(entry, group):
+    return entry is not None and (entry["id"], entry["name"]) == (group.get("id"), group.get("name"))
+
+
+def repo_group(db, thread_id, groups):
+    """The entry for the repo of this thread's T3 project; UNKNOWN when the project is unreadable."""
+    row = db.execute(
+        f"SELECT p.workspace_root FROM {THREADS} AS t JOIN projection_projects AS p"
+        " ON p.project_id = t.project_id WHERE t.thread_id = ? AND p.deleted_at IS NULL",
+        (thread_id,),
+    ).fetchone()
+    if not row or not normalized(row[0]):
+        return UNKNOWN
+    root = row[0].strip().replace("\\", "/").split("/.worktrees/")[0].rstrip("/")
+    return groups.get(normalized(root.rsplit("/", 1)[-1]))
+
+
+def grouping_reason(db, target, group, groups):
     title, state = thread(db, target)
     reason = ineligible(title, state)
     if reason:
         return reason
     name = normalized(group["name"])
-    if any(name == normalized(title) for (title,) in db.execute(
+    exact = any(same_group(entry, group) for entry in groups.values())
+    if not exact and any(name == normalized(title) for (title,) in db.execute(
             f"SELECT title FROM {THREADS} WHERE deleted_at IS NULL")):
         return "The group name matches a thread title. Use the domain name."
     workers = dict(db.execute(ACTIVE_WORKERS))
+    if target in workers.values() or target in workers:
+        own = repo_group(db, target, groups)
+        if own == UNKNOWN:
+            return UNKNOWN
+        if own is not None:
+            if same_group(own, group):
+                return None
+            return (f"This thread's repo has its own group: id {own['id']}, name {own['name']}"
+                    " (standards/thread-groups.json). Use that one.")
     if target in workers.values():
         return None
     if target in workers:
@@ -122,9 +175,14 @@ def check(tool_input):
         return UNKNOWN
     if tool_input.get("action") == "ungroup":
         return None
-    if "environmentId" in tool_input:
-        return "The linked environment's thread titles and worker state cannot be verified locally. Ask the skills lead."
+    groups = repo_groups()
+    if groups is None:
+        return GROUPS_UNREADABLE
     group = tool_input.get("group")
+    if "environmentId" in tool_input:
+        exact = (tool_input.get("action") == "group" and isinstance(group, dict)
+                 and any(same_group(entry, group) for entry in groups.values()))
+        return None if exact else REMOTE
     caller = os.environ.get("T3CODE_THREAD_ID")
     target = tool_input.get("threadId", caller)
     if (tool_input.get("action") != "group" or not isinstance(group, dict)
@@ -142,7 +200,7 @@ def check(tool_input):
         db.execute("BEGIN")
         if not thread(db, caller)[0]:
             return UNKNOWN
-        return grouping_reason(db, target, group)
+        return grouping_reason(db, target, group, groups)
 
 
 def main():

@@ -1586,11 +1586,23 @@ test("policy gates, including thread-group-gate, opt into fail-closed on every h
 const groupTool = "mcp__t3_code__t3_thread_group";
 const domain = { id: "domain-id", name: "Infrastructure" };
 
-function groupingFixture(body, { tool = groupTool, caller = "lead", state = true } = {}) {
+// groupsFile: undefined runs the hook from this checkout with the real standards file;
+// a string runs a copy of the hook beside that file content, null beside no file at all.
+function groupingFixture(body, { tool = groupTool, caller = "lead", state = true, groupsFile } = {}) {
   const scratch = path.join(sourceRoot, "docs.local");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(path.join(scratch, "thread-group-test-"));
   dirs.push(root);
+  let hookRoot = sourceRoot;
+  if (groupsFile !== undefined) {
+    hookRoot = path.join(root, "release");
+    const hooks = path.join(hookRoot, "skills/golem-powers/thread-group-gate/hooks");
+    mkdirSync(hooks, { recursive: true });
+    mkdirSync(path.join(hookRoot, "standards"));
+    cpSync(path.join(sourceRoot, "skills/golem-powers/thread-group-gate/hooks/thread-group-gate-pretooluse.py"),
+      path.join(hooks, "thread-group-gate-pretooluse.py"));
+    if (groupsFile !== null) writeFileSync(path.join(hookRoot, "standards/thread-groups.json"), groupsFile);
+  }
   const home = path.join(root, "home");
   const userdata = path.join(home, ".t3/userdata");
   mkdirSync(userdata, { recursive: true });
@@ -1613,6 +1625,10 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
       );
       CREATE UNIQUE INDEX runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
       CREATE INDEX runs_thread_status_idx ON orchestration_v2_projection_runs(thread_id, status);
+      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);
+      INSERT INTO projection_projects VALUES ('project', '/work/project', NULL), ('separate-project', '/work/separate', NULL),
+        ('brainlayer', '/work/brainlayer/', NULL), ('brainlayer-tree', '/work/BrainLayer/.worktrees/w-1', NULL),
+        ('voicelayer', '/work/voicelayer', NULL), ('gone', '/work/brainlayer', '2026-12-21');
     `);
     function thread(id, title, payload = {}, { archived = null, deleted = null, project = "project" } = {}) {
       db.run("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)",
@@ -1621,8 +1637,8 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
           lineage: { parentThreadId: null, relationshipToParent: null }, ...payload,
         })]);
     }
-    function launch(id, sender, status = "running", payload = {}, { archived = null, messageId = id } = {}) {
-      thread(id, id, payload, { archived });
+    function launch(id, sender, status = "running", payload = {}, { archived = null, messageId = id, project } = {}) {
+      thread(id, id, payload, { archived, project });
       db.run("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, NULL)",
         [messageId, id, JSON.stringify({ senderThreadId: sender, createdBy: "agent", creationSource: "mcp" })]);
       db.run("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, 1)",
@@ -1636,7 +1652,7 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
         .replace("{python}", '"' + hookPython() + '"')
         .replace("{hooks}/golems-fail-open.py", '"' + wrapper + '"')
         .replace(" --fail-closed ", ` --fail-closed --budget ${entry.timeout - 1} `)
-        .replace(`{hooks}/${entry.link}/hooks/${entry.match}`, '"' + path.join(sourceRoot, entry.source, "hooks", entry.match) + '"');
+        .replace(`{hooks}/${entry.link}/hooks/${entry.match}`, '"' + path.join(hookRoot, entry.source, "hooks", entry.match) + '"');
       const r = spawnSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8",
         env: { HOME: home, PATH: process.env.PATH, T3CODE_THREAD_ID: caller },
         input: JSON.stringify({ session_id: "fixture", hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, cwd: root }),
@@ -1775,7 +1791,7 @@ test("thread-group-gate refuses unknown state and has explicit local-only eviden
   groupingFixture(({ thread, launch, invoke, db }) => {
     thread("lead", "Infrastructure Lead");
     launch("worker", "lead");
-    expectGroupRefusal(invoke, "linked environment", { action: "group", group: domain, environmentId: "remote" });
+    expectGroupRefusal(invoke, "thread titles", { action: "group", group: domain, environmentId: "remote" });
     expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: domain, threadId: "missing" });
     db.exec("DROP TABLE orchestration_v2_projection_runs");
     expectGroupRefusal(invoke, "ask the skills lead");
@@ -1792,6 +1808,133 @@ test("thread-group-gate never groups owner threads or nested delegates", () => {
         { action: "group", group: domain, threadId });
     }
   });
+});
+
+const repoGroups = JSON.parse(readFileSync(path.join(sourceRoot, "standards/thread-groups.json"), "utf8")).groups;
+const brainGroup = repoGroups.find(g => g.repo === "brainlayer");
+const voiceGroup = repoGroups.find(g => g.repo === "voicelayer");
+const asGroup = ({ id, name, icon }) => ({ id, name, icon });
+const allowed = { status: 0, reason: "", ran: true };
+
+test("thread-group repo list names the BrainLayer and VoiceLayer groups and ships with the release", () => {
+  expect(asGroup(brainGroup)).toEqual({ id: "efd7e364-3c09-408d-a1f3-82cd124ad21c", name: "BrainLayer",
+    icon: { kind: "lucide", name: "brain", color: "violet" } });
+  expect(voiceGroup).toMatchObject({ id: "365e9b37-2d21-494e-8fee-145f5914df22", name: "VoiceLayer" });
+  const shipped = JSON.parse(readFileSync(path.join(sourceRoot, "scripts/release/shipped-paths.json"), "utf8"));
+  expect(shipped.support).toContain("standards/thread-groups.json");
+  expect(shipped.roots).toContain("skills/golem-powers/");
+});
+
+function crossRepoWorker(body) {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "VoiceLayer Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead", "running", {}, { project: "brainlayer" });
+    launch("tree-worker", "lead", "running", {}, { project: "brainlayer-tree" });
+    for (const threadId of ["worker", "tree-worker"]) body(invoke, threadId);
+  });
+}
+
+test("thread-group-gate puts a worker in its repo's group", () => {
+  crossRepoWorker((invoke, threadId) =>
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId })).toEqual(allowed));
+});
+
+test("thread-group-gate keeps a worker out of its lead's group when its repo has its own", () => {
+  crossRepoWorker((invoke, threadId) =>
+    expectGroupRefusal(invoke, "repo has its own group", { action: "group", group: asGroup(voiceGroup), threadId }));
+});
+
+test("thread-group-gate lets a worker of any lead, even orc, join its repo's group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("orc", "orc — fleet");
+    launch("worker", "orc", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "worker" })).toEqual(allowed);
+    expectGroupRefusal(invoke, "orc, triage and coach", { action: "group", group: asGroup(brainGroup), threadId: "orc" });
+  }, { caller: "orc" });
+});
+
+test("thread-group-gate puts a lead with a repo entry in that repo's group only", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Memory Lead", {}, { project: "brainlayer" });
+    launch("worker", "lead", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup) })).toEqual(allowed);
+    expectGroupRefusal(invoke, "repo has its own group", { action: "group", group: domain });
+  });
+});
+
+test("thread-group-gate refuses a worker or lead whose project cannot be read", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Memory Lead", {}, { project: "gone" });
+    launch("worker", "lead", "running", {}, { project: "missing-project" });
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId: "worker" });
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup) });
+  });
+});
+
+test("thread-group-gate allows a repo group named like a thread only as an exact entry", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Voice Lead", {}, { project: "voicelayer" });
+    launch("worker", "lead", "running", {}, { project: "voicelayer" });
+    thread("old", "VoiceLayer", {}, { archived: "2026-12-21" });
+    expect(invoke({ action: "group", group: asGroup(voiceGroup), threadId: "worker" })).toEqual(allowed);
+    expectGroupRefusal(invoke, "matches a thread title",
+      { action: "group", group: { id: "another-id", name: "VoiceLayer" }, threadId: "worker" });
+  });
+});
+
+test("thread-group-gate lets the other Mac use only an exact repo group, and says what it could not check", () => {
+  groupingFixture(({ invoke }) => {
+    expect(invoke({ action: "group", group: asGroup(brainGroup), environmentId: "remote", threadId: "w" })).toEqual(allowed);
+    for (const group of [{ ...asGroup(brainGroup), name: "Brainlayer" }, { ...asGroup(brainGroup), id: voiceGroup.id },
+      domain, { name: brainGroup.name }]) {
+      expectGroupRefusal(invoke, "worker state, repo and thread titles were not checked",
+        { action: "group", group, environmentId: "remote", threadId: "w" });
+    }
+  }, { state: false, caller: "" });
+});
+
+test("thread-group-gate never puts owner threads, delegates or protected seats in a repo group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Memory Lead", {}, { project: "brainlayer" });
+    thread("coach", "coach (5)", {}, { project: "brainlayer" });
+    launch("worker", "coach", "running", {}, { project: "brainlayer" });
+    launch("owner", "lead", "running", { createdBy: "user" }, { project: "brainlayer" });
+    launch("delegate", "lead", "running", { delegatedFrom: { threadId: "lead" } }, { project: "brainlayer" });
+    for (const threadId of ["owner", "delegate"]) {
+      expectGroupRefusal(invoke, "owner threads and nested delegates", { action: "group", group: asGroup(brainGroup), threadId });
+    }
+    expectGroupRefusal(invoke, "orc, triage and coach", { action: "group", group: asGroup(brainGroup), threadId: "coach" });
+  });
+});
+
+const groupsJson = groups => JSON.stringify({ schema: 1, groups });
+for (const [label, content] of [
+  ["missing", null],
+  ["broken", "{ not json"],
+  ["oversized", groupsJson(repoGroups) + " ".repeat(64 * 1024)],
+  ["deeply nested", "[".repeat(50_000)],
+  ["without schema 1", JSON.stringify({ groups: repoGroups })],
+  ["with a duplicate repo", groupsJson([brainGroup, { ...brainGroup, id: "other" }])],
+  ["with an entry missing its icon", groupsJson([{ repo: "brainlayer", id: brainGroup.id, name: brainGroup.name }])],
+]) {
+  test(`thread-group-gate refuses, without crashing, when the repo group list is ${label}`, () => {
+    groupingFixture(({ thread, launch, invoke }) => {
+      thread("lead", "Infrastructure Lead");
+      launch("worker", "lead");
+      expectGroupRefusal(invoke, "repo group list (standards/thread-groups.json) cannot be read");
+      expectGroupRefusal(invoke, "repo group list (standards/thread-groups.json) cannot be read",
+        { action: "group", group: asGroup(brainGroup), environmentId: "remote" });
+      expect(invoke({ action: "ungroup", threadId: "worker" })).toEqual(allowed);
+    }, { groupsFile: content });
+  });
+}
+
+test("thread-group-gate run from a copied release tree reads the list beside it", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Voice Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "worker" })).toEqual(allowed);
+  }, { groupsFile: readFileSync(path.join(sourceRoot, "standards/thread-groups.json"), "utf8") });
 });
 
 const legacyLauncher = "import os,sys\nif not os.path.isfile(sys.argv[1]):\n print('legacy missing target (allowing)', file=sys.stderr)\n sys.exit(0)\n";
