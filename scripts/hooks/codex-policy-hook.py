@@ -597,8 +597,11 @@ def evaluate():
     if gate == "human-confirm" and p["tool_name"] == "Bash":
         # Codex reaches merge-gate through this already-registered Bash entry, so
         # hooks.json gains no entry and needs no new owner trust step. --static:
-        # every merge rule except running preflight, which takes longer than the
-        # 10 s Codex hook (12-17 s on a ready golems PR).
+        # preflight takes longer than the 10 s Codex hook (12-17 s on a ready
+        # golems PR), so instead of running it, a merge into the default branch
+        # needs the fresh green receipt a preflight run in an earlier call left
+        # (see hooks/merge-gate.py). Only Bash reaches here: Codex registers no
+        # hook for the T3 pull_request_merge tool.
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
         result = run_child(command, p, p["cwd"], env, started) or result  # an empty allow keeps an advisory
     return result
