@@ -145,7 +145,7 @@ Expected: Version number.
 
 Optional but recommended for `/coderabbit` skill.
 
-If not installed:
+If not installed, the owner runs (an agent's guards refuse a piped installer):
 ```bash
 curl -fsSL https://coderabbit.ai/install.sh | bash
 ```
