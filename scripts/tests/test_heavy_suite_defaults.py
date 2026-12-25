@@ -4,8 +4,7 @@ The M1 is the slowest Mac and the one where performance is measured. A full Voic
 ~1,357 s in XCTest plus ~239 s more before its bun suites. Two defaults must hold for that suite:
 - the run budget (SUITE START timeout=) must let it finish on a loaded M1, and
 - every waiter's patience (QUEUED max_wait=) must outlast one holder's whole budget plus kill grace, or a
-  legal suite ahead makes the waiter refuse (lane slots, 75) or start unqueued (flock head). This covers one
-  holder ahead, not a queue: a waiter behind another waiter on a busy slot can still time out.
+  legal suite ahead makes the waiter refuse (75).
 A repo can only set its own budget, never another repo's waiter's patience, so both are defaults.
 """
 import re
@@ -64,3 +63,20 @@ def test_explicit_knobs_still_win(tmp_path):
     stderr = run_defaults(tmp_path, 'flock', {'GOLEMS_HEAVY_MAX_WAIT_SECONDS': '7',
                                               'GOLEMS_HEAVY_TIMEOUT_SECONDS': '9'})
     assert (patience(stderr), budget(stderr)) == (7, 9)
+
+
+@pytest.mark.parametrize("limit,warn", [(9, True), (10, False), (12, False)])
+def test_line_load(tmp_path, limit, warn):
+    bootstrap = ("import os,runpy; os.getloadavg=lambda: (12,10,14); "
+                 f"runpy.run_path({str(SCRIPT)!r},run_name='__main__')")
+    result = subprocess.run([sys.executable, "-c", bootstrap, "--max-load", str(limit),
+                             "--max-wait", ".1", "--poll-seconds", ".01", "--", sys.executable, "-c", "pass"],
+                            env={"HOME": str(tmp_path), "GOLEMS_HEAVY_MIN_FREE_GB": "0"},
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == (0 if limit == 12 else 75)
+    assert result.stderr.count("WARNING max-load=") == int(warn)
+    if warn:
+        assert result.stderr.index("max-load=9 below lowest 1/5/15-minute load=10") < result.stderr.index("WAIT load")
+    if limit < 12:
+        assert "last=load ahead_start=0 ahead_end=0" in result.stderr
+        assert "--max-wait 3900" in result.stderr

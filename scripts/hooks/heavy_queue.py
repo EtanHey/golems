@@ -3,6 +3,7 @@ from contextlib import contextmanager, ExitStack, suppress
 import errno
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,6 +16,9 @@ import uuid
 
 import proc_identity as proc
 
+
+DEFAULT_TIMEOUT_SECONDS = 3600
+DEFAULT_KILL_GRACE_SECONDS = 10
 
 START_TOKEN = r"v2:(?:darwin:[0-9]+\.[0-9]{6}|linux:[a-f0-9]+:[0-9]+)"
 TICKET = re.compile(rf"([0-9]{{20}})-([0-9]{{1,10}})-({START_TOKEN})-[a-f0-9]{{32}}\.ticket")
@@ -222,6 +226,64 @@ def open_fd(path, flags, *, dir_fd=None):
         os.close(fd)
 
 
+def budget(value):
+    """Older wrappers publish no limit. Charge a full default run and stop in that case."""
+    try:
+        seconds = float(value)
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return DEFAULT_TIMEOUT_SECONDS + DEFAULT_KILL_GRACE_SECONDS
+
+
+def ticket_budget(directory, name):
+    # Keep ticket directories empty: older waiters reap them with rmdir.
+    try:
+        with open_fd(Path(name).with_suffix(".budget"), os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
+            if stat.S_ISREG(os.fstat(fd).st_mode):
+                data = os.pread(fd, 64, 0)
+                if data.endswith(b"\n"):
+                    return budget(data)
+    except OSError:
+        pass
+    return budget(None)
+
+
+class WaitPlan:
+    def __init__(self, run, floor, explicit, notice):
+        self.run, self.floor, self.explicit, self.notice = run, floor, explicit, notice
+
+    def snapshot(self, queue):
+        # Each holder already has a slot. Assign subsequent jobs in FIFO order
+        # to the first slot that would finish, up to our own turn.
+        slots = self.holders()
+        count = sum(value > 0 for value in slots)
+        for name, _, pid, start in queue.tickets():
+            if name == queue.ticket:
+                break
+            if identity_status(pid, start) != "stale":
+                count += 1
+                first = slots.index(min(slots))
+                slots[first] = min(sys.float_info.max, slots[first] + ticket_budget(queue.directory, name))
+        return count, min(slots)
+
+    def joined(self, queue, deadline, label=""):
+        count, seconds = self.initial
+        recommended = self.floor + seconds
+        wait = recommended if self.explicit is None else self.explicit
+        self.notice(f"QUEUED pid={queue.pid}{label} max_wait={wait:.12g} ahead={count}")
+        if wait < seconds:
+            self.notice(f"WARNING ahead={count} could take up to {seconds:.12g}s, try --max-wait {math.ceil(recommended)}")
+        return deadline + seconds if self.explicit is None else deadline
+
+    def expiry(self, queue, reason):
+        count, seconds = self.initial
+        end, _ = self.snapshot(queue)
+        return (f"last={reason} ahead_start={count} ahead_end={end} "
+                f"queue budget --max-wait {math.ceil(self.floor + seconds)} (gates may take longer)")
+
+
 class Queue:
     def __init__(self, directory, guard):
         self.directory = directory
@@ -281,13 +343,19 @@ class Queue:
                 raise ValueError("malformed FIFO ticket; refusing START")
             yield name, int(match[1]), int(match[2]), match[3]
 
-    def register(self, poll, deadline):
+    def register(self, poll, deadline, plan=None):
         while True:
             with self.locked() as locked:
                 if locked:
                     last = max((seq for _, seq, _, _ in self.tickets()), default=0)
                     self.ticket = f"{last + 1:020d}-{self.pid}-{self.pid_start}-{uuid.uuid4().hex}.ticket"
                     os.mkdir(self.ticket, 0o700, dir_fd=self.directory)
+                    if plan is not None:
+                        with suppress(OSError):
+                            with open_fd(Path(self.ticket).with_suffix(".budget"), os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                                         dir_fd=self.directory) as fd:
+                                os.write(fd, f"{plan.run}\n".encode())
+                        plan.initial = plan.snapshot(self)
                     return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -312,6 +380,8 @@ class Queue:
             pass  # A cancelled waiter may already have removed its own ticket.
         except OSError as error:
             raise ValueError(f"FIFO ticket removal failed: {error}") from error
+        with suppress(OSError):
+            os.unlink(Path(name).with_suffix(".budget"), dir_fd=self.directory)
 
     def leave(self):
         if self.ticket is not None:
@@ -320,7 +390,7 @@ class Queue:
 
 
 @contextmanager
-def waiting(path, poll, deadline):
+def waiting(path, poll, deadline, plan=None):
     with ExitStack() as stack:
         try:
             path.mkdir(mode=0o700, exist_ok=True)
@@ -334,7 +404,7 @@ def waiting(path, poll, deadline):
             raise ValueError(f"FIFO setup unavailable; refusing START: {error}") from error
         try:
             try:
-                queue.register(poll, deadline)
+                queue.register(poll, deadline, plan)
             except OSError as error:
                 raise ValueError(f"FIFO registration unavailable; refusing START: {error}") from error
             yield queue

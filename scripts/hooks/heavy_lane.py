@@ -87,6 +87,20 @@ def holder_status(path):
         return 'unverified owner'
 
 
+def slot_budget(path):
+    try:
+        with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+            try:
+                owner, _ = slot_owner(directory)
+                return heavy_queue.budget(owner.get('run_seconds'))
+            except (OSError, ValueError):
+                return heavy_queue.budget(None)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return heavy_queue.budget(None)
+
+
 def slot_paths(home, host):
     primary = home / f'.{host}-heavy.lock'
     return (primary, home / '.m4-heavy-2.lock') if host == 'm4' else (primary,)
@@ -486,6 +500,7 @@ class LaneSlot:
         self.lane, self.command, self.notice = lane, command, notice
         self.path = self.fd = self.identity = self.owner_identity = None
         self.record_written = False
+        self.plan = None
         self.left = None
         self.token = uuid.uuid4().hex
         self.pid_start = None
@@ -512,10 +527,15 @@ class LaneSlot:
         next_notice = 0
         if self.host != 'm4' or not gate.exists():
             self.log_message(f'{self.lane} pressure gate missing on this host; relying on lane slot alone {time.strftime("%H:%M")} pid={os.getpid()} host={self.host}')
-        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline) as queue:
+        if self.plan:
+            self.plan.holders = lambda: [slot_budget(path) for path in paths]
+        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan) as queue:
             self.pid_start = queue.pid_start
+            if self.plan:
+                deadline = self.plan.joined(queue, deadline, f" lane-slots={self.host}")
             while True:
                 now = time.monotonic()
+                reason = 'slot'
                 detail = 'waiting for the FIFO guard'
                 due = []
                 if self.pressure_ok(gate, deadline):
@@ -558,12 +578,14 @@ class LaneSlot:
                         return self.path.name
                 else:
                     detail = 'pressure gate not GO'
+                    reason = 'load'
                 now = time.monotonic()
                 if now >= next_notice:
                     self.notice(f'WAIT {detail}')
                     next_notice = now + 30
                 if now >= deadline:
-                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail})')
+                    context = self.plan.expiry(queue, reason) if self.plan else ''
+                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context}')
                 time.sleep(min(poll, deadline-now))
 
     def sweep(self, paths, state):
@@ -643,6 +665,8 @@ class LaneSlot:
             record = dict(lane=self.lane, worker=os.environ.get("GOLEMS_HEAVY_WORKER") or f"heavy-run:{os.getpid()}",
                           start=datetime.now(timezone.utc).isoformat(), pid=os.getpid(), token=self.token,
                           cmd=shlex.join(self.command), pid_start=self.pid_start)
+            if self.plan:
+                record['run_seconds'] = self.plan.run
             fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
             info = os.fstat(fd)
             self.owner_identity = (info.st_dev, info.st_ino)
@@ -700,7 +724,7 @@ class LaneSlot:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def run(lane, command, poll, deadline, execute, notice):
+def run(lane, command, poll, deadline, execute, notice, plan=None):
     slot, last, result, leaving = None, None, None, False
 
     def cancel(signum, frame):
@@ -720,7 +744,7 @@ def run(lane, command, poll, deadline, execute, notice):
                     for sig in SIGNALS: signal.signal(sig, cancel)
                     signal.pthread_sigmask(signal.SIG_SETMASK, entry_mask)
                     slot = LaneSlot(lane, command, notice)
-                    notice(f"QUEUED pid={os.getpid()} lane-slots={slot.host} max_wait={max(0, deadline - time.monotonic()):.0f}")
+                    slot.plan = plan
                     result = execute(slot.acquire(poll, deadline), slot.keep)
                 finally:
                     if slot is not None: slot.release()

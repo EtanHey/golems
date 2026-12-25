@@ -32,12 +32,9 @@ runtime_wait = Event().wait
 # AIDEV-NOTE: the M1 is the slowest Mac and the one where performance is measured. A full VoiceLayer suite there
 # runs XCTest (~1,357 s) plus ~239 s before its bun suites, so the old 1800 s budget left no headroom and killed a
 # slow run (124). The run budget is the longest legal heavy job on the M1, with room to spare.
-DEFAULT_TIMEOUT_SECONDS = 3600
-DEFAULT_KILL_GRACE_SECONDS = 10
-# A waiter's patience must outlast one holder's whole budget plus its kill grace, or a legal suite ahead of it
-# makes the waiter refuse (75) on both the lane-slot and flock-head paths.
-# It covers one holder ahead, not a queue: a waiter behind another waiter on a busy slot can still time out.
-# It must hold for every repo's waiter, which is why it is the default and not a per-repo knob.
+DEFAULT_TIMEOUT_SECONDS = heavy_queue.DEFAULT_TIMEOUT_SECONDS
+DEFAULT_KILL_GRACE_SECONDS = heavy_queue.DEFAULT_KILL_GRACE_SECONDS
+# Keep the original allowance in addition to the work ahead at registration.
 DEFAULT_MAX_WAIT_SECONDS = DEFAULT_TIMEOUT_SECONDS + 300
 
 
@@ -80,10 +77,11 @@ def short_cause(error, prefix=""):
         return ""
 
 
-def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True):
+def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True, initial=None):
     next_notice = 0
     while True:
-        load = os.getloadavg()[0]  # Same 1-minute load reported by uptime.
+        load = initial if initial is not None else os.getloadavg()[0]
+        initial = None
         if load <= max_load:
             return
         now = time.monotonic()
@@ -99,7 +97,7 @@ def read_record(fd):
     try:
         record = json.loads(os.pread(fd, 4096, 0))
         return record if isinstance(record, dict) else {}
-    except (ValueError, OSError):
+    except (ValueError, OSError, RecursionError):
         return {}
 
 
@@ -159,6 +157,22 @@ def lock_base():
     return base
 
 
+def slot_budget(base, index):
+    path = base.with_name(f"{base.stem}.slot{index}{base.suffix}")
+    try:
+        with heavy_queue.open_fd(path, os.O_RDONLY | os.O_NONBLOCK) as fd:
+            record = read_record(fd)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return heavy_queue.budget(None)
+    if record.get("state") == "done" or not record:
+        return 0
+    if heavy_queue.identity_status(record.get("pid"), record.get("pid_start")) == "stale":
+        return 0
+    return heavy_queue.budget(record.get("run_seconds"))
+
+
 def try_slot(base, lease):
     holders = []
     with ExitStack() as legacy:
@@ -194,7 +208,7 @@ def try_slot(base, lease):
 
 @contextmanager
 def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executable,
-                 strict_load=True, strict_slot=True):
+                 strict_load=True, strict_slot=True, plan=None):
     # Retain the call signature for existing helpers; neither flag relaxes admission.
     base = lock_base()
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -202,15 +216,37 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
     fd = index = record = None
     previous_owner = None
     with ExitStack() as lease:
-        with heavy_queue.waiting(base.with_name(base.name + ".queue"), poll_seconds, deadline) as queue:
-            while True:
-                wait_for_memory(min_free_gb, poll_seconds, deadline)
+        if plan:
+            plan.holders = lambda: [slot_budget(base, i) for i in range(slot_count())]
+        with heavy_queue.waiting(base.with_name(base.name + ".queue"), poll_seconds, deadline, plan) as queue:
+            initial = None
+            if plan:
+                deadline = plan.joined(queue, deadline)
                 if max_load is not None:
                     try:
-                        wait_for_load(max_load, poll_seconds, deadline)
+                        averages = os.getloadavg()
                     except OSError as error:
                         raise ValueError(f"load unavailable; refusing START: {error}") from error
+                    if max_load < min(averages):
+                        notice(f"WARNING max-load={max_load:g} below lowest 1/5/15-minute load={min(averages):g}")
+                    if min_free_gb == 0:
+                        initial = averages[0]
+            while True:
+                reason = "memory"
+                try:
                     wait_for_memory(min_free_gb, poll_seconds, deadline)
+                    if max_load is not None:
+                        reason = "load"
+                        wait_for_load(max_load, poll_seconds, deadline, True, initial)
+                        initial = None
+                        reason = "memory"
+                        wait_for_memory(min_free_gb, poll_seconds, deadline)
+                except OSError as error:
+                    raise ValueError(f"load unavailable; refusing START: {error}") from error
+                except ValueError as error:
+                    if plan and time.monotonic() >= deadline:
+                        raise ValueError(f"{error} {plan.expiry(queue, reason)}") from error
+                    raise
 
                 summary = "waiting for the FIFO guard"
                 with queue.locked(deadline=deadline) as locked:
@@ -226,13 +262,16 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                                     previous_owner = holder_status(fd)
                                 record = {"pid": queue.pid, "pid_start": queue.pid_start, "slot": index,
                                           "state": "running", "started": time.time(), "executable": executable}
+                                if plan:
+                                    record["run_seconds"] = plan.run
                                 write_record(fd, record)
                                 queue.leave()
                                 break
 
                 now = time.monotonic()
                 if now >= deadline:
-                    raise ValueError(f"slot wait timed out; refusing START ({summary})")
+                    context = plan.expiry(queue, "slot") if plan else ""
+                    raise ValueError(f"slot wait timed out; refusing START ({summary}) {context}")
                 if now >= next_notice:
                     notice(f"WAIT {summary}")
                     next_notice = now + 30
@@ -857,7 +896,7 @@ os.read(control, 1)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", str(DEFAULT_MAX_WAIT_SECONDS)), ("min-free-gb", "MIN_FREE_GB", "6")):
+    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", None), ("min-free-gb", "MIN_FREE_GB", "6")):
         parser.add_argument("--" + flag, type=float, default=os.environ.get("GOLEMS_HEAVY_" + env, default))
     for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
@@ -869,6 +908,9 @@ def main(argv=None):
     parser.add_argument("--lane", default="heavy-suite")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
+    explicit_wait = args.max_wait_seconds
+    if args.max_wait_seconds is None:
+        args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if args.ignore_pids is not None and (args.release_dead is None or
                                          not re.fullmatch(r"[0-9]{1,10}(,[0-9]{1,10})*", args.ignore_pids)):
@@ -920,20 +962,21 @@ def main(argv=None):
             notice("unverified nested admission; refusing START")
             return 75
         return run()
+    plan = heavy_queue.WaitPlan(args.timeout_seconds + args.kill_grace_seconds,
+                                DEFAULT_MAX_WAIT_SECONDS, explicit_wait, notice)
     deadline = time.monotonic() + args.max_wait_seconds
     if args.lane_slots:
         import heavy_lane
         if args.limit_gb is None:
             notice("lane admission requires a memory watchdog")
             return 75
-        return heavy_lane.run(args.lane, command, args.poll_seconds, deadline, run, notice)
+        return heavy_lane.run(args.lane, command, args.poll_seconds, deadline, run, notice, plan)
     try:
         with ExitStack() as lease:
             try:
-                notice(f"QUEUED pid={os.getpid()} max_wait={args.max_wait_seconds:g}")
                 fd, index, record = lease.enter_context(acquire_slot(
                     args.poll_seconds, deadline, args.min_free_gb, args.max_load,
-                    executable=Path(command[0]).name))
+                    executable=Path(command[0]).name, plan=plan))
             except OSError as error:
                 raise ValueError(f"lock unavailable; refusing START: {error}") from error
             hold = SlotHold(index)
