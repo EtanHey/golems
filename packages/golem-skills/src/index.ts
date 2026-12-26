@@ -346,7 +346,8 @@ async function main() {
     process.exit(1);
   }
 
-  switch (opts.namespace) {
+  const command = opts.namespace === "wizard" && opts.update ? "update" : opts.namespace;
+  switch (command) {
     case "skills":
       await handleSkills(opts);
       break;
@@ -382,10 +383,7 @@ async function main() {
       }
       break;
     case "wizard":
-      if (opts.update) {
-        // `wizard --update` is an alias for `update`
-        await cmdUpdate(opts);
-      } else if (opts.help) {
+      if (opts.help) {
         console.log(
           "golems-cli wizard — Interactive setup wizard\n\n" +
             "Detects installed AI CLIs, configures workspace, and installs skills.\n\n" +

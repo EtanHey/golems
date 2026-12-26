@@ -236,6 +236,19 @@ describe("runUpdate — dry-run mode", () => {
     expect(stdout).toContain("dry");
   });
 
+  test("wizard update help leaves a pending migration untouched", async () => {
+    const path = join(tmpHome, ".golems", "config.json");
+    await writeFile(path, "{}");
+    for (const flag of ["--help", "-h"]) {
+      const proc = Bun.spawnSync([...testBun, CLI, "wizard", "--update", flag], {
+        env: { HOME: tmpHome, PATH: process.env.PATH },
+      });
+      expect(proc.exitCode).toBe(0);
+      expect(await readFile(path, "utf8")).toBe("{}");
+      expect(proc.stdout.toString()).toContain("Usage: golems-cli update");
+    }
+  });
+
   test("update with no config prints error", async () => {
     // No config file — should tell user to run wizard first
     const noConfigHome = await mkdtemp(join(tmpdir(), "update-noconfig-"));
