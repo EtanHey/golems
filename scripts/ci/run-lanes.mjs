@@ -34,11 +34,13 @@ export function checkManifest({ units, timeoutSeconds, ownHome }) {
 
 // Bats can leave helpers holding the output pipes open. Each file owns
 // a process group so stopping one cannot kill the other worker.
-function stopGroup(pid) {
+export function stopGroup(pid) {
   try {
     process.kill(-pid, 'SIGKILL');
   } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
+    // macOS answers EPERM, not success, when the group's last process has
+    // ended and is still waiting to be collected.
+    if (error.code !== 'ESRCH' && !(error.code === 'EPERM' && process.platform === 'darwin')) throw error;
   }
 }
 

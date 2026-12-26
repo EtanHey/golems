@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { availableParallelism, tmpdir } from 'node:os';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -160,4 +160,14 @@ test('check validates metadata and file references without executing', () => {
     { ...good, name: 'x', quiet: 'deadline', alone: 'shared' },
     { ...good, name: 'x', command: ['node', 'missing.test.mjs'] }])
     assert.equal(run([good, extra], ['--check']).status, 1);
+});
+
+test('stopping a group whose process has ended but is not collected yet is no error', async () => {
+  const { stopGroup } = await import('../ci/run-lanes.mjs');
+  const child = spawn(process.execPath, ['-e', ''], { detached: true, stdio: 'ignore' });
+  const exited = new Promise(resolve => child.on('exit', resolve));
+  // Node collects a child only between turns, so it stays uncollected here.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000);
+  assert.doesNotThrow(() => stopGroup(child.pid));
+  await exited;
 });
