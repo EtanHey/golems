@@ -1,6 +1,6 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
 from contextlib import suppress
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import io
@@ -495,6 +495,40 @@ def primary_withhold_reason(deadline, home):
         return 'primary withheld: probe unverifiable'
 
 
+def set_quiet(value, why, lane):
+    if sys.platform != 'darwin':
+        raise ValueError('quiet windows require an M1 or M4 Mac')
+    path = Path.home() / f'.{watchdog.lane_host()}-heavy.quiet'
+    if value is None:
+        path.unlink(missing_ok=True)
+        return 'quiet window ended'
+    now = datetime.now(timezone.utc)
+    if re.fullmatch(r'[0-9]{1,3}', value):
+        end = now + timedelta(minutes=int(value))
+    elif re.fullmatch(r'[0-9]{2}:[0-9]{2}', value):
+        hour, minute = map(int, value.split(':'))
+        local = now.astimezone().replace(tzinfo=None, hour=hour, minute=minute, second=0, microsecond=0)
+        if local.astimezone(timezone.utc) <= now:
+            local += timedelta(days=1)
+        end = local.astimezone(timezone.utc)
+    else:
+        raise ValueError('expected local HH:MM or minutes')
+    if not now < end <= now + timedelta(hours=4):
+        raise ValueError('quiet window must end within the next 4 hours')
+    who = lane if lane != 'heavy-suite' else os.getenv('GOLEMS_HEAVY_WORKER') or 'heavy-run'
+    data = json.dumps({'from': now.isoformat(), 'until': end.isoformat(), 'who': who, 'why': why})
+    if not why.strip() or not who.strip() or len(data) > 4096:
+        raise ValueError('provide a short lane and reason')
+    temp = path.with_suffix(f'.{uuid.uuid4().hex}')
+    try:
+        with temp.open('x') as stream:
+            stream.write(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return f'quiet until {end.astimezone():%H:%M} for {who}: {why}'
+
+
 class LaneSlot:
     def __init__(self, lane, command, notice):
         self.lane, self.command, self.notice = lane, command, notice
@@ -506,6 +540,11 @@ class LaneSlot:
         self.pid_start = None
         self.host = watchdog.lane_host()
         self.log = Path.home() / f'.{self.host}-heavy.log'
+        self.quiet_warning = self.swap_sample = self.failed_since = None
+        self.retry_at = 0
+        self.failure = None
+        self.fail_open = False
+        self.pressure_detail = 'pressure gate did not open'
 
     def log_event(self, event):
         line = f'{self.lane} {event} {time.strftime("%H:%M")} pid={os.getpid()} slot={self.path.name}'
@@ -525,7 +564,7 @@ class LaneSlot:
         primary = paths[0]
         gate = home/'.local/bin/m4-heavy-gate'
         next_notice = 0
-        if self.host != 'm4' or not gate.exists():
+        if not (self.host == 'm1' and sys.platform == 'darwin') and (self.host != 'm4' or not gate.exists()):
             self.log_message(f'{self.lane} pressure gate missing on this host; relying on lane slot alone {time.strftime("%H:%M")} pid={os.getpid()} host={self.host}')
         if self.plan:
             self.plan.holders = lambda: [slot_budget(path) for path in paths]
@@ -566,9 +605,15 @@ class LaneSlot:
                                         if withheld is not None:
                                             self.release()
                                             break
+                                    # The gate or primary probe may have taken seconds.
+                                    quiet = self.quiet_reason()
+                                    if quiet:
+                                        self.release()
+                                        reason, detail = 'load', quiet
+                                        break
                                     queue.leave()
                                     break
-                                if self.path is None:  # In full on every look: the last one goes into the time-out line.
+                                if self.path is None and reason == 'slot':
                                     holders = [f'{path.name}: {holder_status(path)}' for path in paths]
                                     detail = '; '.join([withheld, *holders] if withheld else holders)
                     # A slow inbox must not hold the queue lock that every waiter needs.
@@ -577,7 +622,7 @@ class LaneSlot:
                         self.log_event('took')
                         return self.path.name
                 else:
-                    detail = 'pressure gate did not open'
+                    detail = self.pressure_detail
                     reason = 'load'
                 now = time.monotonic()
                 if now >= next_notice:
@@ -586,7 +631,10 @@ class LaneSlot:
                 if now >= deadline:
                     context = self.plan.expiry(queue, reason) if self.plan else ''
                     raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context}')
-                time.sleep(min(poll, deadline-now))
+                delay = min(poll, deadline-now)
+                if now < self.retry_at:
+                    delay = min(delay, self.retry_at-now)
+                time.sleep(delay)
 
     def sweep(self, paths, state):
         """Under the queue lock: return the (path, owner) alarms due for delivery."""
@@ -627,7 +675,89 @@ class LaneSlot:
             except Exception as error:
                 self.notice(f'WARNING dead-slot alarm unavailable for {path.name}: {error}')
 
+    def quiet_reason(self):
+        if sys.platform != 'darwin' or self.host not in ('m1', 'm4'):
+            return None
+        try:
+            data = json.loads(regular_read(None, Path.home()/f'.{self.host}-heavy.quiet', 4096))
+            start, end = (datetime.fromisoformat(data[key].replace('Z', '+00:00')) for key in ('from', 'until'))
+            who, why = (' '.join(data[key].split()) for key in ('who', 'why'))
+            if not who or not why or start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0) or end <= start:
+                raise ValueError('invalid fields')
+            now = datetime.now(timezone.utc)
+            if end - start > timedelta(hours=4):
+                warning = 'longer than 4 hours'
+            elif end <= now:
+                warning = 'expired'
+            elif start <= now:
+                return f'quiet until {end.astimezone():%H:%M} for {who}: {why}'
+            else:
+                return None
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            warning = 'unreadable or invalid'
+        if warning != self.quiet_warning:
+            self.notice(f'ignoring quiet window: {warning}')
+            self.quiet_warning = warning
+
+    def m1_ok(self, deadline):
+        def read(*command):
+            return subprocess.check_output(list(command), text=True, timeout=max(.001, min(5, deadline-time.monotonic())))
+
+        def sample():
+            match = re.search(r'^Swapouts:\s*([0-9]+)\.?\s*$', read('/usr/bin/vm_stat'), re.M)
+            if not match:
+                raise ValueError('missing Swapouts in vm_stat')
+            return time.monotonic(), int(match[1])
+
+        if time.monotonic() < self.retry_at:
+            self.pressure_detail = self.failure
+            return self.fail_open
+        try:
+            if self.swap_sample is None:
+                self.swap_sample = sample()
+                time.sleep(min(2, max(0, deadline-time.monotonic())))
+            before, pages = self.swap_sample
+            self.swap_sample = after, current = sample()
+            elapsed, delta = after-before, current-pages
+            level = int(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'))
+            load = os.getloadavg()[0]
+            if delta < 0 or elapsed <= 0 or not 0 <= load < float('inf'):
+                raise ValueError('invalid swap interval or load')
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            now = time.monotonic()
+            if self.failed_since is None:
+                self.failed_since = now
+            self.failure = self.pressure_detail = f'reading failed: {error}'
+            self.retry_at = now+60
+            if not self.fail_open and now-self.failed_since >= 600:
+                self.fail_open = True
+                self.notice(f'WARNING {self.pressure_detail} for 10 minutes, relying on slot alone')
+            return self.fail_open
+        self.failed_since = None
+        self.fail_open = False
+        if level != 1:
+            self.pressure_detail = f'memory pressure level {level} (1 = normal)'
+        elif load >= 20:
+            self.pressure_detail = f'load {load:.1f} (limit 20)'
+        elif delta*30 >= 1000*elapsed:
+            self.pressure_detail = f'{delta} swapouts in {elapsed:.1f}s (limit 1000 per 30s)'
+        else:
+            if time.monotonic() >= deadline:
+                self.pressure_detail = 'wait expired during pressure reading'
+                return False
+            return True
+        return False
+
     def pressure_ok(self, gate, deadline):
+        quiet = self.quiet_reason()
+        if quiet:
+            self.pressure_detail = quiet
+            return False
+        if self.host == 'm1' and sys.platform == 'darwin':
+            return self.m1_ok(deadline)
+        self.pressure_detail = 'pressure gate did not open'
         if self.host != 'm4' or not gate.exists():
             return True
         try:
