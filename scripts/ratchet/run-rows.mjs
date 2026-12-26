@@ -17,6 +17,11 @@ import { CANNOT_RUN, median, parseRows, perfRepeats, validDiskMeasurement, valid
 
 const DEFAULT_TIMEOUT_S = 900;
 
+// Only this exact pair shares results. A retry, a failed full run or a changed
+// command must run the subset normally. Collection still fails for no matches.
+const writes = "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py";
+const subset = writes + ' -k "test_temporary_home_path or test_executed_reads_stay_refused"';
+
 function runCommand(row, cwd, log, env) {
   const started = Date.now();
   const run = spawnSync("bash", ["-c", row.command], {
@@ -53,6 +58,7 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
   const selected = selectRows(rows, runner);
   const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
   const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
+  let passedWrites;
   for (const row of selected) {
     if (isPythonRow(row) && !resolved.python) {
       results[row.id] = { cannot_run: resolved.cannot_run, detail: resolved.detail };
@@ -65,7 +71,18 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
       if (measured) results[row.id] = measured;
       continue;
     }
-    const { run, code } = runCommand(row, cwd, log, env);
+    const full = row.id === "secret-read-literal-data" && row.direction === "pass" && row.command === writes;
+    if (passedWrites && row.id === "secret-read-temp-home" && row.direction === "pass" && row.command === subset) {
+      const probe = runCommand({ ...row, command: subset + " --collect-only" }, cwd, () => {}, env);
+      const ids = String(probe.run.stdout).split("\n").filter(line => line.includes("test_data_writes.py::"));
+      if (probe.run.status === 0 && ids.length && ids.every(id => passedWrites.has("PASSED " + id))) {
+        log(`ratchet row ${row.id}: ${ids.length} cases passed in secret-read-literal-data`, probe.run);
+        results[row.id] = { value: true, detail: "exit 0" };
+        continue;
+      }
+    }
+    const { run, code } = runCommand(full ? { ...row, command: writes + " -rp" } : row, cwd, log, env);
+    if (full && run.status === 0) passedWrites = new Set(run.stdout.split("\n"));
     if (["disk-free-floor", "ratchet-runs-size"].includes(row.id) && row.report_only) {
       try {
         const measurement = JSON.parse(String(run.stdout ?? "").trim().split("\n").pop());

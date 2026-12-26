@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -23,6 +23,28 @@ function dir() {
 const row = (id, command, extra = {}) => ({ id, metric: id, kind: "unit", runner: "ci", direction: "pass", ceiling: true, command, ...extra });
 
 describe("runRows", () => {
+  test("overlapping write rows run each case once and require a nonempty subset", () => {
+    const cwd = dir();
+    const rows = JSON.parse(readFileSync(resolve(import.meta.dir, "../ratchet/rows.json")));
+    const pair = rows.rows.filter(r => ["secret-read-literal-data", "secret-read-temp-home"].includes(r.id));
+    const tests = join(cwd, "skills/golem-powers/secret-read-guard/tests");
+    mkdirSync(tests, { recursive: true });
+    const file = join(tests, "test_data_writes.py");
+    const cases = ["test_literal", "test_temporary_home_path", "test_executed_reads_stay_refused"];
+    const record = name => `def ${name}():\n    with open("calls", "a") as log: print("${name}", file=log)\n`;
+    const measure = selected => runRows({ rows: { schema: 1, rows: selected }, head: HEAD, cwd,
+      python: { python: "python3", shim: cwd } }).results;
+    writeFileSync(file, cases.map(record).join(""));
+    const results = measure(pair);
+    expect(Object.values(results).map(r => r.value)).toEqual([true, true]);
+    expect(readFileSync(join(cwd, "calls"), "utf8").trim().split("\n").sort()).toEqual([...cases].sort());
+    writeFileSync(file, record(cases[0]));
+    expect(measure(pair)[pair[1].id].value).toBe(false);
+    writeFileSync(file, record(cases[0]) + record(cases[1]) + "    assert False\n");
+    expect(Object.values(measure(pair)).map(r => r.value)).toEqual([false, false]);
+    expect(measure(pair.slice(1))[pair[1].id].value).toBe(false);
+  }, 60_000);
+
   test("a pass row is true on exit 0 and false on any other exit", () => {
     const out = runRows({ rows: { schema: 1, rows: [row("ok", "true"), row("bad", "exit 3")] }, head: HEAD, cwd: dir() });
     expect(out.head_sha).toBe(HEAD);
