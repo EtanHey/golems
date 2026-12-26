@@ -1205,6 +1205,30 @@ class CodexT3Tool(Base):
         # One past it, still a complete event up to the read's cut, junk only after: refused on length.
         self.assertDenied(self.t3(None, raw=event + ' ' * (limit + 1 - len(event)) + 'junk'), "couldn't run")
 
+    def test_static_single_pr_lookup_budget(self):
+        from io import StringIO
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('merge_gate_budget', HOOK)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        event = {'tool_name': self.TOOL, 'tool_input': dict(T3_PIN, number=6), 'cwd': str(self.fx.work)}
+        repo = T3_PIN['repository']
+        pr = dict(number=6, url=f'https://github.com/{repo}/pull/6', baseRefName='side', headRefOid=HEAD)
+        for elapsed, code in ((2.6, 0), (4.6, 2)):
+            with self.subTest(elapsed=elapsed), patch.object(gate, 'time') as clock, \
+                    patch.object(gate.subprocess, 'run') as run, patch.object(sys, 'stdin', StringIO(json.dumps(event))), \
+                    patch.object(sys, 'stdout', StringIO()) as output:
+                clock.monotonic.side_effect = lambda: elapsed if run.called else 0
+                run.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(pr)),
+                                   subprocess.CompletedProcess([], 0, 'main')]
+                self.assertEqual(gate.main(['--static']), code, output.getvalue())
+                if code:
+                    self.assertEqual(run.call_count, 1)
+                    self.assertIn('before starting the lookup', output.getvalue())
+                else:
+                    self.assertEqual(run.call_args.args[0][1], 'api')
+                    self.assertAlmostEqual(run.call_args.kwargs['timeout'], gate.STATIC_LOOKUP_SECONDS)
+
     def test_no_side_branch_pass_without_githubs_default_branch(self):
         """Codex T3 only: a base counts as a side branch only when the default branch was really read."""
         self.fx.state['default']['EtanHey/golems'] = 'trunk'
