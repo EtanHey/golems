@@ -159,7 +159,8 @@ test('client installer adds env-scrub to an existing policy and refuses an expli
   const installed = run(f, '--apply');
   expect(installed.status, installed.out).toBe(0);
   const parsed = Bun.TOML.parse(readFileSync(config, 'utf8'));
-  expect(parsed).toEqual({ model: 'synthetic', shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
+  const target = JSON.parse(readFileSync(path.join(f.source, 'standards/model-roles.json'))).roles['codex.implement'].model;
+  expect(parsed).toEqual({ model: target, shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
   const overridden = original + 'ignore_default_excludes = true\n';
   writeFileSync(config, overridden);
   const status = run(f, '--status');
