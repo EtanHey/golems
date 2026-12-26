@@ -139,7 +139,15 @@ for (const vendor of ['Homebrew', 'Oracle Corporation', 'Eclipse Adoptium', 'Azu
   }
 }
 for (const [name, file, content, violation] of cases) {
-  test(name, () => {
+  test(name, () => checkCase(file, content, violation));
+}
+test('location on later added line', () => {
+  checkCase('docs/example file.txt', `first\nsecond\nhost ${ip(8, 8, 8, 8)}`, 'push-ipv4', 3);
+});
+test('location on first line', () => {
+  checkCase('example.txt', `host ${ip(8, 8, 8, 8)}\nend`, 'push-ipv4', 1);
+});
+function checkCase(file, content, violation, lineNumber) {
     const root = mkdtempSync(join(tmpdir(), 'boundary-ipv4-'));
     const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => {
@@ -163,6 +171,9 @@ for (const [name, file, content, violation] of cases) {
       assert.equal(result.status, violation ? 1 : 0, result.stderr);
       assert.ok(result.stderr.includes(violation ? `publication violation (${violation}); content withheld` : 'PASS'), result.stderr);
       assert.ok(!result.stderr.includes(content), 'diagnostic must withhold content');
+      if (lineNumber) {
+        assert.ok(result.stderr.includes(`at ${file}:${lineNumber}`), result.stderr);
+        assert.ok(!result.stderr.includes(ip(8, 8, 8, 8)), 'diagnostic must withhold the match');
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
-  });
 }
