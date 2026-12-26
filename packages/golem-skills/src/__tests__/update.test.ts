@@ -1,3 +1,4 @@
+import { CLI, run } from "./run-cli";
 import { testBun } from "@golems/shared/test-bun";
 import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout } from "bun:test";
 import { join } from "node:path";
@@ -13,19 +14,6 @@ import { tmpdir } from "node:os";
 
 // These tests spawn node/bun; a cold CI runner can exceed bun's 5s default.
 setDefaultTimeout(15_000);
-
-const CLI = join(import.meta.dir, "..", "index.ts");
-
-async function run(...args: string[]) {
-  const proc = Bun.spawn([...testBun, CLI, ...args], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-  return { stdout, stderr, exitCode };
-}
 
 // --- CLI Routing Tests ---
 
@@ -61,7 +49,7 @@ describe("golems-cli update — routing", () => {
       const proc = Bun.spawn([...testBun, CLI, "wizard", "--update", "--dry-run"], {
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
+        env: { PATH: process.env.PATH, HOME: tmpHome },
       });
       const stdout = await new Response(proc.stdout).text();
       await proc.exited;
@@ -223,7 +211,7 @@ describe("runUpdate — dry-run mode", () => {
     const proc = Bun.spawn([...testBun, CLI, "update", "--dry-run"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: tmpHome },
+      env: { PATH: process.env.PATH, HOME: tmpHome },
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;
@@ -256,7 +244,7 @@ describe("runUpdate — dry-run mode", () => {
       const proc = Bun.spawn([...testBun, CLI, "update"], {
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, HOME: noConfigHome },
+        env: { PATH: process.env.PATH, HOME: noConfigHome },
       });
       const stderr = await new Response(proc.stderr).text();
       const stdout = await new Response(proc.stdout).text();
@@ -281,7 +269,7 @@ describe("runUpdate — dry-run mode", () => {
     const proc = Bun.spawn([...testBun, CLI, "update", "--dry-run", "--verbose"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: tmpHome },
+      env: { PATH: process.env.PATH, HOME: tmpHome },
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;
@@ -301,7 +289,7 @@ describe("runUpdate — dry-run mode", () => {
     const proc = Bun.spawn([...testBun, CLI, "update", "--dry-run"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: tmpHome },
+      env: { PATH: process.env.PATH, HOME: tmpHome },
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;
