@@ -5,6 +5,7 @@
     "hook_event_name": "PreToolUse",
     "tool_name": "Agent",
     "tool_input": {
+      "model": "sonnet",
       "prompt": "seat model absent"
     }
   }

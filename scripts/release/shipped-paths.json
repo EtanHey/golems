@@ -32,6 +32,8 @@
     "scripts/vercel-budget.mjs",
     "standards/model-roles.json",
     "standards/model-roles.schema.json",
+    "standards/thread-groups.json",
+    "standards/evidence/t3-catalogs-2026-12-22.json",
     ".bun-version",
     "LICENSE",
     "scripts/install-receipt.mjs",

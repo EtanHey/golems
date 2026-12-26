@@ -22,6 +22,7 @@ import stat
 import time
 from collections import defaultdict, deque
 
+import skill_bulk
 from plain_python import plain_python
 from python_division import division_offsets, documentation_text
 from secret_paths import canon as _canon
@@ -1725,6 +1726,7 @@ def judge(ctx, command, cwds, depth=0):
         # Word splitting follows IFS; once the command names it anywhere
         # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
+        skill_bulk.reset(ctx)
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     outer_docs, ctx.heredocs = ctx.heredocs, defaultdict(deque)
     try:
@@ -1810,9 +1812,12 @@ def _judge_tokens(ctx, tokens, cwds, depth):
             return reason, cwds
     codes = []
     previous_documents = []
+    if depth == 0 and skill_bulk.compound_output(ctx, tokens):
+        ctx.skill_unsure = True
     for index, (segment, op) in enumerate(pairs):
         documents = []
         piped = op == "|" or (index > 0 and pairs[index - 1][1] == "|")
+        ctx.skill_piped = op in ("|", "|&")
         reason, cwds, inline = _judge_segment(ctx, segment, cwds, depth,
                                               captured_documents=documents, piped=piped)
         if inline:
@@ -2328,6 +2333,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
                             depth == 0 and cmd == "rg" and _PLAIN_RG_SEARCH.fullmatch(ctx.raw)
                             and _plain_search_is_clear(ctx, path)):
                         return REASON_SEARCH.format(path=path), cwds, False
+        skill_bulk.note(ctx, cmd, args, files, lambda word: resolve(ctx, word, cwds), redirects, depth)
         return None, cwds, False
     # Unknown command or interpreter: refuse only a resolved secret operand.
     for word in args:
