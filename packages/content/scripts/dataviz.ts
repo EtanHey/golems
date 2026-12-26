@@ -11,9 +11,7 @@ import { parseArgs } from "util";
 import { fetchBrainData } from "../src/dataviz/fetchers/brain";
 import { renderLineChart } from "../src/dataviz/charts/line";
 import { renderStatCards } from "../src/dataviz/charts/stat-card";
-import { renderLinkedInCard } from "../src/dataviz/templates/linkedin-card";
-import { renderInstagramSquare } from "../src/dataviz/templates/instagram-square";
-import { renderStoryFormat } from "../src/dataviz/templates/story-format";
+import { getTemplate } from "../src/dataviz/templates";
 import { renderSvgToPng } from "../src/dataviz/renderer";
 import { DEFAULT_THEME } from "../src/dataviz/charts/types";
 import { mkdir } from "fs/promises";
@@ -49,7 +47,12 @@ Options:
 }
 
 const type = positionals[0];
-const format = (values.format ?? "linkedin") as "linkedin" | "instagram" | "story";
+const format = values.format ?? "linkedin";
+const template = getTemplate(format);
+if (!template) {
+  console.error(`Unknown format: ${format}`);
+  process.exit(1);
+}
 const outputDir = values["output-dir"] as string;
 const svgOnly = values["svg-only"] as boolean;
 
@@ -94,14 +97,11 @@ function wrapInTemplate(title: string, dateRange: string, chartSvg: string, stat
     dateRange,
   };
 
-  switch (format) {
-    case "instagram":
-      return renderInstagramSquare(common);
-    case "story":
-      return renderStoryFormat({ ...common, heroValue: title.split(" ")[0] });
-    default:
-      return renderLinkedInCard({ ...common, subtitle: dateRange });
-  }
+  return template!({
+    ...common,
+    ...(format === "story" && { heroValue: title.split(" ")[0] }),
+    ...(format === "linkedin" && { subtitle: dateRange }),
+  });
 }
 
 async function saveSvg(svg: string, name: string): Promise<string> {
