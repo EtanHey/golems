@@ -142,6 +142,22 @@ def test_other_reads_pass(world, host, case):
     assert decision == "allow", (case, reason, proc.stderr)
 
 
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_successful_cd_counts_only_the_printed_skill(world, host):
+    repo = world["home"] / "repo"
+    (repo / "child").mkdir()
+    for folder in (repo, repo / "child"):
+        (folder / "SKILL.md").write_text(LINE * 200)
+    command = "cd child && cat SKILL.md"
+    decision, reason, _ = decide(world, "cd child & cat SKILL.md child/SKILL.md", host)
+    assert decision == "deny" and "whole SKILL.md files" in reason
+    for extra in (" ../SKILL.md", " " + B, "; cat " + B):
+        decision, reason, _ = decide(world, command + extra, host)
+        assert decision == "deny" and "whole SKILL.md files" in reason
+    decision, reason, proc = decide(world, command, host)
+    assert proc.returncode == 0 and decision == "allow", (reason, proc.stderr)
+
+
 def test_refusal_is_filed_under_its_own_rule(world):
     decide(world, f"cat {A} {B}", "claude")
     entries = [json.loads(line) for line in world["ledger"].read_text().splitlines()]
