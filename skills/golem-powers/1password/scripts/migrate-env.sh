@@ -203,7 +203,7 @@ else
 fi
 
 # Process .env file
-while IFS= read -r line || [[ -n "$line" ]]; do
+while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
     # Skip empty lines and comments
     if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
         if ! $DRY_RUN && [[ -n "$line" ]]; then
@@ -249,7 +249,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
             # Check if item exists
             if op item get "$item_title" --vault "$VAULT" &>/dev/null 2>&1; then
                 echo -e "${YELLOW}EXISTS:${NC} $item_title"
-                read -p "  Overwrite? (y/N): " confirm
+                read -r -p "  Overwrite? (y/N): " confirm || confirm=""
                 if [[ "$confirm" =~ ^[Yy]$ ]]; then
                     if op item edit "$item_title" --vault "$VAULT" "password=$value" &>/dev/null; then
                         echo -e "  ${GREEN}Updated${NC}"
@@ -277,7 +277,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
             echo "${key}=${op_ref}" >> "$TEMPLATE_FILE"
         fi
     fi
-done < "$ENV_FILE"
+done 3< "$ENV_FILE"
 
 echo ""
 echo "───────────────────────────────────────────────────────"

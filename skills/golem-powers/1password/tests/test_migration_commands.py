@@ -19,7 +19,12 @@ OP_STUB = """#!/bin/bash
 printf '%s\\n' "$@" >> "$STUB_LOG"
 printf -- '--end--\\n' >> "$STUB_LOG"
 case "$1" in
-  item) [ "$2" = get ] && exit 1; exit 0 ;;
+  item)
+    if [ "$2" = get ]; then
+      [ "$3" = "$EXISTING" ] && exit 0
+      exit 1
+    fi
+    exit 0 ;;
   inject)
     [ -n "$INJECT_FAILS" ] && exit 1
     while [ $# -gt 0 ]; do
@@ -126,3 +131,25 @@ def test_op_commands_have_no_angle_placeholder_and_never_source_a_resolved_file(
             continue
         assert not re.search(r"<[a-z]+>", block), block
         assert not re.search(r"(^|[;(&\s])(source|\.)\s+[\"'~$/]", block), block
+
+
+@pytest.mark.parametrize("answer", ["y\n", "n\n", ""])
+def test_confirmation_never_consumes_assignments(world, answer):
+    tmp, env = world
+    env["EXISTING"] = "demo/misc/FIRST"
+    (tmp / "settings").write_text("FIRST=one\nSECOND=two")
+    result = subprocess.run(["bash", str(SCRIPT), "settings", "--project", "demo"],
+                            cwd=tmp, env=env, input=answer, capture_output=True, text=True)
+    assert result.returncode == 0
+    assert [row.split("=")[0] for row in (tmp / "settings.template").read_text().splitlines()] == ["FIRST", "SECOND"]
+    assert any(call[:2] == ["item", "edit"] for call in op_calls(env)) == (answer == "y\n")
+
+
+def test_last_existing_item_defaults_to_no_at_eof(world):
+    tmp, env = world
+    env["EXISTING"] = "demo/misc/LAST"
+    (tmp / "settings").write_text("LAST=one\n")
+    result = run(["bash", str(SCRIPT), "settings", "--project", "demo"], tmp, env)
+    assert result.returncode == 0
+    assert "Skipped" in result.stdout
+    assert (tmp / "settings.template").read_text().startswith("LAST=op://")
