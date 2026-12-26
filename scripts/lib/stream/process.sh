@@ -44,6 +44,8 @@ stalker_watch_file_growth() {
     [[ "$kill_after" =~ ^[0-9]+$ ]] || return 2
 
     local last_mtime now last_growth current_mtime
+    # Cache in the polling shell before the timestamp subshells inherit it.
+    portable_stat_dialect >/dev/null
     last_mtime=$(stalker_file_mtime "$file") || return 1
     last_growth=$(date +%s)
 
