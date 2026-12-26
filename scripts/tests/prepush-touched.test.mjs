@@ -12,7 +12,7 @@ function fixture(t, paths, options = {}) {
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of ['scripts/ci', 'scripts/tests', '.github/workflows', 'bin', 'skills/golem-powers/example/tests', 'packages/demo/src/__tests__'])
     mkdirSync(join(root, dir), { recursive: true });
-  for (const name of ['prepush-touched.sh', 'prepush-touched.mjs', 'run-bats-suites.mjs'])
+  for (const name of ['prepush-touched.sh', 'prepush-touched.mjs', 'run-bats-suites.mjs', 'run-lanes.mjs'])
     cpSync(join(source, 'scripts/ci', name), join(root, 'scripts/ci', name));
   writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ run: ['test-example.bats'], skip: {} }));
   writeFileSync(join(root, 'scripts/tests/test-example.bats'), '# scripts/example.sh skills/golem-powers/example/');
