@@ -773,7 +773,7 @@ _golem_launch_codex() {
       fi
       "${_golem_agent_prefix[@]}" codex "${codex_config_args[@]}" "${codex_args[@]}" "$launch_prompt"
     else
-      "${_golem_agent_prefix[@]}" codex "${codex_config_args[@]}" "${codex_args[@]}"
+      "${_golem_agent_prefix[@]}" codex "${codex_config_args[@]}" "${codex_args[@]}" ${positional_prompt:+"$positional_prompt"}
     fi
     codex_exit=$?
   fi

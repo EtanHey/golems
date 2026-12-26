@@ -1,6 +1,7 @@
 {
   "run": [
     "test-repogolem-dispatch.bats",
+    "test-repogolem-prompts.bats",
     "test-worktree-gc-notice.bats",
     "test-post-stream-tail-gate.bats",
     "test-agy-mcp-sync.bats",
