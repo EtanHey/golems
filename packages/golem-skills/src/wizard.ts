@@ -1,4 +1,4 @@
-import { writeFile, mkdir, readdir, stat } from "node:fs/promises";
+import { writeFile, mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
@@ -173,15 +173,6 @@ async function isDirectory(path: string): Promise<boolean> {
 // SKILL_CATEGORIES kept as alias for backward compat (tests reference it)
 const SKILL_CATEGORIES: Record<string, string[]> = FALLBACK_SKILL_CATEGORIES;
 
-async function listInstalledSkillNames(): Promise<Set<string>> {
-  try {
-    const entries = await readdir(DEFAULT_COMMANDS_DIR);
-    return new Set(entries);
-  } catch {
-    return new Set();
-  }
-}
-
 async function installSkillsInteractive(): Promise<void> {
   const installChoice = await ask(
     "Install skills?\n  (a)ll — install all skills\n  (r)ecommended — install popular skills\n  (b)rowse — browse by category\n  (s)kip — install later\nChoice [s]: ",
@@ -233,7 +224,7 @@ async function installSkillsInteractive(): Promise<void> {
     installChoice.toLowerCase() === "b" ||
     installChoice.toLowerCase() === "browse"
   ) {
-    const installed = await listInstalledSkillNames();
+    const installed = new Set(await listInstalledSkills());
     const categories = await getSkillCategories();
     console.log("\nAvailable skills by category:\n");
     for (const [category, skills] of Object.entries(categories)) {

@@ -25,7 +25,25 @@ afterEach(async () => {
 
 async function wizard(answers: [string, string][]) {
   const cli = join(import.meta.dir, "..", "index.ts");
-  const proc = Bun.spawn([...testBun, cli, "wizard"], {
+  const catalog = join(home, "catalog.js");
+  await writeFile(catalog, `
+    globalThis.fetch = async (url) => {
+      if (url.includes("/git/trees/")) {
+        const tree = ["coach", "pr-loop", "unslop"].map(name => ({
+          path: name + "/SKILL.md", type: "blob",
+        }));
+        return Response.json({ tree });
+      }
+      if (url.endsWith("/unslop")) {
+        return Response.json([{
+          type: "file", path: "skills/golem-powers/unslop/SKILL.md",
+          download_url: "https://example.test/SKILL.md",
+        }]);
+      }
+      return new Response("# Installed");
+    };
+  `);
+  const proc = Bun.spawn([...testBun, "--preload", catalog, cli, "wizard"], {
     env: { HOME: home, PATH: home + ":/usr/bin:/bin" },
     stdin: "pipe",
     stdout: "pipe",
@@ -57,4 +75,17 @@ test("wizard counts linked skills and recommends their required servers", async 
   ]);
   expect(output).toContain("google-calendar (needed by coach)");
   expect(output).toMatch(/Skills:\s+1 installed/);
+});
+
+test("browse marks only installed skills and refreshes after a selection", async () => {
+  const output = await wizard([
+    ["Where is your workspace root?", home],
+    ["Enter numbers to enable", ""],
+    ["Choice [s]", "b"],
+    ["Enter skill names to install", "unslop"],
+  ]);
+  expect(output).toContain("coach [installed]");
+  expect(output).not.toContain("pr-loop [installed]");
+  expect(output).toContain("unslop: installed");
+  expect(output).toMatch(/Skills:\s+2 installed/);
 });
