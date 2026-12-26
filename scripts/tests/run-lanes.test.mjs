@@ -1,0 +1,112 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { availableParallelism, tmpdir } from 'node:os';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const runner = fileURLToPath(new URL('../ci/run-lanes.mjs', import.meta.url));
+const lanes = Math.min(4, availableParallelism());
+const unit = (name, script) => ({ name, seconds: 2, command: ['sh', '-c', script, name] });
+
+function run(units, args = [], preload = '') {
+  const dir = mkdtempSync(join(tmpdir(), 'lane-test-'));
+  const path = join(dir, 'manifest.json');
+  writeFileSync(path, JSON.stringify({ units, ownHome: true, timeoutSeconds: 30 }));
+  const flags = [];
+  if (preload) {
+    writeFileSync(join(dir, 'clock.mjs'), preload);
+    flags.push('--import', join(dir, 'clock.mjs'));
+  }
+  const result = spawnSync(process.execPath, [...flags, runner, path, ...args], {
+    encoding: 'utf8', timeout: 45000,
+    env: { PATH: process.env.PATH, DIR: dir, COUNT: String(lanes) },
+  });
+  assert.ifError(result.error);
+  return { ...result, dir };
+}
+
+test('longest units meet at a barrier, output stays whole and exclusive work runs last', () => {
+  const script = `
+    cd "$DIR" || exit 1
+    echo "+ $0 $HOME $TMPDIR" >> events
+    echo "start $0"
+    touch "ready-$0"
+    for i in $(seq 1 "$COUNT"); do
+      until test -f "ready-$i"; do sleep 0.05; done
+    done
+    echo "end $0"
+    echo "- $0" >> events
+  `;
+  const units = Array.from({ length: lanes }, (_, i) => unit(String(i + 1), script));
+  units.unshift({ ...unit('short', script), seconds: 1 });
+  for (const name of ['only', 'last']) units.unshift({ ...unit(name, script), alone: 'exclusive' });
+  const r = run(units);
+  assert.equal(r.status, 0, r.stderr);
+  const events = readFileSync(join(r.dir, 'events'), 'utf8').trim().split('\n');
+  const homes = new Set(), temps = new Set(), active = new Set();
+  let peak = 0;
+  for (const [i, event] of events.entries()) {
+    const [action, name, home, temp] = event.split(' ');
+    if (action === '-') { assert.ok(active.delete(name)); continue; }
+    if (['only', 'last'].includes(name)) {
+      assert.ok(i >= (lanes + 1) * 2);
+      assert.equal(active.size, 0);
+    }
+    if (name === 'short') assert.ok(i > lanes);
+    active.add(name);
+    peak = Math.max(peak, active.size);
+    homes.add(home);
+    temps.add(temp);
+    assert.ok(r.stdout.includes(`=== ${name} ===\nstart ${name}\nend ${name}\n`));
+  }
+  assert.equal(peak, lanes);
+  assert.equal(homes.size, units.length);
+  assert.equal(temps.size, units.length);
+  assert.match(r.stdout.trim(), new RegExp('checks: units=' + units.length + ' lanes=' + lanes + ' sum=[0-9]+s elapsed=[0-9]+s$'));
+});
+
+test('all failures reach the summary including a hanging process group', () => {
+  const r = run([unit('bad', 'exit 7'), unit('dead', 'kill -TERM $$'),
+    { ...unit('missing', ''), command: ['no-such-lane-executable'] },
+    unit('hang', 'sleep 60 & wait')], [], `
+      const real = setTimeout;
+      globalThis.setTimeout = (fn, ms) => ms === 30000
+        ? real(fn, 10000) : real(fn, ms);
+    `);
+  assert.equal(r.status, 1);
+  const summary = r.stderr.trim().split('\n').at(-1);
+  for (const name of ['bad', 'dead', 'missing', 'hang']) assert.ok(summary.includes(name), r.stderr);
+  assert.match(r.stderr, /bad: exit 7/);
+  assert.match(r.stderr, /dead: .*SIGTERM/);
+  assert.match(r.stderr, /missing: .*ENOENT/);
+  assert.match(r.stderr, /hang: timed out/);
+});
+
+test('cancellation kills every active group and starts no more units', () => {
+  const units = Array.from({ length: lanes }, (_, i) => unit(String(i + 1), `
+    cd "$DIR" || exit 1
+    touch "ready-$0"
+    if [ "$0" = 1 ]; then
+      for i in $(seq 1 "$COUNT"); do
+        until test -f "ready-$i"; do sleep 0.05; done
+      done
+      kill -TERM "$PPID"
+    fi
+    sleep 60 & wait
+  `));
+  const r = run([...units, unit('later', 'echo unexpected')]);
+  assert.equal(r.status, 1);
+  assert.equal(r.stderr.match(/signal SIGKILL/g)?.length, lanes);
+  assert.match(r.stderr, /later: no result/);
+  assert.doesNotMatch(r.stdout, /unexpected/);
+});
+
+test('check validates metadata and file references without executing', () => {
+  const good = unit('good', 'exit 9');
+  assert.equal(run([good], ['--check']).status, 0);
+  for (const extra of [good, { ...good, name: 'x', alone: 'a\nb' },
+    { ...good, name: 'x', command: ['node', 'missing.test.mjs'] }])
+    assert.equal(run([good, extra], ['--check']).status, 1);
+});
