@@ -1,10 +1,17 @@
-"""A golems fix PR names its defect class: run the real merge-preflight with only `gh` faked."""
+"""A golems fix PR names its defect class, checked through the real merge-preflight.
+
+A fake `gh` answers both PR reads with the same PR and serves one changed-file list. The required policy,
+checks, check classification, codex-hooks and review-head gates are stubbed. The title-edit tests replace
+both PR reads (first and second) with their own answers.
+"""
 from contextlib import redirect_stdout
 import io
 import json
 import os
 from pathlib import Path
 import runpy
+import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -40,7 +47,7 @@ class DefectClass(unittest.TestCase):
         self.env = {'HOME': temp.name, 'PATH': f'{self.dir}:{os.environ["PATH"]}'}
 
     def run_preflight(self, body='', title='Add a thing', branch='feat/thing', number=1802, repo='EtanHey/golems',
-                      author='builder', files=None, changed=None, after_title=None):
+                      author='builder', files=None, changed=None, after_title=None, root=ROOT):
         files = FILES if files is None else files
         pr = dict(headRefOid=HEAD, baseRefOid=BASE, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='CLEAN', body=body, changedFiles=len(files) if changed is None else changed,
@@ -49,7 +56,7 @@ class DefectClass(unittest.TestCase):
         (self.dir / 'pr.json').write_text(json.dumps(pr))
         (self.dir / 'files.json').write_text(json.dumps(files))
         (self.dir / 'calls.log').write_text('')
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = runpy.run_path(str(root / 'scripts/merge-preflight'))['preflight']
         scope = preflight.__globals__
         scope['watch'].update(read_required_policy=lambda *a: ([], False), read_checks=lambda *a: [],
                               latest_checks=lambda rows: rows)
@@ -173,14 +180,17 @@ class DefectClass(unittest.TestCase):
         not_test = [dict(FILES[0], patch=TEST_PATCH), dict(FILES[1], patch='@@ -1 +1 @@\n+def test_second_caller():')]
         for files in (removed, not_test):
             with self.subTest(files=files[1]['patch'][-25:]):
-                self.assertBlocked('Variant tests: `test_empty_input` is not on an added line of a test file in this PR',
+                self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
                                    body=SECTION, branch='fix/thing', files=files)
 
     def test_test_file_names(self):
-        for name in ('src/reader.test.ts', 'src/reader.spec.mjs', 'pkg/test_reader.py', 'pkg/reader_test.go',
-                     'scripts/tests/reader.bats', 'src/__tests__/reader.js'):
+        js = "@@ -0,0 +1,2 @@\n+test('test_second_caller', () => {});\n+it('test_empty_input', () => {});"
+        bats = '@@ -0,0 +1,2 @@\n+@test "test_second_caller" {\n+@test "test_empty_input" {'
+        for name, patch in (('src/reader.test.ts', js), ('src/reader.spec.mjs', js), ('pkg/test_reader.py', TEST_PATCH),
+                            ('pkg/reader_test.py', TEST_PATCH), ('scripts/tests/reader.bats', bats),
+                            ('src/__tests__/reader.js', js)):
             with self.subTest(name=name):
-                self.assertReady(body=SECTION, branch='fix/thing', files=[dict(filename=name, status='added', patch=TEST_PATCH)])
+                self.assertReady(body=SECTION, branch='fix/thing', files=[dict(filename=name, status='added', patch=patch)])
 
     # An unreadable diff is NOT READY with its reason.
     def test_unreadable_diff(self):
@@ -213,7 +223,7 @@ class DefectClass(unittest.TestCase):
                       '+def my_test_empty_input():', '+    test_empty_input2()'):
             with self.subTest(added=added):
                 files = [FILES[0], dict(FILES[1], patch=f'@@ -0,0 +1,2 @@\n+def test_second_caller():\n{added}')]
-                self.assertBlocked('Variant tests: `test_empty_input` is not on an added line of a test file in this PR',
+                self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
                                    body=SECTION, branch='fix/thing', files=files)
 
     def test_sentence_name_must_be_the_whole_string(self):
@@ -222,25 +232,27 @@ class DefectClass(unittest.TestCase):
                       '+// handles empty input'):
             with self.subTest(added=added):
                 patch = f"@@ -0,0 +1,2 @@\n+test('reads a second caller', () => {{}});\n{added}"
-                self.assertBlocked('Variant tests: `handles empty input` is not on an added line of a test file in this PR',
-                                   body=body, branch='fix/thing', files=[dict(FILES[1], patch=patch)])
+                self.assertBlocked('Variant tests: `handles empty input` is not a test declared on an added line of a test file in this PR',
+                                   body=body, branch='fix/thing', files=[dict(filename='src/a.test.js', patch=patch)])
 
     def test_names_this_repo_uses(self):
-        cases = (('test_empty_input', '+    def test_empty_input(self):'),
-                 ('handles empty input', "+test('handles empty input', () => {"),
-                 ('handles empty input', '+  it("handles empty input", async () => {'),
-                 ('handles empty input', '+test(`handles empty input`, () => {'),
-                 ('rejects a (bad) input: twice, #2', '+@test "rejects a (bad) input: twice, #2" {'),
-                 ("it's fine", "+test(\"it's fine\", () => {"))
-        for name, added in cases:
+        cases = (('scripts/tests/test_a.py', 'test_empty_input', '+    def test_empty_input(self):'),
+                 ('src/a.test.js', 'handles empty input', "+test('handles empty input', () => {"),
+                 ('src/a.test.js', 'handles empty input', '+  it("handles empty input", async () => {'),
+                 ('src/a.test.js', 'handles empty input', '+test(`handles empty input`, () => {'),
+                 ('tests/a.bats', 'rejects a (bad) input: twice, #2', '+@test "rejects a (bad) input: twice, #2" {'),
+                 ('src/a.test.js', "it's fine", "+test(\"it's fine\", () => {"))
+        first = {'py': '+def test_second_caller():', 'js': "+test('test_second_caller', () => {});",
+                 'bats': '+@test "test_second_caller" {'}
+        for filename, name, added in cases:
             with self.subTest(name=name, added=added):
                 body = SECTION.replace('`test_empty_input`', f'`{name}`')
-                patch = f'@@ -0,0 +1,2 @@\n+def test_second_caller():\n{added}'
-                self.assertReady(body=body, branch='fix/thing', files=[dict(FILES[1], patch=patch)])
+                patch = f'@@ -0,0 +1,2 @@\n{first[filename.rsplit(".", 1)[1]]}\n{added}'
+                self.assertReady(body=body, branch='fix/thing', files=[dict(filename=filename, patch=patch)])
 
     def test_every_variant_name_is_checked(self):
         body = SECTION.replace('`test_empty_input`', '`test_empty_input`, `test_third_case`')
-        self.assertBlocked('Variant tests: `test_third_case` is not on an added line of a test file in this PR',
+        self.assertBlocked('Variant tests: `test_third_case` is not a test declared on an added line of a test file in this PR',
                            body=body, branch='fix/thing')
 
     def test_row_without_an_edge_pipe_is_checked(self):
@@ -259,7 +271,7 @@ class DefectClass(unittest.TestCase):
                        '| Place | State | Note |'):
             with self.subTest(header=header):
                 body = SECTION.replace('| Place | State |', header)
-                self.assertBlocked('table: start it with | Place | State |', body=body, branch='fix/thing')
+                self.assertBlocked('table: start it with | Place | State | and a two-cell delimiter', body=body, branch='fix/thing')
 
     def test_escaped_pipe_and_pipes_outside_the_table(self):
         body = SECTION.replace('| scripts/a.py | fixed |', '| `a \\| b` in scripts/a.py | fixed |')
@@ -287,11 +299,136 @@ class DefectClass(unittest.TestCase):
                            files=[*FILES, dict(status='modified', patch='@@ -1 +1 @@\n+def test_empty_input():')])
 
     def test_repeated_file_row_is_not_a_second_file(self):
-        self.assertBlocked('the diff could not be read (2 of 3 files), so the variant tests cannot be checked',
-                           body=SECTION, branch='fix/thing', files=[*FILES, FILES[1]])
+        for changed in (2, 3):
+            with self.subTest(changed=changed):
+                self.assertBlocked('the diff could not be read (scripts/tests/test_a.py is listed twice), so the variant '
+                                   'tests cannot be checked', body=SECTION, branch='fix/thing', files=[*FILES, FILES[1]],
+                                   changed=changed)
 
     def test_title_edited_during_reads(self):
         status, lines = self.run_preflight(body=SECTION, branch='feat/thing', title='Add reader', after_title='Fix reader')
+        self.assertEqual(status, 1, lines)
+        self.assertIn('NOT READY: PR title changed during reads; rerun preflight', lines)
+
+    # Round 2 findings.
+    def test_release_runs_the_checker(self):
+        """merge-preflight run from only the files a release holds still reaches the checker."""
+        script = ("import { shipped } from './scripts/release/build-release.mjs';"
+                  "import { execFileSync } from 'node:child_process';"
+                  "console.log(execFileSync('git', ['ls-files'], { encoding: 'utf8' }).split('\\n').filter(shipped).join('\\n'))")
+        listed = subprocess.run(['node', '--input-type=module', '-e', script], cwd=ROOT, capture_output=True, text=True,
+                                check=True, env={'PATH': self.env['PATH']}).stdout.split()
+        self.assertIn('scripts/ci/defect-class.mjs', listed)
+        release = self.dir / 'release'
+        for name in listed:
+            (release / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, release / name)
+        self.assertIn('OK defect-class', self.assertReady(body=SECTION, branch='fix/thing', root=release))
+        self.assertReady(branch='feat/thing', root=release)
+        status, lines = self.run_preflight(branch='fix/thing', root=release)
+        self.assertEqual(status, 1, lines)
+        self.assertIn('NOT READY: defect-class: no "## Defect class" section', lines)
+
+    def test_names_count_only_where_a_test_is_declared(self):
+        missing = 'Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR'
+        for filename, added in (('src/a.test.js', "+test('test_second_caller test_empty_input', () => {});"),
+                                ('src/a.test.js', "+// test('test_empty_input', () => {});"),
+                                ('src/a.test.js', "+test.skip('test_empty_input', () => {});"),
+                                ('src/a.test.js', '+expect(test_empty_input()).toBe(1);'),
+                                ('scripts/tests/test_a.py', '+# def test_empty_input():'),
+                                ('scripts/tests/test_a.py', '+    self.test_empty_input()'),
+                                ('scripts/tests/reader.bats', '+# @test "test_empty_input" {')):
+            with self.subTest(filename=filename, added=added):
+                first = ("+test('test_second_caller', () => {});" if filename.endswith('.js') else
+                         '+@test "test_second_caller" {' if filename.endswith('.bats') else '+def test_second_caller():')
+                files = [dict(filename=filename, status='modified', patch=f'@@ -0,0 +1,2 @@\n{first}\n{added}')]
+                self.assertBlocked(missing, body=SECTION, branch='fix/thing', files=files)
+
+    def test_names_in_a_file_that_is_not_code_do_not_count(self):
+        files = [FILES[0], dict(filename='tests/README.md', status='added', patch=TEST_PATCH)]
+        self.assertBlocked('Variant tests: `test_second_caller` is not a test declared on an added line of a test file '
+                           'in this PR', body=SECTION, branch='fix/thing', files=files)
+
+    def test_one_word_names_are_whole_titles(self):
+        body = SECTION.replace('`test_second_caller`, `test_empty_input`', '`reads`, `empty`')
+        files = [dict(filename='src/a.test.js', status='modified',
+                      patch="@@ -0,0 +1 @@\n+test('reads empty input', () => {});")]
+        self.assertBlocked('Variant tests: `reads` is not a test declared on an added line of a test file in this PR',
+                           body=body, branch='fix/thing', files=files)
+        files = [dict(files[0], patch="@@ -0,0 +1,2 @@\n+test('reads', () => {});\n+  describe.only(\"empty\", () => {")]
+        self.assertReady(body=body, branch='fix/thing', files=files)
+
+    def test_table_ends_before_variant_tests_with_a_pipe(self):
+        body = SECTION.replace('`test_empty_input`', '`reads a | b`')
+        files = [dict(filename='src/a.test.js', status='modified',
+                      patch="@@ -0,0 +1,2 @@\n+test('test_second_caller', () => {});\n+test('reads a | b', () => {});")]
+        for gap in ('', '\n'):
+            with self.subTest(gap=gap):
+                self.assertReady(body=body.replace('\nVariant tests:', gap + '\nVariant tests:'), branch='fix/thing',
+                                 files=files)
+
+    def test_delimiter_needs_two_cells(self):
+        for delimiter in ('|---|', '|---|---|---|', '---|'):
+            with self.subTest(delimiter=delimiter):
+                self.assertBlocked('table: start it with | Place | State | and a two-cell delimiter',
+                                   body=SECTION.replace('|---|---|', delimiter), branch='fix/thing')
+
+    def test_incomplete_line_inside_the_table(self):
+        body = SECTION.replace('| scripts/b.py |', 'scripts/d.py\n| scripts/b.py |')
+        self.assertBlocked('table row 2: not a | Place | State | row', body=body, branch='fix/thing')
+
+    def test_pipes_after_the_table_mean_nothing(self):
+        body = SECTION.replace('\nVariant tests:', '\n\nNote: a | b | pending\n|---|---|\n| x | pending |\nVariant tests:')
+        self.assertReady(body=body, branch='fix/thing')
+
+    def test_test_patch_shorter_than_reported(self):
+        unread = 'Variant tests: the diff of tests/test_other.py could not be read, so the variant tests cannot be checked'
+        other = dict(filename='tests/test_other.py', status='modified', additions=5)
+        for extra in (dict(other, patch=''), dict(other, patch='\n  \n'), dict(other, patch='@@ -1 +1,2 @@\n+x\n+y'),
+                      dict(other, patch='', additions=None)):
+            with self.subTest(extra=extra):
+                self.assertBlocked(unread, body=SECTION, branch='fix/thing', files=FILES + [extra])
+        self.assertReady(body=SECTION, branch='fix/thing',
+                         files=FILES + [dict(other, additions=2, patch='@@ -1 +1,2 @@\n+x\n+y')])
+
+    def test_old_number_is_checked_before_title_and_branch(self):
+        for kwargs in (dict(title=None, branch='fix/thing'), dict(title='Fix it', branch=None)):
+            with self.subTest(**kwargs):
+                self.assertReady(number=1801, **kwargs)
+
+    def test_title_edit_outside_the_rule_is_fine(self):
+        for kwargs in (dict(number=1801), dict(author='app/dependabot'), dict(repo='owner/repo'), dict()):
+            with self.subTest(**kwargs):
+                after = 'Fix reader' if kwargs else 'Add the other thing'
+                self.assertReady(body=SECTION, branch='feat/thing', title='Add reader', after_title=after, **kwargs)
+
+    def test_shapes_of_merged_prs_stay_ready(self):
+        """Small invented copies of three merged shapes: bun, bats beside Python, Node's test runner."""
+        shapes = (
+            ('`handles a missing config`, `keeps the old value`', [
+                ('packages/x/src/config.test.ts', 'added',
+                 'import { test, expect } from "bun:test";\ndescribe("config", () => {\n  test("handles a missing config", () => {\n'
+                 '    expect(1).toBe(1);\n  });\n  test.only("keeps the old value", async () => {});\n});')]),
+            ('`refuses an empty name`, `test_empty_name_is_refused`', [
+                ('scripts/tests/name.bats', 'modified', '@test "refuses an empty name" {\n  run ./name ""\n}'),
+                ('scripts/tests/test_name.py', 'modified', 'class Name(unittest.TestCase):\n    def test_empty_name_is_refused(self):\n        pass'),
+                ('scripts/tests/README.md', 'modified', 'Run `bats name.bats`.')]),
+            ('`reads the second caller`, `keeps a | in a name`', [
+                ('scripts/tests/reader.test.mjs', 'modified',
+                 "import test from 'node:test';\ntest('reads the second caller', async (t) => {\n  await t.test('inner', () => {});\n});\n"
+                 "it(`keeps a | in a name`, () => {});")]),
+        )
+        for names, rows in shapes:
+            with self.subTest(names=names):
+                body = SECTION.replace('`test_second_caller`, `test_empty_input`', names).replace(
+                    '\nVariant tests:', '\n\nVariant tests:')
+                files = [dict(filename=name, status=status, additions=len(text.split('\n')),
+                              patch='@@ -0,0 +1 @@\n' + '\n'.join('+' + line for line in text.split('\n')))
+                         for name, status, text in rows]
+                self.assertReady(body=body, branch='fix/thing', files=[FILES[0], *files])
+
+    def test_title_edit_out_of_a_fix_title_is_refused(self):
+        status, lines = self.run_preflight(body=SECTION, branch='feat/thing', title='Fix reader', after_title='Add reader')
         self.assertEqual(status, 1, lines)
         self.assertIn('NOT READY: PR title changed during reads; rerun preflight', lines)
 

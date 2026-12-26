@@ -320,6 +320,7 @@ Search: `<the command that looked for sibling places>`
 | Place | State |
 |---|---|
 | <file or caller> | fixed / not affected: <why> / filed #<number> |
+
 Variant tests: `<test name>`, `<test name>`
 ```
 

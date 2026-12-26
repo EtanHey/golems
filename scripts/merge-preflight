@@ -242,16 +242,32 @@ def ui_skills_gate(repo, pr, before, deadline, cache=None):
     return proc.returncode == 0
 
 
+def run_defect_class(payload, deadline):
+    return subprocess.run(['node', str(UI_SKILLS_CHECK.with_name('defect-class.mjs'))], capture_output=True, text=True,
+                          input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
+
+
+def defect_class_payload(repo, pr, view):
+    return dict(repo=repo, number=pr, title=view.get('title'), branch=view.get('headRefName'),
+                author=(view.get('author') or {}).get('login'), body=view.get('body') or '',
+                changedFiles=view.get('changedFiles'))
+
+
+def defect_class_applies(repo, pr, view, deadline):
+    """True unless the checker skips this PR as read (a failed run counts as applying)."""
+    try:
+        proc = run_defect_class(defect_class_payload(repo, pr, view), deadline)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return not (proc.returncode == 0 and proc.stdout.startswith('SKIP '))
+
+
 def defect_class_gate(repo, pr, before, deadline, cache):
     """A golems fix PR names its defect class (scripts/ci/defect-class.mjs decides which PRs)."""
-    payload = dict(repo=repo, number=pr, title=before.get('title'), branch=before.get('headRefName'),
-                   author=(before.get('author') or {}).get('login'), body=before.get('body') or '',
-                   changedFiles=before.get('changedFiles'))
-    script = str(UI_SKILLS_CHECK.with_name('defect-class.mjs'))
+    payload = defect_class_payload(repo, pr, before)
     try:
         for _ in range(2):
-            proc = subprocess.run(['node', script], capture_output=True, text=True, input=json.dumps(payload),
-                                  timeout=max(.001, deadline - time.monotonic()))
+            proc = run_defect_class(payload, deadline)
             if proc.returncode or proc.stdout.strip() != 'NEED-FILES' or 'files' in payload:
                 break
             payload['files'] = pr_files(repo, pr, deadline, cache)
@@ -504,7 +520,9 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     if before.get('body') != after.get('body'):
         print('NOT READY: PR body changed during reads; rerun preflight')
         ok = False
-    if before.get('title') != after.get('title'):
+    # Only where the old or the new title makes the defect-class rule apply.
+    if before.get('title') != after.get('title') and any(
+            defect_class_applies(repo, pr, view, deadline) for view in (before, after)):
         print('NOT READY: PR title changed during reads; rerun preflight')
         ok = False
     if not strict:

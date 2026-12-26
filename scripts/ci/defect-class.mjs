@@ -25,17 +25,34 @@ export function unreadable({ title, branch }) {
 export function skipReason({ repo, number, title, branch, author }) {
   if (String(repo).toLowerCase() !== 'etanhey/golems') return 'another repo';
   if (['app/dependabot', 'dependabot[bot]'].includes(author)) return 'Dependabot exempt';
+  if (!(Number(number) >= FIRST_PR)) return `opened before #${FIRST_PR}`;
   if (unreadable({ title, branch })) return null;
   if (!isFixPr({ title, branch })) return 'not a fix PR';
-  if (!(Number(number) >= FIRST_PR)) return `opened before #${FIRST_PR}`;
   return null;
 }
 
+// How each kind of test file declares a test; the name is the first group. Only these lines count:
+// a comment, prose or a call elsewhere on a line never names a test.
+const QUOTED = '([\'"`])((?:\\\\.|(?!\\1).)*)\\1';
+const DECLARATIONS = [
+  [/\.py$/, /^\s*(?:async\s+)?def\s+(test\w*)\s*\(/],
+  [/\.[cm]?[jt]sx?$/, new RegExp(`^\\s*(?:test|it|describe)(?:\\.(?:only|concurrent))?\\s*\\(\\s*${QUOTED}\\s*[,)]`)],
+  [/\.bats$/, /^\s*@test\s+"((?:\\.|[^"\\])*)"\s*\{/],
+];
+
+// A test file is code (a kind above) in a test folder or with a test file name.
 export function isTestFile(path) {
   const parts = path.split('/');
   const name = parts.at(-1);
-  return parts.slice(0, -1).some(part => ['test', 'tests', '__tests__'].includes(part))
-    || /^test_.*\.py$|_test\.(?:py|go)$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$/.test(name);
+  return DECLARATIONS.some(([kind]) => kind.test(name))
+    && (parts.slice(0, -1).some(part => ['test', 'tests', '__tests__'].includes(part))
+      || /^test_.*\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$/.test(name));
+}
+
+function declaredName(path, text) {
+  const [, form] = DECLARATIONS.find(([kind]) => kind.test(path));
+  const match = form.exec(text);
+  return match && match.at(-1);
 }
 
 const placeholder = text => !text.trim() || /^<.*>$/.test(text.trim());
@@ -52,6 +69,7 @@ function section(body) {
 }
 
 function rowProblem(cells) {
+  if (!cells.length) return 'not a | Place | State | row';
   if (cells.length !== 2 || placeholder(cells[0])) return 'name the place in the first cell';
   const state = cells[1];
   if (/^fixed$/i.test(state)) return null;
@@ -65,25 +83,17 @@ function rowProblem(cells) {
 const cellsOf = text => text.replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(cell => cell.trim());
 const isDelimiter = text => /(?<!\\)\|/.test(text) && cellsOf(text).every(cell => /^:?-+:?$/.test(cell));
 
-// Every table in the section: the line above a delimiter line is its header, and each following line
-// that holds a pipe is a row until the first line without one. A pipe elsewhere is not a row.
-function tables(lines) {
-  return lines.flatMap((text, at) => {
-    if (!isDelimiter(text)) return [];
-    const after = lines.slice(at + 1);
-    const end = after.findIndex(row => !/(?<!\\)\|/.test(row));
-    return [{ header: at ? cellsOf(lines[at - 1]) : [], rows: (end < 0 ? after : after.slice(0, end)).map(cellsOf) }];
-  });
-}
+const FIELD = /^(?:Class|Search|Variant tests):/i;
 
-// A whole test name on an added line: an identifier not inside a longer one, any other name as a whole
-// quoted string (`test('…')`, `it("…")`, a template literal, bats `@test "…"`).
-function namedOn(text, name) {
-  if (!/^[A-Za-z_$][\w$]*$/.test(name)) return ["'", '"', '`'].some(quote => text.includes(quote + name + quote));
-  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
-    if (!/[\w$]/.test(text[at - 1] ?? '') && !/[\w$]/.test(text[at + name.length] ?? '')) return true;
-  }
-  return false;
+// The table: the line above the first delimiter line is its header; every line after it is a row until a
+// blank line, a heading or a known field. After that, pipes mean nothing.
+function table(lines) {
+  const at = lines.findIndex(isDelimiter);
+  if (at < 0) return null;
+  const after = lines.slice(at + 1);
+  const end = after.findIndex(text => !text || /^#{1,6}\s/.test(text) || FIELD.test(text));
+  const rows = (end < 0 ? after : after.slice(0, end)).map(text => /(?<!\\)\|/.test(text) ? cellsOf(text) : []);
+  return { header: at ? cellsOf(lines[at - 1]) : [], delimiter: cellsOf(lines[at]), rows };
 }
 
 export function problems({ body, files, changedFiles }) {
@@ -102,11 +112,11 @@ export function problems({ body, files, changedFiles }) {
   const command = search && /`([^`]+)`/.exec(value(search));
   if (!command || placeholder(command[1])) out.push('Search: put the command that looked for sibling places in backticks');
 
-  const blocks = tables(lines);
-  if (blocks.some(({ header }) => header.length !== 2 || !/^place$/i.test(header[0]) || !/^state$/i.test(header[1]))) {
-    out.push('table: start it with | Place | State |');
+  const tbl = table(lines);
+  const { header = [], delimiter = [], rows = [] } = tbl ?? {};
+  if (tbl && (header.length !== 2 || delimiter.length !== 2 || !/^place$/i.test(header[0]) || !/^state$/i.test(header[1]))) {
+    out.push('table: start it with | Place | State | and a two-cell delimiter');
   }
-  const rows = blocks.flatMap(table => table.rows);
   if (!rows.length) out.push('table: add at least one | Place | State | row');
   rows.forEach((cells, at) => {
     const problem = rowProblem(cells);
@@ -120,30 +130,29 @@ export function problems({ body, files, changedFiles }) {
     out.push('Variant tests: name two different tests in backticks');
     return out;
   }
-  // Count distinct names: a row without a name or a repeated row is not a read file.
   const named = Array.isArray(files) ? files.filter(file => typeof file?.filename === 'string' && file.filename) : [];
-  const count = new Set(named.map(file => file.filename)).size;
-  if (Array.isArray(files) && named.length !== files.length) {
-    out.push('the diff could not be read (a changed-file row has no name), so the variant tests cannot be checked');
-    return out;
-  }
-  if (!Array.isArray(files) || !(count >= changedFiles)) {
-    out.push(`the diff could not be read (${count} of ${changedFiles} files), so the variant tests cannot be checked`);
-    return out;
-  }
+  const unreadDiff = why => out.push(`the diff could not be read (${why}), so the variant tests cannot be checked`);
+  if (Array.isArray(files) && named.length !== files.length) return unreadDiff('a changed-file row has no name'), out;
+  const twice = named.find((file, at) => named.findIndex(other => other.filename === file.filename) !== at);
+  if (twice) return unreadDiff(`${twice.filename} is listed twice`), out;
+  if (!Array.isArray(files) || !(named.length >= changedFiles)) return unreadDiff(`${named.length} of ${changedFiles} files`), out;
+  const addedLines = file => (typeof file.patch === 'string' ? file.patch.split('\n') : [])
+    .filter(text => text.startsWith('+') && !text.startsWith('+++')).map(text => text.slice(1));
   const tests = named.filter(file => isTestFile(file.filename));
-  // A test file without a patch is unread unless it can hold no added line (removed, or zero additions).
-  const unread = tests.filter(file => typeof file.patch !== 'string' && file.status !== 'removed' && file.additions !== 0)
+  // A test file is unread when it may hold added lines (not removed, additions not 0) and its patch is
+  // missing or blank, or holds fewer added lines than GitHub reports.
+  const unread = tests.filter(file => file.status !== 'removed' && file.additions !== 0
+    && (typeof file.patch !== 'string' || !file.patch.trim()
+      || (Number.isInteger(file.additions) && addedLines(file).length < file.additions)))
     .map(file => file.filename);
   if (unread.length) {
     out.push(`Variant tests: the diff of ${unread.join(', ')} could not be read, so the variant tests cannot be checked`);
     return out;
   }
-  const added = tests.flatMap(file => typeof file.patch === 'string'
-    ? file.patch.split('\n').filter(text => text.startsWith('+') && !text.startsWith('+++')) : []);
+  const declared = new Set(tests.flatMap(file => addedLines(file).map(text => declaredName(file.filename, text))));
   for (const name of names) {
-    if (!added.some(text => namedOn(text.slice(1), name))) {
-      out.push(`Variant tests: \`${name}\` is not on an added line of a test file in this PR`);
+    if (!declared.has(name)) {
+      out.push(`Variant tests: \`${name}\` is not a test declared on an added line of a test file in this PR`);
     }
   }
   return out;

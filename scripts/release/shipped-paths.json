@@ -23,6 +23,7 @@
     "scripts/ci/ui-skills-check.mjs",
     "scripts/ci/review-head.mjs",
     "scripts/ci/pr-loop-record.mjs",
+    "scripts/ci/defect-class.mjs",
     ".claude/hooks/block-dangerous-commands.py",
     "hooks/daemon-gate-precheck.py",
     "hooks/merge-gate.py",
