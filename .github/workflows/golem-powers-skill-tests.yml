@@ -281,12 +281,14 @@ jobs:
         run: |
           scratch=$(mktemp -d "$RUNNER_TEMP/bun.XXXXXXXX")
           mkdir -p "$scratch"/{hooks,rest}/{home,tmp}
-          (
+          # Each timeout owns a process group, including Bun's children.
+          export scratch
+          timeout -s KILL 15m bash -ec '
             export HOME="$scratch/hooks/home" TMPDIR="$scratch/hooks/tmp"
             bun test ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs
-          ) >"$scratch/hooks.log" 2>&1 &
+          ' >"$scratch/hooks.log" 2>&1 &
           hooks=$!
-          (
+          timeout -s KILL 15m bash -ec '
           export HOME="$scratch/rest/home" TMPDIR="$scratch/rest/tmp"
           bun test ./scripts/tests/ratchet-codex-native.test.mjs
           bun test ./scripts/tests/refusal-count.test.mjs
@@ -350,7 +352,7 @@ jobs:
                    ./skills/golem-powers/never-fabricate/scripts/__tests__ \
                    ./skills/golem-powers/drive-filing/scripts \
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
-          ) >"$scratch/rest.log" 2>&1 &
+          ' >"$scratch/rest.log" 2>&1 &
           rest=$!
           hooks_rc=0 rest_rc=0
           wait "$hooks" || hooks_rc=$?
