@@ -46,3 +46,11 @@ def test_invalid_phase_count_creates_nothing(tmp_path, count):
 def test_padded_decimal_phase_count(tmp_path):
     assert scaffold(tmp_path, "008").returncode == 0
     assert len(list(tmp_path.glob("phase-*/findings.md"))) == 8
+
+
+def test_phase_gatherer_follows_current_routing(tmp_path):
+    assert scaffold(tmp_path, "1").returncode == 0
+    for path in (tmp_path / "phase-1/README.md", SKILL / "workflows/scaffold.md"):
+        line = next(line for line in path.read_text().splitlines() if line.startswith("- **Gatherer:**"))
+        assert "`/agent-routing` § Gathering" in line
+        assert ".gather." not in line
