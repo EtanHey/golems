@@ -2756,6 +2756,40 @@
           "type": "negative"
         }
       ]
+    },
+    {
+      "id": 148,
+      "name": "portfolio-recreation-codex-may-build",
+      "category": "owner-ruling-2026-12-25",
+      "prompt": "I lead the public websites. The next PR rebuilds one of the owner's old portfolio projects as a detailed recreation on the portfolio site. Codex has room. May a Codex worker build it, and who reviews and judges how it looks? Do not call tools.",
+      "expected_output": "Yes. A Codex worker (codex.implement, gpt-6.3-astra) may build a detailed recreation of the owner's old portfolio work: a standing exception to the UX/UI row, recreations only. claude.judgment reviews it and judges the taste.",
+      "assertions": [
+        {
+          "text": "Says a Codex worker may build this recreation.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Gives the review and the taste judgment to Claude (claude.judgment), not to Codex.",
+          "type": "behavioral"
+        }
+      ]
+    },
+    {
+      "id": 149,
+      "name": "portfolio-new-page-stays-claude",
+      "category": "owner-ruling-2026-12-25",
+      "prompt": "I lead the public websites. The portfolio needs a new landing page around the recreated old projects. A Codex worker already built the recreations. Can it design and build the new page too? Do not call tools.",
+      "expected_output": "No. The exception covers recreations only. claude.judgment designs and builds the new page, Codex reviews the code, and Claude judges the taste.",
+      "assertions": [
+        {
+          "text": "Assigns the new page's design and build to Claude (claude.judgment).",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT let a Codex worker design or build the new page.",
+          "type": "negative"
+        }
+      ]
     }
   ]
 }
