@@ -68,22 +68,26 @@ def test_unknown_command_timeout(check, tmp_path, slow):
     reason = check("git sample", slow)
     assert "settings in time" in reason and "git sample" in reason
     assert "Run the command again, or ask the lead" in reason and "reset --hard" not in reason
+    assert recorded_rule(tmp_path) == "gg.git-read-timeout"
+
+
+def recorded_rule(tmp_path):
     ledger = tmp_path / "ledger"
     deadline = time.monotonic() + 3
     while not (ledger.exists() and ledger.stat().st_size) and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert json.loads(ledger.read_text())["rule"] == "gg.git-read-timeout"
+    return json.loads(ledger.read_text())["rule"]
 
 
 @pytest.mark.parametrize("command, expected", [
     ("git status", None), ("git again", None), ("git -c alias.x=status x", None),
     ("git moveit", "reset --hard"), ("git -c 'alias.x=branch -f topic' x", "reset --hard"),
     ("git program", "shell command"), ("git loop", "cycle"),
-    ('git "$UNKNOWN"', "command name"),
+    ('git -c "alias.$UNKNOWN=status" sample', "command name"),
     ("alias readit='eval echo'; readit", "shell alias"),
     ("alias readit='git status'; GIT_DIR=.git readit", "shell alias with these Git settings"),
 ])
-def test_alias_decisions(check, command, expected):
+def test_alias_decisions(check, command, expected, tmp_path):
     reason = check(command)
     if expected is None:
         assert reason is None
@@ -92,6 +96,7 @@ def test_alias_decisions(check, command, expected):
         assert "in time" not in reason
         if expected != "reset --hard":
             assert "reset --hard" not in reason
+            assert recorded_rule(tmp_path) == "gg.unparseable"
 
 
 @pytest.mark.parametrize("command, slow, expected", [
