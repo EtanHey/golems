@@ -2480,12 +2480,105 @@ def _collapse_substitutions(ctx, tokens):
     return out, bodies
 
 
+_DOC_COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def _document_candidates(ctx, root, pattern, recursive):
+    """Bound the lookup by metadata alone. Never follow a link or accept partial results."""
+    if (os.path.islink(root) or _search_hits_root(ctx, root)
+            or ctx.secrets.private_dir(root) or ctx.secrets.private_below(root)):
+        return None
+    pending, paths = [root], []
+    remaining = _PLAIN_SEARCH_ENTRIES
+    deadline = time.monotonic() + _PLAIN_SEARCH_SECONDS
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0 or time.monotonic() >= deadline:
+                        return None
+                    if recursive and entry.is_dir(follow_symlinks=False):
+                        if not _DOC_COMPONENT.fullmatch(entry.name) or ctx.secrets.private_dir(entry.path):
+                            return None
+                        pending.append(entry.path)
+                    if not fnmatch.fnmatchcase(entry.name, pattern):
+                        continue
+                    if (not _DOC_COMPONENT.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False)
+                            or len(paths) >= 64 or ctx.secrets.private_dir(entry.path)
+                            or _first_protected_path(ctx, [entry.path], assume_exists=True)):
+                        return None
+                    paths.append(entry.path)
+    except OSError:
+        return None
+    return paths or None
+
+
+def _bind_document_lookup(ctx, pairs, bodies, cwds):
+    """One assignment and one reader. Recheck spelling because tokenization loses quoting."""
+    if len(pairs) != 2 or len(bodies) != 1 or len(cwds) != 1 or not cwds[0]:
+        return
+    (assignment, op), (reader, _) = pairs
+    if len(assignment) != 1 or op != ";" or len(reader) < 2:
+        return
+    name, _, value = assignment[0].partition("=")
+    if (value != "$(SUB0)" or not re.fullmatch(r"[A-Za-z][a-z0-9_]*", name)
+            or name in ctx.env or ctx.ifs_changed or reader[-1] != "$" + name):
+        return
+    args = reader[:-1]
+    if not (args == ["cat"] or
+            (len(args) == 2 and args[0] in ("head", "tail") and re.fullmatch(r"-[0-9]+", args[1])) or
+            (len(args) == 3 and args[:2] == ["sed", "-n"] and re.fullmatch(r"[0-9]+,[0-9]+p", args[2]))):
+        return
+    body = bodies[0]
+    stages = _segments(ctx, body)
+    if not stages or any(op not in ("", "|") for _, op in stages):
+        return
+    pipeline = " | ".join(" ".join(stage) for stage, _ in stages)
+    prefix = name + "=$(" + pipeline + "); " + " ".join(args) + " "
+    if ctx.raw not in (prefix + "$" + name, prefix + '"$' + name + '"'):
+        return
+    for stage, _ in stages[1:]:
+        if stage in (["sort"], ["head", "-1"], ["tail", "-1"]):
+            continue
+        if len(stage) != 2 or stage[0] != "grep" or not _DOC_COMPONENT.fullmatch(stage[1]):
+            return
+    source = stages[0][0]
+    recursive = source[:1] == ["find"]
+    if recursive:
+        if len(source) < 4 or source[-2] != "-name":
+            return
+        options = source[2:-2]
+        # Check a superset of the possible matches even with depth/type filters.
+        if options[:1] == ["-maxdepth"] and len(options) >= 2 and re.fullmatch(r"[0-9]+", options[1]):
+            options = options[2:]
+        if options not in ([], ["-type", "f"]):
+            return
+        folder, pattern = source[1], source[-1]
+    elif source[:-1] in (["ls"], ["ls", "-1"]):
+        folder, _, pattern = source[-1].partition("/")
+    else:
+        return
+    if not _DOC_COMPONENT.fullmatch(folder) or not pattern.endswith(".md"):
+        return
+    if not _DOC_COMPONENT.fullmatch(pattern) and (recursive or pattern != "*.md"):
+        return
+    # A quoted multi-line result names a different path. Require a single line.
+    if (recursive or pattern == "*.md") and stages[-1][0] not in (["head", "-1"], ["tail", "-1"]):
+        return
+    paths = _document_candidates(ctx, os.path.join(cwds[0], folder), pattern, recursive)
+    if paths:
+        ctx.vars[name] = [os.path.relpath(path, cwds[0]) for path in paths]
+
+
 def _judge_tokens(ctx, tokens, cwds, depth):
     if depth > 12:
         return REASON_DYNAMIC.format(word="nested shell"), cwds
     tokens, bodies = _collapse_substitutions(ctx, tokens)
     pairs = _segments(ctx, tokens)
     _collect_vars(ctx, [segment for segment, _ in pairs])
+    if depth == 0 and bodies:
+        _bind_document_lookup(ctx, pairs, bodies, cwds)
     _note_fed(ctx, tokens)
     states = _flow_states(ctx, tokens, pairs) if depth == 0 else None
     for body in bodies:
