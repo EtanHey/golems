@@ -293,8 +293,11 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
 - **Closed worktrees.** The same Git checks apply under `docs.local/worktrees-closed/<name>/` and
   `docs.local/worktree-archive/<name>/`, with an optional `files/` before `.build.noindex`. No nested archives.
   An archived release without workspace state needs the Swift Build marker, cache signature, workspace PIF,
-  release products and link, and build database. Bundle resources must match a regular file of the same name
-  in Git `HEAD` byte for byte. Apps, other recordings and nested `docs.local` folders refuse the row.
+  release products and link, and build database. Each archived file needs a compiler signature, recognized
+  build metadata at its expected path, or a byte-for-byte match to a regular file of the same name in Git
+  history reachable from `HEAD`, a tag or a remote-tracking branch. Only the Git check can clear a recording
+  or a file anywhere under `Resources/`. Apps, nested `docs.local` and unknown files refuse the row.
+  Archived build databases must have the three llbuild tables. Live builds keep their existing file rules.
 - In `DerivedData/Build/` and Swift Build's `out/`, only `Intermediates.noindex/XCBuildData/build.db`
   and its `-journal`, `-wal` and `-shm` companions get the Xcode database exception.
 - **Name lists inside a proven build folder.** Every deny list stays on, with three exceptions for files whose
@@ -318,7 +321,8 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
     - it is not a never-exempt name (`.env*`, `id_rsa*`, … [below](#names-judged-by-place-build-output-and-cache)).
 
     A `.d` flagged only for “token” can also pass there without a tracked source. Each rule must name the matching
-    object and Swift input with absolute paths. A note with that filename refuses the row.
+    object and Swift input with absolute paths. This extra check applies only when the tracked-source rule
+    did not already clear the live product.
 
     Such a file also gets the credential scan of the name rules and is bound from preview to unlink like any file
     they clear. Right before the removal Git is asked again whether it tracks the source. Sources in package checkouts

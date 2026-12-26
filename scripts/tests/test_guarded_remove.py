@@ -12,6 +12,7 @@ import plistlib
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -6673,6 +6674,51 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertTrue((evidence / 'swipes.raw.mov').exists(), 'evidence beside it must stay')
                 self.assertTrue(folder.parent.is_dir(), 'the parent must stay')
 
+    def live_product(self, path, *, xcode=False):
+        folder = (self.noindex_repo('sample') / 'ddl/0/DerivedData' if xcode
+                  else self.swiftpm_folder('sample', 'swiftbuild'))
+        self.put_tree(folder, {('Build/' if xcode else 'out/') + path: 'product'})
+        self.removed_output(folder)
+
+    def test_live_product_app(self):
+        self.live_product('Products/Debug/Sample.app/Contents/Info.plist')
+
+    def test_live_product_picture(self):
+        self.live_product('Products/Debug/icon.png')
+
+    def test_live_product_text(self):
+        self.live_product('Products/Debug/notes.txt')
+
+    def test_live_product_swift(self):
+        self.live_product('Intermediates.noindex/A.build/DerivedSources/GeneratedAssetSymbols.swift')
+
+    def test_live_product_c(self):
+        self.live_product('Intermediates.noindex/A.build/x_vers.c')
+
+    def test_live_product_bundle(self):
+        self.live_product('Products/Debug/X.bundle/Contents/Resources/a.wav')
+
+    def test_live_product_xcode_app(self):
+        self.live_product('Products/Debug/Sample.app/Contents/Info.plist', xcode=True)
+
+    def test_live_product_xcode_swift(self):
+        self.live_product('Intermediates.noindex/A.build/DerivedSources/GeneratedAssetSymbols.swift', xcode=True)
+
+    def test_live_product_xcode_text(self):
+        self.live_product('Products/Debug/notes.txt', xcode=True)
+
+    def test_live_product_dependency(self):
+        folder = self.compiled_folder()
+        self.removed_output(folder)
+        folder = self.compiled_folder()
+        (folder / self.PRODUCTS / 'GlyphTokenTests.d').write_text(r'/My\ Dir/GlyphTokenTests.o : /GlyphTokenTests.swift')
+        self.removed_output(folder)
+
+    def test_live_product_graph_digit(self):
+        folder = self.noindex_repo('sample') / '.build.noindex'
+        self.put_tree(folder, {'run-graph.json': r'{"nodes": {"1": "/\\ 2pc = 0"}, "edges": [["1", "1"]]}'})
+        self.removed_output(folder / 'run-graph.json', 'model-graph')
+
     def archived_output(self, name='run', *, release=False, prefix='worktree-archive'):
         repo = self.noindex_repo('sample')
         folder = self.swiftpm_folder(name, 'swiftbuild', 'sample')
@@ -6682,19 +6728,172 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         target /= '.build.noindex/swift'
         target.parent.mkdir(parents=True)
         folder.rename(target)
+        (target / 'manifest.pif').write_text('[{"type":"workspace","contents":{"projects":["P"]}}]')
+        (target / 'out/Products/Debug/VoiceBar').write_bytes(b'\xcf\xfa\xed\xfe' + bytes(32))
+        for path in (target / 'out/v5').rglob('*'):
+            if path.is_file():
+                path.write_bytes(b'IDXU' if path.parent.name == 'units' else b'IDXR')
+        db = target / 'out/Intermediates.noindex/XCBuildData/build.db'
+        db.unlink()
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            for table in ('info', 'key_names', 'rule_results'):
+                conn.execute(f'CREATE TABLE {table}(id INTEGER)')
         if release:
             for rel in ('workspace-state.json', '.lock', '.buildSystem_debug', 'debug'):
                 (target / rel).unlink()
             (target / 'out/Products/Debug').rename(target / 'out/Products/Release')
             (target / 'release').symlink_to('out/Products/Release')
             (target / '.buildSystem_release').write_text('swiftbuild')
-            (target / 'manifest.pif').write_text('[{"type":"workspace","contents":{"projects":["P"]}}]')
         return target
 
     def removed_output(self, target, kind='build-output'):
         result = self.apply_with([self.entry(target, kind)])
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(target.exists())
+
+    def test_closed_output_checkout(self):
+        target = self.archived_output(prefix='worktrees-closed')
+        root = target.parent.parent
+        self.fixture_git('init', '-q', root)
+        (root / '.gitignore').write_text('.build.noindex/\nDerivedData/\n')
+        self.put_tree(root, {'DerivedData/a': 'output',
+                             '.build.noindex/run-graph.json': '{"nodes": {"1": "x = 0"}, "edges": [["1", "1"]]}'})
+        for path, kind in ((target, 'build-output'), (root / 'DerivedData', 'build-output'),
+                           (target.parent / 'run-graph.json', 'model-graph')):
+            with self.subTest(path=path):
+                reason = 'checkout inside an archive' if kind == 'build-output' else 'REFUSED'
+                self.assert_refused(self.entry(path, kind), reason)
+
+    def test_closed_output_reserved_name(self):
+        self.assert_refused(self.entry(self.archived_output('worktrees-closed')), 'REFUSED')
+
+    def test_closed_output_unknown_files(self):
+        target = self.archived_output()
+        for rel in ('Products/Debug/take.bin', 'Products/Debug/notes', 'Products/Debug/draft.json',
+                    'Products/Debug/ideas.csv', 'Products/Debug/page.html', 'Products/Debug/notes.org',
+                    'Intermediates.noindex/x.h', 'Products/Debug/Foo.bundle/Contents/Resources/sub/take.json',
+                    'Products/Debug/Foo.bundle/Contents/Resources/sub/unit.o'):
+            with self.subTest(rel):
+                path = target / 'out' / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'RIFF1234WAVEfmt ' if rel.endswith('.bin') else
+                                 b'IDXR' if rel.endswith('.o') else b'my plan')
+                self.assert_refused(self.entry(target), rel)
+                path.unlink()
+
+    def test_closed_output_protected(self):
+        target = self.archived_output()
+        for rel in ('out/Products/Debug/A.app', 'out/docs.local', 'checkouts/sample'):
+            path = target / rel
+            path.mkdir(parents=True)
+            (path / 'item').write_bytes(b'IDXR')
+            self.assert_refused(self.entry(target), rel)
+            (path / 'item').unlink()
+            path.rmdir()
+        for rel in ('.lock', 'out/Products/Debug/tool', 'out/Products/Debug/note.d'):
+            path = target / rel
+            path.write_text('text')
+            self.assert_refused(self.entry(target), rel)
+            path.unlink()
+
+    def test_closed_output_cache(self):
+        target = self.archived_output()
+        folder = target / 'out/CompilationCache.noindex/generic'
+        (folder / 'v1.1').mkdir(parents=True)
+        for rel in ('lock', 'v1.1/data.v1.shared', 'v1.1/data.v1'):
+            path = folder / rel
+            path.write_bytes(b'foreign')
+            self.assert_refused(self.entry(target), rel)
+            path.write_bytes(b'S\xbaz\xda\x01\x00\x00\x00' if rel.endswith('.v1') else b'')
+        self.removed_output(target)
+
+    def test_closed_output_scan(self):
+        target = self.archived_output()
+        path = target / 'out/Products/Debug/extra'
+        path.write_bytes(b'IDXR\n' + self.KEY_PEM)
+        self.assert_refused(self.entry(target), 'PEM private key')
+
+    def test_closed_output_archived_dependency(self):
+        target = self.archived_output()
+        rel = self.PRODUCTS + '/Unit.d'
+        self.put_tree(target, {rel: 'note'})
+        self.assert_refused(self.entry(target), rel)
+        (target / rel).write_text('/out/Unit.o : /src/Unit.swift\n')
+        for wrong in ('out/Products/Debug/Unit.d', self.PRODUCTS + '/Unit.h'):
+            (target / wrong).write_bytes((target / rel).read_bytes())
+            self.assert_refused(self.entry(target), wrong)
+            (target / wrong).unlink()
+        self.removed_output(target)
+
+    def test_closed_output_database(self):
+        target = self.archived_output()
+        db = target / 'out/Intermediates.noindex/XCBuildData/build.db'
+        other = target / 'out/other/Intermediates.noindex/XCBuildData/build.db'
+        other.parent.mkdir(parents=True)
+        other.write_bytes(db.read_bytes())
+        self.assert_refused(self.entry(target), 'out/other/')
+        other.unlink()
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.execute('CREATE TABLE notes(id INTEGER)')
+        self.assert_refused(self.entry(target), 'build.db')
+
+    def test_closed_output_archived_derived(self):
+        target = self.archived_output().parent.parent / 'DerivedData'
+        self.put_tree(target, {'Build/Products/Debug/notes': 'text'})
+        (self.noindex_repo('sample') / '.gitignore').write_text('DerivedData/\n')
+        self.assert_refused(self.entry(target), 'Build/Products/Debug/notes')
+        (target / 'Build/Products/Debug/notes').write_bytes(b'IDXR')
+        self.removed_output(target)
+
+    def test_closed_output_history(self):
+        repo = self.noindex_repo('sample')
+
+        def git(*args):
+            self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', *args)
+
+        target = self.archived_output()
+        path = target / 'out/Products/Debug/X.bundle/Contents/Resources/sub/test.wav'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'old')
+        for content in (b'old', b'new'):
+            (repo / 'test.wav').write_bytes(content)
+            git('add', 'test.wav')
+            git('commit', '-qm', 'fixture')
+        self.assertEqual(self.verdicts(self.run_tool([self.entry(target)])), ['ELIGIBLE'])
+        git('checkout', '-qb', 'other')
+        (repo / 'test.wav').write_bytes(b'local')
+        git('commit', '-qam', 'other')
+        git('checkout', '-q', '-')
+        path.write_bytes(b'local')
+        self.assert_refused(self.entry(target), 'test.wav')
+        git('tag', 'sample', 'other')
+        path.rename(path.with_name('different.wav'))
+        self.assert_refused(self.entry(target), 'different.wav')
+        path.with_name('different.wav').rename(path)
+        self.assertEqual(self.verdicts(self.run_tool([self.entry(target)])), ['ELIGIBLE'])
+        git('tag', '-d', 'sample')
+        git('update-ref', 'refs/stash', 'other')
+        git('branch', '-D', 'other')
+        self.assert_refused(self.entry(target), 'test.wav')
+        oid = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'refs/stash'],
+                                      env=self.module.git_env()).decode().strip()
+        git('update-ref', '-d', 'refs/stash')
+        self.assert_refused(self.entry(target), 'test.wav')
+        git('update-ref', 'refs/remotes/example/sample', oid)
+        self.removed_output(target)
+
+    def test_closed_output_history_link(self):
+        repo = self.noindex_repo('sample')
+        (repo / 'fixture.wav').symlink_to('audio')
+        self.fixture_git('-C', repo, 'add', 'fixture.wav')
+        self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'link')
+        target = self.archived_output()
+        self.put_tree(target, {'out/Products/Debug/fixture.wav': 'audio'})
+        self.assert_refused(self.entry(target), 'fixture.wav')
+
+    def test_closed_output_progress(self):
+        result = self.run_tool([self.entry(self.archived_output(str(i))) for i in range(2)])
+        self.assertEqual(result.stderr.splitlines(), ['Checking entry 1/2', 'Checking entry 2/2'])
 
     def test_closed_output_swift(self):
         self.removed_output(self.archived_output(prefix='worktrees-closed'))
@@ -6752,8 +6951,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
     def test_closed_output_archive_content(self):
         target = self.archived_output()
-        generated = 'out/Intermediates.noindex/A.build/Debug/B.build/DerivedSources/test_entry_point.swift'
-        self.put_tree(target, {generated: 'generated'})
+        self.put_tree(target, {'out/Products/Debug/unit.o': 'IDXR'})
         for rel in ('out/extra', 'out/foreign/Intermediates.noindex/XCBuildData/build.db', 'out/Products/Debug/memo.txt',
                     'out/Products/Debug/new.swift', 'out/Products/Debug/data.json'):
             path = target / rel
@@ -7087,8 +7285,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.fixture_git('-C', repo, 'add', f'flow-bar/Tests/{source}')
         if products is None:
             products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
-        return self.put_tree(folder, {rel: ('/out/GlyphTokenTests.o : /src/GlyphTokenTests.swift\n'
-                                           if rel.endswith('/GlyphTokenTests.d') else 'product') for rel in products})
+        return self.put_tree(folder, dict.fromkeys(products, 'product'))
 
     def test_compiler_products_of_a_tracked_source_go(self):
         release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
