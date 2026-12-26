@@ -1152,6 +1152,24 @@ class PressureTests(unittest.TestCase):
             self.assertEqual(self.allowed(), ok)
             self.assertEqual(self.now, before)
 
+    def test_swap_burst_after_quiet(self):
+        self.assertTrue(self.allowed())
+        self.window('m1', end=60)
+        self.assertFalse(self.allowed())
+        self.advance(3600)
+        self.window('m1', -60, 0)
+        # 50,000 swapouts in 30 seconds, continuing at that rate through the next sample.
+        self.advance(30)
+        self.pages += 50000
+
+        def continue_burst(seconds):
+            self.advance(seconds)
+            self.pages += 3334
+
+        self.lane.time.sleep.side_effect = continue_burst
+        self.assertFalse(self.allowed())
+        self.assertIn('3334 swapouts', self.slot.pressure_detail)
+
     def test_first_swap(self):
         self.read.side_effect = ['Swapouts: 100.', 'Swapouts: 167.', '1']
         self.assertFalse(self.allowed())

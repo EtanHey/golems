@@ -690,6 +690,8 @@ class LaneSlot:
             elif end <= now:
                 warning = 'expired'
             elif start <= now:
+                # Don't average a new burst over the quiet interval.
+                self.swap_sample = None
                 return f'quiet until {end.astimezone():%H:%M} for {who}: {why}'
             else:
                 return None

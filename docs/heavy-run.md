@@ -21,7 +21,9 @@ the single-slot queue without a pressure check.
 On M1, heavy-run checks for normal memory pressure (level 1), one-minute
 load below 20 and fewer than 1000 swapped-out pages per 30 seconds. It
 samples the swap counter twice two seconds apart on the first check, then
-compares successive polls at the same rate limit. Failed readings retry
+compares successive polls at the same rate limit. On M1, a `--max-wait`
+under about two seconds expires before the first reading can finish.
+After a quiet window, sampling starts fresh. Failed readings retry
 once a minute. After ten minutes of continuous failures a warning allows
 slot admission. A busy Mac keeps the first waiter at the front, so jobs
 behind it wait too. WAIT and timeout messages explain the hold.
@@ -30,8 +32,10 @@ On either Mac, pause new starts for a measurement with
 `heavy-run --quiet-until 15 --why "timing run" --lane benchmark` (15 minutes)
 or `heavy-run --quiet-until 13:05 --why "timing run"` (next local 13:05).
 The optional lane names the requester, otherwise the worker name or
-`heavy-run` is shown. Running jobs continue. Use `heavy-run --quiet-end`
-to resume early. Each new window replaces the host's previous one in
+`heavy-run` is shown. Running jobs continue. A second `--quiet-until`
+replaces the current window, and `--quiet-end` ends it regardless of who
+set it. The command refuses to write windows longer than four hours.
+The window is stored in
 `~/.m1-heavy.quiet` or `~/.m4-heavy.quiet` (UTC `from` and `until`, `who`,
 `why`). Waiters ignore expired, unreadable or over-four-hour windows
 with a notice. A quiet window still counts against your wait budget.
