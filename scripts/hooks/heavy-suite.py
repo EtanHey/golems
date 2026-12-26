@@ -928,6 +928,8 @@ def main(argv=None):
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
     parser.add_argument("--records", action="store_true", help="summarize completed lane jobs")
+    parser.add_argument("--line", action="store_true", help="show running and waiting lanes")
+    parser.add_argument("--json", action="store_true", help="show --line as one JSON object")
     parser.add_argument("--since", type=float, metavar="HOURS")
     parser.add_argument("--quiet-until", metavar="HH:MM|MINUTES", help="pause heavy-run starts on this Mac")
     parser.add_argument("--why", help="reason for --quiet-until")
@@ -938,6 +940,12 @@ def main(argv=None):
     if args.max_wait_seconds is None:
         args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.line or args.json:
+        if (not args.line or not args.lane_slots or command or args.records or args.quiet_end
+                or any(x is not None for x in (args.since, args.quiet_until, args.why, args.release_dead, args.ignore_pids))):
+            parser.error("use heavy-run --line [--json] alone")
+        import heavy_lane
+        return heavy_lane.show_line(args.json)
     if args.records or args.since is not None:
         if (not args.records or not args.lane_slots or command or args.quiet_end
                 or any(x is not None for x in (args.quiet_until, args.why, args.release_dead, args.ignore_pids))

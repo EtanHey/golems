@@ -12,6 +12,11 @@ Run cheap checks such as the publication check and lint before joining the queue
 
 ## How much work fits on this machine?
 
+Use `heavy-run --line` (or `--line --json`) for a read-only snapshot of
+slots, run limits including stop grace, and tickets in order. Places include
+stale tickets until admission clears them. Older tickets show “lane not known”.
+The last line explains a quiet window, pressure check or slot availability.
+
 Use `heavy-run --records --since 24` for jobs that ended in the last day.
 Each lane shows jobs, jobs per hour over that window, median and longest run
 in seconds, median wait in seconds and largest known peak in bytes. Without

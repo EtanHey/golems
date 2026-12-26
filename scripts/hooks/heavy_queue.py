@@ -357,8 +357,8 @@ class Queue:
             raise ValueError(f"FIFO tickets unavailable; refusing START: {error}") from error
         for name in sorted(names):
             # Older wrappers can reap a ticket without knowing about its budget.
-            if sweep and name.endswith(".budget"):
-                ticket = name.removesuffix(".budget") + ".ticket"
+            if sweep and name.endswith((".budget", ".lane")):
+                ticket = name.rsplit(".", 1)[0] + ".ticket"
                 if TICKET.fullmatch(ticket) and ticket not in names:
                     with suppress(OSError):
                         os.unlink(name, dir_fd=self.directory)
@@ -381,6 +381,10 @@ class Queue:
                             with open_fd(Path(self.ticket).with_suffix(".budget"), os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                                          dir_fd=self.directory) as fd:
                                 os.write(fd, f"{plan.run}\n".encode())
+                        if getattr(plan, "lane", None):
+                            with suppress(OSError), open_fd(Path(self.ticket).with_suffix(".lane"),
+                                    os.O_CREAT | os.O_EXCL | os.O_WRONLY, dir_fd=self.directory) as fd:
+                                os.write(fd, f"{plan.lane}\n".encode())
                         plan.initial = plan.snapshot(self)
                     return
             remaining = deadline - time.monotonic()
@@ -406,8 +410,9 @@ class Queue:
             pass  # A cancelled waiter may already have removed its own ticket.
         except OSError as error:
             raise ValueError(f"FIFO ticket removal failed: {error}") from error
-        with suppress(OSError):
-            os.unlink(Path(name).with_suffix(".budget"), dir_fd=self.directory)
+        for suffix in (".budget", ".lane"):
+            with suppress(OSError):
+                os.unlink(Path(name).with_suffix(suffix), dir_fd=self.directory)
 
     def leave(self):
         if self.ticket is not None:
