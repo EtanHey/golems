@@ -26,7 +26,7 @@ report_fixture() {
 assert_partial_report() {
   [ "$status" -eq 0 ] # Existing PR/fetch lookup failures are KEEP, not exit 2.
   [[ "$output" != *' · REMOVE'* ]] || return 1
-  [ -d "$failed_tree" ] && [ -d "$detached" ]
+  [ -d "$failed_tree" ] && [ -d "$detached" ] || return 1
   python3 - "$WORKTREE_GC_REPORT_DIR" "$stage" "$failed_tree" "$detached" "$healthy_tree" <<'PY'
 import datetime, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
