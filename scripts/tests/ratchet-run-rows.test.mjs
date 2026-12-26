@@ -38,6 +38,29 @@ describe("runRows", () => {
     const results = measure(pair);
     expect(Object.values(results).map(r => r.value)).toEqual([true, true]);
     expect(readFileSync(join(cwd, "calls"), "utf8").trim().split("\n").sort()).toEqual([...cases].sort());
+    writeFileSync(join(cwd, "calls"), "");
+    const sizes = rows.rows.filter(r => r.id.startsWith("size-")).slice(0, 2)
+      .map(r => ({ ...r, command: "python3 scripts/ratchet/measure-code.py --lines rows.json" }));
+    mkdirSync(join(cwd, "scripts/ratchet"), { recursive: true });
+    writeFileSync(join(cwd, "scripts/ratchet/measure-code.py"),
+      readFileSync(resolve(import.meta.dir, "../ratchet/measure-code.py")));
+    writeFileSync(join(cwd, "rows.json"), JSON.stringify({ schema: 1, rows: [
+      row("first", "true", { overlap: true }), ...sizes, pair[0], row("middle", "true"),
+      pair[1], row("last", "true", { overlap: true }),
+    ] }));
+    // Keep user-installed Python dependencies visible under the fixture home.
+    const userBase = spawnSync("python3", ["-m", "site", "--user-base"], {
+      encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    }).stdout.trim();
+    const cli = spawnSync("node", [script, "--rows", "rows.json", "--head", HEAD, "--out", "out.json"], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, PYTHON_BIN: "python3", PYTHONUSERBASE: userBase },
+    });
+    expect(cli.status).toBe(0);
+    expect(cli.stderr, cli.stderr).toContain("size batch");
+    const measured = JSON.parse(readFileSync(join(cwd, "out.json"), "utf8")).results;
+    expect(sizes.map(r => measured[r.id].value)).toEqual([0, 0]);
+    expect(measured[pair[1].id].value).toBe(true);
+    expect(readFileSync(join(cwd, "calls"), "utf8").trim().split("\n").sort()).toEqual([...cases].sort());
     writeFileSync(file, record(cases[0]));
     expect(measure(pair)[pair[1].id].value).toBe(false);
     writeFileSync(file, record(cases[0]) + record(cases[1]) + "    assert False\n");

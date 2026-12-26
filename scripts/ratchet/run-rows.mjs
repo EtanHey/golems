@@ -165,7 +165,16 @@ async function measure(options, log) {
   const eligible = selected.filter(row => row.overlap);
   let pending;
   const results = {};
-  for (const row of selected) {
+  for (let i = 0; i < selected.length; i++) {
+    const row = selected[i];
+    // Keep consecutive solo rows together for size batches and write-test reuse.
+    if (!row.overlap) {
+      const start = i;
+      while (i + 1 < selected.length && !selected[i + 1].overlap) i++;
+      const rows = { schema: 1, rows: selected.slice(start, i + 1) };
+      Object.assign(results, runRows({ ...single(row), rows, log }).results);
+      continue;
+    }
     // A partner can be several rows ahead. Wait for both before starting any
     // other row, then replay the partner only at its original position.
     if (pending?.id === row.id) {
