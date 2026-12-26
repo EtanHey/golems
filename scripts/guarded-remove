@@ -3532,7 +3532,7 @@ def read_info_plist(bound):
         raise Refused('bundle has no regular Contents/Info.plist') from None
     try:
         try:
-            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=contents)
+            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=contents)
         except OSError:
             raise Refused('bundle has no regular Contents/Info.plist') from None
         with os.fdopen(fd, 'rb') as handle:
