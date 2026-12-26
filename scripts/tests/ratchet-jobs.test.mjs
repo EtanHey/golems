@@ -24,8 +24,14 @@ test('independent read-only measurements and an unconditional decision unless th
     assert.equal(job.permissions.contents, 'read');
   }
   assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'write', issues: 'write' });
-  for (const job of [head, gate]) assert.equal(job.steps.find(s => s.uses?.startsWith('actions/checkout@')).with.ref,
-    expr('github.event.pull_request.head.sha || github.sha'));
+  for (const job of [head, base, gate]) {
+    const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'));
+    assert.equal(Object.hasOwn(checkout.with, 'ref'), false, job.name);
+  }
+  for (const measure of [step(head, 'Measure this head'), step(gate, 'Measure live rows')]) {
+    assert.equal(measure.env.HEAD_SHA, expr('github.event.pull_request.head.sha || github.sha'));
+    assert.ok(measure.run.includes('--head "$HEAD_SHA"'));
+  }
   assert.match(step(head, 'Measure this head').run, /--exclude live-tier-freshness,ruleset-strict/);
   const live = step(gate, 'Measure live rows');
   assert.match(live.run, /--only live-tier-freshness,ruleset-strict/);
@@ -116,7 +122,8 @@ test('join checks both identities, provenance, duplicate keys and real bootstrap
   assert.deepEqual(parseMeasurement(JSON.stringify(fixed)), fixed);
   assert.deepEqual(join({ baseRows: null, baseline: null }), join());
   for (const change of [{ baseline: null }, { baseRows: null }, { baseline: { ...baseline, head_sha: 'h' } },
-    { baseline: { ...baseline, results: {} } }, { fixed: { ...fixed, head_sha: 'b' } },
+    { baseline: { ...baseline, results: { unknown: true } } }, { baseline: { ...baseline, runner: 'mac' } },
+    { fixed: { ...fixed, head_sha: 'b' } },
     { live: { ...live, head_sha: 'b' } }, { fixed: { ...fixed, results: baseline.results } },
     { fixed: live, live: fixed }, { live: { ...live, results: { fixed: true } } }])
     assert.throws(() => join(change));
@@ -126,6 +133,24 @@ test('join checks both identities, provenance, duplicate keys and real bootstrap
     const verdict = evaluate({ rows, results, head: 'h', baseRows: rows, runner: 'ci' });
     assert.equal(verdict.ok, false);
     assert.ok(verdict.rows.some(r => r.status === 'MISSING'));
+  }
+});
+
+test('a missing base number leaves the table free to judge the repair and ordinary PRs', async () => {
+  const { joinResults } = await import('../ratchet/join-results.mjs');
+  const numeric = { schema: 1, rows: [{ ...rows.rows[0], direction: 'max', ceiling: 5 }, ...rows.rows.slice(1)] };
+  const live = { runner: 'ci', head_sha: 'h', results: { 'live-tier-freshness': true, 'ruleset-strict': true } };
+  const baseline = { ...live, head_sha: 'b' };
+  const inputs = { rows: numeric, baseRows: numeric, head: 'h', runner: 'ci', baseline };
+  for (const [values, status] of [[{ fixed: 4 }, 'PASS'], [{}, 'MISSING'], [{ fixed: 6 }, 'FAIL']]) {
+    const fixed = { ...live, results: values };
+    const original = evaluate({ ...inputs, results: { ...live, results: { ...values, ...live.results } } });
+    const results = joinResults({ ...inputs, base: 'b', fixed, live });
+    const verdict = evaluate({ ...inputs, results });
+    assert.deepEqual(verdict, original);
+    assert.equal(verdict.rows[0].status, status);
+    assert.equal(verdict.rows[0].delta, null);
+    assert.equal(verdict.ok, status === 'PASS');
   }
 });
 

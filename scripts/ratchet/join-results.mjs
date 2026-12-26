@@ -31,10 +31,8 @@ function checked(doc, sha, ids, source) {
 
 export function joinResults({ rows, head, fixed, live, base, baseRows, baseline }) {
   if (baseRows) {
-    const expected = ciIds(baseRows);
-    const before = checked(baseline, base, expected, 'base');
-    for (const id of expected)
-      if (!Object.hasOwn(before, id)) throw new Error('MISSING: base row ' + id);
+    // The file is required. The table decides how to handle an absent base value.
+    checked(baseline, base, ciIds(baseRows), 'base');
   } else if (baseline) throw new Error('unexpected baseline without base rows');
 
   const ids = ciIds(rows);
