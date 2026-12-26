@@ -193,6 +193,19 @@ REFUSED = {
 }
 
 
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_patch_example_is_only_printed(world, host):
+    body = patch(add_file("auth.json", "{}"))
+    example = f"echo 'apply_patch\n{body}'"
+    for command in (f"apply_patch '{body}'", example + " | apply_patch", example + " > auth.json",
+                    f"""echo "$(apply_patch '{body}')" """):
+        decision, reason = decide(world, "Bash", {"command": command}, host)
+        assert decision == "deny" and "inside a Git working tree" in reason
+    cwd = str(world["repo"])
+    proc = run({"tool_name": "Bash", "tool_input": {"command": example, "cwd": cwd}, "cwd": cwd}, host)
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {}, proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("case", sorted(REFUSED))
 def test_refused(world, case):
     host, tool, build = REFUSED[case]
