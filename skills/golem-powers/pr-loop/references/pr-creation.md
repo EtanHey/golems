@@ -333,9 +333,27 @@ Variant tests: `<test name>`, `<test name>`
 
 A builder that builds or changes UI invokes BOTH design skills, `frontend-design:frontend-design`
 and `emil-design-eng`, at the start of its session and says so in its first message. The PR body
-shows where each one shaped a choice. A PR whose diff touches UI files ships only with this section:
-`scripts/ci/ui-skills-check.mjs` checks it in golems CI and in `merge-preflight` on every repo, so a
-UI PR without it is NOT READY.
+shows where each one shaped a choice. Golems CI and `merge-preflight` check this section.
+
+Only when nothing on screen changes and **every** UI file counts solely by Swift source
+may you replace the design section and pictures with this section. Name each file
+(full path for duplicate names) and explain why in a sentence of at least six words.
+One UI path such as `SettingsView.swift`, `ui/` or `.tsx` keeps the usual requirements.
+
+```markdown
+## No visible change
+Only the background check in ServiceApp.swift gets a different clock.
+```
+
+Keep a valid `Loop-record`. CI leaves confirmation pending. An owner or collaborator
+posts the other vendor's review as the exact first line of a PR comment after checking
+the diff. Merge checks the current head. Every push needs a fresh confirmation.
+
+```text
+No-visible-change: confirmed head=<40 hex> reviewer=<vendor>/<model>
+```
+
+For visible changes use the usual section below.
 
 ```markdown
 ## Design skills
