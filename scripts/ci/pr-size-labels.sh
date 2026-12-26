@@ -278,7 +278,7 @@ cmd_check() {
   fi
   label="$(grep -E '^size:(XS|S|M|L)$' <<<"$current" | head -1 || true)"
   if [[ -n "$label" ]]; then
-    local lines required
+    local lines required fork=""
     if [[ -n "$files_tsv" ]]; then
       lines="$(sum_handwritten < "$files_tsv")"
     else
@@ -290,7 +290,6 @@ cmd_check() {
     if (( $(size_rank "$label") < $(size_rank "$required") )); then
       printf '::notice::%s#%s is %s but has %s hand-written lines (requires %s).\n' \
         "$repo" "$pr" "$label" "$lines" "$required"
-      local fork
       fork="$("$GH_BIN" pr view "$pr" --repo "$repo" --json isCrossRepository --jq '.isCrossRepository')"
       [[ "$fork" == false ]] || return 1
       "$GH_BIN" pr edit "$pr" --repo "$repo" --add-label "$required" --remove-label "$label" >/dev/null
@@ -308,6 +307,17 @@ size label corrected: $label → $required ($lines hand-written lines)"
       fi
       "$GH_BIN" api "$endpoint" --method "$method" -f body="$message" >/dev/null
       label="$required"
+    fi
+
+    # Keep a conservative current label when clearing retired sizes.
+    if grep -q '^size/' <<<"$current"; then
+      [[ -n "$fork" ]] || fork="$("$GH_BIN" pr view "$pr" --repo "$repo" --json isCrossRepository --jq '.isCrossRepository')"
+      [[ "$fork" == false ]] || die "::error::$repo#$pr has multiple size labels; exactly one is required."
+      local name args=(pr edit "$pr" --repo "$repo")
+      while IFS= read -r name; do
+        [[ "$name" == size/* ]] && args+=(--remove-label "$name")
+      done <<<"$current"
+      "$GH_BIN" "${args[@]}" >/dev/null
     fi
 
     printf 'OK %s#%s %s covers %s hand-written lines.\n' "$repo" "$pr" "$label" "$lines"
