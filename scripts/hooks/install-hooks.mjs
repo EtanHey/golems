@@ -174,6 +174,14 @@ export function readSettings(settingsPath) {
   return { text, json, canonical: `${JSON.stringify(json, null, 2)}\n` === text, mode };
 }
 
+function checkSettings(ctx, settings) {
+  let current;
+  try { current = readSettings(ctx.settingsPath); } catch { /* An edit may still be in progress. */ }
+  if (current?.text !== settings.text || current.mode !== settings.mode) {
+    die("settings.json changed or became unreadable during installation. Check the file and run the installer again.");
+  }
+}
+
 export function hookSpec(e) {
   let command = e.cmd;
   if (e.event === "Stop" && command.includes("stop-telemetry.mjs ")) {
@@ -615,6 +623,7 @@ async function install(o) {
     assertLiveClean(ctx.live, importDirs(ctx));
     purgeBytecode(ctx.live, importDirs(ctx));
     if (result.status !== 0) die("private regression gate refused; hooks-live and host configuration untouched");
+    checkSettings(ctx, settings);
   }
   console.log(pinLive(o, ctx.live, sha, importDirs(ctx)));
   const refused = ctx.golems.filter((g) => !pinReady(o, sha, g));
@@ -671,6 +680,7 @@ async function install(o) {
     symlinkSync(e.to, e.at);
   }
   if (changed) {
+    checkSettings(ctx, settings);
     if (settings.text) {
       let bak = `${ctx.settingsPath}.bak-${new Date().toISOString().slice(0, 10)}-hooks`;
       if (existsSync(bak)) bak = `${ctx.settingsPath}.bak-${stamp()}-hooks`;

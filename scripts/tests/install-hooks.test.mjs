@@ -36,7 +36,8 @@ const dirs = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const git = (cwd, ...args) => {
-  const r = spawnSync("git", ["-c", "user.name=F", "-c", "user.email=f@localhost", ...args], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", ["-c", "user.name=F", "-c", "user.email=f@localhost", ...args],
+    { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd } });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
@@ -193,11 +194,11 @@ function run(fx, ...args) {
 }
 
 const live = (fx) => path.join(fx.repo, ".worktrees/hooks-live");
-const bakFiles = (fx) => spawnSync("ls", [path.join(fx.home, ".claude")], { encoding: "utf8" }).stdout
+const bakFiles = (fx) => spawnSync("ls", [path.join(fx.home, ".claude")], { encoding: "utf8", env: { PATH: process.env.PATH } }).stdout
   .split("\n").filter((f) => f.startsWith("settings.json.bak-"));
 
 function fixtureEnv(fx) {
-  const env = { ...process.env, HOME: fx.home, CODEX_HOME: path.join(fx.home, ".codex"),
+  const env = { PATH: process.env.PATH, HOME: fx.home, CODEX_HOME: path.join(fx.home, ".codex"),
     RATCHET_SKILL_CONFIG: path.join(fx.home, 'fixture-parity-not-configured.json'),
     GOLEMS_HEAVY_LOCK: path.join(fx.root, "fixture-heavy.lock"),
     GOLEMS_HEAVY_MIN_FREE_GB: "0", GOLEMS_WORKTREE_MIN_FREE_GB: "0", ...(fx.env ?? {}) };
@@ -1412,6 +1413,46 @@ for (const removed of ["absent", "renamed"]) {
     expect(bakFiles(fx)).toHaveLength(0);
   });
 }
+
+test("apply preserves a settings mode change just before backup", () => {
+  const fx = fixture();
+  chmodSync(fx.settingsPath, 0o644);
+  const before = readFileSync(fx.settingsPath);
+  const preload = path.join(fx.root, "mode.cjs");
+  writeFileSync(preload, `const fs = require("node:fs"), write = fs.writeFileSync;
+fs.writeFileSync = (file, ...args) => {
+  if (String(file).endsWith("/golems-hooks-live.sha")) fs.chmodSync(${JSON.stringify(fx.settingsPath)}, 0o600);
+  return write(file, ...args);
+};
+require("node:module").syncBuiltinESMExports();`);
+  fx.env = { NODE_OPTIONS: "--require=" + preload };
+  const result = run(fx, "--apply");
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(statSync(fx.settingsPath).mode & 0o777).toBe(0o600);
+  expect(readFileSync(fx.settingsPath)).toEqual(before);
+  expect(bakFiles(fx)).toEqual([]);
+});
+
+test("apply preserves a settings edit made during the gate", () => {
+  const fx = fixture();
+  const manifest = path.join(fx.repo, "docs.local/private-guard-suites/manifest.json");
+  const suite = JSON.parse(readFileSync(manifest));
+  const file = suite.fixtures[0].path;
+  const edited = JSON.stringify({ theme: "new" }, null, 2) + "\n";
+  const source = readFileSync(file, "utf8") +
+    `    if i == 0:\n        from pathlib import Path\n        Path(${JSON.stringify(fx.settingsPath)}).write_text(${JSON.stringify(edited)})\n`;
+  writeFileSync(file, source);
+  suite.fixtures[0].sha256 = createHash("sha256").update(source).digest("hex");
+  writeFileSync(manifest, JSON.stringify(suite));
+  const result = run(fx, "--apply");
+  expect(result.out).toContain("PASS 96 private cases");
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(readFileSync(fx.settingsPath, "utf8")).toBe(edited);
+  expect(bakFiles(fx)).toEqual([]);
+  expect(existsSync(live(fx))).toBe(false);
+});
 
 for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
   test(`derived bytecode is purged before and after concurrent gate write on ${mode}`, () => {
