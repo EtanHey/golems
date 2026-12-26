@@ -363,3 +363,33 @@ describe("mergeUserSections", () => {
     expect(result).toContain("Debugging calendar"); // User reflections preserved
   });
 });
+
+describe("daily note answers", () => {
+  test("keeps a sleep answer or intention without scores", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    for (const prompt of ["How did I sleep?", "Today's intention:"]) {
+      const edited = fresh.replace(prompt, prompt + " Take it easy");
+      expect(mergeUserSections(fresh, extractUserSections(edited))).toContain(
+        prompt + " Take it easy",
+      );
+    }
+  });
+
+  test("keeps numbered choices while refreshing pending work", () => {
+    const data = makeDailyData();
+    const note = (pendingItems: string[]) =>
+      generateDailyNote({ ...data, pendingItems }, data.timeCtx.now);
+    const choose = (text: string) =>
+      text.replace("> 1.", "> 1. Fix the shelf").replace("> 3.", "> 3. Shop");
+    for (const previous of [[], ["Old item"]]) {
+      const saved = extractUserSections(choose(note(previous)));
+      for (const next of [[], ["New item"]]) {
+        const fresh = note(next);
+        const result = mergeUserSections(fresh, saved);
+        expect(result).toContain(choose(generatePriorities(next)));
+        expect(result).not.toContain("Old item");
+      }
+    }
+  });
+});

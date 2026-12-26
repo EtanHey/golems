@@ -222,6 +222,7 @@ export function generateDailyNote(data: DailyData, targetDate: Date): string {
 // --- Section Merge Logic ---
 
 export interface UserSections {
+  priorities?: string | null;
   morningCheckIn: string | null;
   reflections: string | null;
   eveningDebrief: string | null;
@@ -232,7 +233,13 @@ export interface UserSections {
  * Returns non-null for sections where the user has written something.
  */
 export function extractUserSections(content: string): UserSections {
+  // The numbered choices belong to the author. Refresh the generated list below them.
+  const priorities = content.match(
+    /> \[!success\] Priorities\r?\n[\s\S]*?(?=\r?\n>\r?\n> \*\*From golems:\*\*|(?:\r?\n)+(?:> \[!|---)|$)/,
+  )?.[0];
+
   const sections: UserSections = {
+    priorities: priorities && priorities !== generatePriorities([]) ? priorities : null,
     morningCheckIn: null,
     reflections: null,
     eveningDebrief: null,
@@ -242,10 +249,8 @@ export function extractUserSections(content: string): UserSections {
     /> \[!question\][- ]* Morning Check-in\n([\s\S]*?)(?=\n> \[!|\n---)/,
   );
   if (morningMatch) {
-    const body = morningMatch[1];
-    if (/Energy \(1-5\):\s*\d/.test(body) || /Mood \(1-5\):\s*\d/.test(body)) {
-      sections.morningCheckIn = morningMatch[0];
-    }
+    const morning = morningMatch[0].replace(/\r?\n+$/, "");
+    if (morning !== generateMorningCheckIn()) sections.morningCheckIn = morning;
   }
 
   const reflectMatch = content.match(
@@ -284,6 +289,10 @@ export function extractUserSections(content: string): UserSections {
  */
 export function mergeUserSections(fresh: string, user: UserSections): string {
   let result = fresh;
+  const { priorities } = user;
+  if (priorities) {
+    result = result.replace(generatePriorities([]), () => priorities);
+  }
 
   if (user.morningCheckIn) {
     result = result.replace(
