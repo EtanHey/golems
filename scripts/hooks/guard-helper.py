@@ -23,7 +23,9 @@ Nothing a guard changes reaches the next question or another guard: each fork en
 after one answer.
 
 One question (fail-open.py has the other side):
-  1. the question fork reads and checks the question, then says READY;
+  1. the question fork reads and checks the question, takes on its settings, locale,
+     umask and working folder (any of these failing ends the question unrun), then says
+     READY;
   2. it starts the guard only when the client says GO. A client that gave up first has
      closed the connection, so the guard never starts;
   3. while the guard runs, a closed connection (the client went away: its watchdog, the
@@ -31,9 +33,11 @@ One question (fail-open.py has the other side):
   4. the answer goes back, and the fork ends.
 
 The helper ends after `--idle` seconds without a question (default 900), when its
-release folder is gone, when any file it compiled changed, or when the interpreter or
-its standard library changed or moved. Changed files never give a stale answer: a fork
-compiles a file whose bytes differ from the kept copy.
+release folder is gone, or when it sees a new inode, size or time stamp on a file it
+compiled, on the interpreter, or on the standard library's folder. An edit that keeps
+all three is not seen and does not end the helper. A guard file never gives a stale
+answer even then: a fork compiles a guard file whose bytes differ from the kept copy.
+Standard-library modules the helper already imported are not read again.
 
 A client that got no READY in time, or lost a guard after GO, leaves <key>.hung naming
 this socket, and later clients skip the socket. No client removes a socket. The helper
@@ -298,8 +302,36 @@ def _with_filename(code, filename):
     return code.replace(co_filename=filename, co_consts=consts)
 
 
-def _run_guard(request, launcher, base_path):
-    """In the runner fork: become the question's process and run fail-open.py's inline path."""
+STOP_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+def _become(request):
+    """In the question fork, before READY: take on the question's settings, time zone,
+    locale, umask and working folder, and check its text encodings. Raises when one cannot
+    be had here, so the question ends unrun and the launcher runs the guard itself."""
+    import _locale
+    import codecs
+    os.environ.clear()
+    os.environ.update(request["env"])
+    time.tzset()
+    _locale.setlocale(_locale.LC_CTYPE, request["ctype"])  # the asking launcher's effective one
+    os.umask(request["umask"])
+    os.chdir(request["cwd"])
+    for encoding, errors in request["stdio"]:
+        codecs.lookup(encoding)
+        codecs.lookup_error(errors)
+
+
+def _run_guard(request, launcher, base_path, started):
+    """In the runner fork: the question fork has become the question's process (_become);
+    run fail-open.py's inline path. Writes one byte to `started` just before the guard.
+
+    AIDEV-NOTE: the runner ends with os._exit, so atexit functions, waits for non-daemon
+    threads and finalizers do not run, as they would at the end of the launcher's own
+    process. No guard uses them (checked when this was written). They are not run here
+    on purpose: the runner also holds exit functions of modules the helper warmed and the
+    guard never imported, which today's path would not run. A guard that needs exit-time
+    work does it before it returns or exits."""
     # Both sides set the group; when the parent's call came first, this one gets EPERM.
     try:
         os.setpgid(0, 0)
@@ -308,19 +340,12 @@ def _run_guard(request, launcher, base_path):
     for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGALRM, signal.SIGCHLD):
         signal.signal(number, signal.SIG_DFL)
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    os.environ.clear()
-    os.environ.update(request["env"])
-    try:  # the locale Python sets from the settings at start, from the asking launcher's
-        import _locale
-        _locale.setlocale(_locale.LC_CTYPE, "")
-    except (ImportError, ValueError, OSError, AttributeError):
-        pass
-    os.umask(request["umask"])
-    os.chdir(request["cwd"])
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)  # blocked by _answer across the fork
     sys.path[:] = base_path
     sys.argv = [launcher] + request["launcher_argv"]
     (in_enc, in_err), (out_enc, out_err), (err_enc, err_err) = request["stdio"]
-    sys.stdin = sys.__stdin__ = open(0, "r", encoding=in_enc, errors=in_err, closefd=False)
+    # newline="\n" as Python's own stdin: the guard reads the bytes untranslated
+    sys.stdin = sys.__stdin__ = open(0, "r", encoding=in_enc, errors=in_err, closefd=False, newline="\n")
     sys.stdout = sys.__stdout__ = open(1, "w", encoding=out_enc, errors=out_err, closefd=False)
     sys.stderr = sys.__stderr__ = open(2, "w", encoding=err_enc, errors=err_err, closefd=False,
                                        buffering=1)
@@ -328,6 +353,8 @@ def _run_guard(request, launcher, base_path):
     module = {"__name__": "golems_fail_open", "__file__": launcher, "__builtins__": __builtins__}
     exec(code, module)  # noqa: S102 - fail-open.py's own kept code, bytes checked by the caller
     main_code = _main_code(request["argv"])
+    os.write(started, b"S")  # from here on the exit status is the guard's, 125 included
+    os.close(started)
     module["finish"](lambda: module["run_inline"](request["argv"], request["fail_closed"], main_code=main_code))
 
 
@@ -365,6 +392,13 @@ def _answer(conn, launcher, base_path):
     with open(request["launcher"], "rb") as handle:
         if handle.read() != KEPT.code[launcher][0]:
             return
+    # Every step that can fail for a valid question comes before READY, so that a failure
+    # means today's path. Left after GO: the pipes and the fork (resource limits) and the
+    # runner's own start (opening its streams, running the kept launcher code).
+    try:
+        _become(request)
+    except Exception:  # noqa: BLE001 - this process cannot be the question's: no READY
+        return
     stdin_bytes = request["stdin"]
     argv = request["argv"]
     target = os.path.realpath(argv[0])
@@ -374,7 +408,11 @@ def _answer(conn, launcher, base_path):
     conn.sendall(READY)
     if _read_exact(conn, 1, time.monotonic() + GO_WAIT) != GO:
         return
-    pipes = [os.pipe() for _ in range(3)]
+    # SIGTERM/SIGHUP stay blocked from before the fork until this fork is inside the region
+    # whose cleanup stops the runner, and again while it kills and waits; a stop signal can
+    # then never leave a runner behind.
+    signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+    pipes = [os.pipe() for _ in range(4)]  # stdin, stdout, stderr, "started"
     runner = os.fork()
     if runner == 0:
         try:
@@ -382,10 +420,12 @@ def _answer(conn, launcher, base_path):
             os.dup2(pipes[0][0], 0)
             os.dup2(pipes[1][1], 1)
             os.dup2(pipes[2][1], 2)
+            started = pipes[3][1]
             for read_end, write_end in pipes:
                 os.close(read_end)
-                os.close(write_end)
-            _run_guard(request, launcher, base_path)
+                if write_end != started:
+                    os.close(write_end)
+            _run_guard(request, launcher, base_path, started)
         except SystemExit as exc:
             code = exc.code
             if code is None:
@@ -404,39 +444,47 @@ def _answer(conn, launcher, base_path):
                 except BaseException:  # noqa: BLE001
                     pass
             os._exit(status)
-        except BaseException:  # noqa: BLE001 - a helper fault is never an answer
-            os._exit(125)
+        except BaseException:  # noqa: BLE001 - before "started" a helper fault, never an answer
+            try:
+                sys.excepthook(*sys.exc_info())  # after "started": as Python ends on it
+                sys.stderr.flush()
+            except BaseException:  # noqa: BLE001
+                pass
+            os._exit(1)
         os._exit(0)
-    reaped = False
+    code = out = None
     try:
         try:
             os.setpgid(runner, runner)
         except OSError:
             pass
-        os.close(pipes[0][0])
-        os.close(pipes[1][1])
-        os.close(pipes[2][1])
-        stdin_w, out_r, err_r = pipes[0][1], pipes[1][0], pipes[2][0]
-        status = _pump(runner, stdin_w, stdin_bytes, out_r, err_r, conn)
-        reaped = status is not None
+        for fd in (pipes[0][0], pipes[1][1], pipes[2][1], pipes[3][1]):
+            os.close(fd)
+        stdin_w, out_r, err_r, started_r = pipes[0][1], pipes[1][0], pipes[2][0], pipes[3][0]
+        os.set_blocking(started_r, False)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+        code, out, err = _pump(runner, stdin_w, stdin_bytes, out_r, err_r, conn)
     finally:
-        if not reaped:  # the client went away, or this fork is ending: stop the guard now
+        signal.pthread_sigmask(signal.SIG_BLOCK, STOP_SIGNALS)
+        if code is None:  # not reaped: the client went away, or this fork is ending: stop the guard now
             try:
                 os.killpg(runner, signal.SIGKILL)
             except OSError:
                 pass
             os.waitpid(runner, 0)
-    if status is None:
-        return
-    code, out, err = status
-    if code == 125 or code < 0:
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)  # the runner is reaped
+    try:
+        began = os.read(started_r, 1) == b"S"
+    except BlockingIOError:
+        began = False
+    if out is None or code < 0 or not began:  # nobody waits, killed, or the guard never started
         return
     conn.settimeout(None)
     conn.sendall(marshal.dumps((PROTOCOL, code, out, err)))
 
 
 REQUEST_TYPES = {"launcher": str, "launcher_argv": list, "argv": list, "fail_closed": bool, "client": bool,
-                 "cwd": str, "umask": int, "env": dict, "stdio": list, "stdin": bytes}
+                 "cwd": str, "umask": int, "env": dict, "stdio": list, "stdin": bytes, "ctype": str}
 
 
 def _well_formed(request):
@@ -457,9 +505,11 @@ def _well_formed(request):
 def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, conn):
     """Feed stdin, collect stdout/stderr and the runner's exit status.
 
-    Returns (exit code, stdout, stderr), or None as soon as the client's connection
-    closes (it sends nothing after GO). A SIGCHLD wakes the loop, so the runner's exit is
-    seen at once even while a grandchild still holds one of its pipes."""
+    Returns (exit code, stdout, stderr). As soon as the client's connection closes (it
+    sends nothing after GO) it returns (exit code or None when the runner is not reaped yet,
+    None, None): a reaped runner is never signalled or waited for again. A SIGCHLD wakes
+    the loop, so the runner's exit is seen at once even while a grandchild still holds one
+    of its pipes."""
     wake_r, wake_w = os.pipe()
     os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)
@@ -485,7 +535,7 @@ def _pump(runner, stdin_w, stdin_bytes, out_r, err_r, conn):
         timeout = 0 if status is not None else None
         ready_r, ready_w, _ = select.select(readers + [wake_r, client], writers, [], timeout)
         if client in ready_r:
-            return None  # the client closed: nobody waits for this answer
+            return status, None, None  # the client closed: nobody waits for this answer
         if wake_r in ready_r:
             try:
                 while os.read(wake_r, 512):

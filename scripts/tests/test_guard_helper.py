@@ -90,8 +90,36 @@ elif word == "text":
                       "command": rest}))
 elif word == "version":
     print(json.dumps({"version": list(sys.version_info[:3]), "pid": os.getpid()}))
+elif word == "exit125":  # a guard's own exit status 125, with output on both streams
+    with open(os.path.join(os.environ["HOME"], "ledger"), "a") as out:
+        out.write("start %d %d\n" % (os.getpid(), os.getppid()))
+    print("own out")
+    print("own err", file=sys.stderr)
+    sys.exit(125)
+elif word == "tz":
+    import time
+    print(json.dumps({"tzname": list(time.tzname), "timezone": time.timezone, "pid": os.getpid()}))
 else:
     print("{}")
+'''
+
+# A guard that reads its stdin as text, untouched.
+RAW = r'''
+import json, os, sys
+print(json.dumps({"text": sys.stdin.read(), "pid": os.getpid()}))
+'''
+
+# A guard that waits on $HOME/gate whatever its stdin holds (also an empty one).
+HOLD = r'''
+import os
+ledger = os.path.join(os.environ["HOME"], "ledger")
+with open(ledger, "a") as out:
+    out.write("start %d %d\n" % (os.getpid(), os.getppid()))
+with open(os.path.join(os.environ["HOME"], "gate")) as gate:
+    gate.read()
+with open(ledger, "a") as out:
+    out.write("done %d\n" % os.getpid())
+print("{}")
 '''
 
 
@@ -124,6 +152,8 @@ class Release:
             folder = self.root / "skills" / "golem-powers" / name / "hooks"
             folder.mkdir(parents=True)
             (folder / "probe.py").write_text(PROBE)
+            (folder / "raw.py").write_text(RAW)
+            (folder / "hold.py").write_text(HOLD)
             (folder / "shared.py").write_text(f"LEFT = None\nNAME = {value!r}\n")
         # Installed like the real one: a copy outside the release folder.
         installed = self.home / ".claude" / "hooks"
@@ -140,14 +170,16 @@ class Release:
     def folder(self):
         return self.home / ".golems" / "guard-helper"
 
-    def key(self, interpreter=PY, lang="en_US.UTF-8"):
+    def key(self, interpreter=PY, lang="en_US.UTF-8", **extra):
         """The socket name for this release, asked of the launcher under test itself (so the
         tests also hold for another version of it), run by `interpreter` under `lang`."""
-        if (interpreter, lang) not in self._keys:
+        name = (interpreter, lang, tuple(sorted(extra.items())))
+        if name not in self._keys:
+            env = {"PATH": "/usr/bin:/bin", "LANG": lang, "HOME": str(self.home), **extra}
             done = subprocess.run([interpreter, "-I", "-c", KEY, str(LAUNCHER), str(self.root)], capture_output=True,
-                                  text=True, check=True, env={"PATH": "/usr/bin:/bin", "LANG": lang, "HOME": str(self.home)})
-            self._keys[(interpreter, lang)] = done.stdout.strip()
-        return self._keys[(interpreter, lang)]
+                                  text=True, check=True, env=env)
+            self._keys[name] = done.stdout.strip()
+        return self._keys[name]
 
     @property
     def ledger(self):
@@ -201,6 +233,20 @@ class Release:
         raise AssertionError("helper never came up")
 
     def close(self):
+        """Also after a failed test: open every gate, stop every guard group the ledger names,
+        then the helpers."""
+        for gate in self.home.glob("gate*"):
+            if gate.is_fifo():
+                try:  # a guard waiting to read it goes on, and reads an end of file
+                    os.close(os.open(gate, os.O_WRONLY | os.O_NONBLOCK))
+                except OSError:
+                    pass
+        for pid in _runner_pids(self):
+            try:  # only a group of its own: never this test process's group
+                if os.getpgid(pid) == pid and pid != os.getpgrp():
+                    os.killpg(pid, signal.SIGKILL)
+            except OSError:
+                pass
         found = sorted(self.folder.iterdir()) if self.folder.is_dir() and not self.folder.is_symlink() else []
         for path in found:
             pid = helper_pid(path) if path.is_socket() else None
@@ -370,10 +416,13 @@ class FakeServer:
 
 def _request(rel, target, command, flags=("--fail-closed",)):
     """A question as the installed launcher sends it (fail-open.py: _ask_helper)."""
-    return {"launcher": os.path.realpath(rel.launcher), "launcher_argv": [*flags, target], "argv": [target],
-            "fail_closed": "--fail-closed" in flags, "client": "--client" in flags, "cwd": str(rel.root),
-            "umask": 0o22, "env": rel.env(), "stdin": rel.payload(command).encode(),
-            "stdio": [("utf-8", "strict"), ("utf-8", "strict"), ("utf-8", "backslashreplace")]}
+    request = {"launcher": os.path.realpath(rel.launcher), "launcher_argv": [*flags, target], "argv": [target],
+               "fail_closed": "--fail-closed" in flags, "client": "--client" in flags, "cwd": str(rel.root),
+               "umask": 0o22, "env": rel.env(), "stdin": rel.payload(command).encode(),
+               "stdio": [("utf-8", "strict"), ("utf-8", "strict"), ("utf-8", "backslashreplace")]}
+    if '"ctype"' in HELPER.read_text():  # an earlier helper (the fail-first run) has no such field
+        request["ctype"] = "en_US.UTF-8"
+    return request
 
 
 def _frame(request):
@@ -1248,3 +1297,263 @@ def test_a_helper_that_cannot_start_is_not_started_on_every_question(rel):
     assert rel.ask("deny").returncode == 2
     _quiet(rel)
     assert starts.read_text().splitlines() == ["start", "start"]
+
+
+# ---------------------------------------------------------------- 13. stops and failures at the edges
+
+
+# The installed launcher, with an interrupt raised right after the one-byte GO was sent.
+INTERRUPT_AFTER_GO = r'''
+import _socket, importlib.util, sys
+launcher = sys.argv[1]
+sys.argv = [launcher] + sys.argv[2:]
+
+
+class Socket(_socket.socket):
+    def _after(self, data):
+        if bytes(data) == b"G":
+            raise KeyboardInterrupt  # the send succeeded; the launcher is told nothing more
+
+    def send(self, data, *flags):
+        sent = super().send(data, *flags)
+        self._after(data)
+        return sent
+
+    def sendall(self, data, *flags):
+        super().sendall(data, *flags)
+        self._after(data)
+
+
+_socket.socket = Socket
+spec = importlib.util.spec_from_file_location("golems_fail_open", launcher)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module.finish(module.main)
+'''
+
+
+def test_an_interrupt_right_after_go_never_runs_the_guard_a_second_time(rel):
+    fake = FakeServer(rel.sock, "go-hang")  # a helper that had GO (and may be running the guard)
+    lock = _hold_lock(rel)
+    driver = rel.home / "interrupt.py"
+    driver.write_text(INTERRUPT_AFTER_GO)
+    try:
+        done = subprocess.run([PY, "-I", "-B", str(driver), str(rel.launcher), "--fail-closed", rel.guard()],
+                              input=rel.payload("count"), capture_output=True, text=True, env=rel.env(),
+                              cwd=str(rel.root), timeout=60)
+        _wait_for(lambda: fake.go is not None)
+    finally:
+        fake.close()
+        os.close(lock)
+    assert fake.go == b"G"  # the helper's side had GO: that is the one run it may make
+    assert (len(rel.runs()), done.returncode) == (0, 2), (rel.ledger, done)  # never a second, here
+    assert "couldn't run" in done.stdout
+
+
+# guard-helper.py with a stop signal sent to its question fork at one chosen moment.
+STOP_AT = r'''
+import importlib.util, os, signal, sys
+helper, mode = sys.argv[1], sys.argv[2]
+spec = importlib.util.spec_from_file_location("guard_helper_under_test", helper)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+asking = False
+real_fork, real_killpg = os.fork, os.killpg
+
+
+def fork():
+    pid = real_fork()
+    if pid and asking and mode == "fork":
+        os.kill(os.getpid(), signal.SIGTERM)  # right after the runner fork, in the question fork
+    return pid
+
+
+def killpg(pid, number):
+    if asking and mode == "cleanup" and number == signal.SIGKILL:
+        os.kill(os.getpid(), signal.SIGTERM)  # a second stop signal while it stops the runner
+    return real_killpg(pid, number)
+
+
+answer = module._answer
+
+
+def _answer(*args):
+    global asking
+    asking = True
+    return answer(*args)
+
+
+os.fork, os.killpg, module._answer = fork, killpg, _answer
+sys.exit(module.main(sys.argv[3:]))
+'''
+
+
+def _leftovers(rel, helper):
+    """Processes running this release's helper code other than the helper itself (its
+    question forks and runners), and every guard process the ledger names."""
+    found = subprocess.run(["pgrep", "-f", str(rel.root / "scripts")], capture_output=True, text=True).stdout.split()
+    return sorted({int(p) for p in found if int(p) != helper and _running(int(p))}
+                  | {p for p in _runner_pids(rel) if _running(p)})
+
+
+def _none_left(rel, helper, timeout=20):
+    try:
+        _wait_for(lambda: not _leftovers(rel, helper), timeout)
+    except AssertionError:
+        raise AssertionError(f"left alive: {_leftovers(rel, helper)}") from None
+
+
+@pytest.mark.parametrize("moment", ["fork", "cleanup"])
+def test_a_stop_signal_at_the_fork_or_during_cleanup_leaves_no_runner(rel, moment):
+    driver = rel.home / "stop_at.py"
+    driver.write_text(STOP_AT)
+    proc = subprocess.Popen([PY, "-I", "-B", str(driver), str(rel.root / "scripts/hooks/guard-helper.py"), moment,
+                             str(rel.root), "--idle", "60"], env=rel.env(), stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rel.helpers.append(proc)
+    helper = rel.ready()
+    os.mkfifo(rel.home / "gate")
+    # hold.py waits on the gate even with no stdin: a runner left behind with its stdin
+    # never fed stays alive, so the test sees it.
+    asker = subprocess.Popen([PY, "-I", "-B", str(rel.launcher), "--fail-closed",
+                              str(Path(rel.guard()).parent / "hold.py")], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=rel.env(), cwd=str(rel.root), text=True)
+    asker.stdin.write(rel.payload("hold"))
+    asker.stdin.close()
+    if moment == "cleanup":  # the first stop signal comes while the guard runs
+        _wait_for(lambda: rel.runs())
+        os.kill(int(rel.runs()[0].split()[2]), signal.SIGTERM)
+    code = asker.wait(30)
+    out = asker.stdout.read()
+    asker.stdout.close()
+    asker.stderr.close()
+    assert code == 2 and "couldn't run" in out  # after GO: died, never run here
+    _none_left(rel, helper)  # without the gate ever opening
+    assert len(rel.runs()) <= 1 and not any(line.startswith("done") for line in rel.ledger)
+
+
+@pytest.mark.parametrize("path", ["helper", "today"])
+def test_a_killed_launcher_of_a_budgeted_row_leaves_nothing_alive(rel, path):
+    side = rel if path == "helper" else Release(with_helper=False)
+    try:
+        helper = None
+        if path == "helper":
+            rel.ask("x")
+            helper = rel.ready()
+        gate = side.home / "gate"
+        os.mkfifo(gate)
+        proc = side.popen(("--fail-closed", "--budget", "9"))
+        proc.stdin.write(side.payload(f"count gate {gate}"))
+        proc.stdin.close()
+        _wait_for(lambda: side.runs())
+        watched = [int(p) for p in subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+                                                   text=True).stdout.split()]
+        assert len(watched) == 1  # the watchdog's child
+        proc.kill()  # the harness ends the outer launcher; its watchdog dies with it
+        assert proc.wait(30) == -signal.SIGKILL
+        proc.stdout.close()
+        proc.stderr.close()
+        _wait_for(lambda: not any(_running(p) for p in watched + _runner_pids(side)))
+        if helper:
+            assert _settled(helper)
+        assert len(side.runs()) == 1 and not any(line.startswith("done") for line in side.ledger)
+    finally:
+        if side is not rel:
+            side.close()
+
+
+def test_a_locale_this_mac_lacks_gets_todays_answer_from_the_helper(rel):
+    lacking = {"LC_ALL": "xx_XX.UTF-8"}  # Python falls back to another locale at start
+    command = "text caf\u00e9"
+    today = Release(with_helper=False)
+    try:
+        want = json.loads(today.ask(command, (), env=today.env(**lacking)).stdout)
+    finally:
+        today.close()
+    rel.ask("x", (), env=rel.env(**lacking))
+    rel.ready(sock=rel.folder / rel.key(**lacking))
+    out, helped = _from_helper(rel, command, env=rel.env(**lacking))
+    assert helped, out
+    got = json.loads(out)
+    assert {k: v for k, v in got.items() if k != "pid"} == {k: v for k, v in want.items() if k != "pid"}
+
+
+@pytest.mark.parametrize("flags", [(), ("--fail-closed",)])
+def test_a_guards_own_exit_125_is_passed_on_as_today(rel, flags):
+    rel.ask("x")
+    rel.ready()
+    today = Release(with_helper=False)
+    try:
+        want = today.ask("exit125", flags)
+    finally:
+        today.close()
+    proc = rel.popen(flags)
+    out, err = proc.communicate(rel.payload("exit125"), timeout=30)
+    (pid, _), = [tuple(int(x) for x in line.split()[1:3]) for line in rel.runs()]
+    assert pid != proc.pid  # the helper ran it
+    norm = lambda code, out, err, root: (code, out, err.replace(str(root), "R"))
+    assert norm(proc.returncode, out, err, rel.root) == norm(want.returncode, want.stdout, want.stderr, today.root)
+    assert want.returncode == (2 if flags else 125)
+
+
+def test_a_folder_the_helper_cannot_enter_ends_the_question_before_ready(rel):
+    rel.ask("x")
+    helper = rel.ready()
+    gone = _short_dir("gw-")
+    gone.rmdir()  # the asking launcher's folder went away before the helper could enter it
+    request = dict(_request(rel, rel.guard(), "count"), cwd=str(gone))
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(30)
+        conn.connect(str(rel.sock))
+        conn.sendall(_frame(request))
+        assert conn.recv(1) == b""  # no READY: the launcher runs the guard itself
+    assert _settled(helper) and rel.runs() == []
+
+
+def _raw(rel, launcher, data, env):
+    proc = subprocess.Popen([PY, "-I", "-B", str(launcher), str(Path(rel.guard()).parent / "raw.py")],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                            cwd=str(rel.root))
+    out, _ = proc.communicate(data, timeout=30)
+    got = json.loads(out)
+    return got["text"], got["pid"] != proc.pid
+
+
+@pytest.mark.parametrize("path", ["helper", "turned-down"])
+def test_stdin_reaches_the_guard_untranslated_as_today(rel, path):
+    data = b'{"tool_name": "Bash",\r\n "tool_input": {"command": "cr"}}\r'
+    today = Release(with_helper=False)
+    try:
+        want, _ = _raw(today, today.launcher, data, today.env())
+    finally:
+        today.close()
+    assert "\r" in want
+    if path == "helper":
+        rel.ask("x")
+        rel.ready()
+        got, helped = _raw(rel, rel.launcher, data, rel.env())
+        assert helped
+    else:  # the helper ended the question before READY: the launcher replays the bytes it read
+        fake = FakeServer(rel.sock, "dead-halfway")
+        lock = _hold_lock(rel)
+        try:
+            got, helped = _raw(rel, rel.launcher, data, rel.env())
+        finally:
+            fake.close()
+            os.close(lock)
+        assert fake.served.is_set() and not helped
+    assert got == want
+
+
+def test_the_time_zone_is_the_asking_launchers(rel):
+    rel.ask("x")
+    rel.ready()
+    zone = {"TZ": "Asia/Tokyo"}
+    today = Release(with_helper=False)
+    try:
+        want = json.loads(today.ask("tz", (), env=today.env(**zone)).stdout)
+    finally:
+        today.close()
+    out, helped = _from_helper(rel, "tz", env=rel.env(**zone))
+    assert helped
+    assert dict(json.loads(out), pid=None) == dict(want, pid=None)

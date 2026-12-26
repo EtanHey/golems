@@ -133,7 +133,9 @@ def _budget(args):
 def _watch(seconds):
     """Fork: the child runs the hook in its own process group and returns None;
     the parent waits at most `seconds`, then kills the group and denies."""
+    import _socket
     import signal
+    watchdog_end, child_end = _socket.socketpair()
     pid = os.fork()
     if pid == 0:
         # Both sides set the group; whichever loses the race gets EPERM/ESRCH,
@@ -143,7 +145,10 @@ def _watch(seconds):
             os.setpgid(0, 0)
         except OSError:
             pass
+        watchdog_end.close()
+        _end_with_watchdog(child_end)
         return None
+    child_end.close()
     try:
         os.setpgid(pid, pid)
     except OSError:
@@ -166,6 +171,38 @@ def _watch(seconds):
         time.sleep(0.01)
     code = os.waitstatus_to_exitcode(status)
     return code if code in (0, 2) else _block()
+
+
+_WATCHDOG_END = None  # the watched child's end of the socket pair; kept open for its whole run
+
+
+def _end_with_watchdog(end):
+    """In the watched child: when the watchdog process is gone (the harness killed it), stop
+    this whole process group, also from inside a blocking read or socket wait.
+
+    AIDEV-NOTE: the kernel sends SIGIO when the watchdog's end of the pair closes, and the
+    handler kills the group; the wait itself returns EINTR first. No thread: the guard's run
+    is unchanged apart from a SIGIO handler, and SIGIO comes only from that close (the
+    watchdog never writes, and it closes its end only after this child is reaped or killed)."""
+    global _WATCHDOG_END
+    import fcntl
+    import signal
+
+    def gone(*_):
+        if os.getpgrp() == os.getpid():
+            os.killpg(os.getpid(), signal.SIGKILL)
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    _WATCHDOG_END = end
+    signal.signal(signal.SIGIO, gone)
+    fd = end.fileno()
+    fcntl.fcntl(fd, fcntl.F_SETOWN, os.getpid())
+    fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) | os.O_ASYNC | os.O_NONBLOCK)
+    try:
+        if end.recv(1) == b"":  # gone before SIGIO was armed
+            gone()
+    except BlockingIOError:
+        pass
 
 
 def _release_root(real_target):
@@ -215,14 +252,15 @@ def _start_helper(root, path):
             pass
         if not _private_dir(folder):
             return
-        stamp = path + ".start"
+        import fcntl
+        # The check and the update happen under the stamp's own lock, so of the launchers
+        # that ask at once only one starts a helper.
+        fd = os.open(path + ".start", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
-            if abs(time.time() - os.lstat(stamp).st_mtime) < START_EVERY:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if abs(time.time() - os.fstat(fd).st_mtime) < START_EVERY and os.fstat(fd).st_size:
                 return
-        except FileNotFoundError:
-            pass
-        fd = os.open(stamp, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
+            os.write(fd, b"s")
             os.utime(fd)
         finally:
             os.close(fd)
@@ -245,7 +283,17 @@ def _start_helper(root, path):
         null = os.open(os.devnull, os.O_RDWR)
         for fd in (0, 1, 2):
             os.dup2(null, fd)
+        try:  # every inherited descriptor, also above 1023
+            names = os.listdir("/dev/fd")
+        except OSError:
+            names = []
         os.closerange(3, 1024)
+        for name in names:
+            if name.isdigit() and int(name) >= 1024:
+                try:
+                    os.close(int(name))
+                except OSError:
+                    pass
         os.chdir("/")
         # The helper process itself keeps no asking launcher's settings: each question
         # brings its own, to a fork that ends with it.
@@ -365,6 +413,7 @@ def _ask_helper(launcher_argv, args, fail_closed, client, ready_wait):
             if not _helper_running(path + ".lock"):
                 _start_helper(root, path)  # the marked helper is gone; a new one replaces its socket
             return _miss("marked-hung")
+        import _locale
         import _socket
         import marshal
         data = sys.stdin.buffer.read()  # inside the watchdog: a stdin that never ends is stopped there
@@ -372,6 +421,9 @@ def _ask_helper(launcher_argv, args, fail_closed, client, ready_wait):
             "launcher": os.path.realpath(__file__), "launcher_argv": launcher_argv,
             "argv": args, "fail_closed": fail_closed, "client": client, "cwd": os.getcwd(),
             "umask": _umask(), "env": dict(os.environ), "stdio": _stdio(), "stdin": data,
+            # the locale this process really has (Python falls back when the settings name one
+            # this Mac lacks), so the guard gets the same one
+            "ctype": _locale.setlocale(_locale.LC_CTYPE),
         }))
         deadline = time.monotonic() + ready_wait
         sock = _socket.socket(_socket.AF_UNIX, _socket.SOCK_STREAM)
@@ -387,6 +439,10 @@ def _ask_helper(launcher_argv, args, fail_closed, client, ready_wait):
         if _peer_uid(sock) != os.getuid():
             return _miss("peer-uid")
         try:
+            left = deadline - time.monotonic()  # connect took some of the wait
+            if left <= 0:
+                raise TimeoutError
+            sock.settimeout(left)
             sock.sendall(len(request).to_bytes(4, "big") + request)
             ready = _recv_ready(sock, deadline)
         except TimeoutError:
@@ -396,12 +452,17 @@ def _ask_helper(launcher_argv, args, fail_closed, client, ready_wait):
             return _miss("turned-down")  # the helper ended the question before READY
         if ready != READY:
             return _miss("turned-down")
+        # The point of no retry comes before the send: from here on anything but a send that
+        # certainly left nothing (an error from the one-byte send) is a guard that may have run.
+        gone = True
         try:
-            sock.sendall(GO)
-        except OSError:  # it closed before GO arrived, so it never had GO
+            sent = sock.send(GO)
+        except OSError:
+            sent = 0
+        if sent != 1:  # it closed before GO arrived, so it never had GO
+            gone = False
             _mark_hung(mark, stamp)
             return _miss("gone-before-go")
-        gone = True
         sock.settimeout(None)  # the row's budget (the watchdog) or the harness ends the wait
         reply = []
         while True:
@@ -431,7 +492,8 @@ def _ask_helper(launcher_argv, args, fail_closed, client, ready_wait):
         if answer is None and data is not None and sys.stdin is not None:
             import io
             stream = sys.stdin
-            sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding=stream.encoding, errors=stream.errors)
+            sys.stdin = io.TextIOWrapper(io.BytesIO(data), encoding=stream.encoding, errors=stream.errors,
+                                         newline="\n")  # as Python's own stdin: no newline translation
 
 
 def _umask():
@@ -480,12 +542,11 @@ def main():
             return 0
         if answer is not None:
             code, out, err = answer
-            sys.stdout.flush()
-            sys.stdout.buffer.write(out)
-            sys.stdout.buffer.flush()
-            sys.stderr.flush()
-            sys.stderr.buffer.write(err)
-            sys.stderr.buffer.flush()
+            for stream, text in ((sys.stdout, out), (sys.stderr, err)):
+                if text:  # an empty answer touches no stream, as a silent guard does not
+                    stream.flush()
+                    stream.buffer.write(text)
+                    stream.buffer.flush()
             return code
     return run_inline(args, fail_closed)
 
