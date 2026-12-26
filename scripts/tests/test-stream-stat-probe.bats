@@ -27,6 +27,6 @@ setup() {
     sleep() { exit 0; }
     run source "$BATS_TEST_DIRNAME/../stalker/stalker-live-guard.sh" sample
     [ "$status" -eq 0 ]
-    [[ "$output" == *"size=42"* ]]
+    [[ "$output" == *"size=42"* ]] || false
     [ "$(cat "$HOME/probes")" = probe ]
 }

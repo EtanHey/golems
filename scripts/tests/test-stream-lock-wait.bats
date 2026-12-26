@@ -10,6 +10,6 @@
     }
     run stalker_acquire_circuit_lock "$BATS_TEST_TMPDIR"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"Timed out waiting for scorer lock"* ]]
+    [[ "$output" == *"Timed out waiting for scorer lock"* ]] || false
     [ -d "$BATS_TEST_TMPDIR/lock" ]
 }
