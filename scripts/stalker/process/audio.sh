@@ -129,9 +129,10 @@ else
 
         bash "$STREAM_HELPERS_DIR/stream/background.sh" ffmpeg -nostdin -i "$AUDIO" -ss "$PREV_END" -to "$END" -y "$SEG_FILE" 2>/dev/null
 
-        if ! TRANSCRIPTION=$(transcribe_segment_with_fallback "$SEG_FILE" "$WHISPER_MODEL" "$SEG_NUM" "$OUT_DIR"); then
+        local recovery="$AUDIO (${PREV_END}-${END}s)"
+        if ! TRANSCRIPTION=$(transcribe_segment_with_fallback "$SEG_FILE" "$WHISPER_MODEL" "$SEG_NUM" "$OUT_DIR" "$recovery"); then
             FAILED_SEGMENTS=$((FAILED_SEGMENTS + 1))
-            TRANSCRIPTION="[transcription unavailable; see $OUT_DIR/transcription-failures.log; audio retained at $SEG_FILE]"
+            TRANSCRIPTION="[transcription unavailable; see $OUT_DIR/transcription-failures.log; audio at $recovery]"
         fi
 
         MINS=$((PREV_END / 60))
