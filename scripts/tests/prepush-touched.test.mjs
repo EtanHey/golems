@@ -229,6 +229,17 @@ test('unmatched package sources and scripts beyond the cap are visible', t => {
   assert.match(r.stderr, /no local test found for packages\/demo\/src\/lost.ts; GitHub runs the full suite/);
   assert.match(r.stderr, /no local test found for scripts\/source-\d+.sh|unclear script mapping/);
 });
+test('workflow edits run only the workflow checks from the release suite', t => {
+  const command = ['bun', 'test', './scripts/tests/build-release.test.mjs', '-t', 'workflow'];
+  const paths = ['.github/workflows/example.yml', '.github/workflows/other.yaml'];
+  const listed = fixture(t, paths, { args: ['--list', 'base..head'] });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).suites.map(s => s.command), [command]);
+  const failed = fixture(t, paths, { FAIL_COMMAND: command.join(' ') });
+  assert.equal(failed.status, 7, failed.stderr);
+  const unrelated = fixture(t, ['docs/workflows/example.yml'], { args: ['--list', 'base..head'] });
+  assert.deepEqual(JSON.parse(unrelated.stdout).suites, []);
+});
 test('guarded-remove selects the release manifest test even outside workflow inventory', t => {
   const path = 'scripts/tests/build-release.test.mjs';
   const r = fixture(t, ['scripts/guarded-remove'], {

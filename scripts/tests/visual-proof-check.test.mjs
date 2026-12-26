@@ -42,7 +42,7 @@ test('proof outside the section and malformed label data fail', () => {
 });
 test('required job supplies event inputs safely and reacts to labels', () => {
   const workflow = readFileSync('.github/workflows/ratchet.yml', 'utf8');
-  const job = workflow.split('  loop-record:\n')[1].split('  ratchet:\n')[0];
+  const job = workflow.split('  loop-record:\n')[1].split('  ratchet-head:\n')[0];
   assert.ok(workflow.includes('edited, labeled, unlabeled]'));
   for (const expected of ['fetch-depth: 0', 'PR_BODY: ${{ github.event.pull_request.body }}',
     'PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}',
@@ -61,7 +61,7 @@ test('label events rerun real gates without job-level label skips', () => {
   for (const condition of jobConditions) {
     assert.doesNotMatch(condition, /\b(?:labeled|unlabeled)\b/, 'job condition must not skip real gates on label events');
   }
-  const loop = workflow.split('  loop-record:\n')[1].split('  ratchet:\n')[0];
+  const loop = workflow.split('  loop-record:\n')[1].split('  ratchet-head:\n')[0];
   assert.ok(loop.includes("if: github.event_name == 'pull_request'"));
 });
 for (const [name, input] of [
