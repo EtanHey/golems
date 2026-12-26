@@ -333,6 +333,30 @@ def workflow():
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize("failure", ["list", "live"])
+def test_cancel_api_failure_warns_without_post(failure):
+    step, = workflow()["jobs"]["cancel-superseded"]["steps"]
+    fake = r'''
+    gh() {
+      case "$*" in
+        "api --paginate "*)
+          echo '{"workflow_runs":[{"id":1,"event":"pull_request","run_number":1,"head_sha":"A","pull_requests":[{"number":7}]}]}'
+          [[ "$FAILURE" != list ]] ;;
+        "api repos/r/pulls/7 --jq .head.sha") echo B; [[ "$FAILURE" != live ]] ;;
+        "api -X POST "*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+    '''
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
+                            env=small_env(PR="7", HEAD_SHA="B", GITHUB_REPOSITORY="r",
+                                          GITHUB_RUN_NUMBER="3", FAILURE=failure),
+                            text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("::warning::")
+    assert "POST" not in result.stdout
+
+
 def test_only_new_pr_heads_cancel_superseded_runs():
     document = workflow()
     assert "concurrency" not in document
