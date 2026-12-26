@@ -174,8 +174,11 @@ refresh_live_cwds() {
   local ps_after
   local seen_pids=" "
   local pid
+  local state
   local ps_count=0
   local lsof_count=0
+  local steady_count=0
+  local steady_seen=0
   local line
   if ! ps_pids="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
@@ -186,31 +189,36 @@ refresh_live_cwds() {
     live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
     return 1
   fi
-  if ! ps_after="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_after="$(ps -o pid=,stat= -u "$(id -u)" 2>/dev/null)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
   while IFS= read -r line; do
     case "$line" in
-      p*) seen_pids+="${line#p} " ;;
+      p*) lsof_count=$((lsof_count + 1)); seen_pids+="${line#p} " ;;
       n*) live_cwds+="${line#n}"$'\n' ;;
     esac
   done <<< "$out"
-  # Count only processes listed both before and after lsof looked: one that came
-  # or went meanwhile says nothing about how much lsof could see.
+  while IFS= read -r line; do
+    [[ -n "${line// /}" ]] && ps_count=$((ps_count + 1))
+  done <<< "$ps_pids"
+  # A process listed both before and after lsof looked was there for it to see.
+  # A dead one (state Z) has no cwd left.
   ps_pids=" ${ps_pids//$'\n'/ } "
-  while read -r pid; do
-    [[ -n "$pid" && "$ps_pids" == *" $pid "* ]] || continue
-    ps_count=$((ps_count + 1))
-    if [[ "$seen_pids" == *" $pid "* ]]; then lsof_count=$((lsof_count + 1)); fi
+  while read -r pid state; do
+    [[ -n "$pid" && "$state" != Z* && "$ps_pids" == *" $pid "* ]] || continue
+    steady_count=$((steady_count + 1))
+    if [[ "$seen_pids" == *" $pid "* ]]; then steady_seen=$((steady_seen + 1)); fi
   done <<< "$ps_after"
   if [[ -z "$live_cwds" ]]; then
     live_reason="lsof listed no process cwd; refusing to treat that as idle"
     return 1
   fi
   # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
-  if (( ps_count == 0 || lsof_count * 10 < ps_count * 9 )); then
-    live_reason="lsof saw $lsof_count of $ps_count processes (partial view); refusing to treat that as idle"
+  # When processes came and went meanwhile, only a view of every steady one will do.
+  if (( steady_seen * 10 < steady_count * 9 || steady_count == 0 ||
+        (lsof_count * 10 < ps_count * 9 && steady_seen < steady_count) )); then
+    live_reason="lsof saw $lsof_count of $ps_count processes, $steady_seen of the $steady_count that stayed (partial view); refusing to treat that as idle"
     return 1
   fi
   if [[ "$registry_required" -eq 1 || -e "$cmux_registry" || -L "$cmux_registry" ]]; then

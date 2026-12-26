@@ -912,40 +912,40 @@ STUB
     [ -d "$worktree" ]
 }
 
-# $1: "ending" adds 1000 invented processes that are never listed twice, "staying" the same 1000 each time.
-stub_ps_with_unseen() {
-  mkdir -p "$TEST_ROOT/unseen"
-  cat > "$TEST_ROOT/unseen/ps" <<STUB
-#!/usr/bin/env bash
-"$(command -v ps)" "\$@" || exit
-first=90000000
-if [[ "$1" == ending ]]; then
-  echo call >> "$TEST_ROOT/unseen/calls"
-  first=\$((first + 1000 * \$(wc -l < "$TEST_ROOT/unseen/calls")))
-fi
-seq "\$first" "\$((first + 999))"
-STUB
-  chmod +x "$TEST_ROOT/unseen/ps"
+# $1 and $2: process lists before and after lsof looks; $3: the ones lsof shows.
+plan_with_process_lists() {
+  repo="$(make_fixture_repo process-lists)"
+  worktree="$(add_branch_worktree "$repo" process-lists-branch)"
+  mkdir -p "$TEST_ROOT/lists"
+  printf '#!/bin/sh\ncase "$*" in *stat=*) printf "%%s\\n" "%s" ;; *) printf "%%s\\n" "%s" ;; esac\n' "$2" "$1" > "$TEST_ROOT/lists/ps"
+  printf '#!/bin/sh\nfor i in %s; do printf "p%%s\\nfcwd\\nn/outside\\n" "$i"; done\n' "$(echo $3)" > "$TEST_ROOT/lists/lsof"
+  chmod +x "$TEST_ROOT/lists/ps" "$TEST_ROOT/lists/lsof"
+  run env PATH="$TEST_ROOT/lists:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
 }
 
 @test "M3: processes that end while lsof looks are not held against its view" {
-  repo="$(make_fixture_repo ended-process-repo)"
-  worktree="$(add_branch_worktree "$repo" ended-process-branch)"
-  stub_ps_with_unseen ending
-
-  run env PATH="$TEST_ROOT/unseen:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
-
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 9; echo '  10 S')" "$(seq 1 10)"
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
 }
 
+@test "M3: a dead process that lsof cannot show is not held against its view" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 10; echo '11 Z')" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
+@test "M3: one steady process missing from a changing list fails closed" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 9 of 11 processes, 9 of the 10 that stayed"* ]]
+}
+
 @test "M3: processes that stay and that lsof never lists still fail closed" {
-  repo="$(make_fixture_repo unseen-process-repo)"
-  worktree="$(add_branch_worktree "$repo" unseen-process-branch)"
-  stub_ps_with_unseen staying
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 20)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 10 of 20"* ]]
+}
 
-  run env PATH="$TEST_ROOT/unseen:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
-
-  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw"* ]]
+@test "M3: new processes do not make up for steady ones that lsof misses" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 20)" "$(seq 1 8; seq 11 20)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"8 of the 10 that stayed"* ]]
 }
 
 @test "nightly wrapper: the prune's children never inherit the heavy-suite lock fd" {
