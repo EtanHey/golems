@@ -21,12 +21,12 @@ def check(tmp_path):
     (repo / "other").mkdir()
     (repo / "other/page.md").symlink_to(repo / "docs/setup.md")
 
-    def request(command):
+    def request(command, *, fake_home=home):
         payload = {"tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": command}}
         proc = subprocess.run(
             [sys.executable, "-I", "-B", str(LAUNCHER), "--fail-closed", str(HOOK)],
             input=json.dumps(payload), text=True, capture_output=True, timeout=10, cwd=repo,
-            env={"HOME": str(home), "PATH": "/usr/bin:/bin",
+            env={"HOME": str(fake_home), "PATH": "/usr/bin:/bin",
                  "SECRET_READ_GUARD_LEDGER": str(tmp_path / "ledger")})
         assert proc.returncode == (2 if verdict(proc) == "deny" else 0)
         return proc
@@ -79,6 +79,52 @@ def test_unresolved(check, source):
 
 
 LOOKUP = "F=$(ls docs/*.md | head -1)"
+
+
+# Existing variable: the harness supplies no F and a prior assignment adds a third command.
+# Changed IFS: setting it adds a command or another assignment to the two-command form.
+# Per-match paths: ordinary .md names pass policy and the reader checks resolved paths again.
+@pytest.mark.parametrize("command", [
+    'F=$(ls linked/*.md | head -1); cat "$F"',
+    'F=$(find linked -name setup.md | head -1); cat "$F"',
+    'F=$(ls  docs/*.md | head -1); cat "$F"',
+    'F=$(ls "docs/*.md" | head -1); cat "$F"',
+    r'F=$(ls docs/\*.md | head -1); cat "$F"',
+    LOOKUP + "; cat '$F'",
+])
+def test_unbound_lookup(check, command):
+    proc = check(command)
+    assert verdict(proc) == "deny", why(proc)
+    assert "only known when it runs" in why(proc)
+
+
+def test_hidden_skill_directory(check, tmp_path):
+    hidden = tmp_path / "repo/skills/.hidden"
+    hidden.mkdir()
+    (hidden / "SKILL.md").touch()
+    proc = check('F=$(find skills -name SKILL.md | head -1); cat "$F"')
+    assert verdict(proc) == "deny", why(proc)
+    assert "only known when it runs" in why(proc)
+
+
+def test_lookup_contains_protected_root(check, tmp_path):
+    home = tmp_path / "repo/home"
+    (home / ".config/golems").mkdir(parents=True)
+    (home / "setup.md").touch()
+    proc = check('F=$(ls home/*.md | head -1); cat "$F"', fake_home=home)
+    assert verdict(proc) == "deny", why(proc)
+    assert "only known when it runs" in why(proc)
+
+
+def test_lookup_entry_limit(check, tmp_path):
+    folder = tmp_path / "repo/large"
+    folder.mkdir()
+    (folder / "setup.md").touch()
+    for index in range(10_000):
+        (folder / f"item{index}.txt").touch()
+    proc = check('F=$(ls large/*.md | head -1); cat "$F"')
+    assert verdict(proc) == "deny", why(proc)
+    assert "only known when it runs" in why(proc)
 
 
 @pytest.mark.parametrize("command", [
