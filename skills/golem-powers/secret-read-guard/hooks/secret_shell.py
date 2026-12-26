@@ -355,7 +355,10 @@ def _brace_expand(word, limit=64):
         return [word]
     out = []
     for part in match.group(1).split(","):
-        out.extend(_brace_expand(word[:match.start()] + part + word[match.end():], limit))
+        expanded = _brace_expand(word[:match.start()] + part + word[match.end():], limit)
+        if expanded is None:
+            return None
+        out.extend(expanded)
         if len(out) > limit:
             return None
     return out
