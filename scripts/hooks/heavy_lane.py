@@ -1,5 +1,5 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -50,11 +50,24 @@ def interrupted(signum, frame):
     raise Cancelled(signum)
 
 
+OWNER_BYTES = 4096
+OWNER_LABELS = ('lane', 'worker', 'cmd')
+
+
 def write_owner(stream, record):
+    fields = {}
     for key, value in record.items():
         # Keep attribution one field per line even for multiline command arguments.
         value = str(value).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r')
-        stream.write(f'{key}={value}\n')
+        fields[key] = value.encode('utf-8', 'backslashreplace')
+    # Preserve the full identity and budget, including the fields after the command.
+    size = sum(len(key) + 2 + len(value) for key, value in fields.items())
+    for key, value in fields.items():
+        if size > OWNER_BYTES and key in OWNER_LABELS and len(value) > 1024:
+            text = value[:1021].decode('utf-8', 'ignore') + '...'
+        else:
+            text = value.decode()
+        stream.write(f'{key}={text}\n')
 
 
 def read_owner(stream):
@@ -70,7 +83,7 @@ def read_owner(stream):
 def holder_status(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
-            data = regular_read(directory, 'owner', 4096)
+            data = owner_data(directory)
             try: held = heavy_queue.read_held(directory, HELD)
             except heavy_queue.UnreadableHold as error: held = error
         record = read_owner(io.StringIO(data.decode()))
@@ -90,6 +103,8 @@ def holder_status(path):
 def slot_budget(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+            if heavy_queue.blocking_hold(directory, HELD):
+                return None
             try:
                 owner, _ = slot_owner(directory)
                 return heavy_queue.budget(owner.get('run_seconds'))
@@ -113,15 +128,26 @@ def regular_read(directory, name, limit, *, since=None):
             raise ValueError(f'{name} is not a regular file')
         if info.st_size > limit or (since is not None and info.st_mtime < since):
             raise ValueError('file is oversized or predates the owner')
-        data = os.pread(fd, limit + 1, 0)
-        if len(data) > limit:
-            raise ValueError(f'{name} exceeds its read limit')
+        data = os.pread(fd, info.st_size + 1, 0)
+        if len(data) != info.st_size:
+            raise ValueError(f'{name} changed size during read')
         return data
+
+
+def owner_data(directory):
+    # Older writers kept the whole escaped command. Allow only diagnostic fields
+    # to account for the excess, and still bound the read like a run receipt.
+    data = regular_read(directory, 'owner', 8 * 1024 * 1024)
+    if len(data) > OWNER_BYTES:
+        labels = tuple(f'{key}='.encode() for key in OWNER_LABELS)
+        if sum(len(line) for line in data.splitlines(keepends=True) if not line.startswith(labels)) > OWNER_BYTES:
+            raise ValueError('oversized lane owner identity')
+    return data
 
 
 def slot_owner(directory):
     try:
-        data = regular_read(directory, 'owner', 4096)
+        data = owner_data(directory)
     except FileNotFoundError as error:
         raise ValueError('unknown owner (missing owner file)') from error
     owner = read_owner(io.StringIO(data.decode()))
@@ -282,7 +308,26 @@ def append_regular(path, text, *, create=False):
         write_synced(fd, text)
 
 
-def post_alarm(inbox, text, alarm_id, state, token):
+@contextmanager
+def alarm_owner(path, token):
+    """Check the swept owner at delivery and exclude free_dead during the write."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        yield False
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            current = os.path.samestat(path.lstat(), os.fstat(fd)) and slot_owner(fd)[0]['token'] == token
+        except (FileNotFoundError, BlockingIOError):
+            current = False
+        yield current
+    finally:
+        os.close(fd)
+
+
+def post_alarm(inbox, text, alarm_id, state, token, path):
     """Post one owner's alarm at most once, even across an inbox rotation.
 
     The owner's dead-* directory lock and the inbox flock are both held from the
@@ -307,7 +352,9 @@ def post_alarm(inbox, text, alarm_id, state, token):
             with os.fdopen(os.dup(fd), 'rb') as stream:
                 posted = any(alarm_id == line.strip() for line in stream)
             if not posted:  # A waiter killed before marking .sent left its line here.
-                write_synced(fd, text)
+                with alarm_owner(path, token) as current:
+                    if not current: return
+                    write_synced(fd, text)
             with heavy_queue.open_fd(first + '.sent', os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
                 pass
     finally:
@@ -444,11 +491,13 @@ def alarm_dead(path, owner, state, notice):
         inbox = configured_inbox(path.parent)
         if inbox is None:
             raise ValueError('no inbox configured')
-        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'])
+        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'], path)
     except (OSError, ValueError) as error:
-        notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
-               f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
-               + message)
+        with alarm_owner(path, owner['token']) as current:
+            if current:
+                notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
+                       f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
+                       + message)
 
 
 def keg_python():
@@ -668,6 +717,8 @@ class LaneSlot:
 
     def deliver(self, due, state):
         for path, owner in due:
+            if path == self.path:
+                continue  # We reclaimed this slot after the sweep.
             try:
                 alarm_dead(path, owner, state, self.notice)
             except Cancelled:
@@ -802,7 +853,7 @@ class LaneSlot:
             fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
             info = os.fstat(fd)
             self.owner_identity = (info.st_dev, info.st_ino)
-            with os.fdopen(fd, 'w') as stream:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                 write_owner(stream, record)
             self.record_written = True
             return True

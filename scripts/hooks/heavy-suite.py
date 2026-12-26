@@ -159,6 +159,8 @@ def lock_base():
 
 def slot_budget(base, index):
     path = base.with_name(f"{base.stem}.slot{index}{base.suffix}")
+    if heavy_queue.blocking_hold(None, path.with_name(path.name + ".held")):
+        return None
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_NONBLOCK) as fd:
             record = read_record(fd)
@@ -408,6 +410,8 @@ def save_inner_failure(record, tree, reason, survivors):
     try:
         directory = Path.home() / ".local/state/golems/runs"
         directory.mkdir(parents=True, exist_ok=True, mode=0o700); directory.chmod(0o700)
+        directory = directory / record["suite_id"]
+        directory.mkdir(exist_ok=True, mode=0o700)
         birth = hashlib.sha256(json.dumps(record["wrapper_birth"], default=lambda value: value.hex()).encode()).hexdigest()[:16]
         path = directory / f"{record['suite_id']}.inner-{record['wrapper_pid']}-{birth}.json"
         save_run(path, dict(record, nested=True, reason=reason, cleanup="failed",
@@ -421,7 +425,7 @@ def save_inner_failure(record, tree, reason, survivors):
 
 def inner_failure_pointer(suite_id):
     try:
-        directory = Path.home() / ".local/state/golems/runs"
+        directory = Path.home() / ".local/state/golems/runs" / suite_id
         count = sum(1 for _ in directory.glob(f"{suite_id}.inner-*.json"))
     except Exception as error:
         notice(f"WARNING inner failure pointer unavailable{short_cause(error, ': ')}")
@@ -744,7 +748,6 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
                 directory.chmod(0o700)
             outer_record(prepare_directory)
             path = directory / (suite_id + ".json"); outer_record(save_run, path, record)
-            notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         if pending: raise InterruptedError()
         gate_read, gate_write = private_pipe()
         status_read, status_write = private_pipe()
@@ -790,8 +793,11 @@ os.read(control, 1)
         caller_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             held = signal.sigpending().intersection(signals).difference(caller_mask)
-            if not pending and not held: os.write(gate_write, b"1")
+            launch = not pending and not held
+            if launch: os.write(gate_write, b"1")
         finally: signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
+        if launch and not nested:
+            notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:

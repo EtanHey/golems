@@ -452,6 +452,151 @@ def test_lost_supervision_with_nothing_left_frees_the_slot(tool):
     assert not [*tool.home.rglob('*held*'), *tool.home.rglob('*.first')]
 
 
+def test_queue_estimate_excludes_a_held_slot(tool, stranger, monkeypatch):
+    import heavy_lane
+    monkeypatch.setenv('HOME', str(tool.home))
+    suite = load_suite('estimate')
+    note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+    if tool.path == 'lane':
+        def held_budget(): return heavy_lane.slot_budget(note.parent)
+    else:
+        def held_budget(): return suite.slot_budget(note.parent / 'heavy-suite.lock', 0)
+    messages = []
+    plan = heavy_queue.WaitPlan(3610, 3900, None, messages.append)
+    plan.holders = lambda: [held_budget(), 3000]
+    queue = tool.home / 'queue'
+    deadline = time.monotonic() + 30
+    # Keep both tickets ahead of this waiter until its snapshot is complete.
+    with heavy_queue.waiting(queue, .01, deadline), heavy_queue.waiting(queue, .01, deadline):
+        with heavy_queue.waiting(queue, .01, deadline, plan) as waiter:
+            assert plan.initial == (3, 3000 + 2 * 3610)
+            assert plan.joined(waiter, 3900) == 14120
+            assert note.exists()
+            stranger.kill()
+            stranger.wait(timeout=20)
+            assert held_budget() is not None
+
+
+@pytest.mark.parametrize('explicit', [None, 27])
+def test_queue_estimate_when_every_slot_is_held(tool, explicit):
+    import heavy_lane
+    suite = load_suite('all_held')
+    note = tool.hold([])
+    note.write_text('{')
+    messages = []
+    plan = heavy_queue.WaitPlan(3610, 3900, explicit, messages.append)
+    plan.holders = lambda: [heavy_lane.slot_budget(note.parent) if tool.path == 'lane' else
+                            suite.slot_budget(note.parent / 'heavy-suite.lock', 0)]
+    queue = tool.home / 'queue'
+    deadline = time.monotonic() + 30
+    with heavy_queue.waiting(queue, .01, deadline):
+        with heavy_queue.waiting(queue, .01, deadline, plan) as waiter:
+            assert plan.joined(waiter, explicit or 3900) == (explicit or 14400)
+            assert any('release time unknown' in message for message in messages)
+            assert 'release time unknown' in plan.expiry(waiter, 'slot')
+
+
+@pytest.mark.parametrize('legacy', [False, True])
+@pytest.mark.parametrize('manual', [False, True])
+def test_long_lane_owner_can_be_released(tmp_path, stranger, manual, legacy):
+    import heavy_lane
+    tool = Tool(tmp_path, 'lane')
+    try:
+        note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+        path = note.parent / 'owner'
+        with path.open() as stream:
+            owner = heavy_lane.read_owner(stream)
+        if legacy:
+            with path.open('a') as stream:
+                stream.write('cmd=' + 'x' * 5120 + '\n')
+        else:
+            label = 'é\\\r\n' * 1500
+            with path.open('w') as stream:
+                heavy_lane.write_owner(stream, dict(owner, cmd=label, worker=label, lane=label, run_seconds=3610))
+            assert path.stat().st_size <= 4096
+            with path.open() as stream:
+                saved = heavy_lane.read_owner(stream)
+            assert saved['cmd'].endswith('...') and saved['run_seconds'] == '3610'
+            for key in ('pid', 'token', 'pid_start', 'start'):
+                assert saved[key] == owner[key]
+        assert f'{stranger.pid} (live)' in heavy_lane.holder_status(note.parent)
+        assert tool.release().returncode == 75
+        stranger.kill()
+        stranger.wait(timeout=20)
+        if manual:
+            result = tool.release()
+            assert result.returncode == 0, result.stderr
+        else:
+            status, error = tool.finish(tool.start('pass', wait='0'))
+            assert status == 0, error
+        assert not note.parent.exists()
+    finally:
+        tool.close()
+
+
+def test_long_lane_identity_still_refuses_release(tmp_path):
+    tool = Tool(tmp_path, 'lane')
+    note = tool.hold([])
+    with (note.parent / 'owner').open('a') as stream:
+        stream.write('extra=' + 'x' * 5120 + '\n')
+    assert tool.release().returncode == 75
+    assert note.exists()
+
+
+@pytest.mark.parametrize('change', ['reclaim', 'release', 'replace', 'no-inbox', 'occupied'])
+def test_alarm_only_reports_the_owner_still_holding_the_slot(tmp_path, stranger, monkeypatch, change):
+    import heavy_lane
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(heavy_lane.watchdog, 'lane_host', lambda: 'm1')
+    tool = Tool(tmp_path, 'lane')
+    note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+    queue = tmp_path / '.m1-heavy.queue'
+    queue.mkdir()
+    marker = queue / ('dead-' + 'b' * 32)
+    marker.mkdir()
+    os.utime(marker, (1, 1))
+    inbox = tmp_path / 'inbox'
+    inbox.touch()
+    messages, attempts = [], []
+    slot = heavy_lane.LaneSlot('fixture', ['true'], messages.append)
+    original = slot.sweep
+
+    def sweep(*args):
+        due = original(*args)
+        assert len(due) == 1
+        if change == 'reclaim':
+            stranger.kill()
+            stranger.wait(timeout=20)
+        return due
+
+    def destination(home):
+        attempts.append(home)
+        if change in ('release', 'replace', 'no-inbox'):
+            stranger.kill()
+            stranger.wait(timeout=20)
+            heavy_lane.free_dead(note.parent, 'm1', messages.append)
+            if change == 'replace':
+                note.parent.mkdir()
+                (note.parent / 'owner').write_text(f'pid={os.getpid()}\ntoken={"c" * 32}\n')
+        return None if change == 'no-inbox' else inbox
+
+    monkeypatch.setattr(slot, 'sweep', sweep)
+    monkeypatch.setattr(heavy_lane, 'configured_inbox', destination)
+    try:
+        if change == 'reclaim':
+            assert slot.acquire(.01, time.monotonic() + 30) == note.parent.name
+            assert not attempts
+        else:
+            with pytest.raises(ValueError, match='wait timed out'):
+                slot.acquire(.01, 0)
+            assert attempts == [tmp_path]
+        assert inbox.read_text().count('DEAD SLOT:') == int(change == 'occupied')
+        assert marker.with_suffix('.sent').exists() == (change == 'occupied')
+        assert not any('DEAD SLOT:' in message for message in messages)
+    finally:
+        slot.release()
+
+
 def test_waiter_clears_a_stale_or_unusable_hold(tool, stranger):
     past = proc.birth_token((proc.identity(stranger.pid).start[0], 1))
     tool.hold([{'pid': 2**31 - 2, 'birth': past}, {'pid': stranger.pid, 'birth': past}, {'pid': 'x'}, {'pid': -1}, 7, None,
@@ -672,6 +817,7 @@ def test_a_heavy_run_job_does_not_start_without_its_run_record(tmp_path, nth):
         status, error = tool.finish(tool.start('from pathlib import Path; (Path.home()/"ran").touch()',
                                                prelude=record_unsaved(nth)))
         assert status == 75 and 'REFUSED START: the run record could not be saved: OSError(ENOSPC)' in error, error
+        assert 'SUITE START' not in error
         assert not (tmp_path / 'ran').exists() and not (tmp_path / '.m1-heavy.lock').exists()
         assert not list((tmp_path / '.local/state/golems/runs').glob('*.json'))
         status, waited = tool.finish(tool.start('pass', wait='5'))

@@ -4,7 +4,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_heavy_suite_lock import SCRIPT, env, load_module
@@ -51,7 +53,8 @@ def test_nested_failure_survives_outer_cleanup_and_is_announced(tmp_path, fault)
     outer = json.loads(outer_path.read_text())
     assert outer['cleanup'] == 'ok' and outer['survivors'] == []
     assert not (directory / (outer['suite_id'] + '.json')).exists()
-    inner_path, = directory.glob(outer['suite_id'] + '.inner-*.json')
+    nested = directory / outer['suite_id']
+    inner_path, = nested.glob(outer['suite_id'] + '.inner-*.json')
     inner = json.loads(inner_path.read_text())
     assert inner['nested'] is True and inner['cleanup'] == 'failed'
     assert inner['suite_id'] == outer['suite_id'] and inner['survivors'] == []
@@ -70,9 +73,44 @@ def test_nested_failure_survives_outer_cleanup_and_is_announced(tmp_path, fault)
     assert inner['unattributed_marker_processes'] == []
     assert inner_path.stat().st_mode & 0o777 == 0o600
     assert directory.stat().st_mode & 0o777 == 0o700
-    assert len(list(directory.iterdir())) == 2, 'one inner record plus outer cleanup receipt'
+    assert nested.stat().st_mode & 0o777 == 0o700
+    assert set(directory.iterdir()) == {nested, outer_path}
+    assert list(nested.iterdir()) == [inner_path]
     done, = (line for line in result.stderr.splitlines() if 'SUITE DONE' in line)
-    assert f"inner_failures=1 (see {directory}/{outer['suite_id']}.inner-*.json)" in done
+    assert f"inner_failures=1 (see {nested}/{outer['suite_id']}.inner-*.json)" in done
+
+
+def test_inner_failure_lookup_skips_history(tmp_path, monkeypatch):
+    m = load_module()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    runs = tmp_path / '.local/state/golems/runs'
+    runs.mkdir(parents=True)
+    for number in range(10000):
+        (runs / f'{number:032x}.cleanup.json').touch()
+    suite = uuid.uuid4().hex
+    other = uuid.uuid4().hex
+    start = threading.Barrier(3, timeout=30)
+
+    def save(job):
+        pid, suite_id = job
+        record = dict(suite_id=suite_id, wrapper_pid=pid, wrapper_birth=[1, pid])
+        start.wait()
+        m.save_inner_failure(record, m.SuiteTree(None, suite_id, True), 'cancelled', [])
+
+    scanned = []
+    native = os.scandir
+
+    def scan(path):
+        scanned.append(m.Path(path))
+        return native(path)
+
+    monkeypatch.setattr(os, 'scandir', scan)
+    assert m.inner_failure_pointer(suite) == ''
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        list(workers.map(save, [(1, suite), (2, suite), (3, other)]))
+    assert f'inner_failures=2 (see {runs / suite}/{suite}.inner-*.json)' in m.inner_failure_pointer(suite)
+    assert 'inner_failures=1' in m.inner_failure_pointer(other)
+    assert runs not in scanned
 
 
 @pytest.mark.parametrize('status', [0, 7])
@@ -105,7 +143,7 @@ def test_nested_failure_caps_members_without_dropping_total(monkeypatch, tmp_pat
         return False, [500000]
     monkeypatch.setattr(m, 'cleanup_tree', cleanup)
     assert m.run_command([sys.executable, '-c', f'raise SystemExit({status})'], grace=.1) == (status or 70)
-    path, = (tmp_path / '.local/state/golems/runs').glob(suite_id + '.inner-*.json')
+    path, = (tmp_path / '.local/state/golems/runs' / suite_id).glob(suite_id + '.inner-*.json')
     receipt = json.loads(path.read_text())
     assert len(receipt['members_seen']) == 200
     assert receipt['members_seen_count'] >= 17001
@@ -160,7 +198,7 @@ def test_all_diagnostic_collections_capped(monkeypatch, tmp_path, nested):
         return False, list(range(250))
     monkeypatch.setattr(m, 'cleanup_tree', cleanup)
     assert m.run_command([sys.executable, '-c', 'pass'], grace=.1) == 70
-    pattern = '*.inner-*.json' if nested else '*.cleanup.json'
+    pattern = '*/*.inner-*.json' if nested else '*.cleanup.json'
     path, = (tmp_path / '.local/state/golems/runs').glob(pattern)
     record = json.loads(path.read_text())
     for field in ('members_seen', 'signalled', 'survivors', 'incomplete',
@@ -293,7 +331,7 @@ def test_lost_supervision_names_its_cause_and_nothing_private(tmp_path, fault, n
     lost, = (line for line in result.stderr.splitlines() if 'supervision unavailable' in line)
     old = 'heavy-suite: ' + ('supervision unavailable; refusing START' if fault == 'start'
                              else 'CLEANUP FAILED; supervision unavailable')
-    records = [json.loads(path.read_text()) for path in home.glob('.local/state/golems/runs/*.json')]
+    records = [json.loads(path.read_text()) for path in (home / '.local/state/golems/runs').rglob('*.json')]
     assert len(records) == (0 if fault == 'start' else 1)
     if records and not nested: suite_id = records[0]['suite_id']
     if fault in ('unnameable', 'interrupted'):
