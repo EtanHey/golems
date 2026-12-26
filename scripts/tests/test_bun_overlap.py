@@ -47,7 +47,8 @@ def bun_step(tmp_path):
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.symlink_to(ROOT / target)
     (tmp_path / "scripts/ci").mkdir()
-    (tmp_path / "scripts/ci/run-lanes.mjs").symlink_to(ROOT / "scripts/ci/run-lanes.mjs")
+    runner = Path("scripts/ci/run-lanes.mjs")
+    (tmp_path / runner).write_bytes((ROOT / runner).read_bytes())
 
     def execute(failure="none"):
         (tmp_path / MANIFEST).write_text(json.dumps(manifest))
@@ -81,7 +82,7 @@ if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
     for side in ("install-hooks", "release-hooks"):
         assert f"=== {side} ===\n{side}-begin\n{side}-end\n" in result.stdout
         if failure in (side, "both"):
-            assert side in (result.stdout + result.stderr).split(f"{side}-end")[-1]
+            assert f"FAIL {side}: exit 17," in result.stderr
     paths = (tmp_path / "paths").read_text().splitlines()
     assert len(paths) == len(manifest["units"])
     assert len({path for pair in paths for path in pair.split("|")}) == 2 * len(paths)
@@ -107,7 +108,7 @@ with open("child.lock", "w") as lock:
     result = execute()
     assert result.returncode == 1, result
     assert f"=== {hung} ===\nstarting\nchild waiting\n" in result.stdout
-    assert hung in (result.stdout + result.stderr).split("child waiting")[-1]
+    assert f"FAIL {hung}: timed out after 12s" in result.stderr
     assert f"=== {peer} ===\nfinished\n" in result.stdout
     with (tmp_path / "child.lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
