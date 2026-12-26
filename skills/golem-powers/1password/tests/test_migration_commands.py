@@ -220,3 +220,15 @@ def test_global_examples_match_preview(world):
     assert result.returncode == 0
     for _, title in examples:
         assert f"op://Private/{title}/password" in result.stdout
+
+
+@pytest.mark.parametrize("guide", [WORKFLOW, SKILL / "workflows/migrate-mcp.md"])
+@pytest.mark.parametrize("code", [0, 1])
+def test_resolution_check_is_silent_and_returns_status(world, guide, code):
+    tmp, env = world
+    section = guide.read_text().split("## Verify Migration\n")[1].split("### Step 2:")[1]
+    command = section.split("```bash\n")[1].split("```")[0]
+    (tmp / "bin/op").write_text(f"#!/bin/bash\necho example\necho diagnostic >&2\nexit {code}\n")
+    result = run(["bash", "-c", command], tmp, env)
+    assert result.returncode == code
+    assert result.stdout == result.stderr == ""

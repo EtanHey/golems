@@ -235,10 +235,10 @@ op item list --vault "Private" | grep "^myproject/"
 
 Run:
 ```bash
-op inject -i .env.template | head -5
+op run --env-file .env.template -- true >/dev/null 2>&1
 ```
 
-Verify: Values are correctly resolved.
+Check the exit status. Zero means the template resolved.
 
 ### Step 3: Test application
 
