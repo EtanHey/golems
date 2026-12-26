@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, copyFileSync, readFileSync, readdirSync, rmdirSync, unlinkSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -13,7 +13,7 @@ function fixture(t, manifest) {
   copyFileSync(new URL('../ci/run-bats-suites.mjs', import.meta.url), join(root, 'scripts/ci/run-bats-suites.mjs'));
   writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify(manifest));
   writeFileSync(join(root, 'scripts/tests/a.bats'), '');
-  return (mode = '--check', env = process.env) => spawnSync(process.execPath,
+  return (mode = '--check', env = { PATH: process.env.PATH }) => spawnSync(process.execPath,
     [join(root, 'scripts/ci/run-bats-suites.mjs'), mode], { encoding: 'utf8', env });
 }
 
@@ -39,7 +39,7 @@ test('stale entries, duplicates, and invalid skip reasons fail', t => {
 });
 
 test('a missing bats fails in CI even without TAP failure lines', t => {
-  const result = fixture(t, { run: ['a.bats'], skip: {} })('--run', { ...process.env, PATH: '' });
+  const result = fixture(t, { run: ['a.bats'], skip: {} })('--run', { PATH: '' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /FAIL a.bats:.*ENOENT/);
 });
@@ -53,10 +53,144 @@ test('requested Bats suites run once; unknown or skipped selections fail', t => 
   for (const name of ['a', 'b', 'c']) writeFileSync(join(root, `scripts/tests/${name}.bats`), '');
   writeFileSync(join(root, 'bin/bats'), '#!/bin/sh\nprintf "EXEC %s\\n" "$@"\n', { mode: 0o755 });
   const invoke = names => spawnSync(process.execPath, [join(root, 'scripts/ci/run-bats-suites.mjs'), '--run', ...names],
-    { encoding: 'utf8', env: { ...process.env, PATH: `${root}/bin` } });
+    { encoding: 'utf8', env: { PATH: `${root}/bin` } });
   const selected = invoke(['a.bats', 'a.bats']);
   assert.equal(selected.status, 0, selected.stderr);
   assert.equal(selected.stdout.match(/EXEC scripts\/tests\/a.bats/g)?.length, 1);
   assert.doesNotMatch(selected.stdout, /EXEC scripts\/tests\/b.bats/);
   for (const name of ['missing.bats', 'c.bats']) assert.notEqual(invoke([name]).status, 0);
+});
+
+const manifest = JSON.parse(readFileSync(new URL('../ci/bats-suites.json', import.meta.url)));
+
+function schedule(t, scenario = '', fail = '') {
+  const root = mkdtempSync(join(tmpdir(), 'bats-schedule-'));
+  t.after(() => {
+    for (const dir of ['scripts/tests', 'scripts/ci', 'scripts', '']) {
+      const path = join(root, dir);
+      for (const entry of readdirSync(path)) unlinkSync(join(path, entry));
+      rmdirSync(path);
+    }
+  });
+  for (const dir of ['scripts/ci', 'scripts/tests']) mkdirSync(join(root, dir), { recursive: true });
+  copyFileSync(new URL('../ci/run-bats-suites.mjs', import.meta.url), join(root, 'scripts/ci/run-bats-suites.mjs'));
+  const run = [...manifest.run, 'unreviewed.bats'];
+  const [first, second, third] = manifest.parallel;
+  writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ ...manifest, run }));
+  for (const name of [...run, ...Object.keys(manifest.skip)]) writeFileSync(join(root, 'scripts/tests', name), '');
+  // Fire only the first worker's actual deadline callback, once its peer
+  // has advanced to another file. No wall-clock race against a short timer.
+  writeFileSync(join(root, 'clock.mjs'), `
+    import { existsSync } from 'node:fs';
+    const real = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, ms, ...args) => {
+      if (ms !== 180000) return real(callback, ms, ...args);
+      globalThis.setTimeout = real;
+      const poll = setInterval(() => {
+        if (existsSync('advanced')) {
+          clearInterval(poll);
+          callback();
+        }
+      }, 25);
+      return poll;
+    };
+  `);
+  writeFileSync(join(root, 'bats'), `#!/bin/sh
+name=\${2##*/}
+echo "start $name" >> events
+echo "begin $name"
+if [ "$name" = "$FIRST" ] || [ "$name" = "$SECOND" ]; then
+  : > "$name"
+  i=0
+  until [ -f "$FIRST" ] && [ -f "$SECOND" ]; do
+    i=$((i+1))
+    [ "$i" -lt 300 ] || exit 82
+    sleep 0.05
+  done
+  # Keep the pair active while an accidental third worker starts.
+  if [ -z "$SCENARIO" ]; then sleep 1; fi
+fi
+if [ "$SCENARIO" = cancel ] && [ "$name" = "$SECOND" ]; then sleep 30; fi
+if [ "$name" = "$FIRST" ]; then
+  case "$SCENARIO" in
+    timeout) sleep 30 & wait ;;
+    signal) kill -TERM "$$" ;;
+    cancel) kill -TERM "$PPID" ; sleep 30 ;;
+  esac
+fi
+if [ "$name" = "$THIRD" ]; then : > advanced; fi
+echo "end $name"
+echo "finish $name" >> events
+if [ "$name" = "$FAIL" ]; then exit 17; fi
+exit 0
+`, { mode: 0o755 });
+  const args = scenario === 'timeout' ? ['--import', './clock.mjs'] : [];
+  args.push('scripts/ci/run-bats-suites.mjs', '--run');
+  if (scenario) args.push(first, second, third);
+  const result = spawnSync(process.execPath, args, {
+    cwd: root, encoding: 'utf8', timeout: 45000,
+    env: { PATH: root + ':' + process.env.PATH, FIRST: first, SECOND: second, THIRD: third, FAIL: fail, SCENARIO: scenario },
+  });
+  assert.ifError(result.error);
+  return { ...result, run, events: readFileSync(join(root, 'events'), 'utf8').trim().split('\n') };
+}
+
+test('scheduler runs every file once, overlaps two reviewed files and isolates all others', t => {
+  const { run, events, status, stdout, stderr } = schedule(t);
+  assert.equal(status, 0, stderr);
+  const active = new Set();
+  const starts = [];
+  for (const event of events) {
+    const [action, name] = event.split(' ');
+    if (action === 'finish') {
+      assert.ok(active.delete(name));
+      continue;
+    }
+    starts.push(name);
+    active.add(name);
+    assert.ok(active.size <= 2);
+    if (active.size > 1) for (const file of active) assert.ok(manifest.parallel.includes(file), file);
+    assert.ok(stdout.includes(`=== ${name} ===\nbegin ${name}\nend ${name}\n`), name);
+  }
+  assert.equal(active.size, 0);
+  assert.deepEqual(starts.slice(0, 3), manifest.run.slice(0, 3));
+  assert.deepEqual(starts.sort(), run.sort());
+});
+
+test('scheduler rejects conflicting parallel and exclusive entries', t => {
+  const result = fixture(t, { run: ['a.bats'], skip: {}, parallel: ['a.bats'], alone: { 'a.bats': 'Exclusive' } })();
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Invalid parallel suite/);
+});
+
+for (const name of manifest.parallel.slice(0, 2)) {
+  test('scheduler propagates failure in ' + name + ' and finishes later files', t => {
+    const result = schedule(t, 'failure', name);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes('FAIL ' + name + ': exit 17'));
+    assert.ok(result.stderr.trim().endsWith('Failed suites: ' + name));
+    assert.ok(result.events.includes('finish ' + manifest.parallel[2]));
+  });
+}
+
+test('scheduler times out one group while the other lane advances', t => {
+  const result = schedule(t, 'timeout');
+  assert.equal(result.status, 1);
+  assert.ok(result.stderr.includes('FAIL ' + manifest.parallel[0] + ': timed out'));
+  assert.ok(result.events.includes('finish ' + manifest.parallel[2]));
+  assert.ok(!result.events.includes('finish ' + manifest.parallel[0]));
+});
+
+test('scheduler reports a signalled file and continues', t => {
+  const result = schedule(t, 'signal');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /signal SIGTERM/);
+  assert.ok(result.events.includes('finish ' + manifest.parallel[2]));
+});
+
+test('scheduler stops both workers on cancellation', t => {
+  const result = schedule(t, 'cancel');
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr.match(/signal SIGKILL/g)?.length, 2);
+  assert.equal(result.events.length, 2);
 });
