@@ -202,16 +202,19 @@ skipped=0
 updated=0
 failed=0
 
-# Validate all destinations before changing the template or any item. Keep the
-# same input for the write pass, even if the file changes during migration.
+# Parse once and validate all destinations before changing the template or any
+# item. Index by input line so skipped rows cannot shift values between items.
 lines=()
 keys=()
+values=()
 titles=()
 services=()
 while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
+    row=${#lines[@]}
     lines+=("$line")
-    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
         key="${BASH_REMATCH[1]}"
+        values[row]="${BASH_REMATCH[2]}"
         # Determine scope and path
         if is_global_var "$key"; then
             scope="_global"
@@ -230,9 +233,9 @@ while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
                 exit 1
             fi
         done
-        keys+=("$key")
-        titles+=("$item_title")
-        services+=("$service")
+        keys[row]="$key"
+        titles[row]="$item_title"
+        services[row]="$service"
     fi
 done 3< "$ENV_FILE"
 
@@ -245,7 +248,8 @@ else
 fi
 
 # Process .env file
-for line in "${lines[@]}"; do
+for row in "${!lines[@]}"; do
+    line="${lines[row]}"
     # Skip empty lines and comments
     if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
         if ! $DRY_RUN && [[ -n "$line" ]]; then
@@ -254,10 +258,9 @@ for line in "${lines[@]}"; do
         continue
     fi
 
-    # Parse KEY=VALUE
-    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
-        key="${BASH_REMATCH[1]}"
-        value="${BASH_REMATCH[2]}"
+    if [[ -n "${keys[row]}" ]]; then
+        key="${keys[row]}"
+        value="${values[row]}"
 
         # Strip only a matching outer pair.
         case "$value" in
@@ -266,8 +269,8 @@ for line in "${lines[@]}"; do
 
         total=$((total + 1))  # not ((total++)): from 0 that returns 1, and set -e exits
 
-        item_title="${titles[total-1]}"
-        service="${services[total-1]}"
+        item_title="${titles[row]}"
+        service="${services[row]}"
         op_ref="op://${VAULT}/${item_title}/password"
 
         if $DRY_RUN; then

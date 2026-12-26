@@ -232,3 +232,36 @@ def test_resolution_check_is_silent_and_returns_status(world, guide, code):
     result = run(["bash", "-c", command], tmp, env)
     assert result.returncode == code
     assert result.stdout == result.stderr == ""
+
+
+@pytest.mark.parametrize("existing", ["", "demo/misc/BETA_KEY"])
+def test_invalid_utf8_never_shifts_item_titles(world, existing):
+    tmp, env = world
+    env.update(LC_ALL="en_US.UTF-8", EXISTING=existing)
+    (tmp / "settings").write_bytes(b"ALPHA_KEY=caf\xe9\n# next\nBETA_KEY=two\nGAMMA_KEY=three\n")
+    result = subprocess.run(["/bin/bash", str(SCRIPT), "settings", "--project", "demo"],
+                            cwd=tmp, env=env, input="y\n", capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+    # Some shells accept the first value as bytes. Either way, later writes must stay paired.
+    writes = []
+    for record in Path(env["STUB_LOG"]).read_bytes().split(b"--end--\n"):
+        call = record.splitlines()
+        if call[:2] == [b"item", b"create"]:
+            writes.append((call[1], call[call.index(b"--title") + 1], call[-1]))
+        elif call[:2] == [b"item", b"edit"]:
+            writes.append((call[1], call[2], call[-1]))
+    expected = [
+        (b"edit" if existing else b"create", b"demo/misc/BETA_KEY", b"password=two"),
+        (b"create", b"demo/misc/GAMMA_KEY", b"password=three"),
+    ]
+    rows = (tmp / "settings.template").read_text().splitlines()
+    if writes and writes[0] == (b"create", b"demo/misc/ALPHA_KEY", b"password=caf\xe9"):
+        expected.insert(0, writes[0])
+        assert rows.pop(0) == "ALPHA_KEY=op://Private/demo/misc/ALPHA_KEY/password"
+    assert writes == expected
+    assert rows == [
+        "# next",
+        "BETA_KEY=op://Private/demo/misc/BETA_KEY/password",
+        "GAMMA_KEY=op://Private/demo/misc/GAMMA_KEY/password",
+    ]
