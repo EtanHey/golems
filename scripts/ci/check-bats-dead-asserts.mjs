@@ -54,6 +54,22 @@ function* commands(source) {
   }
 }
 
+export const diagnostic = 'non-final check can be missed. Add || return 1, or mark a conditional action with # dead-assert: <why>';
+
+// Match one predicate and one recognizable side effect. An arbitrary
+// helper or a tool like jq can itself be checking the result.
+function conditionalAction(cmd) {
+  const sides = cmd.split(/\s*&&\s*/);
+  if (sides.length !== 2) return false;
+  const [left, right] = sides;
+  return (/^kill\s+-0\b/.test(left) && /^kill\s+(?!-0\b)/.test(right)) ||
+    (/^(test|ls)\s/.test(left) && /^rm\s/.test(right)) ||
+    (/^pgrep\s/.test(left) && /^pkill\s/.test(right)) ||
+    (/^git rev-parse\s/.test(left) && /^git branch -[dD]\s/.test(right)) ||
+    (/^grep\s/.test(left) && /^sed -i/.test(right)) ||
+    (/^(read|diff)\s/.test(left) && /^echo\s/.test(right));
+}
+
 export function deadAssertions(source) {
   const hits = new Set();
   let inside = false, condition = false, pending;
@@ -73,7 +89,15 @@ export function deadAssertions(source) {
       pending = undefined;
       if (/^(if|elif|while|until)\b/.test(cmd)) condition = true;
       if (/^(then|do)\b/.test(cmd)) condition = false;
-      if (condition || /^(run\b|\(|\w+\))|\|\||\$\(/.test(cmd)) continue;
+      if (condition || conditionalAction(cmd)) continue;
+      const arithmetic = cmd.match(/^\(\(((?:(?!\)\)\s*(?:&&|\|\|)).)*)\)\)$/);
+      if (arithmetic) {
+        // Comparisons preserve state. Ignore assignments, shifts with
+        // assignment and either form of increment or decrement.
+        if (!/(\+\+|--|[<>]{2}=|(?<![=!<>])=(?!=))/.test(arithmetic[1])) pending = line;
+        continue;
+      }
+      if (/^(run\b|\(|\w+\))|\|\||\$\(/.test(cmd)) continue;
       // Conditional actions (setting a flag, skipping or leaving a loop)
       // aren't assertions. A predicate followed by an unknown action is ambiguous.
       if (/&&\s*(?:(?:skip|break|continue|exit|return)\b|\w+=)/.test(cmd)) continue;
@@ -92,7 +116,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const source = readFileSync(path, 'utf8');
     for (const part of parts(source)) files.add(part);
     for (const line of deadAssertions(source)) {
-      console.error(path + ':' + line + ': non-final assertion needs || return 1');
+      console.error(path + ':' + line + ': ' + diagnostic);
       process.exitCode = 1;
     }
   }

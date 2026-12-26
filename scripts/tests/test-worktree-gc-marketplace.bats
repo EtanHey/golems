@@ -381,7 +381,7 @@ os.unlink = slow
   elapsed=$(( $(date +%s) - start ))
   echo "elapsed $elapsed; $output"
   [ "$status" -eq 0 ]
-  (( elapsed < 9 ))
+  (( elapsed < 9 )) || return 1
   [ -d "$(MP)/marketplace-backup-6h" ]
   [[ "$output" == *'deadline reached inside marketplace-backup-6h; put it back'* ]] || false
   [ -z "$(ls -A "$(MP)" | grep '^\.gc-quarantine-' || true)" ]

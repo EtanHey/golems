@@ -4,6 +4,37 @@ import { deadAssertions, parts } from '../ci/check-bats-dead-asserts.mjs';
 
 const block = body => '@test "example" {\n' + body + '\n}\n';
 
+test('diagnostic explains both repairs', async () => {
+  const { diagnostic } = await import('../ci/check-bats-dead-asserts.mjs');
+  assert.equal(diagnostic, 'non-final check can be missed. Add || return 1, or mark a conditional action with # dead-assert: <why>');
+});
+
+test('conditional actions leave possible checks visible', () => {
+  assert.deepEqual(deadAssertions(block([
+    'kill -0 "$pid" 2>/dev/null && kill "$pid"',
+    'test -f "$f" && rm "$f"',
+    'pgrep -f fake-server >/dev/null && pkill -f fake-server',
+    'type -t helper >/dev/null && helper',
+    'command -v jq >/dev/null && jq . "$f"',
+    'git rev-parse -q --verify refs/heads/tmp && git branch -D tmp',
+    'grep -q legacy "$cfg" && sed -i.bak /legacy/d "$cfg"',
+    'read -r first < "$f" && echo "first: $first"',
+    'diff -q "$a" "$b" && echo identical',
+    'ls "$d"/*.log >/dev/null 2>&1 && rm "$d"/*.log',
+    'kill -0 "$pid" && kill -0 "$other"', 'grep a file && grep b file',
+    'test -f file && rm file && check', 'true',
+  ].join('\n'))), [5, 6, 12, 13, 14]);
+});
+
+test('arithmetic checks differ from assignments and counter changes', () => {
+  assert.deepEqual(deadAssertions(block([
+    '(( elapsed < 9 ))', '(( x == y ))', '(( a <= b && c >= d ))',
+    '(( x != 0 || y ))', '(( x ))', '(( n = 1 ))', '(( n += 1 ))',
+    '(( ++n ))', '(( n-- ))', '(( n <<= 1 ))', '(( n )) || return 1',
+    'if (( n )); then true; fi', '(( x )) || (( y ))', '(( last ))',
+  ].join('\n'))), [2, 3, 4, 5, 6]);
+});
+
 test('non-final lists, negations and Bash 3.2 conditionals', () => {
   assert.deepEqual(deadAssertions(block([
     '[ a ] && [ b ]', '[[ a ]] && [[ b ]]', '! grep x file',
