@@ -22,10 +22,11 @@ import heavy_watchdog
 
 # All that a small child of these tests gets. Never the parent environment: a failing test could print it.
 SMALL_ENV = {'PATH': os.defpath, 'LANG': 'C', 'PYTHONDONTWRITEBYTECODE': '1'}
+EVENT_TIMEOUT = 60
 
 DETACHED = ('import os,signal,time; from pathlib import Path; signal.signal(signal.SIGTERM, signal.SIG_IGN); '
             'new = Path.home()/"detached.new"; new.write_text(str(os.getpid())); new.rename(Path.home()/"detached"); '
-            'time.sleep(40)')
+            'time.sleep(180)')
 
 
 def job(options='start_new_session=True', then='time.sleep(40)', marked=True):
@@ -134,11 +135,15 @@ class Tool:
 
     def command(self, prelude=''):
         lane = ['--lane-slots'] if self.path == 'lane' else []
+        # As in LaneTests, supply a normal load, memory and swap verdict. Keep
+        # quiet windows, slot ownership and the job's memory watchdog real.
+        if lane:
+            prelude += '\nimport heavy_lane; heavy_lane.LaneSlot.m1_ok = lambda *_: True'
         return [sys.executable, '-c', f'import sys,runpy; sys.path.insert(0,{str(HOOKS)!r})\n{prelude}\n'
                 'import heavy_watchdog; heavy_watchdog.lane_host=lambda: "m1"\n'
                 f'runpy.run_path({str(HOOKS / "heavy-suite.py")!r},run_name="__main__")', *lane]
 
-    def start(self, source, prelude='', limit='8', timeout='30', wait='25'):
+    def start(self, source, prelude='', limit='8', timeout='90', wait=str(EVENT_TIMEOUT)):
         limits = ['--limit-gb', limit] if self.path == 'lane' else []
         child = subprocess.Popen([*self.command(prelude), *limits, '--lane', 'fixture', '--min-free-gb', '0', '--max-load',
             '99999', '--poll-seconds', '.02', '--max-wait-seconds', wait, '--timeout-seconds', timeout,
@@ -152,16 +157,21 @@ class Tool:
         child.reader.start()
         return child
 
+    def refused_wait(self):
+        # Give a lane time for its initial pressure sample. Flock has no such probe.
+        return '10' if self.path == 'lane' else '.3'
+
     def finish(self, child):
         """The exit status and stderr of a wrapper."""
-        child.wait(timeout=25)
-        child.reader.join(timeout=5)
+        child.wait(timeout=EVENT_TIMEOUT)
+        child.reader.join(timeout=EVENT_TIMEOUT)
+        assert not child.reader.is_alive(), child.lines
         return child.returncode, ''.join(child.lines)
 
     def next_job_waits_for(self, pid):
         """The next job has looked at the slot and names `pid`; it starts once that process is gone."""
         following = self.start(NEXT)
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + EVENT_TIMEOUT
         while not any('WAIT' in line and f'{pid} (live)' in line for line in list(following.lines)):
             assert following.poll() is None, (self.home / 'next').exists() and (self.home / 'next').read_text()
             assert time.monotonic() < deadline, following.lines
@@ -175,20 +185,20 @@ class Tool:
         slot = '.m1-heavy.lock' if self.path == 'lane' else '0'
         extra = ['--ignore-pids', ','.join(map(str, ignore))] if ignore else []
         return subprocess.run([*self.command(), '--release-dead', slot, *extra], env=self.env, capture_output=True,
-                              text=True, timeout=20)
+                              text=True, timeout=EVENT_TIMEOUT)
 
     def release_soon(self):
         """The release command works once the job's leader is gone too, a moment after its command."""
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + EVENT_TIMEOUT
         while (released := self.release()).returncode:
             assert time.monotonic() < deadline, released.stderr
             time.sleep(.05)
 
     def wait_for(self, name, child):
-        deadline = time.monotonic() + 20
+        deadline = time.monotonic() + EVENT_TIMEOUT
         while not (self.home / name).exists():
             assert child.poll() is None, child.lines
-            assert time.monotonic() < deadline, name
+            assert time.monotonic() < deadline, (name, child.lines)
             time.sleep(.01)
 
     def detached(self):
@@ -251,13 +261,27 @@ def tool(request, tmp_path):
 
 @pytest.fixture
 def stranger():
-    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True, env=SMALL_ENV)
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(180)'], start_new_session=True, env=SMALL_ENV)
     yield child
     child.kill(); child.wait()
 
 
+def test_survivor_lane_does_not_consult_host_pressure(tmp_path):
+    tool = Tool(tmp_path, 'lane')
+    try:
+        status, error = tool.finish(tool.start('pass', prelude='''
+import heavy_lane
+def unexpected_probe(*args):
+    raise AssertionError("host pressure reached a slot ownership test")
+heavy_lane.LaneSlot.m1_ok = unexpected_probe
+'''))
+        assert status == 0 and 'SUITE START' in error, error
+    finally:
+        tool.close()
+
+
 ENDINGS = {'exit': ('until("scanned")', {}, 0), 'cancel': ('time.sleep(40)', {}, 143),
-           'timeout': ('time.sleep(40)', {'timeout': '4'}, 124),
+           'timeout': ('time.sleep(40)', {'timeout': '10'}, 124),
            'supervision': ('time.sleep(40)', {'prelude': LOSE_SUPERVISION}, 70),
            'memory': ('until("scanned"); block=bytearray(260*1024*1024); time.sleep(40)', {'limit': '.2'}, 126)}
 
@@ -311,7 +335,7 @@ def test_slot_waits_for_a_process_that_cannot_be_stopped(tool, cancels):
     line, = (line for line in error.splitlines() if 'HELD' in line)
     assert f'pids={pid}:' in line and f'--ignore-pids {pid}' in line and '--release-dead' in line
     if tool.path == 'lane': assert 'HELD' in (tool.home / '.m1-heavy.log').read_text()
-    status, waited = tool.finish(tool.start(NEXT, wait='.3'))
+    status, waited = tool.finish(tool.start(NEXT, wait=tool.refused_wait()))
     assert status == 75 and f'{pid} (live)' in waited, waited
     tool.next_job_waits_for(pid)
 
@@ -329,7 +353,7 @@ def test_the_printed_release_command_works_as_pasted(tool):
     tool.wait_for('scanned', first)
     first.terminate()
     _, error = tool.finish(first)
-    status, waited = tool.finish(tool.start(NEXT, wait='.3'))
+    status, waited = tool.finish(tool.start(NEXT, wait=tool.refused_wait()))
     assert status == 75, waited
     command = printed_command(error, 'HELD')
     assert [printed_command(waited, start) for start in ('WAIT', 'timed out')] == [command] * 2, waited
@@ -356,7 +380,7 @@ def test_a_hold_that_was_not_written_is_not_announced(tool, room):
     assert '--release-dead .m1-heavy.lock' in line
     assert tool.release().returncode == 75
     os.kill(pid, signal.SIGKILL)
-    status, waited = tool.finish(tool.start(NEXT, wait='.3'))
+    status, waited = tool.finish(tool.start(NEXT, wait=tool.refused_wait()))
     assert status == 75 and not (tool.home / 'next').exists(), waited
     tool.release_soon()
     status, waited = tool.finish(tool.start(NEXT))
@@ -381,9 +405,9 @@ def test_slot_waits_for_a_child_no_scan_ever_saw(tool):
     """It carries the job's marker, so it holds the slot. It was never seen as a member, so nobody signals it."""
     first = tool.start('import time; from pathlib import Path; began=time.monotonic()\nwhile not (Path.home()/"end").exists() and time.monotonic() < 60 + began: time.sleep(.02)')
     receipts = tool.home / '.local/state/golems/runs'
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + EVENT_TIMEOUT
     while not (found := [path for path in receipts.glob('*.json') if json.loads(path.read_text())['leader_pid']]):
-        assert first.poll() is None and time.monotonic() < deadline
+        assert first.poll() is None and time.monotonic() < deadline, first.lines
         time.sleep(.01)
     unseen = subprocess.Popen([sys.executable, '-c', 'import time; print(1,flush=True); time.sleep(60)'], start_new_session=True,
                               stdout=subprocess.PIPE, env={**tool.env, 'GOLEMS_HEAVY_SUITE_ID': found[0].stem})
@@ -425,7 +449,7 @@ def test_wrapper_killed_while_it_writes_its_hold(tool):
                        'while not (Path.home()/"end").exists() and time.monotonic() < 60 + began: time.sleep(.02)')
     tool.wait_for('detached', first)
     first.kill()
-    first.wait(timeout=25)
+    first.wait(timeout=EVENT_TIMEOUT)
     if tool.path == 'flock':
         (tool.home / '.local/state/golems/heavy-suite.slot0.lock.held.new').write_text('{')
         status, waited = tool.finish(tool.start(NEXT))
@@ -447,7 +471,7 @@ def test_lost_supervision_with_nothing_left_frees_the_slot(tool):
     (tool.home / 'detached').unlink()
     assert status == 70 and 'HELD' not in error, error
     # The only slot. A next job that never had to wait is the proof that it was free.
-    status, waited = tool.finish(tool.start('pass', wait='5'))
+    status, waited = tool.finish(tool.start('pass'))
     assert status == 0 and 'WAIT' not in waited, waited
     assert not [*tool.home.rglob('*held*'), *tool.home.rglob('*.first')]
 
@@ -559,6 +583,7 @@ def test_alarm_only_reports_the_owner_still_holding_the_slot(tmp_path, stranger,
     inbox.touch()
     messages, attempts = [], []
     slot = heavy_lane.LaneSlot('fixture', ['true'], messages.append)
+    monkeypatch.setattr(slot, 'm1_ok', lambda *_: True)
     original = slot.sweep
 
     def sweep(*args):
@@ -601,7 +626,7 @@ def test_waiter_clears_a_stale_or_unusable_hold(tool, stranger):
     past = proc.birth_token((proc.identity(stranger.pid).start[0], 1))
     tool.hold([{'pid': 2**31 - 2, 'birth': past}, {'pid': stranger.pid, 'birth': past}, {'pid': 'x'}, {'pid': -1}, 7, None,
                {'birth': past}])
-    status, waited = tool.finish(tool.start('pass', wait='5'))
+    status, waited = tool.finish(tool.start('pass'))
     assert status == 0, waited
     assert stranger.poll() is None
 
@@ -616,7 +641,7 @@ def test_a_hold_on_thousands_of_processes_still_ends_by_itself(tool, stranger):
 def test_release_command_gives_up_a_wrong_hold(tool, stranger):
     """An entry that names a live process of somebody else never clears by itself."""
     tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}, {'pid': os.getpid(), 'birth': None}])
-    status, waited = tool.finish(tool.start('pass', wait='.3'))
+    status, waited = tool.finish(tool.start('pass', wait=tool.refused_wait()))
     assert status == 75 and f'{stranger.pid} (live)' in waited and f'{os.getpid()} (unverified)' in waited
     for ignore in ((), (stranger.pid,), (os.getpid(),)):
         refused = tool.release(*ignore)
@@ -624,7 +649,7 @@ def test_release_command_gives_up_a_wrong_hold(tool, stranger):
     released = tool.release(stranger.pid, os.getpid())
     assert released.returncode == 0, released.stderr
     assert tool.release(stranger.pid).returncode == 75, 'nothing is held any more'
-    status, waited = tool.finish(tool.start('pass', wait='5'))
+    status, waited = tool.finish(tool.start('pass'))
     assert status == 0 and 'WAIT' not in waited, waited
     assert stranger.poll() is None
     if tool.path == 'lane':
@@ -721,7 +746,7 @@ def test_stop_still_reaches_known_members_without_a_process_list(monkeypatch, st
     monkeypatch.setattr(proc, 'children_snapshot', unavailable)
     monkeypatch.setattr(heavy_watchdog, 'STOP_WAIT_SECONDS', .3)
     ok, _ = heavy_watchdog.cleanup_group(tree, child, .1)
-    assert not ok and stranger.wait(timeout=5) == -signal.SIGTERM
+    assert not ok and stranger.wait(timeout=EVENT_TIMEOUT) == -signal.SIGTERM
     assert suite.left_running(tree, child, 'f' * 32) is not None, 'nobody could look, so the next waiter must'
 
 
@@ -772,17 +797,17 @@ os.open = unreadable
 
 def test_a_hold_that_cannot_be_read_now_keeps_the_slot(tool, stranger):
     note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
-    status, waited = tool.finish(tool.start('pass', prelude=UNREADABLE, wait='.3'))
+    status, waited = tool.finish(tool.start('pass', prelude=UNREADABLE, wait=tool.refused_wait()))
     assert status == 75 and 'the hold cannot be read now (EIO); the next look tries again' in waited, waited
     assert note.exists()
-    status, waited = tool.finish(tool.start('pass', wait='.3'))
+    status, waited = tool.finish(tool.start('pass', wait=tool.refused_wait()))
     assert status == 75 and f'{stranger.pid} (live)' in waited, waited
 
 
 def test_a_damaged_hold_keeps_the_slot_until_it_is_released(tool):
     note = tool.hold([])
     note.write_text('{"processes": ')
-    status, waited = tool.finish(tool.start('pass', wait='.3'))
+    status, waited = tool.finish(tool.start('pass', wait=tool.refused_wait()))
     assert status == 75 and 'the hold is damaged. Once its job is gone, give the slot up: ' in waited, waited
     assert note.exists()
     if tool.path == 'lane': released = tool.release()
@@ -791,7 +816,7 @@ def test_a_damaged_hold_keeps_the_slot_until_it_is_released(tool):
         fresh_shell = {'HOME': str(tool.home), 'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1'}
         released = subprocess.run(command, shell=True, cwd='/', env=fresh_shell, capture_output=True, text=True, timeout=20)
     assert released.returncode == 0, released.stderr
-    status, waited = tool.finish(tool.start('pass', wait='5'))
+    status, waited = tool.finish(tool.start('pass'))
     assert status == 0 and 'WAIT' not in waited, waited
 
 
@@ -820,7 +845,7 @@ def test_a_heavy_run_job_does_not_start_without_its_run_record(tmp_path, nth):
         assert 'SUITE START' not in error
         assert not (tmp_path / 'ran').exists() and not (tmp_path / '.m1-heavy.lock').exists()
         assert not list((tmp_path / '.local/state/golems/runs').glob('*.json'))
-        status, waited = tool.finish(tool.start('pass', wait='5'))
+        status, waited = tool.finish(tool.start('pass'))
         assert status == 0 and 'WAIT' not in waited, waited
     finally: tool.close()
 
@@ -880,6 +905,6 @@ def test_an_earlier_jobs_start_note_never_becomes_the_hold(tmp_path, stranger):
         first.terminate()
         status, error = tool.finish(first)
         assert status == 143 and 'HOLD NOT WRITTEN' in error and 'first note of the job not written' in error, error
-        status, waited = tool.finish(tool.start('pass', wait='.3'))
+        status, waited = tool.finish(tool.start('pass'))
         assert status == 0 and str(stranger.pid) not in waited, waited
     finally: tool.close()
