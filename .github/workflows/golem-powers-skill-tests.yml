@@ -774,6 +774,9 @@ jobs:
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
 
+      - name: Verify the shared check runner
+        run: node --test scripts/tests/run-lanes.test.mjs
+
       - name: Guard scripts/tests Bats coverage
         run: node scripts/ci/run-bats-suites.mjs --check
 
