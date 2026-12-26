@@ -1,7 +1,7 @@
 import { test, expect, setDefaultTimeout } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, readdirSync, statSync, utimesSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, readdirSync, statSync, utimesSync, chmodSync, openSync, closeSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 const head = 'a'.repeat(40), base = 'b'.repeat(40), old = 'c'.repeat(40);
 // Each scenario runs several real shell/Node subprocesses, including on cold CI.
@@ -285,7 +285,15 @@ function repo(check) {
       'scripts/ratchet/python-env.mjs', 'scripts/ratchet/python/.python-version', 'scripts/ratchet/python/requirements.txt',
       'scripts/ratchet/guarded-paths.sh', 'scripts/ratchet/guarded-set.mjs', 'scripts/hooks/hook-paths.mjs', 'scripts/hooks/machine-host.mjs',
       'scripts/ci/prepush-packages.mjs']) copyFileSync(resolve(path), join(work, path));
-    writeFileSync(join(work, 'scripts/ci/prepush-touched.sh'), '#!/bin/bash\ncat >/dev/null\n');
+    // The touched step can mark that it started, wait for a gate file, leave a process behind, and fail.
+    writeFileSync(join(work, 'scripts/ci/prepush-touched.sh'), `#!/bin/bash
+cat >/dev/null
+if [ -n "\${TOUCHED_MARK:-}" ]; then : > "$TOUCHED_MARK"; fi
+if [ -n "\${TOUCHED_GATE:-}" ]; then while [ ! -f "$TOUCHED_GATE" ]; do sleep 0.05; done; fi
+if [ -n "\${TOUCHED_LEFTOVER:-}" ]; then sleep "$TOUCHED_LEFTOVER" & fi
+if [ -n "\${TOUCHED_NOISE:-}" ]; then seq 1 "$TOUCHED_NOISE" >&2; fi
+if [ -n "\${TOUCHED_FAIL:-}" ]; then echo "touched-reason" >&2; exit "$TOUCHED_FAIL"; fi
+`);
     writeFileSync(join(work, '.gitignore'), 'docs.local/\n');
     writeFileSync(join(dir, 'gitconfig'), '');
     for (const name of ['gh', 'scutil']) writeFileSync(join(dir, 'bin', name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -298,7 +306,7 @@ function repo(check) {
     spawnSync('git', ['init', '-q', '--bare', join(dir, 'remote.git')], { env });
     git('remote', 'add', 'origin', join(dir, 'remote.git')); git('push', '-q', 'origin', 'master');
     // master: one row added after the branch starts; branch: its own change to the row file, if any.
-    const scenario = ({ behind = true, branch = list => list } = {}) => {
+    const scenario = ({ behind = true, branch = list => list, run = true } = {}) => {
       if (behind) {
         rows([...start, row('row-new')]); git('commit', '-qam', 'add a row on master'); git('push', '-q', 'origin', 'master');
         git('checkout', '-q', 'HEAD~1');
@@ -306,15 +314,32 @@ function repo(check) {
       git('checkout', '-q', '-b', 'fix');
       rows(branch(start)); writeFileSync(join(work, 'scripts/ratchet/example'), 'branch\n');
       git('commit', '-qam', 'branch change');
-      return push();
+      return run ? push() : null;
     };
-    const push = () => {
-      const r = spawnSync('bash', ['.githooks/pre-push'], { cwd: work, env, encoding: 'utf8',
-        input: `refs/heads/fix ${git('rev-parse', 'HEAD')} refs/heads/fix ${'0'.repeat(40)}\n` });
+    const input = () => `refs/heads/fix ${git('rev-parse', 'HEAD')} refs/heads/fix ${'0'.repeat(40)}\n`;
+    const push = (extra = {}) => {
+      const r = spawnSync('bash', ['.githooks/pre-push'], { cwd: work, env: { ...env, ...extra }, encoding: 'utf8', input: input() });
       return { ...r, lines: tail(r.stderr) };
     };
-    check({ scenario, push, row, work, dir });
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+    // Output to files, not pipes: the caller then waits for the hook alone, as git does.
+    let runs = 0;
+    const pushToFiles = (extra = {}) => {
+      const base = join(dir, `run-${++runs}`);
+      const fds = [openSync(`${base}.out`, 'w'), openSync(`${base}.err`, 'w')];
+      const child = spawn('bash', ['.githooks/pre-push'], { cwd: work, env: { ...env, ...extra }, stdio: ['pipe', fds[0], fds[1]] });
+      child.stdin.end(input());
+      const done = new Promise(ok => child.on('exit', status => {
+        fds.forEach(fd => closeSync(fd));
+        const stderr = readFileSync(`${base}.err`, 'utf8');
+        ok({ status, stderr, stdout: readFileSync(`${base}.out`, 'utf8'), lines: tail(stderr) });
+      }));
+      return { child, done };
+    };
+    const result = check({ scenario, push, pushToFiles, row, work, dir });
+    if (result?.then) return result.finally(cleanup);
+    cleanup();
+  } catch (error) { cleanup(); throw error; }
+  function cleanup() { rmSync(dir, { recursive: true, force: true }); }
 }
 // After "CI ratchet failed before push" come only the causes, then the log path.
 const causes = r => r.lines.slice(r.lines.lastIndexOf('ratchet: CI ratchet failed before push') + 1, -1);
@@ -366,22 +391,72 @@ test('the newest ten logs stay, foreign files stay, and an unwritable folder cha
   const logs = join(work, 'docs.local/prepush-logs');
   mkdirSync(logs, { recursive: true });
   for (let i = 0; i < 10; i++) {
-    writeFileSync(join(logs, `pre-push-2020010${i}T000000Z-abc-1.log`), 'old\n');
-    utimesSync(join(logs, `pre-push-2020010${i}T000000Z-abc-1.log`), 1e9 + i, 1e9 + i);
+    writeFileSync(join(logs, `pre-push-2020010${i}T000000Z-abcd-1.log`), 'old\n');
+    utimesSync(join(logs, `pre-push-2020010${i}T000000Z-abcd-1.log`), 1e9 + i, 1e9 + i);
   }
-  writeFileSync(join(logs, 'notes.txt'), 'mine\n');
+  // Foreign files, also ones that look like logs, are oldest of all and still stay.
+  for (const name of ['notes.txt', 'pre-push-notes.log', 'pre-push-20200101T000000Z-abcd-1.log.bak']) {
+    writeFileSync(join(logs, name), 'mine\n'); utimesSync(join(logs, name), 1e8, 1e8);
+  }
+  // A running log a killed hook left a day ago goes; one that is younger stays.
+  writeFileSync(join(logs, '.pre-push-1.running'), 'killed\n'); utimesSync(join(logs, '.pre-push-1.running'), 1e9, 1e9);
+  writeFileSync(join(logs, '.pre-push-2.running'), 'fresh\n');
   const r = scenario({ behind: false, branch: list => list.filter(x => x.id !== 'row-a') });
   expect(r.status).toBe(1);
   const left = readdirSync(logs);
-  expect(left.filter(f => f.startsWith('pre-push-'))).toHaveLength(10);
-  expect(left).not.toContain('pre-push-20200100T000000Z-abc-1.log');
-  expect(left).toContain('pre-push-20200101T000000Z-abc-1.log'); expect(left).toContain('notes.txt');
+  expect(left.filter(f => /^pre-push-.*-\d+\.log$/.test(f))).toHaveLength(10);
+  expect(left).not.toContain('pre-push-20200100T000000Z-abcd-1.log');
+  expect(left).toContain('pre-push-20200101T000000Z-abcd-1.log');
+  for (const name of ['notes.txt', 'pre-push-notes.log', 'pre-push-20200101T000000Z-abcd-1.log.bak', '.pre-push-2.running']) expect(left).toContain(name);
+  expect(left).not.toContain('.pre-push-1.running');
   chmodSync(logs, 0o500);
   try {
     const again = push();
     expect(again.status).toBe(1);
     expect(again.stderr).toContain('pre-push: cannot write docs.local/prepush-logs/pre-push-');
     expect(again.lines.at(-1)).toStartWith('ratchet: BLOCKED row-a loosened (row removed)');
-    expect(readdirSync(logs)).toHaveLength(11);
+    expect(readdirSync(logs)).toHaveLength(left.length);
   } finally { chmodSync(logs, 0o700); }
 }));
+test('the hook ends when its steps end, not when a process they left behind does', async () => repo(async ({ scenario, pushToFiles }) => {
+  scenario({ behind: false, run: false });
+  const started = Date.now();
+  // The leftover lives 30 s and holds the hook's output; the hook may give its log writers about 2 s.
+  const r = await pushToFiles({ TOUCHED_LEFTOVER: '30', TOUCHED_FAIL: '7' }).done;
+  expect(Date.now() - started).toBeLessThan(10_000);
+  expect(r.status).toBe(7);
+  expect(r.lines.at(-2)).toBe('touched-reason');
+  expect(r.lines.at(-1)).toMatch(/^pre-push: FAILED \(exit 7\); full output in /);
+}), 25_000);
+test('a slow log writer still puts the reason before the last line, on the terminal and in the log', async () => repo(async ({ scenario, pushToFiles, work, dir }) => {
+  scenario({ behind: false, run: false });
+  // A writer that holds everything until its input ends and writes it half a second later, well inside the
+  // hook's grace for its writers.
+  mkdirSync(join(dir, 'slow'));
+  writeFileSync(join(dir, 'slow/tee'), '#!/bin/sh\nbuf="$0.$$"\ncat > "$buf"\nsleep 0.5\n/usr/bin/tee "$@" < "$buf"\nrm -f "$buf"\n', { mode: 0o755 });
+  const PATH = `${join(dir, 'slow')}:${join(dir, 'bin')}:${process.env.PATH}`;
+  for (let i = 0; i < 2; i++) {
+    const r = await pushToFiles({ PATH, TOUCHED_NOISE: '300000', TOUCHED_FAIL: '7' }).done;
+    expect(r.status).toBe(7);
+    expect(r.lines.slice(-3, -1)).toEqual(['300000', 'touched-reason']);
+    const path = /full output in (\S+)$/.exec(r.lines.at(-1))?.[1] ?? '';
+    // Within a stream the log keeps the order; between stdout and stderr it cannot.
+    const log = readFileSync(join(work, path), 'utf8').split('\n');
+    expect(log.indexOf('touched-reason')).toBeGreaterThan(log.indexOf('300000'));
+    expect(log.indexOf('300000')).toBeGreaterThan(-1);
+  }
+}), 60_000);
+test('a running push keeps its log while other pushes fail and rotate', async () => repo(async ({ scenario, push, pushToFiles, work, dir }) => {
+  scenario({ behind: false, run: false });
+  const mark = join(dir, 'slow-started'), gate = join(dir, 'gate');
+  const slow = pushToFiles({ TOUCHED_MARK: mark, TOUCHED_GATE: gate, TOUCHED_FAIL: '7' });
+  while (!existsSync(mark)) await new Promise(ok => setTimeout(ok, 20));
+  // Eleven pushes fail and rotate while the slow one waits at the gate.
+  for (let i = 0; i < 11; i++) expect(push({ TOUCHED_FAIL: '8' }).status).toBe(8);
+  writeFileSync(gate, '');
+  const r = await slow.done;
+  expect(r.status).toBe(7);
+  const path = /full output in (\S+)$/.exec(r.lines.at(-1))?.[1] ?? '';
+  expect(existsSync(join(work, path))).toBe(true);
+  expect(readFileSync(join(work, path), 'utf8')).toContain('touched-reason');
+}), 120_000);
