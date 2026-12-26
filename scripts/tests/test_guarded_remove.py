@@ -6763,6 +6763,10 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             with self.subTest(path=path):
                 reason = 'checkout inside an archive' if kind == 'build-output' else 'REFUSED'
                 self.assert_refused(self.entry(path, kind), reason)
+        archives = root.parent.parent
+        spelled = archives.with_name('Worktrees-Closed')
+        archives.rename(spelled)
+        self.assert_refused(self.entry(spelled / target.relative_to(archives)), 'checkout inside an archive')
 
     def test_closed_output_reserved_name(self):
         self.assert_refused(self.entry(self.archived_output('worktrees-closed')), 'REFUSED')
@@ -7058,6 +7062,48 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assert_refused(self.entry(target), 'test.wav')
         git('update-ref', 'refs/remotes/example/sample', oid)
         self.removed_output(target)
+
+    def test_closed_output_history_needs_real_parents(self):
+        repo = self.noindex_repo('sample')
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+                                            *args], env=self.module.git_env()).decode().strip()
+
+        target = self.archived_output()
+        path = target / 'out/Products/Debug/X.bundle/Contents/Resources/test.wav'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'local')
+        git('commit', '-q', '--allow-empty', '-m', 'first')
+        git('checkout', '-qb', 'other')
+        (repo / 'test.wav').write_bytes(b'local')
+        git('add', 'test.wav')
+        git('commit', '-qm', 'other')
+        other = git('rev-parse', 'HEAD')
+        git('checkout', '-q', '-')
+        git('commit', '-q', '--allow-empty', '-m', 'second')
+        head = git('rev-parse', 'HEAD')
+        git('config', 'advice.graftFileDeprecated', 'false')
+        grafts = repo / '.git/info/grafts'
+        grafts.parent.mkdir(exist_ok=True)
+        with self.subTest('graft'):
+            grafts.write_text(f'{head} {other}\n')
+            self.assertIn('test.wav', git('log', '--name-only', '--format=', 'HEAD'))
+            self.assert_refused(self.entry(target), 'test.wav')
+        grafts.unlink()
+        with self.subTest('replacement'):
+            git('replace', head, other)
+            self.assertIn('test.wav', git('log', '--name-only', '--format=', 'HEAD'))
+            self.assert_refused(self.entry(target), 'test.wav')
+        git('replace', '-d', head)
+        git('update-ref', 'refs/remotes/example/sample', other)
+        self.removed_output(target)
+
+    def test_closed_output_opaque_formats(self):
+        for data in (b'SQLite format 3\0' + bytes(84), b'PK\3\4' + bytes(20), b'%PDF-1.7\n\xff\0', b'plain text'):
+            with self.subTest(data=data[:8]):
+                self.assertFalse(self.module.opaque('task-store.msgpack', data))
+        self.assertTrue(self.module.opaque('task-store.msgpack', b'\x93\0\xff'))
 
     def test_closed_output_history_link(self):
         repo = self.noindex_repo('sample')

@@ -2182,7 +2182,7 @@ def archive_location(path, top):
 
 
 def inside_archive(path):
-    return any(parent.name in ARCHIVE_ROOTS and parent.parent.name == 'docs.local' for parent in path.parents)
+    return any(fold(parent.name) in ARCHIVE_ROOTS and fold(parent.parent.name) == 'docs.local' for parent in path.parents)
 
 
 
@@ -2266,6 +2266,8 @@ def session_file(name, data):
 
 
 def opaque(name, data):
+    if data.startswith((b'SQLite format 3', b'PK', b'%PDF')):
+        return False
     try:
         data.decode('utf-8')
         return b'\0' in data
@@ -2483,9 +2485,10 @@ class BuildProof:
         if name not in self.resources:
             if not re.fullmatch(r'[\w. -]+', name):
                 return False
-            rows = ask_git(self.top, '--no-replace-objects', 'log', '--full-history', '-m', '--raw',
-                           '--no-renames', '--no-abbrev', '--format=', '-z', '--ignore-missing', 'HEAD',
-                           '--tags', '--remotes', '--', ':(glob)**/' + name).stdout.split(b'\0')
+            # Only real parents count: this reader ignores grafts, replacement objects and the commit graph file.
+            rows = retirement_git(self.top, 'log', '--full-history', '-m', '--raw',
+                                  '--no-renames', '--no-abbrev', '--format=', '-z', '--ignore-missing', 'HEAD',
+                                  '--tags', '--remotes', '--', ':(glob)**/' + name).split(b'\0')
             self.resources[name] = set()
             for meta, path in zip(rows[::2], rows[1::2]):
                 fields = meta.split()
