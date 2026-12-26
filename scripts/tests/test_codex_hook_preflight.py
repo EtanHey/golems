@@ -4,9 +4,13 @@ from contextlib import redirect_stdout
 import io
 import json
 from pathlib import Path
+import runpy
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -30,9 +34,180 @@ def archive(files):
     with tarfile.open(fileobj=output, mode='w') as snapshot:
         for name, data in files.items():
             member = tarfile.TarInfo('snapshot/' + name)
+            if data is None:
+                member.type = tarfile.SYMTYPE
+                member.linkname = 'copy'
+                snapshot.addfile(member)
+                continue
             member.size = len(data)
             snapshot.addfile(member, io.BytesIO(data))
     return output.getvalue()
+
+
+class DefinitionDataTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Observe Node's real import graph, including imports made during module initialization.
+        trace = r'''
+import { registerHooks } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { relative } from 'node:path';
+const modules = new Set();
+registerHooks({ load(url, context, next) {
+  if (url.startsWith('file:')) modules.add(relative(process.cwd(), fileURLToPath(url)));
+  return next(url, context);
+} });
+await import(process.argv[1]);
+console.log(JSON.stringify([...modules]));
+'''
+        proc = subprocess.run([shutil.which('node') or 'node', '--input-type=module', '-e', trace,
+                               (ROOT / PLANNER).as_uri()],
+                              cwd=ROOT, env=ENV, capture_output=True, check=True, text=True)
+        cls.modules = json.loads(proc.stdout)
+        cls.files = {path: (ROOT / path).read_bytes() for path in [MANIFEST, *cls.modules]}
+
+    def setUp(self):
+        self.gate = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['codex_hooks_gate']
+
+    def check_pair(self, base, head, owner=False):
+        snapshots = {BASE: archive(base), HEAD: archive(head)}
+        output = io.StringIO()
+        with patch.dict(self.gate.__globals__, revision_archive=lambda repo, ref, deadline: snapshots[ref]), \
+                redirect_stdout(output):
+            ok = self.gate('EtanHey/golems', dict(baseRefOid=BASE, headRefOid=HEAD),
+                           owner, time.monotonic() + 120)
+        return ok, output.getvalue()
+
+    def test_planner_imports_are_listed(self):
+        self.assertCountEqual(self.modules, self.gate.__globals__.get('CODEX_MODULES', ()))
+
+    def assert_data_only(self, path):
+        scratch = ROOT / 'docs.local'
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            marker = Path(folder) / 'loaded'
+            stamp = f'\n(await import("node:fs")).writeFileSync({json.dumps(str(marker))}, "");\n'
+            modified = {**self.files, path: self.files[path] + stamp.encode()}
+            for base, head, owner, expected in ((self.files, modified, False, False),
+                                                 (modified, self.files, True, True),
+                                                 (modified, modified, False, False)):
+                with self.subTest(owner=owner, same=base is head):
+                    ok, output = self.check_pair(base, head, owner)
+                    self.assertFalse(marker.exists(), path)
+                    self.assertEqual(ok, expected, output)
+                    self.assertIn(path, output)
+                    self.assertIn('OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP', output)
+                    self.assertIn('/hooks in plain codex', output)
+
+    def test_planner_is_data(self):
+        self.assert_data_only(PLANNER)
+
+    def test_transitive_helper_is_data(self):
+        self.assert_data_only('scripts/ci/boundary-clones.mjs')
+
+    def test_every_planner_dependency_needs_review(self):
+        for path in self.modules:
+            with self.subTest(path=path):
+                head = {**self.files, path: self.files[path] + b'\n'}
+                ok, output = self.check_pair(self.files, head)
+                self.assertFalse(ok, output)
+                self.assertIn('NOT READY: OWNER-STEP', output)
+                self.assertIn(path, output)
+                self.assertIn('--codex-hooks-owner-present', output)
+
+    def test_installed_modules_must_match_base(self):
+        for path in self.modules:
+            revision = {**self.files, path: self.files[path] + b'\n'}
+            for owner in (False, True):
+                with self.subTest(path=path, owner=owner):
+                    ok, output = self.check_pair(revision, revision, owner)
+                    self.assertEqual(ok, owner, output)
+                    prefix = 'OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP'
+                    self.assertIn(f'{prefix}: Installed Codex planner differs from base ({path})', output)
+
+    def test_missing_installed_helper_needs_review(self):
+        missing = 'scripts/ci/boundary-clones.mjs'
+        scratch = ROOT / 'docs.local'
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            local = Path(folder)
+            for path in self.modules:
+                if path != missing:
+                    (local / path).parent.mkdir(parents=True, exist_ok=True)
+                    (local / path).write_bytes(self.files[path])
+            with patch.dict(self.gate.__globals__, LOCAL_ROOT=local):
+                ok, output = self.check_pair(self.files, self.files)
+            self.assertFalse(ok, output)
+            self.assertIn(f'Installed Codex planner differs from base ({missing})', output)
+
+    def test_local_planner_identifies_the_changed_host(self):
+        base = self.files
+        data = json.loads(base[MANIFEST])
+        data['codex_hosts']['client'].reverse()
+        ok, output = self.check_pair(base, {**base, MANIFEST: json.dumps(data).encode()})
+        self.assertFalse(ok, output)
+        self.assertIn('codex hook definitions change on client;', output)
+
+    def test_unreadable_manifest_blocks_even_with_owner(self):
+        for value in (None, b'{', b'{"about":"\xff"}', b'[]', b'{"codex_hosts":null}',
+                      b'{"codex_hosts":{"client":{}}}', b'{"codex_hosts":{"client":[{}]}}'):
+            for changed in (False, True):
+                with self.subTest(value=value, changed=changed):
+                    bad = self.files.copy()
+                    if changed:
+                        bad[PLANNER] += b'\n'
+                    if value is None:
+                        del bad[MANIFEST]
+                    else:
+                        bad[MANIFEST] = value
+                    ok, output = self.check_pair(self.files, bad, True)
+                    self.assertFalse(ok, output)
+                    self.assertIn('cannot compute head', output)
+                    if value is None:
+                        self.assertIn(f'missing {MANIFEST}', output)
+
+    def test_archive_must_identify_one_planner_and_manifest(self):
+        for path in (PLANNER, MANIFEST):
+            with self.subTest(path=path):
+                missing = self.files.copy()
+                del missing[path]
+                # The link must resolve to valid bytes if the file type check is removed.
+                linked = {'scripts/hooks/copy': self.files[path], **self.files, path: None}
+                for bad in (missing, {**self.files, './' + path: self.files[path]}, linked):
+                    ok, output = self.check_pair(bad, bad, True)
+                    self.assertFalse(ok, output)
+                    self.assertIn('cannot compute base', output)
+
+    def test_invalid_helper_syntax_blocks_even_with_owner(self):
+        path = 'scripts/hooks/fleet-jobs.mjs'
+        ok, output = self.check_pair(self.files, {**self.files, path: b'export {'}, True)
+        self.assertFalse(ok, output)
+        self.assertIn('cannot compute head', output)
+        self.assertIn(path, output)
+
+    def test_removed_or_renamed_module_needs_review(self):
+        for path in ('scripts/hooks/machine-host.mjs', PLANNER):
+            for rename in (False, True):
+                head = self.files.copy()
+                content = head.pop(path)
+                if rename:
+                    head['scripts/hooks/renamed.mjs'] = content
+                for owner in (False, True):
+                    with self.subTest(path=path, rename=rename, owner=owner):
+                        ok, output = self.check_pair(self.files, head, owner)
+                        self.assertEqual(ok, owner, output)
+                        prefix = 'OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP'
+                        self.assertIn(f'{prefix}: Codex planner changed ({path})', output)
+
+    def test_optional_import_appears(self):
+        path = 'scripts/ci/boundary-clones.mjs'
+        base = self.files.copy()
+        del base[path]
+        for owner in (False, True):
+            ok, output = self.check_pair(base, self.files, owner)
+            self.assertEqual(ok, owner, output)
+            self.assertIn(path, output)
+            self.assertIn('/hooks in plain codex', output)
 
 
 class CodexHookPreflightTests(unittest.TestCase):
