@@ -1086,7 +1086,29 @@ def _without_own_transcript(ctx, text):
     return text
 
 
-def _private_code_reason(ctx, text, cwds):
+# Match the whole original command before relying on normalized arguments.
+# Only a literal directory change may precede the top-level test invocation.
+_LITERAL_TEST_PATH = r"""(?:[\w./-]+|'[\w ./-]+'|"[\w ./-]+")"""
+_PLAIN_NODE_TEST = re.compile(
+    rf"[ \t]*(?:cd[ \t]+{_LITERAL_TEST_PATH}[ \t]*(?:&&|;)[ \t]*)?"
+    rf"node(?:js)?[ \t]+--test[ \t]+{_LITERAL_TEST_PATH}[ \t]*",
+    re.ASCII,
+)
+
+
+# Recognize the *entire* test program before removing any allowed transcript
+# text. The join must use the fresh directory and its result must be unused.
+# Extra statements, expressions, escapes or indirect calls stay unclassified.
+_TEMP_PATH_ONLY = re.compile(
+    r"\s*const\s+(?P<root>[A-Za-z_$][\w$]*)\s*=\s*mkdtempSync\s*\("
+    r"""\s*(?P<quote>['"])(?:/[\w-]+)+(?P=quote)\s*\)\s*;\s*"""
+    r"const\s+[A-Za-z_$][\w$]*\s*=\s*join\s*\(\s*(?P=root)"
+    r"""(?:\s*,\s*(?:'\.?[\w-]+'|"\.?[\w-]+"))+\s*\)\s*;\s*""",
+    re.ASCII,
+)
+
+
+def _private_code_reason(ctx, text, cwds, *, node_test=False):
     """Code that names a session-folder path: literally, joined from parts (on
     one line or several), or as a relative name after a cd (`cd ~/.claude &&
     python3 -c "os.listdir('projects')"`). The exact own transcript is allowed."""
@@ -1094,10 +1116,11 @@ def _private_code_reason(ctx, text, cwds):
     if s.private_exempt or not s.private_dirs:
         return None
     js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
+    path_only = node_test and _TEMP_PATH_ONLY.fullmatch(text)
     code = text
     text = _without_own_transcript(ctx, str(text))
     joined = s.private_joined.search(text) if s.private_joined else None
-    if joined:
+    if joined and not path_only:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
     if (text == code and getattr(code, "python", None) and "/**" in text
@@ -2221,7 +2244,10 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
         _record_tee(ctx, args, documents, cwds)
     if not ctx.secrets.private_exempt and ctx.secrets.private_dirs:
         for script in _named_script_texts(ctx, cmd, args, cwds, plain):
-            reason = _private_code_reason(ctx, script, cwds)
+            node_test = (depth == 0 and ci == 0 and cmd in ("node", "nodejs")
+                         and len(args) == 2 and args[0] == "--test"
+                         and _PLAIN_NODE_TEST.fullmatch(ctx.raw) is not None)
+            reason = _private_code_reason(ctx, script, cwds, node_test=node_test)
             if reason:
                 return reason, cwds, interpreter
 

@@ -94,7 +94,6 @@ def test_search_below_the_parent_of_a_listed_file(world, entry):
     "python3 -c \"print(open('.env').read())\"",
     "python3 -c \"from pathlib import Path; print(list((Path.home() / '.claude' / 'projects').iterdir()))\"",
     "python3 scripts/read-session.py",
-    "node --test test/read-fence.test.js",
 ])
 def test_executed_reads_stay_refused(world, command):
     repo = world["repo"]
@@ -103,13 +102,34 @@ def test_executed_reads_stay_refused(world, command):
     (repo / "scripts/read-session.py").write_text(
         "from pathlib import Path\nprint(list((Path.home() / '.claude' / 'projects').iterdir()))\n"
     )
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("runner,root,extra,expected", [
+    ("node --test", "home", "", "allow"),
+    ("node --test", "home", "require('fs').readdirSync(sessions);", "deny"),
+    ("node --test", "home", "inspect(sessions);", "deny"),
+    ("node", "home", "", "deny"),
+    ("node --test", "other", "", "deny"),
+    ("cd . && node --test", "home", "", "allow"),
+    ("FIXTURE=demo node --test", "home", "", "deny"),
+    ("export FIXTURE=demo; node --test", "home", "", "deny"),
+    ("env node --test", "home", "", "deny"),
+    ("NODE_OPTIONS='--import=fixture-only' node --test", "home", "", "deny"),
+], ids=["path-only", "listing", "unknown-use", "without-test-mode", "different-root",
+        "literal-cd", "assignment-prefix", "earlier-export", "env-prefix", "inline-import"])
+def test_temporary_home_path(world, runner, root, extra, expected):
+    repo = world["repo"]
     (repo / "test").mkdir()
     (repo / "test/read-fence.test.js").write_text(
         "const home = mkdtempSync('/fixture-home-');\n"
-        "const sessions = join(home, '.claude', 'projects');\n"
+        f"const sessions = join({root}, '.claude', 'projects');\n"
+        + extra
     )
+    command = f"{runner} test/read-fence.test.js"
     proc = run(payload(world, "Bash", {"command": command}))
-    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert verdict(proc) == expected, proc.stdout + proc.stderr
 
 
 @pytest.mark.parametrize("command", [
