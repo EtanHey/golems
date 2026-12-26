@@ -304,7 +304,8 @@ CODEX_MODULES = (
     'launchd/named-program.mjs',
     'scripts/ci/boundary-clones.mjs',
 )
-LOCAL_PLANNER = (Path(__file__).resolve().parents[1] / CODEX_PLANNER).as_uri()
+LOCAL_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_PLANNER = (LOCAL_ROOT / CODEX_PLANNER).as_uri()
 
 CODEX_PLAN = r'''
 import { readFileSync } from 'node:fs';
@@ -405,6 +406,15 @@ def codex_hooks_gate(repo, before, owner_present, deadline):
                     side = 'base'
                     raise ValueError(f'missing {CODEX_PLANNER}')
                 modules = [name for name in CODEX_MODULES if inputs['base'].get(name) != inputs['head'].get(name)]
+                reason = 'Codex planner changed'
+                if not modules:
+                    reason = 'Installed Codex planner differs from base'
+                    side = 'installed'
+                    for name in CODEX_MODULES:
+                        local = LOCAL_ROOT / name
+                        installed = local.read_bytes() if local.is_file() else None
+                        if installed != inputs['base'].get(name):
+                            modules.append(name)
                 for side, files in inputs.items():
                     plans[side] = planned_codex_definitions(files, Path(temporary) / side, deadline, modules)
             except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
@@ -414,7 +424,7 @@ def codex_hooks_gate(repo, before, owner_present, deadline):
         prefix = 'OWNER-STEP acknowledged' if owner_present else 'NOT READY: OWNER-STEP'
         if modules:
             step = '' if owner_present else ' Rerun with --codex-hooks-owner-present when the owner is there.'
-            print(f'{prefix}: Codex planner changed ({", ".join(modules)}). '
+            print(f'{prefix}: {reason} ({", ".join(modules)}). '
                   'The owner must review whether codex hook definitions change on either Mac '
                   f'and approve them with /hooks in plain codex on each Mac after install.{step}')
             return owner_present

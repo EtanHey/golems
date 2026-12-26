@@ -90,15 +90,14 @@ console.log(JSON.stringify([...modules]));
             modified = {**self.files, path: self.files[path] + stamp.encode()}
             for base, head, owner, expected in ((self.files, modified, False, False),
                                                  (modified, self.files, True, True),
-                                                 (modified, modified, False, True)):
+                                                 (modified, modified, False, False)):
                 with self.subTest(owner=owner, same=base is head):
                     ok, output = self.check_pair(base, head, owner)
                     self.assertFalse(marker.exists(), path)
                     self.assertEqual(ok, expected, output)
-                    if base is not head:
-                        self.assertIn(path, output)
-                        self.assertIn('OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP', output)
-                        self.assertIn('/hooks in plain codex', output)
+                    self.assertIn(path, output)
+                    self.assertIn('OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP', output)
+                    self.assertIn('/hooks in plain codex', output)
 
     def test_planner_is_data(self):
         self.assert_data_only(PLANNER)
@@ -116,8 +115,33 @@ console.log(JSON.stringify([...modules]));
                 self.assertIn(path, output)
                 self.assertIn('--codex-hooks-owner-present', output)
 
+    def test_installed_modules_must_match_base(self):
+        for path in self.modules:
+            revision = {**self.files, path: self.files[path] + b'\n'}
+            for owner in (False, True):
+                with self.subTest(path=path, owner=owner):
+                    ok, output = self.check_pair(revision, revision, owner)
+                    self.assertEqual(ok, owner, output)
+                    prefix = 'OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP'
+                    self.assertIn(f'{prefix}: Installed Codex planner differs from base ({path})', output)
+
+    def test_missing_installed_helper_needs_review(self):
+        missing = 'scripts/ci/boundary-clones.mjs'
+        scratch = ROOT / 'docs.local'
+        scratch.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as folder:
+            local = Path(folder)
+            for path in self.modules:
+                if path != missing:
+                    (local / path).parent.mkdir(parents=True, exist_ok=True)
+                    (local / path).write_bytes(self.files[path])
+            with patch.dict(self.gate.__globals__, LOCAL_ROOT=local):
+                ok, output = self.check_pair(self.files, self.files)
+            self.assertFalse(ok, output)
+            self.assertIn(f'Installed Codex planner differs from base ({missing})', output)
+
     def test_local_planner_identifies_the_changed_host(self):
-        base = {**self.files, PLANNER: b'export function planCodexHooks() { return null }'}
+        base = self.files
         data = json.loads(base[MANIFEST])
         data['codex_hosts']['client'].reverse()
         ok, output = self.check_pair(base, {**base, MANIFEST: json.dumps(data).encode()})
