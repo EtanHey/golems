@@ -371,7 +371,7 @@ def test_only_new_pr_heads_cancel_superseded_runs():
     fake = r'''
     gh() {
       case "$*" in
-        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=in_progress&per_page=100") echo "$RUNS" | jq '{workflow_runs: [.[] | select(.event=="pull_request")]}' ;;
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=in_progress&per_page=100") echo "$RUNS" ;;
         "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=queued&per_page=100") echo '{"workflow_runs":[]}' ;;
         "api repos/r/pulls/7 --jq .head.sha") echo "$LIVE" ;;
         "api -X POST repos/r/actions/runs/"*) echo "$*" ;;
@@ -386,7 +386,7 @@ def test_only_new_pr_heads_cancel_superseded_runs():
     for live, expected in [("B", "api -X POST repos/r/actions/runs/0/cancel"), ("C", "")]:
         result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
                                 env=small_env(PR="7", HEAD_SHA="B", LIVE=live, GITHUB_REPOSITORY="r",
-                                              GITHUB_RUN_NUMBER="3", RUNS=json.dumps(runs)),
+                                              GITHUB_RUN_NUMBER="3", RUNS=json.dumps({"workflow_runs": runs})),
                                 text=True, capture_output=True, check=True)
         assert result.stdout.strip() == expected
 
