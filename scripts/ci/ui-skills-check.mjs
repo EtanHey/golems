@@ -12,12 +12,14 @@
 //   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files, Swift sources through gh
 //   ui-skills-check.mjs --base REF --head REF --body-file FILE   # local git diff (run in the repo)
 //   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source" | ["head", "base"]}}
-//   ui-skills-check.mjs --json-stdin --preflight  # also requires REST file rows and checks UI visual proof
+//   ui-skills-check.mjs --json-stdin --preflight  # exit 3 requests comments for a possible exception
+//   --ci defers eligible confirmations to merge, never valid with --preflight
 //   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"]}]
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { visibleText } from './pr-loop-record.mjs';
+import { parseRecord, visibleText } from './pr-loop-record.mjs';
+import { reviewComments, vendor } from './review-head.mjs';
 import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
 
 // What counts as a UI file. Matching is on the repo-relative path; deleted and renamed-away
@@ -104,8 +106,12 @@ function referencesChangedFile(text, uiFiles) {
   });
 }
 
+function placeholder(text) {
+  return /<[^>\n]*>/.test(text) || /\[[^\]\n]*\](?!\()/.test(text) || /\b(?:TODO|TBD|FIXME)\b/.test(text);
+}
+
 function whereProblem(text, uiFiles) {
-  if (/<[^>\n]*>/.test(text) || /\[[^\]\n]*\](?!\()/.test(text) || /\b(?:TODO|TBD|FIXME)\b/.test(text)) return 'is a placeholder';
+  if (placeholder(text)) return 'is a placeholder';
   if (NON_USE.test(text)) return 'says the skill was not used';
   if ((text.match(/[A-Za-z][A-Za-z'-]*/g) ?? []).length < MIN_WHERE_WORDS) return `is shorter than ${MIN_WHERE_WORDS} words`;
   if (!referencesChangedFile(text, uiFiles) && !CONCRETE_VALUE.test(text)) {
@@ -115,16 +121,22 @@ function whereProblem(text, uiFiles) {
   return null;
 }
 
-// Returns the list of problems with the body's `## Design skills` section ([] = acceptable).
-export function checkBody(body, uiFiles = []) {
+function sectionLines(body, heading) {
   const lines = visibleText(String(body ?? '')).split('\n');
-  const start = lines.findIndex(line => /^## Design skills[ \t]*$/.test(line));
-  if (start < 0) return ['missing a "## Design skills" section'];
+  const start = lines.findIndex(line => heading.test(line));
+  if (start < 0) return null;
   const section = [];
   for (const line of lines.slice(start + 1)) {
     if (/^#{1,2}\s/.test(line)) break;
     section.push(line);
   }
+  return section;
+}
+
+// Returns the list of problems with the body's `## Design skills` section ([] = acceptable).
+export function checkBody(body, uiFiles = []) {
+  const section = sectionLines(body, /^## Design skills[ \t]*$/);
+  if (!section) return ['missing a "## Design skills" section'];
   const problems = [];
   for (const skill of SKILLS) {
     const names = skill.accept.map(escape).join('|');
@@ -139,6 +151,40 @@ export function checkBody(body, uiFiles = []) {
     if (!reasons.includes(null)) problems.push(`the ${skill.name} bullet ${reasons[0]}`);
   }
   return problems;
+}
+
+// File names are evidence of coverage, not words in the explanation. Require full
+// paths where two UI files share a name. The reviewer judges the actual diff.
+function backgroundImplementer(body, files) {
+  if (!files.every(file => classifyPath(file) === 'source')) return;
+  const section = sectionLines(body, /^## No visible change[ \t]*$/);
+  if (!section) return;
+  const footer = section.findIndex(line => line.startsWith('Loop-record:'));
+  let reason = section.slice(0, footer < 0 ? section.length : footer).join(' ').trim();
+  if (placeholder(reason) || !/[.!?]$/.test(reason)) return;
+  const names = files.map(file => file.split('/').at(-1));
+  for (const [index, path] of files.entries()) {
+    const name = names[index];
+    const unique = names.indexOf(name) === names.lastIndexOf(name);
+    const pattern = new RegExp(`(?<![\\w./-])(?:${escape(path)}${unique ? '|' + escape(name) : ''})(?![\\w/-]|\\.\\w)`, 'g');
+    if (!pattern.test(reason)) return;
+    reason = reason.replace(pattern, ' ');
+  }
+  if ((reason.match(/[A-Za-z][A-Za-z'-]*/g) ?? []).length < MIN_WHERE_WORDS) return;
+  const record = parseRecord(body);
+  return record && vendor(record.vendor);
+}
+
+function confirmedBy(comments, head, implementer) {
+  const history = reviewComments(comments);
+  if (!history) throw Error('NOT READY: Could not read all PR comments');
+  const latest = history.findLast(comment => comment.body.startsWith('No-visible-change:'));
+  if (!latest) return;
+  const [first, ...rest] = latest.body.split(/\r?\n/);
+  const match = /^No-visible-change: confirmed head=([a-fA-F\d]{40}) reviewer=([\w.+-]+\/[\w.+-]+)$/.exec(first);
+  if (!match || match[1].toLowerCase() !== head || rest.some(line => line.startsWith('No-visible-change:'))) return;
+  const reviewer = vendor(match[2]);
+  if (reviewer && reviewer !== implementer) return match[2];
 }
 
 // Which sides of the diff decide a source-classified file, by its PR file status. A modified file
@@ -242,7 +288,7 @@ function parseArgs(argv) {
   const opts = {};
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
-    if (['--json-stdin', '--preflight', '--needs-content'].includes(flag)) { opts[flag.slice(2)] = true; continue; }
+    if (['--json-stdin', '--preflight', '--needs-content', '--ci'].includes(flag)) { opts[flag.slice(2)] = true; continue; }
     if (!['--repo', '--pr', '--head', '--base', '--body-file'].includes(flag) || i + 1 >= argv.length) throw Error(`bad argument: ${flag}`);
     opts[flag.slice(2)] = argv[++i];
   }
@@ -258,7 +304,7 @@ function readStdinJson() {
 
 function main(argv) {
   const opts = parseArgs(argv);
-  if (opts.preflight && (!opts['json-stdin'] || opts['needs-content'])) {
+  if (opts.preflight && (!opts['json-stdin'] || opts['needs-content'] || opts.ci)) {
     throw Error('--preflight requires --json-stdin');
   }
   if (opts['needs-content']) {
@@ -275,7 +321,7 @@ function main(argv) {
   let input;
   if (opts['json-stdin']) {
     const raw = readStdinJson();
-    input = { body: raw.body ?? '', files: raw.files, contents: raw.contents ?? {}, rows: raw.rows };
+    input = { ...raw, body: raw.body ?? '', contents: raw.contents ?? {} };
   } else if (opts.repo) {
     input = readFromPr(opts.repo, opts.pr, opts.head);
   } else if (opts.base && opts.head && opts['body-file']) {
@@ -285,14 +331,28 @@ function main(argv) {
   }
   const decision = decide(input);
   const { code, out, err } = report(decision);
+  if (opts.ci && !decision.ok && backgroundImplementer(input.body, decision.uiFiles)) {
+    console.log("UI skills: no visible change pending the reviewer's confirmation, checked at merge");
+    return 0;
+  }
   if (opts.preflight) {
+    if (decision.ui && (!Array.isArray(input.rows) || input.rows.some(row => typeof row?.filename !== 'string'))) {
+      throw Error('--preflight expects REST file rows');
+    }
+    const problems = decision.ui ? visualProof(input.body, decision.uiFiles, input.rows) : [];
+    const implementer = (!decision.ok || problems.length) && backgroundImplementer(input.body, decision.uiFiles);
+    if (implementer) {
+      if (input.comments === undefined) return 3;
+      const reviewer = confirmedBy(input.comments, input.head, implementer);
+      if (reviewer) {
+        console.log(`OK No visible change: ${decision.uiFiles.join(', ')} reviewer=${reviewer} head=${input.head}`);
+        return 0;
+      }
+      console.log('NOT READY: No visible change needs a current confirmation from the other vendor.');
+    }
     for (const line of out) console.log(`OK ${line}`);
     for (const line of err) console.log(`NOT-OK ${line}`);
     if (!decision.ui) return code;
-    if (!Array.isArray(input.rows) || input.rows.some(row => typeof row?.filename !== 'string')) {
-      throw Error('--preflight expects REST file rows');
-    }
-    const problems = visualProof(input.body, decision.uiFiles, input.rows);
     for (const problem of problems) {
       console.log(`NOT READY: UI visual proof: ${problem}. See pr-loop/references/pr-creation.md#four-picture-table.`);
     }

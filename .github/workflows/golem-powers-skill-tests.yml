@@ -40,7 +40,7 @@ jobs:
       # A bun test arg without a leading ./ is a substring FILTER, not a path:
       # `bun test packages/*/src/__tests__/` also collected every copy of the
       # repo checked out under the gitignored docs.local/ on a dev machine.
-      # The root script is `bun test ./packages`, a real path.
+      # The root script runs `bun test ./packages`, a real path.
       # This planted failing test proves it: if docs.local/ is ever collected
       # again, the job goes red. It sits under a real package name because the
       # old filter only matched paths containing packages/<existing>/src/__tests__/.
@@ -256,6 +256,7 @@ jobs:
                    ./scripts/tests/release-gate.test.mjs \
                    ./scripts/tests/ratchet-table.test.mjs \
                    ./scripts/tests/ratchet-run-rows.test.mjs \
+                   ./scripts/tests/ratchet-python-env.test.mjs \
                    ./scripts/tests/ratchet-check-comment.test.mjs \
                    ./scripts/tests/ratchet-mac.test.mjs \
                    ./scripts/tests/hc-probe.test.mjs \
@@ -295,6 +296,20 @@ jobs:
                    ./skills/golem-powers/never-fabricate/scripts/__tests__ \
                    ./skills/golem-powers/drive-filing/scripts \
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
+
+      # On a pull request the debt list is also held to the base: no new entry, no lower count.
+      - name: Check every skill ships evals
+        if: matrix.part == 'node'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node --test scripts/tests/check-skill-evals.test.mjs
+          if [ -n "$BASE_SHA" ]; then
+            git fetch --no-tags --depth=1 origin "$BASE_SHA"
+            node scripts/ci/check-skill-evals.mjs --base "$BASE_SHA"
+          else
+            node scripts/ci/check-skill-evals.mjs
+          fi
 
       - name: Check canon routing SSOT
         if: matrix.part == 'node'
@@ -342,6 +357,7 @@ jobs:
           node --test scripts/vercel-budget.test.mjs
           node --test scripts/tests/prepush-touched.test.mjs
           node --test scripts/tests/prepush-packages.test.mjs
+          node --test scripts/tests/run-package-tests.test.mjs
           node --test scripts/tests/boundary-prepush.test.mjs scripts/tests/boundary-destination.test.mjs scripts/tests/boundary-published-history.test.mjs scripts/tests/boundary-upstream.test.mjs
           node --test scripts/tests/ratchet-guarded-set.test.mjs
           node --test scripts/tests/prune-runs.test.mjs

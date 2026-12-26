@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Rescore committed rows (summarize.mjs output) with the current score.mjs and cases.json, without
+// Rescore committed rows (summarize.mjs output) with the current score.mjs and evals.json, without
 // a model call. Each row's recorded Skill loads and final reply rebuild the record the scorer reads.
 // Used to show what each review round's new checks do to earlier runs, whose scores of record stay put.
 //   node rescore.mjs <rows.json>...
@@ -21,7 +21,7 @@ if (args[0] === "--compare") {
   args.splice(0, 2);
 }
 
-const suite = JSON.parse(await readFile(new URL("./cases.json", import.meta.url), "utf8"));
+const suite = JSON.parse(await readFile(new URL("./evals.json", import.meta.url), "utf8"));
 const failedChecks = (s) => Object.entries(s.checks).filter(([, v]) => !v).map(([k]) => k);
 for (const file of args) {
   const rows = JSON.parse(await readFile(file, "utf8"));

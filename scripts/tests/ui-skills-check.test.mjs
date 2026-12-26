@@ -16,6 +16,88 @@ const SWIFTUI_SOURCE = 'import SwiftUI\n\nstruct BrainBarDriveRetentionLink: Vie
 const TOKENS_SOURCE = 'import AppKit\n\nenum BrainBarDesignTokens {\n    static let accent = NSColor(srgbRed: 1, green: 0.5, blue: 0, alpha: 1)\n}\n';
 const MODEL_SOURCE = 'import Foundation\n\nstruct DriveRetentionPolicy: Codable {\n    var days: Int\n}\n';
 
+const app = 'Sources/BrainBarApp.swift';
+const head = 'a'.repeat(40);
+const record = 'Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker';
+const section = '## No visible change\nOnly the background check in BrainBarApp.swift gets a different clock.';
+const confirmation = `No-visible-change: confirmed head=${head} reviewer=claude/check`;
+const comment = { body: confirmation, author_association: 'OWNER', created_at: '2026-01-01T00:00:00Z' };
+
+function background(overrides = {}, mode = '--preflight') {
+  const input = { head, body: `${record}\n${section}`, files: [app], comments: [comment],
+    contents: { [app]: ['let window: NSWindow?\nCheck(clock)', 'let window: NSWindow?\nCheck()'] },
+    ...overrides };
+  input.rows = input.files.map(filename => ({ filename, status: 'modified' }));
+  return spawnSync(process.execPath, [CHECKER, '--json-stdin', mode], {
+    input: JSON.stringify(input), encoding: 'utf8', env: { PATH: process.env.PATH },
+  });
+}
+
+test('a current independent confirmation covers a background change in a source-classified Swift file', () => {
+  const result = background();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout.trim().split('\n').length, 1);
+  for (const detail of ['OK ', app, head, 'claude/check']) assert.ok(result.stdout.includes(detail));
+  assert.equal(background({ body: section + '\n\n' + record }).status, 0);
+});
+
+test('an absent, stale, same-vendor, untrusted or malformed confirmation leaves both gates in force', () => {
+  for (const comments of [[], ...[
+    { body: confirmation.replace(head, 'b'.repeat(40)) },
+    { body: confirmation.replace('claude/', 'openai/') },
+    { body: confirmation.replace('claude/', 'unknown/') },
+    { body: 'Notes\n' + confirmation }, { body: confirmation + ' ' },
+    { body: confirmation + '\nNo-visible-change: incomplete' }, { author_association: 'NONE' },
+  ].map(change => [{ ...comment, ...change }]),
+  [comment, { ...comment, body: 'No-visible-change: incomplete', created_at: '2026-01-02T00:00:00Z' }]]) {
+    const result = background({ comments });
+    assert.equal(result.status, 1, JSON.stringify(comments));
+    assert.match(result.stdout, /Design skills/);
+    assert.match(result.stdout, /NOT READY: UI visual proof/);
+  }
+});
+
+test('a spacing change in the same file still needs the reviewer', () => {
+  const contents = { [app]: ['import SwiftUI\nVStack(spacing: 8) {}', 'import SwiftUI\nVStack(spacing: 4) {}'] };
+  assert.equal(background({ contents, comments: [] }).status, 1);
+});
+
+test('any UI path keeps the usual rules at merge and in CI', () => {
+  for (const file of ['SettingsView.swift', 'ui/Other.swift', 'Panel.tsx']) {
+    for (const mode of ['--preflight', '--ci']) {
+      const body = record + '\n' + section.replace('BrainBarApp.swift', app + ' and ' + file);
+      assert.equal(background({ files: [app, file], body }, mode).status, 1, file);
+    }
+  }
+});
+
+test('the section must visibly name every file and explain the change under a readable record', () => {
+  for (const body of [section, record + '\n<!--\n' + section + '\n-->', record + '\n~~~\n' + section + '\n~~~',
+    record.replace('codex/', 'unknown/') + '\n' + section, record + '\n```\n' + section + '\n```',
+    ...[section.slice(0, -1), section.replace('## ', '### '), section.replace('Only', 'TODO Only'), section.replace('Only', '<reason> Only'),
+      section.replace('Only', '[reason] Only'), section.replace('BrainBarApp', 'OtherBrainBarApp'),
+      section.replace('Only', '## Tests\nOnly'), '## No visible change\nBrainBarApp.swift.'].map(value => record + '\n' + value)]) {
+    assert.equal(background({ body }).status, 1, body);
+  }
+  const files = [app, 'Other.swift'];
+  const contents = Object.fromEntries(files.map(file => [file, 'let window: NSWindow?']));
+  assert.equal(background({ files, contents }).status, 1);
+  assert.equal(background({ files, contents, body: record + '\n' + section.replace('in BrainBarApp', 'in Other.swift and BrainBarApp') }).status, 0);
+  const twins = [app, 'Other/BrainBarApp.swift'];
+  const sources = Object.fromEntries(twins.map(file => [file, 'let window: NSWindow?']));
+  const ambiguous = section.replace('BrainBarApp.swift', 'BrainBarApp.swift and Other/BrainBarApp.swift');
+  assert.equal(background({ files: twins, contents: sources, body: record + '\n' + ambiguous }).status, 1);
+  assert.equal(background({ files: twins, contents: sources, body: record + '\n' + section.replace('BrainBarApp.swift', twins.join(' and ')) }).status, 0);
+});
+
+test('only CI can defer confirmation for an eligible section', () => {
+  const pending = background({ comments: undefined }, '--ci');
+  assert.equal(pending.status, 0, pending.stderr);
+  assert.match(pending.stdout, /pending the reviewer's confirmation, checked at merge/);
+  assert.equal(background({ body: section }, '--ci').status, 1);
+  assert.equal(background({ body: record }, '--ci').status, 1);
+});
+
 function check(body, files = UI, contents) {
   return spawnSync(process.execPath, [CHECKER, '--json-stdin'], { input: JSON.stringify({ body, files, contents }), encoding: 'utf8' });
 }

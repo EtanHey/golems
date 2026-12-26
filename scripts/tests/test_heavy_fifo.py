@@ -68,15 +68,23 @@ def observe(check):
 @pytest.fixture
 def launch(tmp_path, fake_probe):
     children = []
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GOLEMS_HEAVY_")}
+    env = {"PATH": os.defpath}
     env.update(HOME=str(tmp_path), GOLEMS_HEAVY_MIN_FREE_GB="0", GOLEMS_HEAVY_MAX_LOAD="99999")
 
-    def start(kind, job, *, capacity=1, wait=10, poll=.02):
-        command = [sys.executable, str(HOOKS / "heavy-suite.py")]
-        if kind == "lane":
+    def start(kind, job, *, capacity=1, wait=10, poll=.02, timeout=3600, default=None, extra=None, hooks=HOOKS):
+        command = [sys.executable, str(hooks / "heavy-suite.py")]
+        if default is not None:
+            command = [sys.executable, "-c",
+                       f"import runpy; main=runpy.run_path({command[-1]!r})['main']; "
+                       f"main.__globals__['DEFAULT_MAX_WAIT_SECONDS']={default}; raise SystemExit(main())"]
+            if kind == "lane":
+                command[2] = (f"import sys; sys.path.insert(0,{str(hooks)!r}); import heavy_watchdog; "
+                              "heavy_watchdog.lane_host=lambda: 'm1'; " + command[2])
+                command += ["--lane-slots", "--limit-gb", "8"]
+        elif kind == "lane":
             host = "m4" if capacity == 2 else "m1"
             bootstrap = (
-                f"import sys,runpy; sys.path.insert(0,{str(HOOKS)!r}); "
+                f"import sys,runpy; sys.path.insert(0,{str(hooks)!r}); "
                 f"from pathlib import Path; import heavy_lane,heavy_watchdog; "
                 f"heavy_watchdog.lane_host=lambda: {host!r}; "
                 f"heavy_lane.keg_python=lambda: Path({str(fake_probe)!r}); "
@@ -84,7 +92,8 @@ def launch(tmp_path, fake_probe):
             )
             command = [sys.executable, "-c", bootstrap, "--lane-slots", "--limit-gb", "8"]
         command += [
-            "--poll-seconds", str(poll), "--max-wait-seconds", str(wait),
+            "--poll-seconds", str(poll), "--timeout-seconds", str(timeout),
+            *([] if wait is None else ["--max-wait-seconds", str(wait)]),
             "--kill-grace-seconds", ".05", "--", sys.executable, "-c",
             "from pathlib import Path; import sys,time\n"
             "job = Path.home() / sys.argv[1]\n"
@@ -93,7 +102,7 @@ def launch(tmp_path, fake_probe):
             job,
         ]
         with (tmp_path / f"{job}.log").open("w") as log:
-            child = subprocess.Popen(command, env={**env, "GOLEMS_HEAVY_SUITE_SLOTS": str(capacity)},
+            child = subprocess.Popen(command, env={**env, "GOLEMS_HEAVY_SUITE_SLOTS": str(capacity), **(extra or {})},
                                      stdout=log, stderr=log)
         children.append((job, child))
         return child
@@ -109,6 +118,182 @@ def launch(tmp_path, fake_probe):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait(timeout=5)
+
+
+def queued(home, job):
+    log = home / f"{job}.log"
+    observe(lambda: "WAIT " in log.read_text())
+    return log.read_text()
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_line_default(tmp_path, launch, kind):
+    launch(kind, "a", timeout=12)
+    observe((tmp_path / "a.started").exists)
+    for job, limit in [("b", 8), ("c", 6)]:
+        launch(kind, job, timeout=limit)
+        queued(tmp_path, job)
+    last = launch(kind, "last", wait=None, default=.25)
+    queued(tmp_path, "last")
+    # Keep the latch closed past the original budget, regardless of scheduler speed.
+    try:
+        last.wait(timeout=.5)
+    except subprocess.TimeoutExpired:
+        pass
+    for job in ("a", "b", "c", "last"):
+        (tmp_path / f"{job}.release").touch()
+    assert last.wait(timeout=10) == 0, (tmp_path / "last.log").read_text()
+    assert "max_wait=26.4" in (tmp_path / "last.log").read_text()
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_line_warning_and_expiry(tmp_path, launch, kind):
+    launch(kind, "a", timeout=20)
+    observe((tmp_path / "a.started").exists)
+    b = launch(kind, "b", wait=8, timeout=10)
+    log = queued(tmp_path, "b")
+    assert log.count("WARNING ahead=1") == 1 and "up to 20.05s" in log and "--max-wait 3921" in log
+    c = launch(kind, "c", wait=None, extra={"GOLEMS_HEAVY_MAX_WAIT_SECONDS": ".2"})
+    assert c.wait(timeout=5) == 75
+    log = (tmp_path / "c.log").read_text()
+    assert "max_wait=0.2" in log and "WARNING ahead=2" in log
+    assert "last=slot ahead_start=2 ahead_end=2" in log and "--max-wait 3931" in log
+    for job in ("a", "b"):
+        (tmp_path / f"{job}.release").touch()
+    assert b.wait(timeout=5) == 0
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+def test_line_two_slots(tmp_path, launch, kind):
+    for job, limit in [("a", 30), ("b", 10)]:
+        launch(kind, job, capacity=2, timeout=limit)
+        observe((tmp_path / f"{job}.started").exists)
+    launch(kind, "c", capacity=2, timeout=7)
+    queued(tmp_path, "c")
+    launch(kind, "d", capacity=2, wait=None)
+    assert "max_wait=3917.1 " in queued(tmp_path, "d")
+
+
+@pytest.mark.parametrize("damage", ["missing", "partial", "unreadable", "nan", "-1", "invalid"])
+def test_line_old_or_damaged(tmp_path, launch, damage):
+    launch("suite", "a", timeout=10)
+    observe((tmp_path / "a.started").exists)
+    launch("suite", "b", timeout=7)
+    queued(tmp_path, "b")
+    queue = queue_path(tmp_path, "suite")
+    ticket, = queue.glob("*.ticket")
+    note = ticket.with_suffix(".budget")
+    note.unlink(missing_ok=True)
+    if damage == "partial":
+        note.write_text("1")
+    if damage == "unreadable":
+        note.symlink_to(ticket)
+    if damage in ("nan", "-1", "invalid"):
+        note.write_text(damage + "\n")
+    # Behind b, so b cannot reap it before c joins and measures the line.
+    (queue / f"{2:020d}-{os.getpid()}-v2:darwin:1.000001-{'0' * 32}.ticket").mkdir()
+    launch("suite", "c", wait=None)
+    assert "max_wait=7520.05 ahead=2" in queued(tmp_path, "c")
+
+
+@pytest.mark.parametrize("kind", ["suite", "lane"])
+@pytest.mark.parametrize("source", ["ticket", "holder", "thirteen"])
+def test_line_cap(tmp_path, launch, kind, source):
+    launch(kind, "holder", timeout=1e9 if source == "holder" else 3600)
+    observe((tmp_path / "holder.started").exists)
+    ahead = {"ticket": 2, "holder": 1, "thirteen": 13}[source]
+    for i in range(1, ahead):
+        launch(kind, str(i), wait=20000, poll=.2)
+        queued(tmp_path, str(i))
+    if source == "ticket":
+        queue = queue_path(tmp_path, kind)
+        note, = queue.glob("*.budget")
+        note.write_text("1e308\n")
+    launch(kind, "last", wait=None)
+    log = queued(tmp_path, "last")
+    assert f"max_wait=14400 ahead={ahead}" in log
+    assert log.count("background commands end after two hours") == 1
+
+
+def test_line_registration_sweeps_only_orphan_budgets(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_queue
+    path = tmp_path / "queue"
+    with heavy_queue.waiting(path, .01, time.monotonic() + 5) as first:
+        live = (path / first.ticket).with_suffix(".budget")
+        orphan = live.with_name(live.stem.rsplit("-", 1)[0] + "-" + "0" * 32 + ".budget")
+        keep = [live, orphan.with_suffix(""), path / "other.budget"]
+        for file in [orphan, *keep]:
+            file.touch()
+        assert list(first.tickets()) and orphan.exists()
+        with heavy_queue.waiting(path, .01, time.monotonic() + 5):
+            assert not orphan.exists()
+            assert all(file.exists() for file in keep)
+
+
+@pytest.mark.parametrize("explicit,seconds,total,warn", [
+    (None, 0, 3900, False), (None, 3300, 7200, False),
+    (None, 3610, 7510, True), (None, 1e308, 14400, True), (20000, 1e9, 20000, False),
+])
+def test_line_deadline(tmp_path, monkeypatch, explicit, seconds, total, warn):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_queue
+    messages = []
+    plan = heavy_queue.WaitPlan(3610, 3900, explicit, messages.append)
+    plan.initial = (int(seconds > 0), seconds)
+    deadline = plan.joined(type("Queue", (), {"pid": 1}), 100 + (explicit or 3900))
+    assert deadline == 100 + total
+    assert f"max_wait={total} " in messages[0]
+    assert any("background commands end after two hours" in line for line in messages) == warn
+
+
+def test_line_pressure_expiry(tmp_path, launch):
+    gate = tmp_path / ".local/bin/m4-heavy-gate"
+    gate.parent.mkdir(parents=True)
+    gate.write_text("#!/bin/sh\nexit 1\n")
+    gate.chmod(0o700)
+    child = launch("lane", "blocked", capacity=2, wait=.2)
+    assert child.wait(timeout=5) == 75
+    log = (tmp_path / "blocked.log").read_text()
+    assert "pressure gate did not open" in log and "last=load" in log
+    assert "--max-wait" not in log
+
+
+def test_line_exact_wait(tmp_path, launch):
+    launch("suite", "a", timeout=10)
+    observe((tmp_path / "a.started").exists)
+    launch("suite", "b", wait=10.05)
+    log = queued(tmp_path, "b")
+    assert "max_wait=10.05 ahead=1" in log and "WARNING ahead=" not in log
+
+
+def test_line_progress(tmp_path, launch):
+    launch("suite", "a", timeout=10)
+    observe((tmp_path / "a.started").exists)
+    launch("suite", "b", timeout=6)
+    queued(tmp_path, "b")
+    c = launch("suite", "c", wait=2)
+    queued(tmp_path, "c")
+    (tmp_path / "a.release").touch()
+    observe((tmp_path / "b.started").exists)
+    assert c.wait(timeout=5) == 75
+    assert "last=slot ahead_start=2 ahead_end=1" in (tmp_path / "c.log").read_text()
+
+
+def test_line_ten_waiters(tmp_path, launch):
+    launch("lane", "holder", timeout=60)
+    observe((tmp_path / "holder.started").exists)
+    jobs = [str(i) for i in range(10)]
+    for job in jobs:
+        launch("lane", job, wait=60, timeout=10)
+        queued(tmp_path, job)
+    (tmp_path / "holder.release").touch()
+    for i, job in enumerate(jobs):
+        observe((tmp_path / f"{job}.started").exists)
+        assert not any((tmp_path / f"{other}.started").exists() for other in jobs[i+1:])
+        (tmp_path / f"{job}.release").touch()
 
 
 def stop_waiter(home, kind, job, child, *, capacity=1):

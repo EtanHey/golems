@@ -8,7 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseRecord, visibleText } from './pr-loop-record.mjs';
 
-function vendor(name) {
+export function vendor(name) {
   const id = name.split('/')[0].toLowerCase();
   return [
     ['codex', 'openai', 'gpt', 'chatgpt'],
@@ -19,6 +19,18 @@ function vendor(name) {
 }
 
 const unreadable = 'Could not read all PR comments, so restore comment access and retry.';
+
+function mayReview(comment) {
+  return ['OWNER', 'COLLABORATOR'].includes(comment.author_association);
+}
+
+// An unreadable history cannot establish which review came last.
+export function reviewComments(comments) {
+  if (!Array.isArray(comments) || comments.some(comment =>
+    typeof comment?.body !== 'string' || typeof comment.author_association !== 'string' ||
+    !Number.isFinite(Date.parse(comment.created_at)))) return null;
+  return comments.filter(mayReview).sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+}
 const verdict = /^Review-verdict: (APPROVE|CHANGES|LEAD-CHECK) head=([a-fA-F\d]{40}) reviewer=([\w.+-]+\/[\w.+-]+) round=([12])$/;
 
 function parseComment(body) {
@@ -52,7 +64,7 @@ function allowanceProblem(body, comments, implementer) {
   if (!comment) return 'Link the Same-vendor-allowance evidence to a Vendor-refusal comment on this PR.';
   if (!evidence.startsWith(`https://github.com/EtanHey/golems/pull/${pr}#issuecomment-`))
     return 'The Same-vendor-allowance names another PR, so get one for this PR.';
-  if (!['OWNER', 'COLLABORATOR'].includes(comment.author_association))
+  if (!mayReview(comment))
     return 'Ask the owner or a collaborator to post the Vendor-refusal comment.';
   const refused = refusal.exec(String(comment.body).split(/\r?\n/)[0]);
   if (!refused) return 'Start the evidence comment with Vendor-refusal: pr=<N> vendor=<vendor> category=<word>.';
@@ -81,14 +93,12 @@ export function reviewHead({ body, comments, head, base, author }, compare) {
     if (problem) return problem;
   }
   const history = [];
-  for (const comment of comments) {
-    if (typeof comment?.body !== 'string' || typeof comment.author_association !== 'string' ||
-        !Number.isFinite(Date.parse(comment.created_at))) return unreadable;
-    if (!['OWNER', 'COLLABORATOR'].includes(comment.author_association)) continue;
+  const eligible = reviewComments(comments);
+  if (!eligible) return unreadable;
+  for (const comment of eligible) {
     const entry = parseComment(comment.body);
-    if (entry) history.push({ ...entry, time: Date.parse(comment.created_at) });
+    if (entry) history.push(entry);
   }
-  history.sort((a, b) => a.time - b.time);
   const latest = history.at(-1);
   if (!latest) return 'Ask the owner or a collaborator to post Review-verdict as the first line of a comment.';
   if (latest.invalid) return 'Post exactly one valid Review-verdict line per comment.';

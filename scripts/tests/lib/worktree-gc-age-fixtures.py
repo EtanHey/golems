@@ -11,4 +11,6 @@ import time
 old = time.time() - 2 * 3600
 for here, dirs, files in os.walk(sys.argv[1]):
     if "commondir" in files and os.path.basename(os.path.dirname(here)) == "worktrees":
-        os.utime(os.path.join(here, "commondir"), (old, old))
+        marker = os.path.join(here, "commondir")
+        if os.stat(marker).st_mtime > old:
+            os.utime(marker, (old, old))
