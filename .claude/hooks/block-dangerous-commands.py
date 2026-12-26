@@ -13,7 +13,8 @@ Environment:
   AUTONOMOUS=1  — bypasses git push/commit blocks even on main/master
 
 Branch safety:
-  Feature branches: git push/commit ALLOWED automatically (agents are autonomous on feature branches)
+  Feature branches: commits and pushes to feature destinations are allowed
+  Protected destinations: main/master are protected regardless of checkout
   main/master: git push/commit BLOCKED unless AUTONOMOUS=1
   Detached HEAD: a push must name a single feature destination for HEAD
 
@@ -75,7 +76,9 @@ def _on_protected_branch(cwd=None, *, push=None):
     branch = _current_branch(cwd)
     if branch == "" and push is not None:
         return not _explicit_feature_push(push, cwd)
-    return branch in (None, "main", "master", "")
+    if branch in (None, "main", "master", ""):
+        return True
+    return push is not None and any(_protected_destination(ref) for ref in _push_refspecs(push))
 
 # Directories where Kilo is blocked (matches any path component)
 KILO_BLOCKED_PATTERNS = [
@@ -172,6 +175,11 @@ def _verified_branch_cleanup(command, cwd=None):
 _PUSH_VALUE_OPTIONS = {"--repo", "-o", "--push-option", "--receive-pack", "--exec"}
 
 
+def _protected_destination(refspec):
+    target = refspec.removeprefix("+").rpartition(":")[2].lower()
+    return re.fullmatch(r"(?:(?:refs/)?heads/)?(?:main|master)", target) is not None
+
+
 def _explicit_feature_push(command, cwd):
     """Require a literal remote and one HEAD refspec, with no other shell input."""
     import subprocess
@@ -183,7 +191,7 @@ def _explicit_feature_push(command, cwd):
     if not match:
         return False
     branch = match[1].removeprefix("refs/heads/")
-    if branch.lower() in ("main", "master", "head"):
+    if _protected_destination(match[1]) or branch.lower() == "head":
         return False
     if branch.startswith(("refs/", "heads/", "tags/", "remotes/")):
         return False
@@ -196,8 +204,8 @@ def _explicit_feature_push(command, cwd):
         return False
 
 
-def _push_names_branch(command):
-    """Does this `git push ...` name a refspec? Only picks the refusal text."""
+def _push_refspecs(command):
+    """Return explicit refspecs, excluding options and the remote."""
     import shlex
     try:
         # Splits out ; & | < > ( ) and drops a # comment, so the count stops at
@@ -206,7 +214,7 @@ def _push_names_branch(command):
         lexer.whitespace_split = True
         words = list(lexer)[2:]
     except ValueError:
-        return False
+        return []
     positional, remote, i = [], False, 0
     while i < len(words):
         word = words[i]
@@ -226,17 +234,17 @@ def _push_names_branch(command):
         elif not word.startswith("-"):
             positional.append(word)
         i += 1
-    return len(positional) >= (1 if remote else 2)
+    return positional if remote else positional[1:]
 
 
 def check_bash(command, cwd=None):
     """Check Bash commands for blocked patterns."""
     stripped = command.strip()
 
-    # 1. A detached checkout needs an explicit feature destination.
+    # 1. Check both the checkout and the named destinations.
     if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd, push=stripped):
         if _verified_branch_cleanup(command, cwd): return
-        if not _push_names_branch(stripped):
+        if not _push_refspecs(stripped):
             # No refspec: git picks the target, which can be the default branch.
             block(
                 "Name the branch: git push origin <your-feature-branch>. "
