@@ -416,6 +416,17 @@ to use a key), `env NAME=value cmd`,
 `-a`), `ps -axo pid,ppid,stat,etime,comm`, and every command that names no
 listed file.
 
+## Several whole skill files in one call
+
+This rule saves tokens and guards no secret. It lives here because this gate already reads
+shell commands on Claude and Codex. One Bash call that would print two or more whole files named
+`SKILL.md`, together over 30,000 bytes, is refused (ledger rule `skill-bulk-read`): above that
+size a tool result arrives cut to a short preview. Read one file per call, and only the section
+the brief names. Whole means `cat`, `bat`, `nl`, `head`/`tail` with a count that covers the file,
+or `sed -n 'p'` / `sed -n '1,Np'` that reaches its end. A range, `grep`, `wc`, `ls`, `git diff`, a
+redirect to a file, a pipe, a `$(...)`, a group or loop with piped or redirected output, and a
+missing file all pass. When the reading is unsure, the call passes. Code: `hooks/skill_bulk.py`.
+
 ## Known limits
 
 **This guard is a speed bump plus an audit trail, not a sandbox.** It parses

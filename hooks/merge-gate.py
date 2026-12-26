@@ -1012,6 +1012,10 @@ def decide(merge, deadline, static, event_cwd, landed):
     if merge.retarget:  # before the base test: the base read now is not the one the merge will use
         raise Refuse(f'Blocked: this command changes a PR\'s base and merges in the same call, so the base the check '
                      f'reads is not the one the merge uses. Change the base first, then merge in a separate call. Next: {nxt}')
+    if static and merge.kind == 't3' and default is None:
+        # Codex T3 only: no side-branch pass on a guessed default (Bash and Claude keep USUAL_DEFAULTS).
+        raise Refuse(f'Blocked: GitHub did not answer which branch is {repo}\'s default, so the merge check cannot '
+                     f'tell whether {base} is a side branch. A merge can wait a minute: retry it. Next: {nxt}')
     if not into_default(base, default):
         return  # a stacked or side-branch merge: not into the default branch
     shown = default or base
@@ -1058,10 +1062,11 @@ def decide(merge, deadline, static, event_cwd, landed):
                          'that its preflight still covers the base. Retry once GitHub answers fully.')
         problem = receipt_problem(repo, number, merge.sha, base, base_commit)
         if problem:
+            separate = ('as its own shell command' if merge.kind == 't3' else
+                        'in a separate call (not chained with the merge: this check runs before either)')
             raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
                          f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '
-                         f'{number} --head {merge.sha} in a separate call (not chained with the merge: this check '
-                         f'runs before either), then repeat the merge: {nxt}')
+                         f'{number} --head {merge.sha} {separate}, then repeat the merge: {nxt}')
         landed.add(repo.casefold())
         return
     code, lines = run_preflight(repo, number, merge.sha, merge.env, deadline)
