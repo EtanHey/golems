@@ -90,8 +90,6 @@ async function ensureBundle(): Promise<string> {
 
   bundleLocation = await bundle({
     entryPoint: REMOTION_ENTRY,
-    // Disable webpack caching in dev for fresh builds
-    webpackOverride: (config) => config,
   });
 
   return bundleLocation;
