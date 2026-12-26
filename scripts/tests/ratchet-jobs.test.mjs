@@ -50,7 +50,8 @@ test('failed, skipped or cancelled measurements cannot skip the required check',
     for (const h of ['success', 'failure', 'skipped', 'cancelled'])
       for (const b of ['success', 'failure', 'skipped', 'cancelled']) {
         const env = { HEAD_RESULT: h, BASE_RESULT: b, GITHUB_EVENT_NAME: event, HEAD_ID: '1', BASE_ID: pr ? '2' : '', NO_ROWS: '' };
-        assert.equal(run(check.run, env).status === 0, h === 'success' && b === (pr ? 'success' : 'skipped'));
+        assert.equal(run(check.run, env).status === 0, h === 'success' && b === (pr ? 'success' : 'skipped'),
+          `${event} head=${h} base=${b}`);
       }
   }
   const ok = { HEAD_RESULT: 'success', BASE_RESULT: 'success', GITHUB_EVENT_NAME: 'pull_request', HEAD_ID: '1', BASE_ID: '2' };
