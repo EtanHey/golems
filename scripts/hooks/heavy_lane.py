@@ -775,6 +775,11 @@ class LaneSlot:
             if self.swap_sample is None:
                 self.swap_sample = sample()
                 time.sleep(min(2, max(0, deadline-time.monotonic())))
+                # The sample interval itself can exhaust a short wait. Don't
+                # diagnose a broken probe then. Leave failure recovery alone.
+                if self.failed_since is None and time.monotonic() >= deadline:
+                    self.pressure_detail = 'wait expired during pressure reading'
+                    return False
             before, pages = self.swap_sample
             self.swap_sample = after, current = sample()
             elapsed, delta = after-before, current-pages
