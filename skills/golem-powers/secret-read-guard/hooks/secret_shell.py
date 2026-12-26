@@ -21,6 +21,7 @@ import re
 import stat
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 
 import skill_bulk
 from plain_python import plain_python
@@ -2479,12 +2480,105 @@ def _collapse_substitutions(ctx, tokens):
     return out, bodies
 
 
+_DOC_COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+
+
+def _document_candidates(ctx, root, pattern, recursive):
+    """Bound the lookup by metadata alone. Never follow a link or accept partial results."""
+    if (os.path.islink(root) or _search_hits_root(ctx, root)
+            or ctx.secrets.private_dir(root) or ctx.secrets.private_below(root)):
+        return None
+    pending, paths = [root], []
+    remaining = _PLAIN_SEARCH_ENTRIES
+    deadline = time.monotonic() + _PLAIN_SEARCH_SECONDS
+    try:
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    remaining -= 1
+                    if remaining < 0 or time.monotonic() >= deadline:
+                        return None
+                    if recursive and entry.is_dir(follow_symlinks=False):
+                        if not _DOC_COMPONENT.fullmatch(entry.name) or ctx.secrets.private_dir(entry.path):
+                            return None
+                        pending.append(entry.path)
+                    if not fnmatch.fnmatchcase(entry.name, pattern):
+                        continue
+                    if (not _DOC_COMPONENT.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False)
+                            or len(paths) >= 64 or ctx.secrets.private_dir(entry.path)
+                            or _first_protected_path(ctx, [entry.path], assume_exists=True)):
+                        return None
+                    paths.append(entry.path)
+    except OSError:
+        return None
+    return paths or None
+
+
+def _bind_document_lookup(ctx, pairs, bodies, cwds):
+    """One assignment and one reader. Recheck spelling because tokenization loses quoting."""
+    if len(pairs) != 2 or len(bodies) != 1 or len(cwds) != 1 or not cwds[0]:
+        return
+    (assignment, op), (reader, _) = pairs
+    if len(assignment) != 1 or op != ";" or len(reader) < 2:
+        return
+    name, _, value = assignment[0].partition("=")
+    if (value != "$(SUB0)" or not re.fullmatch(r"[A-Za-z][a-z0-9_]*", name)
+            or name in ctx.env or ctx.ifs_changed or reader[-1] != "$" + name):
+        return
+    args = reader[:-1]
+    if not (args == ["cat"] or
+            (len(args) == 2 and args[0] in ("head", "tail") and re.fullmatch(r"-[0-9]+", args[1])) or
+            (len(args) == 3 and args[:2] == ["sed", "-n"] and re.fullmatch(r"[0-9]+,[0-9]+p", args[2]))):
+        return
+    body = bodies[0]
+    stages = _segments(ctx, body)
+    if not stages or any(op not in ("", "|") for _, op in stages):
+        return
+    pipeline = " | ".join(" ".join(stage) for stage, _ in stages)
+    prefix = name + "=$(" + pipeline + "); " + " ".join(args) + " "
+    if ctx.raw not in (prefix + "$" + name, prefix + '"$' + name + '"'):
+        return
+    for stage, _ in stages[1:]:
+        if stage in (["sort"], ["head", "-1"], ["tail", "-1"]):
+            continue
+        if len(stage) != 2 or stage[0] != "grep" or not _DOC_COMPONENT.fullmatch(stage[1]):
+            return
+    source = stages[0][0]
+    recursive = source[:1] == ["find"]
+    if recursive:
+        if len(source) < 4 or source[-2] != "-name":
+            return
+        options = source[2:-2]
+        # Check a superset of the possible matches even with depth/type filters.
+        if options[:1] == ["-maxdepth"] and len(options) >= 2 and re.fullmatch(r"[0-9]+", options[1]):
+            options = options[2:]
+        if options not in ([], ["-type", "f"]):
+            return
+        folder, pattern = source[1], source[-1]
+    elif source[:-1] in (["ls"], ["ls", "-1"]):
+        folder, _, pattern = source[-1].partition("/")
+    else:
+        return
+    if not _DOC_COMPONENT.fullmatch(folder) or not pattern.endswith(".md"):
+        return
+    if not _DOC_COMPONENT.fullmatch(pattern) and (recursive or pattern != "*.md"):
+        return
+    # A quoted multi-line result names a different path. Require a single line.
+    if (recursive or pattern == "*.md") and stages[-1][0] not in (["head", "-1"], ["tail", "-1"]):
+        return
+    paths = _document_candidates(ctx, os.path.join(cwds[0], folder), pattern, recursive)
+    if paths:
+        ctx.vars[name] = [os.path.relpath(path, cwds[0]) for path in paths]
+
+
 def _judge_tokens(ctx, tokens, cwds, depth):
     if depth > 12:
         return REASON_DYNAMIC.format(word="nested shell"), cwds
     tokens, bodies = _collapse_substitutions(ctx, tokens)
     pairs = _segments(ctx, tokens)
     _collect_vars(ctx, [segment for segment, _ in pairs])
+    if depth == 0 and bodies:
+        _bind_document_lookup(ctx, pairs, bodies, cwds)
     _note_fed(ctx, tokens)
     states = _flow_states(ctx, tokens, pairs) if depth == 0 else None
     for body in bodies:
@@ -2973,7 +3067,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if cmd in SAFE:
         return None, cwds, False
     if cmd in COPIERS:
-        return _judge_copy(ctx, cmd, args, cwds), cwds, False
+        return _judge_copy(ctx, cmd, args, cwds, depth), cwds, False
     if cmd == "dd":
         source = next((a[3:] for a in args if isinstance(a, str) and a.startswith("if=")), None)
         dest = next((a[3:] for a in args if isinstance(a, str) and a.startswith("of=")), None)
@@ -3582,14 +3676,82 @@ def _find_tree_is_clean(ctx, roots, patterns):
     return True
 
 
-def _judge_copy(ctx, cmd, args, cwds):
+def _in_worktree(folder):
+    # Include home itself here. A .git file also marks a linked worktree.
+    for parent in (folder, *folder.parents):
+        try:
+            (parent / ".git").lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def _move_home(ctx, args):
+    """Recognize only literal operands of a single top-level mv -n."""
+    if len(args) < 3 or args[0] != "-n":
+        return False
+    if any(ch.isspace() and ch not in " \t" for ch in ctx.raw):
+        return False
+    if ctx.raw.split() != ["mv", *args]:
+        return False
+    paths = []
+    for word in args[1:]:
+        if not re.fullmatch(r"~?/[\w./-]+", word) or ".." in word.split("/"):
+            return False
+        paths.append(Path(ctx.home + word[1:] if word.startswith("~/") else word))
+    dest = paths.pop()
+    if any(word.endswith("/") for word in args[1:-1]):
+        return False
+    try:
+        directory = dest.is_dir()
+        if not directory and (len(paths) != 1 or args[-1].endswith("/")):
+            return False
+        folder = dest if directory else dest.parent
+        home = Path(ctx.home)
+        relative = folder.relative_to(home)
+        if len(relative.parts) < 2 or relative.parts[0] != ".config":
+            return False
+        real = home.resolve(strict=True) / relative
+        if folder.resolve(strict=True) != real or _in_worktree(real):
+            return False
+        target = folder.stat()
+        if (not stat.S_ISDIR(target.st_mode) or target.st_uid != os.getuid()
+                or stat.S_IMODE(target.st_mode) != 0o700):
+            return False
+        names = set()
+        for source in paths:
+            if _canon(source.name) in names:
+                return False
+            names.add(_canon(source.name))
+            info = source.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != target.st_dev:
+                return False
+            if not ctx.secrets.name_mentioned(source.name) or not _in_worktree(source.parent.resolve(strict=True)):
+                return False
+            final = folder / source.name if directory else dest
+            if final.name != source.name or not _covered(ctx, str(final)):
+                return False
+            try:
+                final.lstat()
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _judge_copy(ctx, cmd, args, cwds, depth=0):
     """cp/mv/ln/install/rsync/ditto/scp: no secret leaves the list's protection.
 
     Every check runs before any segment executes, so a link or copy made here
     is invisible to a later read in the same command unless it is recorded:
-    links and moves of listed files are refused, every link destination is an
-    alias that later reads refuse, and allowed copies taint their destination.
+    listed links and moves (except a standalone repair) are refused, link
+    destinations become aliases, and allowed copies taint their destination.
     """
+    if depth == 0 and cmd == "mv" and _move_home(ctx, args):
+        return None
     name = cmd[1:] if cmd in ("gcp", "gmv", "gln", "ginstall") else cmd
     free = _free_words(args, COPIER_VALUES)
     target_dir = None
