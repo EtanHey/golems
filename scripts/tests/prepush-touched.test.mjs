@@ -515,6 +515,31 @@ test('zero budget is unlimited and records durations', t => {
   const ledger = JSON.parse(readFileSync(join(r.root, '.golems/prepush-durations.json'), 'utf8'));
   assert.ok(Number.isFinite(ledger[suite]) && ledger[suite] >= 0);
 });
+test('duration ledger publishes once and keeps the most recent 1024 commands', t => {
+  const retired = Array.from({ length: 1100 }, (_, i) => ['old ' + i, 1]);
+  const r = fixture(t, ['scripts/example.sh'], {
+    GOLEMS_PREPUSH_BUDGET_SECONDS: '0', GOLEMS_PREPUSH_DURATIONS: 'times.json',
+    NODE_OPTIONS: '--require=./writes.cjs',
+    files: {
+      'times.json': JSON.stringify({ [suite]: 50, ...Object.fromEntries(retired) }),
+      'writes.cjs': `const fs = require('node:fs'), rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (to === 'times.json') fs.appendFileSync('writes', 'x');
+          return rename(from, to);
+        };
+        require('node:module').syncBuiltinESMExports();`,
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(join(r.root, 'writes'), 'utf8'), 'x');
+  const times = JSON.parse(readFileSync(join(r.root, 'times.json')));
+  assert.equal(Object.keys(times).length, 1024);
+  assert.equal(times['old 0'], undefined);
+  assert.equal(times['old 1099'], 1);
+  assert.ok(times[suite] >= 35);
+  assert.ok(Number.isFinite(times['node scripts/ci/run-bats-suites.mjs --run test-example.bats']));
+});
+
 test('corrupt duration ledger warns and uses default estimate', t => {
   const r = fixture(t, ['scripts/example.sh'], {
     GOLEMS_PREPUSH_BUDGET_SECONDS: '1', files: { 'scripts/ci/durations.json': '{broken' },

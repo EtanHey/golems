@@ -95,6 +95,7 @@ function executeSuites() {
   }
   const ordered = [...unique.values()].sort((a, b) => Number(b.direct) - Number(a.direct) || estimate(a) - estimate(b));
   const started = performance.now();
+  let failure, updated = false;
   for (let i = 0; i < ordered.length; i++) {
     const s = ordered[i];
     if (budget && (performance.now() - started) / 1000 + estimate(s) > budget) {
@@ -109,22 +110,29 @@ function executeSuites() {
       break;
     }
     const before = performance.now();
-    let failure;
     try {
       if (run(s.command, {}, false, s.patternSelected, true) === null) continue;
     } catch (error) { failure = error; }
     const elapsed = (performance.now() - before) / 1000;
     const key = s.command.join(' ');
-    durations[key] = durations[key] === undefined ? elapsed : durations[key] * 0.7 + elapsed * 0.3;
+    const prior = durations[key];
+    // Refresh insertion order so the least recently measured commands expire first.
+    delete durations[key];
+    durations[key] = prior === undefined ? elapsed : prior * 0.7 + elapsed * 0.3;
+    updated = true;
+    if (failure) break;
+  }
+  if (updated) {
+    const retained = Object.fromEntries(Object.entries(durations).slice(-1024));
     const temporary = `${ledger}.${process.pid}.tmp`;
     try {
       mkdirSync(dirname(ledger), { recursive: true });
-      writeFileSync(temporary, JSON.stringify(durations) + '\n', { flag: 'wx' });
+      writeFileSync(temporary, JSON.stringify(retained) + '\n', { flag: 'wx' });
       renameSync(temporary, ledger);
     } catch (error) { console.error(`prepush-touched: WARN duration ledger update: ${error.message}`); }
     finally { try { rmSync(temporary, { force: true }); } catch {} }
-    if (failure) throw failure;
   }
+  if (failure) throw failure;
   console.error(`prepush-touched: touched suites wall time ${((performance.now() - started) / 1000).toFixed(2)}s`);
 }
 const git = (...args) => run(['git', ...args], {}, true).trim();
