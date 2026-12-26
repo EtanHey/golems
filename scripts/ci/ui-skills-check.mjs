@@ -9,15 +9,16 @@
 // still the reviewer's judgement.
 //
 // Usage (exit 0 = pass or not a UI diff, 1 = UI diff missing the section, 2 = bad input):
-//   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files, Swift sources through gh
+//   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files and needed contents through gh
 //   ui-skills-check.mjs --base REF --head REF --body-file FILE   # local git diff (run in the repo)
 //   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source" | ["head", "base"]}}
 //   ui-skills-check.mjs --json-stdin --preflight  # exit 3 requests comments for a possible exception
 //   --ci defers eligible confirmations to merge, never valid with --preflight
-//   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"]}]
+//   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"], "optional"?: true}]
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { parseRecord, visibleText } from './pr-loop-record.mjs';
 import { reviewComments, vendor } from './review-head.mjs';
 import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
@@ -77,7 +78,22 @@ export function classifyPath(path) {
 
 export const isUiPath = path => classifyPath(path) === 'ui';
 export const isUiSource = source => NATIVE_UI_SOURCE.test(String(source));
-export const needsContent = files => files.filter(file => classifyPath(file) === 'source');
+const manifest = path => path.endsWith('/package.json');
+function dataPath(file) {
+  const name = file.split('/').at(-1).toLowerCase();
+  return file.endsWith('.json') && name !== 'package.json' && !STYLE_CONFIG.test(name)
+    && !/(?:theme|tokens|style|colou?r|palette|typography|spacing|font)/i.test(file)
+    && !/^(?:components|app)\.json$/.test(name) && !/(?:^|\/)pages\//i.test(file);
+}
+
+// Swift can only be classified by reading it. JSON is useful only if the known
+// UI paths can all take the same exception, before checking their contents.
+export function needsContent(files) {
+  const ui = files.filter(isUiPath);
+  const canUseJson = ui.every(file => manifest(file) || dataPath(file)) || backgroundFiles(ui, () => true);
+  return files.filter(file => classifyPath(file) === 'source'
+    || (canUseJson && isUiPath(file) && (manifest(file) || dataPath(file))));
+}
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -153,11 +169,49 @@ export function checkBody(body, uiFiles = []) {
   return problems;
 }
 
+const versionFields = new Set(['dependencies', 'devDependencies', 'optionalDependencies',
+  'peerDependencies', 'overrides', 'resolutions']);
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Version ranges only. A URL, local path or replacement package changes the source.
+const version = /^(?:[~^]|[<>]=?|=)?\s*v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const isVersion = value => typeof value === 'string' && value.trim().split(/\s*\|\|\s*|\s+-\s+|\s+(?=[<>])/)
+  .every(part => /\d/.test(part) && version.test(part));
+
+function jsonPair(sides) {
+  if (!Array.isArray(sides) || sides.length !== 2 || sides.some(side => typeof side !== 'string')) return;
+  try { return sides.map(side => JSON.parse(side)); } catch { return; }
+}
+
+function versionsOnly(sides) {
+  const [head, base] = jsonPair(sides) ?? [];
+  // Preserve every key, including nested override selectors. Only changed leaves count.
+  function compare(a, b, field) {
+    if (!isObject(a) || !isObject(b) || Object.keys(a).length !== Object.keys(b).length) return false;
+    return Object.keys(a).every(key => {
+      if (!Object.hasOwn(b, key)) return false;
+      if (isDeepStrictEqual(a[key], b[key])) return true;
+      if (!field) return versionFields.has(key) && compare(a[key], b[key], key);
+      if (field === 'overrides' && isObject(a[key])) return compare(a[key], b[key], field);
+      return isVersion(a[key]) && isVersion(b[key]);
+    });
+  }
+  return !isDeepStrictEqual(head, base) && compare(head, base);
+}
+
+function backgroundFiles(files, validManifest) {
+  const packages = new Set(files.filter(file => manifest(file) && validManifest(file)));
+  return files.every(file => {
+    if (classifyPath(file) === 'source' || packages.has(file)) return true;
+    // Only changed files are available. The reviewer checks for site imports.
+    const script = /^(.*\/)scripts\/[^/]+\.(?:mjs|cjs|js|ts|sh|py)$/.exec(file);
+    return script && packages.has(script[1] + 'package.json');
+  });
+}
+
 // File names are evidence of coverage, not words in the explanation. Require full
 // paths where two UI files share a name. The reviewer judges the actual diff.
-function backgroundImplementer(body, files) {
-  if (!files.every(file => classifyPath(file) === 'source')) return;
-  const section = sectionLines(body, /^## No visible change[ \t]*$/);
+function exceptionImplementer(body, files, heading) {
+  const section = sectionLines(body, new RegExp('^## ' + heading + '[ \\t]*$'));
   if (!section) return;
   const footer = section.findIndex(line => line.startsWith('Loop-record:'));
   let reason = section.slice(0, footer < 0 ? section.length : footer).join(' ').trim();
@@ -175,14 +229,14 @@ function backgroundImplementer(body, files) {
   return record && vendor(record.vendor);
 }
 
-function confirmedBy(comments, head, implementer) {
+function confirmedBy(comments, head, implementer, prefix) {
   const history = reviewComments(comments);
   if (!history) throw Error('NOT READY: Could not read all PR comments');
-  const latest = history.findLast(comment => comment.body.startsWith('No-visible-change:'));
+  const latest = history.findLast(comment => comment.body.startsWith(prefix));
   if (!latest) return;
   const [first, ...rest] = latest.body.split(/\r?\n/);
-  const match = /^No-visible-change: confirmed head=([a-fA-F\d]{40}) reviewer=([\w.+-]+\/[\w.+-]+)$/.exec(first);
-  if (!match || match[1].toLowerCase() !== head || rest.some(line => line.startsWith('No-visible-change:'))) return;
+  const match = /^ confirmed head=([a-fA-F\d]{40}) reviewer=([\w.+-]+\/[\w.+-]+)$/.exec(first.slice(prefix.length));
+  if (!match || match[1].toLowerCase() !== head || rest.some(line => line.startsWith(prefix))) return;
   const reviewer = vendor(match[2]);
   if (reviewer && reviewer !== implementer) return match[2];
 }
@@ -195,6 +249,13 @@ export function sourceSides(status, isCurrentName) {
   if (status === 'added' || status === 'renamed' || status === 'copied') return ['head'];
   if (status === 'removed') return ['base'];
   return ['head', 'base']; // modified, changed, unchanged or unknown: both, never fewer
+}
+
+function contentRequests(files, status) {
+  return needsContent(files).map(path => {
+    const sides = sourceSides(status?.get(path), status?.has(path) ?? true);
+    return classifyPath(path) === 'source' ? { path, sides } : { path, sides, optional: true };
+  });
 }
 
 // The whole decision: { ok, ui, uiFiles, problems }. A .swift file the path rules cannot decide
@@ -253,17 +314,18 @@ function readFromPr(repo, pr, head) {
   const files = [...new Set([...current, ...rows.map(row => row.previous_filename).filter(Boolean)])];
   const refs = { head: view.headRefOid, base: view.baseRefOid };
   const contents = {};
-  for (const path of needsContent(files)) {
-    // The base side is read at the PR's base tip; a modified file missing there fails closed.
-    contents[path] = sourceSides(status.get(path), current.has(path)).map(side => {
-      let blob;
+  for (const { path, sides, optional } of contentRequests(files, status)) {
+    contents[path] = sides.map(side => {
       try {
-        blob = JSON.parse(run('gh', ['api', `repos/${repo}/contents/${encodePath(path)}?ref=${refs[side]}`]));
+        const blob = JSON.parse(run('gh', ['api', `repos/${repo}/contents/${encodePath(path)}?ref=${refs[side]}`]));
+        if (blob?.encoding !== 'base64' || typeof blob.content !== 'string' || (blob.type && blob.type !== 'file')) {
+          throw Error('expected base64 file content');
+        }
+        return Buffer.from(blob.content, 'base64').toString('utf8');
       } catch (error) {
+        if (optional) return null;
         throw Error(`no readable ${side} source for ${path} (${error.message})`);
       }
-      if (blob?.encoding !== 'base64' || typeof blob.content !== 'string') throw Error(`no readable ${side} source for ${path}`);
-      return Buffer.from(blob.content, 'base64').toString('utf8');
     });
   }
   return { body: view.body ?? '', files, contents };
@@ -314,8 +376,7 @@ function main(argv) {
     if (!Array.isArray(files) || files.some(file => typeof file !== 'string')) throw Error('files must be an array of paths');
     if (rows != null && (!Array.isArray(rows) || rows.some(row => typeof row?.filename !== 'string'))) throw Error('rows must be file rows');
     const status = rows ? new Map(rows.map(row => [row.filename, row.status])) : null;
-    console.log(JSON.stringify(needsContent(files).map(path =>
-      ({ path, sides: sourceSides(status ? status.get(path) : undefined, status ? status.has(path) : true) }))));
+    console.log(JSON.stringify(contentRequests(files, status)));
     return 0;
   }
   let input;
@@ -331,8 +392,17 @@ function main(argv) {
   }
   const decision = decide(input);
   const { code, out, err } = report(decision);
-  if (opts.ci && !decision.ok && backgroundImplementer(input.body, decision.uiFiles)) {
-    console.log("UI skills: no visible change pending the reviewer's confirmation, checked at merge");
+  const dataOnly = decision.uiFiles.some(dataPath) && decision.uiFiles.every(file => manifest(file)
+    ? versionsOnly(input.contents[file]) : dataPath(file) && jsonPair(input.contents[file]));
+  const eligible = dataOnly || (decision.ui && backgroundFiles(decision.uiFiles, file => versionsOnly(input.contents[file])));
+  const heading = dataOnly ? 'Data change only' : 'No visible change';
+  const prefix = heading.replaceAll(' ', '-') + ':';
+  const implementer = eligible && exceptionImplementer(input.body, decision.uiFiles, heading);
+  const hint = `Name every UI file and explain why in at least six words under ## ${heading}. ` +
+    (dataOnly ? 'Keep the pictures. ' : '') +
+    `Include a Loop-record and get the other vendor’s comment: ${prefix} confirmed head=<40 hex> reviewer=<vendor>/<model>.`;
+  if (opts.ci && !decision.ok && implementer) {
+    console.log(`UI skills: ${heading} pending the reviewer's confirmation, checked at merge`);
     return 0;
   }
   if (opts.preflight) {
@@ -340,16 +410,16 @@ function main(argv) {
       throw Error('--preflight expects REST file rows');
     }
     const problems = decision.ui ? visualProof(input.body, decision.uiFiles, input.rows) : [];
-    const implementer = (!decision.ok || problems.length) && backgroundImplementer(input.body, decision.uiFiles);
-    if (implementer) {
+    const canReplace = dataOnly ? !decision.ok && !problems.length : !decision.ok || problems.length;
+    if (canReplace && implementer) {
       if (input.comments === undefined) return 3;
-      const reviewer = confirmedBy(input.comments, input.head, implementer);
+      const reviewer = confirmedBy(input.comments, input.head, implementer, prefix);
       if (reviewer) {
-        console.log(`OK No visible change: ${decision.uiFiles.join(', ')} reviewer=${reviewer} head=${input.head}`);
+        console.log(`OK ${heading}: ${decision.uiFiles.join(', ')} reviewer=${reviewer} head=${input.head}`);
         return 0;
       }
-      console.log('NOT READY: No visible change needs a current confirmation from the other vendor.');
     }
+    if (eligible && canReplace) console.log('NOT READY: ' + hint);
     for (const line of out) console.log(`OK ${line}`);
     for (const line of err) console.log(`NOT-OK ${line}`);
     if (!decision.ui) return code;
@@ -359,6 +429,7 @@ function main(argv) {
     if (!problems.length) console.log('OK UI visual proof: four-picture tables and any required recording evidence present');
     return code || Number(problems.length > 0);
   }
+  if (eligible && code) console.error(hint);
   for (const line of out) console.log(line);
   for (const line of err) console.error(line);
   return code;
