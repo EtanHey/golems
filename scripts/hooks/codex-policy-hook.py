@@ -14,6 +14,7 @@ from io import StringIO
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import signal
@@ -529,6 +530,23 @@ def patch_write_denial(items):
     return result if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
 
 
+def needs_merge_check(command, started):
+    # Use the gate's own screen, reading the script just as the launcher does.
+    output, errors = StringIO(), StringIO()
+    previous = sys.path[:]
+    try:
+        with redirect_stdout(output), redirect_stderr(errors):
+            gate = runpy.run_path(str(ROOT / MERGE_GATE))
+    finally:
+        sys.path[:] = previous
+    if output.getvalue() or errors.getvalue() or not callable(gate.get("main")):
+        raise ValueError("invalid merge gate")
+    candidate = gate["MERGEISH"].search(command)
+    if time.monotonic() - started >= BUDGET_SECONDS - 1:
+        raise TimeoutError("gate budget exceeded")
+    return candidate
+
+
 def t3_merge(raw, started):
     """T3's pull_request_merge, for the merge-gate entry only. --static: like Bash merges
     through human-confirm, a merge into the default branch needs the fresh green receipt
@@ -622,7 +640,7 @@ def evaluate():
         result = run_child(command, data, item["cwd"], env, started)
         if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
             return result
-    if gate == "human-confirm" and p["tool_name"] == "Bash":
+    if gate == "human-confirm" and p["tool_name"] == "Bash" and needs_merge_check(ti["command"], started):
         # Codex reaches merge-gate through this already-registered Bash entry, so
         # hooks.json gains no entry and needs no new owner trust step. --static:
         # preflight takes longer than the 10 s Codex hook (12-17 s on a ready

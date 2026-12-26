@@ -723,6 +723,14 @@ class CodexPolicyHookTests(unittest.TestCase):
 
 
 class ChildIsolation(unittest.TestCase):
+    def test_merge_child_only_for_candidates(self):
+        for command, expected in (("pwd", 0), ("echo MERGE", 1), ("echo enqueue", 1)):
+            launched = self.launched("human-confirm", payload(command))
+            self.assertEqual(len(launched), 1 + expected)
+            self.assertTrue(launched[0][-1].endswith("human-confirm-pretooluse.py"))
+            if expected:
+                self.assertEqual(launched[-1][-2:], [str(ROOT / "hooks/merge-gate.py"), "--static"])
+
     def launched(self, gate, data):
         spec = importlib.util.spec_from_file_location("codex_adapter_under_test", ADAPTER)
         adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
