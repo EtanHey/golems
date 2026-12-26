@@ -672,6 +672,7 @@ def test_a_heavy_run_job_does_not_start_without_its_run_record(tmp_path, nth):
         status, error = tool.finish(tool.start('from pathlib import Path; (Path.home()/"ran").touch()',
                                                prelude=record_unsaved(nth)))
         assert status == 75 and 'REFUSED START: the run record could not be saved: OSError(ENOSPC)' in error, error
+        assert 'SUITE START' not in error, error
         assert not (tmp_path / 'ran').exists() and not (tmp_path / '.m1-heavy.lock').exists()
         assert not list((tmp_path / '.local/state/golems/runs').glob('*.json'))
         status, waited = tool.finish(tool.start('pass', wait='5'))
