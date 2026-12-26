@@ -31,6 +31,8 @@ SCRIPTS = Path(os.environ.get("GUARD_HELPER_TEST_TREE", TREE)) / "scripts" / "ho
 LAUNCHER = SCRIPTS / "fail-open.py"
 HELPER = SCRIPTS / "guard-helper.py"
 PY = sys.executable
+# The only environment ps, pgrep, git and ssh-keygen get here.
+TOOLS_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 
 PROBE = r'''
 import json, os, sys
@@ -805,7 +807,7 @@ def test_slow_guard_still_stops_at_its_budget(rel):
 def test_memory_after_200_questions_and_nothing_left_behind(rel):
     rel.ask("x")
     pid = rel.ready()
-    rss = lambda: int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout)
+    rss = lambda: int(subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], env=TOOLS_ENV, capture_output=True, text=True).stdout)
     for _ in range(20):
         rel.ask("pid")
     start = rss()
@@ -814,7 +816,7 @@ def test_memory_after_200_questions_and_nothing_left_behind(rel):
     end = rss()
     print(f"helper rss after 20: {start} KiB, after 200: {end} KiB")
     assert end - start < 4096
-    children = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    children = subprocess.run(["pgrep", "-P", str(pid)], env=TOOLS_ENV, capture_output=True, text=True).stdout.split()
     assert children == []
 
 
@@ -823,10 +825,10 @@ def test_memory_after_200_questions_and_nothing_left_behind(rel):
 
 def _live_children(pid):
     """Children of `pid` that are not zombies (a reaped question fork is gone for good)."""
-    kids = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    kids = subprocess.run(["pgrep", "-P", str(pid)], env=TOOLS_ENV, capture_output=True, text=True).stdout.split()
     if not kids:
         return []
-    states = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(kids)], capture_output=True, text=True).stdout
+    states = subprocess.run(["ps", "-o", "pid=,stat=", "-p", ",".join(kids)], env=TOOLS_ENV, capture_output=True, text=True).stdout
     return [line.split()[0] for line in states.splitlines() if line.split() and not line.split()[1].startswith("Z")]
 
 
@@ -841,7 +843,7 @@ def _settled(helper, pids=(), timeout=20):
 
 
 def _running(pid):
-    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], env=TOOLS_ENV, capture_output=True, text=True).stdout.strip()
     return bool(state) and not state.startswith("Z")
 
 
@@ -1115,7 +1117,7 @@ def confirm():
     keys = {}
     for kind in ("human", "lead"):
         keys[kind] = home / f"{kind}-key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keys[kind])], check=True)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keys[kind])], env=TOOLS_ENV, check=True)
     policy.write_text("".join(f"{kind} " + keys[kind].with_suffix(".pub").read_text() for kind in ("human", "lead")))
     policy.chmod(0o600)
     import hashlib
@@ -1124,13 +1126,13 @@ def confirm():
         os.chflags(path, stat.UF_IMMUTABLE)
     (rel.root / hc / "anchor.pins").write_text("# fixture\n" + fingerprint + "  fixture-host\n")
     git = ["git", "-C", str(rel.root)]
-    subprocess.run(["git", "init", "-q", str(rel.root)], check=True)
-    subprocess.run(git + ["add", "-A"], check=True)
+    subprocess.run(["git", "init", "-q", str(rel.root)], env=TOOLS_ENV, check=True)
+    subprocess.run(git + ["add", "-A"], env=TOOLS_ENV, check=True)
     subprocess.run(git + ["-c", "user.name=F", "-c", "user.email=f@example.com", "commit", "-q", "-m", "pin"],
-                   check=True)
+                   env=TOOLS_ENV, check=True)
     repo = home / "repo"
-    subprocess.run(["git", "init", "-q", "-b", "topic", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:o/r.git"], check=True)
+    subprocess.run(["git", "init", "-q", "-b", "topic", str(repo)], env=TOOLS_ENV, check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", "git@github.com:o/r.git"], env=TOOLS_ENV, check=True)
     command = f"git push --force-with-lease=refs/heads/topic:{sha} origin HEAD:refs/heads/topic"
     hooks = rel.root / hc / "hooks"
     ops = json.loads(subprocess.run(
@@ -1148,7 +1150,7 @@ def confirm():
     path.write_text(json.dumps(token, sort_keys=True))
     path.chmod(0o600)
     subprocess.run(["ssh-keygen", "-Y", "sign", "-q", "-f", str(keys["lead"]), "-n", "golems-confirm", str(path)],
-                   check=True)
+                   env=TOOLS_ENV, check=True)
     collab.write_text("GOLEMS_CONFIRM " + json.dumps(token, sort_keys=True, separators=(",", ":")) + "\n")
     rel.confirm = {"repo": repo, "command": command, "calls": calls, "store": store, "token": path,
                    "target": hc + "/hooks/human-confirm-pretooluse.py",
@@ -1279,7 +1281,7 @@ def test_a_changed_interpreter_ends_the_helper(rel):
 
 def _quiet(rel, timeout=20):
     """Bounded wait until no process names this release (a start in progress names it)."""
-    _wait_for(lambda: not subprocess.run(["pgrep", "-f", str(rel.root)], capture_output=True,
+    _wait_for(lambda: not subprocess.run(["pgrep", "-f", str(rel.root)], env=TOOLS_ENV, capture_output=True,
                                          text=True).stdout.split(), timeout)
 
 
@@ -1397,7 +1399,7 @@ sys.exit(module.main(sys.argv[3:]))
 def _leftovers(rel, helper):
     """Processes running this release's helper code other than the helper itself (its
     question forks and runners), and every guard process the ledger names."""
-    found = subprocess.run(["pgrep", "-f", str(rel.root / "scripts")], capture_output=True, text=True).stdout.split()
+    found = subprocess.run(["pgrep", "-f", str(rel.root / "scripts")], env=TOOLS_ENV, capture_output=True, text=True).stdout.split()
     return sorted({int(p) for p in found if int(p) != helper and _running(int(p))}
                   | {p for p in _runner_pids(rel) if _running(p)})
 
@@ -1407,7 +1409,7 @@ def _none_left(rel, helper, timeout=20):
         _wait_for(lambda: not _leftovers(rel, helper), timeout)
     except AssertionError:
         left = _leftovers(rel, helper)
-        states = subprocess.run(["ps", "-o", "pid=,ppid=,stat=", "-p", ",".join(map(str, left))], capture_output=True,
+        states = subprocess.run(["ps", "-o", "pid=,ppid=,stat=", "-p", ",".join(map(str, left))], env=TOOLS_ENV, capture_output=True,
                                 text=True).stdout.split("\n") if left else []
         raise AssertionError(f"left alive (pid ppid stat): {states}; helper {helper}; ledger {rel.ledger}") from None
 
@@ -1455,7 +1457,7 @@ def test_a_killed_launcher_of_a_budgeted_row_leaves_nothing_alive(rel, path):
         proc.stdin.write(side.payload(f"count gate {gate}"))
         proc.stdin.close()
         _wait_for(lambda: side.runs())
-        watched = [int(p) for p in subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True,
+        watched = [int(p) for p in subprocess.run(["pgrep", "-P", str(proc.pid)], env=TOOLS_ENV, capture_output=True,
                                                    text=True).stdout.split()]
         assert len(watched) == 1  # the watchdog's child
         proc.kill()  # the harness ends the outer launcher; its watchdog dies with it

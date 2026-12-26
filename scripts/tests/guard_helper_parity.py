@@ -64,7 +64,7 @@ class Parity:
         if old_launcher is None:
             with open(self.old, "wb") as handle:
                 handle.write(subprocess.run(["git", "-C", self.tree, "show", "origin/master:scripts/hooks/fail-open.py"],
-                                            check=True, capture_output=True).stdout)
+                                            env={"PATH": "/usr/bin:/bin"}, check=True, capture_output=True).stdout)
         self.ask_script = os.path.join(self.scratch, "ask.py")
         with open(self.ask_script, "w") as handle:
             handle.write(ASK)
