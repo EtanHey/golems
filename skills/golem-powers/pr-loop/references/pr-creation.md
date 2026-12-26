@@ -143,6 +143,7 @@ Fixes #N
 - [ ] Manual verification done
 
 <!-- UI PR (touches UI files)? Add the "## Design skills" section: see "Design skills template" below. -->
+<!-- golems fix PR? Add the "## Defect class" section: see "Defect class template" below. -->
 
 Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> rounds=<inner>/<remote> defects=<n> role=<lead|worker>
 
@@ -303,6 +304,30 @@ Drive. If the heuristic flagged a change that leaves motion and gestures intact,
 add `Gesture/transition: no gesture/transition change — <specific reason>` on its
 own line in the same section. The specific reason must have at least six words.
 The reviewer checks the explanation against the diff.
+
+## Defect class template
+
+A fix often closes only the reported example while the same defect stays open in a second caller,
+input, state or code path. A golems fix PR (head branch `fix/…`, or a title starting with Fix, Fixes
+or Fixed, also `fix:` and `fix(scope):`; Dependabot exempt) names the class, the search for sibling
+places and two variant tests. `scripts/ci/defect-class.mjs` checks it in `merge-preflight`, so a fix
+PR without it is NOT READY.
+
+```markdown
+## Defect class
+Class: <one sentence: the kind of defect, not the one example>
+Search: `<the command that looked for sibling places>`
+| Place | State |
+|---|---|
+| <file or caller> | fixed / not affected: <why> / filed #<number> |
+
+Variant tests: `<test name>`, `<test name>`
+```
+
+- One visible section: a copy in an HTML comment, a quote or a code fence does not count.
+- At least one table row; each state is `fixed`, `not affected: <reason>` or `filed #<number>`.
+- Two different variant tests, each a name on an added line of a test file in the PR's diff. An
+  unreadable diff is NOT READY with that reason.
 
 ## Design skills template
 
