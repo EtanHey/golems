@@ -50,11 +50,26 @@ def interrupted(signum, frame):
     raise Cancelled(signum)
 
 
+OWNER_BYTES = 4096  # Nested jobs read this much to verify the wrapper.
+LEGACY_OWNER_BYTES = 8 * 1024 * 1024  # Older writers included every escaped argument.
+
+
 def write_owner(stream, record):
+    lines = {}
     for key, value in record.items():
         # Keep attribution one field per line even for multiline command arguments.
         value = str(value).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r')
-        stream.write(f'{key}={value}\n')
+        lines[key] = f'{key}={value}\n'.encode()
+    # Only shorten display fields. Keep the identity and run budget intact.
+    for key in ('cmd', 'worker', 'lane'):
+        if sum(map(len, lines.values())) <= OWNER_BYTES:
+            break
+        if len(lines.get(key, b'')) > 1024:
+            lines[key] = lines[key][:1020].decode(errors='ignore').encode() + b'...\n'
+    data = b''.join(lines.values())
+    if len(data) > OWNER_BYTES:
+        raise ValueError('lane owner identity exceeds its size limit')
+    stream.write(data.decode())
 
 
 def read_owner(stream):
@@ -70,10 +85,9 @@ def read_owner(stream):
 def holder_status(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
-            data = regular_read(directory, 'owner', 4096)
+            record, _ = owner_record(directory)
             try: held = heavy_queue.read_held(directory, HELD)
             except heavy_queue.UnreadableHold as error: held = error
-        record = read_owner(io.StringIO(data.decode()))
         pid = int(record.get('pid', ''))
         status = heavy_queue.identity_status(pid, record.get('pid_start'))
         command = heavy_queue.release_command('heavy-run', path.name)
@@ -113,18 +127,29 @@ def regular_read(directory, name, limit, *, since=None):
             raise ValueError(f'{name} is not a regular file')
         if info.st_size > limit or (since is not None and info.st_mtime < since):
             raise ValueError('file is oversized or predates the owner')
-        data = os.pread(fd, limit + 1, 0)
-        if len(data) > limit:
-            raise ValueError(f'{name} exceeds its read limit')
+        data = os.pread(fd, info.st_size + 1, 0)
+        if len(data) != info.st_size:
+            raise ValueError(f'{name} changed size while reading')
         return data
+
+
+def owner_record(directory):
+    data = regular_read(directory, 'owner', LEGACY_OWNER_BYTES)
+    owner = read_owner(io.StringIO(data.decode()))
+    if len(data) > OWNER_BYTES:
+        fields = ['lane', 'worker', 'start', 'pid', 'token', 'cmd', 'pid_start']
+        identity_bytes = len(data) - sum(len(owner.get(k, '').encode()) for k in ('lane', 'worker', 'cmd'))
+        if (list(owner) not in (fields, fields + ['run_seconds']) or not data.endswith(b'\n')
+                or identity_bytes > OWNER_BYTES):
+            raise ValueError('unrecognized oversized lane owner')
+    return owner, data
 
 
 def slot_owner(directory):
     try:
-        data = regular_read(directory, 'owner', 4096)
+        owner, data = owner_record(directory)
     except FileNotFoundError as error:
         raise ValueError('unknown owner (missing owner file)') from error
-    owner = read_owner(io.StringIO(data.decode()))
     if not re.fullmatch(r'[a-f0-9]{32}', owner.get('token', '')):
         raise ValueError('unknown owner (missing or invalid ownership token)')
     if not re.fullmatch(r'[0-9]{1,10}', owner.get('pid', '')):
@@ -670,7 +695,7 @@ class LaneSlot:
             fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
             info = os.fstat(fd)
             self.owner_identity = (info.st_dev, info.st_ino)
-            with os.fdopen(fd, 'w') as stream:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                 write_owner(stream, record)
             self.record_written = True
             return True
