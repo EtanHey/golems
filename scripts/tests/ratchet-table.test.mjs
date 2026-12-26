@@ -32,6 +32,23 @@ const gate = { id: "gate", metric: "private gate passes", kind: "real", directio
 const cover = { id: "cover", metric: "covered cases", kind: "real", direction: "min", ceiling: 10, bug_sha: BUG, fix_sha: FIX, command: "cover.sh" };
 const unit = { id: "unit-hook", metric: "hook code deny/allow", kind: "unit", direction: "pass", ceiling: true, command: "unit.sh" };
 
+test("row overlap alone leaves the limit intact and cannot conceal a looser check", () => {
+  const before = { ...drift, runner: "ci", timeout_s: 30 };
+  const compare = changes => evaluate({
+    rows: parseRows(rowsFile([{ ...before, overlap: true, ...changes }])), baseRows: rowsFile([before]),
+    results: results({ drift: 0 }), head: HEAD,
+  });
+  expect(compare({}).loosened).toEqual([]);
+  for (const change of [{ command: "other.sh" }, { ceiling: 1 }, { timeout_s: 31 }]) {
+    expect(compare(change).loosened).toHaveLength(1);
+    expect(compare(change).ok).toBe(false);
+  }
+  expect(() => compare({ overlap: "true" })).toThrow(/boolean/);
+  expect(() => compare({ runner: "live" })).toThrow(/independent/);
+  for (const id of ["live-tier-freshness", "ruleset-strict"]) expect(() => compare({ id })).toThrow(/independent/);
+  expect(() => compare({ kind: "perf" })).toThrow(/independent/);
+});
+
 function results(values, head = HEAD) {
   return { head_sha: head, results: values };
 }
