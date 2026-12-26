@@ -191,7 +191,11 @@ JQ_KEY_ONLY = re.compile(
 # attribute, do shell script), Tcl ($env(K), env(K), array get env, parray env),
 # Swift (ProcessInfo...environment), Scala (sys.env), R/Kotlin (getenv), Julia (ENV).
 ENV_ANY = re.compile(
-    r"\b(os\.environ|environ|getenv|process\.env|ENV|ENVIRON|Deno\.env|Bun\.env|ProcessInfo|sys\.env)\b"
+    r"\b(os\.environ|environ|getenv|process\.env|ENV|ENVIRON|Deno\.env|Bun\.env|sys\.env)\b"
+    # Exempt only a direct metric access. Keep scanning for other references.
+    r"|\bProcessInfo\b(?!\.processInfo\.(?:processIdentifier|systemUptime|physicalMemory|"
+    r"activeProcessorCount|processorCount|operatingSystemVersion|operatingSystemVersionString|"
+    r"isLowPowerModeEnabled|thermalState)\b)"
     r"|%ENV\b|\.environment\b"
     r"|\bsystem\s+attribute\b|\bdo\s+shell\s+script\b"
     r"|\$env\(|\benv\(|\barray\s+(get|names)\s+env\b|\bparray\s+env\b")
