@@ -15,9 +15,13 @@ def verdict(command, work, home):
              'tool_name': 'Bash', 'tool_input': {'command': command}}
     proc = subprocess.run([sys.executable, '-I', '-B', str(HOOK)], input=json.dumps(event), capture_output=True,
                           text=True, cwd=work, env={'PATH': '/usr/bin:/bin', 'HOME': str(home)}, timeout=60)
-    out = json.loads(proc.stdout or '{}')
-    denied = proc.returncode == 2 or out.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
-    return 'deny' if denied else 'allow'
+    assert proc.returncode in (0, 2)
+    out = json.loads(proc.stdout)
+    if proc.returncode == 0:
+        assert out == {}
+        return 'allow'
+    assert out.get('hookSpecificOutput', {}).get('permissionDecision') == 'deny'
+    return 'deny'
 
 
 class ContinuedLines(unittest.TestCase):
