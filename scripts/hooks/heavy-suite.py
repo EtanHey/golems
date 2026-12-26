@@ -774,8 +774,11 @@ os.read(control, 1)
             pass_fds=(gate_read, status_write), start_new_session=True, close_fds=True, env={**os.environ,
             "GOLEMS_HEAVY_SUITE_HELD": os.environ.get("GOLEMS_HEAVY_SUITE_HELD", str(os.getpid())) if nested else str(os.getpid()),
             "GOLEMS_HEAVY_SUITE_ID": suite_id, "GOLEMS_HEAVY_RUN_ID": suite_id})
-        os.close(gate_read); gate_read = None
-        os.close(status_write); status_write = None
+        # A failed close may already have freed the descriptor. Never retry it in finally.
+        fd, gate_read = gate_read, None
+        os.close(fd)
+        fd, status_write = status_write, None
+        os.close(fd)
         leader = proc.identity(child.pid)
         if leader is None: raise proc.ProcIdentityUnavailable("leader unavailable")
         tree = SuiteTree(leader, suite_id, nested)
@@ -901,7 +904,10 @@ os.read(control, 1)
             if previous_sigchld is not None:
                 signal.signal(signal.SIGCHLD, previous_sigchld)
             for fd in (gate_read, gate_write, status_read, status_write):
-                if fd is not None: os.close(fd)
+                try:
+                    if fd is not None: os.close(fd)
+                except OSError as error:
+                    notice(f"WARNING suite pipe close failed: {error}")
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
             for sig in signal.sigpending().intersection(signals).difference(mask):
                 pending.append(sig); signal.sigwait({sig})

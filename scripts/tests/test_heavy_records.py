@@ -66,6 +66,88 @@ def test_end(home, source, code, sig, reason):
     assert 'cleanup=ok' in err and not (home / row['slot']).exists()
 
 
+def inject_failure(home, phase):
+    with (home / 'sitecustomize.py').open('a') as script:
+        script.write(f'    phase = {phase!r}\n')
+        script.write("""
+    import os, signal
+    lane = heavy_lane.LaneSlot
+    run, release, close = heavy_lane.run, lane.release, os.close
+    closed = []
+    def faulty_close(fd):
+        caller = sys._getframe(1)
+        if caller.f_code is release.__code__:
+            kind = 'slot'
+        elif caller.f_code.co_name == 'run_command':
+            kind = 'pipe' if 'launch' in caller.f_locals else 'early'
+        else:
+            return close(fd)
+        if (kind, fd) in closed:
+            print('duplicate close', file=sys.stderr)
+        closed.append((kind, fd))
+        close(fd)
+        if kind == 'early' and phase in ('gate', 'status') and len(closed) == (1 if phase == 'gate' else 2):
+            print('injected ' + phase, file=sys.stderr)
+            raise OSError('early close')
+        if kind == phase:
+            raise OSError('injected ' + kind)
+    os.close = faulty_close
+    def checked_release(slot):
+        active = slot.path is not None
+        release(slot)
+        if active:
+            assert slot.fd is slot.path is slot.identity is slot.owner_identity is None
+            assert not slot.record_written
+            print('slot reset', file=sys.stderr)
+            if phase == 'release':
+                raise OSError('injected release')
+    lane.release = checked_release
+    def signals():
+        return ([signal.getsignal(s) for s in (*heavy_lane.SIGNALS, signal.SIGCHLD)],
+                signal.pthread_sigmask(signal.SIG_BLOCK, ()))
+    def checked_run(name, command, poll, deadline, execute, *args):
+        before = signals()
+        def checked_execute(*params):
+            if phase == 'before':
+                raise OSError('injected before')
+            handlers = signals()
+            result = execute(*params)
+            assert signals() == handlers
+            if phase == 'unknown':
+                raise OSError('injected unknown')
+            return result
+        result = run(name, command, poll, deadline, checked_execute, *args)
+        assert signals() == before
+        return result
+    heavy_lane.run = checked_run
+""")
+
+
+@pytest.mark.parametrize('phase', ['slot', 'pipe', 'release'])
+@pytest.mark.parametrize('code', [0, 7])
+def test_late_close_preserves_exit(home, phase, code):
+    inject_failure(home, phase)
+    _, err = finish(launch(home, f'raise SystemExit({code})'), code)
+    assert 'slot reset' in err and 'duplicate close' not in err
+    assert 'WARNING' in err and 'injected ' + phase in err
+    assert 'admission failed' not in err
+    if phase == 'pipe':
+        assert err.count('injected pipe') == 2
+    row, = records(home)
+    assert (row['exit'], row['reason']) == (code, 'child-exit')
+
+
+@pytest.mark.parametrize('phase,code', [('before', 75), ('unknown', 70), ('gate', 70), ('status', 70)])
+def test_failure_around_start(home, phase, code):
+    inject_failure(home, phase)
+    _, err = finish(launch(home, 'pass'), code)
+    assert 'injected ' + phase in err and 'duplicate close' not in err
+    row, = records(home)
+    assert (row['start'] is not None) == (phase == 'unknown')
+    assert row['exit'] == code
+    assert row['reason'] == ('admission-failed' if phase == 'before' else 'supervision-unavailable')
+
+
 def test_cancel(home):
     source = 'import os, signal, time; os.kill(int(os.environ["GOLEMS_HEAVY_SUITE_HELD"]), signal.SIGTERM); time.sleep(60)'
     finish(launch(home, source), 143)

@@ -996,7 +996,10 @@ class LaneSlot:
         except (OSError, ValueError) as error:
             self.notice(f'WARNING lane release refused: {error}')
         finally:
-            if self.fd is not None: os.close(self.fd)
+            try:
+                if self.fd is not None: os.close(self.fd)
+            except OSError as error:
+                self.notice(f'WARNING lane close failed: {error}')
             self.fd = None; self.path = None
             self.identity = self.owner_identity = None
             self.record_written = False
@@ -1032,8 +1035,15 @@ def run(lane, command, poll, deadline, execute, notice, plan=None, job=None):
                 # this does nothing, even if the next holder already owns the path.
                 if slot is not None: slot.release()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            notice(f'lane admission failed: {error}')  # Inside the outer try: a cancel can land in this print too.
-            result = 75
+            if result is not None:
+                notice(f'WARNING lane cleanup failed: {error}')
+            elif job is not None and job.get('start') is not None:
+                notice(f'supervision unavailable: {error}')
+                job['reason'] = 'supervision-unavailable'
+                result = 70
+            else:
+                notice(f'lane admission failed: {error}')
+                result = 75
         finally:
             leaving = True
     except Cancelled:
