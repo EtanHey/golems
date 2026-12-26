@@ -49,10 +49,15 @@ def decide(w, command, host):
         argv = [sys.executable, str(ADAPTER), "secret-read-guard"]
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(w["home"]), "SECRET_READ_GUARD_LEDGER": str(w["ledger"])}
     proc = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env)
-    value = json.loads(proc.stdout or "{}")
+    assert proc.returncode in (0, 2)
+    value = json.loads(proc.stdout)
+    # The adapter reports both decisions at exit zero.
+    assert (proc.returncode == 2) == (host == "claude" and value != {})
+    if value == {}:
+        return "allow", "", proc
     specific = value.get("hookSpecificOutput", {})
-    denied = value.get("decision") == "block" or specific.get("permissionDecision") == "deny"
-    return ("deny" if denied else "allow"), specific.get("permissionDecisionReason", ""), proc
+    assert specific.get("permissionDecision") == "deny"
+    return "deny", specific["permissionDecisionReason"], proc
 
 
 A = "~/skills/big-a/SKILL.md"

@@ -86,10 +86,15 @@ def decide(world, tool, tool_input, host="claude", cwd=None):
     if host == "codex":
         payload["tool_input"] = {**tool_input, "cwd": payload["cwd"]}
     proc = run(payload, host)
-    value = json.loads(proc.stdout or "{}")
+    assert proc.returncode in (0, 2)
+    value = json.loads(proc.stdout)
+    # The adapter reports both decisions at exit zero.
+    assert (proc.returncode == 2) == (host == "claude" and value != {})
+    if value == {}:
+        return "allow", ""
     specific = value.get("hookSpecificOutput", {})
-    denied = value.get("decision") == "block" or specific.get("permissionDecision") == "deny"
-    return ("deny" if denied else "allow"), specific.get("permissionDecisionReason", "")
+    assert specific.get("permissionDecision") == "deny"
+    return "deny", specific["permissionDecisionReason"]
 
 
 def patch(*sections):
