@@ -102,11 +102,16 @@ export async function runLanes(manifest, requested = []) {
   }
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const signal of signals) process.on(signal, stop);
-  async function worker(queue) {
-    while (!interrupted && queue.length) {
-      const unit = queue.shift();
+  // Count a unit through pipe drain, even after its process group exits.
+  let running = 0;
+  async function worker(queue, quiet = []) {
+    while (!interrupted) {
+      const unit = queue.shift() ?? (running < 2 ? quiet.shift() : undefined);
+      if (!unit) return;
+      running++;
       const before = performance.now();
       const problem = await execute(unit, manifest, active).catch(error => error.message);
+      running--;
       sum += performance.now() - before;
       if (problem === undefined) continue;
       missing.delete(unit.name);
@@ -127,9 +132,8 @@ export async function runLanes(manifest, requested = []) {
   }
   process.once('beforeExit', report);
   const pool = units.filter(u => !u.alone && !u.quiet);
-  await Promise.all(Array.from({ length: lanes }, () => worker(pool)));
   const quiet = units.filter(u => u.quiet);
-  await Promise.all(Array.from({ length: Math.min(2, lanes) }, () => worker(quiet)));
+  await Promise.all(Array.from({ length: lanes }, () => worker(pool, quiet)));
   await worker(units.filter(u => u.alone));
   process.off('beforeExit', report);
   for (const signal of signals) process.off(signal, stop);

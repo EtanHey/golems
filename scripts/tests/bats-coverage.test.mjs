@@ -179,18 +179,17 @@ test('scheduler runs every file once, overlaps reviewed files and isolates all o
     peak = Math.max(peak, active.size);
     assert.ok(active.size <= 4);
     if (active.size > 1) {
-      const quiet = Object.hasOwn(manifest.quiet, name);
-      if (quiet) assert.ok(active.size <= 2);
+      if ([...active].some(file => Object.hasOwn(manifest.quiet, file))) assert.ok(active.size <= 2);
       for (const file of active)
-        assert.ok(quiet ? Object.hasOwn(manifest.quiet, file) : manifest.parallel.includes(file), file);
+        assert.ok(Object.hasOwn(manifest.quiet, file) || manifest.parallel.includes(file), file);
     }
     assert.ok(stdout.includes(`=== ${name} ===\nbegin ${name}\nend ${name}\n`), name);
   }
   assert.equal(active.size, 0);
   assert.equal(peak, 4);
-  assert.deepEqual(starts.slice(0, manifest.parallel.length).sort(), [...manifest.parallel].sort());
-  const quiet = Object.keys(manifest.quiet);
-  assert.deepEqual(starts.slice(manifest.parallel.length, manifest.parallel.length + quiet.length).sort(), quiet.sort());
+  // The final pool child may log its start after its quiet peer.
+  assert.ok(starts.findIndex(name => Object.hasOwn(manifest.quiet, name)) >= manifest.parallel.length - 1);
+  assert.deepEqual(starts.slice(-2), [...Object.keys(manifest.alone), 'unreviewed.bats']);
   assert.equal(starts.at(-1), 'unreviewed.bats');
   assert.deepEqual(starts.sort(), run.sort());
 });
