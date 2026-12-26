@@ -163,7 +163,7 @@ function buildRequestBody(
 
     case "dataviz":
       return {
-        type: params.type ?? "jobs",
+        type: params.type ?? "brain",
         format: params.format ?? "linkedin",
         project: context.project,
       };
