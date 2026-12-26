@@ -344,15 +344,17 @@ async function main() {
   const cap = 10;
   const named = candidates.filter(p => !extra.has(p) && relevant.some(file => text(p).includes(file)));
   if (named.length) console.error('prepush-touched: additional script references (cap ' + cap + '): ' +
-    Math.min(cap, named.length) + ' of ' + named.length + ' local' + (named.length > cap ? ', remainder on GitHub' : ''));
+    Math.min(cap, named.length) + ' of ' + named.length + ' selected locally');
   for (const path of named.slice(0, cap)) extra.add(path);
-  for (const path of extra) {
-    if (path.endsWith('.py')) {
-      suite([python, '-m', 'pytest', path, '-q']);
-      continue;
-    }
+  const extraCommand = path => {
+    if (path.endsWith('.py')) return [python, '-m', 'pytest', path, '-q'];
     const bun = path.startsWith('packages/') || /\bfrom\s*(['"])bun:test\1/.test(text(path));
-    suite(bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path]);
+    return bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path];
+  };
+  for (const path of extra) suite(extraCommand(path));
+  const quote = arg => /^[\w./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
+  for (const path of named.slice(cap)) {
+    console.error('prepush-touched: unmeasured (reference cap), run locally: ' + extraCommand(path).map(quote).join(' '));
   }
   // Follow local consumers too: a helper's direct test must not hide regressions
   // in suites exercising its callers. Unknown mappings still fall back below.

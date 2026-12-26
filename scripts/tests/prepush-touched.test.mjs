@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
-const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });
 function fixture(t, paths, options = {}) {
   const root = mkdtempSync(join(source, 'docs.local/n4b/fake-'));
@@ -77,7 +77,7 @@ sys.exit(0)
     // The real node starts the runner; only its child commands use the shim.
     writeFileSync(join(root, 'bin', name), fake, { mode: 0o755 });
   }
-  const env = { ...process.env, PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
+  const env = { PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
     TMP_BLOCK_LEDGER: join(root, 'ledger.jsonl'), PYTHON_BIN: 'python', ...options };
   const result = spawnSync(process.execPath, [join(root, 'scripts/ci/prepush-touched.mjs'), ...(options.args ?? ['base..head'])],
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
@@ -241,7 +241,7 @@ test('guarded-remove selects the release manifest test even outside workflow inv
 });
 test('unlisted script path references are bounded and changed tests survive the cap', t => {
   const files = Object.fromEntries(Array.from({ length: 15 }, (_, i) =>
-    ['scripts/tests/ref-' + i + '.test.mjs', '// scripts/example.sh']));
+    ['scripts/tests/ref-' + i + '.test.mjs', (i % 2 ? "import { test } from 'bun:test';\n" : '') + '// scripts/example.sh']));
   const edited = 'scripts/tests/zz.test.mjs';
   const r = fixture(t, ['scripts/example.sh', edited], { files: { ...files, [edited]: '// scripts/example.sh' }, args: ['--list', 'base..head'] });
   assert.equal(r.status, 0, r.stderr);
@@ -249,6 +249,12 @@ test('unlisted script path references are bounded and changed tests survive the 
   assert.ok(paths.includes(edited));
   assert.equal(paths.filter(p => p.includes('/ref-')).length, 10);
   assert.match(r.stderr, /cap 10/);
+  assert.doesNotMatch(r.stderr, /remainder on GitHub/);
+  const omitted = Object.keys(files).filter(path => !paths.includes(path));
+  const commands = r.stderr.split('\n').filter(line => line.includes('unmeasured')).map(line => line.split('run locally: ')[1]);
+  assert.equal(omitted.length, 5);
+  assert.deepEqual(commands.sort(), omitted.map(path => files[path].startsWith('import')
+    ? 'bun test --no-env-file ./' + path : 'node --test ' + path).sort());
 });
 test('real hook runs ratchet then touched suites without the full package command', t => {
   const root = mkdtempSync(join(source, 'docs.local/n4b/hook-'));
