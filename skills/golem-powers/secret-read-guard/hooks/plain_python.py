@@ -46,6 +46,7 @@ def _after_external_commands(tokens, operator):
 
 class Plain(NamedTuple):
     word: str  # the interpreter's own token
+    standalone: bool  # documentation may only be treated as data in this form
     program: str | None = None  # the `-c` token
     document: str | None = None  # the here-document on its stdin
     script: bool = False  # it runs a file or a module
@@ -75,11 +76,13 @@ def plain_python(command, tokens, documents, operator, literal):
     if start >= len(tokens) or not is_word(tokens[start]) or not _INTERPRETER.fullmatch(tokens[start]):
         return None
     word, args, inputs, index = tokens[start], [], [], start + 1
+    output = False
     while index < len(tokens):
         token = tokens[index]
         if is_word(token):
             args.append(token)
         elif "<" in token or ">" in token:
+            output |= ">" in token
             inputs += [token] if "<" in token else []
             index += 1  # its target
         else:
@@ -89,9 +92,13 @@ def plain_python(command, tokens, documents, operator, literal):
         args = args[1:]
     if prefix and args != ["-"]:
         return None
+    # A pipe, redirect or later command can consume printed or written text.
+    # Only division may use the longer external-command prefix.
+    standalone = (not prefix and not output
+                  and all(not is_word(t) and t == ";" for t in tokens[index:]))
     if args[:1] == ["-c"]:
-        return Plain(word, program=args[1]) if len(args) > 1 and isinstance(args[1], literal) else None
+        return Plain(word, standalone, program=args[1]) if len(args) > 1 and isinstance(args[1], literal) else None
     if args[:1] in ([], ["-"]):
         alone = inputs == ["<<"] and len(documents) == 1 and not any(arg.startswith("{") for arg in args)
-        return Plain(word, document=documents[0][2]) if alone and not documents[0][1] else None
-    return Plain(word, script=True) if args[0] == "-m" or not args[0].startswith("-") else None
+        return Plain(word, standalone, document=documents[0][2]) if alone and not documents[0][1] else None
+    return Plain(word, standalone, script=True) if args[0] == "-m" or not args[0].startswith("-") else None

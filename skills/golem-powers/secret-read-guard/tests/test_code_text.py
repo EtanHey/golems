@@ -44,6 +44,62 @@ def test_named_python(world):
     assert verdict(proc) == "allow", why(proc)
 
 
+INLINE = """python3 -c 'print("/** title */")'"""
+DOC = document("print('/** title */')")
+SCRIPT = "python3 tool.py"
+
+
+def write_then(name, command):
+    return document(f"from pathlib import Path\nPath('{name}').write_text('/** title */')") + "\n" + command
+
+
+# Only the shell flow matters here. Keep the generated files inert.
+FLOWS = {
+    "xargs": INLINE + " | xargs ls -R",
+    "pipe": DOC.replace("'PY'", "'PY' | bash"),
+    "redirect-run": DOC.replace("'PY'", "'PY' > x.sh; bash x.sh"),
+    "write-shell": write_then("x.sh", "bash x.sh"),
+    "prefix-write": PREFIX + write_then("x.sh", "bash x.sh"),
+    "write-python": write_then("x.py", "python3 x.py"),
+    "write-node": write_then("x.js", "node x.js"),
+    "read-loop": INLINE + " | while read a b; do ls -R $a; done",
+    "write-xargs": write_then("x.txt", "xargs ls -R < x.txt"),
+    "prefix": PREFIX + DOC,
+    "redirect": DOC.replace("'PY'", "'PY' > out"),
+    "background": INLINE + " &",
+    "conditional": INLINE + " && true",
+    "newline": INLINE + "\ntrue",
+    "quoted-separator": INLINE + "; ';'",
+    "trap": "trap true EXIT; " + INLINE,
+    "capture": "result=$(" + INLINE + ")",
+    "if": "if " + INLINE + "; then true; fi",
+    "while": "while " + INLINE + "; do break; done",
+    "function": "show() { " + INLINE + "; }",
+    **{form + "-" + label: command + suffix
+       for form, command in (("inline", INLINE), ("script", SCRIPT))
+       for label, suffix in (("stderr", " |& cat"), ("tee", " | tee out"),
+                             ("process", " > >(cat)"), ("append", " >> out"))},
+}
+
+
+@pytest.mark.parametrize("codex", [False, True], ids=["claude", "codex"])
+@pytest.mark.parametrize("case", FLOWS)
+def test_output_flow(world, case, codex):
+    (world["repo"] / "samples").mkdir()
+    (world["repo"] / "tool.py").write_text("print('/** title */')")
+    proc = bash(world, FLOWS[case], codex=codex)
+    assert verdict(proc) == "deny", proc.stdout
+    assert "agent session folder" in why(proc), why(proc)
+
+
+@pytest.mark.parametrize("command", [INLINE, DOC, SCRIPT])
+def test_doc_after_cd(world, command):
+    (world["repo"] / "samples").mkdir()
+    (world["repo"] / "samples/tool.py").write_text("print('/** title */')")
+    proc = bash(world, "cd samples && " + command)
+    assert verdict(proc) == "allow", why(proc)
+
+
 @pytest.mark.parametrize("extra", ["", "function match(x: string) { return /'/g.test(x) }"])
 def test_named_typescript(world, extra):
     for name in ("one.ts", "two.ts"):

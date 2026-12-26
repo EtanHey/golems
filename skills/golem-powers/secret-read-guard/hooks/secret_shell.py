@@ -1099,7 +1099,8 @@ def _private_code_reason(ctx, text, cwds):
     if joined:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
-    if text == code and getattr(code, "python", None) and "/**" in text:
+    if (text == code and getattr(code, "python", None) and "/**" in text
+            and ctx.plain_python.standalone):
         offset, program = code.python
         if len(program) <= SCRIPT_CAP and not _names_protected(ctx, program):
             text = text[:offset] + documentation_text(program) + text[offset + len(program):]
