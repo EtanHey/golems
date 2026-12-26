@@ -639,6 +639,7 @@ class LaneTests(unittest.TestCase):
             'from pathlib import Path; (Path.home()/"ran").touch(); raise SystemExit(17)', entry=True, wait='4'))
         self.assertEqual(status, 75, error)
         self.assertIn('REFUSED START: the run record could not be saved', error)
+        self.assertNotIn('SUITE START', error)
         self.assertFalse((self.home / 'ran').exists())
         self.assertFalse((self.home / '.m1-heavy.lock').exists(), 'the slot is given back')
 
