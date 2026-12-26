@@ -238,6 +238,16 @@ async function main() {
   const security = parse(readFileSync('.github/workflows/security.yml', 'utf8'));
   const steps = [...workflow.jobs['script-tests'].steps, ...Object.values(security.jobs).flatMap(job => job.steps || [])];
   for (const step of steps) {
+    if (step.run?.trim() === 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json') {
+      const { units } = JSON.parse(readFileSync('scripts/ci/bun-suites.json', 'utf8'));
+      for (const { command } of units) {
+        const firstPath = command.indexOf('test') + 1;
+        for (const path of command.slice(firstPath)) {
+          inventory.push({ command: [...command.slice(0, firstPath), path], path: path.replace(/^\.\//, '') });
+        }
+      }
+      continue;
+    }
     for (const line of (step.run || '').replace(/\\\n\s*/g, ' ').split('\n')) {
       const tokens = line.trim().split(/\s+/);
       if (!/^(bun|node|bash|python|python3\.9)$/.test(tokens[0])) continue;

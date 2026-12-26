@@ -23,6 +23,7 @@ function fixture(t, paths, options = {}) {
   script-tests:
     steps:
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
+      ${options.lanes ? '- run: node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json' : ''}
       ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
       - run: ${debt.join(' ')}
   python-skill-tests:
@@ -120,6 +121,21 @@ test('skill changes scope pytest and cheap gates without unrelated pristine work
   assert.match(r.log, /check-model-role-drift.mjs/);
   assert.match(r.log, /canon-drift-lint.mjs/);
   assert.doesNotMatch(r.log, /other.test.mjs/);
+});
+test('Bun lanes keep install flags and select just the matching file', t => {
+  const target = './scripts/tests/selected.test.ts';
+  const other = './scripts/tests/unrelated.test.ts';
+  const command = ['bun', '--no-install', 'test', target, other];
+  const files = {
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: [{ command }] }),
+    [target]: '// scripts/example.sh',
+    [other]: '// unrelated',
+  };
+  const r = fixture(t, ['scripts/example.sh'], { lanes: true, files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  assert.deepEqual(suites.find(s => s.path === target.slice(2))?.command, command.slice(0, -1));
+  assert.ok(!suites.some(s => s.path === other.slice(2)));
 });
 test('script changes select importing node and bats suites', t => {
   const r = fixture(t, ['scripts/example.sh']);
