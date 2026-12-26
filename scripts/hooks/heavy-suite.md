@@ -72,6 +72,8 @@ and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
 memory and load waits. By default the wrapper adds 3900 seconds to the time until its turn,
 assigning jobs ahead in FIFO order to the next available slot at their run limit plus stop grace.
+The estimate excludes slots blocked by holds. If all slots are held, the release time is unknown
+and the default wait uses the cap.
 The default wait tops out at 14400 seconds. Above two hours it warns at registration
 that agent background commands end after two hours. Explicit waits keep their exact value.
 The optional `.budget` file beside each ticket and `run_seconds` in owner records carry that sum.

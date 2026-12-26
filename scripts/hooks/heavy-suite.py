@@ -159,6 +159,8 @@ def lock_base():
 
 def slot_budget(base, index):
     path = base.with_name(f"{base.stem}.slot{index}{base.suffix}")
+    if heavy_queue.blocking_hold(None, path.with_name(path.name + ".held")):
+        return None
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_NONBLOCK) as fd:
             record = read_record(fd)

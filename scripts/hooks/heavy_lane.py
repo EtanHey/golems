@@ -90,6 +90,8 @@ def holder_status(path):
 def slot_budget(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+            if heavy_queue.blocking_hold(directory, HELD):
+                return None
             try:
                 owner, _ = slot_owner(directory)
                 return heavy_queue.budget(owner.get('run_seconds'))

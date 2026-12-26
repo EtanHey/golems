@@ -452,6 +452,50 @@ def test_lost_supervision_with_nothing_left_frees_the_slot(tool):
     assert not [*tool.home.rglob('*held*'), *tool.home.rglob('*.first')]
 
 
+def test_queue_estimate_excludes_a_held_slot(tool, stranger, monkeypatch):
+    import heavy_lane
+    monkeypatch.setenv('HOME', str(tool.home))
+    suite = load_suite('estimate')
+    note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+    if tool.path == 'lane':
+        def held_budget(): return heavy_lane.slot_budget(note.parent)
+    else:
+        def held_budget(): return suite.slot_budget(note.parent / 'heavy-suite.lock', 0)
+    messages = []
+    plan = heavy_queue.WaitPlan(3610, 3900, None, messages.append)
+    plan.holders = lambda: [held_budget(), 3000]
+    queue = tool.home / 'queue'
+    deadline = time.monotonic() + 30
+    # Keep both tickets ahead of this waiter until its snapshot is complete.
+    with heavy_queue.waiting(queue, .01, deadline), heavy_queue.waiting(queue, .01, deadline):
+        with heavy_queue.waiting(queue, .01, deadline, plan) as waiter:
+            assert plan.initial == (3, 3000 + 2 * 3610)
+            assert plan.joined(waiter, 3900) == 14120
+            assert note.exists()
+            stranger.kill()
+            stranger.wait(timeout=20)
+            assert held_budget() is not None
+
+
+@pytest.mark.parametrize('explicit', [None, 27])
+def test_queue_estimate_when_every_slot_is_held(tool, explicit):
+    import heavy_lane
+    suite = load_suite('all_held')
+    note = tool.hold([])
+    note.write_text('{')
+    messages = []
+    plan = heavy_queue.WaitPlan(3610, 3900, explicit, messages.append)
+    plan.holders = lambda: [heavy_lane.slot_budget(note.parent) if tool.path == 'lane' else
+                            suite.slot_budget(note.parent / 'heavy-suite.lock', 0)]
+    queue = tool.home / 'queue'
+    deadline = time.monotonic() + 30
+    with heavy_queue.waiting(queue, .01, deadline):
+        with heavy_queue.waiting(queue, .01, deadline, plan) as waiter:
+            assert plan.joined(waiter, explicit or 3900) == (explicit or 14400)
+            assert any('release time unknown' in message for message in messages)
+            assert 'release time unknown' in plan.expiry(waiter, 'slot')
+
+
 def test_waiter_clears_a_stale_or_unusable_hold(tool, stranger):
     past = proc.birth_token((proc.identity(stranger.pid).start[0], 1))
     tool.hold([{'pid': 2**31 - 2, 'birth': past}, {'pid': stranger.pid, 'birth': past}, {'pid': 'x'}, {'pid': -1}, 7, None,
