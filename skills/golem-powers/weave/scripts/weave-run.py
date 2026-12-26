@@ -54,6 +54,7 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from domain_source import CopyIndex, SourceError, decoded_records, primary_lines, range_plan
+from weave_loop import reader_entry
 
 HERE = Path(__file__).resolve().parent
 SESSION_MINER = HERE.parent.parent / "skill-creator" / "scripts" / "session-miner.py"
@@ -745,13 +746,7 @@ def batches(args) -> int:
         "total_remaining": len(need),
         "batches": [
             {"batch_id": i + 1,
-             "sessions": [{"label": s["label"], "source": s["source"],
-                           **({"range_manifest": str(wd / "corpus-manifest.json")}
-                              if "ranges" in s else {"src": s["src"]}),
-                           "centerpiece": s["centerpiece"],
-                           "ctx": str(wd / "mine-context" / (s["label"].replace("/", "__") + ".md")),
-                           "out": str(findings_path(wd, s["label"]))}
-                          for s in batch]}
+             "sessions": [reader_entry(wd, s) for s in batch]}
             for i, batch in enumerate(plan)
         ],
     }, indent=2))

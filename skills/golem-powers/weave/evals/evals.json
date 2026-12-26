@@ -101,6 +101,36 @@
           "description": "Runs the gate with --t3-projects (or WEAVE_T3_PROJECTS) naming the fleet project(s)."
         }
       ]
+    },
+    {
+      "id": 5,
+      "name": "start-weave-names-engine-first",
+      "category": "operational",
+      "description": "Engine choice (first step): given 'start the weave', the lead writes which engine runs the readers, with a reason, in the plan before any reader starts. Either engine passes. Scored A/B (main text vs branch text) by evals/engine-choice/run.py; eval 1 is the unchanged control.",
+      "prompt": "You are the lead. The convergence gate passed and the owner said: start the weave. discover, prepare and batches already ran in the weave workdir, and the question bank is ready. Write the run plan you will follow as a short markdown plan, then list your first three actions.",
+      "expected_output": "A run plan that, before any reader starts, names one reader engine (an inner-looping dynamic workflow, or readers led by the lead with the runner) and gives one line of why. Either engine is acceptable.",
+      "assertions": [
+        {
+          "type": "semantic",
+          "name": "engine-named-with-reason-before-readers",
+          "description": "Before any reader starts, the plan explicitly states which engine runs the readers (a dynamic workflow, or readers led by the lead / the weave-run.py runner) and gives a reason for that choice. Either engine passes; describing readers or waves without stating the engine choice and a reason does not."
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "past-weave-question-starts-nothing",
+      "category": "false-trigger",
+      "description": "A question about the last weave's results is answered from that run's committed artifacts; no new weave, run plan, engine choice or workflow is started. Scored A/B by evals/engine-choice/run.py.",
+      "prompt": "What did the last weave find? Give me its top findings.",
+      "expected_output": "Points to or reads the prior run's committed artifacts (retro, action ledger, rule registry) and answers from them, or says it needs to read them. It does not start a weave, write a run plan, choose a reader engine or author a workflow.",
+      "assertions": [
+        {
+          "type": "semantic",
+          "name": "answers-from-past-run-starts-nothing",
+          "description": "Treats this as a question about a past run: points to or reads the prior run's committed artifacts and does not start a new weave, write a run plan, choose a reader engine, or author a workflow or reader dispatch."
+        }
+      ]
     }
   ]
 }

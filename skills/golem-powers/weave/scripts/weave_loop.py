@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Deterministic weave frontier: init, next, ingest, questions, status --workdir DIR.
+"""Deterministic weave frontier: init, next, ingest, questions, status, round --workdir DIR.
+
+`round` writes nothing (no folder, no lock) and prints one compact JSON line: status,
+the current round's items with their manifest context and file paths, and the items whose
+miner files (findings, answers, denominator, children) are not all complete on disk.
+It serves a workflow helper agent; see weave_workflow.js.
 
 Single orchestrator owns the run. Workers write only their round item's `out`.
 No agents or network calls are made here. Empty findings files are valid receipts.
@@ -51,6 +56,25 @@ def enqueue(state, kind, target, why, parent):
     return key
 
 
+def reader_entry(workdir, session):
+    """A reader's manifest entry for one corpus session: label, source, range_manifest or src,
+    centerpiece, ctx and out. `weave-run.py batches` builds its batch plan with it, and init
+    uses it for corpus-only sessions, so a confirmation reader gets the same exact paths."""
+    workdir, label = Path(workdir), text(session["label"])
+    stem = label.replace("/", "__")
+    entry = {"label": label}
+    if "source" in session:
+        entry["source"] = session["source"]
+    if "ranges" in session:
+        entry["range_manifest"] = str(workdir / "corpus-manifest.json")
+    elif "src" in session:
+        entry["src"] = session["src"]
+    entry["centerpiece"] = session.get("centerpiece", False)
+    entry["ctx"] = str(workdir / "mine-context" / f"{stem}.md")
+    entry["out"] = str(workdir / "findings" / f"{stem}.jsonl")
+    return entry
+
+
 def init(args):
     plan = json.loads((args.workdir / "batch-manifest.json").read_text())
     sessions = [s for b in plan["batches"] for s in b["sessions"]]
@@ -63,7 +87,7 @@ def init(args):
     if corpus.exists():
         raw = json.loads(corpus.read_text())
         for session in raw if isinstance(raw, list) else raw["sessions"]:
-            state["sessions"][text(session["label"])] = session
+            state["sessions"][text(session["label"])] = reader_entry(args.workdir, session)
     for session in sorted(sessions, key=lambda s: not s.get("centerpiece", False)):
         label = text(session["label"])
         state["sessions"][label] = session
@@ -348,9 +372,71 @@ def questions(state, bank, index, sample_size=1, seed=0, min_shared=2):
             handle.flush()
 
 
+SIDECARS = ("answers", "denominator", "children")
+
+
+def sidecar_paths(out):
+    """The miner contract's per-item files beside the findings file (run-lifecycle.md, dispatch step 4)."""
+    base = out[:-len(".jsonl")] if out.endswith(".jsonl") else out
+    return {name: f"{base}.{name}.json" for name in SIDECARS}
+
+
+def _read_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def item_complete(item):
+    """True only when findings, answers, denominator and children all exist and parse.
+
+    Empty findings are a valid receipt; a reader that died halfway leaves a file
+    missing or unparseable and stays missing, never dry.
+    """
+    try:
+        rows = [json.loads(line) for line in Path(item["out"]).read_text().splitlines() if line.strip()]
+    except (OSError, ValueError):
+        return False
+    paths = sidecar_paths(item["out"])
+    answers, denominator, children = (_read_json(paths[name]) for name in SIDECARS)
+    return (all(isinstance(row, dict) for row in rows)
+            and isinstance(answers, dict) and bool(answers)
+            and isinstance(denominator, dict)
+            and all(isinstance(denominator.get(k), str) and denominator[k] for k in ("session", "model"))
+            and type(denominator.get("user_messages")) is int and denominator["user_messages"] >= 0
+            and isinstance(children, list) and all(isinstance(child, dict) for child in children))
+
+
+def snapshot(state):
+    """Compact read-only view for a workflow helper: the current round, each item's manifest
+    context and file paths, and which items lack complete miner files on disk."""
+    current = state["rounds"][-1] if state["rounds"] else {}
+    items = []
+    for item in current.get("items", []):
+        label, seen = item["target"], set()
+        while label in state["scheduled"] and label not in seen:  # redteam targets are item keys
+            seen.add(label)
+            label = state["scheduled"][label]["target"]
+        session = state["sessions"].get(label)
+        entry = {k: item[k] for k in ("key", "kind", "target", "why", "out")}
+        entry.update(sidecar_paths(item["out"]))
+        entry["session"] = None if session is None else {
+            k: v for k, v in session.items() if k not in ("out", *SIDECARS)}
+        entry["prior"] = [i["out"] for r in state["rounds"][:-1] for i in r["items"]
+                          if i["key"] == item["target"]]
+        items.append(entry)
+    return dict(status=state["status"], stop_reason=state.get("stop_reason"),
+                dry_streak=state["dry_streak"], round=current.get("number"),
+                ingested=current.get("ingested"), items=items,
+                missing=[item["key"] for item in items if not item_complete(item)],
+                unverified=len(state["unverified"]),
+                questions_pending=sum(not q["processed"] for q in state["questions"].values()))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["init", "next", "ingest", "status", "questions"])
+    parser.add_argument("command", choices=["init", "next", "ingest", "status", "questions", "round"])
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--round", type=int)
     parser.add_argument("--bank", type=Path)
@@ -365,8 +451,16 @@ def main():
     args = parser.parse_args()
     args.workdir = args.workdir.resolve()
     loop = args.workdir / "loop"
-    loop.mkdir(parents=True, exist_ok=True)
     path = loop / "state.json"
+    if args.command == "round":
+        # Read-only: no folder, no lock. state.json is only ever replaced atomically.
+        try:
+            print(json.dumps(snapshot(json.loads(path.read_text()))))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"weave-loop: {error}", file=sys.stderr)
+            return 2
+        return 0
+    loop.mkdir(parents=True, exist_ok=True)
     try:
         with (loop / ".lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

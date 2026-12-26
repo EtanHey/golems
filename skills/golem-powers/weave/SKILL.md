@@ -16,6 +16,25 @@ routes every finding through an action ledger. The ledger's strict
 conversion-to-change metric is the anti-waste spine: fan-out without disposition
 and verified change is not convergence.
 
+## First step: choose the reader engine
+
+Before any reader starts, the lead picks one of the two engines below and writes it in the
+run plan with one line of why: `Engine: <workflow | lead-led readers> - <why>`. Neither is the
+default; a plan with no engine line is not ready to start readers.
+
+| | Inner-looping dynamic workflow | Readers led by the lead, with the runner |
+|---|---|---|
+| Who starts readers | Claude Code's Workflow tool: one `agent()` per round item, in waves | The lead: its own dispatches, or `weave-run.py run` for receipt-backed waves |
+| Who drives rounds | The script, through a helper agent that runs `weave_loop.py` | The lead, between waves, with `weave_loop.py` or its own planner; the plan names which |
+| Worked example | [scripts/weave_workflow.js](scripts/weave_workflow.js) | [§2a](references/run-lifecycle.md#2a-phase-recursion-loop--no-fixed-round-cap-2026-07-10) and the `weave-run.py run` paragraph after it |
+| Brief and report | The static reader brief plus its ITEM. Readers write their item's files only; the lead writes the collab lines, not the children (an exception to "each reports to the collab" below) | One pointer brief per child; each reports to the collab |
+
+Both engines keep the same loop and limits: finds are checked by a request that did not write them, and
+a claim not yet confirmed (`verified: false`) is read again next round; every spawn pins its model; never
+fast or priority. The work counts as finished, and synthesis starts, only after two non-empty dry rounds
+(`DRY_STOP` in `weave_loop.py`). A plan may set an early HALT (time, budget, the owner), reported as halted,
+not finished; `weave_loop.py init --max-rounds N` is one (`BACKSTOP_HIT`); no round limit is set by default.
+
 ## Non-negotiable law
 
 - A weave run uses the formal skill through `skillcreator`; no ad-hoc "lite weave."
@@ -25,7 +44,8 @@ and verified change is not convergence.
 - Weekly weave readers have their own role, for reading past sessions and reporting findings: `/agent-routing` § Gathering.
 - All other gather and judgment routes: `/agent-routing` § Gathering and § Role Matrix; `/agent-routing`
   `references/model-and-effort.md` § Decide From the Mission owns model/effort choice; quota-probe before launch,
-  preserve worker lineage. One pointer brief per child; each reports to the collab.
+  preserve worker lineage. One pointer brief per child; each reports to the collab, or, for
+  tool-free readers, one result file per chunk and only the lead posts.
   No Cursor in the fleet. Cursor is retired; use supported roles through `/agent-routing`.
 - New/manual dispatches give each miner K sessions with a STATIC-first prompt (centerpieces
   keep a dedicated miner; [cache shape](references/topology.md#fan-out-prompt-shape-cache-economics)),
@@ -83,7 +103,7 @@ and verified change is not convergence.
 ## Phase gates
 
 1. Enter through the fleet-canon-#7 claim/guard contract; `/collab-monitor` owns the concrete watcher.
-2. Converge, discover, prepare, batch, mine, and verify files on disk.
+2. Converge, discover, prepare, batch; write the engine line in the plan; then mine and verify files on disk.
 3. Aggregate the ledger; report both strict and refined conversion metrics.
 4. Re-score the prior run, red-team every load-bearing claim, and propagate corrections.
 5. Discharge every edit, emit verified intent briefs and grill carryover, then run the delta wave.

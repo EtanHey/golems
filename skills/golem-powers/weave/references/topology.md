@@ -113,5 +113,7 @@ backtest decides whether 9 is right or whether it plateaus at 4–5.
 - `weave_loop.py init|next|ingest|questions|status` = the parent-yield frontier and real confirmation-sweep stop (§2a).
 - `prepare-mine-context.py` = the compact per-session context each miner reads.
 - `weave-ledger.py` = the synthesis/aggregation + conversion metric.
-- A Workflow (the `agent()`/`pipeline()` form) is the natural way to run staged
-  mode: round N's `pipeline` stage reads round N-1's findings.
+- Staged mode runs on the engine the plan names (the skill's first step): a Workflow
+  (the `agent()`/`pipeline()` form, `scripts/weave_workflow.js`, planned by `weave_loop.py`)
+  or lead-led readers (planned by `weave_loop.py` or the lead's own planner, named in the plan);
+  either way round N reads round N-1's findings.
