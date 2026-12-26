@@ -378,6 +378,21 @@ async function main() {
     selected = inventory;
     selectedBats = bats;
   }
+  // Skill-wide checks read their inputs dynamically, so text references miss them.
+  function directCheck(name) {
+    const check = inventory.find(s => s.path === join('scripts/tests', name));
+    if (!check) throw new Error('CI skill check missing: ' + name);
+    suite(check.command);
+    selected = selected.filter(s => s !== check);
+  }
+  if ([...changed].some(p => /^skills\/golem-powers\/.*\.(?:md|markdown|sh|bash|zsh)$/i.test(p))) {
+    directCheck('check-quoted-heredocs.test.mjs');
+    const { rows } = JSON.parse(readFileSync(join('scripts/ratchet', 'rows.json'), 'utf8'));
+    if (rows.some(row => row.id.startsWith('size-skill-') &&
+        changed.has(row.command.split(' --bytes ')[1]))) {
+      directCheck('ratchet-debt.test.mjs');
+    }
+  }
   if (listOnly) {
     console.log(JSON.stringify({ suites: [...listedSuites, ...selected.map(({ command, path, patternSelected = false }) => ({
       command: command[0] === 'python' ? [python, ...command.slice(1)] : command, path, patternSelected,

@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
-const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });
 function fixture(t, paths, options = {}) {
   const root = mkdtempSync(join(source, 'docs.local/n4b/fake-'));
@@ -23,12 +23,19 @@ function fixture(t, paths, options = {}) {
   script-tests:
     steps:
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
+      - run: ${debt.join(' ')}
   python-skill-tests:
     steps:
       - name: Pristine split baseline gate
         run: python scripts/ci/pristine-harness.py check-and-verify
 `);
-  writeFileSync(join(root, '.github/workflows/security.yml'), 'jobs: {}');
+  writeFileSync(join(root, '.github/workflows/security.yml'),
+    'jobs:\n  lint:\n    steps:\n      - run: ' + quoted.join(' ') + '\n');
+  mkdirSync(join(root, 'scripts/ratchet'));
+  writeFileSync(join(root, 'scripts/ratchet', 'rows.json'), JSON.stringify({ rows: [{
+    id: 'size-skill-capped', ceiling: 100,
+    command: 'python3 ' + join('scripts/ratchet', 'measure-code.py') + ' --bytes skills/golem-powers/capped/SKILL.md',
+  }] }));
   if (options.skillBats) writeFileSync(join(root, 'skills/golem-powers/example/tests/example.bats'), '# test');
   if (options.missingYaml) {
     mkdirSync(join(root, 'node_modules/yaml'), { recursive: true });
@@ -83,6 +90,26 @@ sys.exit(0)
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
   return { ...result, log: readFileSync(log, 'utf8'), root };
 }
+const quoted = ['node', '--test', join('scripts/tests', 'check-quoted-heredocs.test.mjs')];
+const debt = ['bun', 'test', './' + join('scripts/tests', 'ratchet-debt.test.mjs')];
+function skillChecks(t, path, expected) {
+  const r = fixture(t, [path], { args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const checks = JSON.parse(r.stdout).suites.filter(s =>
+    s.path === quoted[2] || s.path === debt[2].slice(2));
+  assert.deepEqual(checks.map(s => s.command), expected, path);
+  for (const check of checks) assert.equal(check.direct, true);
+}
+test('skill text selects the quoted heredoc check', t => {
+  for (const file of ['references/guide.md', 'scripts/run.sh', 'SKILL.md'])
+    skillChecks(t, 'skills/golem-powers/example/' + file, [quoted]);
+  skillChecks(t, 'scripts/example.sh', []);
+  skillChecks(t, 'skills/golem-powers/example/tool.py', []);
+});
+test('skill text with a byte ceiling selects both direct checks', t => {
+  skillChecks(t, 'skills/golem-powers/capped/SKILL.md', [quoted, debt]);
+  skillChecks(t, 'skills/golem-powers/capped/guide.md', [quoted]);
+});
 test('skill changes scope pytest and cheap gates without unrelated pristine work', t => {
   const r = fixture(t, ['skills/golem-powers/example/SKILL.md']);
   assert.equal(r.status, 0, r.stderr);
