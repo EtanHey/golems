@@ -130,8 +130,10 @@ def run_note_hook(hook, command, home):
 
 
 @pytest.mark.parametrize("command", [
+    # heredoc-lint: allow-unquoted
     "cat >> notes.md <<EOF\n### note $(date '+%H:%M')\ndone\nEOF",
     "cat <<EOF\n$(date)\nEOF",
+    # heredoc-lint: allow-unquoted
     'tee -a notes.md <<EOF\n$(TZ=Europe/Paris date -u "+%F %T")\nEOF',
     "cat <<EOF > notes.md\n`date +%F` $(date -u)\nEOF",
     "tee <<-EOF\n\t`TZ='UTC' date '+%H:%M'`\n\tEOF",
