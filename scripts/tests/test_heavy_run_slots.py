@@ -1194,6 +1194,13 @@ class PressureTests(unittest.TestCase):
         self.assertFalse(self.slot.pressure_ok(self.gate, self.now+1))
         self.assertIn('expired', self.slot.pressure_detail)
 
+    def test_expired_sample_interval_does_not_start_another_probe(self):
+        self.read.side_effect = ['Swapouts: 100.', subprocess.TimeoutExpired('vm_stat', .001)]
+        self.assertFalse(self.slot.pressure_ok(self.gate, self.now+.3))
+        self.assertEqual(self.slot.pressure_detail, 'wait expired during pressure reading')
+        self.assertEqual(self.read.call_count, 1)
+        self.assertIsNone(self.slot.failed_since)
+
     def test_recovery(self):
         self.read.side_effect = lambda *a, **kw: 'unparseable'
         self.assertFalse(self.allowed())
