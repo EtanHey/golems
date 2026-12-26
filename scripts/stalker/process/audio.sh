@@ -99,10 +99,12 @@ if stalker_stage_done "$OUT_DIR" "1e-transcript" && [ -f "$TRANSCRIPT" ]; then
     log "Pass 1e: Stage complete, skipping transcription"
     SEG_NUM=$(grep -c "^## \[" "$TRANSCRIPT" || echo 0)
     FAILED_SEGMENTS=$(grep -c "transcription unavailable" "$TRANSCRIPT" || true)
-elif [ ! -f "$TRANSCRIPT" ]; then
+else
+    # An unmarked legacy transcript may end halfway through a segment.
+    local pending="$TRANSCRIPT.partial"
     log "Pass 1e: Segmenting and transcribing..."
-    echo "# Stream Transcript: ${STREAMER} (${DATE})" > "$TRANSCRIPT"
-    echo "" >> "$TRANSCRIPT"
+    echo "# Stream Transcript: ${STREAMER} (${DATE})" > "$pending"
+    echo "" >> "$pending"
 
     PREV_END=0
     SEG_NUM=0
@@ -136,10 +138,10 @@ elif [ ! -f "$TRANSCRIPT" ]; then
         SECS=$((PREV_END % 60))
         TIMESTAMP=$(printf "%02d:%02d" $MINS $SECS)
 
-        echo "## [$TIMESTAMP] Segment $SEG_NUM (${SEGMENT_DURATION}s)" >> "$TRANSCRIPT"
-        echo "" >> "$TRANSCRIPT"
-        echo "$TRANSCRIPTION" >> "$TRANSCRIPT"
-        echo "" >> "$TRANSCRIPT"
+        echo "## [$TIMESTAMP] Segment $SEG_NUM (${SEGMENT_DURATION}s)" >> "$pending"
+        echo "" >> "$pending"
+        echo "$TRANSCRIPTION" >> "$pending"
+        echo "" >> "$pending"
 
         log "  Segment $SEG_NUM [$TIMESTAMP] (${SEGMENT_DURATION}s): $(echo "$TRANSCRIPTION" | head -1 | cut -c1-60)..."
 
@@ -147,12 +149,8 @@ elif [ ! -f "$TRANSCRIPT" ]; then
     done < "$SILENCES_WORK"
     rm -f "$SILENCES_WORK"
 
+    mv "$pending" "$TRANSCRIPT"
     log "  Transcription complete: $SEG_NUM segments ($FAILED_SEGMENTS failed)"
-    mark_stalker_stage_done "$OUT_DIR" "1e-transcript"
-else
-    log "Pass 1e: Transcript exists, skipping"
-    SEG_NUM=$(grep -c "^## \[" "$TRANSCRIPT" || echo 0)
-    FAILED_SEGMENTS=$(grep -c "transcription unavailable" "$TRANSCRIPT" || true)
     mark_stalker_stage_done "$OUT_DIR" "1e-transcript"
 fi
 }
