@@ -290,6 +290,13 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   - `.build.noindex` is at the top of a Git checkout (`git rev-parse --show-toplevel` from the checkout is
     exactly its parent), which lists no unignored file in the folder and ignores it, and no checkout around the
     folder tracks a file in it.
+- **Closed worktrees.** The same Git checks apply under `docs.local/worktrees-closed/<name>/` and
+  `docs.local/worktree-archive/<name>/`, with an optional `files/` before `.build.noindex`. No nested archives.
+  An archived release without workspace state needs the Swift Build marker, cache signature, workspace PIF,
+  release products and link, and build database. Bundle resources must match a regular file of the same name
+  in Git `HEAD` byte for byte. Apps, other recordings and nested `docs.local` folders refuse the row.
+- In `DerivedData/Build/` and Swift Build's `out/`, only `Intermediates.noindex/XCBuildData/build.db`
+  and its `-journal`, `-wal` and `-shm` companions get the Xcode database exception.
 - **Name lists inside a proven build folder.** Every deny list stays on, with three exceptions for files whose
   whole path is one SwiftPM writes:
   - `build.db` at the folder top, in `index-build/`, or in `…/Intermediates.noindex/XCBuildData/` is not a
@@ -309,6 +316,9 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
       Names and endings match in exact case. An untracked source, a tracked link and a source with an unresolved
       merge conflict do not count, and a Git error refuses the row;
     - it is not a never-exempt name (`.env*`, `id_rsa*`, … [below](#names-judged-by-place-build-output-and-cache)).
+
+    A `.d` flagged only for “token” can also pass there without a tracked source. Each rule must name the matching
+    object and Swift input with absolute paths. A note with that filename refuses the row.
 
     Such a file also gets the credential scan of the name rules and is bound from preview to unlink like any file
     they clear. Right before the removal Git is asked again whether it tracks the source. Sources in package checkouts
@@ -931,7 +941,8 @@ TLC, the TLA+ model checker, writes its whole state graph to disk when it runs w
 ```
 
 - **The place.** The file is at any depth below `.build.noindex` at the top of its nearest Git checkout or linked
-  worktree. Git ignores it, and no checkout around it tracks it. It is a regular file of the current user with one
+  worktree, or at either [closed worktree location](#build-output-inside-buildnoindex).
+  Git ignores it, and no checkout around it tracks it. It is a regular file of the current user with one
   link, and no symlink leads to it.
 - **The name.** A `.json` is named `graph.json` or ends in `-graph.json`; `run.json`, a states list or a trace refuses
   whatever it holds. A `.dot` may have any name, because whoever runs TLC picks it. The [name
@@ -950,7 +961,7 @@ TLC, the TLA+ model checker, writes its whole state graph to disk when it runs w
   modification time and change time must be the ones the content check read, and at apply the preview's too.
 
 The graph of a model that fails its check is accepted too. The counterexample stays in the run's log, not in the graph.
-A model with one variable has no `/\` in its state text, so its graph refuses. The middle of the file is not read: a
+A model with one variable may start with `variable = value` alone. The middle of the file is not read: a
 file that starts as a graph and holds something else later is not noticed.
 
 ## `ruled-folder`

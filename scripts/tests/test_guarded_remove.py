@@ -6673,6 +6673,168 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertTrue((evidence / 'swipes.raw.mov').exists(), 'evidence beside it must stay')
                 self.assertTrue(folder.parent.is_dir(), 'the parent must stay')
 
+    def archived_output(self, name='run', *, release=False, prefix='worktree-archive'):
+        repo = self.noindex_repo('sample')
+        folder = self.swiftpm_folder(name, 'swiftbuild', 'sample')
+        target = repo / 'docs.local' / prefix / name
+        if prefix == 'worktrees-closed':
+            target /= 'files'
+        target /= '.build.noindex/swift'
+        target.parent.mkdir(parents=True)
+        folder.rename(target)
+        if release:
+            for rel in ('workspace-state.json', '.lock', '.buildSystem_debug', 'debug'):
+                (target / rel).unlink()
+            (target / 'out/Products/Debug').rename(target / 'out/Products/Release')
+            (target / 'release').symlink_to('out/Products/Release')
+            (target / '.buildSystem_release').write_text('swiftbuild')
+            (target / 'manifest.pif').write_text('[{"type":"workspace","contents":{"projects":["P"]}}]')
+        return target
+
+    def removed_output(self, target, kind='build-output'):
+        result = self.apply_with([self.entry(target, kind)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(target.exists())
+
+    def test_closed_output_swift(self):
+        self.removed_output(self.archived_output(prefix='worktrees-closed'))
+
+    def test_closed_output_release(self):
+        self.removed_output(self.archived_output(release=True))
+
+    def test_closed_output_twins(self):
+        for index, rel in enumerate(('other', 'out/.env', 'out/private.key', 'out/data.db', 'out/docs.local/a',
+                                     'out/notes.md', 'out/A.app/file', 'out/clip.mov', 'out/photo.jpg',
+                                     'out/source.swift', 'out/Products/Debug/test.wav', 'out/.git/config')):
+            with self.subTest(rel):
+                target = self.archived_output(str(index))
+                self.put_tree(target, {rel: 'foreign'})
+                self.assert_refused(self.entry(target), 'REFUSED')
+        target = self.archived_output('tracked')
+        repo = self.noindex_repo('sample')
+        self.fixture_git('-C', repo, 'add', '-f', target / 'manifest.pif')
+        self.assert_refused(self.entry(target), 'REFUSED')
+        nested = self.archived_output('outer/docs.local/worktree-archive/inner')
+        self.assert_refused(self.entry(nested), 'REFUSED')
+        linked = self.archived_output('link')
+        linked.parent.rename(linked.parent.with_name('real'))
+        linked.parent.symlink_to('real')
+        self.assert_refused(self.entry(linked), 'symlink')
+        (repo / '.gitignore').write_text('')
+        self.assert_refused(self.entry(self.archived_output('visible')), 'REFUSED')
+
+    def test_closed_output_release_twins(self):
+        for idx, (rel, text) in enumerate((('CACHEDIR.TAG', 'Signature: invalid'), ('manifest.pif', '[]'),
+                                           ('.buildSystem_release', 'swiftbuilX'), ('workspace-state.json', '{}'),
+                                           ('out/Intermediates.noindex/XCBuildData/build.db', None),
+                                           ('release', None))):
+            with self.subTest(rel):
+                target = self.archived_output(str(idx), release=True)
+                if text is None:
+                    (target / rel).unlink()
+                else:
+                    (target / rel).write_text(text)
+                self.assert_refused(self.entry(target), 'REFUSED')
+
+    def test_closed_output_resource(self):
+        repo = self.noindex_repo('sample')
+        (repo / 'fixture.wav').write_bytes(b'audio')
+        self.fixture_git('-C', repo, 'add', 'fixture.wav')
+        self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'data')
+        target = self.archived_output()
+        resource = 'out/Products/Debug/Test.bundle/Contents/Resources/fixture.wav'
+        self.put_tree(target, {resource: 'audiX'})
+        self.assert_refused(self.entry(target), 'REFUSED')
+        (target / resource).write_bytes(b'audio')
+        nested = resource.replace('Debug/', 'Debug/Run.xctest/Contents/Resources/')
+        self.put_tree(target, {nested: 'audio'})
+        self.removed_output(target)
+
+    def test_closed_output_archive_content(self):
+        target = self.archived_output()
+        generated = 'out/Intermediates.noindex/A.build/Debug/B.build/DerivedSources/test_entry_point.swift'
+        self.put_tree(target, {generated: 'generated'})
+        for rel in ('out/extra', 'out/foreign/Intermediates.noindex/XCBuildData/build.db', 'out/Products/Debug/memo.txt',
+                    'out/Products/Debug/new.swift', 'out/Products/Debug/data.json'):
+            path = target / rel
+            self.put_tree(target, {rel: self.KEY_PEM if rel.endswith('.json') else 'foreign'})
+            self.assert_refused(self.entry(target), 'REFUSED')
+            path.unlink()
+        link = target / 'out/Products/Debug/link'
+        link.symlink_to('missing')
+        self.assert_refused(self.entry(target), 'REFUSED')
+        link.unlink()
+        self.removed_output(target)
+
+    def test_closed_output_layout(self):
+        for idx, root in enumerate(('other', 'worktrees-closed')):
+            target = self.archived_output(str(idx), prefix=root)
+            if idx == 1:
+                wrong = target.parent.parent.rename(target.parent.parent.with_name('wrong'))
+                target = wrong / '.build.noindex/swift'
+            self.assert_refused(self.entry(target), 'REFUSED')
+
+    def test_closed_output_graph_twins(self):
+        target = self.archived_output().parent / 'run-graph.json'
+        target.write_text('{"nodes": {"1": "x = 0"}, "edges": [["1", "1"]]}')
+        repo = self.noindex_repo('sample')
+        (repo / '.gitignore').write_text('')
+        self.assert_refused(self.entry(target, 'model-graph'), 'REFUSED')
+        self.fixture_git('-C', repo, 'add', '-f', target)
+        (repo / '.gitignore').write_text('.build.noindex/\n')
+        self.assert_refused(self.entry(target, 'model-graph'), 'REFUSED')
+
+    def test_closed_output_xcode(self):
+        folder = self.noindex_repo('sample') / 'DerivedData'
+        db = 'Build/Intermediates.noindex/XCBuildData/build.db'
+        self.put_tree(folder, {db + ending: 'db' for ending in ('', '-wal', '-shm', '-journal')})
+        for rel in ('extra.db', 'Build/XCBuildData/build.db', db + '-other'):
+            self.put_tree(folder, {rel: 'foreign'})
+            self.assert_refused(self.entry(folder), 'database')
+            (folder / rel).unlink()
+        self.removed_output(folder)
+
+    def test_closed_output_swift_journal(self):
+        folder = self.swiftpm_folder('sample', 'swiftbuild')
+        self.put_tree(folder, {'out/Intermediates.noindex/XCBuildData/build.db-journal': 'db'})
+        self.removed_output(folder)
+
+    def test_closed_output_graph(self):
+        target = self.archived_output(prefix='worktrees-closed').parent / 'check'
+        target.mkdir()
+        graph = '{"nodes": {"1": "count = 0", "2": "count = 1"}, "edges": [["1", "2"]]}'
+        self.put_tree(target, {'run-states.json': graph, 'bad-graph.json': graph.replace(' = ', ' : '),
+                               'run-graph.json': graph})
+        for rel in ('run-states.json', 'bad-graph.json'):
+            self.assert_refused(self.entry(target / rel, 'model-graph'), 'REFUSED')
+        self.removed_output(target / 'run-graph.json', 'model-graph')
+
+    def test_closed_output_dot(self):
+        target = self.noindex_repo('sample') / '.build.noindex'
+        graph = ('strict digraph DiskGraph {\nnode [shape=box,style=rounded]\nnodesep=0.35;\n'
+                 'subgraph cluster_graph {\ncolor="white";\n1 [label="count = 0",style = filled]\n}\n}')
+        self.put_tree(target, {'run.dot': graph})
+        self.removed_output(target / 'run.dot', 'model-graph')
+
+    def test_closed_output_dependency(self):
+        folder = self.swiftpm_folder('sample', 'swiftbuild')
+        rel = self.PRODUCTS + '/OldToken.d'
+        for text in ('note', '/out/OldToken.o : /src/Other.swift\n', '/out/Other.o : /src/OldToken.swift\n',
+                     '/out/OldToken.o : /src/OldToken.swift\nnote'):
+            self.put_tree(folder, {rel: text})
+            self.assert_refused(self.entry(folder), 'secret')
+        (folder / rel).write_text('/out/OldToken.o : /src/OldToken.swift /sdk/Core.swiftmodule\n')
+        self.removed_output(folder)
+
+    def test_closed_output_dependency_twins(self):
+        folder = self.swiftpm_folder('sample', 'swiftbuild')
+        for rel in ('out/OldToken.d', self.PRODUCTS + '/OldSecret.d', self.PRODUCTS + '/OldToken.d'):
+            stem = Path(rel).stem
+            data = f'/out/{stem}.o : /src/{stem}.swift\n'
+            self.put_tree(folder, {rel: data if rel != self.PRODUCTS + '/OldToken.d' else 'note'})
+            self.assert_refused(self.entry(folder), 'secret')
+            (folder / rel).unlink()
+
     def test_noindex_mixed_parent_refuses_naming_evidence_and_models(self):
         self.swiftpm_folder('voicebar-release')
         self.noindex_evidence('rel2412-swipes')
@@ -6925,7 +7087,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             self.fixture_git('-C', repo, 'add', f'flow-bar/Tests/{source}')
         if products is None:
             products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
-        return self.put_tree(folder, dict.fromkeys(products, 'product'))
+        return self.put_tree(folder, {rel: ('/out/GlyphTokenTests.o : /src/GlyphTokenTests.swift\n'
+                                           if rel.endswith('/GlyphTokenTests.d') else 'product') for rel in products})
 
     def test_compiler_products_of_a_tracked_source_go(self):
         release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
