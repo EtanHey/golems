@@ -193,13 +193,13 @@ mkdir -p "$HOME/.config/myapp" &&
 Some vars are global (not project-specific):
 
 - `EDITOR`, `VISUAL`
-- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`
+- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`
 - `PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_ALL`
 
-These go to `_global/{service}/{key}`:
+The script keeps each full key under `_global/misc/`.
 ```bash
-# EDITOR=vim → skip (system var)
-# GIT_AUTHOR_EMAIL=me@example.com → _global/git/AUTHOR_EMAIL
+# EDITOR=vim → _global/misc/EDITOR
+# GIT_AUTHOR_EMAIL=me@example.com → _global/misc/GIT_AUTHOR_EMAIL
 ```
 
 ---

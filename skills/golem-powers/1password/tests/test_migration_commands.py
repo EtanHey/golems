@@ -209,3 +209,14 @@ def test_only_one_matching_pair_is_removed(world, literal, expected):
     result = run(["bash", str(SCRIPT), "settings"], tmp, env)
     assert result.returncode == 0
     assert [call[-1] for call in op_calls(env) if call[:2] == ["item", "create"]] == [f"password={expected}"]
+
+
+def test_global_examples_match_preview(world):
+    tmp, env = world
+    examples = re.findall(r"^# ((?:EDITOR|GIT_AUTHOR_EMAIL)=\S+) → (.+)$", WORKFLOW.read_text(), re.M)
+    assert len(examples) == 2
+    (tmp / "settings").write_text("\n".join(pair for pair, _ in examples))
+    result = run(["bash", str(SCRIPT), "settings", "--dry-run"], tmp, env)
+    assert result.returncode == 0
+    for _, title in examples:
+        assert f"op://Private/{title}/password" in result.stdout
