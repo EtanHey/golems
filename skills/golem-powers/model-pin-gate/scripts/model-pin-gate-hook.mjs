@@ -16,22 +16,31 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { checkDispatch } from "../src/dispatch-check.mjs";
 import { detectModelPin } from "../src/model-pin-gate.mjs";
+import { recentAssistantModel } from "../lib/transcript.mjs";
 
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024;
 const MAX_JSONL_LINES = 240;
 const PIN_CHECK_FAILED = "MODEL-PIN-GATE advisory: the model safety check could not run; allowing this action. Ask the lead to check the hook installation and transcript input.";
 const PIN_CHECK_FAILED_BLOCKED = "MODEL-PIN-GATE advisory: the model safety check could not run either, so this call's model was not checked. Ask the lead to check the hook installation and transcript input.";
+const SEAT_UNREAD = "MODEL-PIN-GATE advisory: the transcript could not be read, so the model safety check could not run its Fable-seat rules; the other rules ran and passed, allowing this action. Ask the lead to check the hook installation and transcript input.";
+const SEAT_UNREAD_BLOCKED = "MODEL-PIN-GATE advisory: the transcript could not be read, so the model safety check could not run its Fable-seat rules; the other rules ran. Ask the lead to check the hook installation and transcript input.";
 
 function emit(output) {
   process.stdout.write(JSON.stringify(output));
 }
+
+// Missing-pin rules name the fields to add and no model; the Fable rules keep their text.
+const PIN_FIELD_CODES = new Set(["MODELPIN_AGENT_UNPINNED", "MODELPIN_DELEGATE_UNPINNED", "MODELPIN_SPAWN_UNPINNED"]);
 
 function pinBlockReason(result) {
   const codes = result.violations.map((v) => v.code).join(", ");
   const details = result.violations
     .map((v) => `${v.code}: ${v.evidence}. Fix: ${v.action}.`)
     .join(" ");
+  if (result.violations.every((v) => PIN_FIELD_CODES.has(v.code))) {
+    return `MODEL-PIN-GATE caught ${codes}: every spawn names its model, and every T3 spawn also names its provider instance and effort. ${details}`;
+  }
   // Sources:
   // docs.local/sprint/2026-07-05-fleet-sprint-plan.md:322
   // docs.local/sprint/weave-2026-07-06-drift/sources/etan-dashboard-answers.md:5
@@ -115,12 +124,25 @@ function runDispatchCheck(parsed) {
   }
 }
 
+// A transcript that cannot be read, or whose events cannot be decoded, hides only the seat's
+// model. The advisory stays for the Fable-seat rules; the rules that do not need the seat still
+// run on the payload without its transcript.
 function runPinCheck(parsed) {
   try {
-    const payload = enrichPayload(parsed);
+    let payload;
+    let seatUnread = false;
+    try {
+      payload = enrichPayload(parsed);
+      recentAssistantModel(payload?.transcript);
+    } catch {
+      payload = { ...parsed, transcript: undefined };
+      seatUnread = true;
+    }
     if (payload == null) return {};
     const result = detectModelPin(payload, { threadId: process.env.T3CODE_THREAD_ID ?? "", cwd: process.cwd(), home: homedir() });
-    if (result.verdict === "FLAG") return { reason: pinBlockReason(result) };
+    const unread = seatUnread ? { failed: true, failedNote: SEAT_UNREAD_BLOCKED } : {};
+    if (result.verdict === "FLAG") return { reason: pinBlockReason(result), ...unread };
+    if (seatUnread) return { failed: true, message: SEAT_UNREAD, failedNote: SEAT_UNREAD_BLOCKED };
     if (result.verdict === "ADVISORY") return { message: pinAdvisory(result) };
     return {};
   } catch {
@@ -141,9 +163,10 @@ function main() {
     if (reasons.length) {
       // On a blocked call only the reason is documented to reach the agent, so
       // everything it needs goes there. systemMessage still reaches the user.
-      if (pin.failed) reasons.push(PIN_CHECK_FAILED_BLOCKED);
+      const failedNote = pin.failedNote ?? PIN_CHECK_FAILED_BLOCKED;
+      if (pin.failed) reasons.push(failedNote);
       if (note) reasons.push(note);
-      const message = pin.failed ? PIN_CHECK_FAILED_BLOCKED : pin.message;
+      const message = pin.failed ? failedNote : pin.message;
       return emit({ decision: "block", reason: reasons.join(" "), ...(message ? { systemMessage: message } : {}) });
     }
     const output = {};
