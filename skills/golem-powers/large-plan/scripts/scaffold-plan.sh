@@ -11,10 +11,11 @@ PLAN_DIR="${1:?Usage: scaffold-plan.sh <plan-dir> <plan-name> <phase-count>}"
 PLAN_NAME="${2:?Missing plan name}"
 PHASE_COUNT="${3:?Missing phase count}"
 
-if [ "$PHASE_COUNT" -lt 1 ] || [ "$PHASE_COUNT" -gt 50 ]; then
-  echo "Error: phase count must be between 1 and 50"
+if ! [[ "$PHASE_COUNT" =~ ^0*([1-9]|[1-4][0-9]|50)$ ]]; then
+  echo "Error: phase count must be between 1 and 50" >&2
   exit 1
 fi
+PHASE_COUNT="${BASH_REMATCH[1]}"
 
 # Check the entire plan before creating even the first file.
 check_destination() {

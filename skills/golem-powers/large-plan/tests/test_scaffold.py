@@ -33,3 +33,16 @@ def test_scaffold_leaves_dangling_destinations_alone(tmp_path):
     assert result.returncode != 0 and "plan destination already exists" in result.stderr
     assert link.is_symlink() and not link.exists()
     assert not (tmp_path / "phase-1").exists()
+
+
+@pytest.mark.parametrize("count", ["three", "0", "51", "3.5", "+1"])
+def test_invalid_phase_count_creates_nothing(tmp_path, count):
+    directory = tmp_path / "plan"
+    result = scaffold(directory, count)
+    assert result.returncode != 0 and "phase count" in result.stderr
+    assert not directory.exists()
+
+
+def test_padded_decimal_phase_count(tmp_path):
+    assert scaffold(tmp_path, "008").returncode == 0
+    assert len(list(tmp_path.glob("phase-*/findings.md"))) == 8
