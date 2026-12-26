@@ -146,6 +146,30 @@ node scripts/ratchet/table.mjs --rows <rows.json> --results <results.json> --hea
   `scripts/ratchet/table.mjs` at that SHA, or vendor that exact file with the SHA in a comment).
   It has no dependencies beyond node.
 
+## Rerunning the required check
+
+On a PR, `ratchet-head` and `ratchet-base` measure in parallel with read-only tokens.
+The base uses its own checkout, producer and rows. The required job `ratchet` reads the
+latest receipts and ruleset (`live-tier-freshness` and `ruleset-strict`), checks the two
+commit IDs and row membership, then posts the table and checks the Mac receipt.
+Only this job can write comments. A failed, skipped or cancelled measurement fails
+the decision unless the whole run was cancelled. Outside PRs the base job is skipped
+by design. Only a verified absence of the row file at the PR base allows bootstrap.
+
+After posting a receipt, open the workflow run, choose the **ratchet** job and re-run
+that job alone if both measurements succeeded. Or use the numeric job ID from the
+job URL with `gh run rerun --job JOB_ID`. To find it, run
+`gh run view RUN_ID --json jobs --jq '.jobs[] | [.name, .conclusion, .databaseId]'`.
+The Mac producer makes this choice automatically. Re-run all jobs if a measurement
+failed or an artifact expired.
+
+[GitHub retains outputs of jobs excluded from a rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Each measurement uploads under a name containing its own attempt number and returns
+the [immutable artifact ID](https://github.com/actions/upload-artifact/tree/v7.0.2#using-outputs).
+The final job [downloads by ID](https://github.com/actions/download-artifact/tree/v8.0.2#download-artifacts-by-id)
+into separate directories. A partial rerun therefore reuses the successful measurements.
+A full rerun produces new IDs. Missing IDs or files fail the check.
+
 ## Companion scripts (golems)
 
 The opt-in `.githooks/pre-push` checks packages (below), runs CI ratchet rows, then `scripts/ci/prepush-touched.sh` under one heavy-suite lease, forwarding the captured ref updates to the touched-suite runner on stdin; any failure blocks. It releases that lease before starting Mac rows. The Mac installer's existing private gate acquires the same queue itself; its refusal of nested leases remains enforced. It reads every pushed ref and uses `guarded-paths.sh origin/master <sha>` to select guarded pushes; their CI rows use the existing runner and table evaluator against `origin/master` and block on FAIL/MISSING or unruled loosening, with the row and reproduction command printed. `live-tier-freshness` is printed but informational locally (it measures master). On the M4 receipt host, a guarded branch with an open PR also runs `local-run.sh --pr <N> --head <sha>` before pushing: this measures the clean local branch tip, retains the current remote head for the real lease probe, refuses posting if that PR head or candidate checkout changes during measurement, and posts the pending head's Mac table before CI starts. Other hosts, missing tools and branches without an open PR print the M4 receipt command and continue; the first PR still needs a manual Mac receipt. `GOLEMS_PREPUSH_RATCHET=0` skips only Mac rows, prints a warning, and records the bypass in the existing `~/.claude/logs/tmp-block-ledger.jsonl` hook ledger (`TMP_BLOCK_LEDGER` override); an unwritable ledger blocks the bypass. CI rows have no new bypass.
@@ -155,7 +179,8 @@ The opt-in `.githooks/pre-push` checks packages (below), runs CI ratchet rows, t
 GitHub runs the full suites once the PR is ready. Run `bun run test` to check all packages by hand. The touched runner selects changed Bun package tests and tests in the same package with a matching source path (including `__tests__`), relative import or literal file path. Workspace imports follow exact and wildcard package exports across packages and one re-export from a bare entry point. Unresolved exports keep the importing test in scope for that package. Unmatched package sources print a warning. Changed package Python tests and those naming a changed file in the same package run with pytest. In addition to workflow suites, it selects up to ten more tracked test files naming changed scripts per push, in Git path order. It prints the count and leaves excess matches to GitHub. Changed tests and package source matches do not consume that allowance. The usual scheduling budget still applies.
 
 - `scripts/ratchet/run-rows.mjs --rows <file> --head <sha> --out <results.json> [--runner <name>]
-  [--cwd <dir>]`: the generic producer. It runs each selected row's `command` (bash). A `pass` row
+  [--cwd <dir>] [--only id,id | --exclude id,id]`: the generic producer. Unknown IDs for
+  the selected runner are errors. It runs each selected row's `command` (bash). A `pass` row
   is true only on exit 0. A numeric row must exit 0 and print its number on the last stdout line,
   or it is left out (MISSING).
 - **Python rows** (`scripts/ratchet/python-env.mjs`): a row whose command names `python3`,
@@ -193,7 +218,7 @@ GitHub runs the full suites once the PR is ready. Run `bun run test` to check al
   `pull_request_target`. It already executes code the PR controls: every row command and every
   test it runs. So the PR also controls what CI installs, and the setup-python inputs
   (`.python-version`, `requirements.txt`) are part of that trust boundary, not outside it. The
-  job's token can read contents and write PR and issue comments, nothing more. Hashes are **not**
+  measuring jobs have read-only tokens. Only the final job can write PR and issue comments. Hashes are **not**
   used: `requirements.txt` pins the two direct packages to exact versions, and their transitive
   dependencies resolve from PyPI at install time, unpinned and unhashed. Hash-pinning would not
   move the boundary, because a PR that can edit the pins can edit the hashes and the commands
