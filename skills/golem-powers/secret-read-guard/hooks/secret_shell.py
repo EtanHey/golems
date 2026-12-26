@@ -1567,9 +1567,10 @@ def _only_reads(ctx, body, depth=0, flow=False):
             continue
         cmd = os.path.basename(str(words[0]))
         if cmd not in _CONTENT_READERS and cmd[1:] in _CONTENT_READERS and cmd[:1] in "gnm":
-            cmd = cmd[1:]  # gsed, gawk, nawk, mawk
+            cmd = cmd[1:]  # gsed and other prefixed readers
         program, operands = None, []
-        if cmd == "awk":
+        if cmd in AWK_FAMILY:
+            cmd = "awk"
             program, at = _awk_program([str(w) for w in words])
             if program is None or not _awk_only_prints(program):
                 return False

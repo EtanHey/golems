@@ -178,6 +178,24 @@ def test_more_paths_built_from_an_allowed_file_are_refused(results, command, tar
     assert "stay readable by their exact paths" in why(proc)
 
 
+@HOSTS
+@FILES
+@pytest.mark.parametrize("reader", ["awk", "gawk", "nawk", "mawk"])
+def test_awk_family_first_line_only(results, target, codex, reader):
+    command = f"test -n \"$({reader} 'NR==1 {{print $1}}' {target})\""
+    proc = bash(results, command, codex=codex)
+    assert proc.returncode == 0 and verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@HOSTS
+@FILES
+@pytest.mark.parametrize("reader", ["awk", "gawk", "nawk", "mawk"])
+def test_awk_family_still_checks_programs(results, target, codex, reader):
+    for program in ("'{print FILENAME}'", "-f {repo}/p.awk", "'{print > \"/dev/stdout\"}'"):
+        proc = bash(results, f'test -n "$({reader} {program} {target})"', codex=codex)
+        assert verdict(proc) == "deny" and "agent session folder" in why(proc)
+
+
 # Ordinary reads: a substitution that only reads the file (its quoted program
 # may hold `|`, `>`, `;`), inline code whose strings or comments hold the
 # letter of a name, printing the name, `Path(...)` in a name, and a variable
