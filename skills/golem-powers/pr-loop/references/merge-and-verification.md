@@ -94,6 +94,10 @@ OSV, Bandit, Socket, Aikido, Veracode, Checkov, OWASP Dependency-Check and
 others), any word containing "vuln", and the whole words SAST, DAST, SCA,
 secret(s), security, audit and CVE.
 
+In `EtanHey/brainlayer`, preflight can accept a skipped Swift analysis and a neutral GitHub CodeQL check reporting only the missing Swift configuration with zero annotations.
+The base workflow must match the approved filter, and the complete change list, including old names, must touch none of its paths.
+Every other security check must succeed, and the latest completed push or scheduled CodeQL run on main must have passed with Swift within eight days.
+
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
 A PR that adds or changes a Codex hook definition needs the owner's `/hooks` approval in plain `codex` on each Mac after install; an agent never approves a hook. Ask the owner first and merge only while the owner is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
