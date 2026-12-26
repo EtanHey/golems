@@ -9,12 +9,12 @@
 // still the reviewer's judgement.
 //
 // Usage (exit 0 = pass or not a UI diff, 1 = UI diff missing the section, 2 = bad input):
-//   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files, Swift sources through gh
+//   ui-skills-check.mjs --repo owner/repo --pr N [--head SHA]   # reads body, files and needed contents through gh
 //   ui-skills-check.mjs --base REF --head REF --body-file FILE   # local git diff (run in the repo)
 //   ui-skills-check.mjs --json-stdin       # {"body": "...", "files": [...], "contents": {"path": "source" | ["head", "base"]}}
 //   ui-skills-check.mjs --json-stdin --preflight  # exit 3 requests comments for a possible exception
 //   --ci defers eligible confirmations to merge, never valid with --preflight
-//   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"]}]
+//   ui-skills-check.mjs --needs-content    # {"files": [...], "rows": [...]} -> [{"path", "sides": ["head"|"base"], "optional"?: true}]
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -82,10 +82,18 @@ const manifest = path => path.endsWith('/package.json');
 function dataPath(file) {
   const name = file.split('/').at(-1).toLowerCase();
   return file.endsWith('.json') && name !== 'package.json' && !STYLE_CONFIG.test(name)
-    && !/(?:theme|tokens|style|colors|palette)/i.test(file);
+    && !/(?:theme|tokens|style|colou?r|palette|typography|spacing|font)/i.test(file)
+    && !/^(?:components|app)\.json$/.test(name) && !/(?:^|\/)pages\//i.test(file);
 }
-export const needsContent = files => files.filter(file => classifyPath(file) === 'source'
-  || ((manifest(file) || dataPath(file)) && isUiPath(file)));
+
+// Swift can only be classified by reading it. JSON is useful only if the known
+// UI paths can all take the same exception, before checking their contents.
+export function needsContent(files) {
+  const ui = files.filter(isUiPath);
+  const canUseJson = ui.every(file => manifest(file) || dataPath(file)) || backgroundFiles(ui, () => true);
+  return files.filter(file => classifyPath(file) === 'source'
+    || (canUseJson && isUiPath(file) && (manifest(file) || dataPath(file))));
+}
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -166,7 +174,8 @@ const versionFields = new Set(['dependencies', 'devDependencies', 'optionalDepen
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 // Version ranges only. A URL, local path or replacement package changes the source.
 const version = /^(?:[~^]|[<>]=?|=)?\s*v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
-const isVersion = value => typeof value === 'string' && value.trim().split(/\s*\|\|\s*|\s+-\s+|\s+(?=[<>])/).every(part => version.test(part));
+const isVersion = value => typeof value === 'string' && value.trim().split(/\s*\|\|\s*|\s+-\s+|\s+(?=[<>])/)
+  .every(part => /\d/.test(part) && version.test(part));
 
 function jsonPair(sides) {
   if (!Array.isArray(sides) || sides.length !== 2 || sides.some(side => typeof side !== 'string')) return;
@@ -189,8 +198,8 @@ function versionsOnly(sides) {
   return !isDeepStrictEqual(head, base) && compare(head, base);
 }
 
-function backgroundFiles(files, contents) {
-  const packages = new Set(files.filter(file => manifest(file) && versionsOnly(contents[file])));
+function backgroundFiles(files, validManifest) {
+  const packages = new Set(files.filter(file => manifest(file) && validManifest(file)));
   return files.every(file => {
     if (classifyPath(file) === 'source' || packages.has(file)) return true;
     // Only changed files are available. The reviewer checks for site imports.
@@ -240,6 +249,13 @@ export function sourceSides(status, isCurrentName) {
   if (status === 'added' || status === 'renamed' || status === 'copied') return ['head'];
   if (status === 'removed') return ['base'];
   return ['head', 'base']; // modified, changed, unchanged or unknown: both, never fewer
+}
+
+function contentRequests(files, status) {
+  return needsContent(files).map(path => {
+    const sides = sourceSides(status?.get(path), status?.has(path) ?? true);
+    return classifyPath(path) === 'source' ? { path, sides } : { path, sides, optional: true };
+  });
 }
 
 // The whole decision: { ok, ui, uiFiles, problems }. A .swift file the path rules cannot decide
@@ -298,17 +314,18 @@ function readFromPr(repo, pr, head) {
   const files = [...new Set([...current, ...rows.map(row => row.previous_filename).filter(Boolean)])];
   const refs = { head: view.headRefOid, base: view.baseRefOid };
   const contents = {};
-  for (const path of needsContent(files)) {
-    // The base side is read at the PR's base tip; a modified file missing there fails closed.
-    contents[path] = sourceSides(status.get(path), current.has(path)).map(side => {
-      let blob;
+  for (const { path, sides, optional } of contentRequests(files, status)) {
+    contents[path] = sides.map(side => {
       try {
-        blob = JSON.parse(run('gh', ['api', `repos/${repo}/contents/${encodePath(path)}?ref=${refs[side]}`]));
+        const blob = JSON.parse(run('gh', ['api', `repos/${repo}/contents/${encodePath(path)}?ref=${refs[side]}`]));
+        if (blob?.encoding !== 'base64' || typeof blob.content !== 'string' || (blob.type && blob.type !== 'file')) {
+          throw Error('expected base64 file content');
+        }
+        return Buffer.from(blob.content, 'base64').toString('utf8');
       } catch (error) {
+        if (optional) return null;
         throw Error(`no readable ${side} source for ${path} (${error.message})`);
       }
-      if (blob?.encoding !== 'base64' || typeof blob.content !== 'string') throw Error(`no readable ${side} source for ${path}`);
-      return Buffer.from(blob.content, 'base64').toString('utf8');
     });
   }
   return { body: view.body ?? '', files, contents };
@@ -359,8 +376,7 @@ function main(argv) {
     if (!Array.isArray(files) || files.some(file => typeof file !== 'string')) throw Error('files must be an array of paths');
     if (rows != null && (!Array.isArray(rows) || rows.some(row => typeof row?.filename !== 'string'))) throw Error('rows must be file rows');
     const status = rows ? new Map(rows.map(row => [row.filename, row.status])) : null;
-    console.log(JSON.stringify(needsContent(files).map(path =>
-      ({ path, sides: sourceSides(status ? status.get(path) : undefined, status ? status.has(path) : true) }))));
+    console.log(JSON.stringify(contentRequests(files, status)));
     return 0;
   }
   let input;
@@ -378,11 +394,13 @@ function main(argv) {
   const { code, out, err } = report(decision);
   const dataOnly = decision.uiFiles.some(dataPath) && decision.uiFiles.every(file => manifest(file)
     ? versionsOnly(input.contents[file]) : dataPath(file) && jsonPair(input.contents[file]));
-  const eligible = dataOnly || (decision.ui && backgroundFiles(decision.uiFiles, input.contents));
+  const eligible = dataOnly || (decision.ui && backgroundFiles(decision.uiFiles, file => versionsOnly(input.contents[file])));
   const heading = dataOnly ? 'Data change only' : 'No visible change';
   const prefix = heading.replaceAll(' ', '-') + ':';
   const implementer = eligible && exceptionImplementer(input.body, decision.uiFiles, heading);
-  const hint = `Name every file and explain why under ## ${heading}, then get the other vendor’s comment: ${prefix} confirmed head=<40 hex> reviewer=<vendor>/<model>.`;
+  const hint = `Name every UI file and explain why in at least six words under ## ${heading}. ` +
+    (dataOnly ? 'Keep the pictures. ' : '') +
+    `Include a Loop-record and get the other vendor’s comment: ${prefix} confirmed head=<40 hex> reviewer=<vendor>/<model>.`;
   if (opts.ci && !decision.ok && implementer) {
     console.log(`UI skills: ${heading} pending the reviewer's confirmation, checked at merge`);
     return 0;

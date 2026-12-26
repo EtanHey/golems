@@ -58,7 +58,8 @@ test('only changed version strings on both sides qualify', () => {
   for (const sides of [undefined, versions.slice(1), [...versions, versions[0]], [versions[0], versions[0]],
     [versions[0], null], [versions[0], 'invalid'], ...[
       { dependencies: {} }, { dependencies: { other: '2' } }, { dependencies: { tool: 2 } },
-      { dependencies: { tool: '' } }, { dependencies: { tool: '2' }, name: 'new' },
+      ...['', '*', 'x', '1 || X', '2 - *', '>=1 <x'].map(tool => ({ dependencies: { tool } })),
+      { dependencies: { tool: '2' }, name: 'new' },
       { dependencies: { tool: 'file:../tool' } }, { dependencies: { tool: '2', extra: '1' } },
     ].map(value => [JSON.stringify(value), versions[1]]),
     ...['scripts', 'config', 'dependencies'].map(field => ['1', '2'].map(value =>
@@ -80,8 +81,20 @@ test('a script needs its own changed manifest and an allowed path', () => {
   }
 });
 
+test('JSON reads require a possible exception for the whole UI diff', async () => {
+  const { needsContent } = await import(CHECKER);
+  const data = 'site/data/catalog.json';
+  const script = 'site/scripts/check.js';
+  assert.deepEqual(needsContent([pkg, script, 'README.md']), [pkg]);
+  assert.deepEqual(needsContent([data, pkg, 'site/package-lock.json']), [data, pkg]);
+  assert.deepEqual(needsContent([pkg, data, script]), []);
+  assert.deepEqual(needsContent([pkg, 'app/scripts/check.js']), []);
+  assert.deepEqual(needsContent([pkg, data, ...UI, app]), [app]);
+});
+
 test('CI defers data review only for existing JSON data and eligible versions', () => {
-  for (const name of ['catalog', 'theme', 'Tokens/index', 'style', 'colors', 'palette', 'postcss.config']) {
+  for (const name of ['catalog', 'theme', 'Tokens/index', 'style', 'colors', 'palette', 'postcss.config',
+    'color', 'colour', 'typography', 'spacing', 'font', 'fonts', 'components', 'app', 'pages/home']) {
     const file = 'app/' + name + '.json';
     const input = dependency([pkg, file]);
     input.body = input.body.replace('No visible change', 'Data change only');
@@ -423,7 +436,7 @@ if (args[0] === 'pr') {
 `);
     chmodSync(join(dir, 'gh'), 0o755);
     return spawnSync(process.execPath, [CHECKER, '--repo', 'owner/repo', '--pr', '1', '--head', 'a'.repeat(40)],
-      { env: { ...process.env, PATH: dir + delimiter + process.env.PATH }, encoding: 'utf8' });
+      { env: { PATH: dir + delimiter + process.env.PATH }, encoding: 'utf8' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -443,6 +456,19 @@ test('review r1 P2-4: PR mode counts current names only, needs a valid count, fa
   }
   const complete = prMode({ view: { ...view, changedFiles: 3 }, rows: rows.slice(0, 3), sources: {} });
   assert.equal(complete.status, 0, complete.stderr);
+});
+
+test('PR mode accepts full design notes when a JSON side cannot be read', () => {
+  const view = { headRefOid: head, baseRefOid: 'b'.repeat(40), body: BOTH, changedFiles: 1 };
+  for (const filename of [pkg, 'site/data/catalog.json']) {
+    const rows = [{ filename, status: 'modified' }];
+    const sources = { [filename]: { [head]: '[]' } };
+    const result = prMode({ view, rows, sources });
+    assert.equal(result.status, 0, result.stderr);
+    const missing = prMode({ view: { ...view, body: '' }, rows, sources });
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.doesNotMatch(missing.stderr, /confirmed head=/);
+  }
 });
 
 test('PR mode reads an undecided Swift file at head, a deleted one at base', () => {

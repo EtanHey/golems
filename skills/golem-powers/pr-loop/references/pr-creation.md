@@ -338,6 +338,9 @@ shows where each one shaped a choice. Golems CI and `merge-preflight` check this
 When nothing on screen changes, this section can replace design skills and pictures if every UI file
 counts solely by Swift source, changes only package versions in `package.json`, or is a sibling
 `scripts/` file (.mjs, .cjs, .js, .ts, .sh, .py) beside such a manifest in this PR.
+Keep the same keys in `dependencies`, `devDependencies`, `optionalDependencies`,
+`peerDependencies`, `overrides` or `resolutions`. Only version strings may change.
+Each part of a range on both sides must include a digit, so a bare wildcard does not count.
 The reviewer must verify that nothing outside `scripts/` loads the script. Name each file
 (full path for duplicate names) and explain why in a sentence of at least six words.
 Any other UI file such as `SettingsView.swift` or `.tsx` keeps the usual requirements.
@@ -355,9 +358,14 @@ the diff. Merge checks the current head. Every push needs a fresh confirmation.
 No-visible-change: confirmed head=<40 hex> reviewer=<vendor>/<model>
 ```
 
-For visible edits to existing JSON data in UI folders (no styles or tokens), optionally alongside
-version-only package updates, keep the pictures and use the same rules with `## Data change only`
-and `Data-change-only: confirmed head=<40 hex> reviewer=<vendor>/<model>` instead of design skills.
+For visible edits to existing JSON data in UI folders, optionally alongside version-only package
+updates, keep the pictures and use the same rules with `## Data change only` and
+`Data-change-only: confirmed head=<40 hex> reviewer=<vendor>/<model>` instead of design skills.
+The checker excludes paths containing theme, tokens, style, color, colour, palette, typography,
+spacing or font, files under `pages/`, and files named `components.json`, `app.json`,
+`tailwind.config.json` or `postcss.config.json`. Reviewers still check that the edit is data only.
+Both exceptions require readable, valid JSON on both sides of each relevant manifest or data file.
+If either side is unavailable, use the usual design skills and pictures.
 
 For other visible changes use the usual section below.
 

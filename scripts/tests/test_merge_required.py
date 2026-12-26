@@ -867,12 +867,16 @@ class UiSkillsGateTests(unittest.TestCase):
         fetched = []
 
         def gh_json(argv, *a, **kw):
-            if argv[0] == 'api':  # contents API for a Swift source the path rules cannot decide
+            if argv[0] == 'api':  # contents API for Swift or JSON
                 fetched.append(argv[1])
                 path, ref = argv[1].split('/contents/')[1].split('?ref=')
                 source = (sources or {}).get(path)
                 if isinstance(source, dict):  # {ref: text}: a different source on each side
                     source = source.get(ref)
+                if isinstance(source, Exception):
+                    raise source
+                if isinstance(source, dict):
+                    return source
                 if source is None:
                     return dict(message='Not Found')
                 return dict(encoding='base64', content=base64.b64encode(source.encode()).decode())
@@ -900,6 +904,48 @@ class UiSkillsGateTests(unittest.TestCase):
             rc = preflight('owner/repo', 1, head)
         self.fetched = fetched
         return rc, out.getvalue()
+
+    def test_unreadable_json_keeps_full_design_proof_available(self):
+        body = self.BOTH + self.proof()
+        for path in ['site/data/catalog.json', 'site/package.json']:
+            for response in [dict(encoding='none', content=''), dict(type='symlink'), OSError('read failed')]:
+                with self.subTest(path=path, response=response):
+                    sources = {path: {'a' * 40: '[]', 'b' * 40: response}}
+                    rc, out = self.gate(body, [path], sources=sources)
+                    self.assertEqual(rc, 0, out)
+                    self.assertEqual(len(self.fetched), 2)
+                    self.assertIn('OK UI visual proof', out)
+
+    def test_panel_skips_json_fetches_but_still_requires_swift(self):
+        body = self.BOTH + self.proof()
+        files = ['site/data/catalog.json', 'site/package.json', self.PANEL]
+        rc, out = self.gate(body, files)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.fetched, [])
+        rc, out = self.gate(body, files + [self.RETENTION], sources={self.RETENTION: {'a' * 40: self.SWIFTUI}})
+        self.assertEqual(rc, 1, out)
+        self.assertIn('could not read the base source of', out)
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{self.RETENTION}?ref={ref * 40}' for ref in 'ab'])
+
+    def test_data_change_requires_two_readable_json_sides(self):
+        path = 'site/data/catalog.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## Data change only\nThe generated list in site/data/catalog.json changes its labels today.' + self.proof())
+        comment = dict(body='Data-change-only: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        for status, base in [('modified', '[]'), ('modified', None), ('modified', 'invalid'), ('added', None), ('removed', '[]')]:
+            with self.subTest(status=status, base=base):
+                rows = [dict(filename=path, status=status, additions=0, deletions=0)]
+                sources = {path: {'a' * 40: '[1]', 'b' * 40: base}}
+                rc, out = self.gate(body, [path], sources=sources, rows=rows, comments=[comment])
+                if status == 'modified' and base == '[]':
+                    self.assertEqual(rc, 0, out)
+                    self.assertIn('OK Data change only', out)
+                    continue
+                self.assertEqual(rc, 1, out)
+                self.assertIn('UI skills missing', out)
+                self.assertNotIn('Data-change-only: confirmed', out)
+                self.assertEqual(self.comment_reads, 0)
 
     def test_data_change_keeps_pictures_and_confirmation(self):
         path, pkg = 'app/lib/catalog.json', 'site/package.json'
