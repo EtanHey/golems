@@ -41,7 +41,7 @@ export interface PipelineStep {
   pipelineId: string;
   /** Why this pipeline was chosen */
   reason: string;
-  /** Input to this step (for multi-pipeline, may reference previous step output) */
+  /** Input to this step (for multi-pipeline, use "$previous" for the last output) */
   input: string;
   /** Expected output format */
   outputFormat: OutputFormat;
@@ -77,7 +77,7 @@ Rules:
 5. If the idea involves AI-generated imagery, prefer "comfyui".
 6. If the idea involves animation, code demos, or video, prefer "remotion".
 7. Use a single step for simple requests.
-8. For multi-pipeline: e.g., generate background with comfyui → animate with remotion.
+8. For a dependent remotion step, set input to "$previous" and place "$previous" as the entire value of the target property in params.inputProps. For example, a ProductHero title-card scene can use background: {"type":"image","value":"$previous"} after comfyui. Leave independent steps literal.
 
 Respond with JSON only (no markdown, no explanation outside JSON):
 {
