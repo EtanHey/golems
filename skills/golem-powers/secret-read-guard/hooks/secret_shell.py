@@ -48,7 +48,8 @@ REASON_SIZE = ("the command is over the 32 KiB policy limit, so it can't be chec
 REASON_LINK = Refusal("it links or moves a secret file, which would let a later read skip this check ({path})")
 REASON_ALIAS = Refusal("it reads {path}, which this same command links or copies from a file it can't vouch for")
 REASON_PRIVATE = Refusal("it reaches into {folder}, an agent session folder. Past sessions' logs are off limits to "
-                         "agents, file names included ({what}). Your own transcript stays readable by its exact path; "
+                         "agents, file names included ({what}). Your own transcript and your own saved "
+                         "command output stay readable by their exact paths; "
                          "for past sessions, ask BrainLayer or a brain-worker sub-agent")
 REASON_PRIVATE_SEARCH = Refusal("it searches {path}, which holds the agent session folder {folder}. Past sessions' "
                                 "logs are off limits to agents; search a narrower folder, or ask BrainLayer or a "
@@ -338,6 +339,14 @@ class Context:
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
         self.ifs_changed = False
+        # Placeholder -> body tokens of each unquoted $(...) this command collapsed.
+        self.sub_texts = {}
+        # Variable -> the process substitution body tokens that fed it to
+        # read, mapfile or readarray.
+        self.fed = {}
+        # Per top-level segment: the values of variables whose every assignment
+        # is a plain one in straight-line order; None outside that.
+        self.flow = None
 
 
 def _brace_expand(word, limit=64):
@@ -1065,25 +1074,589 @@ def _private_find_reason(ctx, cmd, args, cwds):
 
 
 _PATH_EDGE = "\\s'\"`()=,;\\[\\]{}"
+_QUOTED_LITERAL = re.compile(r"(['\"`])([^'\"`\n]+)\1")
+
+
+def _is_allowed_path(ctx, token):
+    """The own transcript or the own saved command output, by any spelling."""
+    s = ctx.secrets
+    path = ctx.home + token[1:] if token.startswith("~/") else token
+    return os.path.isabs(path) and (s.is_own_transcript(path) or s.is_own_result(path))
+
+
+def _allowed_spans(ctx, text):
+    """(start, end) of each whole spelling of an allowed file in the text:
+    the exact path, or an absolute or `~/` path that normalizes to it (a `..`
+    segment, a link), as Read and cat resolve it. `OWN/../OTHER` or `OWN.bak`
+    is no spelling of it."""
+    s = ctx.secrets
+    if not s.private_allow:
+        return []
+    spans = set()
+    for spelling in s.private_allow_text:
+        for m in re.finditer(f"(?<![^{_PATH_EDGE}])" + re.escape(spelling) + f"(?![^{_PATH_EDGE}])", text):
+            spans.add((m.start(), m.end()))
+    for m in re.finditer(f"[^{_PATH_EDGE}]+", text):
+        if _is_allowed_path(ctx, m.group(0)):
+            spans.add((m.start(), m.end()))
+    # A name that holds a space: the whole quoted literal, or the whole text
+    # (a shell word, its quotes already gone), is one name.
+    for m in _QUOTED_LITERAL.finditer(text):
+        if " " in m.group(2) and _is_allowed_path(ctx, m.group(2)):
+            spans.add((m.start(2), m.end(2)))
+    whole = text.strip()
+    if " " in whole and "\n" not in whole and _is_allowed_path(ctx, whole):
+        start = len(text) - len(text.lstrip())
+        spans.add((start, start + len(whole)))
+    return sorted(spans)
+
+
+# Calls that open the file named by their first argument and read it. `Path`
+# reads only when `.read_text()`, `.read_bytes()` or `.open()` follows.
+_OPENER_BEFORE = re.compile(r"(?:\b(?:open|readFileSync|readFile|createReadStream|fopen|file_get_contents|slurp)"
+                            r"|\bFile\.read|\bIO\.read)\s*\(\s*$")
+_PATH_BEFORE = re.compile(r"\bPath\s*\(\s*$")
+_PATH_AFTER = re.compile(r"\s*\)\s*\.\s*(?:read_text|read_bytes|open)\s*\(")
+# `p = '...'` as a statement of its own (not a keyword argument); the code
+# text may start with the interpreter's option (`-c p='...'`).
+_ASSIGNED_BEFORE = re.compile(r"(?:^(?:-\w+\s+)*|[;\n{])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*$")
+_PATH_ASSIGNED_BEFORE = re.compile(r"(?:^(?:-\w+\s+)*|[;\n{])\s*([A-Za-z_]\w*)\s*=\s*(?:pathlib\s*\.\s*)?Path\s*\(\s*$")
+# `p = '...' + x` assigns more than the literal; a trailing comment does not.
+_STATEMENT_END = re.compile(r"[ \t]*(?:#[^\n]*|//[^\n]*)?(?:$|[;\n}])")
+_PRINTED_BEFORE = re.compile(r"(?<![\w$.])(?:print|console\s*\.\s*log)\s*\(\s*$")
+_PATH_READ_AFTER = re.compile(r"\s*\.\s*(?:read_text|read_bytes|open)\s*\(")
+# The names an allowed read goes through. Code that binds one of them itself
+# (`open = ...`, `def open`, `as open`, a parameter) may make any of them list
+# a folder, so no literal in it counts as a read.
+_READ_NAMES = frozenset(("open", "readFileSync", "readFile", "createReadStream", "fopen", "file_get_contents",
+                         "slurp", "File", "IO", "read", "Path", "print", "console", "log", "read_text",
+                         "read_bytes"))
+# Words that run text as code or reach a variable by its name as text.
+_DYNAMIC_CODE = re.compile(r"\b(?:exec|eval|compile|execfile|runpy|import_module|__import__|globals|locals|vars|"
+                           r"getattr|Function|runInThisContext|runInNewContext|runInContext|setTimeout|setInterval)\b")
+
+
+def _call_tail(text, end):
+    """The text after the call whose argument list holds text[end - 1], or ''
+    when its closing parenthesis can't be found."""
+    depth, i, n = 0, end, len(text)
+    while i < n:
+        c = text[i]
+        if c in "'\"`":
+            close = text.find(c, i + 1)
+            if close < 0:
+                return ""
+            i = close
+        elif c in "([{":
+            depth += 1
+        elif c in ")]}":
+            if depth == 0:
+                return text[i + 1:]
+            depth -= 1
+        i += 1
+    return ""
+
+
+def _opened_at(text, start, end):
+    """Is text[start:end] the whole first argument of an opening call? Not
+    when the call's own `.name` or `.path` (the path again) follows it."""
+    before, after = text[:start], text[end:]
+    if _OPENER_BEFORE.search(before):
+        return (re.match(r"\s*[),]", after) is not None
+                and not re.match(r"\s*\.\s*(?:name|path)\b", _call_tail(text, end)))
+    return bool(_PATH_BEFORE.search(before) and _PATH_AFTER.match(after))
+
+
+def _py_view(text):
+    """([(start, end)] of each name, [(start, end, prefix)] of each string) of
+    Python code, or None when the tokenizer can't read it."""
+    import io
+    import tokenize
+    starts, names, strings = [0], [], []
+    for line in io.StringIO(text):
+        starts.append(starts[-1] + len(line))
+    try:
+        for tok in tokenize.generate_tokens(io.StringIO(text).readline):
+            a = starts[tok.start[0] - 1] + tok.start[1]
+            b = starts[tok.end[0] - 1] + tok.end[1]
+            if tok.type == tokenize.NAME:
+                names.append((a, b))
+            elif tok.type == tokenize.STRING:
+                strings.append((a, b, re.match(r"[A-Za-z]*", tok.string).group(0)))
+            elif tok.type == tokenize.ERRORTOKEN and tok.string.strip():
+                return None
+    except (tokenize.TokenError, SyntaxError, IndexError):
+        return None
+    return names, strings
+
+
+def _js_view(text):
+    """The same for JavaScript: strings, template literals (their `${...}`
+    is code) and comments. Any other `/` (a regex or a division) can't be told
+    apart with certainty here: None."""
+    names, strings, stack, i, n = [], [], [0], 0, len(text)
+    while i < n:
+        if stack[-1] is None:  # inside a template literal's text
+            start = i
+            while i < n and text[i] != "`" and not text.startswith("${", i):
+                i += 2 if text[i] == "\\" else 1
+            if i >= n:
+                return None
+            strings.append((start, i, ""))
+            if text[i] == "`":
+                stack.pop()
+                i += 1
+            else:
+                stack.append(0)
+                i += 2
+            continue
+        c = text[i]
+        if text.startswith("//", i):
+            i = text.find("\n", i)
+            i = n if i < 0 else i
+        elif text.startswith("/*", i):
+            close = text.find("*/", i + 2)
+            if close < 0:
+                return None
+            i = close + 2
+        elif c == "/":
+            return None
+        elif c in "'\"":
+            j = i + 1
+            while j < n and text[j] != c and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            if j >= n or text[j] != c:
+                return None
+            strings.append((i, j + 1, ""))
+            i = j + 1
+        elif c == "`":
+            stack.append(None)
+            i += 1
+        elif c == "{":
+            stack[-1] += 1
+            i += 1
+        elif c == "}":
+            if stack[-1] == 0 and len(stack) > 1:
+                stack.pop()  # the end of a template's `${...}`
+            elif stack[-1] > 0:
+                stack[-1] -= 1
+            i += 1
+        elif re.match(r"[A-Za-z_$]", c):
+            m = re.compile(r"[\w$]+").match(text, i)
+            names.append((i, m.end()))
+            i = m.end()
+        else:
+            i += 1
+    return (names, strings) if len(stack) == 1 else None
+
+
+def _code_view(text):
+    lang = os.path.basename(str(getattr(text, "lang", "") or ""))
+    if _entry_family(lang) == "python":
+        return _py_view(str(text))
+    if JS_RUNNERS.fullmatch(lang):
+        return _js_view(str(text))
+    return None
+
+
+def _binds_read_name(text, view):
+    """Does the code bind one of the read names itself? Importing the real
+    one (`from pathlib import Path`, `const {readFileSync} = require('fs')`) is
+    not binding it."""
+    spans = view[0] if view else [(m.start(), m.end()) for m in re.finditer(r"[A-Za-z_$][\w$]*", text)]
+    for a, b in spans:
+        if text[a:b] not in _READ_NAMES:
+            continue
+        before, after = text[:a], text[b:]
+        if re.match(r"\s*(?:=(?!=)|:=)", after) or re.search(
+                r"\b(?:def|function|class|as|let|const|var|lambda)\s+$", before):
+            return True
+        if re.match(r"\s*\(", after) or before.rstrip().endswith("."):
+            continue  # a call, or another object's member
+        if re.search(r"[:*]\s*$", before):
+            return True  # `{readdirSync: readFileSync}`, `*open`
+        if re.match(r"\s*[,)}:]", after):
+            statement = re.split(r"[;\n]", before)[-1]
+            if not re.match(r"\s*(?:-\w+\s+)*(?:from\s+[\w.]+\s+import\b|import\b|(?:const|let|var)\s*\{)", statement):
+                return True
+    return False
+
+
+def _read_use(text, start, end, view=None):
+    """Is the literal text[start:end] used only as the whole path of a read:
+    straight in an opening call, or through a name it is assigned to (or
+    `Path(...)` of it) as a statement, every other use of which is such a
+    call, `.read_text()`, `.read_bytes()`, `.open()` or printing the name (a
+    second assignment is another use)? Anything else (a parent, a join, a
+    replace, a slice, a format, a listing) is no read of that file. With a
+    view, a name in a string or a comment is no use of it, unless the code can
+    run text or reach a name by its text."""
+    quote = text[start - 1:start]
+    if quote in ("'", '"', "`") and text[end:end + 1] == quote:
+        head = re.sub(r"[rRbBuU]{1,2}$", "", text[:start - 1])  # r'...' / b'...' prefixes
+        end += 1
+    else:
+        head = text[:start]
+    if _opened_at(text, len(head), end):
+        return True
+    assigned = _ASSIGNED_BEFORE.search(head)
+    if not assigned:
+        assigned, close = _PATH_ASSIGNED_BEFORE.search(head), re.match(r"\s*\)", text[end:])
+        if not assigned or not close:
+            return False
+        end += close.end()
+    if not _STATEMENT_END.match(text[end:]):
+        return False
+    name = assigned.group(1)
+    if view:
+        uses = [(a, b) for a, b in view[0] if text[a:b] == name]
+        word = re.compile(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])")
+        # Before Python 3.12 an f-string is one string token, its `{...}` code included.
+        if any(word.search(text[a:b]) and ("f" in pre.lower() or _DYNAMIC_CODE.search(text))
+               for a, b, pre in view[1]):
+            return False
+    else:
+        uses = [m.span() for m in re.finditer(r"(?<![\w$.])" + re.escape(name) + r"(?![\w$])", text)]
+    for a, b in uses:
+        if a == assigned.start(1):
+            continue
+        if not (_opened_at(text, a, b) or _PATH_READ_AFTER.match(text[b:])
+                or (_PRINTED_BEFORE.search(text[:a]) and re.match(r"\s*\)", text[b:]))):
+            return False
+    return True
 
 
 def _without_own_transcript(ctx, text):
-    """Code text with each spelling of the session's own transcript cut out:
-    the exact path, and any absolute or `~/` path that normalizes to it (a `..`
-    segment, a link), as Read and cat resolve it. Only a whole path counts:
-    `OWN/../OTHER` or `OWN.bak` is left in."""
+    """(code text with each allowed file cut out where the code reads it,
+    the first allowed spelling the code uses any other way or None).
+
+    The allowance covers reading that exact file, never a path made from it."""
+    out, last, left = [], 0, None
+    original = str(text)
+    # The shell parser marks quoted braces; the code has real ones (same length).
+    code = _InlineCode(original.replace("\ue000", "{").replace("\ue001", "}"))
+    code.lang = getattr(text, "lang", "")
+    view = _code_view(code)
+    code = str(code)
+    spans = _allowed_spans(ctx, code)
+    rebinds = bool(spans) and _binds_read_name(code, view)
+    for start, end in spans:
+        if start < last:
+            continue
+        if not rebinds and _read_use(code, start, end, view):
+            out.append(original[last:start])
+            last = end
+        elif left is None:
+            left = original[start:end]
+    out.append(original[last:])
+    return "".join(out), left
+
+
+def _allowed_folder(ctx):
+    """The session folder the allowed files lie in, as the list spells it."""
     s = ctx.secrets
-    for spelling in s.private_allow_text:
-        text = re.sub(f"(?<![^{_PATH_EDGE}])" + re.escape(spelling) + f"(?![^{_PATH_EDGE}])", "", text)
+    for spelling in s.private_allow:
+        for folder in s.private_dirs:
+            if spelling.startswith(folder + "/"):
+                return s.private_names[folder]
+    return next(iter(s.private_names.values()), "an agent session folder")
 
-    def own(match):
-        token = match.group(0)
-        path = ctx.home + token[1:] if token.startswith("~/") else token
-        return "" if s.is_own_transcript(path) else token
 
-    if s.private_allow:
-        text = re.sub(f"[^{_PATH_EDGE}]+", own, text)
-    return text
+_VAR_REF = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
+_SUB_MARK = re.compile(r"\(SUB\d+\)")
+# Commands that print a file's content (or its own name), never a path made
+# from its name. The first free word of these is a program or pattern.
+_CONTENT_READERS = frozenset("cat head tail wc nl tac sort uniq cut less more strings base64 xxd od hexdump "
+                             "grep egrep fgrep rg jq sed".split())
+_PROGRAM_FIRST = frozenset(("grep", "egrep", "fgrep", "rg", "jq", "sed"))
+
+
+def _values(ctx, name, flow=False):
+    """Every value a variable may hold. With `flow`, for text the shell
+    expands at the segment being judged: the value in straight-line order
+    (`ctx.flow`) when there is one. A value is expanded where it was set, so
+    a name inside it gets every value. None: unknown or run time only."""
+    if flow and ctx.flow is not None and name in ctx.flow:
+        return ctx.flow[name]
+    return ctx.vars.get(name)
+
+
+def _names_allowed(ctx, text, depth=0, flow=False):
+    """Does shell text (or a body's token list) name an allowed file, itself
+    or through a variable this command set to a value that does?"""
+    if isinstance(text, list):
+        return any(_names_allowed(ctx, str(token), depth, flow) for token in text)
+    if not isinstance(text, str) or not ctx.secrets.private_allow or depth > 4:
+        return False
+    if _allowed_spans(ctx, re.sub(r"\$\{?HOME\}?(?=/)", lambda _: ctx.home, text)):
+        return True
+    return any(_names_allowed(ctx, value, depth + 1)
+               for name in _VAR_REF.findall(text) for value in _values(ctx, name, flow) or [])
+
+
+def _awk_program(words):
+    """The program text of an awk command, or None: a program from a file
+    (`-f`), a long option, or none at all."""
+    i = 1
+    while i < len(words):
+        word = words[i]
+        if word == "--":
+            i += 1
+            break
+        if word in ("-F", "-v"):
+            i += 2
+        elif re.match(r"-[Fv].", word):
+            i += 1
+        elif word.startswith("-"):
+            return None, i
+        else:
+            break
+    return (words[i], i) if i < len(words) else (None, i)
+
+
+def _awk_only_prints(program):
+    """An awk program that only prints what it reads: no `system`, no
+    `getline`, no pipe, no output redirect (a `>` after `print` outside
+    parentheses) and no `FILENAME`. Strings are skipped."""
+    program = program.replace("\ue000", "{").replace("\ue001", "}")
+    if re.search(r"\b(?:system|getline|FILENAME|ARGV|PROCINFO)\b", program):
+        return False
+    code = re.sub(r'"(?:\\.|[^"\\])*"', '""', program)
+    if "|" in code:
+        return False
+    printing, depth = False, 0
+    for m in re.finditer(r"\bprintf?\b|[(){};\n]|>", code):
+        token = m.group(0)
+        if token.startswith("print"):
+            printing, depth = True, 0
+        elif token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif token == ">":
+            if printing and depth <= 0:
+                return False
+        else:
+            printing = False
+    return True
+
+
+# Readers whose output can hold the name of the file they read (`wc -l F`
+# prints `3 F`): short option letters, long options, and program words.
+_NAME_SHORT = {"grep": "lLHrR", "egrep": "lLHrR", "fgrep": "lLHrR", "rg": "lH", "head": "v", "tail": "v",
+               "strings": "f", "xxd": "i"}
+_NAME_LONG = ("--files", "--files-with-matches", "--files-without-match", "--with-filename", "--json",
+              "--vimgrep", "--recursive", "--dereference-recursive", "--verbose", "--print-file-name",
+              "-include")
+_NAME_PROGRAM = {"sed": re.compile(r"F"), "jq": re.compile(r"\binput_filename\b|\$__loc__")}
+
+
+# Options that take the next word as their value, so it is no operand.
+_VALUE_OPTIONS = {
+    "grep": ("-e", "-f", "-m", "-A", "-B", "-C", "-d", "-D", "--regexp", "--file", "--max-count",
+             "--after-context", "--before-context", "--context", "--label", "--include", "--exclude",
+             "--exclude-dir"),
+    "rg": ("-e", "-f", "-m", "-A", "-B", "-C", "-g", "-t", "-T", "-M", "-j", "-E", "--regexp", "--file",
+           "--max-count", "--after-context", "--before-context", "--context", "--glob", "--type", "--type-not",
+           "--max-columns", "--encoding", "--sort", "--sortr"),
+    "head": ("-n", "-c", "--lines", "--bytes"),
+    "tail": ("-n", "-c", "--lines", "--bytes", "-s", "--sleep-interval", "--pid"),
+    "sed": ("-e", "-f", "-l", "--expression", "--file", "--line-length"),
+}
+_VALUE_OPTIONS["egrep"] = _VALUE_OPTIONS["fgrep"] = _VALUE_OPTIONS["grep"]
+# With more than one file operand these print each file's name.
+_MANY_NAMES = frozenset(("grep", "egrep", "fgrep", "rg", "head", "tail"))
+
+
+def _operands(cmd, words):
+    """(program, file operands) of a reader: options and their values are
+    skipped; the first free word of grep, rg, jq or sed is its program unless
+    `-e` or `-f` gave one."""
+    values, free, given, i = _VALUE_OPTIONS.get(cmd, ()), [], False, 1
+    while i < len(words):
+        word = str(words[i])
+        if word == "--":
+            free += [str(w) for w in words[i + 1:]]
+            break
+        if word.startswith("-") and len(word) > 1:
+            name = word.split("=", 1)[0]
+            given = given or name in ("-e", "-f", "--regexp", "--file", "--expression") or (
+                not word.startswith("--") and word[1:2] in ("e", "f") and cmd in ("grep", "egrep", "fgrep", "rg", "sed"))
+            i += 2 if word in values else 1
+            continue
+        free.append(word)
+        i += 1
+    if cmd in _PROGRAM_FIRST and not given and free:
+        return free[0], free[1:]
+    return None, free
+
+
+def _prints_name(cmd, words, program):
+    """Can this reader print the name of a file operand?"""
+    if cmd == "wc":
+        return True
+    for word in words[1:]:
+        word = str(word)
+        if word.startswith("--") or word in _NAME_LONG:
+            if word.split("=", 1)[0] in _NAME_LONG:
+                return True
+        elif word.startswith("-") and set(word[1:]) & set(_NAME_SHORT.get(cmd, "")):
+            return True
+    return bool(program and cmd in _NAME_PROGRAM and _NAME_PROGRAM[cmd].search(program))
+
+
+def _exactly_allowed(ctx, word, flow=False, depth=0):
+    """Is a shell word exactly an allowed file: its whole text, or `$f` /
+    `${f}` of a variable every value of which is? `x=OWN` is not."""
+    if depth > 4:
+        return False
+    word = re.sub(r"\$\{?HOME\}?(?=/)", lambda _: ctx.home, word)
+    ref = re.fullmatch(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?", word)
+    if ref:
+        values = _values(ctx, ref.group(1), flow)
+        return bool(values) and all(_exactly_allowed(ctx, v, False, depth + 1) for v in values)
+    return any(start == 0 and end == len(word) for start, end in _allowed_spans(ctx, word))
+
+
+def _body_segments(ctx, body):
+    """[(words, redirects)] of a substitution body joined only by `|`, from
+    the shell parser's own operators; None for any other operator or a
+    body the parser can't read."""
+    if isinstance(body, list):
+        tokens = body
+    else:
+        try:
+            tokens = ctx.parser._shell_tokens(body, _operator_origin=True, _quote_origin=True)
+        except ValueError:
+            return None
+    segments, words, redirects, k = [], [], [], 0
+    while k < len(tokens):
+        token = tokens[k]
+        if not isinstance(token, ctx.operator):
+            words.append(token)
+            k += 1
+            continue
+        op = str(token)
+        if op == "|":
+            segments.append((words, redirects))
+            words, redirects = [], []
+            k += 1
+        elif REDIRECT_RE.match(op) and k + 1 < len(tokens) and not isinstance(tokens[k + 1], ctx.operator):
+            redirects.append((op.lstrip("0123456789"), str(tokens[k + 1])))
+            k += 2
+        else:
+            return None
+    segments.append((words, redirects))
+    return segments if all(words or redirects for words, redirects in segments) else None
+
+
+def _only_reads(ctx, body, depth=0, flow=False):
+    """A substitution body that prints an allowed file's content: `cat OWN`,
+    `tail -5 OWN | grep x`, `wc -l < OWN`, `< OWN`, `jq '.a | length' OWN`.
+    The file is named as the last word of a reader, or as its `<` input;
+    output may go to /dev/null only. Quoted program text stays one word."""
+    segments = _body_segments(ctx, body)
+    if not segments:
+        return False
+    for words, redirects in segments:
+        for op, target in redirects:
+            if not (op == "<" or op in (">", ">>", ">|", "&>") and target == "/dev/null"
+                    or op in (">&", "<&") and (target.isdigit() or target == "-")):
+                return False
+        if not words:
+            continue
+        cmd = os.path.basename(str(words[0]))
+        if cmd not in _CONTENT_READERS and cmd[1:] in _CONTENT_READERS and cmd[:1] in "gnm":
+            cmd = cmd[1:]  # gsed, gawk, nawk, mawk
+        program, operands = None, []
+        if cmd == "awk":
+            program, at = _awk_program([str(w) for w in words])
+            if program is None or not _awk_only_prints(program):
+                return False
+        elif cmd not in _CONTENT_READERS:
+            return False
+        else:
+            program, operands = _operands(cmd, words)
+        for k, word in enumerate(words[1:], 1):
+            word = str(word)
+            if _names_allowed(ctx, word, flow=flow) and (
+                    k != len(words) - 1 or word == program or not _exactly_allowed(ctx, word, flow)
+                    or _prints_name(cmd, words, program) or cmd in _MANY_NAMES and len(operands) != 1):
+                return False
+    return True
+
+
+_CHANGED_ANY = re.compile(r"\$\{([#!]?)([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])(\[[^]}]*\])?([^}]*)\}")
+_FED = ("read", "mapfile", "readarray")
+
+
+def _derived(ctx, word, depth=0):
+    """Is a shell word a path built from an allowed file: a substitution that
+    does more than read it (`$(dirname OWN)`), or a changing expansion of a
+    variable that holds it (`${f%/*}`)? Unchanged `$f` and `${f}` are not. In
+    a command that names an allowed file, a changing expansion of a value
+    the text can't tell (a positional, special, subscripted or indirect
+    name, or one set only at run time) counts as built from it, and so does
+    a variable that read, mapfile or readarray took from a substitution that
+    does more than read it."""
+    if not isinstance(word, str) or "$" not in word and "`" not in word or depth > 4:
+        return False
+    bodies = [ctx.sub_texts.get(mark, []) for mark in _SUB_MARK.findall(word)]
+    try:
+        bodies += ctx.parser.dollar_paren_bodies(word) + ctx.parser._backtick_bodies(word)
+        split = False
+    except ValueError:
+        bodies.append(word)
+        split = True
+    if split or not bodies and ("$(" in word or "`" in word):
+        # The word holds part of a substitution the tokenizer split (quotes
+        # inside `"$(...)"`): every substitution of the command counts.
+        try:
+            bodies = ctx.parser.dollar_paren_bodies(ctx.raw or "") + ctx.parser._backtick_bodies(ctx.raw or "")
+        except ValueError:
+            bodies = [ctx.raw or ""]
+    now = depth == 0  # expanded at the segment being judged
+    if any(_names_allowed(ctx, body, flow=now) and not _only_reads(ctx, body, depth, now) for body in bodies):
+        return True
+    for flag, name, subscript, change in _CHANGED_ANY.findall(word):
+        if not (flag or change):
+            continue
+        values = (None if flag == "!" and change or subscript or not re.match(r"[A-Za-z_]", name)
+                  else _values(ctx, name, now))
+        if values is None:
+            if _names_allowed(ctx, getattr(ctx, "raw", "") or ""):
+                return True
+        elif any(_names_allowed(ctx, value) for value in values):
+            return True
+    for name in _VAR_REF.findall(word):
+        if any(_names_allowed(ctx, fed) and not _only_reads(ctx, fed, depth) for fed in ctx.fed.get(name, ())):
+            return True
+    return any(_derived(ctx, value, depth + 1) for name in _VAR_REF.findall(word)
+               for value in _values(ctx, name, now) or [])
+
+
+def _derived_reason(ctx, cmd, raw, args, redirects):
+    """A path built from an allowed file can't be read from the text: refused
+    wherever a path is used. Printing it (echo, printf, print without `-v`)
+    or setting it (export, local, declare, typeset, readonly) is not. `find`
+    that runs a command on an allowed file hands that command its path."""
+    s = ctx.secrets
+    if s.private_exempt or not s.private_allow or cmd in _DECLARERS:
+        return None
+    words = [str(word) for word in args if isinstance(word, str)]
+    if cmd == "find" and any(w in ("-exec", "-execdir", "-ok", "-okdir") for w in words) and any(
+            _names_allowed(ctx, w) for w in words):
+        return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what=f"{cmd} -exec on an allowed file")
+    if re.fullmatch(r"[gmn]?awk", cmd) and any(
+            re.search(r"\bFILENAME\b", w) and re.search(r"\b(?:system|getline)\b|[|>]", w) for w in words) and any(
+            _names_allowed(ctx, w) for w in words):
+        return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what=f"{cmd} runs a command on FILENAME")
+    if cmd in ("echo", "printf", "print") and not any(w.startswith("-v") for w in words):
+        return None
+    for word in [raw] + list(args) + [target for _, target in redirects]:
+        if _derived(ctx, word):
+            return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what=f"{cmd} {word}")
+    return None
 
 
 # Match the whole original command before relying on normalized arguments.
@@ -1118,7 +1691,9 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
     js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
     path_only = node_test and _TEMP_PATH_ONLY.fullmatch(text)
     code = text
-    text = _without_own_transcript(ctx, str(text))
+    text, left = _without_own_transcript(ctx, text)
+    if left is not None:
+        return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what="inline code: " + left)
     joined = s.private_joined.search(text) if s.private_joined else None
     if joined and not path_only:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
@@ -1738,6 +2313,81 @@ def _segments(ctx, tokens):
     return [(segment, op) for segment, op in out if segment]
 
 
+def _note_fed(ctx, tokens):
+    """The process substitution that feeds each variable of read, mapfile or
+    readarray (`read d < <(...)`). A here-string is a redirect target of that
+    command and is judged there."""
+    for i, token in enumerate(tokens):
+        nxt = tokens[i + 1:i + 3]
+        if not (isinstance(token, ctx.operator) and str(token).lstrip("0123456789") == "<" and len(nxt) == 2
+                and all(isinstance(t, ctx.operator) for t in nxt) and [str(t) for t in nxt] == ["<", "("]):
+            continue
+        depth, j = 0, i + 2
+        while j < len(tokens):
+            if isinstance(tokens[j], ctx.operator):
+                text = str(tokens[j])
+                depth += text == "("
+                depth -= text.startswith(")")
+                if depth == 0:
+                    break
+            j += 1
+        feed = list(tokens[i + 3:j])
+        k = i
+        while k > 0 and not (isinstance(tokens[k - 1], ctx.operator) and not REDIRECT_RE.match(str(tokens[k - 1]))):
+            k -= 1
+        words = [str(t) for t in tokens[k:i] if not isinstance(t, ctx.operator)]
+        if words and os.path.basename(words[0]) in _FED:
+            for word in words[1:]:
+                if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", word):
+                    ctx.fed.setdefault(word, []).append(feed)
+
+
+_CONTROL_WORDS = frozenset("if then elif else fi for while until do done case esac select function { } coproc "
+                           "[[ ]] time !".split())
+
+
+def _flow_states(ctx, tokens, pairs):
+    """Per top-level segment, {name: values} for each variable whose every
+    mention in the command, other than an expansion (`$f`, `${f...}`), is a
+    plain assignment that a segment of its own makes unconditionally, in
+    straight-line order (`f=a; ...; f=b`): the value is the latest one. None
+    when the command has a subshell, a group or a control word, where the
+    flow joins and every value counts (`ctx.vars`)."""
+    if any(isinstance(t, ctx.operator) and str(t).startswith(("(", ")")) for t in tokens):
+        return None
+    plain = {}
+    for k, (segment, op) in enumerate(pairs):
+        words = [t for t in segment if not isinstance(t, ctx.operator)]
+        if not all(isinstance(w, str) for w in words) or words and str(words[0]) in _CONTROL_WORDS:
+            return None
+        before = pairs[k - 1][1] if k else ""
+        if before in ("", ";") and op in ("", ";") and len(words) == len(segment):
+            body = words[1:] if words and words[0] == "export" else words
+            matches = [_ASSIGN.fullmatch(str(w)) for w in body]
+            if body and all(matches):
+                plain[k] = [(m.group(1), m.group(2)) for m in matches]
+    counts = defaultdict(int)
+    for items in plain.values():
+        for name, _ in items:
+            counts[name] += 1
+    raw = getattr(ctx, "raw", "") or ""
+    precise = set()
+    for name, count in counts.items():
+        mentions = sum(1 for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?!\w)", raw)
+                       if not re.search(r"\$\{?[#!]?$", raw[max(0, m.start() - 3):m.start()]))
+        if mentions == count:
+            precise.add(name)
+    if not precise:
+        return None
+    states, state = [], {}
+    for k in range(len(pairs)):
+        states.append({name: state.get(name) for name in precise})
+        for name, value in plain.get(k, []):
+            if name in precise:
+                state[name] = [value]
+    return states
+
+
 def judge(ctx, command, cwds, depth=0):
     """Refusal reason, or None when the command prints no secret."""
     if depth > 12:
@@ -1746,17 +2396,20 @@ def judge(ctx, command, cwds, depth=0):
         ctx.vars = {}
         ctx.aliases, ctx.alias_dirs = set(), set()
         ctx.generated_docs.clear()
+        ctx.sub_texts, ctx.fed, ctx.flow = {}, {}, None
         # Word splitting follows IFS; once the command names it anywhere
         # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
         skill_bulk.reset(ctx)
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     outer_docs, ctx.heredocs = ctx.heredocs, defaultdict(deque)
+    outer_flow, ctx.flow = ctx.flow, None
     try:
         return _judge_command(ctx, command, cwds, depth)
     finally:
         ctx.raw = outer_raw
         ctx.heredocs = outer_docs
+        ctx.flow = outer_flow
 
 
 def _judge_command(ctx, command, cwds, depth):
@@ -1813,7 +2466,10 @@ def _collapse_substitutions(ctx, tokens):
                     break
             j += 1
         bodies.append(tokens[i + 2:j])
-        word = str(token) + "(SUB)"
+        # Each placeholder keeps its body's text, so a path built from an
+        # allowed file is still known when the word is used.
+        word = str(token) + f"(SUB{len(ctx.sub_texts)})"
+        ctx.sub_texts[word[len(str(token)):]] = list(tokens[i + 2:j])
         close = str(tokens[j]) if j < len(tokens) else ")"
         if close.endswith("+") and j + 1 < len(tokens) and not isinstance(tokens[j + 1], ctx.operator):
             word += str(tokens[j + 1])
@@ -1829,6 +2485,8 @@ def _judge_tokens(ctx, tokens, cwds, depth):
     tokens, bodies = _collapse_substitutions(ctx, tokens)
     pairs = _segments(ctx, tokens)
     _collect_vars(ctx, [segment for segment, _ in pairs])
+    _note_fed(ctx, tokens)
+    states = _flow_states(ctx, tokens, pairs) if depth == 0 else None
     for body in bodies:
         reason, _ = _judge_tokens(ctx, body, cwds, depth + 1)
         if reason:
@@ -1839,6 +2497,7 @@ def _judge_tokens(ctx, tokens, cwds, depth):
         ctx.skill_unsure = True
     for index, (segment, op) in enumerate(pairs):
         documents = []
+        ctx.flow = states[index] if states else None
         piped = op == "|" or (index > 0 and pairs[index - 1][1] == "|")
         ctx.skill_piped = op in ("|", "|&")
         reason, cwds, inline = _judge_segment(ctx, segment, cwds, depth,
@@ -1852,6 +2511,7 @@ def _judge_tokens(ctx, tokens, cwds, depth):
             if reason:
                 return reason, cwds
         previous_documents = documents
+    ctx.flow = None
     for code in codes:
         # Inline code (-c, -e, heredoc and here-string bodies) is judged by what it names.
         found = code_mentions(ctx, code, cwds, depth)
@@ -2226,7 +2886,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     plain = ctx.plain_python if ctx.plain_python and ctx.plain_python.word is raw else None
     interpreter = _inline_code(ctx, args, redirects, cmd, cwds, plain) if is_interp else []
 
-    reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
+    reason = _derived_reason(ctx, cmd, raw, args, redirects) or _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
         return reason, cwds, interpreter
     if ctx.generated_docs:
