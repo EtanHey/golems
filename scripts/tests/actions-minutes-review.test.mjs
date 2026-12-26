@@ -112,6 +112,16 @@ test('N3 ignores nested workflows; unknown visibility has actionable remedy',asy
  const logs=[];const errors=await lintRepo({target:'fixture-owner/example',state:'unknown',files:['.github/workflows/sub/ignored.yml'],read(){throw Error('nested file read');},log:line=>logs.push(line)});
  assert.deepEqual(errors,[]);assert(logs.some(line=>line.includes('gh auth/network')));
 });
+test('all clones fails when a workflow cannot be read', async () => {
+ const root=mkdtempSync(join(tmpdir(),'minutes-')), logs=[], previous=console.error;
+ try {
+  mkdirSync(join(root,'clone','.git'),{recursive:true});
+  mkdirSync(join(root,'clone','.github','workflows','ci.yml'),{recursive:true});
+  console.error=line=>logs.push(line);
+  assert.equal(await main(['--all',root]),1);
+  assert.match(logs.at(-1),/failing clones=1 skipped unreadable=0/);
+ } finally { console.error=previous; rmSync(root,{recursive:true,force:true}); }
+});
 test('N4 all-clone inventory skips and reports broken entries',async()=>{
  const root=mkdtempSync(join(tmpdir(),'actions-inventory-')),logs=[],original=console.error;
  try{symlinkSync(join(root,'missing'),join(root,'broken'));console.error=line=>logs.push(line);assert.equal(await main(['--all',root]),0);assert(logs.some(l=>l.includes('skipped unreadable entry broken')));}
