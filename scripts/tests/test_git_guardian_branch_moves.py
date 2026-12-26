@@ -554,3 +554,61 @@ _LATE = [
 def test_an_alias_table_named_at_run_time_beside_a_list_stays_refused(repo, command):
     home, root = repo
     assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+
+
+# A glob or an option that belongs to another command. The guard read the whole
+# line, so `--include=*.py` of a grep made the list after it a reset.
+_SEARCH = "grep -rn 'colour' --include=*.py --include=*.md . | cut -c1-80 | head -20"
+
+
+@pytest.mark.parametrize('command', [
+    f"cd notes; {_SEARCH}\necho ---B; grep -rniE \"red|blue\" --include=LIST.md box/{{one,two}} | head -50\n"
+    "echo ---C; ls -d ~/.paint/tins/* ~/Paint/t3* 2>/dev/null\ncat ../tins.json >/dev/null 2>&1; "
+    "git log --oneline -5 -- box/one; git branch -a --list '*pin*' '*red*' '*56*' | head",
+    f"{_SEARCH}{_LIST}",
+    f"{_SEARCH} && git branch --list 'train/*'",
+    f"grep -rn 'colour' --include='*.py' .{_LIST}",
+    f"ls -d tins/* 2>&1{_LIST}",
+    f"D=tins; ls $D/*.md{_LIST}",
+    f"grep -n git *.md{_LIST}",
+    f"git log --oneline -- *.md{_LIST}",
+    f"wc -l tins/*.md; if git branch --list 'train/*'; then echo y; fi",
+    f"tar -cf t.tar tins/*{_LIST}",
+])
+def test_a_list_beside_another_commands_glob_is_allowed(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (0, {})
+
+
+_MOVE = 'git branch -f main HEAD~1'
+
+
+@pytest.mark.parametrize('command', [
+    # The same line with a real move, one per place.
+    f"{_SEARCH}{_LIST}; {_MOVE}",
+    f"{_SEARCH}{_LIST} && {_MOVE}",
+    f"{_SEARCH}{_LIST}\necho $({_MOVE})",
+    f"{_SEARCH}{_LIST}\nsh -c '{_MOVE}'",
+    f"{_SEARCH}{_LIST}\necho HEAD~1 | xargs {_MOVE}",
+    f"{_SEARCH}{_LIST}\nalias back='{_MOVE}'\nback",
+    f"{_SEARCH}{_LIST}; git reset --hard HEAD~1",
+    # The glob is the list's own word, or may become one.
+    f"{_SEARCH}\ngit branch --list train/* HEAD~1",
+    "git branch --list 'train/*' 2>&1 *",
+    "git branch --list 'train/*' &>|f *",
+    "git branch --list 'train/*' x\\; *",
+    f"(ls; ls) *{_LIST}",
+    f"ls * | xargs git branch --list 'train/*'",
+    f"timeout 5 git branch --list *{_LIST}",
+    f"timeout 5 g{{it,}} branch --list *{_LIST}",
+    f"G=git; timeout 5 $G branch --list *{_LIST}",
+    f"timeout 5 \"`echo git`\" branch --list *{_LIST}",
+    f"g() {{\ngit \"$@\"\n}}\ng branch --list *{_LIST}",
+    f"function g {{\ngit \"$@\"\n}}\ng branch --list *{_LIST}",
+    # Not an option: the name is only known once the command runs.
+    f"T=ases; add \"--ali$T{_ENTRY}\"\npeek{_LIST}",
+    f"typeset --ali{_PEEK}\npeek{_LIST}",
+])
+def test_a_move_beside_another_commands_glob_stays_refused(repo, command):
+    home, root = repo
+    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
