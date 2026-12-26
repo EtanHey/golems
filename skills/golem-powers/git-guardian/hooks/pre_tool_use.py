@@ -1157,9 +1157,21 @@ def classify_tool(tool_name, tool_input):
             size_reason = policy_command_size_reason(raw_command)
             if size_reason:
                 return "RED", size_reason
-            with _git_safety._pkg.move_glob.inspect_secret_matches(sensitive_path) as admitted_move_globs:
-                guardian_reason = dangerous_shell_reason(raw_command, cwd=tool_input.get("cwd", os.getcwd()))
+            cwd = tool_input.get("cwd", os.getcwd())
+            branch = _git_safety._pkg.branch_move
             command = shell_text_without_heredoc_bodies(raw_command)
+            with _git_safety._pkg.move_glob.inspect_secret_matches(sensitive_path) as admitted_move_globs:
+                guardian_reason = dangerous_shell_reason(raw_command, cwd=cwd)
+                # A variable deletion target can also produce the generic move
+                # warning before the Git scanner sees the explicit operation.
+                if '--contains' in command and guardian_reason in (branch.LISTING_REASON, branch.REASON):
+                    operation = _git_safety._dangerous_git_reason(command)
+                    if operation:
+                        return "RED", operation
+                if guardian_reason == branch.LISTING_REASON:
+                    diagnostic = _git_safety._rm.listing_diagnostic(dangerous_shell_reason, raw_command, cwd)
+                    if diagnostic != branch.LISTING_REASON:
+                        return "RED", diagnostic
         except PolicyEvaluationDeadlineExceeded:
             raise
         except Exception:  # policy uncertainty must never become fail-open allow
@@ -1167,7 +1179,7 @@ def classify_tool(tool_name, tool_input):
         if (guardian_reason and 'remote reference deletion' in guardian_reason
                 and archived_delete_allowed(raw_command, tool_input.get("cwd", os.getcwd()))):
             guardian_reason = None
-        if guardian_reason:
+        if guardian_reason and guardian_reason != branch.LISTING_REASON:
             reason = (
                 guardian_reason
                 if guardian_reason.startswith("Dangerous command:")
@@ -1187,6 +1199,10 @@ def classify_tool(tool_name, tool_input):
                 return "RED", reason
         except Exception:
             return "RED", "security policy could not evaluate command safely"
+
+        # A listing refusal remains final even if no other check found a cause.
+        if guardian_reason == branch.LISTING_REASON:
+            return "RED", guardian_reason
 
         # GREEN commands
         for green_cmd in GREEN_COMMANDS:
@@ -1245,6 +1261,9 @@ def block(reason, rule=None):
         rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    if reason == _git_safety._pkg.branch_move.LISTING_REASON:
+        rule = 'gg.unparseable'
+        result_reason = "Blocked: can't resolve the git branch listing. Please write out the commit ID."
     if 'git worktree remove --force' in (reason or ''):
         rule = 'gg.worktree-remove-force'
         result_reason = (
