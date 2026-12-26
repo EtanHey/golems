@@ -220,7 +220,14 @@ def held_line(slot, held, command):
 
 @contextmanager
 def open_fd(path, flags, *, dir_fd=None):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
+    flags |= os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if dir_fd is None or not flags & os.O_CREAT:
+            raise
+        # macOS says "no such file" when two processes create one name in a folder at the same moment.
+        fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
     try:
         yield fd
     finally:

@@ -221,6 +221,28 @@ def test_concurrent_writers_after_release(home):
     assert sorted(r['lane'] for r in records(home)) == ['left', 'right']
 
 
+def test_two_first_starters_share_the_guard(home, monkeypatch):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_queue
+
+    real, calls = os.open, []
+    def lost_race(path, flags, *args, dir_fd=None):
+        calls.append(path)
+        if len(calls) == 1:
+            raise FileNotFoundError(2, 'No such file or directory', path)
+        return real(path, flags, *args, dir_fd=dir_fd)
+
+    folder = real(home, os.O_RDONLY | os.O_DIRECTORY)
+    monkeypatch.setattr(os, 'open', lost_race)
+    with heavy_queue.open_fd('guard', os.O_CREAT | os.O_RDWR, dir_fd=folder):
+        assert (home / 'guard').is_file()
+    calls.clear()
+    with pytest.raises(FileNotFoundError), heavy_queue.open_fd('gone', os.O_RDWR, dir_fd=folder):
+        pass
+    assert calls == ['gone']
+    os.close(folder)
+
+
 def test_contending_saves_keep_both_rows(home, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Event
