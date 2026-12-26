@@ -150,7 +150,10 @@ test('location on first line', () => {
 test('exact allowlist path with a space', () => {
   checkCase('docs/example file.txt', ip(8, 8, 8, 8), null, undefined, { allow: true });
 });
-function checkCase(file, content, violation, lineNumber, { allow = false } = {}) {
+test('location withholds a path matching a policy rule', () => {
+  checkCase(ip(8, 8, 8, 8) + '.txt', 'first\n' + ip(9, 9, 9, 9), 'push-ipv4', 2, { display: '<path withheld>' });
+});
+function checkCase(file, content, violation, lineNumber, { allow = false, display = file } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'boundary-ipv4-'));
     const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => {
@@ -186,7 +189,7 @@ function checkCase(file, content, violation, lineNumber, { allow = false } = {})
       assert.ok(result.stderr.includes(violation ? `publication violation (${violation}); content withheld` : 'PASS'), result.stderr);
       assert.ok(!result.stderr.includes(content), 'diagnostic must withhold content');
       if (lineNumber) {
-        assert.ok(result.stderr.includes(`at ${file}:${lineNumber}`), result.stderr);
+        assert.ok(result.stderr.includes(`at ${display}:${lineNumber}`), result.stderr);
         assert.ok(!result.stderr.includes(ip(8, 8, 8, 8)), 'diagnostic must withhold the match');
       }
     } finally { rmSync(root, { recursive: true, force: true }); }

@@ -218,7 +218,8 @@ try {
               } else if (name === 'push-raw-session') {
                 remedy = '; remove the private record or use a synthetic fixture without the session envelope';
               }
-              const path = JSON.stringify(file).slice(1, -1);
+              const sensitive = [...rules.values()].some(r => r.patterns.some(re => file.search(re) !== -1));
+              const path = sensitive ? '<path withheld>' : JSON.stringify(file).slice(1, -1);
               throw new Error(`publication violation (${name}); content withheld at ${path}:${resultLine}${remedy}`);
             }
           }
