@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
+import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { launchctl, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
@@ -280,11 +281,41 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   mkdirSync(layout.runtimeHome, { mode: 0o700, recursive: true });
   mkdirSync(layout.logs, { mode: 0o700, recursive: true });
   mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
-  for (const job of layout.jobs) switchJob(layout, job);
+  const replacements = layout.jobs.map(job => switchJob(layout, job));
   // The API may have stopped while the front was starting.
   const [api] = layout.jobs;
   if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
     throw new Error('Firecrawl: API unavailable after front startup');
+  }
+  for (const replacement of replacements) {
+    if (replacement) pruneVersions(layout.root, replacement);
+  }
+}
+
+function removePackage(directory) {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (lstatSync(path).isDirectory()) removePackage(path);
+    else unlinkSync(path);
+  }
+  rmdirSync(directory);
+}
+
+function pruneVersions(root, { prefix, old, current }) {
+  try {
+    if (!lstatSync(dirname(root)).isDirectory() || !lstatSync(root).isDirectory()) return;
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith(prefix) || !/^(?:mcp|local)-\d+\.\d+\.\d+$/.test(name)) continue;
+      const path = join(root, name);
+      if (path === old || path === current) continue;
+      try {
+        if (lstatSync(path).isDirectory()) removePackage(path);
+      } catch (error) {
+        console.error(`Firecrawl: could not remove ${name} (${error.code})`);
+      }
+    }
+  } catch (error) {
+    console.error(`Firecrawl: could not list old packages (${error.code})`);
   }
 }
 
@@ -343,4 +374,5 @@ function switchJob(layout, job) {
     }
     throw new Error(`${failure}; restored ${prefix}${version}`);
   }
+  if (changed) return { prefix, old, current };
 }

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import child from 'node:child_process';
+import fs from 'node:fs';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import os from 'node:os';
@@ -99,4 +100,55 @@ test('failed rollback readiness is reported separately', t => {
   f.ready = () => false;
   f.install();
   assert.match(f.errors[0], /could not restore mcp-3\.42\.0: .*did not become ready/);
+});
+
+test('delayed front prunes only stale packages after readiness and leaves links alone', t => {
+  const f = upgrade(t);
+  const { root, front, local } = f.layout;
+  const stale = join(root, 'mcp-3.40.0');
+  const link = join(root, 'mcp-3.39.0');
+  const kept = [front, local, join(f.old, 'keep'), join(root, 'mcp-3.40.0.previous-x/data'),
+    join(root, 'mcp-3.40/data'), join(root, 'local-0.0.8/data'), join(root, 'mcp-3.41.0')];
+  for (const path of kept) f.put(path);
+  f.put(join(stale, 'lib/package/file'));
+  fs.symlinkSync(f.old, link);
+  fs.symlinkSync(f.old, join(stale, 'lib/link'));
+  let last = 0;
+  f.ready = (_, now) => {
+    assert.ok(fs.existsSync(stale));
+    last = now;
+    return now >= 3000;
+  };
+  assert.equal(f.install().firecrawl, true);
+  assert.ok(last >= 3000);
+  assert.ok(!fs.existsSync(stale));
+  f.ready = () => true;
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.events, ['stop', 'new']);
+  assert.ok(fs.lstatSync(link).isSymbolicLink());
+  for (const path of kept) assert.ok(fs.existsSync(path), path);
+});
+
+test('API removes obsolete local versions only after a successful change', t => {
+  const f = upgrade(t, { api: true });
+  const stale = join(f.layout.root, 'local-0.0.1');
+  f.put(join(stale, 'bin/tool'));
+  f.ready = old => old;
+  f.install();
+  assert.ok(fs.existsSync(stale));
+  f.ready = () => true;
+  assert.equal(f.install().firecrawl, true);
+  assert.ok(!fs.existsSync(stale));
+  assert.ok(fs.existsSync(f.old));
+  assert.ok(fs.existsSync(f.layout.local));
+});
+
+test('one removal failure warns once and does not fail the install', t => {
+  const f = upgrade(t);
+  const file = join(f.layout.root, 'mcp-1.0.0/file');
+  f.put(file);
+  t.mock.method(fs, 'unlinkSync', () => { throw Object.assign(new Error(), { code: 'EACCES' }); });
+  syncBuiltinESMExports();
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.errors.filter(line => line.includes('remove')), ['Firecrawl: could not remove mcp-1.0.0 (EACCES)']);
 });
