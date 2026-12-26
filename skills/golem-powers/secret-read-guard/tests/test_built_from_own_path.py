@@ -163,6 +163,7 @@ BUILT_KEPT = {f"k{k:02}": command for k, command in enumerate([
     "python3 -c 'p=\"{t}\";print(open(p).read(), f\"{__import__(1).listdir(__import__(1).path.dirname(p))}\")'",
     "node <<'EOF'\nconst fs=require(\"fs\"),path=require(\"path\");const p='{t}';fs.readFileSync(p);const x=/'/;"
     "console.log(fs.readdirSync(path.dirname(p)));const z=/'/\nEOF",
+    'ls "$(cat < {t}; dirname {t})"',
 ])}
 
 
