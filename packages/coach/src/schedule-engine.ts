@@ -161,6 +161,7 @@ export function getTimeContext(
 ): TimeContext {
   const currentTime = now ?? new Date();
   const israelHour = getIsraelHour(currentTime);
+  const stopH = parseTimeToHours(protocol.sleep.hardCodingStop);
   const wakeH = parseTimeToHours(protocol.sleep.targetWake);
   const bedH = parseTimeToHours(protocol.sleep.targetBed);
 
@@ -217,8 +218,9 @@ export function getTimeContext(
     workoutWindow: hoursSinceWake >= 0 && hoursSinceWake <= 3,
     peakFocus: hoursSinceWake >= 2 && hoursSinceWake < 4,
     shouldWindDown:
-      israelHour >= parseTimeToHours(protocol.sleep.hardCodingStop) &&
-      israelHour < wakeH,
+      stopH > wakeH
+        ? israelHour >= stopH || israelHour < wakeH
+        : israelHour >= stopH && israelHour < wakeH,
 
     anomaly: detectAnomaly(israelHour, hoursSinceWake, hoursUntilBed),
   };

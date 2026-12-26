@@ -1,9 +1,11 @@
 import { describe, test, expect } from "bun:test";
 import {
   generateDailyPlan,
+  getTimeContext,
   formatCoachedPlanText,
   formatPlanText,
 } from "../schedule-engine";
+import { migrateProtocol } from "../protocol";
 import type { CalendarEvent } from "../calendar-client";
 import type { EcosystemStatus } from "../status-aggregator";
 
@@ -194,4 +196,20 @@ describe("Schedule Engine", () => {
       expect(message).not.toMatch(/recovery|sleep:|hrv|data unavailable/i);
     });
   });
+});
+
+test("wind-down starts at the evening stop and ends at wake", () => {
+  const protocol = migrateProtocol({});
+  const windingDown = (time: string) =>
+    getTimeContext(protocol, new Date(`2026-02-01T${time}:00+02:00`)).shouldWindDown;
+
+  expect(windingDown("21:29")).toBe(false);
+  expect(windingDown("21:30")).toBe(true);
+  expect(windingDown("22:00")).toBe(true);
+  expect(windingDown("00:00")).toBe(true);
+  expect(windingDown("06:59")).toBe(true);
+  expect(windingDown("07:00")).toBe(false);
+
+  protocol.sleep.hardCodingStop = protocol.sleep.targetWake;
+  expect(windingDown("07:00")).toBe(false);
 });
