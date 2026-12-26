@@ -61,6 +61,8 @@ def test_literal_query(repo, command):
     LOOP + f'; until false; do {QUERY}; done',
     LOOP.replace(QUERY, LOOP.replace(IDS, 'abcd cdef')),
     'echo $s; ' + LOOP,
+    LOOP + ' && echo done',
+    LOOP + ' || echo done',
 ])
 def test_unresolved_listing(repo, command):
     assert 'listing value' in check(repo, command)
