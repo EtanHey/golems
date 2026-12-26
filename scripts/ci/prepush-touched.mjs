@@ -207,6 +207,9 @@ async function main() {
     return warnMissing('yaml');
   }
   const skillBats = [];
+  if (all || [...changed].some(p => p.startsWith('.github/workflows/'))) {
+    suite(['bun', 'test', './scripts/tests/build-release.test.mjs', '-t', 'workflow']);
+  }
   const workflow = parse(readFileSync('.github/workflows/golem-powers-skill-tests.yml', 'utf8'));
   const skills = [...new Set([...changed].filter(p => p.startsWith('skills/golem-powers/')).map(p => p.split('/')[2]))];
   if (skills.length) {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { parse } from 'yaml';
 import { runRows } from '../ratchet/run-rows.mjs';
@@ -9,6 +9,7 @@ import { evaluate } from '../ratchet/table.mjs';
 const workflow = parse(readFileSync('.github/workflows/ratchet.yml', 'utf8'));
 const { 'ratchet-head': head, 'ratchet-base': base, ratchet: gate } = workflow.jobs;
 const step = (job, name) => job.steps.find(s => s.name === name);
+const check = step(gate, 'Require successful measurements');
 const run = (script, env) => spawnSync('bash', ['-ec', script], { encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
 const expr = key => '${{ ' + key + ' }}';
 
@@ -48,7 +49,12 @@ test('independent read-only measurements and an unconditional decision unless th
 });
 
 test('failed, skipped or cancelled measurements cannot skip the required check', () => {
-  const check = gate.steps[0];
+  const setup = gate.steps[0];
+  assert.match(setup.uses, /^actions\/setup-node@[a-f0-9]{40}$/);
+  assert.equal(gate.steps[1], check);
+  for (const item of [gate, setup, check]) assert.equal(item['continue-on-error'] ?? false, false);
+  assert.equal(setup.if, undefined);
+  assert.equal(check.if, undefined);
   assert.equal(check.env.HEAD_RESULT, expr('needs.ratchet-head.result'));
   assert.equal(check.env.BASE_RESULT, expr('needs.ratchet-base.result'));
   for (const event of ['pull_request', 'schedule', 'push', 'workflow_dispatch']) {
@@ -78,13 +84,13 @@ test('reruns consume the retained or replaced producer IDs, never a guessed atte
     const download = gate.steps.find(s => s.with?.['artifact-ids'] === id);
     assert.match(download.uses, /^actions\/download-artifact@[a-f0-9]{40}$/);
     assert.equal(download.with.path, '${{ runner.temp }}/' + kind);
-    assert.equal(gate.steps[0].env[kind.toUpperCase() + '_ID'], id);
+    assert.equal(check.env[kind.toUpperCase() + '_ID'], id);
   }
   assert.equal(base.outputs.no_rows, expr('steps.measure.outputs.no_rows'));
   assert.equal(base.steps.find(s => s.id === 'upload').if, "steps.measure.outputs.no_rows != 'true'");
   assert.equal(gate.steps.find(s => s.with?.path === '${{ runner.temp }}/base').if,
     "github.event_name == 'pull_request' && needs.ratchet-base.outputs.no_rows != 'true'");
-  assert.equal(gate.steps[0].env.NO_ROWS, expr('needs.ratchet-base.outputs.no_rows'));
+  assert.equal(check.env.NO_ROWS, expr('needs.ratchet-base.outputs.no_rows'));
   assert.doesNotMatch(step(base, 'Measure the base').run, /\|\| true/);
   assert.doesNotMatch(step(gate, 'Ratchet table').run, /-f .*baseline/);
   assert.ok(step(gate, 'Ratchet table').run.includes('--baseline "$RUNNER_TEMP/base/baseline.json"'));
@@ -108,7 +114,26 @@ test('row filters are strict and complementary', () => {
   const measure = opts => Object.keys(runRows({ rows, runner: 'ci', head: 'h', ...opts }).results);
   assert.deepEqual(measure({ only: ids.slice(1) }), ids.slice(1));
   assert.deepEqual(measure({ exclude: ids.slice(1) }), ['fixed']);
+  assert.throws(() => measure({ only: ['fixed'], exclude: ids.slice(1) }), /choose either --only or --exclude/);
   for (const key of ['only', 'exclude']) assert.throws(() => measure({ [key]: ['absent'] }), /unknown/);
+});
+
+test('join CLI reads both artifacts and rejects a false no-rows declaration', t => {
+  const dir = mkdtempSync('scripts/tests/.ratchet-join-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['head', 'base']) mkdirSync(dir + '/' + name);
+  const doc = { runner: 'ci', head_sha: 'HEAD', results: {} };
+  for (const file of ['head/results.json', 'base/baseline.json', 'live.json'])
+    writeFileSync(dir + '/' + file, JSON.stringify(doc));
+  const invoke = NO_ROWS => run('node scripts/ratchet/join-results.mjs', {
+    RUNNER_TEMP: dir, HEAD_SHA: 'HEAD', BASE_SHA: 'HEAD', GITHUB_EVENT_NAME: 'pull_request', NO_ROWS,
+  });
+  const ok = invoke('');
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(dir + '/results.json', 'utf8')), doc);
+  const mismatch = invoke('true');
+  assert.notEqual(mismatch.status, 0);
+  assert.match(mismatch.stderr, /base row file disagrees with measurement/);
 });
 
 test('join checks both identities, provenance, duplicate keys and real bootstrap', async () => {
@@ -161,7 +186,7 @@ test('Mac post chooses the final job only with both successful measurements', ()
     [jobs.map((j, i) => i === 1 ? { ...j, conclusion: 'failure' } : j), false]]) {
     const out = run(`gh() {
       case "$2" in
-        list) echo 88 ;;
+        list) [[ " $* " == *" --event pull_request "* ]] && echo 88 ;;
         view) echo "$JOBS" ;;
         rerun) echo "$*" ;;
       esac
