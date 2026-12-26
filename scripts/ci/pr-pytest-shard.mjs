@@ -66,15 +66,17 @@ function coveredFiles() {
   for (const [i, step] of scripts.steps.entries()) {
     if (!parts.some(part => step.if === `matrix.part == '${part}'`) ||
         step["continue-on-error"] || step.env || step.shell || step["working-directory"]) continue;
-    const lines = step.run?.trim().split("\n") ?? [];
-    // Only unconditional simple commands. A selector, shell control flow or
-    // an unfamiliar option anywhere in the block keeps it in the shards.
-    if (!lines.length || !lines.every(line =>
-      /^python -m pytest(?: (?:-q|scripts\/tests\/test_\w+\.py))+$/.test(line))) continue;
+    const part = step.run?.match(/^node scripts\/ci\/run-lanes\.mjs scripts\/ci\/python-suites-([12])\.json$/)?.[1];
+    if (!part || step.if !== `matrix.part == 'python-${part}'`) continue;
     const prior = scripts.steps.slice(0, i).filter(s => s.if !== "matrix.part == 'bun' || matrix.part == 'node'");
     if (environment(scripts, rows, prior) !== target) continue;
-    for (const line of lines) {
-      for (const arg of line.split(" ")) if (arg.endsWith(".py")) covered.add(arg);
+    // Only an unconditional, whole-file pytest invocation owns collected cases.
+    const { units } = JSON.parse(read(`scripts/ci/python-suites-${part}.json`));
+    for (const { command } of units) {
+      if (command.length !== 5 || command[0] !== "python" || command[1] !== "-m" ||
+          command[2] !== "pytest" || !command.slice(3).includes("-q")) continue;
+      const file = command[3] === "-q" ? command[4] : command[3];
+      if (/^scripts\/tests\/test_\w+\.py$/.test(file)) covered.add(file);
     }
   }
   return covered;

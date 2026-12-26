@@ -281,7 +281,8 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
 
 def pr_tree(tmp_path, count):
     runner, files, _ = skill_tree(tmp_path, count, 0)
-    for relative in ("scripts/ci/pr-pytest-shard.mjs", "scripts/lib/vendor/actions-yaml.generated.mjs",
+    for relative in ("scripts/ci/python-suites-1.json", "scripts/ci/python-suites-2.json",
+                     "scripts/ci/pr-pytest-shard.mjs", "scripts/lib/vendor/actions-yaml.generated.mjs",
                      "scripts/ratchet/python/.python-version", WORKFLOW.relative_to(ROOT)):
         dest = tmp_path / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -298,14 +299,21 @@ def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, chang
     runner, files, workflow_path = pr_tree(tmp_path, 3)
     text = WORKFLOW.read_text()
     owned = "scripts/tests/test_agent_browser.py"
-    command = f"python -m pytest {owned} -q"
+    manifest = tmp_path / "scripts/ci/python-suites-1.json"
+    data = json.loads(manifest.read_text())
+    unit, = [u for u in data["units"] if owned in u["command"]]
+    if change == "removed":
+        data["units"].remove(unit)
+    elif change == "selector":
+        unit["command"].extend(["-k", "test_a"])
+    elif change == "node":
+        unit["command"][3] += "::test_a"
+    elif change == "other-python":
+        unit["command"][0] = "python3.9"
+    manifest.write_text(json.dumps(data))
     edits = {
-        "removed": (command, ""),
         "version": ("3.9\n            3.11", "3.9\n            3.12"),
         "packages": ("rich PyYAML", "PyYAML"),
-        "selector": (command, command + " -k test_a"),
-        "node": (command, f"python -m pytest {owned}::test_a"),
-        "other-python": (command, command.replace("python ", "python3.9 ")),
         "missing-row": ("part: python-1,", "part: absent,"),
     }
     if change in edits:
@@ -345,8 +353,8 @@ def test_pr_shards_machine_parity(tmp_path, change):
         "image": ("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
         "depth": ("fetch-depth: ${{ matrix.depth }}", "fetch-depth: 1"),
         "exclude": ("      matrix:\n", "      matrix:\n        exclude: [{part: python-2}]\n"),
-        "extra-apt": ("      - name: Regression gate contracts",
-                      "      - run: sudo apt-get install curl\n      - name: Regression gate contracts"),
+        "extra-apt": ("      - name: Python script suites 1",
+                      "      - run: sudo apt-get install curl\n      - name: Python script suites 1"),
         "services": ("    steps:", "    services: {db: {image: postgres}}\n    steps:"),
     }
     if change in edits:
@@ -354,8 +362,8 @@ def test_pr_shards_machine_parity(tmp_path, change):
         assert old in script
         script = script.replace(old, new, 1)
     path.write_text(before + "  script-tests:\n" + script + "  script-tests-green:\n" + after)
-    rows = json.loads(INVENTORY.read_text())["rows"]
-    owned = sorted({arg for key, commands in rows.items() if key.startswith("script-tests/python_")
+    rows = json.loads(INVENTORY.read_text())["python_units"]
+    owned = sorted({arg for commands in rows
                     for command in commands if command.startswith("python -m pytest ")
                     for arg in command.split() if arg.endswith(".py")})
     assert len(owned) == 63
@@ -491,41 +499,60 @@ def test_only_new_pr_heads_cancel_superseded_runs():
         assert result.stdout.strip() == expected
 
 
-@pytest.mark.parametrize("failure", ["none", "sync", "writer", "sync39", "all"])
+def python_units(part):
+    return json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())["units"]
+
+
+def test_python_lane_coverage():
+    rows = json.loads(INVENTORY.read_text())["python_units"]
+    actual = command_inventory(workflow())
+    for part, expected in enumerate(rows, 1):
+        assert actual[f"script-tests/python_{part}"] == [
+            f"node scripts/ci/run-lanes.mjs scripts/ci/python-suites-{part}.json"]
+        commands = [u["command"] for u in python_units(part)]
+        assert commands == [line.split() for line in expected]
+        for args in commands:
+            path = ("scripts/tests/" + args[-1] if "unittest" in args
+                    else next(arg for arg in args if arg.endswith(".py")))
+            assert (ROOT / path).is_file(), path
+
+
+@pytest.mark.parametrize("failure", ["none", "sync", "writer", "sync39", "all",
+                                     "interrupt-sync", "interrupt-writer", "interrupt-sync39"])
 def test_offline_suites_join_and_report_each_exit(tmp_path, failure):
-    steps = workflow()["jobs"]["script-tests"]["steps"]
-    step, = [s for s in steps if s.get("name", "").startswith("M1 sync offline")]
-    assert step["run"].count("2>&1 &") == 3
-    fake = r'''
-    suite() {
-      echo "$1 output" >&2
-      if [[ "$FAILURE" == "$1" || "$FAILURE" == all ]]; then return 17; fi
-      return 0
-    }
-    python() { if [[ "$*" == *real_writer* ]]; then suite writer; else suite sync; fi; }
-    python3.9() { suite sync39; }
-    '''
-    result = subprocess.run(["bash", "-ec", fake + step["run"]], text=True, capture_output=True,
-                            env=small_env(RUNNER_TEMP=str(tmp_path), FAILURE=failure))
-    assert result.returncode == int(failure != "none")
+    # Use the production commands and substitute only the interpreters.
+    units = [u for u in python_units(1) if "unittest" in u["command"]]
+    assert len(units) == 3
+    for binary in ("python", "python3.9"):
+        fake = tmp_path / binary
+        fake.write_text("""#!/bin/sh
+case "$0 $*" in
+  *python3.9*) suite=sync39 ;;
+  *real_writer*) suite=writer ;;
+  *) suite=sync ;;
+esac
+echo "<$suite> output" >&2
+if [ "$FAILURE" = "interrupt-$suite" ]; then
+  kill -TERM "$PPID"
+  sleep 30
+fi
+if [ "$FAILURE" = "$suite" ] || [ "$FAILURE" = all ]; then exit 17; fi
+exit 0
+""")
+        fake.chmod(0o755)
+    manifest = tmp_path / "offline.json"
+    manifest.write_text(json.dumps(dict(timeoutSeconds=45, ownHome=False, units=units)))
+    result = subprocess.run(["node", "scripts/ci/run-lanes.mjs", str(manifest)], cwd=ROOT,
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+                            env=small_env(PATH=f"{tmp_path}:{os.environ['PATH']}", FAILURE=failure,
+                                          HOME=str(tmp_path), TMPDIR=str(tmp_path)))
+    assert result.returncode == int(failure != "none"), result.stdout
     for name in ("sync", "writer", "sync39"):
-        rc = 17 if failure in (name, "all") else 0
-        assert f"{name} exited {rc}\n{name} output" in result.stdout
-
-
-def test_offline_suites_show_logs_on_interrupt(tmp_path):
-    steps = workflow()["jobs"]["script-tests"]["steps"]
-    step, = [s for s in steps if s.get("name", "").startswith("M1 sync offline")]
-    fake = r'''
-    python() { echo "$*"; }
-    python3.9() { echo "legacy"; }
-    wait() { builtin wait; unset -f wait; kill -TERM "$$"; }
-    '''
-    result = subprocess.run(["bash", "-ec", fake + step["run"]], text=True, capture_output=True,
-                            env=small_env(RUNNER_TEMP=str(tmp_path)))
-    assert result.returncode != 0
-    for output in ("test_m1_sync.py", "test_m1_receipt_real_writer.py", "legacy"):
-        assert output in result.stdout
+        if not failure.startswith("interrupt-") or failure == f"interrupt-{name}":
+            assert f"<{name}> output" in result.stdout
+    if not failure.startswith("interrupt-"):
+        for name, unit in zip(("sync", "sync39", "writer"), units):
+            assert (f"FAIL {unit['name']}: exit 17," in result.stdout) == (failure in (name, "all"))
 
 
 def test_required_check_names_are_closing_jobs_over_all_parts():
@@ -676,7 +703,8 @@ def command_inventory(document):
 def file_overlaps(inventory):
     """Test files run by more than one command, and named Python files run-skill-tests also collects."""
     counts = {}
-    for commands in inventory.values():
+    lanes = [" ".join(u["command"]) for part in (1, 2) for u in python_units(part)]
+    for commands in [*inventory.values(), lanes]:
         for command in commands:
             for token in command.split():
                 path = token.removeprefix("./")
