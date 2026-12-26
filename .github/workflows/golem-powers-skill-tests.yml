@@ -567,6 +567,7 @@ jobs:
         if: matrix.part == 'skills'
         env:
           RUN_SKILL_TESTS_SHARD: ${{ matrix.shard }}
+          RUN_SKILL_TESTS_PR: ${{ github.event_name == 'pull_request' }}
         run: scripts/ci/run-skill-tests.sh
 
       - name: Install JEV test certificate dependency

@@ -6,7 +6,8 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 # Read the shard once and keep it from pytest and every test's child processes:
 # a test that runs this script again must not inherit the CI shard.
 SHARD="${RUN_SKILL_TESTS_SHARD:-}"
-unset RUN_SKILL_TESTS_SHARD
+pr="${RUN_SKILL_TESTS_PR:-false}"
+unset RUN_SKILL_TESTS_SHARD RUN_SKILL_TESTS_PR
 
 cd "$ROOT"
 
@@ -60,7 +61,7 @@ printf '  %s\n' "${PYTEST_SUITES[@]}"
 
 # RUN_SKILL_TESTS_SHARD=K/N runs shard K of N (1-based), for CI jobs side by side.
 # Test files come from pytest's own collection over the full suite list, and test file
-# i and eval suite i belong to the shard with i % N == K - 1, so each runs in exactly one.
+# i and eval suite i belong to the shard with i % N == K - 1 before PR-only exclusions.
 if [[ -n "${SHARD}" ]]; then
   if [[ ! "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
      (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
@@ -84,7 +85,18 @@ if [[ -n "${SHARD}" ]]; then
   fi
   SHARD_FILES=()
   for i in "${!ALL_FILES[@]}"; do
-    if (( i % shard_count == shard_index )); then SHARD_FILES+=("${ALL_FILES[$i]}"); fi
+    (( i % shard_count == shard_index )) || continue
+    # Keep the original shard positions. On PRs these files run in the required
+    # script jobs. Nightly and local runs still exercise them in shared workers.
+    if [[ "$pr" == true ]]; then
+      case "${ALL_FILES[$i]}" in
+        scripts/tests/test_codex_policy_hook.py|scripts/tests/test_guarded_remove.py|\
+        scripts/tests/test_guarded_remove_work_copy.py|scripts/tests/test_installed_skill_parity.py|\
+        scripts/tests/test_merge_gate.py|scripts/tests/test_merge_required.py|\
+        scripts/tests/test_pr_watch.py|scripts/tests/test_scheduled_task_gates.py) continue ;;
+      esac
+    fi
+    SHARD_FILES+=("${ALL_FILES[$i]}")
   done
   SHARD_EVALS=()
   for i in "${!EVAL_SUITES[@]}"; do
