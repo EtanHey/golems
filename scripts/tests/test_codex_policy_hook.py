@@ -750,6 +750,18 @@ class ChildIsolation(unittest.TestCase):
             adapter.evaluate()
         return launched
 
+    def test_native_heredoc_starts_no_child(self):
+        patch = "*** Begin Patch\n*** Add File: note\n+hello\n*** End Patch"
+        self.assertEqual(self.launched("heredoc-guard", payload(patch, "apply_patch")), [])
+        self.assertEqual(len(self.launched("heredoc-guard", payload("pwd"))), 1)
+
+    def test_native_heredoc_keeps_expanded_size_check(self):
+        with tempfile.TemporaryDirectory() as home:
+            data = payload("é" * 180000, "apply_patch")
+            proc = run("heredoc-guard", json.dumps(data, ensure_ascii=False),
+                       env={"HOME": home, "PATH": os.defpath})
+            self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_policy_children_run_through_the_launcher_isolated(self):
         """Each policy child gets the launcher's hardening: -I -B, preload, hook dir last."""
         launcher = str(ROOT / "scripts/hooks/fail-open.py")

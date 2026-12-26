@@ -566,6 +566,29 @@ def t3_merge(raw, started):
     return run_child(command, p, cwd, os.environ.copy(), started)
 
 
+def native_patch_heredoc(payload, started):
+    # The native branch never reads shell syntax. Run the short entry point
+    # here so the launcher, expanded JSON size limit and error handling stay live.
+    import runpy
+    saved = sys.argv, sys.stdin, sys.path[:]
+    output, errors = StringIO(), StringIO()
+    try:
+        sys.argv = [str(LAUNCHER), str(ROOT / TARGETS["heredoc-guard"])]
+        sys.stdin = StringIO(json.dumps(payload))
+        with redirect_stdout(output), redirect_stderr(errors):
+            try:
+                runpy.run_path(str(LAUNCHER), run_name="__main__")
+            except SystemExit as exc:
+                code = exc.code
+            else:
+                raise ValueError("launcher did not exit")
+    finally:
+        sys.argv, sys.stdin, sys.path[:] = saved
+    if time.monotonic() - started >= BUDGET_SECONDS - 1:
+        raise TimeoutError("gate budget exceeded")
+    return gate_result(subprocess.CompletedProcess([], code, output.getvalue(), errors.getvalue()))
+
+
 def evaluate():
     started = time.monotonic()
     args = sys.argv[1:]
@@ -613,6 +636,8 @@ def evaluate():
     # Native Codex Bash omits workdir from tool_input; tmp-block's patch path
     # resolver expects cwd there. Both child processes also start in that cwd.
     p = {**p, "cwd": cwd, "tool_input": {**ti, "cwd": cwd}}
+    if gate == "heredoc-guard" and p["tool_name"] == "apply_patch" and os.access(cwd, os.X_OK):
+        return native_patch_heredoc(p, started)
     env = os.environ.copy()
     # Preserve existing policy environment semantics, including the worker
     # exemption. Only the library source is fixed to hooks-live.
