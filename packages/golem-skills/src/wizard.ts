@@ -9,12 +9,8 @@ import {
   DEFAULT_CONFIG_PATH,
   type GolemConfig,
 } from "./config";
-import {
-  installSkill,
-  installAllSkills,
-  DEFAULT_COMMANDS_DIR,
-} from "./install";
-import { listRemoteSkills } from "./list";
+import { installSkill, installAllSkills } from "./install";
+import { listInstalledSkills, listRemoteSkills } from "./list";
 import { SKILL_MCP_MAP, getConfiguredMcps, recommendMcps } from "./mcp-map";
 
 // --- Execution mode detection (Task 4) ---
@@ -87,15 +83,7 @@ export async function getSkillCategories(
 }
 
 async function runMcpRecommendationStep(): Promise<void> {
-  let installedSkills: string[];
-  try {
-    const entries = await readdir(DEFAULT_COMMANDS_DIR, {
-      withFileTypes: true,
-    });
-    installedSkills = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    installedSkills = [];
-  }
+  const installedSkills = await listInstalledSkills();
 
   if (installedSkills.length === 0) return;
 
@@ -179,15 +167,6 @@ async function isDirectory(path: string): Promise<boolean> {
     return (await stat(path)).isDirectory();
   } catch {
     return false;
-  }
-}
-
-async function countInstalledSkills(): Promise<number> {
-  try {
-    const entries = await readdir(DEFAULT_COMMANDS_DIR);
-    return entries.length;
-  } catch {
-    return 0;
   }
 }
 
@@ -478,7 +457,7 @@ export async function runWizard(): Promise<void> {
   }
 
   // Summary
-  const skillCount = await countInstalledSkills();
+  const skillCount = (await listInstalledSkills()).length;
   const enabledList = Object.entries(features)
     .map(([k, v]) => `${k}: ${v ? "ON" : "OFF"}`)
     .join(", ");
