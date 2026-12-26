@@ -138,7 +138,7 @@ async function handleRemotionRender(
       outputPath: body.outputPath as string | undefined,
     });
 
-    return Response.json(job);
+    return Response.json(job, { status: job.status === "failed" ? 500 : 200 });
   } catch (err) {
     return Response.json({ error: (err as Error).message }, { status: 500 });
   }
@@ -165,7 +165,7 @@ async function handleRemotionStill(
       outputPath: body.outputPath as string | undefined,
     });
 
-    return Response.json(job);
+    return Response.json(job, { status: job.status === "failed" ? 500 : 200 });
   } catch (err) {
     return Response.json({ error: (err as Error).message }, { status: 500 });
   }

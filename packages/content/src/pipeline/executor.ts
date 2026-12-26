@@ -117,6 +117,9 @@ async function executeStep(
   }
 
   const result = (await response.json()) as Record<string, unknown>;
+  if (step.pipelineId === "remotion" && result.status !== "done") {
+    throw new Error(String(result.error ?? "Render did not complete"));
+  }
 
   return {
     pipelineId: step.pipelineId,
