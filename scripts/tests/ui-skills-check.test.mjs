@@ -80,6 +80,21 @@ test('a script needs its own changed manifest and an allowed path', () => {
   }
 });
 
+test('CI defers data review only for existing JSON data and eligible versions', () => {
+  for (const name of ['catalog', 'theme', 'Tokens/index', 'style', 'colors', 'palette', 'postcss.config']) {
+    const file = 'app/' + name + '.json';
+    const input = dependency([pkg, file]);
+    input.body = input.body.replace('No visible change', 'Data change only');
+    input.contents[file] = ['[1]', '[]'];
+    assert.equal(background(input, '--ci').status, name === 'catalog' ? 0 : 1, name);
+    input.contents[pkg] = ['{"scripts":{"test":"2"}}', '{"scripts":{"test":"1"}}'];
+    assert.equal(background(input, '--ci').status, 1);
+  }
+  const input = dependency();
+  input.body = input.body.replace('No visible change', 'Data change only');
+  assert.equal(background(input, '--ci').status, 1);
+});
+
 test('a current independent confirmation covers a background change in a source-classified Swift file', () => {
   const result = background();
   assert.equal(result.status, 0, result.stdout + result.stderr);

@@ -79,7 +79,13 @@ export function classifyPath(path) {
 export const isUiPath = path => classifyPath(path) === 'ui';
 export const isUiSource = source => NATIVE_UI_SOURCE.test(String(source));
 const manifest = path => path.endsWith('/package.json');
-export const needsContent = files => files.filter(file => classifyPath(file) === 'source' || (manifest(file) && isUiPath(file)));
+function dataPath(file) {
+  const name = file.split('/').at(-1).toLowerCase();
+  return file.endsWith('.json') && name !== 'package.json' && !STYLE_CONFIG.test(name)
+    && !/(?:theme|tokens|style|colors|palette)/i.test(file);
+}
+export const needsContent = files => files.filter(file => classifyPath(file) === 'source'
+  || ((manifest(file) || dataPath(file)) && isUiPath(file)));
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -162,10 +168,13 @@ const isObject = value => value !== null && typeof value === 'object' && !Array.
 const version = /^(?:[~^]|[<>]=?|=)?\s*v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
 const isVersion = value => typeof value === 'string' && value.trim().split(/\s*\|\|\s*|\s+-\s+|\s+(?=[<>])/).every(part => version.test(part));
 
+function jsonPair(sides) {
+  if (!Array.isArray(sides) || sides.length !== 2 || sides.some(side => typeof side !== 'string')) return;
+  try { return sides.map(side => JSON.parse(side)); } catch { return; }
+}
+
 function versionsOnly(sides) {
-  if (!Array.isArray(sides) || sides.length !== 2 || sides.some(side => typeof side !== 'string')) return false;
-  let head, base;
-  try { [head, base] = sides.map(side => JSON.parse(side)); } catch { return false; }
+  const [head, base] = jsonPair(sides) ?? [];
   // Preserve every key, including nested override selectors. Only changed leaves count.
   function compare(a, b, field) {
     if (!isObject(a) || !isObject(b) || Object.keys(a).length !== Object.keys(b).length) return false;
@@ -192,8 +201,8 @@ function backgroundFiles(files, contents) {
 
 // File names are evidence of coverage, not words in the explanation. Require full
 // paths where two UI files share a name. The reviewer judges the actual diff.
-function backgroundImplementer(body, files) {
-  const section = sectionLines(body, /^## No visible change[ \t]*$/);
+function exceptionImplementer(body, files, heading) {
+  const section = sectionLines(body, new RegExp('^## ' + heading + '[ \\t]*$'));
   if (!section) return;
   const footer = section.findIndex(line => line.startsWith('Loop-record:'));
   let reason = section.slice(0, footer < 0 ? section.length : footer).join(' ').trim();
@@ -211,14 +220,14 @@ function backgroundImplementer(body, files) {
   return record && vendor(record.vendor);
 }
 
-function confirmedBy(comments, head, implementer) {
+function confirmedBy(comments, head, implementer, prefix) {
   const history = reviewComments(comments);
   if (!history) throw Error('NOT READY: Could not read all PR comments');
-  const latest = history.findLast(comment => comment.body.startsWith('No-visible-change:'));
+  const latest = history.findLast(comment => comment.body.startsWith(prefix));
   if (!latest) return;
   const [first, ...rest] = latest.body.split(/\r?\n/);
-  const match = /^No-visible-change: confirmed head=([a-fA-F\d]{40}) reviewer=([\w.+-]+\/[\w.+-]+)$/.exec(first);
-  if (!match || match[1].toLowerCase() !== head || rest.some(line => line.startsWith('No-visible-change:'))) return;
+  const match = /^ confirmed head=([a-fA-F\d]{40}) reviewer=([\w.+-]+\/[\w.+-]+)$/.exec(first.slice(prefix.length));
+  if (!match || match[1].toLowerCase() !== head || rest.some(line => line.startsWith(prefix))) return;
   const reviewer = vendor(match[2]);
   if (reviewer && reviewer !== implementer) return match[2];
 }
@@ -367,11 +376,15 @@ function main(argv) {
   }
   const decision = decide(input);
   const { code, out, err } = report(decision);
-  const eligible = decision.ui && backgroundFiles(decision.uiFiles, input.contents);
-  const implementer = eligible && backgroundImplementer(input.body, decision.uiFiles);
-  const hint = 'For no visible change, name every file and explain why under ## No visible change, then get the other vendor’s comment: No-visible-change: confirmed head=<40 hex> reviewer=<vendor>/<model>.';
+  const dataOnly = decision.uiFiles.some(dataPath) && decision.uiFiles.every(file => manifest(file)
+    ? versionsOnly(input.contents[file]) : dataPath(file) && jsonPair(input.contents[file]));
+  const eligible = dataOnly || (decision.ui && backgroundFiles(decision.uiFiles, input.contents));
+  const heading = dataOnly ? 'Data change only' : 'No visible change';
+  const prefix = heading.replaceAll(' ', '-') + ':';
+  const implementer = eligible && exceptionImplementer(input.body, decision.uiFiles, heading);
+  const hint = `Name every file and explain why under ## ${heading}, then get the other vendor’s comment: ${prefix} confirmed head=<40 hex> reviewer=<vendor>/<model>.`;
   if (opts.ci && !decision.ok && implementer) {
-    console.log("UI skills: no visible change pending the reviewer's confirmation, checked at merge");
+    console.log(`UI skills: ${heading} pending the reviewer's confirmation, checked at merge`);
     return 0;
   }
   if (opts.preflight) {
@@ -379,15 +392,16 @@ function main(argv) {
       throw Error('--preflight expects REST file rows');
     }
     const problems = decision.ui ? visualProof(input.body, decision.uiFiles, input.rows) : [];
-    if ((!decision.ok || problems.length) && implementer) {
+    const canReplace = dataOnly ? !decision.ok && !problems.length : !decision.ok || problems.length;
+    if (canReplace && implementer) {
       if (input.comments === undefined) return 3;
-      const reviewer = confirmedBy(input.comments, input.head, implementer);
+      const reviewer = confirmedBy(input.comments, input.head, implementer, prefix);
       if (reviewer) {
-        console.log(`OK No visible change: ${decision.uiFiles.join(', ')} reviewer=${reviewer} head=${input.head}`);
+        console.log(`OK ${heading}: ${decision.uiFiles.join(', ')} reviewer=${reviewer} head=${input.head}`);
         return 0;
       }
     }
-    if (eligible && (!decision.ok || problems.length)) console.log('NOT READY: ' + hint);
+    if (eligible && canReplace) console.log('NOT READY: ' + hint);
     for (const line of out) console.log(`OK ${line}`);
     for (const line of err) console.log(`NOT-OK ${line}`);
     if (!decision.ui) return code;

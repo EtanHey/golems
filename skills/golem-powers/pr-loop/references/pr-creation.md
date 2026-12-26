@@ -355,7 +355,11 @@ the diff. Merge checks the current head. Every push needs a fresh confirmation.
 No-visible-change: confirmed head=<40 hex> reviewer=<vendor>/<model>
 ```
 
-For visible changes use the usual section below.
+For visible edits to existing JSON data in UI folders (no styles or tokens), optionally alongside
+version-only package updates, keep the pictures and use the same rules with `## Data change only`
+and `Data-change-only: confirmed head=<40 hex> reviewer=<vendor>/<model>` instead of design skills.
+
+For other visible changes use the usual section below.
 
 ```markdown
 ## Design skills

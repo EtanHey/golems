@@ -901,6 +901,43 @@ class UiSkillsGateTests(unittest.TestCase):
         self.fetched = fetched
         return rc, out.getvalue()
 
+    def test_data_change_keeps_pictures_and_confirmation(self):
+        path, pkg = 'app/lib/catalog.json', 'site/package.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## Data change only\nThe generated list in app/lib/catalog.json changes its labels alongside site/package.json.')
+        comment = dict(body='Data-change-only: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        sources = {path: {'a' * 40: '["after"]', 'b' * 40: '["before"]'},
+                   pkg: {'a' * 40: '{"dependencies":{"tool":"2"}}', 'b' * 40: '{"dependencies":{"tool":"1"}}'}}
+        for files in [[path], [path, pkg]]:
+            rc, out = self.gate(body + self.proof(), files, sources=sources, comments=[comment])
+            self.assertEqual(rc, 0, out)
+            self.assertIn('OK Data change only', out)
+        rc, out = self.gate(body, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('UI visual proof', out)
+        for comments in ([], [dict(comment, body=comment['body'].replace('Data-change-only', 'No-visible-change'))],
+                         [dict(comment, body=comment['body'].replace('a' * 40, 'b' * 40))],
+                         [dict(comment, body=comment['body'].replace('claude/', 'codex/'))],
+                         [comment, dict(comment, body='Data-change-only: withdrawn', created_at='2026-01-02T00:00:00Z')]):
+            rc, out = self.gate(body + self.proof(), [path], sources=sources, comments=comments)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('Data-change-only: confirmed', out)
+
+    def test_data_change_excludes_new_deleted_invalid_and_design_files(self):
+        for path, status, extra in [('site/data.json', 'added', []), ('site/data.json', 'removed', []),
+                                    ('site/bad.json', 'modified', []), ('site/data.json', 'modified', [self.PANEL]),
+                                    ('site/theme.json', 'modified', []), ('site/Tokens/values.json', 'modified', []),
+                                    ('site/tailwind.config.json', 'modified', [])]:
+            files = [path, *extra]
+            body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                    '## Data change only\nThe generated list changes its labels in ' + ' and '.join(files) + '.')
+            sources = {path: {'a' * 40: '[]', 'b' * 40: 'bad' if 'bad' in path else '[1]'}}
+            rows = [dict(filename=name, status=status, additions=1, deletions=1) for name in files]
+            rc, out = self.gate(body + self.proof(), files, sources=sources, rows=rows)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.comment_reads, 0)
+
     def test_dependency_confirmation_at_merge(self):
         path = 'site/package.json'
         body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
