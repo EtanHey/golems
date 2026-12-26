@@ -65,18 +65,66 @@ describe("CLI", () => {
 });
 
 describe("row overlap", () => {
-  function measure(rows, args = []) {
+  function measure(rows, args = [], cores = 8) {
     const cwd = dir();
     writeFileSync(join(cwd, "rows.json"), JSON.stringify({ schema: 1, rows }));
-    const run = spawnSync("node", [script, "--rows", "rows.json", "--head", HEAD, "--runner", "ci", "--out", "out.json", ...args], {
+    // Control the machine size without a production switch. Count workers
+    // from dispatch to result, including those still starting up.
+    writeFileSync(join(cwd, "machine.cjs"), `
+      const threads = require("node:worker_threads");
+      if (!threads.isMainThread && threads.workerData.ratchetPartner.rows.rows[0].id === "dead") process.exit(7);
+      require("node:os").availableParallelism = () => ${cores};
+      let active = 0;
+      threads.Worker = class extends threads.Worker {
+        constructor(...args) {
+          super(...args);
+          if (++active > ${Math.min(4, cores)}) throw Error("too many workers");
+          let finished = false;
+          const finish = () => { if (!finished) active--; finished = true; };
+          this.once("message", finish);
+          this.once("exit", finish);
+        }
+      };
+      require("node:module").syncBuiltinESMExports();
+    `);
+    const run = spawnSync("node", ["--require", "./machine.cjs", script, "--rows", "rows.json", "--head", HEAD, "--runner", "ci", "--out", "out.json", ...args], {
       cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, PYTHON_BIN: "absent-ratchet-python" },
     });
     expect(run.status).toBe(0);
+    const summary = run.stderr.match(/ratchet: rows=(\d+) lanes=(\d+) sum=[\d.]+s elapsed=[\d.]+s\n$/);
+    const expected = args[0] === "--only" ? args[1].split(",").length : rows.length - (args[0] === "--exclude" ? 1 : 0);
+    expect(summary?.[1]).toBe(String(expected));
     return {
+      lanes: Number(summary[2]),
       file: readFileSync(join(cwd, "out.json"), "utf8"),
-      log: run.stderr.replace(/ in [\d.]+s\n/g, "\n"),
+      log: run.stderr.slice(0, summary.index).replace(/ in [\d.]+s\n/g, "\n"),
     };
   }
+
+  test("four checks rendezvous, the fifth waits and the solo check runs alone", () => {
+    const rows = ["a", "b", "c", "e", "f", "mac-display-power"].map(id => row(id,
+      `touch ${id}; until test -f a && test -f b && test -f c && test -f mac-display-power; do sleep 0.1; done; touch ${id}.done`,
+      { overlap: true, timeout_s: 15 }));
+    rows.splice(1, 0, row("solo", 'set -- *.done; test "$#" = 6'));
+    const out = measure(rows);
+    expect(out.lanes).toBe(4);
+    expect(Object.values(JSON.parse(out.file).results).map(r => r.value)).toEqual(rows.map(() => true));
+  }, 60000);
+
+  test("pooled commands keep interpreter caches out of the checkout", () => {
+    const rows = [row("bytecode", 'test "$PYTHONDONTWRITEBYTECODE" = 1', { overlap: true }),
+      row("cache", 'test "$PYTEST_ADDOPTS" = "-p no:cacheprovider"', { overlap: true })];
+    const out = measure(rows);
+    expect(Object.values(JSON.parse(out.file).results).map(r => r.value)).toEqual([true, true]);
+  }, 30000);
+
+  test("one lane executes in table order even with a long row last", () => {
+    const rows = [row("a", "touch first", { overlap: true }), row("solo", "test -f first && touch second"),
+      row("mac-display-power", "test -f second", { overlap: true })];
+    const out = measure(rows, [], 1);
+    expect(out.lanes).toBe(1);
+    expect(Object.values(JSON.parse(out.file).results).map(r => r.value)).toEqual([true, true, true]);
+  }, 30000);
 
   test("two checks rendezvous across a solo row and print whole in file order", () => {
     const ready = (id, other) => row(id,
@@ -89,7 +137,8 @@ describe("row overlap", () => {
       row("third", "test -f a.done && test -f b.done", { overlap: true }),
       row("skip", "exit 9"),
     ];
-    const out = measure(rows, ["--exclude", "skip"]);
+    const out = measure(rows, ["--exclude", "skip"], 2);
+    expect(out.lanes).toBe(2);
     const values = JSON.parse(out.file).results;
     expect(Object.keys(values)).toEqual(["a", "solo", "b", "third"]);
     expect(Object.values(values).every(r => r.value)).toBe(true);
@@ -101,14 +150,18 @@ describe("row overlap", () => {
       row("good", "echo 42", { direction: "max", ceiling: 42 }), row("fail", "echo failed >&2; exit 7"),
       row("ok", "true"), row("slow", "exec sleep 30", { timeout_s: 10 }),
       row("fine", "true"), row("bad", "echo broken", { direction: "min", ceiling: 1 }),
-      row("last", "true"), row("missing", "python3 -V"),
-    ];
+      row("dead", "true"), row("last", "true"), row("missing", "python3 -V"),
+    ].map(r => ({ ...r, overlap: true }));
     const args = ["--only", rows.map(r => r.id).join(",")];
-    const run = list => measure([...list, row("skip", "exit 1")], args);
-    const serial = run(rows);
-    const paired = run(rows.map(r => ({ ...r, overlap: true })));
-    expect(paired).toEqual(serial);
-    const values = JSON.parse(paired.file).results;
+    // A single lane has no worker to kill. Use a missing measurement
+    // in its place and compare the diagnostic position and all other lines.
+    const serial = measure([...rows.map(r => r.id === "dead" ? { ...r, direction: "max", ceiling: 1 } : r),
+      row("skip", "exit 1")], args, 1);
+    const pooled = measure([...rows, row("skip", "exit 1")], args);
+    expect(pooled.file).toBe(serial.file);
+    expect(pooled.log).toBe(serial.log.replace("dead: exit 0", "dead: MISSING: row worker exited without a result (7)"));
+    const values = JSON.parse(pooled.file).results;
+    expect(values.dead).toBeUndefined();
     expect(values.slow.value).toBe(false);
     expect(values.fail.detail).toBe("exit 7");
     expect(values.good.value).toBe(42);

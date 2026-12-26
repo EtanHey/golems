@@ -10,6 +10,7 @@
 
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { fileURLToPath } from "node:url";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
@@ -93,9 +94,15 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
   return { head_sha: head, runner, results };
 }
 
-// Keep the synchronous producer (including its timeout and signal handling) in both
-// lanes. Only the measuring CLI schedules pairs. Pre-push still calls runRows directly.
-function partnerRun(options) {
+// Start the longest measured checks first. Unlisted checks keep table order.
+const longRows = [
+  "git-guardian-secret-write-targets", "weave-claude-producer", "qa-video-tile-noun", "mac-display-power",
+  "xargs-identity", "positional-forwarding", "secret-read-literal-data", "weave-held-view-redaction",
+  "whole-command-binding", "worktree-close-scope-and-owner",
+];
+const priority = row => longRows.includes(row.id) ? longRows.indexOf(row.id) : longRows.length;
+
+function workerRun(options) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL(import.meta.url), { workerData: { ratchetPartner: options } });
     worker.once("message", resolve);
@@ -104,27 +111,49 @@ function partnerRun(options) {
   });
 }
 
+// Only the measuring CLI schedules workers. Each still uses the synchronous
+// producer with its original command timeout. Pre-push calls runRows directly.
 async function measure(options, log) {
+  const start = performance.now();
   const selected = selection(options);
   const python = selected.some(isPythonRow) ? resolvePython() : undefined;
   const single = row => ({ ...options, rows: { schema: 1, rows: [row] }, only: undefined, exclude: undefined, python });
-  const eligible = selected.filter(row => row.overlap);
-  let pending;
+  const queue = selected.filter(row => row.overlap && !row.report_only).sort((a, b) => priority(a) - priority(b));
+  const lanes = Math.max(1, Math.min(4, availableParallelism(), queue.length));
+  const completed = new Map();
   const results = {};
-  for (const row of selected) {
-    // A partner can be several rows ahead. Wait for both before starting any
-    // other row, then replay the partner only at its original position.
-    if (pending?.id === row.id) {
-      for (const args of pending.lines) log(...args);
-      Object.assign(results, pending.values);
-      pending = undefined;
-      continue;
+  let total = 0;
+
+  async function lane() {
+    while (queue.length) {
+      const row = queue.shift();
+      const started = performance.now();
+      try {
+        completed.set(row, await workerRun(single(row)));
+      } catch (error) {
+        completed.set(row, { lines: [[`ratchet row ${row.id}: MISSING: ${error.message}`, {}]], values: {} });
+      }
+      total += performance.now() - started;
     }
-    const partner = row.overlap && eligible.splice(0, 2)[1];
-    const running = partner && partnerRun(single(partner));
-    Object.assign(results, runRows({ ...single(row), log }).results);
-    if (partner) pending = { id: partner.id, ...await running };
   }
+
+  // Drain the pool before any exclusive command. Replay in table order,
+  // including rows on either side of an exclusive command.
+  if (lanes > 1) await Promise.all(Array.from({ length: lanes }, lane));
+  for (const row of selected) {
+    const output = completed.get(row);
+    if (output) {
+      for (const args of output.lines) log(...args);
+      Object.assign(results, output.values);
+      completed.delete(row);
+    } else {
+      const started = performance.now();
+      Object.assign(results, runRows({ ...single(row), log }).results);
+      total += performance.now() - started;
+    }
+  }
+  const seconds = ms => (ms / 1000).toFixed(1);
+  process.stderr.write(`ratchet: rows=${selected.length} lanes=${lanes} sum=${seconds(total)}s elapsed=${seconds(performance.now() - start)}s\n`);
   return { head_sha: options.head, runner: options.runner, results };
 }
 
@@ -160,6 +189,10 @@ export async function main(argv) {
 }
 
 if (!isMainThread && workerData?.ratchetPartner) {
+  // Worker-local environment only. Concurrent Python checks must not write
+  // shared bytecode or pytest's checkout-wide cache.
+  process.env.PYTHONDONTWRITEBYTECODE = "1";
+  process.env.PYTEST_ADDOPTS = [process.env.PYTEST_ADDOPTS, "-p no:cacheprovider"].filter(Boolean).join(" ");
   const lines = [];
   const { results } = runRows({ ...workerData.ratchetPartner, log: (line, { stdout, stderr }) => lines.push([line, { stdout, stderr }]) });
   parentPort.postMessage({ lines, values: results });

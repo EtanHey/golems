@@ -15,6 +15,7 @@
     },
     {
       "id": "explicit-top-level-settle",
+      "overlap": true,
       "metric": "Claude alone requires an explicit settle target for known top-level callers and allow delegates and unknown state",
       "kind": "real",
       "runner": "ci",
@@ -38,6 +39,7 @@
     },
     {
       "id": "guards-daily-refusal-accounting",
+      "overlap": true,
       "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
       "kind": "real",
       "runner": "ci",
@@ -49,6 +51,7 @@
     },
     {
       "id": "guards-decision-scorer-synthetic",
+      "overlap": true,
       "metric": "Checks the scorer on synthetic records for at least 100 decisions per Mac, at most 1% wrong and zero wrong allows. Runs no guard and does not measure the observed rate.",
       "kind": "unit",
       "runner": "ci",
@@ -81,6 +84,7 @@
     },
     {
       "id": "publication-boundary-vocabulary",
+      "overlap": true,
       "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
       "kind": "real",
       "runner": "ci",
@@ -92,6 +96,7 @@
     },
     {
       "id": "git-guardian-sql-search",
+      "overlap": true,
       "metric": "Source hook accepts literal Git and ripgrep search patterns and refuses destructive SQL outside patterns",
       "kind": "real",
       "runner": "ci",
@@ -116,6 +121,7 @@
     },
     {
       "id": "worktree-close-scope-and-owner",
+      "overlap": true,
       "metric": "real worktree-close CLI resolves the owner, files detached checkouts separately and applies only to selected roots",
       "kind": "real",
       "runner": "ci",
@@ -127,6 +133,7 @@
     },
     {
       "id": "whole-command-binding",
+      "overlap": true,
       "metric": "human-confirm refuses opaque whole-command binding, operators and declarations (class fixtures, real hook)",
       "kind": "unit",
       "runner": "ci",
@@ -136,6 +143,7 @@
     },
     {
       "id": "positional-forwarding",
+      "overlap": true,
       "metric": "human-confirm binds visible shell/function argv and refuses unknown forwarding (class fixtures, real hook)",
       "kind": "unit",
       "runner": "ci",
@@ -145,6 +153,7 @@
     },
     {
       "id": "xargs-identity",
+      "overlap": true,
       "metric": "human-confirm xargs option grammar, replacement and stdin identity (class fixtures through the real hook)",
       "kind": "unit",
       "runner": "ci",
@@ -199,6 +208,7 @@
     },
     {
       "id": "boundary-hook-node-pin",
+      "overlap": true,
       "metric": "managed boundary hooks survive a Homebrew Node rebuild on a real Git push and report unstartable pins",
       "kind": "real",
       "runner": "ci",
@@ -210,6 +220,7 @@
     },
     {
       "id": "boundary-custody-tracked-githooks",
+      "overlap": true,
       "metric": "enrolled clones tracking .githooks/pre-push (fresh, and a {\"original\":null} record re-run) whose final custody record is not {\"original\":\".githooks\"} OR whose tracked pre-push did not run on a real push, after the real installer",
       "kind": "real",
       "runner": "ci",
@@ -304,6 +315,7 @@
     },
     {
       "id": "py-undefined-names",
+      "overlap": true,
       "metric": "pyflakes 4.0.0 UndefinedName count (F821), tracked non-vendored Python",
       "kind": "unit",
       "runner": "ci",
@@ -313,6 +325,7 @@
     },
     {
       "id": "size-repogolem-config",
+      "overlap": true,
       "metric": "scripts/repogolem/repogolem-config.ts line count",
       "kind": "unit",
       "runner": "ci",
@@ -322,6 +335,7 @@
     },
     {
       "id": "size-install-hooks",
+      "overlap": true,
       "metric": "scripts/hooks/install-hooks.mjs line count",
       "kind": "unit",
       "runner": "ci",
@@ -331,6 +345,7 @@
     },
     {
       "id": "size-rm",
+      "overlap": true,
       "metric": "skills/golem-powers/git-guardian/git_safety_impl/rm.py line count",
       "kind": "unit",
       "runner": "ci",
@@ -340,6 +355,7 @@
     },
     {
       "id": "size-codex-dispatch",
+      "overlap": true,
       "metric": "scripts/repogolem/dispatch/codex.zsh line count",
       "kind": "unit",
       "runner": "ci",
@@ -349,6 +365,7 @@
     },
     {
       "id": "size-tmp-block",
+      "overlap": true,
       "metric": "skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py line count",
       "kind": "unit",
       "runner": "ci",
@@ -358,6 +375,7 @@
     },
     {
       "id": "size-skill-agent-routing",
+      "overlap": true,
       "metric": "skills/golem-powers/agent-routing/SKILL.md bytes; over: shorten it or move text to references/",
       "kind": "unit",
       "runner": "ci",
@@ -367,6 +385,7 @@
     },
     {
       "id": "size-skill-large-plan",
+      "overlap": true,
       "metric": "skills/golem-powers/large-plan/SKILL.md bytes; over: shorten it or move text to references/",
       "kind": "unit",
       "runner": "ci",
@@ -376,6 +395,7 @@
     },
     {
       "id": "size-skill-pr-loop",
+      "overlap": true,
       "metric": "skills/golem-powers/pr-loop/SKILL.md bytes; over: shorten it or move text to references/",
       "kind": "unit",
       "runner": "ci",
@@ -472,6 +492,7 @@
     },
     {
       "id": "secret-read-literal-data",
+      "overlap": true,
       "metric": "Real source hook accepts literal report writes and clear docs searches while refusing the execution and secret-file controls",
       "kind": "real",
       "runner": "ci",
@@ -496,6 +517,7 @@
     },
     {
       "id": "secret-read-temp-home",
+      "overlap": true,
       "metric": "Source hook allows an unused temporary home path and refuses directory listings, reads and unknown uses",
       "kind": "real",
       "runner": "ci",
@@ -508,6 +530,7 @@
     },
     {
       "id": "owner-catalog-skill-links",
+      "overlap": true,
       "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
       "kind": "real",
       "runner": "ci",
@@ -520,6 +543,7 @@
     },
     {
       "id": "qa-video-symlink-plan",
+      "overlap": true,
       "metric": "real plan CLI resolves model roles through installed skill and entrypoint symlinks in scratch HOME",
       "kind": "real",
       "runner": "ci",
@@ -543,6 +567,7 @@
     },
     {
       "id": "worktree-close-lsof-name-scope",
+      "overlap": true,
       "metric": "Stubbed lsof records verify retirement retains possible in-scope handles and ignores capped escaped names outside the target",
       "kind": "unit",
       "runner": "ci",
@@ -553,6 +578,7 @@
     },
     {
       "id": "qa-video-retina-admission",
+      "overlap": true,
       "metric": "real reader admission CLI bounds image dimensions and bytes while preserving source hashes and rejecting changed upload bytes",
       "kind": "real",
       "runner": "ci",
@@ -564,6 +590,7 @@
     },
     {
       "id": "weave-indexed-followups",
+      "overlap": true,
       "metric": "weave loop CLI selects index matches plus a blind sample instead of every mined session",
       "kind": "real",
       "runner": "ci",
@@ -576,6 +603,7 @@
     },
     {
       "id": "weave-undated-identity",
+      "overlap": true,
       "metric": "Weave inventory-census distinguishes matching Claude metadata and bounded request blobs from uncertain identities",
       "kind": "real",
       "runner": "ci",
@@ -588,6 +616,7 @@
     },
     {
       "id": "weave-held-view-redaction",
+      "overlap": true,
       "metric": "weave CLI masks four screening classes and holds residual, oversized, unbound and malformed views",
       "kind": "real",
       "runner": "ci",
@@ -613,6 +642,7 @@
     },
     {
       "id": "weave-p0a-index-join",
+      "overlap": true,
       "metric": "weave real CLI joins native P0A identities and selects content matches without requeueing unrelated sessions",
       "kind": "real",
       "runner": "ci",
@@ -625,6 +655,7 @@
     },
     {
       "id": "test-subprocess-parent-env",
+      "overlap": true,
       "metric": "Python test call sites that hand a subprocess the parent environment (ast) plus real pytest runs whose traceback shows a synthetic env marker",
       "kind": "real",
       "runner": "ci",
@@ -637,6 +668,7 @@
     },
     {
       "id": "merge-gate-unchecked-merge",
+      "overlap": true,
       "metric": "every PreToolUse hook the manifest registers, run through the real launcher with a stubbed gh and preflight, refuses an unpinned or not-ready merge into an EtanHey default branch and passes a ready pinned one",
       "kind": "unit",
       "runner": "ci",
