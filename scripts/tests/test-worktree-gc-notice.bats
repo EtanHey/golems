@@ -22,7 +22,7 @@ night() {
   echo saved > "$tree/docs.local/data"
   night 0
   [ -d "$tree" ]
-  [[ "$output" == *KEEP-announced* ]]
+  [[ "$output" == *KEEP-announced* ]] || false
   grep -F '### worktree-gc -> @sample (' "$NOTICE_INBOX"
   grep -F 'sample: 1 worktrees go tomorrow, 0 removed today' "$NOTICE_INBOX"
   grep -F "$tree" "$NOTICE_INBOX" | grep topic | grep "$(git -C "$tree" rev-parse --short=12 HEAD)"
@@ -53,7 +53,7 @@ night() {
   night 0
   night 19
   [ -d "$tree" ]
-  [[ "$output" == *KEEP-announced* ]]
+  [[ "$output" == *KEEP-announced* ]] || false
   [ "$(grep -c '^###' "$NOTICE_INBOX")" = 1 ]
   night 20
   [ ! -e "$tree" ]
@@ -90,7 +90,7 @@ night() {
   echo "$other" > "$HOME/.config/golems/worktree-gc-pins.txt"
   printf '{"who":"fixture","why":"test","expires":"%s"}' "$(python3 -c 'import time; print(time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime(time.time()+86400)))')" > "$admin/golems-keep.json"
   night 24
-  [[ "$output" == *KEEP-pinned* && "$output" == *KEEP-marker* ]]
+  [[ "$output" == *KEEP-pinned* && "$output" == *KEEP-marker* ]] || false
   [ "$(grep -c '^###' "$NOTICE_INBOX")" = 1 ]
   mv "$admin/golems-keep.json" "$TEST_ROOT/expired"
   : > "$HOME/.config/golems/worktree-gc-pins.txt"
@@ -112,7 +112,7 @@ bad_state() {
     interrupted) mv "$state" "$state.pending" ;;
   esac
   night 24 2
-  [[ "$output" == *KEEP-announced*notice* ]]
+  [[ "$output" == *KEEP-announced*notice* ]] || false
   [ -d "$tree" ]
 }
 
@@ -207,7 +207,7 @@ SH
   candidate
   printf 'docs.local/\n' >> "$repo/.git/info/exclude"
   mv "$config" "$TEST_ROOT/config"
-  [[ "$tree" == "$TEST_ROOT/"* ]]
+  [[ "$tree" == "$TEST_ROOT/"* ]] || false
   run "$REPO_ROOT/scripts/worktree-close" "$tree"
   printf '%s\n' "$output"
   [ "$status" = 0 ]
