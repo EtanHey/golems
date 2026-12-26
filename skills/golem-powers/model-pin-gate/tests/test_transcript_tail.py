@@ -1,10 +1,15 @@
 """Check that the file replay distinguishes which assistant spoke last."""
+import importlib.util
 import json
 from pathlib import Path
 
 import pytest
 
-import run_suite
+spec = importlib.util.spec_from_file_location(
+    "model_pin_suite", Path(__file__).resolve().parents[1] / "evals" / "run_suite.py"
+)
+run_suite = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run_suite)
 
 
 @pytest.mark.parametrize("fault", ["first", "advisory", "fixed", None])
