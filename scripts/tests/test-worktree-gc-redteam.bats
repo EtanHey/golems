@@ -86,7 +86,7 @@ STUB
   [ "$status" -eq 0 ]; [[ "$output" == *KEEP-undetermined* ]] || false; [ -d "$worktree" ]
   [[ "$output" != *Traceback* && "$output" != *SELECT* ]] || false
   plan="$(printf '%s\n' "$output" | sed -n 's/^List-only plan TSV: //p')"
-  ! grep -Eq 'Traceback|SELECT|CalledProcessError' "$plan"
+  ! grep -Eq 'Traceback|SELECT|CalledProcessError' "$plan" || return 1
   grep -q 'no such table' "${plan%.plan.tsv}"
   run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
   [ "$status" -eq 0 ]; [ -d "$worktree" ]; [[ "$output" == *KEEP-undetermined* ]]

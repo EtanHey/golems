@@ -204,7 +204,7 @@ STUB
   [[ "$output" == *" · REMOVE · "* ]] || false
   [ "$(grep -c '^lsof-cwd$' "$PROBE_CALLS")" -eq 1 ]
   [ "$(grep -c '^lsof-full$' "$PROBE_CALLS")" -eq 1 ]
-  ! grep -F -- "$WORKTREE_GC_T3_DB" "$PROBE_CALLS"
+  ! grep -F -- "$WORKTREE_GC_T3_DB" "$PROBE_CALLS" || return 1
   grep -F '.t3.sqlite?mode=ro' "$PROBE_CALLS"
 }
 

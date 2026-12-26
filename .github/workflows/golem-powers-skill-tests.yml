@@ -697,6 +697,12 @@ jobs:
       - name: Verify Bash 3.2 assertion checker
         run: node --test scripts/tests/check-bats-bash32.test.mjs
 
+      - name: Lint non-final Bats assertions
+        run: node scripts/ci/check-bats-dead-asserts.mjs
+
+      - name: Verify non-final assertion checker
+        run: node --test scripts/tests/check-bats-dead-asserts.test.mjs
+
       - name: Verify non-final Bats assertions fail
         run: node --test scripts/tests/bats-assertions.test.mjs
 

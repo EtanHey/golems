@@ -221,7 +221,7 @@ assert_interrupted_scoring_outputs() {
     grep -F -q "scoring interrupted before completion by $signal;" "$stream_dir/.stage-scoring.failed"
     grep -F -q 'retryable=true' "$stream_dir/.stage-scoring.failed"
     grep -F -q 'Scoring concurrency: 2' "$TMPDIR_/interrupt-$signal.stdout"
-    ! grep -F -q 'Auto-scoring complete' "$TMPDIR_/interrupt-$signal.stdout"
+    ! grep -F -q 'Auto-scoring complete' "$TMPDIR_/interrupt-$signal.stdout" || return 1
     [ ! -s "$TMPDIR_/interrupt-$signal.stderr" ]
 }
 
