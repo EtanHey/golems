@@ -2,7 +2,7 @@
 // Runs the m1 perf rows in this checkout, which must be exactly --head with no uncommitted changes.
 // No network, signing or hardware authentication yet: the M1-lane PR adds signing and upload.
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname, platform, arch } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseRows } from "./table.mjs";
@@ -40,4 +40,4 @@ export function main(argv) {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));

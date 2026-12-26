@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -10,6 +10,30 @@ const scratch = [];
 afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+test("ratchet commands run through symbolic links", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "ratchet-links-"));
+  scratch.push(cwd);
+  for (const [name, code, diagnostic] of [
+    ["table", 2, "--rows is required"],
+    ["check-comment", 2, "--repo is required"],
+    ["live-freshness", 1, "incomplete PR scope"],
+    ["m1-perf", 2, "--rows, --head and --out are required"],
+    ["schedule", 2, "table exit code required"],
+    ["run-rows", 2, "--rows, --head and --out are required"],
+    ["join-results", 1, "ENOENT: no such file or directory, open 'scripts/ratchet/rows.json'"],
+    ["prune-runs", 2, "usage: prune-runs.mjs"],
+  ]) {
+    const link = join(cwd, name + ".mjs");
+    symlinkSync(join(here, name + ".mjs"), link);
+    const args = name === "prune-runs" ? ["--invalid"] : [];
+    const result = spawnSync("node", [link, ...args], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, RATCHET_PR_BASE: "base" },
+    });
+    expect([name, result.status]).toEqual([name, code]);
+    expect(result.stderr).toContain(diagnostic);
+  }
+}, 30000);
 
 function repo() {
   const path = mkdtempSync(join(tmpdir(), "ratchet-mac-"));

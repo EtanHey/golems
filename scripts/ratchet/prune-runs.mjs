@@ -186,7 +186,7 @@ export function evidenceFromGitHub(root) {
   }
   return {citations:text.join('\n'), states};
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const args = process.argv.slice(2);
     if (Object.hasOwn(process.env, 'GOLEMS_RATCHET_RUNS_KEEP')) console.error('warning: GOLEMS_RATCHET_RUNS_KEEP is ignored; PR retention uses the fixed 3/1 policy');
