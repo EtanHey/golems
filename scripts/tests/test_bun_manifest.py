@@ -30,3 +30,11 @@ def test_bun_manifest_coverage():
     manifest = json.loads(MANIFEST.read_text())
     assert manifest["ownHome"] is True
     assert targets(unit["command"] for unit in manifest["units"]) == expected
+
+
+def test_bun_deadline_isolation():
+    units = {unit["name"]: unit for unit in json.loads(MANIFEST.read_text())["units"]}
+    for name in ("install-hooks-policy", "ratchet-pre-push", "ratchet-post-merge"):
+        assert "quiet" not in units[name] and "alone" not in units[name]
+    for name in ("install-hooks-timeout", "repogolem-secrets", "hooks-fail-open", "python-and-scan"):
+        assert units[name]["quiet"]

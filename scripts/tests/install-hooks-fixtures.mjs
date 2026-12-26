@@ -211,6 +211,20 @@ function addPinGate(fx, pins) {
 
 const FINGERPRINT = "a".repeat(64);
 
+function closedFixture() {
+  const fx = fixture();
+  const manifest = manifestFor();
+  manifest.hosts.mbp[0].id = "tmp-block";
+  manifest.hosts.mbp[0].command = manifest.hosts.mbp[0].command.replace("golems-fail-open.py ", "golems-fail-open.py --fail-closed ");
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  return fx;
+}
+const closedCommand = (fx) => JSON.parse(readFileSync(fx.settingsPath, "utf8")).hooks.PreToolUse[0].hooks[0].command;
+
+const callHook = (fx, command, input = "{}") => spawnSync("sh", ["-c", command],
+  { input, encoding: "utf8", env: { ...fixtureEnv(fx), HOME: fx.home } });
+
 export {
+  callHook, closedCommand, closedFixture,
   here, installer, wrapper, realManifest, sourceRoot, copyInstallerSupport, dirs, git, UNRELATED, EXTERNAL, manifestFor, addWrappedStopHook, hookPython, withCodex, fakePython, fixture, run, live, bakFiles, fixtureEnv, guardedFixture, addPinGate, FINGERPRINT
 };

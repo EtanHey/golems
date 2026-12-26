@@ -73,6 +73,7 @@
       "node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json",
       "bun test ./scripts/tests/install-hooks.test.mjs",
       "bun test ./scripts/tests/install-hooks-policy.test.mjs",
+      "bun test ./scripts/tests/install-hooks-timeout.test.mjs",
       "bun test ./scripts/tests/release-hooks.test.mjs",
       "bun test ./scripts/tests/ratchet-pre-push.test.mjs",
       "bun test ./scripts/tests/repogolem-secrets.test.ts",

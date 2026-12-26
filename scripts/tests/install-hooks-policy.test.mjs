@@ -6,6 +6,7 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readF
 import path from "node:path";
 import { MIN_HOOK_PYTHON, REPAIR_REASON, failClosedCommand, pathPython, resolveHookPython } from "../hooks/install-hooks.mjs";
 import {
+  callHook, closedCommand, closedFixture,
   here, installer, wrapper, realManifest, sourceRoot, copyInstallerSupport, dirs, git, UNRELATED, EXTERNAL, manifestFor, addWrappedStopHook, hookPython, withCodex, fakePython, fixture, run, live, bakFiles, fixtureEnv, guardedFixture, addPinGate, FINGERPRINT
 } from "./install-hooks-fixtures.mjs";
 
@@ -395,8 +396,6 @@ test("--status flags a registered hook command whose interpreter is bare, missin
 
 const closedDeny = { decision: "block", reason: REPAIR_REASON, hookSpecificOutput: {
   hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: REPAIR_REASON } };
-const callHook = (fx, command, input = "{}") => spawnSync("sh", ["-c", command],
-  { input, encoding: "utf8", env: { ...fixtureEnv(fx), HOME: fx.home } });
 
 test("policy gates, including thread-group-gate, opt into fail-closed on every host where they run", () => {
   const closed = ["antigravity-brief-gate", "heredoc-guard", "human-confirm-gate", "merge-gate", "pre_tool_use", "secret-read-guard", "thread-group-gate", "tmp-block"];
@@ -824,15 +823,6 @@ test("thread-group-gate run from a copied release tree reads the list beside it"
 });
 
 const legacyLauncher = "import os,sys\nif not os.path.isfile(sys.argv[1]):\n print('legacy missing target (allowing)', file=sys.stderr)\n sys.exit(0)\n";
-function closedFixture() {
-  const fx = fixture();
-  const manifest = manifestFor();
-  manifest.hosts.mbp[0].id = "tmp-block";
-  manifest.hosts.mbp[0].command = manifest.hosts.mbp[0].command.replace("golems-fail-open.py ", "golems-fail-open.py --fail-closed ");
-  writeFileSync(fx.manifest, JSON.stringify(manifest));
-  return fx;
-}
-const closedCommand = (fx) => JSON.parse(readFileSync(fx.settingsPath, "utf8")).hooks.PreToolUse[0].hooks[0].command;
 
 test("retired fail-closed hook: dry-run and status detect the guard; apply removes it and preserves foreign commands", () => {
   const fx = closedFixture();
@@ -1103,26 +1093,6 @@ test("N3: recovery and the CLI itself work through a symlinked repo/installer pa
 
 
 // ---- #656 R1 fixes ----
-
-test("R1 F2: a hanging fail-closed gate denies (exit 2, static) before its 5 s harness timeout and its process group is killed", () => {
-  const fx = closedFixture();
-  const hook = path.join(fx.repo, "skills/golem-powers/demo-gate/hooks/demo-gate.py");
-  const pidFile = path.join(fx.root, "grandchild.pid");
-  writeFileSync(hook, "import subprocess, sys, time\nsys.stdin.read()\n" +
-    `p = subprocess.Popen(['sleep', '30'])\nopen(${JSON.stringify(pidFile)}, 'w').write(str(p.pid))\nprint('{"partial": ')\ntime.sleep(30)\n`);
-  git(fx.repo, "add", "."); git(fx.repo, "commit", "-qm", "hanging gate"); git(fx.repo, "push", "-q", "origin", "HEAD:master");
-  expect(run(fx, "--apply").status).toBe(0);
-  const started = Date.now();
-  const r = callHook(fx, closedCommand(fx));
-  const elapsed = Date.now() - started;
-  const slow = "Blocked: a golems safety check took too long and was stopped (often a busy machine). Retry the command in a minute.";
-  expect([r.status, JSON.parse(r.stdout)]).toEqual([2, { decision: "block", reason: slow, hookSpecificOutput: {
-    hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: slow } }]);
-  expect(elapsed).toBeGreaterThan(3_500);
-  expect(elapsed).toBeLessThan(5_000);
-  const grandchild = Number(readFileSync(pidFile, "utf8"));
-  expect(spawnSync("kill", ["-0", String(grandchild)]).status).not.toBe(0);  // the hook's own child is gone too
-});
 
 test("R1 F1: --restore-live refuses when hooks-live HEAD is not the recorded pin, never adopting a moved HEAD", () => {
   const fx = fixture();
