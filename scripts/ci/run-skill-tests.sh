@@ -6,7 +6,8 @@ PYTHON_BIN="${PYTHON_BIN:-python3}"
 # Read the shard once and keep it from pytest and every test's child processes:
 # a test that runs this script again must not inherit the CI shard.
 SHARD="${RUN_SKILL_TESTS_SHARD:-}"
-unset RUN_SKILL_TESTS_SHARD
+pr="${RUN_SKILL_TESTS_PR:-true}"
+unset RUN_SKILL_TESTS_SHARD RUN_SKILL_TESTS_PR
 
 cd "$ROOT"
 
@@ -97,7 +98,7 @@ if [[ -n "${SHARD}" ]]; then
     exit 1
   fi
   SHARD_FILES=()
-  if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+  if [[ "$pr" == true && "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
     selected="$(printf '%s\n' "$collected" | node scripts/ci/pr-pytest-shard.mjs "$shard_index" "$shard_count")"
     while IFS= read -r file; do
       if [[ -n "$file" ]]; then SHARD_FILES+=("$file"); fi

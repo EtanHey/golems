@@ -1,7 +1,7 @@
 """Runs the real scripts/fleet/disk-keeper.py, and through it the real remover, in a synthetic home.
 
-Three stand-ins only: free space (free.json in the fixture folder), the passwd home the remover asks for, and
-constants a test shortens. The keeper starts the remover through this file, so the stand-ins hold there too.
+Stand-ins for free space, the passwd home, constants and an optional keeper clock.
+The remover always runs on real time.
 """
 import importlib.machinery
 import importlib.util
@@ -11,6 +11,7 @@ from pathlib import Path
 import signal
 import sys
 import time
+import types
 
 SCRIPTS = Path(__file__).resolve().parents[2]
 FIXTURE = Path(os.environ['DISK_KEEPER_FIXTURE'])
@@ -54,6 +55,21 @@ def keeper(argv):
         assert hasattr(module, name), name
         setattr(module, name, value)
     module.REMOVER = [*module.PYTHON, __file__, 'remover']
+
+    if (FIXTURE / 'advance-on-apply').exists():
+        # Only the keeper sees the jump. Its child and subprocess.wait keep their real clocks.
+        module.time = types.SimpleNamespace(**vars(time))
+        module.time.monotonic = lambda: 11 if (FIXTURE / 'applying').exists() else 0
+        finish = module.finish
+
+        def observe_wait(command, folder, lock, waiting, **options):
+            def tick():
+                waiting()
+                if module.time.monotonic() > module.CLEAN_SECONDS:
+                    (FIXTURE / 'waited-past-deadline').touch()
+            return finish(command, folder, lock, tick, **options)
+
+        module.finish = observe_wait
 
     def disk(home):
         """{"free": GiB, "total": GiB, "gains": {path: GiB that its removal frees}}"""

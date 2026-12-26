@@ -369,9 +369,12 @@ class DiskKeeperTests(unittest.TestCase):
 
     def test_a_removal_that_has_started_is_never_stopped(self):
         large, small = self.cache(size=400_000), self.cache('Library/Caches/pip')
-        self.constants(FOLDER_SECONDS=1, CLEAN_SECONDS=10)
+        self.constants(FOLDER_SECONDS=1, CLEAN_SECONDS=10, WAIT_SECONDS=0.1)
+        (self.base / 'advance-on-apply').touch()
         run, go_on = self.start_applying()
-        time.sleep(11)  # past the end of the ten seconds
+        waited = self.base / 'waited-past-deadline'
+        self.wait_for(lambda: waited.exists() or run.poll() is not None)
+        self.assertTrue(waited.exists())
         self.assertTrue(large.exists() and run.poll() is None)
         go_on()
         out = run.communicate(timeout=60)[0]

@@ -222,6 +222,7 @@ def test_cli_refusal_messages():
 
 FAKE_PYTHON = r"""#!/bin/sh
 printf '%s\n' "${RUN_SKILL_TESTS_SHARD-unset}" >> "$CALLS.env"
+printf '%s\n' "${RUN_SKILL_TESTS_PR-unset}" >> "$CALLS.env"
 case " $* " in
   *" --collect-only "*)
     for f in $FILES; do printf '%s::test_a\n%s::test_b[x::y]\n' "$f" "$f"; done
@@ -379,10 +380,11 @@ def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
     assert loads == [4, 4]
 
 
-def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path):
+@pytest.mark.parametrize("settings", [{}, {"RUN_SKILL_TESTS_PR": "true"}])
+def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path, settings):
     runner, files, _ = skill_tree(tmp_path, 4, 2)
     for shard in ("1/2", "2/2", ""):
-        result, lines = run_shard(tmp_path, runner, files, shard)
+        result, lines = run_shard(tmp_path, runner, files, shard, **settings)
         assert result.returncode == 0, result.stderr
         seen = (tmp_path / f"calls-{shard.replace('/', '-')}.env").read_text().splitlines()
         assert seen and set(seen) == {"unset"}, (shard, seen)
@@ -613,7 +615,8 @@ def test_skill_shards_in_the_matrix_are_complete():
     assert job["strategy"]["fail-fast"] is False
     step = next(s for s in job["steps"] if s.get("run") == "scripts/ci/run-skill-tests.sh")
     assert step["if"] == "matrix.part == 'skills'"
-    assert step["env"] == {"RUN_SKILL_TESTS_SHARD": "${{ matrix.shard }}"}
+    assert step["env"] == {"RUN_SKILL_TESTS_SHARD": "${{ matrix.shard }}",
+                           "RUN_SKILL_TESTS_PR": "${{ github.event_name == 'pull_request' }}"}
 
 
 def test_every_step_of_a_part_job_runs_in_some_part():
@@ -663,7 +666,7 @@ def command_inventory(document):
                 if condition is not None and not match:
                     prefix = f"[if {condition}] "
                 prefix += "".join(f"{name}={render(value)} " for name, value in sorted((step.get("env") or {}).items())
-                                 if name == "RUN_SKILL_TESTS_SHARD")
+                                 if name in ("RUN_SKILL_TESTS_SHARD", "RUN_SKILL_TESTS_PR"))
                 text = render(step.get("run") or "").replace("\\\n", " ")
                 for line in text.splitlines():
                     line = " ".join(line.split())
@@ -686,6 +689,25 @@ def file_overlaps(inventory):
     collected = sorted(path for path in counts
                        if re.fullmatch(r"scripts/tests/(test_[^/]*|[^/]*_test)\.py", path))
     return {"run_by_more_than_one_command": repeated, "named_and_collected_by_run_skill_tests": collected}
+
+
+@pytest.mark.parametrize("pr", ["true", "false"])
+def test_only_pr_shards_leave_eight_files_to_the_script_jobs(tmp_path, pr):
+    dedicated = json.loads(INVENTORY.read_text())["pr_script_only"]
+    assert len(set(dedicated)) == len(dedicated) == 8
+    actual = command_inventory(workflow())
+    commands = actual["script-tests/python_1"] + actual["script-tests/python_2"]
+    for path in dedicated:
+        assert commands.count(f"python -m pytest {path} -q") == 1, path
+
+    runner, files, evals = skill_tree(tmp_path, 6, 5)
+    files += sorted(str(p.relative_to(ROOT)) for p in (ROOT / "scripts/tests").glob("test_*.py"))
+    assert set(dedicated) <= set(files)
+    for index in range(3):
+        result, lines = run_shard(tmp_path, runner, files, f"{index + 1}/3", RUN_SKILL_TESTS_PR=pr)
+        assert result.returncode == 0, result.stderr
+        expected = [p for p in files[index::3] if pr == "false" or p not in dedicated]
+        assert lines == [f"-m pytest {' '.join(expected)} -q -n 4", *evals[index::3]]
 
 
 def test_command_inventory_matches_the_written_down_list():

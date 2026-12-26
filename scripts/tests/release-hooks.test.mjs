@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -7,19 +7,22 @@ import { buildRelease, shipped } from '../release/build-release.mjs';
 
 setDefaultTimeout(60_000);
 const repo = path.resolve(import.meta.dir, '../..');
+const scratch = path.join(repo, 'docs.local/release-hooks-fixtures');
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })));
 function command(bin, args, options = {}) {
-  const r = spawnSync(bin, args, { encoding: 'utf8', ...options });
+  const r = spawnSync(bin, args, { encoding: 'utf8', env: { PATH: process.env.PATH }, ...options });
   if (r.status !== 0) throw new Error(r.stderr || r.stdout);
   return r.stdout.trim();
 }
-function fixture() {
-  const scratch = path.join(repo, 'docs.local/release-hooks-fixtures');
+// Only the archive is shared. Each client can change its extracted files independently.
+let build, release;
+afterAll(() => { if (build) rmSync(build, { recursive: true, force: true }); });
+beforeAll(() => {
   mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(path.join(scratch, 'client-')); roots.push(root);
-  const candidate = path.join(root, 'candidate'), source = path.join(root, 'release'), home = path.join(root, 'home');
-  mkdirSync(candidate); mkdirSync(source); mkdirSync(home);
+  build = mkdtempSync(path.join(scratch, 'build-'));
+  const candidate = path.join(build, 'candidate');
+  mkdirSync(candidate);
   const paths = command('git', ['-C', repo, 'ls-files', '-z']).split('\0').filter(file => shipped(file) || file === 'package.json');
   for (const file of paths) {
     mkdirSync(path.dirname(path.join(candidate, file)), { recursive: true });
@@ -28,13 +31,17 @@ function fixture() {
   command('git', ['init', '-q', candidate]);
   command('git', ['-C', candidate, 'add', '.']);
   command('git', ['-C', candidate, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'release fixture']);
-  const release = buildRelease({ repo: candidate, out: path.join(root, 'assets') });
+  release = buildRelease({ repo: candidate, out: path.join(build, 'assets') });
+}, 60_000);
+function fixture() {
+  const root = mkdtempSync(path.join(scratch, 'client-')); roots.push(root);
+  const source = path.join(root, 'release'), home = path.join(root, 'home');
+  mkdirSync(source); mkdirSync(home);
   command('tar', ['-xzf', release.tarball, '-C', source]);
   // The installer gets only node/python/sh on PATH; neither git nor scutil is available.
   const bin = path.join(root, 'bin'); mkdirSync(bin);
   for (const name of ['node', 'python3', 'sh']) symlinkSync(command('sh', ['-c', `command -v ${name}`]), path.join(bin, name));
-  const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: bin, TMP_BLOCK_LEDGER: path.join(root, 'ledger.jsonl') };
-  for (const key of ['WEAVE_ALLOW_TMP', 'PYTHONPATH', 'PYTHONHOME', 'GOLEM_ROLE', 'GOLEMS_WORKER', 'GOLEMS_HEAVY_SUITE_HELD']) delete env[key];
+  const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: bin, TMP_BLOCK_LEDGER: path.join(root, 'ledger.jsonl') };
   return { root, source, home, env, release };
 }
 function run(f, ...args) {
@@ -371,8 +378,15 @@ test('dry-run writes nothing; re-applying preserves configuration bytes and crea
   expect(run(f, '--status').status).toBe(0);
 });
 test('tampered bytes and symlinked source files refuse before configuration writes', () => {
+  let previous;
   for (const link of [false, true]) {
     const f = fixture(), at = path.join(f.source, 'scripts/hooks/codex-policy-hook.py');
+    if (previous) {
+      expect(f.release.tarball).toBe(previous.release.tarball);
+      expect(f.source).not.toBe(previous.source);
+      expect(readFileSync(at)).toEqual(previous.bytes);
+    }
+    previous = { ...f, bytes: readFileSync(at) };
     if (link) { rmSync(at); symlinkSync('/etc/passwd', at); } else writeFileSync(at, '# tampered');
     const result = run(f, '--apply'); expect(result.status).not.toBe(0); expect(result.out).toContain('release integrity');
     expect(readdirSync(f.home)).toEqual([]);

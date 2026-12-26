@@ -90,7 +90,8 @@ def start_server(test, tls=None):
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(*tls)
         server.socket = context.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    # Both servers shut down after each case. Poll for shutdown independently of request timeouts.
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.02}, daemon=True)
     thread.start()
     test.addCleanup(server.server_close)
     test.addCleanup(server.shutdown)
