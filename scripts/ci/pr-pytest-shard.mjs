@@ -60,7 +60,8 @@ function coveredFiles() {
   if (runner < 0 || !target || scripts.if !== skills.if || scripts["continue-on-error"]) return covered;
   const run = skills.steps[runner];
   if (run.shell || run["working-directory"] ||
-      Object.keys(run.env ?? {}).some(key => key !== "RUN_SKILL_TESTS_SHARD")) return covered;
+      Object.entries(run.env ?? {}).some(([key, value]) => key !== "RUN_SKILL_TESTS_SHARD" &&
+        !(key === "RUN_SKILL_TESTS_PR" && value === "${{ github.event_name == 'pull_request' }}"))) return covered;
   const rows = matrixRows(scripts).filter(row => ["python-1", "python-2"].includes(row.part));
   const parts = rows.map(row => row.part);
   for (const [i, step] of scripts.steps.entries()) {

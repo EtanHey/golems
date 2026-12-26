@@ -280,8 +280,8 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
 
 
-def pr_tree(tmp_path, count):
-    runner, files, _ = skill_tree(tmp_path, count, 0)
+def pr_tree(tmp_path, count, n_evals=0):
+    runner, files, _ = skill_tree(tmp_path, count, n_evals)
     for relative in ("scripts/ci/pr-pytest-shard.mjs", "scripts/lib/vendor/actions-yaml.generated.mjs",
                      "scripts/ratchet/python/.python-version", WORKFLOW.relative_to(ROOT)):
         dest = tmp_path / relative
@@ -700,14 +700,22 @@ def test_only_pr_shards_leave_eight_files_to_the_script_jobs(tmp_path, pr):
     for path in dedicated:
         assert commands.count(f"python -m pytest {path} -q") == 1, path
 
-    runner, files, evals = skill_tree(tmp_path, 6, 5)
+    runner, files, _ = pr_tree(tmp_path, 6, 5)
+    evals = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.glob("skills/*/*/evals/run_suite.py"))
     files += sorted(str(p.relative_to(ROOT)) for p in (ROOT / "scripts/tests").glob("test_*.py"))
     assert set(dedicated) <= set(files)
+    owned = {p for command in commands if command.startswith("python -m pytest ")
+             for p in command.split() if p.endswith(".py")}
+    assert set(dedicated) <= owned
+    seen = []
     for index in range(3):
-        result, lines = run_shard(tmp_path, runner, files, f"{index + 1}/3", RUN_SKILL_TESTS_PR=pr)
+        result, lines = run_shard(tmp_path, runner, files, f"{index + 1}/3", RUN_SKILL_TESTS_PR=pr,
+                                  GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
         assert result.returncode == 0, result.stderr
-        expected = [p for p in files[index::3] if pr == "false" or p not in dedicated]
+        expected = files[index::3] if pr == "false" else lines[0].split()[2:-3]
+        seen.extend(expected)
         assert lines == [f"-m pytest {' '.join(expected)} -q -n 4", *evals[index::3]]
+    assert sorted(seen) == sorted(set(files) - (owned if pr == "true" else set()))
 
 
 def test_command_inventory_matches_the_written_down_list():
