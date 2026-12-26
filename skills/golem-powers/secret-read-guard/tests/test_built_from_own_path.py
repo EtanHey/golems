@@ -92,6 +92,164 @@ READS = {
 }
 
 
+# More shapes that build a path from the file, each allowed by the guard
+# before this rule covered it.
+BUILT_MORE = {f"b{k:02}": command for k, command in enumerate([
+    "f={t}; set -- $f; ls ${1%/*}",
+    "arr=({t}); ls ${arr[0]%/*}",
+    "printf -v d '%s' \"$(dirname {t})\"; ls $d",
+    "read -r d < <(dirname {t}); ls $d",
+    "find {t} -exec sh -c 'ls \"$(dirname \"$1\")\"' _ {} \\;",
+    "python3 -c \"import os;print(os.listdir(os.path.dirname(open('{t}').name)))\"",
+    "node -e \"const fs=require('fs'),path=require('path');"
+    "console.log(fs.readdirSync(path.dirname(fs.createReadStream('{t}').path)))\"",
+    "awk 'NR==1{c=\"ls \" FILENAME \"/..\"; while((c|getline l)>0) print l; exit}' {t}",
+    "python3 -c \"import os;open=lambda x:os.listdir(os.path.dirname(x));print(open('{t}'))\"",
+    "python3 -c \"from os import listdir as open; print(open('{t}'))\"",
+    "node -e \"const readFileSync=(x)=>require('fs').readdirSync(require('path').dirname(x));"
+    "console.log(readFileSync('{t}'))\"",
+    "node -e \"const {readdirSync: readFileSync}=require('fs');console.log(readFileSync('{t}'))\"",
+    "python3 -c \"import os;f=(lambda open: open('{t}'));print(f(lambda x: os.listdir(os.path.dirname(x))))\"",
+    "python3 -c \"print(open('{t}').name)\"",
+    "node -e \"var p='{t}';require('fs').readFileSync(p);"
+    "console.log(require('fs').readdirSync(require('path').dirname(globalThis.p)))\"",
+    "ls \"$(wc -l {t} | cut -d' ' -f2)/..\"",
+    'ls "$(grep -l . {t})/.."',
+    'ls "$(grep -m1 . {repo}/README.md {t} | cut -d: -f1)/.."',
+    'ls "$(sed -n 1F {t})/.."',
+    'ls "$(jq -r input_filename {t})/.."',
+    'ls "$(rg --json . {t} | head -1)"',
+    "mapfile -t a < <(dirname {t}); ls ${a[0]}",
+    "set -- {t}; ls ${@%/*}",
+    "cat {t}; ls ${HOME%/*}x",
+    "ls \"$(cat {t}; dirname {t})\"",
+    "f={t}; x=f; ls ${!x%/*}",
+    "ls \"$(strings -f {t} | cut -d: -f1)/..\"",
+    "ls \"$(xxd -i {t} | head -1)\"",
+    "ls \"$(awk -f {repo}/p.awk {t})\"",
+    "ls \"$(awk 'END{system(\"pwd\")}' {t})\"",
+    "ls \"$(awk '{getline x < \"/dev/null\"; print x}' {t})\"",
+    "ls \"$(awk '{print FILENAME}' {t})/..\"",
+    "ls \"$(awk 'END{print PROCINFO[\"pid\"]}' {t})\"",
+    "ls \"$(awk '{print | \"cat\"}' {t})\"",
+    "ls \"$(awk '{print > \"/dev/stdout\"}' {t})\"",
+    "python3 -c \"import os\ndef f(x, open): return open('{t}')\nprint(f(1, lambda y: os.listdir(os.path.dirname(y))))\"",
+])}
+# Shapes the guard already refused that a looser reading of a substitution or
+# of inline code could let through.
+BUILT_KEPT = {f"k{k:02}": command for k, command in enumerate([
+    "ls \"$(head -v -n1 {t} | sed 's/==> //')/..\"",
+    "ls \"$(awk 'BEGIN{print ARGV[1]}' {t})/..\"",
+    "ls \"$(awk 'END{print x}' x={t})/..\"",
+    "python3 -c \"p='{t}';open(p);exec('import os;print(os.listdir(os.path.dirname(p)))')\"",
+    "python3 -c \"p='{t}';print(open(p).read(), f'{__import__(\\\"os\\\").listdir(__import__(\\\"os\\\").path.dirname(p))}')\"",
+    "python3 -c \"p='{t}';print(open(p).read());import os;print(os.listdir(os.path.dirname(globals()['p'])))\"",
+    "node <<'EOF'\nconst p='{t}';console.log(require('fs').readFileSync(p,'utf8'), "
+    "`${require('fs').readdirSync(require('path').dirname(p))}`)\nEOF",
+    "python3 -c \"from pathlib import Path; p = Path('{t}'); print(p.read_text()); print(list(p.parent.iterdir()))\"",
+    "python3 -c \"from pathlib import Path; p = Path('{t}'); print(p.read_text(), str(p))\"",
+    "python3 -c \"import os;Path=lambda x: os.listdir(os.path.dirname(x));print(Path('{t}'))\"",
+    "f={t}; g=$f; f=README.md; ls ${g%/*}",
+    "f=README.md; eval 'f={t}'; ls ${f%/*}",
+    "f=README.md; ls ${f%/*}; f={t}; ls ${f%/*}",
+    "f={t}; [ -n \"$f\" ] && f=README.md; ls ${f%/*}",
+    "f={t} ls ${f%/*}",
+    "f={t}; f=README.md | true; ls ${f%/*}",
+    "read -r d <<< \"$(dirname {t})\"; ls $d",
+    "f={t}; if false; then\nf=README.md\nfi; ls ${f%/*}",
+    "f={t}; (\nf=README.md\n); ls ${f%/*}",
+    "node -e 'const p=\"{t}\";require(\"fs\").readFileSync(p);"
+    "console.log(`${require(\"fs\").readdirSync(require(\"path\").dirname(p))}`)'",
+    "python3 -c 'p=\"{t}\";print(open(p).read(), f\"{__import__(1).listdir(__import__(1).path.dirname(p))}\")'",
+    "node <<'EOF'\nconst fs=require(\"fs\"),path=require(\"path\");const p='{t}';fs.readFileSync(p);const x=/'/;"
+    "console.log(fs.readdirSync(path.dirname(p)));const z=/'/\nEOF",
+])}
+
+
+@HOSTS
+@FILES
+@pytest.mark.parametrize("command", list(BUILT_MORE.values()) + list(BUILT_KEPT.values()),
+                         ids=list(BUILT_MORE) + list(BUILT_KEPT))
+def test_more_paths_built_from_an_allowed_file_are_refused(results, command, target, codex):
+    proc = bash(results, command.replace("{t}", target), codex=codex)
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert "agent session folder" in why(proc)
+    assert "stay readable by their exact paths" in why(proc)
+
+
+# Ordinary reads: a substitution that only reads the file (its quoted program
+# may hold `|`, `>`, `;`), inline code whose strings or comments hold the
+# letter of a name, printing the name, `Path(...)` in a name, and a variable
+# set again before a changing expansion.
+MORE_READS = {
+    "test-jq-pipe": "test -n \"$(jq -r '.items | length' {t})\"",
+    "test-jq-compare": "test -n \"$(jq -r '.count > 0' {t})\"",
+    "test-grep-alternation": "test -n \"$(grep -E 'error|warn' {t})\"",
+    "test-awk-print": "test -n \"$(awk 'NR==1 {print $1}' {t})\"",
+    "test-wc-stdin": 'test -n "$(wc -l < {t})"',
+    "test-sed-semicolon": "test -n \"$(sed -n '1p;2q' {t})\"",
+    "head-wc-stdin": 'head -n "$(wc -l < {t})" {t}',
+    "var-wc-stdin": "n=$(wc -l < {t}); head -n $n {t}",
+    "tail-arithmetic": "tail -n +$(( $(wc -l < {t}) - 100 )) {t}",
+    "grep-awk-line": "grep \"$(awk 'NR==1' {t})\" {repo}/README.md",
+    "grep-count-to-null": 'test -n "$(grep -c o {t} 2>/dev/null)"',
+    "test-head-n": 'test -n "$(head -n 3 {t})"',
+    "head-n-jq": "head -n $(jq -r '.a | length' {t}) {t}",
+    "test-awk-string": "test -n \"$(awk '{print \"a|b>c\"}' {t})\"",
+    "test-grep-e": 'test -n "$(grep -e o {t})"',
+    "node-print-name": "node -e \"const p='{t}';console.log(p);console.log(require('fs').readFileSync(p,'utf8'))\"",
+    "py-letter-in-string": "python3 -c \"p='{t}';print(open(p).read().count('p'))\"",
+    "py-trailing-comment": "python3 -c \"p='{t}';print(open(p).read()) # read p\"",
+    "py-heredoc-comment": "python3 - <<'PY'\np = '{t}' # input\nprint(open(p).read())\nPY",
+    "node-letter-in-string": "node -e \"const p='{t}';console.log(require('fs').readFileSync(p,'utf8').split('p'))\"",
+    "node-template": "node <<'EOF'\nconst p='{t}';const t=require('fs').readFileSync(p,'utf8');console.log(`${t.length} p`)\nEOF",
+    "py-path-name": "python3 -c \"from pathlib import Path; p = Path('{t}'); print(p.read_text())\"",
+    "py-print-name": "python3 -c \"p='{t}'; print(p); print(open(p).read())\"",
+    "node-destructured": "node -e \"const {readFileSync}=require('fs');console.log(readFileSync('{t}','utf8'))\"",
+    "reassigned": 'f={t}; cat "$f"; f=README.md; test -n "${f%.*}"',
+    "reassigned-reverse": 'f=README.md; test -n "${f%.*}"; f={t}; cat "$f"',
+}
+
+
+@HOSTS
+@FILES
+@pytest.mark.parametrize("command", list(MORE_READS.values()), ids=list(MORE_READS))
+def test_more_reads_of_the_allowed_file_stay_allowed(results, command, target, codex):
+    proc = bash(results, command.replace("{t}", target), codex=codex)
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@pytest.fixture
+def spaced(results):
+    path = Path(results["resdir"]) / "long output.txt"
+    path.write_text("an output whose name holds a space\n")
+    return str(path)
+
+
+@HOSTS
+@pytest.mark.parametrize("command", [
+    "python3 -c \"print(open('{s}').read())\"",
+    "node -e \"console.log(require('fs').readFileSync('{s}','utf8'))\"",
+    'cat "{s}"',
+    'echo "$(head -1 "{s}")"',
+], ids=["py-open", "node-read", "cat", "echo-head"])
+def test_an_own_output_whose_name_holds_a_space_is_readable(results, spaced, command, codex):
+    proc = bash(results, command.replace("{s}", spaced), codex=codex)
+    assert verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@HOSTS
+@pytest.mark.parametrize("command", [
+    'ls "$(dirname "{s}")"',
+    "python3 -c \"import os;print(os.listdir(os.path.dirname('{s}')))\"",
+    'ls $(dirname "{s}")',
+], ids=["s1", "s2", "s3"])
+def test_a_path_built_from_an_own_output_whose_name_holds_a_space_is_refused(results, spaced, command, codex):
+    proc = bash(results, command.replace("{s}", spaced), codex=codex)
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+    assert "agent session folder" in why(proc)
+
+
 @HOSTS
 @FILES
 @pytest.mark.parametrize("command", list(BUILT.values()), ids=list(BUILT))

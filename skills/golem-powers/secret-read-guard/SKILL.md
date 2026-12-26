@@ -354,18 +354,51 @@ Exceptions:
    in that folder. The folder itself, globs, listings, deeper paths, other
    files of the session folder and other sessions' output stay refused.
 
-Both exceptions cover reading that exact file, never a path made from it. In
-the shell, a substitution that does more than read the file (`$(dirname F)`,
-`$(echo F | sed ...)`) and a changing expansion of a variable holding it
-(`${f%/*}`, `${f/a/b}`, `${f:0:9}`) are judged as paths nobody can read from
-the text: refused as an argument or redirect of any command but `echo`,
-`printf` and the declarers (`export d=...`). `$f`, `${f}`, `$(cat F)`,
-`$(tail -5 F | grep x)` and `$(< F)` stay allowed. In inline code the path
-counts only as the whole first argument of an opening call (`open`,
-`readFileSync`, `createReadStream`, `Path(F).read_text()`, ...), or through
-a name assigned that literal once as a statement and then used only in such
-calls; any other use (a parent, a join, a replace, a slice, a `+`, a format)
-is refused.
+Both exceptions cover reading that exact file, never a path made from it. The
+guard refuses the forms of building one that it can read from the text.
+
+In the shell, a substitution that does more than read the file
+(`$(dirname F)`, `$(echo F | sed ...)`) and a changing expansion of a variable
+holding it (`${f%/*}`, `${f/a/b}`, `${f:0:9}`) are judged as paths nobody can
+read from the text: refused as an argument or redirect of any command but
+`echo`, `printf` and `print` (each without `-v`) and the declarers `export`,
+`local`, `declare`, `typeset` and `readonly`. A variable follows its latest
+value in straight-line order (`f=F; cat "$f"; f=x; ... ${f%.*}`); where the
+flow joins (`if`, a loop, `&&`, `||`, a subshell, a function) every value it
+can have counts. In a command that names an allowed file, a changing
+expansion of a positional, special, subscripted or indirect name, or of a
+variable set only at run time, counts as built; so does a variable that
+`read`, `mapfile` or `readarray` take from a process substitution that does
+more than read the file, and `find` with `-exec`, `-execdir`, `-ok` or
+`-okdir` on the file. A substitution only reads the file when the shell
+parser finds readers (`cat`, `head`, `tail`, `wc`, `grep`, `rg`, `jq`, `sed`,
+`awk`, ...) joined by `|` alone, with the file as the last word of one of them
+or as its `<` input, and output sent nowhere but `/dev/null`: `$f`, `${f}`,
+`$(cat F)`, `$(tail -5 F | grep x)`, `$(< F)`, `$(wc -l < F)` and
+`$(jq '.a | length' F)` stay allowed. A reader that can print the file's own
+name does not count: `wc` with the file as an operand, `grep -l`/`-L`/`-H`/
+`-r`, `rg -l`/`--json`/`--files`, `head -v`, `strings -f`, `xxd -i`, a `sed`
+program with `F`, a `jq` program with `input_filename`, and `grep`, `rg`,
+`head` or `tail` given more files than this one. An `awk` program counts
+only with no `system`, `getline`, pipe, output redirect, `FILENAME`, `ARGV`
+or `PROCINFO`; an `awk` command that uses `FILENAME` with `system`,
+`getline`, a pipe or a redirect on the file is refused anywhere.
+
+In inline code the path counts only as the whole first argument of an
+opening call (`open`, `readFileSync`, `createReadStream`,
+`Path(F).read_text()`, ...) that is not followed by its own `.name` or
+`.path`, or through a name assigned that literal (or `Path(` of it) once as a
+statement and then used only in such calls, in `.read_text()`,
+`.read_bytes()` or `.open()`, or printed (`print(p)`, `console.log(p)`). Any
+other use (a parent, a join, a replace, a slice, a `+`, a format) is refused.
+Python and JavaScript are read with a tokenizer, so a string or a comment
+holding a name's letters is no use of it, unless the code can run text or
+reach a name by its text (`exec`, `eval`, `globals`, ...). Code the tokenizer
+can't read with certainty (a JavaScript regex or division), and other
+languages, count every spelling of the name. Code that binds a read name
+itself (`open = ...`, `def open`, `as open`, a parameter named `open`) gets
+no allowance. An allowed name holding a space is one name when it is a
+whole quoted literal.
 
 3. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
    carry a non-empty `agent_id` (a sub-agent) and an `agent_type` of exactly
