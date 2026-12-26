@@ -401,7 +401,7 @@ os.unlink = slow
   [[ "$output" == *'marketplace-backups: TIMEOUT after 2s; killing the step'* ]] || false
   [ -f "$TEST_ROOT/gc-ran" ]
   (( elapsed < 15 )) || { echo "elapsed $elapsed"; false; }
-  ! kill -0 "$(cat "$TEST_ROOT/lsof.pid")" 2>/dev/null
+  ! kill -0 "$(cat "$TEST_ROOT/lsof.pid")" 2>/dev/null || return 1
   [ -d "$(MP)/marketplace-backup-6h" ]
 }
 
