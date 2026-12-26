@@ -1,18 +1,18 @@
 import { test, expect } from 'bun:test';
 import { evaluate, parseRows } from '../ratchet/table.mjs';
-import { runRows } from '../ratchet/run-rows.mjs';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { pythonFor, runRows } from '../ratchet/run-rows.mjs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { dirname, resolve, join } from 'node:path';
 mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
 const script = resolve(import.meta.dir, '../ratchet/measure-code.py');
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+const cleanEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
 const rows = JSON.parse(readFileSync(resolve(import.meta.dir, '../ratchet/rows.json'))).rows;
 function fixture(fn) {
   const cwd = mkdtempSync(resolve('docs.local/l3-tests/debt-'));
-  const run = (...args) => spawnSync('python3', [script, ...args], { cwd, encoding: 'utf8' });
+  const run = (...args) => spawnSync('python3', [script, ...args], { cwd, env: cleanEnv, encoding: 'utf8' });
   try {
-    spawnSync('git', ['init', '-q'], { cwd, env: cleanEnv });
+    execFileSync('git', ['init', '-q'], { cwd, env: cleanEnv });
     fn(cwd, run);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
@@ -78,17 +78,28 @@ test('CI debt rows exist and are numeric ceilings', () => {
   }
 });
 
-// Three full-repo pyflakes scans plus 15 line-count subprocesses exceeded Bun's
-// 5s default on CI; keep the real growth/restoration probes bounded at 30s.
-test('each actual debt row fails the table on growth and passes after restoration', () => {
-  const root = resolve(import.meta.dir, '../..');
-  for (const row of rows.filter(r => r.id === 'py-undefined-names' || r.id.startsWith('size-'))) {
-    const path = join(root, row.id === 'py-undefined-names' ? 'skills/golem-powers/git-guardian/git_safety_impl/rm.py' : row.command.split(/--(?:lines|bytes) /)[1]);
+const source = resolve(import.meta.dir, '../..');
+function copyInto(root, file) {
+  mkdirSync(dirname(join(root, file)), { recursive: true });
+  copyFileSync(join(source, file), join(root, file));
+}
+
+// Keep the full tracked Python scan, but only grow files in a disposable repository.
+test('each actual debt row fails the table on growth and passes after restoration', () => fixture(root => {
+  const debt = rows.filter(r => r.id === 'py-undefined-names' || r.id.startsWith('size-'));
+  const target = row => row.id === 'py-undefined-names' ? 'skills/golem-powers/git-guardian/git_safety_impl/rm.py' : row.command.split(/--(?:lines|bytes) /)[1];
+  const tracked = execFileSync('git', ['ls-files', '-z', '--', '*.py'], { cwd: source, env: cleanEnv, encoding: 'utf8' });
+  for (const file of new Set([...tracked.split('\0').filter(Boolean), ...debt.map(target)])) copyInto(root, file);
+  execFileSync('git', ['add', '-f', '.'], { cwd: root, env: cleanEnv });
+  const python = pythonFor({ schema: 1, rows: debt });
+  for (const row of debt) {
+    const path = join(root, target(row));
     const original = readFileSync(path);
     const selected = parseRows({ schema: 1, rows: [row] });
-    const verdict = () => evaluate({ rows: selected, baseRows: selected, head: 'fixture', results: runRows({ rows: selected, cwd: root, head: 'fixture' }) });
+    const measure = () => runRows({ rows: selected, cwd: root, head: 'fixture', python });
+    const verdict = () => evaluate({ rows: selected, baseRows: selected, head: 'fixture', results: measure() });
     try {
-      const baseline = runRows({ rows: selected, cwd: root, head: 'fixture' });
+      const baseline = measure();
       expect(evaluate({ rows: selected, baseRows: selected, head: 'fixture', results: baseline }).ok).toBe(true);
       // Refactors can shrink a metric below its ceiling; cross the actual ceiling
       // rather than assuming one added line or undefined name is enough.
@@ -99,4 +110,21 @@ test('each actual debt row fails the table on growth and passes after restoratio
     } finally { writeFileSync(path, original); }
     expect(verdict().ok).toBe(true);
   }
-}, 30_000);
+}), 30_000);
+
+test('growth preserves an edit saved in the caller during measurement', () => fixture(root => {
+  const row = rows.find(r => r.id === 'size-skill-pr-loop');
+  const file = row.command.split('--bytes ')[1];
+  for (const name of ['tests/ratchet-debt.test.mjs', 'ratchet/table.mjs', 'ratchet/run-rows.mjs',
+    'ratchet/python-env.mjs', 'ratchet/python/.python-version', 'ratchet/python/requirements.txt']) copyInto(root, 'scripts/' + name);
+  copyInto(root, file);
+  writeFileSync(join(root, 'scripts/ratchet/rows.json'), JSON.stringify({ schema: 1, rows: [row] }));
+  // Simulate a single save after the baseline measurement.
+  writeFileSync(join(root, 'scripts/ratchet/measure-code.py'), readFileSync(script, 'utf8') +
+    "\nif not Path('saved').exists():\n    Path('saved').touch()\n    Path(" + JSON.stringify(join(root, file)) + ").write_text('saved edit')\n");
+  execFileSync('git', ['add', '-f', '.'], { cwd: root, env: cleanEnv });
+  execFileSync(process.execPath, ['test', '--no-env-file', './scripts/tests/ratchet-debt.test.mjs', '-t', '^each actual debt row'], {
+    cwd: root, env: { ...cleanEnv, PYTHON_BIN: pythonFor({ schema: 1, rows: [row] }).python },
+  });
+  expect(readFileSync(join(root, file), 'utf8')).toBe('saved edit');
+}), 30_000);
