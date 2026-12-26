@@ -46,7 +46,7 @@ test("row overlap alone leaves the limit intact and cannot conceal a looser chec
   expect(() => compare({ overlap: "true" })).toThrow(/boolean/);
   expect(() => compare({ runner: "live" })).toThrow(/independent/);
   for (const id of ["live-tier-freshness", "ruleset-strict"]) expect(() => compare({ id })).toThrow(/independent/);
-  expect(() => compare({ kind: "perf" })).toThrow(/independent/);
+  expect(() => compare({ kind: "perf", metric: "startup_ms" })).toThrow(/independent/);
 });
 
 function results(values, head = HEAD) {

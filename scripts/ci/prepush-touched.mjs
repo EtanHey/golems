@@ -246,6 +246,8 @@ async function main() {
       const first = tokens.findIndex(t => /^(\.\/)?(scripts|skills)\//.test(t));
       if (first < 0) continue;
       if (tokens.includes('unittest')) {
+        // Local discovery runs in the foreground, without the workflow's log redirection.
+        if (/^>"\$RUNNER_TEMP\/\w+\.log" 2>&1 &$/.test(tokens.slice(-3).join(' '))) tokens.splice(-3);
         const pattern = tokens[tokens.indexOf('-p') + 1];
         inventory.push({ command: tokens, path: `scripts/tests/${pattern}` });
       } else {

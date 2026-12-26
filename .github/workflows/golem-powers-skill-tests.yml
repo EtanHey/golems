@@ -41,20 +41,20 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           workflow="$repo/actions/workflows/golem-powers-skill-tests.yml"
           for state in in_progress queued; do
-            ids=$(gh api --paginate "$workflow/runs?event=pull_request&status=$state&per_page=100" |
-              jq -r --argjson pr "$PR" --argjson current "$GITHUB_RUN_NUMBER" --arg head "$HEAD_SHA" '
-                .workflow_runs[] | select(.event == "pull_request" and .run_number < $current and .head_sha != $head
-                  and (.pull_requests | length == 1) and .pull_requests[0].number == $pr) | .id') || {
+            if ! ids=$(gh api --paginate "$workflow/runs?event=pull_request&status=$state&per_page=100" |
+              jq -r --argjson pr "$PR" --argjson current "$GITHUB_RUN_NUMBER" --arg head "$HEAD_SHA" '.workflow_runs[] |
+                select(.event == "pull_request" and .run_number < $current and .head_sha != $head
+                  and (.pull_requests | length == 1) and .pull_requests[0].number == $pr) | .id'); then
               echo "::warning::Could not list $state runs"
               exit 0
-            }
+            fi
             for id in $ids; do
               # A delayed synchronize must never cancel the current head.
-              live=$(gh api "$repo/pulls/$PR" --jq .head.sha) || {
+              if ! live=$(gh api "$repo/pulls/$PR" --jq .head.sha); then
                 echo "::warning::Could not read PR head"
                 exit 0
-              }
-              [[ "$live" == "$HEAD_SHA" ]] || exit 0
+              fi
+              test "$live" = "$HEAD_SHA" || exit 0
               gh api -X POST "$repo/actions/runs/$id/cancel" || echo "::warning::Could not cancel run $id"
             done
           done

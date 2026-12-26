@@ -23,6 +23,7 @@ function fixture(t, paths, options = {}) {
   script-tests:
     steps:
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
+      ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
       - run: ${debt.join(' ')}
   python-skill-tests:
     steps:
@@ -160,6 +161,12 @@ test('stdin refs handle new branches, multiple refs, and delete-only pushes', t 
   const deleted = fixture(t, [], { args: [], input: `refs/heads/a ${'0'.repeat(40)} refs/heads/a old\n` });
   assert.equal(deleted.status, 0, deleted.stderr);
   assert.doesNotMatch(deleted.log, /check-publish-boundary/);
+});
+test('local unittest discovery leaves workflow redirection to the shell', t => {
+  const r = fixture(t, ['scripts/unknown.sh'], { sync: true, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const suite = JSON.parse(r.stdout).suites.find(s => s.path === 'scripts/tests/test_sync.py');
+  assert.deepEqual(suite.command, 'python -B -m unittest discover -s scripts/tests -p test_sync.py'.split(' '));
 });
 test('unknown script mappings fall back to CI script suites', t => {
   const r = fixture(t, ['scripts/unknown.sh']);
