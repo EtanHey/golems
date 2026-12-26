@@ -97,13 +97,13 @@ def _literal_loop(command: str, *, api: dict):
     if loop is None or re.search(r"\b(?:cd|pushd|popd)\b", loop.group(3)):
         return None
     values = loop.group(2).split()
-    if 'for' in loop.group(3):
-        try:
-            segments, _ = shell_scope.split_segments(api['_shell_operator_words'](loop.group(3)))
-        except ValueError:
-            return None
-        if any(words[0] == 'for' for words, _, _ in segments):
-            return None
+    try:
+        segments, _ = shell_scope.split_segments(api['_shell_operator_words'](loop.group(3)))
+    except ValueError:
+        return None
+    # The full match can span more than one loop. Never share its binding.
+    if any(words[0] in {'do', 'done', 'for', 'while', 'until', 'select'} for words, _, _ in segments):
+        return None
     if not values or not all(api['_LITERAL_LOOP_VALUE_RE'].fullmatch(value) for value in values):
         return None
     return loop.group(1), values, loop.group(3)

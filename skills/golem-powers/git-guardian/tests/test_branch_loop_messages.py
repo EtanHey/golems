@@ -55,6 +55,24 @@ def test_literal_query(repo, command):
     assert not check(repo, command)
 
 
+@pytest.mark.parametrize('command', [
+    LOOP + '; ' + LOOP.replace(IDS, 'abcd cdef'),
+    LOOP + f'; while true; do {QUERY}; done',
+    LOOP + f'; until false; do {QUERY}; done',
+    LOOP.replace(QUERY, LOOP.replace(IDS, 'abcd cdef')),
+    'echo $s; ' + LOOP,
+])
+def test_unresolved_listing(repo, command):
+    assert 'listing value' in check(repo, command)
+
+
+# Incomplete shell input can expose just one boundary word. No single
+# boundary should let the outer loop supply a value to the lookup.
+@pytest.mark.parametrize('boundary', ['do', 'done', 'for', 'while', 'until', 'select'])
+def test_incomplete_loop_boundary(repo, boundary):
+    assert 'listing value' in check(repo, LOOP.replace(QUERY, f'{QUERY}; {boundary}'))
+
+
 @pytest.mark.parametrize('command, needle', [
     *(('echo a; ' + LOOP.replace(QUERY, body), needle) for body, needle in [
         ('git reset --hard $s', 'reset --hard'), ('git branch -D $s', 'deleting a local branch'),
