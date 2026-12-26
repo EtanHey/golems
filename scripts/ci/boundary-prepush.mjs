@@ -151,6 +151,7 @@ try {
   const minutes = await import('./actions-minutes-lint.mjs');
   let minutesVisibility;
   let checked = 0;
+  const scanned = new Set();
   for (const row of input.split('\n')) {
     const fields = row.split(/\s+/);
     if (fields.length !== 4 || !fields[1].match(/^[a-f0-9]{40,64}$/) || !fields[3].match(/^[a-f0-9]{40,64}$/)) throw new Error('invalid pre-push ref evidence');
@@ -180,8 +181,10 @@ try {
     // are checked in their originating commits, including transient violations.
     // Neither -m nor an aggregate old-tip diff can distinguish imported public
     // lines from authored changes, so use per-commit combined patches only.
-    const diffs = commits.map(commit => ['diff-tree', '--root', '-c', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', commit]);
-    for (const args of diffs) {
+    for (const commit of commits) {
+      // Only the fixed combined patch is shared. Workflow checks still run per tip.
+      if (scanned.has(commit)) continue;
+      const args = ['diff-tree', '--root', '-c', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', commit];
       let file = null, columns = 1, inHunk = false;
       for (const line of git(...args).split('\n')) {
         if (line.startsWith('diff ')) { file = null; inHunk = false; }
@@ -216,6 +219,7 @@ try {
           }
         }
       }
+      scanned.add(commit);
     }
     checked += commits.length;
   }
