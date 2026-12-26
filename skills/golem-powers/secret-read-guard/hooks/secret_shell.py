@@ -1422,6 +1422,7 @@ def _awk_only_prints(program):
     if re.search(r"\b(?:system|getline|FILENAME|ARGV|PROCINFO)\b", program):
         return False
     code = re.sub(r'"(?:\\.|[^"\\])*"', '""', program)
+    if "@" in code: return False
     if "|" in code:
         return False
     printing, depth = False, 0

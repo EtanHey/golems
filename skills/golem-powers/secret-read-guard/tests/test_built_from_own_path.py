@@ -190,10 +190,14 @@ def test_awk_family_first_line_only(results, target, codex, reader):
 @HOSTS
 @FILES
 @pytest.mark.parametrize("reader", ["awk", "gawk", "nawk", "mawk"])
-def test_awk_family_still_checks_programs(results, target, codex, reader):
-    for program in ("'{print FILENAME}'", "-f {repo}/p.awk", "'{print > \"/dev/stdout\"}'"):
-        proc = bash(results, f'test -n "$({reader} {program} {target})"', codex=codex)
-        assert verdict(proc) == "deny" and "agent session folder" in why(proc)
+@pytest.mark.parametrize("program", [
+    "'{print FILENAME}'", "-f {repo}/p.awk", "'{print > \"/dev/stdout\"}'",
+    pytest.param("'@include \"x\"; NR==1{print}'", id="external"),
+    pytest.param("'NR==1{@f()}'", id="indirect"),
+])
+def test_awk_family_still_checks_programs(results, target, codex, reader, program):
+    proc = bash(results, f'test -n "$({reader} {program} {target})"', codex=codex)
+    assert verdict(proc) == "deny" and "agent session folder" in why(proc)
 
 
 # Ordinary reads: a substitution that only reads the file (its quoted program
