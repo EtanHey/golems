@@ -72,6 +72,8 @@ function runFile(name) {
       stream.on('data', chunk => output.push(chunk));
     }
     let problem;
+    let drainTimer;
+    let outputHeldOpen = false;
     const timer = setTimeout(() => {
       problem = 'timed out after 180s';
       stopGroup(child.pid);
@@ -81,11 +83,19 @@ function runFile(name) {
       clearTimeout(timer);
       active.delete(child.pid);
       stopGroup(child.pid);
+      // A helper outside this group can keep a pipe open after Bats exits.
+      drainTimer = setTimeout(() => {
+        outputHeldOpen = true;
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 3000);
     });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
+      clearTimeout(drainTimer);
       console.log(`\n=== ${name} ===`);
       process.stdout.write(Buffer.concat(output));
+      if (outputHeldOpen) console.error(`${name}: a leftover child kept the output open`);
       if (problem || code !== 0) {
         failures.push(name);
         console.error(`FAIL ${name}: ${problem ?? `exit ${code}, signal ${signal}`}`);

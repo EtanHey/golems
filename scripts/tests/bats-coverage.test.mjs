@@ -99,6 +99,11 @@ function schedule(t, scenario = '', fail = '') {
 name=\${2##*/}
 echo "start $name" >> events
 echo "begin $name"
+if [ "$SCENARIO" = leftover ] && [ "$name" = unreviewed.bats ]; then
+  node -e 'require("node:child_process").spawn("/bin/sleep", ["30"], {
+    detached: true, stdio: ["ignore", "inherit", "ignore"], env: {}
+  }).unref()' || exit 83
+fi
 if [ "$name" = "$FIRST" ] || [ "$name" = "$SECOND" ]; then
   : > "$name"
   i=0
@@ -126,9 +131,11 @@ exit 0
 `, { mode: 0o755 });
   const args = scenario === 'timeout' ? ['--import', './clock.mjs'] : [];
   args.push('scripts/ci/run-bats-suites.mjs', '--run');
-  if (scenario) args.push(first, second, third);
+  if (scenario === 'leftover') args.push('unreviewed.bats', run[0]);
+  else if (scenario) args.push(first, second, third);
   const result = spawnSync(process.execPath, args, {
-    cwd: root, encoding: 'utf8', timeout: 45000,
+    cwd: root, encoding: 'utf8',
+    ...(scenario === 'leftover' ? { timeout: 15000, killSignal: 'SIGKILL' } : { timeout: 45000 }),
     env: { PATH: root + ':' + process.env.PATH, FIRST: first, SECOND: second, THIRD: third, FAIL: fail, SCENARIO: scenario },
   });
   assert.ifError(result.error);
@@ -179,6 +186,14 @@ test('scheduler times out one group while the other lane advances', t => {
   assert.ok(result.stderr.includes('FAIL ' + manifest.parallel[0] + ': timed out'));
   assert.ok(result.events.includes('finish ' + manifest.parallel[2]));
   assert.ok(!result.events.includes('finish ' + manifest.parallel[0]));
+});
+
+test('scheduler continues after a leftover child holds stdout open', t => {
+  const result = schedule(t, 'leftover');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /begin unreviewed\.bats\nend unreviewed\.bats\n/);
+  assert.match(result.stderr, /unreviewed\.bats: a leftover child kept the output open/);
+  assert.ok(result.events.includes('finish ' + manifest.run[0]));
 });
 
 test('scheduler reports a signalled file and continues', t => {
