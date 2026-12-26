@@ -287,6 +287,8 @@ exactly `owner`. Its fields are `lane=`, `worker=`, `start=` (ISO 8601 UTC),
 process birth token), and `run_seconds=` (including stop grace).
 `GOLEMS_HEAVY_WORKER` supplies the worker identity, defaulting to `heavy-run:<pid>`.
 Backslashes and CR/LF inside values are escaped, keeping one field per line.
+If the escaped record exceeds 4096 bytes, long lane, worker and command labels
+are shortened to 1024 bytes each. Process identities and budgets stay intact.
 A directory without `owner` stays foreign; no timestamp or PID permits reclaim. Took/released entries append to
 `~/.m1-heavy.log` or `~/.m4-heavy.log` in the existing `<lane> took HH:MM` /
 `<lane> released HH:MM` format. Wait diagnostics validate the holder's PID

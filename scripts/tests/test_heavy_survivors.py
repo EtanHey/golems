@@ -496,6 +496,53 @@ def test_queue_estimate_when_every_slot_is_held(tool, explicit):
             assert 'release time unknown' in plan.expiry(waiter, 'slot')
 
 
+@pytest.mark.parametrize('legacy', [False, True])
+@pytest.mark.parametrize('manual', [False, True])
+def test_long_lane_owner_can_be_released(tmp_path, stranger, manual, legacy):
+    import heavy_lane
+    tool = Tool(tmp_path, 'lane')
+    try:
+        note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+        path = note.parent / 'owner'
+        with path.open() as stream:
+            owner = heavy_lane.read_owner(stream)
+        if legacy:
+            with path.open('a') as stream:
+                stream.write('cmd=' + 'x' * 5120 + '\n')
+        else:
+            label = 'é\\\r\n' * 1500
+            with path.open('w') as stream:
+                heavy_lane.write_owner(stream, dict(owner, cmd=label, worker=label, lane=label, run_seconds=3610))
+            assert path.stat().st_size <= 4096
+            with path.open() as stream:
+                saved = heavy_lane.read_owner(stream)
+            assert saved['cmd'].endswith('...') and saved['run_seconds'] == '3610'
+            for key in ('pid', 'token', 'pid_start', 'start'):
+                assert saved[key] == owner[key]
+        assert f'{stranger.pid} (live)' in heavy_lane.holder_status(note.parent)
+        assert tool.release().returncode == 75
+        stranger.kill()
+        stranger.wait(timeout=20)
+        if manual:
+            result = tool.release()
+            assert result.returncode == 0, result.stderr
+        else:
+            status, error = tool.finish(tool.start('pass', wait='0'))
+            assert status == 0, error
+        assert not note.parent.exists()
+    finally:
+        tool.close()
+
+
+def test_long_lane_identity_still_refuses_release(tmp_path):
+    tool = Tool(tmp_path, 'lane')
+    note = tool.hold([])
+    with (note.parent / 'owner').open('a') as stream:
+        stream.write('extra=' + 'x' * 5120 + '\n')
+    assert tool.release().returncode == 75
+    assert note.exists()
+
+
 def test_waiter_clears_a_stale_or_unusable_hold(tool, stranger):
     past = proc.birth_token((proc.identity(stranger.pid).start[0], 1))
     tool.hold([{'pid': 2**31 - 2, 'birth': past}, {'pid': stranger.pid, 'birth': past}, {'pid': 'x'}, {'pid': -1}, 7, None,
