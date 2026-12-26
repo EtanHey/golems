@@ -349,7 +349,42 @@ class Context:
         self.flow = None
 
 
-def _brace_expand(word, limit=64):
+_BRACE_LIMIT = 64
+_BRACE_PART = re.compile(
+    r"\{(?:(-?[0-9]+)\.\.(-?[0-9]+)|([a-zA-Z])\.\.([a-zA-Z]))(?:\.\.(-?[0-9]+))?\}|[{},]"
+)
+
+
+def _too_many_expansions(word):
+    """Count alternatives by addition and adjacent groups by multiplication.
+
+    Only shell tokens come here. Count ranges without constructing their values.
+    """
+    stack = []
+    total, product = 0, 1
+    for part in _BRACE_PART.finditer(word):
+        if part[0] == "{":
+            stack.append((total, product))
+            total, product = 0, 1
+        elif part[0] == ",":
+            if stack:
+                total += product
+                product = 1
+        elif part[0] == "}":
+            if stack:
+                width = total + product
+                total, product = stack.pop()
+                product *= width
+        else:
+            distance = abs(int(part[1]) - int(part[2])) if part[1] else abs(ord(part[3]) - ord(part[4]))
+            step = abs(int(part[5] or 1)) or 1
+            product *= 1 + distance // step
+        if product > _BRACE_LIMIT:
+            return True
+    return False
+
+
+def _brace_expand(word, limit=_BRACE_LIMIT):
     match = re.search(r"\{([^{}]*,[^{}]*)\}", word)
     if not match:
         return [word]
@@ -2417,11 +2452,18 @@ def judge(ctx, command, cwds, depth=0):
 
 def _judge_command(ctx, command, cwds, depth):
     parser = ctx.parser
+    if depth:
+        # The inner shell applies its own quotes to the decoded command.
+        command = _unmark_braces(ctx, command)
     docs = []
     active = parser._strip_heredoc_bodies(command, documents=docs)
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
-    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True, _mark_escaped_braces=True)
+    if "{" in active:
+        for word in tokens:
+            if "{" in word and _too_many_expansions(word):
+                return REASON_DYNAMIC.format(word=word)
     if depth == 0:  # another program or shell may change the text of a nested command
         ctx.plain_python = plain_python(active, tokens, docs, ctx.operator, parser._tokens._SingleQuotedWord)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)

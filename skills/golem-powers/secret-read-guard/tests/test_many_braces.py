@@ -49,3 +49,44 @@ def test_expansion_limit(count, nested):
 
 def test_inner_overflow():
     assert _brace_expand("{a,b}" * 8) is None
+
+
+def alternatives(count):
+    return "{" + ",".join(f"item{i}" for i in range(count)) + "}"
+
+
+@pytest.mark.parametrize("word", ["{a,b}" * 8, alternatives(65)], ids=["nested", "flat"])
+@pytest.mark.parametrize("command", [
+    "ls %s", "find %s -type f", "cp %s dest/", "tee %s", "echo ok > %s",
+    "> %s", "%s README.md", "bash -c 'ls %s'", "bash -c 'cat %s'",
+])
+def test_more_expansions_than_the_guard_follows(world, command, word):
+    proc = run(payload(world, "Bash", {"command": command % word}))
+    assert verdict(proc) == "deny", why(proc)
+    assert "only known when it runs" in why(proc), why(proc)
+
+
+@pytest.mark.parametrize("word", ["{1..65}", "{129..1..2}", "{a..z}{1,2,3}", "{x,{1..64}}"])
+def test_range_with_more_expansions_than_the_guard_follows(world, word):
+    proc = run(payload(world, "Bash", {"command": "ls " + word}))
+    assert verdict(proc) == "deny", why(proc)
+    assert "only known when it runs" in why(proc), why(proc)
+
+
+@pytest.mark.parametrize("command", [
+    "ls " + alternatives(64), "ls " + "{a,b}" * 6, "ls {1..64}", "ls {1..127..2}",
+    "ls {x,{1..63}}", "ls {x," + alternatives(63) + "}", "ls {a..z}{1,2}",
+    "ls " + "{name}" * 8, "ls " + "{" * 8,
+    "ls '" + alternatives(65) + "'", 'ls "' + "{a,b}" * 8 + '"',
+    "ls " + r"\{a,b\}" * 8, "cat " + r"\{a,b\}" * 8,
+    'grep -E "[a-z]{16,}" README.md', 'grep -E "' + "[a-z]{16,}" * 8 + '" README.md',
+    """bash -c 'ls "%s"'""" % alternatives(65),
+    "bash -c 'ls " + r"\{a,b\}" * 8 + "'",
+    'bash -c "ls ' + r"\{a,b\}" * 8 + '"',
+    "python3 -c 'print(\"%s\")'" % alternatives(65),
+    "node -e 'console.log(\"%s\")'" % alternatives(65),
+    "bun -e 'console.log(\"%s\")'" % alternatives(65),
+])
+def test_literal_and_bounded_words(world, command):
+    proc = run(payload(world, "Bash", {"command": command}))
+    assert verdict(proc) == "allow", why(proc)
