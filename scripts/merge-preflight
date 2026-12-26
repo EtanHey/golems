@@ -293,6 +293,7 @@ def defect_class_gate(repo, pr, before, deadline, cache):
 
 
 # Keep this in sync with the local planner's imports, including conditional ones.
+# The import test observes module loading only. List call-time imports here too.
 CODEX_MANIFEST = 'scripts/hooks/manifest.json'
 CODEX_PLANNER = 'scripts/hooks/codex-hooks-install.mjs'
 CODEX_MODULES = (
