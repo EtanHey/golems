@@ -171,6 +171,9 @@ refresh_live_cwds() {
     return 1
   fi
   local ps_pids
+  local ps_after
+  local seen_pids=" "
+  local pid
   local ps_count=0
   local lsof_count=0
   local line
@@ -183,21 +186,30 @@ refresh_live_cwds() {
     live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
     return 1
   fi
+  if ! ps_after="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+    live_reason="ps failed; cannot cross-check lsof coverage"
+    return 1
+  fi
   while IFS= read -r line; do
     case "$line" in
-      p*) lsof_count=$((lsof_count + 1)) ;;
+      p*) seen_pids+="${line#p} " ;;
       n*) live_cwds+="${line#n}"$'\n' ;;
     esac
   done <<< "$out"
-  while IFS= read -r line; do
-    [[ -n "${line// /}" ]] && ps_count=$((ps_count + 1))
-  done <<< "$ps_pids"
+  # Count only processes listed both before and after lsof looked: one that came
+  # or went meanwhile says nothing about how much lsof could see.
+  ps_pids=" ${ps_pids//$'\n'/ } "
+  while read -r pid; do
+    [[ -n "$pid" && "$ps_pids" == *" $pid "* ]] || continue
+    ps_count=$((ps_count + 1))
+    if [[ "$seen_pids" == *" $pid "* ]]; then lsof_count=$((lsof_count + 1)); fi
+  done <<< "$ps_after"
   if [[ -z "$live_cwds" ]]; then
     live_reason="lsof listed no process cwd; refusing to treat that as idle"
     return 1
   fi
   # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
-  if (( lsof_count * 10 < ps_count * 9 )); then
+  if (( ps_count == 0 || lsof_count * 10 < ps_count * 9 )); then
     live_reason="lsof saw $lsof_count of $ps_count processes (partial view); refusing to treat that as idle"
     return 1
   fi

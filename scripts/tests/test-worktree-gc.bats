@@ -912,6 +912,42 @@ STUB
     [ -d "$worktree" ]
 }
 
+# $1: "ending" adds 1000 invented processes that are never listed twice, "staying" the same 1000 each time.
+stub_ps_with_unseen() {
+  mkdir -p "$TEST_ROOT/unseen"
+  cat > "$TEST_ROOT/unseen/ps" <<STUB
+#!/usr/bin/env bash
+"$(command -v ps)" "\$@" || exit
+first=90000000
+if [[ "$1" == ending ]]; then
+  echo call >> "$TEST_ROOT/unseen/calls"
+  first=\$((first + 1000 * \$(wc -l < "$TEST_ROOT/unseen/calls")))
+fi
+seq "\$first" "\$((first + 999))"
+STUB
+  chmod +x "$TEST_ROOT/unseen/ps"
+}
+
+@test "M3: processes that end while lsof looks are not held against its view" {
+  repo="$(make_fixture_repo ended-process-repo)"
+  worktree="$(add_branch_worktree "$repo" ended-process-branch)"
+  stub_ps_with_unseen ending
+
+  run env PATH="$TEST_ROOT/unseen:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
+@test "M3: processes that stay and that lsof never lists still fail closed" {
+  repo="$(make_fixture_repo unseen-process-repo)"
+  worktree="$(add_branch_worktree "$repo" unseen-process-branch)"
+  stub_ps_with_unseen staying
+
+  run env PATH="$TEST_ROOT/unseen:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw"* ]]
+}
+
 @test "nightly wrapper: the prune's children never inherit the heavy-suite lock fd" {
   command -v lsof >/dev/null || skip "lsof unavailable"
   repo="$(make_fixture_repo nightly-fd-repo)"
