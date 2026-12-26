@@ -40,7 +40,7 @@ EOF
   cat <<EOF
 ## /qa-video plan — mode=$MODE, gather-first
 Requesting seat (lead, or whoever got the request): do no media work. Dispatch ONE Opus judge child and wait:
-  T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: {fastMode: false}}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
+  T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: {effort: "high", fastMode: false}}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
   Claude terminal seat: Agent with that model and brief. Never t3_thread_launch/create_threads for QA.
   Wait for the judge with ONE bounded wait that always returns: t3_thread_wait({threadId: <childThreadId>, timeoutMs:
   <judge budget left>}); budget = max(600, 24 x video minutes) s + 300 s synthesis. On timeout report PARTIAL from the
@@ -88,7 +88,7 @@ EOF
   Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
   Mint each window first: python3 "$SCRIPTS/reader-policy.py" window "$WORKDIR" <window> <images...> (prints its window ID and opaque image IDs).
   delegate_task creates ONE visible child per window, in its own worktree (required), instructed READY FOR ATTACHMENT and no tools.
-  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "<window ID>. Use no tools or memory. Reply exactly READY FOR ATTACHMENT, then read attached images as visible facts only."})
+  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL", options: {effort: "medium"}}, task: "<window ID>. Use no tools or memory. Reply exactly READY FOR ATTACHMENT, then read attached images as visible facts only."})
   Run reader-policy.py upload-path <admission> <source image> for each attachment.
   t3_attachment_prepare_upload -> POST the returned file's exact bytes -> t3_thread_send_attachments to childThreadId, in minted order.
   The attachment message carries the window ID and the minted opaque IDs with decoded PTS/narration data; never parent paths or admission run ID.
