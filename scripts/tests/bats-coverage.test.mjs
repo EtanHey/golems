@@ -178,21 +178,35 @@ test('scheduler runs every file once, overlaps reviewed files and isolates all o
     active.add(name);
     peak = Math.max(peak, active.size);
     assert.ok(active.size <= 4);
-    if (active.size > 1) for (const file of active) assert.ok(manifest.parallel.includes(file), file);
+    if (active.size > 1) {
+      if ([...active].some(file => Object.hasOwn(manifest.quiet, file))) assert.ok(active.size <= 2);
+      for (const file of active)
+        assert.ok(Object.hasOwn(manifest.quiet, file) || manifest.parallel.includes(file), file);
+    }
     assert.ok(stdout.includes(`=== ${name} ===\nbegin ${name}\nend ${name}\n`), name);
   }
   assert.equal(active.size, 0);
   assert.equal(peak, 4);
-  assert.deepEqual(starts.slice(0, manifest.parallel.length).sort(), [...manifest.parallel].sort());
+  // The final pool child may log its start after its quiet peer.
+  assert.ok(starts.findIndex(name => Object.hasOwn(manifest.quiet, name)) >= manifest.parallel.length - 1);
+  assert.deepEqual(starts.slice(-2), [...Object.keys(manifest.alone), 'unreviewed.bats']);
   assert.equal(starts.at(-1), 'unreviewed.bats');
   assert.deepEqual(starts.sort(), run.sort());
 });
 
 test('each registered suite has a duration and an explicit isolation decision', () => {
   assert.deepEqual(Object.keys(manifest.seconds).sort(), [...manifest.run].sort());
-  assert.deepEqual([...manifest.parallel, ...Object.keys(manifest.alone)].sort(), [...manifest.run].sort());
+  assert.deepEqual([...manifest.parallel, ...Object.keys(manifest.quiet), ...Object.keys(manifest.alone)].sort(), [...manifest.run].sort());
   assert.ok(manifest.parallel.length >= 4);
   for (const name of manifest.run) assert.ok(manifest.seconds[name] > 0);
+});
+
+test('quiet Bats entries require a reason and cannot join another phase', t => {
+  const base = { run: ['a.bats'], skip: {}, quiet: { 'a.bats': 'Deadline' } };
+  assert.equal(fixture(t, base)().status, 0);
+  for (const change of [{ quiet: { 'a.bats': '' } }, { quiet: { 'gone.bats': 'Deadline' } },
+    { parallel: ['a.bats'] }, { alone: { 'a.bats': 'Shared' } }])
+    assert.equal(fixture(t, { ...base, ...change })().status, 1);
 });
 
 test('scheduler rejects conflicting parallel and exclusive entries', t => {
