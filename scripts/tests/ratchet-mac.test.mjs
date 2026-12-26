@@ -113,7 +113,7 @@ describe("local-run.sh PR body forwarding", () => {
     const stub = (name, body) => writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`, { mode: 0o755 });
     // Exercise the real shell entry point; isolate installs, keys, rows and network calls.
     stub("git", `
-      if [ -n "${FIXTURE_BASE:-}" ] && [ "$1" = -C ] && [[ "$2" = */scripts/ratchet ]]; then
+      if [ -n "\${FIXTURE_BASE:-}" ] && [ "$1" = -C ] && [[ "$2" = */scripts/ratchet ]]; then
         exec "$REAL_GIT" "$@"
       fi
       if [ "$1" = -C ]; then shift 2; fi
@@ -132,7 +132,7 @@ describe("local-run.sh PR body forwarding", () => {
       case "$1 $2" in
         'pr view')
           case "$*" in
-            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch OPEN ${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
+            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch OPEN \${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
             *) echo "\${FIXTURE_MOVED:-$FIXTURE_HEAD} fixture-branch OPEN" ;;
           esac ;;
         'api repos/EtanHey/golems/pulls/763')
@@ -162,7 +162,7 @@ describe("local-run.sh PR body forwarding", () => {
           while [ "$1" != --out ]; do shift; done
           printf '{"head_sha":"%s","results":{"keep":0,"limit":0,"shared":0}}' "$FIXTURE_HEAD" > "$2" ;;
         */table.mjs)
-          if [ -n "${FIXTURE_BASE:-}" ]; then exec "$REAL_NODE" "$@"; fi
+          if [ -n "\${FIXTURE_BASE:-}" ]; then exec "$REAL_NODE" "$@"; fi
           printf '%s\\n' "$@" > "$FIXTURE/table-args" ;;
         */prune-runs.mjs) printf '%s\\n' "$*" >> "$FIXTURE/prune-calls" ;;
         *) echo "unexpected node: $*" >&2; exit 1 ;;
