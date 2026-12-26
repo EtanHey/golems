@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
@@ -141,6 +142,30 @@ for (const vendor of ['Homebrew', 'Oracle Corporation', 'Eclipse Adoptium', 'Azu
 for (const [name, file, content, violation] of cases) {
   test(name, () => checkCase(file, content, violation));
 }
+test('hyphenated token scan grows below quadratic time', () => {
+  const policy = readFileSync(join(dirname(checker), '../publish-boundary-policy.yaml'), 'utf8');
+  const pattern = policy.split('\n').find(line => line.includes('[A-Za-z0-9_-]*') && line.includes('version'));
+  assert.ok(pattern);
+  const re = new RegExp(pattern.split("'")[1], 'gi');
+  function cost(size) {
+    const token = 'a-'.repeat(size);
+    assert.equal(token.replace(re, ''), token);
+    const samples = [];
+    for (let i = 0; i < 5; i++) {
+      const start = process.cpuUsage();
+      let elapsed, count = 0;
+      do {
+        token.replace(re, '');
+        count++;
+        elapsed = process.cpuUsage(start).user;
+      } while (elapsed < 5000);
+      samples.push(elapsed / count);
+    }
+    return samples.sort((a, b) => a - b)[2];
+  }
+  const short = cost(4096), long = cost(8192);
+  assert.ok(long < 3.5 * short, 'doubling token length took ' + long / short + 'x CPU time');
+});
 test('location on later added line', () => {
   checkCase('docs/example file.txt', `first\nsecond\nhost ${ip(8, 8, 8, 8)}`, 'push-ipv4', 3);
 });
