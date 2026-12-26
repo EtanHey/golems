@@ -953,6 +953,20 @@ class NameRules:
         if self.products is not None:
             hits = frozenset(pattern for label in SWIFTPM_LIFT for pattern in DENY_PATTERNS[label]
                              if fnmatch.fnmatchcase(folded, pattern))
+            if (hits and self.base[-1:] == ('.build',) and stat.S_ISREG(mode)
+                    and (self.index_record(dirs, name) or
+                         (dirs[:2] == ['out', 'v5'] and len(dirs) in (3, 4)
+                          and swiftpm_lift(parts, mode) == SWIFTPM_LIFT))):
+                self.cleared.add(rel)
+                return hits & PLACE_PATTERNS, 'credentials'
+            if (hits == {'*token*'} and stat.S_ISREG(mode) and self.base[-1:] == ('.build',)
+                    and info.st_size <= MAX_SCRATCH_BYTES):
+                native = dirs[1:] if dirs[:1] == ['index-build'] else dirs
+                if (len(native) == 3 and native[0] in SWIFTPM_TRIPLES and native[1] in SWIFTPM_CONFIGS
+                        and re.fullmatch(r'[\w-]+\.build', native[2]) and 'native/' + name in self.products()):
+                    self.compiled.add('native/' + name)
+                    self.cleared.add(rel)
+                    return hits, 'credentials'
             if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel):
                 if name in self.products():
                     self.compiled.add(name)
@@ -2655,11 +2669,12 @@ def tracked_inside(target):
 
 def compiler_products(target):
     """The names the compiler gives its files (SOURCE_PRODUCTS) for the source files Git tracks in the checkout around
-    target, a folder in a .build.noindex that sits at the checkout's top (decide_build_output). A name counts only
+    target, either .build or a folder in .build.noindex (decide_build_output). A name counts only
     through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
     refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
     try:
-        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage', '--full-name', ':/').stdout
+        checkout = target.parent.parent if target.parent.name == NOINDEX else target.parent
+        listed = ask_git(checkout, 'ls-files', '-z', '--stage', '--full-name', ':/').stdout
     except Refused as error:
         raise Refused(f'build-output: {error}, asked because a compiler product is named like a secret, backup or '
                       'database') from None
@@ -2671,7 +2686,19 @@ def compiler_products(target):
         source, ending = os.path.splitext(path.rsplit('/', 1)[-1])
         if mode.startswith('100') and stage == '0':
             names.update(source + product for product in SOURCE_PRODUCTS.get(ending, ()))
+            if target.name == '.build' and ending == '.swift':
+                names.update('native/' + source + suffix for suffix in
+                             ('.swift.o', '.d', '.dia', '.swiftdeps', '.swiftmodule', '~partial.swiftmodule'))
     return names
+
+
+def ignored_output(top, target, name):
+    rel = target.relative_to(top).as_posix()
+    if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
+        raise Refused(f'this {name} holds files Git does not ignore')
+    # check-ignore reads a leading colon as pathspec syntax even after --, and takes no literal magic: hence ./
+    if ask_git(top, 'check-ignore', '-q', '--', f'./{rel}/', codes=(0, 1)).returncode:
+        raise Refused(f'Git does not ignore this {name}')
 
 
 def decide_build_output(target):
@@ -2700,12 +2727,7 @@ def decide_build_output(target):
                 raise Refused('unexpected archive layout')
         elif not (noindex or regenerable):
             return top
-        rel = target.relative_to(top).as_posix()
-        if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
-            raise Refused(f'this {name} holds files Git does not ignore')
-        # check-ignore reads a leading colon as pathspec syntax even after --, and takes no literal magic: hence ./
-        if ask_git(top, 'check-ignore', '-q', '--', f'./{rel}/', codes=(0, 1)).returncode:
-            raise Refused(f'Git does not ignore this {name}')
+        ignored_output(top, target, name)
     except Refused as error:
         raise Refused(f'build-output: {error}; {hint}') from None
     if noindex or target.name == 'DerivedData':
@@ -2735,12 +2757,15 @@ def untracked_cleared(target, cleared):
                           'tracked file is not build output')
 
 
-def swiftpm_lift(parts, mode):
+def swiftpm_lift(parts, mode, *, plain=False):
     """The name classes lifted for one file of a proven SwiftPM build folder, parts being its path inside it:
     the build database at the places SwiftPM writes it, and index-store records and units."""
     if not stat.S_ISREG(mode):
         return frozenset()
     name, parent = parts[-1], parts[:-1]
+    # Plain builds scan index entries in NameRules and bind the exact XC database through own_databases.
+    if plain and parent not in ([], ['index-build']):
+        return frozenset()
     if name == 'build.db' and (parent in ([], ['index-build']) or parent[-2:] == ['Intermediates.noindex',
                                                                                   'XCBuildData']):
         return frozenset(('database',))
@@ -5239,12 +5264,23 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
                 build, own_databases, store_proof, name_out = None, frozenset(), None, {}
                 if entry['kind'] == 'build-output':
                     top = decide_build_output(target)
-                if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
-                    archived = top != target.parent.parent
-                    why = swiftpm_layout(bound.root_fd, archived=archived)
+                plain = False
+                if (entry['kind'] == 'build-output' and target.name == '.build' and target.parent.name != NOINDEX
+                        and not swiftpm_layout(bound.root_fd)):
+                    try:
+                        ignored_output(top, target, target.name)
+                        plain = True
+                    except Refused:
+                        pass  # An ordinary .build keeps the existing build-output rules.
+                if plain or (entry['kind'] == 'build-output' and target.parent.name == NOINDEX):
+                    archived = not plain and top != target.parent.parent
+                    why = None if plain else swiftpm_layout(bound.root_fd, archived=archived)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
-                    lift, products = swiftpm_lift, functools.cache(functools.partial(compiler_products, target))
+                    lift = functools.partial(swiftpm_lift, plain=plain)
+                    products = functools.cache(functools.partial(compiler_products, target))
+                    if plain:
+                        result['plain_swift'] = True
                     if archived:
                         build = BuildProof(top, bound, swift=True)
                     own_databases = {'out/' + path for path in XC_DATABASES}
@@ -5419,7 +5455,7 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
-                 compiled=None):
+                 compiled=None, plain_swift=False):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -5508,7 +5544,9 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         if entry['kind'] == 'build-output':
             if compiled and (lost := compiled - compiler_products(target)):
                 raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
-            decide_build_output(target)
+            top = decide_build_output(target)
+            if plain_swift:
+                ignored_output(top, target, target.name)
         if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
             if unlink_keys is None or entry_keys(bound) != unlink_keys:
                 raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
@@ -6463,7 +6501,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             try:
                 note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                     hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                    drive_host=drive_host, compiled=result.get('compiled'))
+                                    drive_host=drive_host, compiled=result.get('compiled'),
+                                    plain_swift=result.get('plain_swift', False))
                 result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')

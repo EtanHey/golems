@@ -7534,6 +7534,104 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
         return self.put_tree(folder, dict.fromkeys(products, 'product'))
 
+    NATIVE_OBJECTS = 'index-build/arm64-apple-macosx/debug/CoreTests.build'
+
+    def package_build(self, backend='native', nested=True, tracked=True):
+        original = self.swiftpm_folder(backend=backend, repository=backend)
+        repo = original.parent.parent
+        package = repo / 'pkg' if nested else repo
+        package.mkdir(exist_ok=True)
+        (repo / '.gitignore').write_text('.build/\n')
+        folder = original.rename(package / '.build')
+        self.put_tree(package, {'Tests/FormatTokenTests.swift': 'struct FormatTokenTests {}'})
+        if tracked:
+            self.fixture_git('-C', package, 'add', 'Tests/FormatTokenTests.swift')
+        native = backend == 'native'
+        store = 'index-build/arm64-apple-macosx/debug/index/store/v5' if native else 'out/v5'
+        objects = self.NATIVE_OBJECTS if native else self.PRODUCTS
+        endings = ('.swift.o', '.d', '.dia', '.swiftdeps', '~partial.swiftmodule') if native else self.SWIFT_ENDINGS
+        files = {f'{objects}/FormatTokenTests{suffix}': b'product' for suffix in endings}
+        for header in ('URLCredentialStorage', 'SharedCredential', 'Secret', 'UserPassword', 'ChangeToken'):
+            files[f'{store}/records/5A/{header}.h-123456785A'] = b'index'
+        unit = 'swift.o' if native else 'o'
+        files[f'{store}/units/FormatTokenTests.{unit}-123456785A'] = b'unit'
+        products = 'arm64-apple-macosx/debug' if native else 'out/Products/Debug'
+        files[f'{products}/Modules/Core.swiftmodule'] = b'module'
+        files[f'{products}/CoreTests.xctest/Contents/MacOS/CoreTests'] = b'fixture'
+        return self.put_tree(folder, files)
+
+    def test_package_build_backends(self):
+        for backend in ('native', 'swiftbuild'):
+            with self.subTest(backend):
+                folder = self.package_build(backend, nested=backend == 'native')
+                self.eligible(self.entry(folder))
+                objects = self.NATIVE_OBJECTS if backend == 'native' else self.PRODUCTS
+                rel = f'{objects}/FormatTokenTests.dia'
+                (folder / rel).write_bytes(b'\0sk' + b'_live_' + b'f' * 20)
+                self.assert_refused(self.entry(folder), f'contains provider token ({rel})')
+                (folder / rel).write_bytes(b'product')
+                store = 'index-build/arm64-apple-macosx/debug/index/store/v5' if backend == 'native' else 'out/v5'
+                record = f'{store}/records/5A/Secret.h-123456785A'
+                (folder / record).write_bytes(self.TOKEN)
+                self.assert_refused(self.entry(folder), f'contains provider token ({record})')
+
+    def test_package_build_fallback(self):
+        repo = self.noindex_repo('pkg')
+        (repo / '.gitignore').write_text('.build/\n')
+        self.put_tree(repo, {'FormatTokenTests.swift': 'code'})
+        self.fixture_git('-C', repo, 'add', 'FormatTokenTests.swift')
+        rel = 'arm64-apple-macosx/debug/Core.build/FormatTokenTests.swift.o'
+        folder = self.put_tree(repo / 'pkg/.build', {
+            'workspace-state.json': json.dumps({'version': 7, 'object': {'dependencies': [], 'artifacts': []}}),
+            rel: b'product'})
+        row = self.entry(folder)
+        self.eligible(row)
+        (folder / 'capture.log').touch()
+        self.assert_refused(row, f'contains secret ({rel})')
+        (folder / 'capture.log').unlink()
+        (folder.parent.parent / '.gitignore').write_text('')
+        self.assert_refused(row, f'contains secret ({rel})')
+        ordinary = self.build_output('other/.build')
+        self.eligible(self.entry(ordinary))
+        link = folder.parent.parent / '.build'
+        link.symlink_to(folder)
+        self.assert_refused(self.entry(link), 'symlink')
+
+    def test_package_build_limits(self):
+        folder = self.package_build()
+        row = self.entry(folder)
+        self.eligible(row)
+        for rel in ('out/extra/Intermediates.noindex/XCBuildData/build.db', 'index-build/extra/build.db',
+                    self.NATIVE_OBJECTS + '/FormatTokenTests.json', self.NATIVE_OBJECTS + '/MissingTokenTests.dia',
+                    self.NATIVE_OBJECTS + '/extra/FormatTokenTests.dia', 'arm64-apple-macosx/debug/FormatTokenTests.dia',
+                    'index-build/other/debug/Core.build/FormatTokenTests.dia',
+                    'index-build/arm64-apple-macosx/other/Core.build/FormatTokenTests.dia',
+                    'index-build/arm64-apple-macosx/debug/notes/FormatTokenTests.dia'):
+            self.put_tree(folder, {rel: b'fixture'})
+            self.assert_refused(row, f'({rel})')
+            (folder / rel).unlink()
+        with mock.patch.object(self.module, 'MAX_SCRATCH_BYTES', 1):
+            self.assert_refused(row, 'contains secret')
+
+    def test_package_build_untracked_source(self):
+        for backend in ('native', 'swiftbuild'):
+            with self.subTest(backend):
+                folder = self.package_build(backend, tracked=False)
+                self.assert_refused(self.entry(folder), 'FormatTokenTests')
+
+    def test_package_build_ignore_rechecked(self):
+        folder = self.package_build()
+        original = self.module.tree_identity
+
+        def change(bound):
+            result = original(bound)
+            (folder.parent.parent / '.gitignore').write_text('')
+            return result
+
+        result = self.apply_with([self.entry(folder)], patches=[mock.patch.object(self.module, 'tree_identity', change)])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(folder.exists())
+
     def test_compiler_products_of_a_tracked_source_go(self):
         release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
         cases = [
