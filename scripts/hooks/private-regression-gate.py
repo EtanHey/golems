@@ -161,7 +161,8 @@ def pytest_runtest_logreport(report):
     if report.failed or report.skipped:
         bad = True
     if report.when == 'call' and report.passed:
-        passed.add(report.nodeid)
+        # Outside the gate's pytest root, different files can share a node ID.
+        passed.add((report.location[0], report.nodeid))
 @hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
     yield
