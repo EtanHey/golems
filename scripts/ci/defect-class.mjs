@@ -137,7 +137,7 @@ export function problems({ body, files, changedFiles }) {
   if (twice) return unreadDiff(`${twice.filename} is listed twice`), out;
   if (!Array.isArray(files) || !(named.length >= changedFiles)) return unreadDiff(`${named.length} of ${changedFiles} files`), out;
   const addedLines = file => (typeof file.patch === 'string' ? file.patch.split('\n') : [])
-    .filter(text => text.startsWith('+') && !text.startsWith('+++')).map(text => text.slice(1));
+    .filter(text => text.startsWith('+')).map(text => text.slice(1)); // GitHub's patch has no +++ header line
   const tests = named.filter(file => isTestFile(file.filename));
   // A test file is unread when it may hold added lines (not removed, additions not 0) and its patch is
   // missing or blank, or holds fewer added lines than GitHub reports.

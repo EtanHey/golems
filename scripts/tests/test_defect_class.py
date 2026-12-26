@@ -390,6 +390,9 @@ class DefectClass(unittest.TestCase):
                 self.assertBlocked(unread, body=SECTION, branch='fix/thing', files=FILES + [extra])
         self.assertReady(body=SECTION, branch='fix/thing',
                          files=FILES + [dict(other, additions=2, patch='@@ -1 +1,2 @@\n+x\n+y')])
+        # An added line may itself start with plus signs.
+        self.assertReady(body=SECTION, branch='fix/thing',
+                         files=FILES + [dict(other, additions=2, patch='@@ -1 +1,2 @@\n+x\n+++ b/y')])
 
     def test_old_number_is_checked_before_title_and_branch(self):
         for kwargs in (dict(title=None, branch='fix/thing'), dict(title='Fix it', branch=None)):
