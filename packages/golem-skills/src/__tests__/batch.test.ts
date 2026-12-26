@@ -1,0 +1,69 @@
+import { testBun } from "@golems/shared/test-bun";
+import { afterEach, beforeEach, expect, test, setDefaultTimeout } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+setDefaultTimeout(15_000);
+
+let home: string;
+let skills: string;
+beforeEach(async () => {
+  home = await mkdtemp(join(tmpdir(), "skills-batch-"));
+  skills = join(home, ".claude", "skills");
+  await mkdir(join(home, ".golems"));
+  await writeFile(join(home, ".golems", "config.json"), JSON.stringify({
+    reposPath: home, tools: {}, features: { proactiveNudges: false },
+  }));
+  await writeFile(join(home, "offline.js"), `
+    globalThis.fetch = async (url) => {
+      if (url.includes("/git/trees/")) {
+        return Response.json({ tree: [{ type: "blob", path: "broken/SKILL.md" }] });
+      }
+      return new Response("Unavailable", { status: 503 });
+    };
+  `);
+});
+
+afterEach(async () => {
+  await rm(home, { recursive: true, force: true });
+});
+
+function batch(...args: string[]) {
+  const cli = join(import.meta.dir, "..", "index.ts");
+  const proc = Bun.spawnSync(
+    [...testBun, "--preload", join(home, "offline.js"), cli, ...args],
+    { env: { HOME: home, PATH: "/usr/bin:/bin" } },
+  );
+  return {
+    stdout: proc.stdout.toString(),
+    stderr: proc.stderr.toString(),
+    exitCode: proc.exitCode,
+  };
+}
+
+test("a failed refresh prevents an up-to-date summary", async () => {
+  await mkdir(join(skills, "broken"), { recursive: true });
+  for (const args of [["update"], ["wizard", "--update"]]) {
+    const { stdout, exitCode } = batch(...args);
+    expect(stdout).toContain("No changes detected.");
+    expect(stdout).toContain("broken: failed (GitHub API error: 503)");
+    expect(stdout).not.toContain("Everything is up to date.");
+    expect(stdout.split("=== Summary ===")[1]).toContain("Skills: 1 failed");
+    expect(exitCode).toBe(1);
+  }
+});
+
+test("skills update exits with failure after reporting the batch", async () => {
+  await mkdir(join(skills, "broken"), { recursive: true });
+  const { stdout, exitCode } = batch("skills", "update");
+  expect(stdout).toContain("Failed 1 skills.");
+  expect(exitCode).toBe(1);
+});
+
+test("install all exits with failure after reporting the batch", () => {
+  const { stdout, stderr, exitCode } = batch("skills", "install", "--all");
+  expect(stderr).toContain("broken: failed (GitHub API error: 503)");
+  expect(stdout).toContain("0 installed, 0 skipped, 1 failed.");
+  expect(exitCode).toBe(1);
+});

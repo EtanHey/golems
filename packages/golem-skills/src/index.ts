@@ -134,15 +134,16 @@ async function cmdSkillsInstall(opts: ReturnType<typeof parseArgs>) {
       commandsDir: opts.commandsDir,
       force: opts.force,
     });
-    for (const result of results.filter((r) => r.error)) {
+    for (const result of results.filter((r) => r.error !== undefined)) {
       console.error(`  ${result.name}: failed (${result.error})`);
     }
     const installed = results.filter((r) => r.installed).length;
     const skipped = results.filter((r) => r.skipped).length;
-    const failed = results.filter((r) => r.error).length;
+    const failed = results.filter((r) => r.error !== undefined).length;
     console.log(
       `Done. ${installed} installed, ${skipped} skipped, ${failed} failed.`,
     );
+    if (failed > 0) process.exitCode = 1;
     return;
   }
 
@@ -217,7 +218,7 @@ async function cmdSkillsUpdate(opts: ReturnType<typeof parseArgs>) {
     },
   );
   for (const result of results) {
-    const status = result.error
+    const status = result.error !== undefined
       ? `failed (${result.error})`
       : result.installed
         ? "updated"
@@ -228,10 +229,13 @@ async function cmdSkillsUpdate(opts: ReturnType<typeof parseArgs>) {
     console.log(`  ${entry.name}: skipped-local`);
   }
   const updated = results.filter((result) => result.installed).length;
-  const failed = results.filter((result) => result.error).length;
+  const failed = results.filter((result) => result.error !== undefined).length;
   const skippedLocal = entries.length - updateable.length;
   console.log(`Updated ${updated} skills; skipped ${skippedLocal} local.`);
-  if (failed > 0) console.log(`Failed ${failed} skills.`);
+  if (failed > 0) {
+    console.log(`Failed ${failed} skills.`);
+    process.exitCode = 1;
+  }
 }
 
 async function cmdSkillsUninstall(opts: ReturnType<typeof parseArgs>) {
@@ -311,6 +315,11 @@ async function handleSkills(opts: ReturnType<typeof parseArgs>) {
   }
 }
 
+async function cmdUpdate(opts: ReturnType<typeof parseArgs>) {
+  const result = await runUpdate(opts);
+  if (result.skillsFailed > 0) process.exitCode = 1;
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
 
@@ -345,12 +354,7 @@ async function main() {
       if (opts.help) {
         printUpdateHelp();
       } else {
-        await runUpdate({
-          yes: opts.yes,
-          dryRun: opts.dryRun,
-          verbose: opts.verbose,
-          commandsDir: opts.commandsDir,
-        });
+        await cmdUpdate(opts);
       }
       break;
     case "mcp":
@@ -380,12 +384,7 @@ async function main() {
     case "wizard":
       if (opts.update) {
         // `wizard --update` is an alias for `update`
-        await runUpdate({
-          yes: opts.yes,
-          dryRun: opts.dryRun,
-          verbose: opts.verbose,
-          commandsDir: opts.commandsDir,
-        });
+        await cmdUpdate(opts);
       } else if (opts.help) {
         console.log(
           "golems-cli wizard — Interactive setup wizard\n\n" +

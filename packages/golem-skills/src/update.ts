@@ -51,6 +51,7 @@ export interface UpdateResult {
   toolsDiff: ToolsDiff;
   configMigration: ConfigMigration;
   skillsUpdated: number;
+  skillsFailed: number;
   skillsSkippedLocal: number;
   mcpRecommendations: string[];
 }
@@ -231,6 +232,7 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
   );
   const local = installedEntries.filter((entry) => entry.source === "local");
   let skillsUpdated = 0;
+  let skillsFailed = 0;
   const skillsSkippedLocal = local.length;
 
   if (installedEntries.length === 0) {
@@ -256,7 +258,7 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
     );
     skillsUpdated = results.filter((r) => r.installed).length;
     for (const result of results) {
-      const status = result.error
+      const status = result.error !== undefined
         ? `failed (${result.error})`
         : result.installed
           ? "updated"
@@ -266,11 +268,11 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
     for (const entry of local) {
       console.log(`  ${entry.name}: skipped-local`);
     }
-    const failed = results.filter((result) => result.error).length;
+    skillsFailed = results.filter((result) => result.error !== undefined).length;
     console.log(
       `  Updated ${skillsUpdated} skills; skipped ${skillsSkippedLocal} local.`,
     );
-    if (failed > 0) console.log(`  Failed ${failed} skills.`);
+    if (skillsFailed > 0) console.log(`  Failed ${skillsFailed} skills.`);
   }
 
   // Step 4: MCP recommendations
@@ -307,6 +309,7 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
     toolsDiff,
     configMigration: migration,
     skillsUpdated,
+    skillsFailed,
     skillsSkippedLocal,
     mcpRecommendations,
   };
@@ -321,6 +324,7 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
   if (
     totalChanges === 0 &&
     skillsUpdated === 0 &&
+    skillsFailed === 0 &&
     mcpRecommendations.length === 0
   ) {
     console.log("Everything is up to date.");
@@ -335,6 +339,9 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
     }
     if (skillsUpdated > 0) {
       console.log(`  Skills: ${skillsUpdated} updated`);
+    }
+    if (skillsFailed > 0) {
+      console.log(`  Skills: ${skillsFailed} failed`);
     }
     if (skillsSkippedLocal > 0) {
       console.log(`  Skills: ${skillsSkippedLocal} skipped-local`);
