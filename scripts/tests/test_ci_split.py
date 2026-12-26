@@ -333,6 +333,40 @@ def workflow():
     return json.loads(result.stdout)
 
 
+def test_only_new_pr_heads_cancel_superseded_runs():
+    document = workflow()
+    assert "concurrency" not in document
+    job = document["jobs"]["cancel-superseded"]
+    assert job["if"] == ("github.event_name == 'pull_request' && github.event.action == 'synchronize' "
+                         "&& github.event.pull_request.head.repo.full_name == github.repository")
+    step, = job["steps"]
+    assert step["env"]["PR"] == "${{ github.event.number }}"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    # Only this workflow's active PR runs enter the group, never either master
+    # push, a schedule or a manual run. A ready event on B also stays alive.
+    fake = r'''
+    gh() {
+      case "$*" in
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=in_progress&per_page=100") echo "$RUNS" | jq '{workflow_runs: [.[] | select(.event=="pull_request")]}' ;;
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=queued&per_page=100") echo '{"workflow_runs":[]}' ;;
+        "api repos/r/pulls/7 --jq .head.sha") echo "$LIVE" ;;
+        "api -X POST repos/r/actions/runs/"*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+    '''
+    runs = [dict(id=i, run_number=i, head_sha=head, pull_requests=[{"number": pr}], event="pull_request")
+            for i, (pr, head) in enumerate([(7, "A"), (8, "A"), (7, "B"), (7, "B"), (7, "C")])]
+    runs.extend(dict(runs[0], id=i, event=event)
+                for i, event in enumerate(["push", "push", "schedule", "workflow_dispatch"], 5))
+    for live, expected in [("B", "api -X POST repos/r/actions/runs/0/cancel"), ("C", "")]:
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
+                                env=small_env(PR="7", HEAD_SHA="B", LIVE=live, GITHUB_REPOSITORY="r",
+                                              GITHUB_RUN_NUMBER="3", RUNS=json.dumps(runs)),
+                                text=True, capture_output=True, check=True)
+        assert result.stdout.strip() == expected
+
+
 def test_required_check_names_are_closing_jobs_over_all_parts():
     jobs = workflow()["jobs"]
     by_name = {job.get("name"): (ident, job) for ident, job in jobs.items()}
