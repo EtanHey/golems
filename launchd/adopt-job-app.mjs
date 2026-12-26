@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildJobApp } from './build-job-app.mjs';
+import { buildJobApp, checkLocalInterpreter } from './build-job-app.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -721,6 +721,7 @@ function assertReprogramTarget(c, program) {
   if (!path.isAbsolute(program) || path.resolve(program) !== program || /[\x00-\x1f]/.test(program)) throw Error(`--reprogram needs a plain absolute path (no .., no // or trailing slash, no control characters): ${program}`);
   const why = whyNotStartable(c, program, [c.app]);
   if (why) throw Error(`${why}; nothing changed`);
+  checkLocalInterpreter(program, c.job.interpreter);
 }
 /**
  * Change the program an adopted job's app starts. The program is compiled into the signed launcher, so this builds a

@@ -176,7 +176,7 @@ fi
   writeFileSync(plist, JSON.stringify(original));
   spawnSync('/usr/bin/plutil', ['-convert', 'xml1', plist]);
   const originalBytes = readFileSync(plist);
-  const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LAUNCHCTL: launchctl, JOB_APPS_LSREGISTER: lsregister };
+  const env = { PATH: process.env.PATH, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LAUNCHCTL: launchctl, JOB_APPS_LSREGISTER: lsregister };
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, LABEL, '--host', 'test', ...args], { encoding: 'utf8', env: { ...env, ...extra } });
   const app = path.join(home, 'Library/Application Support/Golems/Jobs.noindex/Example Adopt.app');
   const backups = path.join(home, 'Library/Application Support/Golems Jobs/backups');
@@ -404,6 +404,15 @@ test('reprogram refuses an installer-owned job, a held lock, a missing value and
   writeFileSync(t.manifest, JSON.stringify(manifest));
   refusesReprogram(t, t.other, /reinstall it through that installer/);
   assert.equal(t.recorded(), t.program);
+});
+
+test('reprogram rejects a bare interpreter and its alias in both modes', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = adoptedJob();
+  const bash = path.join(t.home, 'bin/bash');
+  const alias = path.join(t.home, 'bin/tool');
+  writeFileSync(bash, '#!/bin/sh\n', { mode: 0o755 });
+  symlinkSync(bash, alias);
+  for (const program of [bash, alias]) refusesReprogram(t, program, /bare interpreter/);
 });
 
 test('reprogram: a failed build changes nothing and leaves no staging folder', { skip: nativeReason, timeout: 60000 }, () => {
