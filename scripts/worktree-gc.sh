@@ -458,6 +458,29 @@ close_selected() {
   printf '%s\n' "$detail" | tee -a "$LOG_FILE"
 }
 
+notice() {
+  python3 "$SCRIPT_DIR/lib/worktree-gc-notice.py" "$1" "$repo_root" "${@:2}"
+}
+
+notice_gate() {
+  local path="$1" branch="$2" head="$3" phase="$4" admin current reason
+  [[ "$nightly_notice" == 1 ]] || return 0
+  if ! admin="$(git -C "$path" rev-parse --absolute-git-dir)" ||
+      ! current="$(git -C "$path" rev-parse HEAD)" || [[ "$current" != "$head" ]]; then
+    emit_row "$repo_name" "$path" "$branch" 0 0 KEEP-undetermined "identity changed during notice check"
+    return 1
+  fi
+  if ! reason="$(notice gate "$path" "$branch" "$admin" "$head" "$phase" 2>&1)"; then
+    emit_row "$repo_name" "$path" "$branch" 0 0 KEEP-announced "$reason"
+    printf '%s\n' "$reason" >&2
+    exit 2
+  fi
+  if [[ -n "$reason" ]]; then
+    emit_row "$repo_name" "$path" "$branch" 0 0 KEEP-announced "$reason"
+    return 1
+  fi
+}
+
 archive_and_remove() {
   local worktree_path="$1" branch_display="$2" head_sha="$3" removed_detail
   # AIDEV-NOTE: the first-pass classification may read the run-start symlink
@@ -469,6 +492,7 @@ archive_and_remove() {
     return 0
   fi
   check_keep_marker "$worktree_path" "$branch_display" || return 0
+  notice_gate "$worktree_path" "$branch_display" "$head_sha" initial || return 0
   if ! archive_ignored "$worktree_path" "$head_sha"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
       "KEEP-undetermined" "${archive_detail:-ignored-data archive failed}"
@@ -492,6 +516,7 @@ archive_and_remove() {
   fi
   # A durable intent must succeed before the destructive call (nightly crash evidence).
   check_keep_marker "$worktree_path" "$branch_display" || return 0
+  notice_gate "$worktree_path" "$branch_display" "$head_sha" final || return 0
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVING" "$archive_detail"
   # Never --force: git itself refuses a tree that became unclean meanwhile.
   if ! git -C "$repo_root" worktree remove "$worktree_path"; then
@@ -501,6 +526,9 @@ archive_and_remove() {
   fi
   removed_detail="clean; represented by $base_ref or a SHA-qualified merged PR; $archive_detail"
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVED" "$removed_detail"
+  if [[ "$nightly_notice" == 1 ]]; then
+    notice removed "$worktree_path" "$branch_display" "$head_sha" "$archive_detail"
+  fi
 }
 
 has_hidden_index_flags() {
@@ -959,6 +987,17 @@ process_repo() {
   [[ "$main_root" == "$repo_root" ]] || { echo "Main census root mismatch" >&2; return 2; }
   repo_name="$(basename "$repo_root")"
   census_paths="$(sed -n 's/^worktree //p' <<< "$census")"
+  if [[ "$nightly_notice" == 1 ]]; then
+    local notice_error
+    if ! notice_error="$(notice begin 2>&1)"; then
+      while IFS= read -r line; do
+        [[ "$line" == "$main_root" ]] && continue
+        emit_row "$repo_name" "$line" - not-checked undetermined KEEP-announced "$notice_error"
+      done <<< "$census_paths"
+      printf '%s\n' "$notice_error" >&2
+      return 2
+    fi
+  fi
   sibling_root=""
   if [[ "$repo_root" == "$(canonical_path "$HOME")/Gits/$repo_name" ]]; then
     sibling_root="$repo_root-worktrees"
@@ -1177,6 +1216,10 @@ if [[ -n "$gc_timing" ]]; then
 fi
 
 # Budget and resume cursor (see the header). --path judges one tree and never budgets.
+nightly_notice=0
+if [[ "${WORKTREE_GC_NIGHTLY_NOTICE:-}" == 1 && "$apply" == 1 && "$close_mode" == 0 && "$sweep" == 0 ]]; then
+  nightly_notice=1
+fi
 budgeted=0
 gc_deadline=""
 cursor_file="${WORKTREE_GC_CURSOR_FILE:-$HOME/.local/state/golems/worktree-gc/cursor}"
@@ -1364,6 +1407,11 @@ for repo in "${repos[@]}"; do
     set -e
     trap 'printf "%s %s %s\n%s\n%s\n" "$found_unpushed" "$only_seen" "$budget_done" "${repo_root:-}" "$budget_stop" > "$repo_state"' EXIT
     process_repo "$repo"
+    if [[ "$nightly_notice" == 1 ]]; then
+      notice_start=""
+      if [[ "$cursor_repo" == "$repo_root" ]]; then notice_start="$cursor_path"; fi
+      notice finish "$notice_start" "$budget_stop" "$only_worktree" <<< "$census_paths"
+    fi
   ) 2> "$repo_stderr"
   repo_rc=$?
   set -e

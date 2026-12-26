@@ -128,15 +128,15 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ### Thread groups
 
-- A lead stays ungrouped until it has a top-level worker running or awaiting review. Use one group
-  for the lead and those workers. Name it for the domain. Never use a thread title as the group name.
-- Grouping works only for threads on this Mac, so the gate refuses `group` with a linked
-  `environmentId` and a worker on the other Mac stays ungrouped.
-- Delegate children already nest under their parent and stay ungrouped. Agents never group orc,
-  triage, coach or any owner-created thread, including a lead with active workers.
-- Ungroup workers as they settle. When the last worker settles, the lead ungroups itself in the same
-  turn. If T3 creates a group at launch that breaks these rules, use `t3_thread_group` with
-  `action: "ungroup"` to remove the agent-managed memberships.
+- A worker running or awaiting review sits in the group of the repo it works on, not its lead's.
+  `standards/thread-groups.json` names each repo's group; pass its id, name and icon exactly. A repo
+  without an entry uses its lead's group, named for the domain, never a thread title.
+- A lead stays ungrouped until it has such a worker, then joins its own repo's group if listed.
+- On the other Mac (`environmentId`) the gate passes only an exact entry of that file: it cannot
+  read that Mac's threads, so any other group stays refused.
+- Delegate children, orc, triage, coach and owner-created threads always stay ungrouped.
+- Ungroup workers as they settle, plus any group T3 adds at launch against these rules; the lead
+  leaves in the same turn as its last worker. Ungroup only what you can group again.
 
 ## 3. Wait
 

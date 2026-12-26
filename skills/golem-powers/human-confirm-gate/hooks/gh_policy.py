@@ -38,6 +38,7 @@ def parse_api(args):
             positional += args[i:]; break
         pairs = []
         if arg.startswith('--'):
+            if arg == '--allow-escape-sequences': continue  # exact display flag only, no attached value
             name, eq, value = arg[2:].partition('=')
             if name in API_BOOL: continue
             if name not in API_VALUE: raise ValueError('unknown gh api flag')

@@ -150,7 +150,7 @@ Read the user's request and route to the right workflow:
 
 **One judge, dispatched as a child, where the recording lives.** The requesting seat (a lead, or
 whoever received the request) does no media work: it briefs one judge and waits. In T3:
-`delegate_task({title: "qa-video judge: <run>", role: "test", target: {providerInstanceId: "claudeAgent", model: "<node scripts/model-roles.mjs claude.judgment --field model>", options: {fastMode: false}, environmentId: "<the Mac holding the recording, when not this one>"}, task: "Read and follow <WORKDIR>/briefs/qa-judge.md"})`
+`delegate_task({title: "qa-video judge: <run>", role: "test", target: {providerInstanceId: "claudeAgent", model: "<node scripts/model-roles.mjs claude.judgment --field model>", options: {effort: "<phase effort>", fastMode: false}, environmentId: "<the Mac holding the recording, when not this one>"}, task: "Read and follow <WORKDIR>/briefs/qa-judge.md"})`
 (per [agent-routing/references/cross-machine.md](../agent-routing/references/cross-machine.md) § 1).
 On a Claude terminal seat: `Agent` with that model and the same brief. Never `t3_thread_launch` or
 `create_threads` for a QA pass. The brief gives the absolute skill path, source, mode, workdir, deadline

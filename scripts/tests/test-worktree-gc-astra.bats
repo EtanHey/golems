@@ -187,6 +187,7 @@ SH
       [ -d "$HOME/Gits/$name/.worktrees/lane-worktree" ]
     done
   done
+  announce_before_probe
   run timeout -k 3 30 "$WORKTREE_GC_NIGHTLY" --idle-hours 0
   [ "$status" -eq 0 ]
   for name in aaa ccc; do

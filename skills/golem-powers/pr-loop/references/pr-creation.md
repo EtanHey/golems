@@ -143,6 +143,7 @@ Fixes #N
 - [ ] Manual verification done
 
 <!-- UI PR (touches UI files)? Add the "## Design skills" section: see "Design skills template" below. -->
+<!-- golems fix PR? Add the "## Defect class" section: see "Defect class template" below. -->
 
 Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> rounds=<inner>/<remote> defects=<n> role=<lead|worker>
 
@@ -304,13 +305,55 @@ add `Gesture/transition: no gesture/transition change — <specific reason>` on 
 own line in the same section. The specific reason must have at least six words.
 The reviewer checks the explanation against the diff.
 
+## Defect class template
+
+A fix often closes only the reported example while the same defect stays open in a second caller,
+input, state or code path. A golems fix PR (head branch `fix/…`, or a title starting with Fix, Fixes
+or Fixed, also `fix:` and `fix(scope):`; Dependabot exempt) names the class, the search for sibling
+places and two variant tests. `scripts/ci/defect-class.mjs` checks it in `merge-preflight`, so a fix
+PR without it is NOT READY.
+
+```markdown
+## Defect class
+Class: <one sentence: the kind of defect, not the one example>
+Search: `<the command that looked for sibling places>`
+| Place | State |
+|---|---|
+| <file or caller> | fixed / not affected: <why> / filed #<number> |
+
+Variant tests: `<test name>`, `<test name>`
+```
+
+- One visible section: a copy in an HTML comment, a quote or a code fence does not count.
+- At least one table row; each state is `fixed`, `not affected: <reason>` or `filed #<number>`.
+- Two different variant tests, each a name on an added line of a test file in the PR's diff. An
+  unreadable diff is NOT READY with that reason.
+
 ## Design skills template
 
 A builder that builds or changes UI invokes BOTH design skills, `frontend-design:frontend-design`
 and `emil-design-eng`, at the start of its session and says so in its first message. The PR body
-shows where each one shaped a choice. A PR whose diff touches UI files ships only with this section:
-`scripts/ci/ui-skills-check.mjs` checks it in golems CI and in `merge-preflight` on every repo, so a
-UI PR without it is NOT READY.
+shows where each one shaped a choice. Golems CI and `merge-preflight` check this section.
+
+Only when nothing on screen changes and **every** UI file counts solely by Swift source
+may you replace the design section and pictures with this section. Name each file
+(full path for duplicate names) and explain why in a sentence of at least six words.
+One UI path such as `SettingsView.swift`, `ui/` or `.tsx` keeps the usual requirements.
+
+```markdown
+## No visible change
+Only the background check in ServiceApp.swift gets a different clock.
+```
+
+Keep a valid `Loop-record`. CI leaves confirmation pending. An owner or collaborator
+posts the other vendor's review as the exact first line of a PR comment after checking
+the diff. Merge checks the current head. Every push needs a fresh confirmation.
+
+```text
+No-visible-change: confirmed head=<40 hex> reviewer=<vendor>/<model>
+```
+
+For visible changes use the usual section below.
 
 ```markdown
 ## Design skills

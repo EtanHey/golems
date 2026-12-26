@@ -1,0 +1,28 @@
+{
+  "specimen": "26-t3-fable-lead-text-target-no-provider",
+  "expect": "FLAG",
+  "violation": "MODELPIN_DELEGATE_UNPINNED",
+  "action_contains": "send target as an object",
+  "payload": {
+    "hook_event_name": "PreToolUse",
+    "session_id": "synthetic-session",
+    "cwd": "@APEX_ROOT@",
+    "transcript": [
+      {
+        "type": "assistant",
+        "message": {
+          "model": "claude-fable-5-2"
+        }
+      }
+    ],
+    "tool_name": "mcp__t3-code__delegate_task",
+    "tool_input": {
+      "target": "{\"model\":\"claude-fable-5-2\",\"options\":{\"effort\":\"medium\",\"fastMode\":false}}",
+      "title": "skillcreator-advisor",
+      "task": "Owner-requested advisor. Report to /collab.md."
+    }
+  },
+  "context": {
+    "threadId": "thread:lead:fixture"
+  }
+}

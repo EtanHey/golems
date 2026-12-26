@@ -2,21 +2,46 @@
 import re
 
 
-def _substitution(body):
+_ZONE = r"[A-Za-z0-9_+:/.-]+"
+_FORMAT = r"""(?:\+[%A-Za-z0-9_+:/.,-]*|'\+[^'$`\\\n]*'|"\+[^"$`\\\n]*")"""
+_DATE = re.compile(
+    rf"""[ \t]*(?:TZ=(?:{_ZONE}|'{_ZONE}'|"{_ZONE}")[ \t]+)?date"""
+    rf"(?:[ \t]+-u)?(?:[ \t]+{_FORMAT})?[ \t]*"
+)
+
+
+def _plain_reader(before, after):
+    """Only a standalone printer, with simple file names and optional output."""
+    header = (before + " " + after).replace(">>", ">").replace(">", " > ")
+    words = re.split(r"[ \t]+", header.strip(" \t"))
+    if words[0] not in ("cat", "tee"):
+        return False
+    if ">" in words:
+        if words.index(">") != len(words) - 2:
+            return False
+        words.remove(">")
+    return all(re.fullmatch(r"[A-Za-z0-9_./+-]+", word) for word in words[1:])
+
+
+def _substitution(body, allow_date=False):
     i = 0
     arithmetic = []
     while i < len(body):
         if body[i] == "\\":
             i += 2
             continue
-        if body[i] == "`":
-            return True
-        if body.startswith("$(", i):
-            if not body.startswith("$((", i):
-                return True
+        if body.startswith("$((", i):
             arithmetic.append(0)
             i += 3
             continue
+        if body[i] == "`" or body.startswith("$(", i):
+            if allow_date and not arithmetic:
+                tick = body[i] == "`"
+                match = _DATE.match(body, i + (1 if tick else 2))
+                if match and body.startswith("`" if tick else ")", match.end()):
+                    i = match.end() + 1
+                    continue
+            return True
         if arithmetic:
             if body[i] == "(":
                 arithmetic[-1] += 1
@@ -124,7 +149,8 @@ class _Scanner:
 
     def bodies(self, pending):
         text = self.text
-        for delimiter, quoted, tabs in pending:
+        header_end = self.i - 1
+        for delimiter, quoted, tabs, start, end_word in pending:
             body = []
             while self.i < len(text):
                 line = ""
@@ -138,7 +164,16 @@ class _Scanner:
                         break
                     line = line[:-1]
                 if (line.lstrip("\t") if tabs else line) == delimiter:
-                    if not quoted and _substitution("\n".join(body)):
+                    if quoted:
+                        break
+                    # Only inspect a single first-line header. Earlier statements
+                    # could have redefined date, and other readers can run text.
+                    allow_date = (
+                        len(pending) == 1 and text.find("\n") == header_end
+                        and re.fullmatch(r"[A-Za-z0-9_.-]+", delimiter)
+                        and _plain_reader(text[:start], text[end_word:header_end])
+                    )
+                    if _substitution("\n".join(body), allow_date):
                         self.unsafe = delimiter
                     break
                 body.append(line)
@@ -198,13 +233,14 @@ class _Scanner:
                 continue
             end = self.match("<<") if not arithmetic and c == "<" else None
             if end is not None:
+                start = self.i
                 self.i = end
                 dash_end = self.match("-")
                 tabs = dash_end is not None
                 if tabs:
                     self.i = dash_end
                 delimiter, quoted = self.delimiter()
-                pending.append((delimiter, quoted, tabs))
+                pending.append((delimiter, quoted, tabs, start, self.i))
                 boundary = False
                 continue
             boundary = c in " \t;|&<>"

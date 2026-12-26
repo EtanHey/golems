@@ -10,7 +10,8 @@
     "tool_input": {
       "target": {
         "providerInstanceId": "claudeAgent",
-        "model": "claude-fable-5-2"
+        "model": "claude-fable-5-2",
+        "options": { "effort": "medium" }
       },
       "title": "skillcreator-advisor",
       "task": "Owner-requested advisor. Report to /collab.md."
