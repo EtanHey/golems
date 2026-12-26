@@ -282,12 +282,17 @@ def skill_text_lines(groups):
     return lines + [""]
 
 
+def effective_disposition(row):
+    return row.get("fable_final_disposition") or row.get("disposition")
+
+
 def classify_findings(findings):
     """Keep proposed dispositions intact; count each certified finding once."""
     classes = collections.Counter()
     for row in findings:
-        cls = conversion_class(row["disposition"])
-        if cls in ("converged", "open") and row["disposition"] in DISPOSITION_CLASS:
+        disp = effective_disposition(row)
+        cls = conversion_class(disp) if isinstance(disp, str) else "open"
+        if cls in ("converged", "open") and isinstance(disp, str) and disp in DISPOSITION_CLASS:
             landed, closed_by, held = settle(row)
             cls = "converged" if landed else "open"
             row.update(closed_by=closed_by, held_open=held)
@@ -301,13 +306,16 @@ def audit_dispositions(findings):
     every DROPPED finding states a reason. Returns a list of violations."""
     violations = []
     for r in findings:
-        disp = r.get("disposition")
-        if disp not in DISPOSITION_CLASS:
-            violations.append(("unknown-disposition", r.get("id", "?"), disp))
-        if conversion_class(disp) == "dropped":
-            reason = (r.get("reason") or r.get("detail") or "").strip()
-            if not reason:
-                violations.append(("dropped-without-reason", r.get("id", "?"), disp))
+        labels = [r.get("disposition")]
+        if effective_disposition(r) != labels[0]:
+            labels.append(effective_disposition(r))
+        for disp in labels:
+            if not isinstance(disp, str) or disp not in DISPOSITION_CLASS:
+                violations.append(("unknown-disposition", r.get("id", "?"), disp))
+            elif conversion_class(disp) == "dropped":
+                reason = (r.get("reason") or r.get("detail") or "").strip()
+                if not reason:
+                    violations.append(("dropped-without-reason", r.get("id", "?"), disp))
     return violations
 
 
@@ -627,7 +635,7 @@ def rescore(paths, landings_path, output, offline=False):
             answers.update(zip(urls, pool.map(read_pr, urls)))
     for row in rows:
         entry = evidence.get(row["id"], {})
-        disp = row.get("fable_final_disposition") or row.get("disposition")
+        disp = effective_disposition(row)
         owner = entry.get("owner") or row.get("track") or "unassigned"
         if not isinstance(owner, str):
             raise ValueError(f"owner/track must be a string: {row['id']}")

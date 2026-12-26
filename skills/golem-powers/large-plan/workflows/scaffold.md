@@ -119,7 +119,7 @@ One sentence describing what this phase achieves.
 Round M (parallel with Phase X, Phase Y) OR Round M (sequential)
 
 ## Tools
-- **Gatherer:** `gemini.gather.text` (or `gemini.gather.visual`) → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Gatherer:** <role selected via `/agent-routing` § Gathering> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Implementer:** <role selected via `/agent-routing` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Lookup / pane mechanics / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
