@@ -366,7 +366,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     owned = sorted({arg for commands in rows
                     for command in commands if command.startswith("python -m pytest ")
                     for arg in command.split() if arg.endswith(".py")})
-    assert len(owned) == 63
+    assert len(owned) == 64
     assert "scripts/tests/test_guarded_remove_model_graph.py" in owned
     result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
                               GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
@@ -514,7 +514,7 @@ def test_python_lane_private_directories_can_overlap():
 
 def test_python_lane_deadlines_run_in_pairs():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
-    assert quiet == {"block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
+    assert quiet == {"codex-policy-hook", "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
                      "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
 
 

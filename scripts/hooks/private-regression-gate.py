@@ -43,6 +43,7 @@ PUBLIC_SUITES = (
     "skills/golem-powers/git-guardian/tests",
     "skills/golem-powers/git-guardian/hooks/tests",
     "scripts/tests/test_codex_policy_hook.py",
+    "scripts/tests/test_codex_policy_parity.py",
 )
 # Environment names through which fixtures select the source they test.
 SOURCE_ROOT_ALIASES = ("GUARD_ROOT", "GOLEMS_GUARD_CANDIDATE", "S616B_SOURCE", "S616_R2_SOURCE")
