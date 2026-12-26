@@ -68,7 +68,7 @@ def main(python, shard, collection_seconds, count, *paths):
             for child in running:
                 try:
                     os.killpg(child.pid, signal.SIGKILL)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):  # macOS says EPERM for a group that has just ended
                     pass
             for child in running:
                 child.wait()
