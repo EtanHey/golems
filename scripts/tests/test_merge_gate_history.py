@@ -83,7 +83,10 @@ class HistoryTests(unittest.TestCase):
         hooks = self.seat / 'scripts/hooks'
         hooks.mkdir(parents=True)
         (hooks / 'manifest.json').write_text('{"codex_hosts": {}}')
-        (hooks / 'codex-hooks-install.mjs').write_text('export const planCodexHooks = () => null;\n')
+        for name in runpy.run_path(str(REPO / 'scripts/merge-preflight'))['CODEX_MODULES']:
+            target = self.seat / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(REPO / name, target)
         self.base = self.commit('base')
         self.git(self.seat, 'switch', '-qc', 'topic')
         self.head = self.commit('feature')
