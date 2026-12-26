@@ -353,6 +353,20 @@ Exceptions:
    inline code alike; both the path as written and its real path must lie
    in that folder. The folder itself, globs, listings, deeper paths, other
    files of the session folder and other sessions' output stay refused.
+
+Both exceptions cover reading that exact file, never a path made from it. In
+the shell, a substitution that does more than read the file (`$(dirname F)`,
+`$(echo F | sed ...)`) and a changing expansion of a variable holding it
+(`${f%/*}`, `${f/a/b}`, `${f:0:9}`) are judged as paths nobody can read from
+the text: refused as an argument or redirect of any command but `echo`,
+`printf` and the declarers (`export d=...`). `$f`, `${f}`, `$(cat F)`,
+`$(tail -5 F | grep x)` and `$(< F)` stay allowed. In inline code the path
+counts only as the whole first argument of an opening call (`open`,
+`readFileSync`, `createReadStream`, `Path(F).read_text()`, ...), or through
+a name assigned that literal once as a statement and then used only in such
+calls; any other use (a parent, a join, a replace, a slice, a `+`, a format)
+is refused.
+
 3. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
    carry a non-empty `agent_id` (a sub-agent) and an `agent_type` of exactly
    `brain-worker` (no plugin or case variants). Claude Code 2.1.353 puts

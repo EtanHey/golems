@@ -334,6 +334,8 @@ class Context:
         self.runtime_marks = ()
         # The command names IFS, so variable word splitting is unknown.
         self.ifs_changed = False
+        # Placeholder -> body text of each unquoted $(...) this command collapsed.
+        self.sub_texts = {}
 
 
 def _brace_expand(word, limit=64):
@@ -1063,23 +1065,179 @@ def _private_find_reason(ctx, cmd, args, cwds):
 _PATH_EDGE = "\\s'\"`()=,;\\[\\]{}"
 
 
-def _without_own_transcript(ctx, text):
-    """Code text with each spelling of the session's own transcript cut out:
-    the exact path, and any absolute or `~/` path that normalizes to it (a `..`
-    segment, a link), as Read and cat resolve it. Only a whole path counts:
-    `OWN/../OTHER` or `OWN.bak` is left in."""
+def _is_allowed_path(ctx, token):
+    """The own transcript or the own saved command output, by any spelling."""
     s = ctx.secrets
+    path = ctx.home + token[1:] if token.startswith("~/") else token
+    return os.path.isabs(path) and (s.is_own_transcript(path) or s.is_own_result(path))
+
+
+def _allowed_spans(ctx, text):
+    """(start, end) of each whole spelling of an allowed file in the text:
+    the exact path, or an absolute or `~/` path that normalizes to it (a `..`
+    segment, a link), as Read and cat resolve it. `OWN/../OTHER` or `OWN.bak`
+    is no spelling of it."""
+    s = ctx.secrets
+    if not s.private_allow:
+        return []
+    spans = set()
     for spelling in s.private_allow_text:
-        text = re.sub(f"(?<![^{_PATH_EDGE}])" + re.escape(spelling) + f"(?![^{_PATH_EDGE}])", "", text)
+        for m in re.finditer(f"(?<![^{_PATH_EDGE}])" + re.escape(spelling) + f"(?![^{_PATH_EDGE}])", text):
+            spans.add((m.start(), m.end()))
+    for m in re.finditer(f"[^{_PATH_EDGE}]+", text):
+        if _is_allowed_path(ctx, m.group(0)):
+            spans.add((m.start(), m.end()))
+    return sorted(spans)
 
-    def own(match):
-        token = match.group(0)
-        path = ctx.home + token[1:] if token.startswith("~/") else token
-        return "" if s.is_own_transcript(path) or s.is_own_result(path) else token
 
-    if s.private_allow:
-        text = re.sub(f"[^{_PATH_EDGE}]+", own, text)
-    return text
+# Calls that open the file named by their first argument and read it. `Path`
+# reads only when `.read_text()`, `.read_bytes()` or `.open()` follows.
+_OPENER_BEFORE = re.compile(r"(?:\b(?:open|readFileSync|readFile|createReadStream|fopen|file_get_contents|slurp)"
+                            r"|\bFile\.read|\bIO\.read)\s*\(\s*$")
+_PATH_BEFORE = re.compile(r"\bPath\s*\(\s*$")
+_PATH_AFTER = re.compile(r"\s*\)\s*\.\s*(?:read_text|read_bytes|open)\s*\(")
+# `p = '...'` as a statement of its own (not a keyword argument); the code
+# text may start with the interpreter's option (`-c p='...'`).
+_ASSIGNED_BEFORE = re.compile(r"(?:^(?:-\w+\s+)*|[;\n{])\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*$")
+_STATEMENT_END = re.compile(r"\s*(?:$|[;\n}])")  # `p = '...' + x` assigns more than the literal
+
+
+def _opened_at(text, start, end):
+    """Is text[start:end] the whole first argument of an opening call?"""
+    before, after = text[:start], text[end:]
+    if _OPENER_BEFORE.search(before):
+        return re.match(r"\s*[),]", after) is not None
+    return bool(_PATH_BEFORE.search(before) and _PATH_AFTER.match(after))
+
+
+def _read_use(text, start, end):
+    """Is the literal text[start:end] used only as the whole path of a read:
+    straight in an opening call, or through a name it is assigned to as a
+    statement, every other use of which is such a call (a second assignment
+    is another use)? Anything else (a parent, a join, a replace, a slice, a
+    format, a listing) is no read of that file."""
+    quote = text[start - 1:start]
+    if quote in ("'", '"', "`") and text[end:end + 1] == quote:
+        head = re.sub(r"[rRbBuU]{1,2}$", "", text[:start - 1])  # r'...' / b'...' prefixes
+        end += 1
+    else:
+        head = text[:start]
+    if _opened_at(text, len(head), end):
+        return True
+    assigned = _ASSIGNED_BEFORE.search(head)
+    if not assigned or not _STATEMENT_END.match(text[end:]):
+        return False
+    uses = re.finditer(r"(?<![\w$.])" + re.escape(assigned.group(1)) + r"(?![\w$])", text)
+    return all(_opened_at(text, m.start(), m.end()) for m in uses if m.start() != assigned.start(1))
+
+
+def _without_own_transcript(ctx, text):
+    """(code text with each allowed file cut out where the code reads it,
+    the first allowed spelling the code uses any other way or None).
+
+    The allowance covers reading that exact file, never a path made from it."""
+    out, last, left = [], 0, None
+    for start, end in _allowed_spans(ctx, text):
+        if start < last:
+            continue
+        if _read_use(text, start, end):
+            out.append(text[last:start])
+            last = end
+        elif left is None:
+            left = text[start:end]
+    out.append(text[last:])
+    return "".join(out), left
+
+
+def _allowed_folder(ctx):
+    """The session folder the allowed files lie in, as the list spells it."""
+    s = ctx.secrets
+    for spelling in s.private_allow:
+        for folder in s.private_dirs:
+            if spelling.startswith(folder + "/"):
+                return s.private_names[folder]
+    return next(iter(s.private_names.values()), "an agent session folder")
+
+
+_VAR_REF = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
+_CHANGED_PARAM = re.compile(r"\$\{([#!]?)([A-Za-z_][A-Za-z0-9_]*)([^}]*)\}")
+_SUB_MARK = re.compile(r"\(SUB\d+\)")
+# Commands that print a file's content (or its own name), never a path made
+# from its name. The first free word of these is a program or pattern.
+_CONTENT_READERS = frozenset("cat head tail wc nl tac sort uniq cut less more strings base64 xxd od hexdump "
+                             "grep egrep fgrep rg jq sed".split())
+_PROGRAM_FIRST = frozenset(("grep", "egrep", "fgrep", "rg", "jq", "sed"))
+
+
+def _names_allowed(ctx, text, depth=0):
+    """Does shell text name an allowed file, itself or through a variable this
+    command set to a value that does?"""
+    if not isinstance(text, str) or not ctx.secrets.private_allow or depth > 4:
+        return False
+    if _allowed_spans(ctx, re.sub(r"\$\{?HOME\}?(?=/)", lambda _: ctx.home, text)):
+        return True
+    return any(_names_allowed(ctx, value, depth + 1)
+               for name in _VAR_REF.findall(text) for value in ctx.vars.get(name) or [])
+
+
+def _only_reads(ctx, body):
+    """A substitution body that prints an allowed file's content: `cat OWN`,
+    `tail -5 OWN | grep x`, `< OWN`. The file is named as the last word only."""
+    body = body.strip()
+    if re.fullmatch(r"<\s*\S+", body):
+        return True
+    if re.search(r"[;&\n`<>]|\$\(|\|\|", body):
+        return False
+    import shlex
+    for part in body.split("|"):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return False
+        if not words:
+            return False
+        cmd = os.path.basename(words[0])
+        if cmd not in _CONTENT_READERS and cmd[1:] in _CONTENT_READERS and cmd.startswith("g"):
+            cmd = cmd[1:]
+        if cmd not in _CONTENT_READERS:
+            return False
+        free = [w for w in words[1:] if not w.startswith("-")]
+        for k, word in enumerate(words[1:], 1):
+            if _names_allowed(ctx, word) and (k != len(words) - 1 or (
+                    cmd in _PROGRAM_FIRST and free[:1] == [word])):
+                return False
+    return True
+
+
+def _derived(ctx, word, depth=0):
+    """Is a shell word a path built from an allowed file: a substitution that
+    does more than read it (`$(dirname OWN)`), or a changing expansion of a
+    variable that holds it (`${f%/*}`)? Unchanged `$f` and `${f}` are not."""
+    if not isinstance(word, str) or "$" not in word and "`" not in word or depth > 4:
+        return False
+    bodies = [ctx.sub_texts.get(mark, "") for mark in _SUB_MARK.findall(word)]
+    try:
+        bodies += ctx.parser.dollar_paren_bodies(word) + ctx.parser._backtick_bodies(word)
+    except ValueError:
+        bodies.append(word)
+    if any(_names_allowed(ctx, body) and not _only_reads(ctx, body) for body in bodies):
+        return True
+    for flag, name, change in _CHANGED_PARAM.findall(word):
+        if (flag or change) and any(_names_allowed(ctx, value) for value in ctx.vars.get(name) or []):
+            return True
+    return any(_derived(ctx, value, depth + 1) for name in _VAR_REF.findall(word) for value in ctx.vars.get(name) or [])
+
+
+def _derived_reason(ctx, cmd, raw, args, redirects):
+    """A path built from an allowed file can't be read from the text: refused
+    wherever a path is used. Printing it (echo, printf) or setting it is not."""
+    s = ctx.secrets
+    if s.private_exempt or not s.private_allow or cmd in ("echo", "printf", "print") or cmd in _DECLARERS:
+        return None
+    for word in [raw] + list(args) + [target for _, target in redirects]:
+        if _derived(ctx, word):
+            return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what=f"{cmd} {word}")
+    return None
 
 
 def _private_code_reason(ctx, text, cwds):
@@ -1091,7 +1249,9 @@ def _private_code_reason(ctx, text, cwds):
         return None
     js = bool(JS_RUNNERS.fullmatch(getattr(text, "lang", "")))
     code = text
-    text = _without_own_transcript(ctx, str(text))
+    text, left = _without_own_transcript(ctx, str(text))
+    if left is not None:
+        return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what="inline code: " + left)
     joined = s.private_joined.search(text) if s.private_joined else None
     if joined:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
@@ -1714,6 +1874,7 @@ def judge(ctx, command, cwds, depth=0):
         ctx.vars = {}
         ctx.aliases, ctx.alias_dirs = set(), set()
         ctx.generated_docs.clear()
+        ctx.sub_texts = {}
         # Word splitting follows IFS; once the command names it anywhere
         # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
@@ -1780,7 +1941,10 @@ def _collapse_substitutions(ctx, tokens):
                     break
             j += 1
         bodies.append(tokens[i + 2:j])
-        word = str(token) + "(SUB)"
+        # Each placeholder keeps its body's text, so a path built from an
+        # allowed file is still known when the word is used.
+        word = str(token) + f"(SUB{len(ctx.sub_texts)})"
+        ctx.sub_texts[word[len(str(token)):]] = " ".join(str(t) for t in tokens[i + 2:j])
         close = str(tokens[j]) if j < len(tokens) else ")"
         if close.endswith("+") and j + 1 < len(tokens) and not isinstance(tokens[j + 1], ctx.operator):
             word += str(tokens[j + 1])
@@ -2190,7 +2354,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     plain = ctx.plain_python if ctx.plain_python and ctx.plain_python.word is raw else None
     interpreter = _inline_code(ctx, args, redirects, cmd, cwds, plain) if is_interp else []
 
-    reason = _private_reason(ctx, cmd, raw, args, redirects, cwds)
+    reason = _derived_reason(ctx, cmd, raw, args, redirects) or _private_reason(ctx, cmd, raw, args, redirects, cwds)
     if reason:
         return reason, cwds, interpreter
     if ctx.generated_docs:
