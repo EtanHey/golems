@@ -36,7 +36,10 @@ export function readPlist(text) {
     return list;
   };
   if (tokens[at++]?.[3] !== 'plist') throw Error('not a plist');
-  return value();
+  const root = value();
+  if (tokens[at++]?.[3] !== '/plist') throw Error('missing closing plist tag');
+  if (at !== tokens.length) throw Error('unexpected content after plist');
+  return root;
 }
 
 export function jobProblem(label, rendered, { home = homedir(), uid = process.getuid(), run = spawnSync } = {}) {

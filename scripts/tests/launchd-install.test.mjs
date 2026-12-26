@@ -208,6 +208,10 @@ esac
 
   const plist = (body) => `<?xml version="1.0"?>\n<!DOCTYPE plist PUBLIC "x" "y">\n<plist version="1.0">\n<dict>\n<key>Label</key>\n${body}\n</dict>\n</plist>\n`;
   const label = "<string>a &amp; b</string>";
+  test("a plist must end after exactly one complete root", () => {
+    expect(() => readPlist(plist(label).replace("</plist>", ""))).toThrow("missing closing plist tag");
+    expect(() => readPlist(plist(label) + "<dict/>")).toThrow("unexpected content after plist");
+  });
   for (const comment of ["<!-- plain -->", "<!-- <key>Nice</key><integer>1</integer> -->", "<!-- <string>other</string> -->",
     "<!-- </dict></plist> -->", "<!--\n<dict>\n-->", "<!-- a > b -- <!-- c -->", "<!-- <?xml ?> <!DOCTYPE x> -->"]) {
     test(`a plist reads the same with the comment ${JSON.stringify(comment)}`, () => {
@@ -233,7 +237,7 @@ esac
       const log = join(scratch, "launchctl.log"), loaded = join(scratch, "loaded");
       // print answers for the labels in `loaded`; list is launchd's table of pid, last exit status and label.
       writeFileSync(join(bin, "launchctl"), `#!/bin/sh\necho "$1" >> '${log}'\ntouch '${loaded}'\nif [ "$1" = list ]; then sed 's/^/-\t3\t/' '${loaded}'; exit 0; fi\n[ "$1" = print ] && grep -qx "$(basename "$2")" '${loaded}'\n`, { mode: 0o755 });
-      const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+      const env = { HOME: home, PATH: `${bin}:${process.env.PATH}` };
       const status = () => {
         const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install.sh"), "--status"], { env, stdout: "pipe", stderr: "pipe" });
         return { code: result.exitCode, jobs: Object.fromEntries(result.stdout.toString().trim().split("\n").map((line) => line.split(/: (.*)/s))) };
@@ -270,6 +274,8 @@ esac
 
       // A comment in the installed plist changes nothing; one that never ends is not "ok".
       const written = readFileSync(file, "utf8");
+      writeFileSync(file, written.replace("</plist>", ""));
+      expect(status()).toMatchObject({ code: 1, jobs: { "com.golems.disk-keeper": expect.stringContaining("unreadable plist: ") } });
       writeFileSync(file, written.replace("<key>Label</key>", "<!-- <key>Nice</key><integer>1</integer> -->$&"));
       expect(status().jobs["com.golems.disk-keeper"]).toStartWith("ok (");
       writeFileSync(file, written.replace("<key>Label</key>", "<!-- $&"));
