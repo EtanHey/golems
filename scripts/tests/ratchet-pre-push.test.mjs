@@ -1,5 +1,5 @@
 import { test, expect, setDefaultTimeout } from 'bun:test';
-import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, readdirSync, statSync, utimesSync, chmodSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -68,6 +68,8 @@ if(name==='git') {
   else if(a[0]==='show') console.log(fs.readFileSync(e.ROWS_FILE,'utf8'));
   else if(a[0]==='rev-parse' && a.includes('--local-env-vars')) {}
   else if(a[0]==='rev-parse') console.log(a.some(x=>x.includes('origin/master'))?'${base}':'${head}');
+  else if(a[0]==='merge-base') console.log('${base}');
+  else if(a[0]==='check-ignore') {} // the fixture ignores docs.local, as the repository does
   else if(a[0]==='status') {}
   else if(a[0]!=='cat-file') process.exit(8);
 }
@@ -239,3 +241,147 @@ test('B3: the retry of an indirect Python row reuses the first resolution, inclu
   expect(failed.output).toContain('BLOCKED prepush-selection CANNOT RUN HERE pytest');
   expect(() => readFileSync(which, 'utf8')).toThrow();
 }, { indirectRow: true }));
+
+// A refusal ends with its causes, then the path of the kept log: nothing after them can bury them.
+const tail = output => output.trimEnd().split('\n');
+test('a missing tool is named on the last lines of a refusal', () => fixture((run, dir) => {
+  const py = pythonFixture(dir);
+  const r = run({ PYTHON_BIN: py.python, FAKE_MISSING: 'pytest', ROW_PY_CALLS: py.calls });
+  const lines = tail(r.stderr);
+  expect(lines.at(-1)).toMatch(/^pre-push: FAILED \(exit 1\); full output in docs\.local\/prepush-logs\/pre-push-/);
+  expect(lines.at(-2)).toStartWith('ratchet: BLOCKED fixture-py CANNOT RUN HERE pytest: ');
+  expect(lines.at(-3)).toBe('ratchet: CI ratchet failed before push');
+}, { pythonRow: true }));
+test('each failing step keeps its exit code and its log; a pass leaves none', () => fixture((run, dir) => {
+  const kept = () => { try { return readdirSync(join(dir, 'docs.local/prepush-logs')); } catch { return []; } };
+  expect(run().status).toBe(0); expect(kept()).toEqual([]);
+  expect(run({ ROW_FAIL: '1' }).status).toBe(1);
+  expect(run({ TOUCHED_FAIL: '7' }).status).toBe(7);
+  const mac = run({ HOST_NAME: 'MacBook-Pro', MAC_FAIL: '1' });
+  expect(mac.status).toBe(1);
+  expect(tail(mac.stderr).at(-2)).toBe(`ratchet: BLOCKED mac-rows FAIL (exit 1); run scripts/ratchet/local-run.sh --pr 42 --head ${head}`);
+  writeFileSync(join(dir, 'scripts/ci/prepush-packages.mjs'), 'console.error("packages: STOP fixture"); process.exit(5);\n');
+  const pkg = run();
+  expect(pkg.status).toBe(5); expect(pkg.stderr).toContain('packages: STOP fixture');
+  expect(kept()).toHaveLength(4);
+}));
+
+// The direction check on a real repository: master moves on while a branch is open.
+function repo(check) {
+  mkdirSync(resolve('docs.local/n4-tests'), { recursive: true });
+  const dir = mkdtempSync(resolve('docs.local/n4-tests/real-'));
+  const work = join(dir, 'work');
+  const env = { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+    GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+    CALL_LOG: join(dir, 'calls') };
+  const git = (...args) => {
+    const r = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd: work, env, encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  try {
+    for (const path of ['bin', 'work/.githooks', 'work/scripts/ratchet/python', 'work/scripts/hooks', 'work/scripts/ci']) mkdirSync(join(dir, path), { recursive: true });
+    for (const path of ['.githooks/pre-push', 'scripts/ratchet/pre-push.mjs', 'scripts/ratchet/run-rows.mjs', 'scripts/ratchet/table.mjs',
+      'scripts/ratchet/python-env.mjs', 'scripts/ratchet/python/.python-version', 'scripts/ratchet/python/requirements.txt',
+      'scripts/ratchet/guarded-paths.sh', 'scripts/ratchet/guarded-set.mjs', 'scripts/hooks/hook-paths.mjs', 'scripts/hooks/machine-host.mjs',
+      'scripts/ci/prepush-packages.mjs']) copyFileSync(resolve(path), join(work, path));
+    writeFileSync(join(work, 'scripts/ci/prepush-touched.sh'), '#!/bin/bash\ncat >/dev/null\n');
+    writeFileSync(join(work, '.gitignore'), 'docs.local/\n');
+    writeFileSync(join(dir, 'gitconfig'), '');
+    for (const name of ['gh', 'scutil']) writeFileSync(join(dir, 'bin', name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    const rows = list => writeFileSync(join(work, 'scripts/ratchet/rows.json'), JSON.stringify({ schema: 1, rows: list }));
+    const row = (id, extra = {}) => ({ id, metric: id, kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true, command: 'true', ...extra });
+    const start = [row('row-a'), row('row-b', { timeout_s: 30 }), row('row-max', { direction: 'max', ceiling: 5, command: 'echo 1' })];
+    rows(start);
+    writeFileSync(join(work, 'scripts/ratchet/example'), 'start\n');
+    git('init', '-q', '-b', 'master'); git('add', '-A'); git('commit', '-qm', 'start');
+    spawnSync('git', ['init', '-q', '--bare', join(dir, 'remote.git')], { env });
+    git('remote', 'add', 'origin', join(dir, 'remote.git')); git('push', '-q', 'origin', 'master');
+    // master: one row added after the branch starts; branch: its own change to the row file, if any.
+    const scenario = ({ behind = true, branch = list => list } = {}) => {
+      if (behind) {
+        rows([...start, row('row-new')]); git('commit', '-qam', 'add a row on master'); git('push', '-q', 'origin', 'master');
+        git('checkout', '-q', 'HEAD~1');
+      }
+      git('checkout', '-q', '-b', 'fix');
+      rows(branch(start)); writeFileSync(join(work, 'scripts/ratchet/example'), 'branch\n');
+      git('commit', '-qam', 'branch change');
+      return push();
+    };
+    const push = () => {
+      const r = spawnSync('bash', ['.githooks/pre-push'], { cwd: work, env, encoding: 'utf8',
+        input: `refs/heads/fix ${git('rev-parse', 'HEAD')} refs/heads/fix ${'0'.repeat(40)}\n` });
+      return { ...r, lines: tail(r.stderr) };
+    };
+    check({ scenario, push, row, work, dir });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+// After "CI ratchet failed before push" come only the causes, then the log path.
+const causes = r => r.lines.slice(r.lines.lastIndexOf('ratchet: CI ratchet failed before push') + 1, -1);
+
+test('a branch behind master is not refused for the rows master added since', () => repo(({ scenario }) => {
+  const r = scenario();
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain('ratchet: your branch is behind master and lacks 1 new row (row-new); merge origin/master before the PR');
+  expect(r.stdout + r.stderr).not.toContain('row removed');
+}));
+test('a branch that removes a row it started with is refused, naming that row', () => repo(({ scenario }) => {
+  const r = scenario({ behind: false, branch: list => list.filter(x => x.id !== 'row-a') });
+  expect(r.status).toBe(1);
+  expect(causes(r)).toEqual([expect.stringMatching(/^ratchet: BLOCKED row-a loosened \(row removed\); restore it as it was at [0-9a-f]{9}, or rule it with a line "ratchet-loosen: row-a <why>" in the PR body$/)]);
+}));
+test('behind and removing a row: refused, and only the removed row is named', () => repo(({ scenario }) => {
+  const r = scenario({ branch: list => list.filter(x => x.id !== 'row-a') });
+  expect(r.status).toBe(1);
+  expect(r.stdout).toContain('lacks 1 new row (row-new)');
+  expect(causes(r)).toHaveLength(1);
+  expect(causes(r)[0]).toStartWith('ratchet: BLOCKED row-a loosened (row removed)');
+}));
+test('a raised ceiling and a dropped timeout are refused against the start', () => repo(({ scenario }) => {
+  const r = scenario({ branch: list => list.map(x => x.id === 'row-max' ? { ...x, ceiling: 10 } : x.id === 'row-b' ? { ...x, timeout_s: undefined } : x) });
+  expect(r.status).toBe(1);
+  expect(causes(r).map(l => l.split(';')[0])).toEqual(['ratchet: BLOCKED row-b loosened (timeout_s 30 → default)', 'ratchet: BLOCKED row-max loosened (ceiling 5 → 10)']);
+}));
+test('a failing row and a missing row are named last; the log keeps the whole output', () => repo(({ scenario, row, work }) => {
+  const r = scenario({ behind: false, branch: list => [...list, row('row-fail', { command: 'echo own-row-output; false' }),
+    row('row-missing', { direction: 'max', ceiling: 5, command: 'echo nope' })] });
+  expect(r.status).toBe(1);
+  expect(causes(r).map(l => l.split(';')[0])).toEqual(['ratchet: BLOCKED row-fail FAIL', 'ratchet: BLOCKED row-missing MISSING']);
+  const path = /full output in (\S+)$/.exec(r.lines.at(-1))?.[1];
+  expect(path).toMatch(/^docs\.local\/prepush-logs\/pre-push-\d{8}T\d{6}Z-[0-9a-f]+-\d+\.log$/);
+  const log = readFileSync(join(work, path), 'utf8');
+  expect(statSync(join(work, path)).mode & 0o777).toBe(0o600);
+  expect(log).toContain(r.lines[0]); expect(log).toContain(r.lines.at(-2)); expect(log).toContain('own-row-output');
+  expect(log).toContain(r.stdout.split('\n')[0]); expect(r.stdout).toContain('| `row-fail` row-fail |');
+}));
+test('a checkout that does not ignore the log folder keeps no log and stays clean', () => repo(({ scenario, work }) => {
+  writeFileSync(join(work, '.gitignore'), 'docs.local/n4-tests/\n');
+  const r = scenario({ behind: false, branch: list => list.filter(x => x.id !== 'row-a') });
+  expect(r.status).toBe(1);
+  expect(r.stderr).toContain('as an ignored file; this push keeps no log');
+  expect(r.lines.at(-1)).toStartWith('ratchet: BLOCKED row-a loosened (row removed)');
+  expect(readdirSync(work)).not.toContain('docs.local');
+}));
+test('the newest ten logs stay, foreign files stay, and an unwritable folder changes no exit code', () => repo(({ scenario, push, work }) => {
+  const logs = join(work, 'docs.local/prepush-logs');
+  mkdirSync(logs, { recursive: true });
+  for (let i = 0; i < 10; i++) {
+    writeFileSync(join(logs, `pre-push-2020010${i}T000000Z-abc-1.log`), 'old\n');
+    utimesSync(join(logs, `pre-push-2020010${i}T000000Z-abc-1.log`), 1e9 + i, 1e9 + i);
+  }
+  writeFileSync(join(logs, 'notes.txt'), 'mine\n');
+  const r = scenario({ behind: false, branch: list => list.filter(x => x.id !== 'row-a') });
+  expect(r.status).toBe(1);
+  const left = readdirSync(logs);
+  expect(left.filter(f => f.startsWith('pre-push-'))).toHaveLength(10);
+  expect(left).not.toContain('pre-push-20200100T000000Z-abc-1.log');
+  expect(left).toContain('pre-push-20200101T000000Z-abc-1.log'); expect(left).toContain('notes.txt');
+  chmodSync(logs, 0o500);
+  try {
+    const again = push();
+    expect(again.status).toBe(1);
+    expect(again.stderr).toContain('pre-push: cannot write docs.local/prepush-logs/pre-push-');
+    expect(again.lines.at(-1)).toStartWith('ratchet: BLOCKED row-a loosened (row removed)');
+    expect(readdirSync(logs)).toHaveLength(11);
+  } finally { chmodSync(logs, 0o700); }
+}));
