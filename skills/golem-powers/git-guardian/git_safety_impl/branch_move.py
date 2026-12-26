@@ -28,6 +28,8 @@ from .update_ref_stdin import ANY_REF, NO_DEREF, visible_targets, with_raw_comma
 # Reads as reset --hard in the hook's operation names; never says "local branch".
 REASON = "Dangerous command: moving a checked-out branch is the same as git reset --hard"
 LISTING_REASON = "Dangerous command: unresolved git branch listing"
+READ_TIMEOUT = "Dangerous command: the guard could not read Git’s "
+ALIAS_REASON = "Dangerous command: the guard cannot inspect "
 SYMREF_REASON = "Dangerous command: git symbolic-ref can repoint HEAD or alias a checked-out branch"
 # The hook adds its own sentence for this case; keep the "update-ref --stdin input" needle.
 STDIN_UNSEEN_REASON = (REASON + "; the update-ref --stdin input is not in the command, "
@@ -188,6 +190,8 @@ def _resolved_ref(directory: str, ref: str) -> str | None:
             return ref
         if result.returncode == 0:
             return os.fsdecode(result.stdout).strip() or None
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         pass
     return None
@@ -212,6 +216,8 @@ def _checked_out(directory: str):
         head = read("symbolic-ref", "-q", "HEAD")
         current = os.fsdecode(head.stdout).strip() if head.returncode == 0 else None
         return branches, current
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         return None
 
@@ -278,12 +284,12 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     alias_bodies = shell_alias_bodies(words[position])
     if alias_bodies and any(key.startswith('GIT_') and value != variables.get(key)
                             for key, value in git_environment.items()):
-        return REASON  # command-local Git environment is not argv expansion state
+        return ALIAS_REASON + "the shell alias with these Git settings."
     for body in alias_bodies:
         try:
             blocked, reason = inspect_shell_alias(api, body, cwd, variables, depth)
         except AliasUnknown:
-            return REASON
+            return ALIAS_REASON + "the shell alias."
         if blocked:
             return reason
     family = api["git_family"](words[position])
@@ -322,8 +328,12 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             expanded = git_alias(family, arguments, directory, configs, config_unknown=(
                 any(word.startswith('--config-env') for word in words[position + 1:])
                 or any(key.startswith('GIT_CONFIG') and value for key, value in git_environment.items())))
-        except AliasUnknown:
-            return REASON
+        except subprocess.TimeoutExpired:
+            name = f"git {family}" if re.fullmatch(r"[\w.-]{1,64}", family) else "this Git command"
+            return READ_TIMEOUT + f"settings in time, so it cannot tell what {name} does."
+        except AliasUnknown as error:
+            detail = str(error) or "the command name or its settings could not be resolved"
+            return ALIAS_REASON + f"the Git alias because {detail}."
         if expanded:
             family, arguments = expanded[0], expanded[1:]
     if family == "worktree" and arguments[:1] == ["remove"]:
@@ -393,7 +403,10 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
         return reason
     if not directory or not os.path.isdir(directory):
         return reason  # cannot tell which branch is checked out there
-    state = _checked_out(directory)
+    try:
+        state = _checked_out(directory)
+    except subprocess.TimeoutExpired:
+        return READ_TIMEOUT + "checked-out branches in time."
     if state is None:
         return reason
     branches, current = state
@@ -411,7 +424,10 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
         if not literal_target and any(char in target for char in "$`*?[]{}\\"):
             return reason
         if not no_deref:
-            target = _resolved_ref(directory, target)
+            try:
+                target = _resolved_ref(directory, target)
+            except subprocess.TimeoutExpired:
+                return READ_TIMEOUT + "symbolic reference in time."
             if target is None:
                 return reason
         if target == "HEAD" and current is not None:
