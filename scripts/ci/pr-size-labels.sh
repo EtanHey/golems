@@ -139,6 +139,7 @@ is_generated() {
 classify() {
   local n="$1"
   [[ "$n" =~ ^[0-9]+$ ]] || die "classify: not a non-negative integer: $n"
+  n=$((10#$n))
   if   (( n <= XS_MAX )); then printf 'size:XS\n'
   elif (( n <= S_MAX  )); then printf 'size:S\n'
   elif (( n <= M_MAX  )); then printf 'size:M\n'
