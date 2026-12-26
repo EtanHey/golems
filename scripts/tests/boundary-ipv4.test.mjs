@@ -9,6 +9,15 @@ const checker = resolve(process.env.BOUNDARY_PREPUSH_CHECKER ?? 'scripts/ci/boun
 const ip = (...parts) => parts.join('.');
 const version = '0.4.0+sdk-' + ip(1, 4, 341, 0);
 const cases = [
+  ['named server version', 'note.txt', `Database server version ${ip(26, 3, 1, 896)}`, null],
+  ['named program version in prose', 'note.txt', `Tool Version ${ip(1, 256, 3, 4)}.`, null],
+  ['named version valid address', 'note.txt', `Tool version ${ip(8, 8, 8, 8)}`, 'push-ipv4'],
+  ['named version bare number', 'note.txt', ip(26, 3, 1, 896), 'push-ipv4'],
+  ['named version missing program', 'note.txt', `version ${ip(26, 3, 1, 896)}`, 'push-ipv4'],
+  ['named version different line', 'note.txt', `Tool version\n${ip(26, 3, 1, 896)}`, 'push-ipv4'],
+  ['named version fifth part', 'note.txt', `Tool version ${ip(26, 3, 1, 896, 5)}`, 'push-ipv4'],
+  ['named version with following address', 'note.txt', `Tool version ${ip(26, 3, 1, 896)} at ${ip(8, 8, 8, 8)}`, 'push-ipv4'],
+  ['named version with preceding address', 'note.txt', `${ip(8, 8, 8, 8)} Tool version ${ip(26, 3, 1, 896)}`, 'push-ipv4'],
   ['JDK five-part log version', 'formal/run.log', `Running on Homebrew ${ip(27, 0, 1, 0, 3)} (Mac OS X 26.1 aarch64)`, 'push-ipv4'],
   ['five-part numeric version', 'note.txt', ip(1, 2, 3, 4, 5), 'push-ipv4'],
   ['five-part private-looking version', 'note.txt', `version ${ip(10, 0, 0, 1, 2)}`, 'push-ipv4'],
@@ -128,8 +137,9 @@ for (const vendor of ['Homebrew', 'Oracle Corporation', 'Eclipse Adoptium', 'Azu
 for (const [name, file, content, violation] of cases) {
   test(name, () => {
     const root = mkdtempSync(join(tmpdir(), 'boundary-ipv4-'));
+    const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => {
-      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env });
       assert.equal(result.status, 0, result.stderr);
       return result.stdout.trim();
     };
@@ -143,7 +153,7 @@ for (const [name, file, content, violation] of cases) {
       git('add', file); git('commit', '-qm', 'candidate');
       const head = git('rev-parse', 'HEAD');
       const result = spawnSync(process.execPath, [checker], {
-        cwd: root, encoding: 'utf8',
+        cwd: root, encoding: 'utf8', env,
         input: `refs/heads/x ${head} refs/heads/x ${base}\n`,
       });
       assert.equal(result.status, violation ? 1 : 0, result.stderr);
