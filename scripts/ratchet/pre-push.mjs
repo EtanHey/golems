@@ -76,9 +76,10 @@ function measure(cwd, head, base, pr) {
   }
   console.log(renderTable(evaluation, { marker: 'golems-ratchet-prepush', title: 'Local CI rows (live-tier-freshness informational)' }));
   console.log(`ratchet: CI rows measured in ${((Date.now() - started) / 1000).toFixed(2)}s`);
+  const where = cwd === root ? `local command: cd ${quote(cwd)} &&` : `from a clean checkout of ${head} run:`;
   const blocked = blockingRows(evaluation).map(row => row.missingTool
     ? `ratchet: BLOCKED ${row.id} ${row.status} ${row.missingTool}: ${row.detail}`
-    : `ratchet: BLOCKED ${row.id} ${row.status}; local command: cd ${quote(cwd)} && ${row.command}`);
+    : `ratchet: BLOCKED ${row.id} ${row.status}; ${where} ${row.command}`);
   for (const r of evaluation.loosened.filter(r => !r.ruled)) {
     blocked.push(`ratchet: BLOCKED ${r.id} loosened (${r.reason}); restore it as it was at ${start.slice(0, 9)}, or rule it with a line "ratchet-loosen: ${r.id} <why>" in the PR body`);
   }
