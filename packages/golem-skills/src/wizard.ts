@@ -170,9 +170,6 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-// SKILL_CATEGORIES kept as alias for backward compat (tests reference it)
-const SKILL_CATEGORIES: Record<string, string[]> = FALLBACK_SKILL_CATEGORIES;
-
 async function installSkillsInteractive(): Promise<void> {
   const installChoice = await ask(
     "Install skills?\n  (a)ll — install all skills\n  (r)ecommended — install popular skills\n  (b)rowse — browse by category\n  (s)kip — install later\nChoice [s]: ",
