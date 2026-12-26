@@ -173,9 +173,10 @@ signalled safely, even if it retains the marker. Wrapper SIGKILL, owner-exit sup
 root deadlines need A2; this change does not install a guardian or update hooks-live.
 
 Nested cleanup failures additionally write private
-`<suite_id>.inner-<wrapper_pid>-<birth_hash>.json` records in the same directory;
-successful nested cleanup writes no record. The outer `SUITE DONE` notice adds
-`inner_failures=<count> (see <directory>/<suite_id>.inner-*.json)` when present,
+`<suite_id>.inner-<wrapper_pid>-<birth_hash>.json` records under `runs/<suite_id>/`.
+Successful nested cleanup writes no record. The outer `SUITE DONE` notice checks
+only that suite's directory and adds
+`inner_failures=<count> (see <directory>/<suite_id>/<suite_id>.inner-*.json)` when present,
 even if outer cleanup succeeds. All outer record operations (directory creation, START and terminal writes, and
 successful-cleanup unlink), inner diagnostics writes and pointer discovery are
 best-effort: exceptions preserve the command result. Outer record failures emit

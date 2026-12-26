@@ -410,6 +410,8 @@ def save_inner_failure(record, tree, reason, survivors):
     try:
         directory = Path.home() / ".local/state/golems/runs"
         directory.mkdir(parents=True, exist_ok=True, mode=0o700); directory.chmod(0o700)
+        directory = directory / record["suite_id"]
+        directory.mkdir(exist_ok=True, mode=0o700)
         birth = hashlib.sha256(json.dumps(record["wrapper_birth"], default=lambda value: value.hex()).encode()).hexdigest()[:16]
         path = directory / f"{record['suite_id']}.inner-{record['wrapper_pid']}-{birth}.json"
         save_run(path, dict(record, nested=True, reason=reason, cleanup="failed",
@@ -423,7 +425,7 @@ def save_inner_failure(record, tree, reason, survivors):
 
 def inner_failure_pointer(suite_id):
     try:
-        directory = Path.home() / ".local/state/golems/runs"
+        directory = Path.home() / ".local/state/golems/runs" / suite_id
         count = sum(1 for _ in directory.glob(f"{suite_id}.inner-*.json"))
     except Exception as error:
         notice(f"WARNING inner failure pointer unavailable{short_cause(error, ': ')}")
