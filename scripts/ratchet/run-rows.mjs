@@ -32,6 +32,38 @@ function runCommand(row, cwd, log, env) {
   return { run, code };
 }
 
+// Batch adjacent simple size commands only. Shell expressions, custom timeouts
+// and other measurements still run separately in their original order.
+function sizeRequest(row) {
+  if (row?.kind !== "unit" || row.direction !== "max" || row.timeout_s !== undefined) return;
+  const match = /^python3 scripts\/ratchet\/measure-code\.py --(bytes|lines) ([a-zA-Z0-9_][a-zA-Z0-9_./-]*)$/.exec(row.command);
+  if (match) return match[1] + ":" + match[2];
+}
+
+function measureSizes(rows, index, cwd, env, log, results) {
+  const requests = [];
+  for (let next = index; sizeRequest(rows[next]); next++) requests.push(sizeRequest(rows[next]));
+  if (requests.length < 2) return 0;
+  const batch = spawnSync("python3", ["scripts/ratchet/measure-code.py", "--sizes", ...requests], {
+    cwd, env, encoding: "utf8", timeout: DEFAULT_TIMEOUT_S * 1000,
+  });
+  // Fall back to the individual commands on a broken or older worker.
+  if (batch.status !== 0 || batch.stderr) return 0;
+  let values;
+  try { values = JSON.parse(batch.stdout); } catch { return 0; }
+  if (!Array.isArray(values) || values.length !== requests.length ||
+      !values.every(v => typeof v === "string" || (Number.isSafeInteger(v) && v >= 0))) return 0;
+  values.forEach((value, i) => {
+    const { id } = rows[index + i];
+    const ok = typeof value === "number";
+    if (ok) results[id] = { value, detail: undefined };
+    log(`ratchet row ${id}: exit ${ok ? 0 : 1} (size batch)`, {
+      status: ok ? 0 : 1, stdout: ok ? value + "\n" : "", stderr: ok ? "" : `ratchet measure-code: ${value}\n`,
+    });
+  });
+  return values.length;
+}
+
 export function runPerfRow(row, cwd, log = () => {}, env = undefined) {
   const samples = [];
   for (let i = 0; i < perfRepeats(row); i++) {
@@ -59,12 +91,17 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
   const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
   const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
   let passedWrites;
-  for (const row of selected) {
+  for (let index = 0; index < selected.length; index++) {
+    const row = selected[index];
     if (isPythonRow(row) && !resolved.python) {
       results[row.id] = { cannot_run: resolved.cannot_run, detail: resolved.detail };
       // One log line per row, like a run: pre-push pairs log lines with rows in order.
       log(`ratchet row ${row.id}: ${CANNOT_RUN} ${resolved.cannot_run}: ${resolved.detail}`, { status: null, stdout: "", stderr: "" });
       continue;
+    }
+    if (sizeRequest(row)) {
+      const count = measureSizes(selected, index, cwd, env, log, results);
+      if (count) { index += count - 1; continue; }
     }
     if (row.kind === "perf") {
       const measured = runPerfRow(row, cwd, log, env);
