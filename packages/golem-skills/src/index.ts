@@ -19,7 +19,7 @@ import {
   DEFAULT_CONFIG_PATH,
 } from "./config";
 import { runWizard } from "./wizard";
-import { runUpdate, printUpdateHelp } from "./update";
+import { refreshSkills, runUpdate, printUpdateHelp } from "./update";
 import { runSetupCheck } from "./setup";
 
 const VERSION = "0.1.0";
@@ -209,33 +209,8 @@ async function cmdSkillsUpdate(opts: ReturnType<typeof parseArgs>) {
     console.log("No skills installed.");
     return;
   }
-  const updateable = entries.filter((entry) => entry.source === "github");
-  const results = await installAllSkills(
-    updateable.map((entry) => entry.name),
-    {
-      commandsDir: opts.commandsDir,
-      force: true,
-    },
-  );
-  for (const result of results) {
-    const status = result.error !== undefined
-      ? `failed (${result.error})`
-      : result.installed
-        ? "updated"
-        : "skipped";
-    console.log(`  ${result.name}: ${status}`);
-  }
-  for (const entry of entries.filter((entry) => entry.source === "local")) {
-    console.log(`  ${entry.name}: skipped-local`);
-  }
-  const updated = results.filter((result) => result.installed).length;
-  const failed = results.filter((result) => result.error !== undefined).length;
-  const skippedLocal = entries.length - updateable.length;
-  console.log(`Updated ${updated} skills; skipped ${skippedLocal} local.`);
-  if (failed > 0) {
-    console.log(`Failed ${failed} skills.`);
-    process.exitCode = 1;
-  }
+  const { skillsFailed } = await refreshSkills(entries, opts.commandsDir);
+  if (skillsFailed > 0) process.exitCode = 1;
 }
 
 async function cmdSkillsUninstall(opts: ReturnType<typeof parseArgs>) {

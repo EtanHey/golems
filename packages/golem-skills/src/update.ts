@@ -7,7 +7,7 @@ import {
   DEFAULT_CONFIG_PATH,
   type GolemConfig,
 } from "./config";
-import { listInstalledSkillEntries } from "./list";
+import { listInstalledSkillEntries, type InstalledSkillEntry } from "./list";
 import { installAllSkills, DEFAULT_COMMANDS_DIR } from "./install";
 import {
   SKILL_MCP_MAP,
@@ -151,6 +151,62 @@ Options:
   --help, -h     Show this help`);
 }
 
+export async function refreshSkills(
+  installedEntries: InstalledSkillEntry[],
+  commandsDir: string,
+  dryRun = false,
+  indent = "",
+) {
+  const updateable = installedEntries.filter(
+    (entry) => entry.source === "github",
+  );
+  const local = installedEntries.filter((entry) => entry.source === "local");
+  let skillsUpdated = 0;
+  let skillsFailed = 0;
+  const skillsSkippedLocal = local.length;
+
+  if (installedEntries.length === 0) {
+    console.log("  No skills installed. Skipping.");
+  } else if (dryRun) {
+    for (const entry of updateable) {
+      console.log(`  ${entry.name}: would-update`);
+    }
+    for (const entry of local) {
+      console.log(`  ${entry.name}: skipped-local`);
+    }
+    console.log(
+      `  Would update ${updateable.length} skills; skip ${local.length} local (dry-run).`,
+    );
+    skillsUpdated = updateable.length;
+  } else {
+    const results = await installAllSkills(
+      updateable.map((entry) => entry.name),
+      {
+        commandsDir,
+        force: true,
+      },
+    );
+    skillsUpdated = results.filter((r) => r.installed).length;
+    for (const result of results) {
+      const status = result.error !== undefined
+        ? `failed (${result.error})`
+        : result.installed
+          ? "updated"
+          : "skipped";
+      console.log(`  ${result.name}: ${status}`);
+    }
+    for (const entry of local) {
+      console.log(`  ${entry.name}: skipped-local`);
+    }
+    skillsFailed = results.filter((result) => result.error !== undefined).length;
+    console.log(
+      `${indent}Updated ${skillsUpdated} skills; skipped ${skillsSkippedLocal} local.`,
+    );
+    if (skillsFailed > 0) console.log(`${indent}Failed ${skillsFailed} skills.`);
+  }
+  return { skillsUpdated, skillsFailed, skillsSkippedLocal };
+}
+
 /**
  * Main update command. Orchestrates all 5 steps.
  */
@@ -227,53 +283,8 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
   console.log("\nStep 3: Updating installed skills...");
   const installedEntries = await listInstalledSkillEntries(commandsDir);
   const installed = installedEntries.map((entry) => entry.name);
-  const updateable = installedEntries.filter(
-    (entry) => entry.source === "github",
-  );
-  const local = installedEntries.filter((entry) => entry.source === "local");
-  let skillsUpdated = 0;
-  let skillsFailed = 0;
-  const skillsSkippedLocal = local.length;
-
-  if (installedEntries.length === 0) {
-    console.log("  No skills installed. Skipping.");
-  } else if (dryRun) {
-    for (const entry of updateable) {
-      console.log(`  ${entry.name}: would-update`);
-    }
-    for (const entry of local) {
-      console.log(`  ${entry.name}: skipped-local`);
-    }
-    console.log(
-      `  Would update ${updateable.length} skills; skip ${local.length} local (dry-run).`,
-    );
-    skillsUpdated = updateable.length;
-  } else {
-    const results = await installAllSkills(
-      updateable.map((entry) => entry.name),
-      {
-        commandsDir,
-        force: true,
-      },
-    );
-    skillsUpdated = results.filter((r) => r.installed).length;
-    for (const result of results) {
-      const status = result.error !== undefined
-        ? `failed (${result.error})`
-        : result.installed
-          ? "updated"
-          : "skipped";
-      console.log(`  ${result.name}: ${status}`);
-    }
-    for (const entry of local) {
-      console.log(`  ${entry.name}: skipped-local`);
-    }
-    skillsFailed = results.filter((result) => result.error !== undefined).length;
-    console.log(
-      `  Updated ${skillsUpdated} skills; skipped ${skillsSkippedLocal} local.`,
-    );
-    if (skillsFailed > 0) console.log(`  Failed ${skillsFailed} skills.`);
-  }
+  const { skillsUpdated, skillsFailed, skillsSkippedLocal } =
+    await refreshSkills(installedEntries, commandsDir, dryRun, "  ");
 
   // Step 4: MCP recommendations
   console.log("\nStep 4: Checking MCP recommendations...");
