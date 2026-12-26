@@ -152,6 +152,8 @@ def power_action(base, args, depth, stdin):
             return bool(re.search(
                 r"""Application\(\s*(['"])(?:System Events|Finder)\1\s*\)\s*\.\s*(?:sleep|restart|shutDown)\s*\(""",
                 script))
+        if re.fullmatch(r'\s*return[ \t]+"(?:[^"\\]|\\.)*"\s*', script, re.I):
+            return False
         for body in re.findall(r'(?i)do shell script\s+"([^"]+)"', script):
             if bash_matches(body, depth=depth + 1):
                 return True
