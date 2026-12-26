@@ -736,6 +736,39 @@ class PolicyAndWorkflowTests(unittest.TestCase):
             self.assertEqual(rc, 1, field)
             self.assertNotIn('ADMIN-ELIGIBLE', out)
 
+    def test_protection_without_classic_checks(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        read = WATCH['read_required_policy']
+        args = SimpleNamespace(repo='owner/repo')
+        url = 'https://api.github.com/repos/owner/repo/branches/master/protection'
+        protection = dict(url=url, enforce_admins=dict(enabled=False), allow_deletions=dict(enabled=False),
+                          allow_force_pushes=dict(enabled=False), required_linear_history=dict(enabled=True))
+        rules = [dict(type='required_status_checks', parameters=dict(
+            required_status_checks=[dict(context='suite')], strict_required_status_checks_policy=False))]
+        with patch.dict(read.__globals__, {'api_list': lambda *a: rules, 'gh_json': lambda *a, **kw: protection}):
+            self.assertEqual(read(args, 'master', 100), ([('suite', None)], False))
+            rules.clear()
+            self.assertEqual(read(args, 'master', 100), ([], False))
+            required = WATCH['read_required_checks'](args, 'master', 100)
+            self.assertEqual(required, [])
+            for conclusion, expected in [(None, 'pending'), ('success', 'green'), ('failure', 'failed')]:
+                rows = [] if not conclusion else [dict(id=1, name='suite', status='completed', conclusion=conclusion)]
+                self.assertEqual(WATCH['checks_verdict'](dict(requiredChecks=required, statusCheckRollup=rows)), expected)
+
+    def test_incomplete_protection_stays_unreadable(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        read = WATCH['read_required_policy']
+        url = 'https://api.github.com/repos/owner/repo/branches/master/protection'
+        for answer in [{}, [], 'error', dict(message='error'), dict(url=url), dict(enforce_admins={}),
+                       dict(url=42, enforce_admins={}), dict(url=url.replace('master', 'next'), enforce_admins={}),
+                       dict(url=url.replace('owner', 'other'), enforce_admins={})]:
+            with self.subTest(answer=answer), patch.dict(read.__globals__, {
+                    'api_list': lambda *a: [], 'gh_json': lambda *a, **kw: answer}):
+                with self.assertRaisesRegex(WATCH['GhCommandError'], 'missing or invalid branch protection from gh'):
+                    read(SimpleNamespace(repo='owner/repo'), 'master', 100)
+
     def test_ruleset_and_classic_strict_policy(self):
         from types import SimpleNamespace
         from unittest.mock import patch
@@ -867,6 +900,47 @@ class UiSkillsGateTests(unittest.TestCase):
             rc = preflight('owner/repo', 1, head)
         self.fetched = fetched
         return rc, out.getvalue()
+
+    def test_dependency_confirmation_at_merge(self):
+        path = 'site/package.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## No visible change\nOnly dependency versions change in site/package.json for the nightly build.')
+        comment = dict(body='No-visible-change: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        base = '{"dependencies":{"tool":"1.0.0"},"scripts":{"check":"tool"}}'
+        head = '{"scripts":{"check":"tool"}, "dependencies":{"tool":"1.0.1"}}'
+        sources = {path: {'a' * 40: head, 'b' * 40: base}}
+        rc, out = self.gate(body, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('MERGE-READY', out)
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{path}?ref={ref * 40}' for ref in 'ab'])
+        for comments in ([], [dict(comment, body=comment['body'].replace('a' * 40, 'b' * 40))],
+                         [dict(comment, body=comment['body'].replace('claude/', 'codex/'))],
+                         [comment, dict(comment, body='No-visible-change: withdrawn', created_at='2026-01-02T00:00:00Z')]):
+            rc, out = self.gate(body, [path], sources=sources, comments=comments)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('UI visual proof', out)
+            self.assertIn('No-visible-change: confirmed head=', out)
+        rc, out = self.gate('', [path], sources=sources)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('## No visible change', out)
+
+    def test_other_manifest_changes_need_design_proof(self):
+        path = 'site/package.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## No visible change\nOnly dependency versions change in site/package.json and site/Panel.tsx today.')
+        base = '{"dependencies":{"tool":"1"},"scripts":{"test":"check"}}'
+        head = base.replace('"1"', '"2"')
+        for text, extra, status in [(head.replace('"2"', '"2","added":"1"'), [], 'modified'),
+                                    (head.replace('check', 'other'), [], 'modified'), ('bad json', [], 'modified'),
+                                    (head, ['site/Panel.tsx'], 'modified'), (head, [], 'added'), (head, [], 'removed'),
+                                    (None, [], 'modified')]:
+            files = [path, *extra]
+            rows = [dict(filename=name, status=status, additions=1, deletions=1) for name in files]
+            rc, out = self.gate(body, files, sources={path: {'a' * 40: text, 'b' * 40: base}}, rows=rows)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.comment_reads, 0)
+            self.assertNotIn('No-visible-change: confirmed', out)
 
     def test_background_check_fetches_confirmation_only_when_eligible(self):
         path = 'Sources/BrainBarApp.swift'

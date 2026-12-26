@@ -18,6 +18,7 @@
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { parseRecord, visibleText } from './pr-loop-record.mjs';
 import { reviewComments, vendor } from './review-head.mjs';
 import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
@@ -77,7 +78,8 @@ export function classifyPath(path) {
 
 export const isUiPath = path => classifyPath(path) === 'ui';
 export const isUiSource = source => NATIVE_UI_SOURCE.test(String(source));
-export const needsContent = files => files.filter(file => classifyPath(file) === 'source');
+const manifest = path => path.endsWith('/package.json');
+export const needsContent = files => files.filter(file => classifyPath(file) === 'source' || (manifest(file) && isUiPath(file)));
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -153,10 +155,44 @@ export function checkBody(body, uiFiles = []) {
   return problems;
 }
 
+const versionFields = new Set(['dependencies', 'devDependencies', 'optionalDependencies',
+  'peerDependencies', 'overrides', 'resolutions']);
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+// Version ranges only. A URL, local path or replacement package changes the source.
+const version = /^(?:[~^]|[<>]=?|=)?\s*v?(?:\d+|[xX*])(?:\.(?:\d+|[xX*])){0,2}(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
+const isVersion = value => typeof value === 'string' && value.trim().split(/\s*\|\|\s*|\s+-\s+|\s+(?=[<>])/).every(part => version.test(part));
+
+function versionsOnly(sides) {
+  if (!Array.isArray(sides) || sides.length !== 2 || sides.some(side => typeof side !== 'string')) return false;
+  let head, base;
+  try { [head, base] = sides.map(side => JSON.parse(side)); } catch { return false; }
+  // Preserve every key, including nested override selectors. Only changed leaves count.
+  function compare(a, b, field) {
+    if (!isObject(a) || !isObject(b) || Object.keys(a).length !== Object.keys(b).length) return false;
+    return Object.keys(a).every(key => {
+      if (!Object.hasOwn(b, key)) return false;
+      if (isDeepStrictEqual(a[key], b[key])) return true;
+      if (!field) return versionFields.has(key) && compare(a[key], b[key], key);
+      if (field === 'overrides' && isObject(a[key])) return compare(a[key], b[key], field);
+      return isVersion(a[key]) && isVersion(b[key]);
+    });
+  }
+  return !isDeepStrictEqual(head, base) && compare(head, base);
+}
+
+function backgroundFiles(files, contents) {
+  const packages = new Set(files.filter(file => manifest(file) && versionsOnly(contents[file])));
+  return files.every(file => {
+    if (classifyPath(file) === 'source' || packages.has(file)) return true;
+    // Only changed files are available. The reviewer checks for site imports.
+    const script = /^(.*\/)scripts\/[^/]+\.(?:mjs|cjs|js|ts|sh|py)$/.exec(file);
+    return script && packages.has(script[1] + 'package.json');
+  });
+}
+
 // File names are evidence of coverage, not words in the explanation. Require full
 // paths where two UI files share a name. The reviewer judges the actual diff.
 function backgroundImplementer(body, files) {
-  if (!files.every(file => classifyPath(file) === 'source')) return;
   const section = sectionLines(body, /^## No visible change[ \t]*$/);
   if (!section) return;
   const footer = section.findIndex(line => line.startsWith('Loop-record:'));
@@ -331,7 +367,10 @@ function main(argv) {
   }
   const decision = decide(input);
   const { code, out, err } = report(decision);
-  if (opts.ci && !decision.ok && backgroundImplementer(input.body, decision.uiFiles)) {
+  const eligible = decision.ui && backgroundFiles(decision.uiFiles, input.contents);
+  const implementer = eligible && backgroundImplementer(input.body, decision.uiFiles);
+  const hint = 'For no visible change, name every file and explain why under ## No visible change, then get the other vendor’s comment: No-visible-change: confirmed head=<40 hex> reviewer=<vendor>/<model>.';
+  if (opts.ci && !decision.ok && implementer) {
     console.log("UI skills: no visible change pending the reviewer's confirmation, checked at merge");
     return 0;
   }
@@ -340,16 +379,15 @@ function main(argv) {
       throw Error('--preflight expects REST file rows');
     }
     const problems = decision.ui ? visualProof(input.body, decision.uiFiles, input.rows) : [];
-    const implementer = (!decision.ok || problems.length) && backgroundImplementer(input.body, decision.uiFiles);
-    if (implementer) {
+    if ((!decision.ok || problems.length) && implementer) {
       if (input.comments === undefined) return 3;
       const reviewer = confirmedBy(input.comments, input.head, implementer);
       if (reviewer) {
         console.log(`OK No visible change: ${decision.uiFiles.join(', ')} reviewer=${reviewer} head=${input.head}`);
         return 0;
       }
-      console.log('NOT READY: No visible change needs a current confirmation from the other vendor.');
     }
+    if (eligible && (!decision.ok || problems.length)) console.log('NOT READY: ' + hint);
     for (const line of out) console.log(`OK ${line}`);
     for (const line of err) console.log(`NOT-OK ${line}`);
     if (!decision.ui) return code;
@@ -359,6 +397,7 @@ function main(argv) {
     if (!problems.length) console.log('OK UI visual proof: four-picture tables and any required recording evidence present');
     return code || Number(problems.length > 0);
   }
+  if (eligible && code) console.error(hint);
   for (const line of out) console.log(line);
   for (const line of err) console.error(line);
   return code;

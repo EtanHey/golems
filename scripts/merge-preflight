@@ -234,7 +234,7 @@ def ui_skills_gate(repo, pr, before, deadline, cache=None):
                 contents[path].append(source)
         payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows, head=refs['head'])
         proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
-        if proc.returncode == 3:  # Only a source-classified Swift exception needs a confirmation.
+        if proc.returncode == 3:  # A no-visible-change claim needs a confirmation.
             try:
                 payload['comments'] = watch['api_list'](f'repos/{repo}/issues/{pr}/comments', None, deadline)
             except (watch['GhCommandError'], OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):

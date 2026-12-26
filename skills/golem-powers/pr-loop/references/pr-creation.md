@@ -335,10 +335,12 @@ A builder that builds or changes UI invokes BOTH design skills, `frontend-design
 and `emil-design-eng`, at the start of its session and says so in its first message. The PR body
 shows where each one shaped a choice. Golems CI and `merge-preflight` check this section.
 
-Only when nothing on screen changes and **every** UI file counts solely by Swift source
-may you replace the design section and pictures with this section. Name each file
+When nothing on screen changes, this section can replace design skills and pictures if every UI file
+counts solely by Swift source, changes only package versions in `package.json`, or is a sibling
+`scripts/` file (.mjs, .cjs, .js, .ts, .sh, .py) beside such a manifest in this PR.
+The reviewer must verify that nothing outside `scripts/` loads the script. Name each file
 (full path for duplicate names) and explain why in a sentence of at least six words.
-One UI path such as `SettingsView.swift`, `ui/` or `.tsx` keeps the usual requirements.
+Any other UI file such as `SettingsView.swift` or `.tsx` keeps the usual requirements.
 
 ```markdown
 ## No visible change
