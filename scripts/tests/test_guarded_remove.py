@@ -12,6 +12,7 @@ import plistlib
 import re
 import shutil
 import socket
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -6672,6 +6673,588 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertFalse(folder.exists())
                 self.assertTrue((evidence / 'swipes.raw.mov').exists(), 'evidence beside it must stay')
                 self.assertTrue(folder.parent.is_dir(), 'the parent must stay')
+
+    def live_product(self, path, *, xcode=False):
+        folder = (self.noindex_repo('sample') / 'ddl/0/DerivedData' if xcode
+                  else self.swiftpm_folder('sample', 'swiftbuild'))
+        self.put_tree(folder, {('Build/' if xcode else 'out/') + path: 'product'})
+        self.removed_output(folder)
+
+    def test_live_product_app(self):
+        self.live_product('Products/Debug/Sample.app/Contents/Info.plist')
+
+    def test_live_product_picture(self):
+        self.live_product('Products/Debug/icon.png')
+
+    def test_live_product_text(self):
+        self.live_product('Products/Debug/notes.txt')
+
+    def test_live_product_swift(self):
+        self.live_product('Intermediates.noindex/A.build/DerivedSources/GeneratedAssetSymbols.swift')
+
+    def test_live_product_c(self):
+        self.live_product('Intermediates.noindex/A.build/x_vers.c')
+
+    def test_live_product_bundle(self):
+        self.live_product('Products/Debug/X.bundle/Contents/Resources/a.wav')
+
+    def test_live_product_xcode_app(self):
+        self.live_product('Products/Debug/Sample.app/Contents/Info.plist', xcode=True)
+
+    def test_live_product_xcode_swift(self):
+        self.live_product('Intermediates.noindex/A.build/DerivedSources/GeneratedAssetSymbols.swift', xcode=True)
+
+    def test_live_product_xcode_text(self):
+        self.live_product('Products/Debug/notes.txt', xcode=True)
+
+    def test_live_product_dependency(self):
+        folder = self.compiled_folder()
+        self.removed_output(folder)
+        folder = self.compiled_folder()
+        (folder / self.PRODUCTS / 'GlyphTokenTests.d').write_text(r'/My\ Dir/GlyphTokenTests.o : /GlyphTokenTests.swift')
+        self.removed_output(folder)
+
+    def test_live_product_graph_digit(self):
+        folder = self.noindex_repo('sample') / '.build.noindex'
+        self.put_tree(folder, {'run-graph.json': r'{"nodes": {"1": "/\\ 2pc = 0"}, "edges": [["1", "1"]]}'})
+        self.removed_output(folder / 'run-graph.json', 'model-graph')
+
+    def archived_output(self, name='run', *, release=False, prefix='worktree-archive'):
+        repo = self.noindex_repo('sample')
+        folder = self.swiftpm_folder(name, 'swiftbuild', 'sample')
+        target = repo / 'docs.local' / prefix / name
+        if prefix == 'worktrees-closed':
+            target /= 'files'
+        target /= '.build.noindex/swift'
+        target.parent.mkdir(parents=True)
+        folder.rename(target)
+        (target / 'manifest.pif').write_text('[{"type":"workspace","contents":{"projects":["P"]}}]')
+        (target / 'out/Products/Debug/VoiceBar').write_bytes(b'\xcf\xfa\xed\xfe' + bytes(32))
+        for path in (target / 'out/v5').rglob('*'):
+            if path.is_file():
+                path.write_bytes(b'IDXU' if path.parent.name == 'units' else b'IDXR')
+        db = target / 'out/Intermediates.noindex/XCBuildData/build.db'
+        db.unlink()
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            for table in ('info', 'key_names', 'rule_results'):
+                conn.execute(f'CREATE TABLE {table}(id INTEGER)')
+        if release:
+            for rel in ('workspace-state.json', '.lock', '.buildSystem_debug', 'debug'):
+                (target / rel).unlink()
+            (target / 'out/Products/Debug').rename(target / 'out/Products/Release')
+            (target / 'release').symlink_to('out/Products/Release')
+            (target / '.buildSystem_release').write_text('swiftbuild')
+        return target
+
+    def removed_output(self, target, kind='build-output'):
+        result = self.apply_with([self.entry(target, kind)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(target.exists())
+
+    def test_closed_output_checkout(self):
+        target = self.archived_output(prefix='worktrees-closed')
+        root = target.parent.parent
+        self.fixture_git('init', '-q', root)
+        (root / '.gitignore').write_text('.build.noindex/\nDerivedData/\n')
+        self.put_tree(root, {'DerivedData/a': 'output',
+                             '.build.noindex/run-graph.json': '{"nodes": {"1": "x = 0"}, "edges": [["1", "1"]]}'})
+        for path, kind in ((target, 'build-output'), (root / 'DerivedData', 'build-output'),
+                           (target.parent / 'run-graph.json', 'model-graph')):
+            with self.subTest(path=path):
+                reason = 'checkout inside an archive' if kind == 'build-output' else 'REFUSED'
+                self.assert_refused(self.entry(path, kind), reason)
+        archives = root.parent.parent
+        spelled = archives.with_name('Worktrees-Closed')
+        archives.rename(spelled)
+        self.assert_refused(self.entry(spelled / target.relative_to(archives)), 'checkout inside an archive')
+
+    def test_closed_output_reserved_name(self):
+        self.assert_refused(self.entry(self.archived_output('worktrees-closed')), 'REFUSED')
+
+    def test_closed_output_unknown_files(self):
+        target = self.archived_output()
+        for rel in ('Products/Debug/take.bin', 'Products/Debug/notes', 'Products/Debug/draft.json',
+                    'Products/Debug/ideas.csv', 'Products/Debug/page.html', 'Products/Debug/notes.org',
+                    'Intermediates.noindex/x.h', 'Products/Debug/Foo.bundle/Contents/Resources/sub/take.json',
+                    'Products/Debug/Foo.bundle/Contents/Resources/sub/unit.o'):
+            with self.subTest(rel):
+                path = target / 'out' / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'RIFF1234WAVEfmt ' if rel.endswith('.bin') else
+                                 b'IDXR' if rel.endswith('.o') else b'my plan')
+                self.assert_refused(self.entry(target), rel)
+                path.unlink()
+
+    def test_closed_output_protected(self):
+        target = self.archived_output()
+        for rel in ('out/Products/Debug/A.app', 'out/docs.local', 'checkouts/sample'):
+            path = target / rel
+            path.mkdir(parents=True)
+            (path / 'item').write_bytes(b'IDXR')
+            self.assert_refused(self.entry(target), rel)
+            (path / 'item').unlink()
+            path.rmdir()
+        for rel in ('.lock', 'out/Products/Debug/tool', 'out/Products/Debug/note.d'):
+            path = target / rel
+            path.write_text('text')
+            self.assert_refused(self.entry(target), rel)
+            path.unlink()
+
+    def test_closed_output_build_files(self):
+        # The same bytes, basename and directory must each be necessary.
+        intermediate = 'out/Intermediates.noindex'
+        xc = intermediate + '/XCBuildData'
+        hex_id = 'a' * 32
+        desc = xc + '/' + hex_id + '.xcbuilddata'
+        pre = intermediate + '/ExplicitPrecompiledModules'
+        maps = intermediate + '/GeneratedModuleMaps'
+        target = intermediate + '/Sample.build/Debug/Core.build'
+        obj = target + '/Objects-normal/arm64'
+        derived = target + '/DerivedSources'
+        cache = 'out/ModuleCache.noindex'
+        bucket = cache + '/123ABC456DEF'
+        generic = 'out/CompilationCache.noindex/generic'
+        prod = 'out/Products/Debug'
+        bundle = prod + '/Core.xctest/Contents'
+        nested = bundle + '/Resources/Data.bundle/Contents'
+        sign = bundle + '/_CodeSignature'
+        symbols = prod + '/Core.dSYM/Contents/Resources'
+        mach = b'\xcf\xfa\xed\xfe'
+        module = b'\xe2\x9c\xa8\x0e'
+        xml = b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist'
+        digest = hashlib.md5(b'/src/Core.swift\n', usedforsecurity=False).hexdigest()
+        db = (self.archived_output() / xc / 'build.db').read_bytes()
+        examples = (
+            ('.buildSystem_release', b'swiftbuild'),
+            ('.lock', b'123'),
+            ('CACHEDIR.TAG', b'Signature: 8a477f597d28d172789f06886806bc55\n'),
+            ('manifest.pif', b'[{"type":"workspace","contents":{"projects":["P"]}}]'),
+            ('workspace-state.json', b'{"version":1,"object":{}}'),
+            (xc + '/build.db', db),
+            (xc + '/prior-build-descriptions.txt', b'1' * 32),
+            (desc + '/manifest.json', b'{"client":{},"targets":{},"nodes":{},"commands":{}}'),
+            (desc + '/build-request.json', b'{"buildCommand":{},"configuredTargets":[],"parameters":{}}'),
+            (desc + '/task-store.msgpack', b'\xdc\x00'),
+            (desc + '/target-graph.txt', b'Target dependency graph (2 targets)\n'),
+            (desc + '/attachments/' + digest, b'/src/Core.swift\n'),
+            (pre + '/Core-123ABC456DEF.d', b'moduledependenciestarget: /sdk/Core.h'),
+            (pre + '/Core-123ABC456DEF.scan', b'\x9a\0'),
+            (pre + '/Core-123ABC456DEF.dia', b'DIAG'),
+            (pre + '/Core-123ABC456DEF.pcm', mach),
+            (pre + '/Core-123ABC456DEF.swiftmodule', module),
+            (pre + '/modules.timestamp', b''),
+            (bucket + '/Core-123ABC456DEF.pcm.timestamp', b'Timestamp file\n'),
+            (bucket + '/modules.idx', b'BCGI'),
+            (cache + '/Session.modulevalidation', b'123.4: Module build session file for module cache at Path(str: "/out/ModuleCache.noindex")\n'),
+            ('out/SDKStatCaches.noindex/macosx1.0-A1-' + hex_id * 2 + '.sdkstatcache', b'STAT'),
+            (generic + '/lock', b''),
+            (generic + '/v1.1/data.v1.shared', b''),
+            (generic + '/v1.1/index.v1', b'S\xbaz\xda\x01\x00\x00\x00'),
+            ('out/v5/records/AB/Core.swift-123ABC456DAB', b'IDXR'),
+            ('out/v5/units/Core.o-123ABC456DEF', b'IDXU'),
+            (maps + '/Core.modulemap', b'module Core {\n'),
+            (maps + '/Core-Swift.h', b'// Generated by Apple Swift version 6.0'),
+            (target + '/empty-Core.plist', xml),
+            (target + '/Core.xcent.der', b'p-\x02\x01\x01\xb0'),
+            (target + '/SwiftStdLibToolInputDependencies.dep', b'\0tool'),
+            (target + '/Core.hmap', b'pamh'),
+            (target + '/Core.DependencyMetadataFileList', b''),
+            (derived + '/Entitlements.plist', xml),
+            (derived + '/test_entry_point.swift', b'#if canImport(Testing)\n'),
+            (derived + '/resource_bundle_accessor.swift', b'import class Foundation.Bundle\n'),
+            (obj + '/Core.o', mach),
+            (obj + '/Core.o.scan', b'\0'),
+            (obj + '/Core.d', b'/out/Core.o : /src/Core.swift'),
+            (obj + '/Core.dia', b'DIAG'),
+            (obj + '/Core.swiftdeps', b'DEPS'),
+            (obj + '/Core.priors', b'DDEP'),
+            (obj + '/Core_dependency_info.dat', b'\0ld'),
+            (obj + '/Core.LinkFileList', b'/out/Core.o\n'),
+            (obj + '/sources-1', b'/src/Core.swift\n'),
+            (obj + '/' + hex_id + '-common-args.resp', b'-g -I/sdk'),
+            (obj + '/Core.swiftconstvalues', b'[]'),
+            (obj + '/Core_const_extract_protocols.json', b'["AppEntity","AppIntent"]'),
+            (obj + '/Core-dependencies-1.json', b'[{"moduleName":"A","modulePath":"/sdk/A"}]'),
+            (obj + '/supplementaryOutputs-1', b'{"/a.swift":{"object":"/a.o"}}'),
+            (obj + '/Core.abi.json', b'{"ABIRoot":{},"ConstValues":[]}'),
+            (obj + '/Core.swiftmodule', module),
+            (obj + '/Core.swiftdoc', b'\xe2\x9c\xa8\x07'),
+            (obj + '/Core.swiftsourceinfo', b'\xf0\x9f\x8f\x8e'),
+            (prod + '/Core', mach),
+            (prod + '/ExecutableModules/Core.o', mach),
+            (prod + '/libCore.a', b'!<arch>\n'),
+            (bundle + '/Info.plist', xml),
+            (bundle + '/MacOS/Core', mach),
+            (sign + '/CodeResources', xml),
+            (sign + '/CodeDirectory', b'\xfa\xde\x0c\x02'),
+            (sign + '/CodeRequirements', b'\xfa\xde\x0c\x01'),
+            (sign + '/CodeSignature', b''),
+            (symbols + '/DWARF/Core', mach),
+            (symbols + '/Relocations/aarch64/Core.yml', b'---\ntriple: arm64'),
+            (nested + '/Info.plist', plistlib.dumps({'CFBundleName': 'Data'})),
+            (nested + '/_CodeSignature/CodeResources', xml),
+            (nested + '/_CodeSignature/CodeDirectory', b'\xfa\xde\x0c\x02'),
+            (nested + '/_CodeSignature/CodeRequirements', b'\xfa\xde\x0c\x01'),
+            (nested + '/_CodeSignature/CodeSignature', b''),
+        )
+        for path, data in examples:
+            with self.subTest(path):
+                directory, _, _ = path.rpartition('/')
+                wrong_name = (directory + '/' if directory else '') + 'unknown.note'
+                self.assertTrue(self.module.machine_file(path, data[:64], lambda: data))
+                self.assertFalse(self.module.machine_file('other/' + path, data[:64], lambda: data))
+                self.assertFalse(self.module.machine_file(wrong_name, data[:64], lambda: data))
+                self.assertFalse(self.module.machine_file(path, b'notes', lambda: b'notes'))
+                # A second matching rule could hide a bad name behind a content failure.
+                self.assertFalse(any(place.fullmatch(directory) and pattern.fullmatch('unknown.note')
+                                     for place, pattern, _ in self.module.BUILD_FILES))
+        self.assertEqual(len(examples), len(self.module.BUILD_FILES))
+
+    def test_closed_output_bundle_plist(self):
+        prod = 'out/Products/Debug/'
+        bundle = 'Data.bundle/Contents/Info.plist'
+        nested = 'Run.xctest/Contents/Resources/' + bundle
+        valid = plistlib.dumps({'CFBundleName': 'Data', 'CFBundleSupportedPlatforms': ['MacOSX'],
+                                'DTXcode': 123, 'NSPrincipalClass': False}, fmt=plistlib.FMT_BINARY)
+        for path in (prod + bundle, prod + nested):
+            self.assertTrue(self.module.machine_file(path, valid[:63], lambda: valid))
+            for value in (['Data'], {}, {'CFBundleOther': 'Data'}, {'DTUnknown': 1}, {'CFBundleName': 'x' * 257},
+                          {'CFBundleName': 'Data', 'Other': 'unknown'},
+                          {'CFBundleName': {}}, {'CFBundleName': b'data'}, {'CFBundleName': [1]},
+                          {'CFBundleName': ['x' * 257]}):
+                with self.subTest(path, value=value):
+                    data = plistlib.dumps(value)
+                    self.assertFalse(self.module.machine_file(path, data[:63], lambda: data))
+        for path in (prod + 'Other.bundle/Contents/Resources/' + bundle,
+                     prod + 'Run.xctest/Contents/Resources/sub/' + bundle,
+                     prod + 'Run.xctest/Contents/Resources/' + nested):
+            self.assertFalse(self.module.machine_file(path, valid[:63], lambda: valid))
+
+    def test_closed_output_nested_bundle(self):
+        repo = self.noindex_repo('sample')
+        (repo / 'fixture.wav').write_bytes(b'audio')
+        self.fixture_git('-C', repo, 'add', 'fixture.wav')
+        self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'data')
+        target = self.archived_output()
+        bundle = target / 'out/Products/Debug/Run.xctest/Contents/Resources/Data.bundle/Contents'
+        (bundle / 'Resources').mkdir(parents=True)
+        resource = bundle / 'Resources/fixture.wav'
+        resource.write_bytes(b'audiX')
+        self.assert_refused(self.entry(target), 'fixture.wav')
+        resource.write_bytes(b'audio')
+        (bundle / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.example.Data'}))
+        self.removed_output(target)
+
+    def test_closed_output_format_twins(self):
+        obj = self.PRODUCTS
+        desc = 'out/Intermediates.noindex/XCBuildData/' + 'a' * 32 + '.xcbuilddata'
+        for path, data in (
+            (desc + '/attachments/' + 'b' * 32, b'/src/Core.swift\n'),
+            (desc + '/manifest.json', b'{"client":{},"targets":{},"nodes":{}}'),
+            (desc + '/task-store.msgpack', b'plain text'),
+            (obj + '/Core.SwiftFileList', b'/src/Core.swift\nnotes\n'),
+            (obj + '/' + 'a' * 32 + '-common-args.resp', b'-g\nnotes'),
+            (obj + '/Core.swiftconstvalues', b'["notes"]'),
+            (obj + '/Core.d', b'/out/Core.o : /src/Other.swift'),
+            (obj + '/Core.o.scan', b'GIF89a\x00'),
+            (obj + '/Core.o.scan', b'\x89PNG\r\n'),
+            ('out/Intermediates.noindex/ExplicitPrecompiledModules/Core-123ABC456DEF.d',
+             b'moduledependenciestarget: /sdk/Core.h notes'),
+        ):
+            with self.subTest(path):
+                self.assertFalse(self.module.machine_file(path, data[:64], lambda: data))
+
+    def test_closed_output_module_files(self):
+        target = self.archived_output()
+        folder = target / 'out/Intermediates.noindex/ExplicitPrecompiledModules'
+        folder.mkdir()
+        (folder / 'modules.timestamp').touch()
+        (folder / 'Core-123ABC456DEF.d').write_text('moduledependenciestarget: /sdk/Core.h\n')
+        scan = folder / 'Base-123ABC456DEF.scan'
+        for data in (b'notes', b'RIFF\0\0\0\0WAVE', b'\0\0\0\x18ftypmp42', b'\xff\xd8\xff'):
+            scan.write_bytes(data)
+            self.assert_refused(self.entry(target), 'Base-123ABC456DEF.scan')
+        scan.write_bytes(b'\x9a\x92\0')
+        self.removed_output(target)
+
+    def test_closed_output_cache(self):
+        target = self.archived_output()
+        folder = target / 'out/CompilationCache.noindex/generic'
+        (folder / 'v1.1').mkdir(parents=True)
+        for rel in ('lock', 'v1.1/data.v1.shared', 'v1.1/data.v1'):
+            path = folder / rel
+            path.write_bytes(b'foreign')
+            self.assert_refused(self.entry(target), rel)
+            path.write_bytes(b'S\xbaz\xda\x01\x00\x00\x00' if rel.endswith('.v1') else b'')
+        self.removed_output(target)
+
+    def test_closed_output_scan(self):
+        target = self.archived_output()
+        path = target / 'out/Products/Debug/extra'
+        path.write_bytes(b'\xcf\xfa\xed\xfe\n' + self.KEY_PEM)
+        self.assert_refused(self.entry(target), 'PEM private key')
+
+    def test_closed_output_archived_dependency(self):
+        target = self.archived_output()
+        rel = self.PRODUCTS + '/Unit.d'
+        self.put_tree(target, {rel: 'note'})
+        self.assert_refused(self.entry(target), rel)
+        (target / rel).write_text('/out/Unit.o : /src/Unit.swift\n')
+        for wrong in ('out/Products/Debug/Unit.d', self.PRODUCTS + '/Unit.h'):
+            (target / wrong).write_bytes((target / rel).read_bytes())
+            self.assert_refused(self.entry(target), wrong)
+            (target / wrong).unlink()
+        self.removed_output(target)
+
+    def test_closed_output_database(self):
+        target = self.archived_output()
+        db = target / 'out/Intermediates.noindex/XCBuildData/build.db'
+        other = target / 'out/other/Intermediates.noindex/XCBuildData/build.db'
+        other.parent.mkdir(parents=True)
+        other.write_bytes(db.read_bytes())
+        self.assert_refused(self.entry(target), 'out/other/')
+        other.unlink()
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.execute('CREATE TABLE notes(id INTEGER)')
+        self.assert_refused(self.entry(target), 'build.db')
+
+    def test_closed_output_archived_derived(self):
+        target = self.archived_output().parent.parent / 'DerivedData'
+        self.put_tree(target, {'Build/Products/Debug/notes': 'text'})
+        (self.noindex_repo('sample') / '.gitignore').write_text('DerivedData/\n')
+        self.assert_refused(self.entry(target), 'Build/Products/Debug/notes')
+        (target / 'Build/Products/Debug/notes').write_bytes(b'\xcf\xfa\xed\xfe')
+        self.removed_output(target)
+
+    def test_closed_output_history(self):
+        repo = self.noindex_repo('sample')
+
+        def git(*args):
+            self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', *args)
+
+        target = self.archived_output()
+        path = target / 'out/Products/Debug/X.bundle/Contents/Resources/sub/test.wav'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'old')
+        for content in (b'old', b'new'):
+            (repo / 'test.wav').write_bytes(content)
+            git('add', 'test.wav')
+            git('commit', '-qm', 'fixture')
+        self.assertEqual(self.verdicts(self.run_tool([self.entry(target)])), ['ELIGIBLE'])
+        git('checkout', '-qb', 'other')
+        (repo / 'test.wav').write_bytes(b'local')
+        git('commit', '-qam', 'other')
+        git('checkout', '-q', '-')
+        path.write_bytes(b'local')
+        self.assert_refused(self.entry(target), 'test.wav')
+        git('tag', 'sample', 'other')
+        path.rename(path.with_name('different.wav'))
+        self.assert_refused(self.entry(target), 'different.wav')
+        path.with_name('different.wav').rename(path)
+        self.assertEqual(self.verdicts(self.run_tool([self.entry(target)])), ['ELIGIBLE'])
+        git('tag', '-d', 'sample')
+        git('update-ref', 'refs/stash', 'other')
+        git('branch', '-D', 'other')
+        self.assert_refused(self.entry(target), 'test.wav')
+        oid = subprocess.check_output(['git', '-C', repo, 'rev-parse', 'refs/stash'],
+                                      env=self.module.git_env()).decode().strip()
+        git('update-ref', '-d', 'refs/stash')
+        self.assert_refused(self.entry(target), 'test.wav')
+        git('update-ref', 'refs/remotes/example/sample', oid)
+        self.removed_output(target)
+
+    def test_closed_output_history_needs_real_parents(self):
+        repo = self.noindex_repo('sample')
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org',
+                                            *args], env=self.module.git_env()).decode().strip()
+
+        target = self.archived_output()
+        path = target / 'out/Products/Debug/X.bundle/Contents/Resources/test.wav'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b'local')
+        git('commit', '-q', '--allow-empty', '-m', 'first')
+        git('checkout', '-qb', 'other')
+        (repo / 'test.wav').write_bytes(b'local')
+        git('add', 'test.wav')
+        git('commit', '-qm', 'other')
+        other = git('rev-parse', 'HEAD')
+        git('checkout', '-q', '-')
+        git('commit', '-q', '--allow-empty', '-m', 'second')
+        head = git('rev-parse', 'HEAD')
+        git('config', 'advice.graftFileDeprecated', 'false')
+        grafts = repo / '.git/info/grafts'
+        grafts.parent.mkdir(exist_ok=True)
+        with self.subTest('graft'):
+            grafts.write_text(f'{head} {other}\n')
+            self.assertIn('test.wav', git('log', '--name-only', '--format=', 'HEAD'))
+            self.assert_refused(self.entry(target), 'test.wav')
+        grafts.unlink()
+        with self.subTest('replacement'):
+            git('replace', head, other)
+            self.assertIn('test.wav', git('log', '--name-only', '--format=', 'HEAD'))
+            self.assert_refused(self.entry(target), 'test.wav')
+        git('replace', '-d', head)
+        git('update-ref', 'refs/remotes/example/sample', other)
+        self.removed_output(target)
+
+    def test_closed_output_opaque_formats(self):
+        for data in (b'SQLite format 3\0' + bytes(84), b'PK\3\4' + bytes(20), b'%PDF-1.7\n\xff\0', b'plain text'):
+            with self.subTest(data=data[:8]):
+                self.assertFalse(self.module.opaque('task-store.msgpack', data))
+        self.assertTrue(self.module.opaque('task-store.msgpack', b'\x93\0\xff'))
+
+    def test_closed_output_history_link(self):
+        repo = self.noindex_repo('sample')
+        (repo / 'fixture.wav').symlink_to('audio')
+        self.fixture_git('-C', repo, 'add', 'fixture.wav')
+        self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'link')
+        target = self.archived_output()
+        self.put_tree(target, {'out/Products/Debug/fixture.wav': 'audio'})
+        self.assert_refused(self.entry(target), 'fixture.wav')
+
+    def test_closed_output_progress(self):
+        result = self.run_tool([self.entry(self.archived_output(str(i))) for i in range(2)])
+        self.assertEqual(result.stderr.splitlines(), ['Checking entry 1/2', 'Checking entry 2/2'])
+
+    def test_closed_output_swift(self):
+        self.removed_output(self.archived_output(prefix='worktrees-closed'))
+
+    def test_closed_output_release(self):
+        self.removed_output(self.archived_output(release=True))
+
+    def test_closed_output_twins(self):
+        for index, rel in enumerate(('other', 'out/.env', 'out/private.key', 'out/data.db', 'out/docs.local/a',
+                                     'out/notes.md', 'out/A.app/file', 'out/clip.mov', 'out/photo.jpg',
+                                     'out/source.swift', 'out/Products/Debug/test.wav', 'out/.git/config')):
+            with self.subTest(rel):
+                target = self.archived_output(str(index))
+                self.put_tree(target, {rel: 'foreign'})
+                self.assert_refused(self.entry(target), 'REFUSED')
+        target = self.archived_output('tracked')
+        repo = self.noindex_repo('sample')
+        self.fixture_git('-C', repo, 'add', '-f', target / 'manifest.pif')
+        self.assert_refused(self.entry(target), 'REFUSED')
+        nested = self.archived_output('outer/docs.local/worktree-archive/inner')
+        self.assert_refused(self.entry(nested), 'REFUSED')
+        linked = self.archived_output('link')
+        linked.parent.rename(linked.parent.with_name('real'))
+        linked.parent.symlink_to('real')
+        self.assert_refused(self.entry(linked), 'symlink')
+        (repo / '.gitignore').write_text('')
+        self.assert_refused(self.entry(self.archived_output('visible')), 'REFUSED')
+
+    def test_closed_output_release_twins(self):
+        for idx, (rel, text) in enumerate((('CACHEDIR.TAG', 'Signature: invalid'), ('manifest.pif', '[]'),
+                                           ('.buildSystem_release', 'swiftbuilX'), ('workspace-state.json', '{}'),
+                                           ('out/Intermediates.noindex/XCBuildData/build.db', None),
+                                           ('release', None))):
+            with self.subTest(rel):
+                target = self.archived_output(str(idx), release=True)
+                if text is None:
+                    (target / rel).unlink()
+                else:
+                    (target / rel).write_text(text)
+                self.assert_refused(self.entry(target), 'REFUSED')
+
+    def test_closed_output_resource(self):
+        repo = self.noindex_repo('sample')
+        (repo / 'fixture.wav').write_bytes(b'audio')
+        self.fixture_git('-C', repo, 'add', 'fixture.wav')
+        self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'data')
+        target = self.archived_output()
+        resource = 'out/Products/Debug/Test.bundle/Contents/Resources/fixture.wav'
+        self.put_tree(target, {resource: 'audiX'})
+        self.assert_refused(self.entry(target), 'REFUSED')
+        (target / resource).write_bytes(b'audio')
+        nested = resource.replace('Debug/', 'Debug/Run.xctest/Contents/Resources/')
+        self.put_tree(target, {nested: 'audio'})
+        self.removed_output(target)
+
+    def test_closed_output_archive_content(self):
+        target = self.archived_output()
+        (target / 'out/Products/Debug/unit.o').write_bytes(b'\xcf\xfa\xed\xfe')
+        for rel in ('out/extra', 'out/foreign/Intermediates.noindex/XCBuildData/build.db', 'out/Products/Debug/memo.txt',
+                    'out/Products/Debug/new.swift', 'out/Products/Debug/data.json'):
+            path = target / rel
+            self.put_tree(target, {rel: self.KEY_PEM if rel.endswith('.json') else 'foreign'})
+            self.assert_refused(self.entry(target), 'REFUSED')
+            path.unlink()
+        link = target / 'out/Products/Debug/link'
+        link.symlink_to('missing')
+        self.assert_refused(self.entry(target), 'REFUSED')
+        link.unlink()
+        self.removed_output(target)
+
+    def test_closed_output_layout(self):
+        for idx, root in enumerate(('other', 'worktrees-closed')):
+            target = self.archived_output(str(idx), prefix=root)
+            if idx == 1:
+                wrong = target.parent.parent.rename(target.parent.parent.with_name('wrong'))
+                target = wrong / '.build.noindex/swift'
+            self.assert_refused(self.entry(target), 'REFUSED')
+
+    def test_closed_output_graph_twins(self):
+        target = self.archived_output().parent / 'run-graph.json'
+        target.write_text('{"nodes": {"1": "x = 0"}, "edges": [["1", "1"]]}')
+        repo = self.noindex_repo('sample')
+        (repo / '.gitignore').write_text('')
+        self.assert_refused(self.entry(target, 'model-graph'), 'REFUSED')
+        self.fixture_git('-C', repo, 'add', '-f', target)
+        (repo / '.gitignore').write_text('.build.noindex/\n')
+        self.assert_refused(self.entry(target, 'model-graph'), 'REFUSED')
+
+    def test_closed_output_xcode(self):
+        folder = self.noindex_repo('sample') / 'DerivedData'
+        db = 'Build/Intermediates.noindex/XCBuildData/build.db'
+        self.put_tree(folder, {db + ending: 'db' for ending in ('', '-wal', '-shm', '-journal')})
+        for rel in ('extra.db', 'Build/XCBuildData/build.db', db + '-other'):
+            self.put_tree(folder, {rel: 'foreign'})
+            self.assert_refused(self.entry(folder), 'database')
+            (folder / rel).unlink()
+        self.removed_output(folder)
+
+    def test_closed_output_swift_journal(self):
+        folder = self.swiftpm_folder('sample', 'swiftbuild')
+        self.put_tree(folder, {'out/Intermediates.noindex/XCBuildData/build.db-journal': 'db'})
+        self.removed_output(folder)
+
+    def test_closed_output_graph(self):
+        target = self.archived_output(prefix='worktrees-closed').parent / 'check'
+        target.mkdir()
+        graph = '{"nodes": {"1": "count = 0", "2": "count = 1"}, "edges": [["1", "2"]]}'
+        self.put_tree(target, {'run-states.json': graph, 'bad-graph.json': graph.replace(' = ', ' : '),
+                               'run-graph.json': graph})
+        for rel in ('run-states.json', 'bad-graph.json'):
+            self.assert_refused(self.entry(target / rel, 'model-graph'), 'REFUSED')
+        self.removed_output(target / 'run-graph.json', 'model-graph')
+
+    def test_closed_output_dot(self):
+        target = self.noindex_repo('sample') / '.build.noindex'
+        graph = ('strict digraph DiskGraph {\nnode [shape=box,style=rounded]\nnodesep=0.35;\n'
+                 'subgraph cluster_graph {\ncolor="white";\n1 [label="count = 0",style = filled]\n}\n}')
+        self.put_tree(target, {'run.dot': graph})
+        self.removed_output(target / 'run.dot', 'model-graph')
+
+    def test_closed_output_dependency(self):
+        folder = self.swiftpm_folder('sample', 'swiftbuild')
+        rel = self.PRODUCTS + '/OldToken.d'
+        for text in ('note', '/out/OldToken.o : /src/Other.swift\n', '/out/Other.o : /src/OldToken.swift\n',
+                     '/out/OldToken.o : /src/OldToken.swift\nnote'):
+            self.put_tree(folder, {rel: text})
+            self.assert_refused(self.entry(folder), 'secret')
+        (folder / rel).write_text('/out/OldToken.o : /src/OldToken.swift /sdk/Core.swiftmodule\n')
+        self.removed_output(folder)
+
+    def test_closed_output_dependency_twins(self):
+        folder = self.swiftpm_folder('sample', 'swiftbuild')
+        for rel in ('out/OldToken.d', self.PRODUCTS + '/OldSecret.d', self.PRODUCTS + '/OldToken.d'):
+            stem = Path(rel).stem
+            data = f'/out/{stem}.o : /src/{stem}.swift\n'
+            self.put_tree(folder, {rel: data if rel != self.PRODUCTS + '/OldToken.d' else 'note'})
+            self.assert_refused(self.entry(folder), 'secret')
+            (folder / rel).unlink()
 
     def test_noindex_mixed_parent_refuses_naming_evidence_and_models(self):
         self.swiftpm_folder('voicebar-release')

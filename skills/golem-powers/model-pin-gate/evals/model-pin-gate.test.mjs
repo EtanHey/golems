@@ -19,7 +19,8 @@ const greenDir = path.join(here, "fixtures", "green");
 
 test("hook failures allow with a visible advisory and no exception details", () => {
   for (const input of ["{broken-json", JSON.stringify({ transcript_path: path.join(here, "missing-private-transcript.jsonl") })]) {
-    const result = spawnSync("node", [path.join(here, "../scripts/model-pin-gate-hook.mjs")], { input, encoding: "utf8" });
+    const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", T3CODE_THREAD_ID: "" };
+    const result = spawnSync("node", [path.join(here, "../scripts/model-pin-gate-hook.mjs")], { input, encoding: "utf8", env });
     expect(result.status, result.stderr).toBe(0);
     const output = JSON.parse(result.stdout);
     expect(output.systemMessage).toContain("MODEL-PIN-GATE advisory");
@@ -88,13 +89,17 @@ test("a Fable-seat Agent call without model is blocked", () => {
   expect(result.violations.map((v) => v.code)).toContain("MODELPIN_AGENT_UNPINNED");
 });
 
-test("a non-Fable seat may call Agent without a model pin", () => {
-  const result = detectModelPin({
-    transcript: [{ type: "assistant", message: { model: "claude-opus-4-8" } }],
-    tool_name: "Agent",
-    tool_input: { prompt: "survey the repo" },
-  });
-  expect(result.verdict).toBe("PASS");
+test("every seat's Agent or Task call without a model is blocked, an unreadable seat included", () => {
+  for (const transcript of [[{ type: "assistant", message: { model: "claude-opus-4-8" } }], [{ type: "assistant", message: { model: "claude-sonnet-5-5" } }], undefined]) {
+    for (const tool_name of ["Agent", "Task"]) {
+      const result = detectModelPin({ transcript, tool_name, tool_input: { prompt: "survey the repo" } });
+      expect(result.verdict).toBe("FLAG");
+      expect(result.violations.map((v) => v.code)).toEqual(["MODELPIN_AGENT_UNPINNED"]);
+      expect(result.violations[0].action).toContain('"model": "<model>"');
+      expect(result.violations[0].action).not.toMatch(/opus|sonnet|haiku|fable/i);
+    }
+    expect(detectModelPin({ transcript, tool_name: "Agent", tool_input: { model: "sonnet", prompt: "x" } }).verdict).toBe("PASS");
+  }
 });
 
 test("a Workflow with unpinned agent() calls is advisory before the weekly reset", () => {
@@ -358,6 +363,14 @@ for (const fx of reds) {
   });
 }
 
+test("an authorized lead's text Fable target with a missing pin keeps both codes", () => {
+  const partial = reds.filter((fx) => fx.specimen.includes("fable-lead-text-target"));
+  expect(partial.length).toBe(2);
+  for (const fx of partial) {
+    expect(replay(fx).violations.map((v) => v.code)).toEqual(["MODELPIN_DELEGATE_UNPINNED", "MODELPIN_SPAWN_UNPINNED"]);
+  }
+});
+
 for (const fx of greens) {
   test(`GREEN ${fx.file} (${fx.specimen}) -> PASS`, () => {
     const started = performance.now();
@@ -400,25 +413,55 @@ test("T3 lead identity needs matching actual cwd and exact apex root", () => {
   ]) expect(detectModelPin(payload, context).verdict).toBe("FLAG");
 });
 
+test("the agent-routing Fable advisor example passes from an authorized lead", () => {
+  const routing = readFileSync(path.join(here, "../../agent-routing/SKILL.md"), "utf8");
+  const shown = /Fable advisor as a separate T3 `delegate_task` child \(`target: (\{.*?\})`\)/.exec(routing);
+  expect(shown).not.toBeNull();
+  const target = JSON.parse(shown[1].replace(/([{,]\s*)([A-Za-z_]+):/g, '$1"$2":'));
+  const fx = structuredClone(greens.find((g) => g.specimen === "14-t3-lead-delegate"));
+  fx.payload.tool_input.target = target;
+  fx.payload.transcript = [{ type: "assistant", message: { model: "claude-fable-5-2" } }];
+  const result = replay(fx);
+  expect(result.violations).toEqual([]);
+  expect(result.verdict).toBe("PASS");
+});
+
 test("T3 delegate matcher and nested pin are enforced for both MCP spellings", () => {
   const manifest = JSON.parse(readFileSync(path.join(here, "../../../../scripts/hooks/manifest.json"), "utf8"));
   const matchers = Object.values(manifest.hosts).flatMap(host => host).filter(entry => entry.id === "model-pin-gate").map(entry => entry.matcher);
   expect(matchers.length).toBeGreaterThan(0);
+  const pinned = { providerInstanceId: "claudeAgent", model: "claude-opus-5-5", options: { effort: "medium" } };
   for (const name of ["mcp__t3-code__delegate_task", "mcp__t3_code__delegate_task"]) {
     for (const matcher of matchers) expect(new RegExp(`^(?:${matcher})$`).test(name)).toBe(true);
-    expect(detectModelPin({ tool_name: name, tool_input: { target: { model: "claude-fable-5-2" } } }).verdict).toBe("FLAG");
-    expect(detectModelPin({ tool_name: name, tool_input: { target: { model: "claude-opus-5-5" } } }).verdict).toBe("PASS");
+    expect(detectModelPin({ tool_name: name, tool_input: { target: { ...pinned, model: "claude-fable-5-2" } } }).verdict).toBe("FLAG");
+    expect(detectModelPin({ tool_name: name, tool_input: { target: pinned } }).verdict).toBe("PASS");
+  }
+});
+
+test("every Claude matcher reaches the three T3 spawn tools in both spellings, and no follow-up message", () => {
+  const manifest = JSON.parse(readFileSync(path.join(here, "../../../../scripts/hooks/manifest.json"), "utf8"));
+  const snippet = JSON.parse(readFileSync(path.join(here, "../install-snippet.json"), "utf8"));
+  const matchers = [...Object.values(manifest.hosts).flat().filter(e => e.id === "model-pin-gate").map(e => e.matcher), snippet.entry.matcher];
+  expect(matchers.length).toBe(3);
+  for (const matcher of matchers) {
+    const re = new RegExp(`^(?:${matcher})$`);
+    for (const spelling of ["t3-code", "t3_code"]) {
+      for (const tool of ["delegate_task", "t3_thread_launch", "create_threads"]) expect(re.test(`mcp__${spelling}__${tool}`)).toBe(true);
+      expect(re.test(`mcp__${spelling}__t3_thread_send`)).toBe(false);
+    }
   }
 });
 
 
 test("delegate pin controls preserve explicit models and other providers", () => {
   const base = { tool_name: "mcp__t3-code__delegate_task", transcript: [{ type: "assistant", message: { model: "claude-fable-5-2" } }] };
+  // The Fable-seat rule leaves other providers alone; the every-seat spawn pin still asks for model and effort.
+  const codes = (target) => detectModelPin({ ...base, tool_input: { target } }).violations.map((v) => v.code);
   for (const providerInstanceId of ["codex", "codex-worker", "cursor", "antigravity"]) {
-    expect(detectModelPin({ ...base, tool_input: { target: { providerInstanceId } } }).verdict).toBe("PASS");
+    expect(codes({ providerInstanceId })).toEqual(["MODELPIN_SPAWN_UNPINNED"]);
   }
   for (const providerInstanceId of ["claudeAgent", "claude-eval", "custom-claude"]) {
-    expect(detectModelPin({ ...base, tool_input: { target: { providerInstanceId, model: "claude-opus-5-5" } } }).verdict).toBe("PASS");
+    expect(codes({ providerInstanceId, model: "claude-opus-5-5", options: { effort: "low" } })).toEqual([]);
   }
   const fx = structuredClone(greens.find(fx => fx.specimen === "14-t3-lead-delegate"));
   fx.payload.transcript = base.transcript;

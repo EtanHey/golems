@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "rule": "A worker thread sits in the T3 sidebar group of the repo it works on. One entry per repo; add a repo when its first group is made. Read by skills/golem-powers/thread-group-gate.",
+  "groups": [
+    { "repo": "brainlayer", "id": "efd7e364-3c09-408d-a1f3-82cd124ad21c", "name": "BrainLayer",
+      "icon": { "kind": "lucide", "name": "brain", "color": "violet" } },
+    { "repo": "voicelayer", "id": "365e9b37-2d21-494e-8fee-145f5914df22", "name": "VoiceLayer",
+      "icon": { "kind": "lucide", "name": "audio-lines", "color": "emerald" } }
+  ]
+}

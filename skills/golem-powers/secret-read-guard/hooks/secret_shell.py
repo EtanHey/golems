@@ -22,8 +22,9 @@ import stat
 import time
 from collections import defaultdict, deque
 
+import skill_bulk
 from plain_python import plain_python
-from python_division import division_offsets
+from python_division import division_offsets, documentation_text
 from secret_paths import canon as _canon
 from secret_write import Refusal, shown_text
 
@@ -274,6 +275,10 @@ def _js_block_comments(text):
             if j >= n:
                 return None
             prev, i = c, j + 1
+        elif prev in ("{", ";") and text.startswith("return", i) and text[i + 6:i + 7] in (" ", "\t"):
+            # A regex literal can start a return expression. A quote inside
+            # it must not put the lexer into string mode.
+            prev, i = "", i + 6
         elif c == "/" and not (prev.isalnum() or prev in _JS_VALUE_END):
             j, in_class = i + 1, False  # a regex literal
             while j < n and (in_class or text[j] != "/"):
@@ -1118,6 +1123,11 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
     if joined and not path_only:
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
+    if (text == code and getattr(code, "python", None) and "/**" in text
+            and ctx.plain_python.standalone):
+        offset, program = code.python
+        if len(program) <= SCRIPT_CAP and not _names_protected(ctx, program):
+            text = text[:offset] + documentation_text(program) + text[offset + len(program):]
     comments = _js_block_comments(text) if js else None
     for match in PATHLIKE.finditer(text):
         token = match.group(0).rstrip(".,")
@@ -1739,6 +1749,7 @@ def judge(ctx, command, cwds, depth=0):
         # Word splitting follows IFS; once the command names it anywhere
         # (IFS=:, read IFS, export IFS), a split variable's words are unknown.
         ctx.ifs_changed = bool(re.search(r"\bIFS\b", command))
+        skill_bulk.reset(ctx)
     outer_raw, ctx.raw = getattr(ctx, "raw", None), command
     outer_docs, ctx.heredocs = ctx.heredocs, defaultdict(deque)
     try:
@@ -1824,9 +1835,12 @@ def _judge_tokens(ctx, tokens, cwds, depth):
             return reason, cwds
     codes = []
     previous_documents = []
+    if depth == 0 and skill_bulk.compound_output(ctx, tokens):
+        ctx.skill_unsure = True
     for index, (segment, op) in enumerate(pairs):
         documents = []
         piped = op == "|" or (index > 0 and pairs[index - 1][1] == "|")
+        ctx.skill_piped = op in ("|", "|&")
         reason, cwds, inline = _judge_segment(ctx, segment, cwds, depth,
                                               captured_documents=documents, piped=piped)
         if inline:
@@ -2345,6 +2359,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
                             depth == 0 and cmd == "rg" and _PLAIN_RG_SEARCH.fullmatch(ctx.raw)
                             and _plain_search_is_clear(ctx, path)):
                         return REASON_SEARCH.format(path=path), cwds, False
+        skill_bulk.note(ctx, cmd, args, files, lambda word: resolve(ctx, word, cwds), redirects, depth)
         return None, cwds, False
     # Unknown command or interpreter: refuse only a resolved secret operand.
     for word in args:
