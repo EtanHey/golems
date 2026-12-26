@@ -669,6 +669,9 @@ def command_inventory(document):
                     line = " ".join(line.split())
                     if TEST_COMMAND.match(line):
                         commands.append(prefix + line)
+                        if line == "node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json":
+                            manifest = json.loads((ROOT / "scripts/ci/bun-suites.json").read_text())
+                            commands.extend(prefix + " ".join(unit["command"]) for unit in manifest["units"])
             found[key] = commands
     return found
 

@@ -14,16 +14,19 @@ def targets(commands):
         paths = command[len(flags):]
         assert paths
         for path in paths:
-            assert path.startswith("./") and (ROOT / path).exists(), path
-            assert path not in result, path
-            result[path] = flags
+            target = ROOT / path
+            assert path.startswith("./") and target.exists(), path
+            files = sorted(target.rglob("*.test.*")) if target.is_dir() else [target]
+            assert files, path
+            for file in files:
+                assert file.is_file() and file not in result, file
+                result[file] = flags
     return result
 
 
 def test_bun_manifest_coverage():
     inventory = json.loads((ROOT / "scripts/tests/fixtures/ci-split/command-inventory.json").read_text())
-    expected = targets(cmd.split() for cmd in inventory["rows"]["script-tests/bun"])
-    expected["./scripts/tests/install-hooks-policy.test.mjs"] = ["bun", "test"]
+    expected = targets(cmd.split() for cmd in inventory["rows"]["script-tests/bun"][1:])
     manifest = json.loads(MANIFEST.read_text())
     assert manifest["ownHome"] is True
     assert targets(unit["command"] for unit in manifest["units"]) == expected
