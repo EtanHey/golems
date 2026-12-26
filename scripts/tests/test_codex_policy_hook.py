@@ -771,6 +771,25 @@ class ChildIsolation(unittest.TestCase):
             for argv in launched:
                 self.assertEqual(argv[1:4], ["-I", "-B", launcher])
 
+    def test_projected_writes_share_one_isolated_child(self):
+        patch = "*** Begin Patch\n" + "".join(
+            f"*** Add File: note-{i}\n+x\n" for i in range(4)) + "*** End Patch\n"
+        launched = self.launched("human-confirm", payload(patch, "apply_patch"))
+        self.assertEqual(len(launched), 1)
+        self.assertEqual(launched[0][1:4], ["-I", "-B", str(LAUNCHER)])
+        self.assertEqual(launched[0][-1], "--write-batch")
+        with tempfile.TemporaryDirectory() as home:
+            env = {"PATH": os.defpath, "HOME": home}
+            protected = ROOT / "skills/golem-powers/human-confirm-gate/example"
+            denied = patch.replace("note-3", str(protected))
+            single = "*** Begin Patch\n*** Add File: " + str(protected) + "\n+x\n*** End Patch"
+            def decide(body):
+                return json.loads(run("human-confirm", payload(body, "apply_patch"), env=env).stdout)
+            self.assertEqual(decide(patch), {})
+            refusal = decide(single)
+            self.assertIn("approval settings", refusal["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertEqual(decide(denied), refusal)
+
     def test_guardian_batch_self_call_is_isolated(self):
         """apply_patch under git-guardian re-enters the adapter: that child is -I -B too."""
         patch = "*** Begin Patch\n*** Add File: docs.local/allowed.md\n+x\n*** End Patch\n"

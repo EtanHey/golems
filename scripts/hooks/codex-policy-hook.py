@@ -650,6 +650,11 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
+        # A wrapped patch can have a Bash check first, in a different cwd.
+        # Only its projected writes share a process and common metadata.
+        writes = [item for item in items if item["tool_name"] == "Write"]
+        if len(writes) > 1:
+            items = items[:-len(writes)] + [{**writes[0], "tool_input": [w["tool_input"] for w in writes]}]
     if gate == "tmp-block":
         refused = patch_write_denial(items)
         if refused:
@@ -657,6 +662,8 @@ def evaluate():
     for item in items:
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
         data = item
+        if gate == "human-confirm" and item["tool_name"] == "Write" and isinstance(item["tool_input"], list):
+            command.append("--write-batch")
         if gate == "git-guardian" and item["tool_name"] == "apply_patch":
             data = guardian_inputs(item)
             if not data:
