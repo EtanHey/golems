@@ -140,7 +140,32 @@ def firecrawl_config_edit(before):
     return 'conflict', None
 
 
-def managed_config_change(before, after):
+def model_edit(before, target):
+    expected = parse_config(before)
+    if expected is None or not isinstance(target, str) or not re.fullmatch(r'[\w./:-]+', target):
+        return 'unsafe', None
+    if 'model' not in expected:
+        return 'no top-level key', None
+    if expected['model'] == target:
+        return 'ok', None
+    expected['model'] = target
+    pattern = rb'''^[ \t]*(?:model|"model"|'model')[ \t]*=[ \t]*(["'])(?!\1\1)([^\r\n]*?)\1[ \t]*(?:#[^\r\n]*)?\r?$'''
+    for match in re.finditer(pattern, before, re.M):
+        start, end = match.span(2)
+        if parse_config(before[:start] + target.encode() + before[end:]) == expected:
+            return 'drifted', (start, end, target)
+    return 'unsafe', None
+
+
+def managed_config_change(before, after, target=None):
+    if target and (edit := model_edit(before, target)[1]):
+        start, end, value = edit
+        updated = before[:start] + value.encode() + before[end:]
+        if updated == after:
+            return 'default-model'
+        rest = managed_config_change(updated, after)
+        if rest:
+            return 'default-model+' + rest
     scrubbed = env_scrub_result(before)
     if scrubbed == after:
         return 'env-scrub-insertion'
@@ -243,10 +268,13 @@ def remote(mode, head, version, stage):
         return
     state = json.loads((work / 'before.json').read_text())
     before_config = read_bytes_or_missing(config)
+    target = None
     try:
         archive = work / f'golems-{version}.tar.gz'
         verify(work, head, version)
         with tarfile.open(archive) as release:
+            if 'standards/model-roles.json' in release.getnames():
+                target = json.load(release.extractfile('standards/model-roles.json'))['roles']['codex.implement']['model']
             (work / 'install.sh').write_bytes(release.extractfile('scripts/release/install.sh').read())
         result = subprocess.run(['sh', str(work / 'install.sh'), '--from-file', str(archive),
                     '--sums', str(work / 'SHA256SUMS'), '--preserve-releases'], capture_output=True, text=True)
@@ -268,7 +296,7 @@ def remote(mode, head, version, stage):
         if after == state['config']:
             report['config_change'] = 'none'
         elif after_config is not None and digest_bytes(before_config) == state['config']:
-            change = managed_config_change(before_config or b'', after_config)
+            change = managed_config_change(before_config or b'', after_config, target)
             # A new file is admitted only for a verified Firecrawl migration,
             # including the env-scrub insertion when both edits are needed.
             if change and (before_config is not None or 'firecrawl-migration' in change):
@@ -397,6 +425,10 @@ if __name__ == '__main__':
             remote(*sys.argv[2:])
         elif sys.argv[1] == '--check-authorization':
             check_authorization()
+        elif sys.argv[1:] == ['--plan-model-config']:
+            roles = json.loads((Path(__file__).resolve().parents[2] / 'standards/model-roles.json').read_bytes())
+            state, edit = model_edit(sys.stdin.buffer.read(), roles['roles']['codex.implement']['model'])
+            print(json.dumps(dict(state=state, edit=edit)))
         elif sys.argv[1:] == ['--plan-firecrawl-config']:
             state, edit = firecrawl_config_edit(sys.stdin.buffer.read())
             print(json.dumps(dict(state=state, edit=edit)))

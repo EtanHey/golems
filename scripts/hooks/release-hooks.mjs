@@ -119,7 +119,8 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   if (!ctx.codex.registered) settingsDrift++;
   // Missing approvals alone stay report-only on a client; any skipped hook is drift.
   if (!ctx.codex.registered || ctx.codex.trust === 'disabled' || ctx.codex.outdated.length) drift++;
-  if (ctx.codex.envScrub !== 'ok') { drift++; settingsDrift++; }
+  if (ctx.codex.envScrub !== 'ok' || ctx.codex.model === 'drifted') { drift++; settingsDrift++; }
+  console.log(`codex model=${ctx.codex.model}`);
   if (ctx.firecrawl) {
     if (ctx.codex.firecrawl !== 'ok') { drift++; settingsDrift++; }
     console.log(`codex firecrawl=${ctx.codex.firecrawl}`);
@@ -147,6 +148,7 @@ export function runReleaseHooks(o, helpers) {
     console.log('private_gate: skipped (client host)');
     if (o.status) return releaseStatus(ctx, helpers);
     assertCodexConfig(ctx.codex, { checkFirecrawl: false });
+    if (!o.apply) console.log(ctx.codex.model === 'drifted' ? 'codex config.toml: would set model to ' + ctx.codex.modelTarget : 'codex model=' + ctx.codex.model);
     const settings = readSettings(ctx.settingsPath);
     if (!settings.canonical) throw new Error('settings.json is not canonical 2-space JSON; refusing rewrite');
     const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retiredRegistrations(ctx, settings.json.hooks)), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';

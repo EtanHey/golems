@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSyn
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { planCodexHooks, applyCodexHooks, codexStatus, codexCommand, codexHookHash } from "../hooks/codex-hooks-install.mjs";
+import { planCodexHooks, applyCodexHooks, codexStatus, codexCommand, codexHookHash, logCodexPlan } from "../hooks/codex-hooks-install.mjs";
 import { checkReleaseHooks } from "../hooks/release-self-check.mjs";
 
 const scratchRoot = path.resolve(import.meta.dir, "../../docs.local/codex-hooks-port");
@@ -18,11 +18,51 @@ function fixture() {
   writeFileSync(path.join(live, "scripts/hooks/codex-gate.sh"), readFileSync(path.resolve(import.meta.dir, "../hooks/codex-gate.sh")));
   const entries = ["tmp-block", "git-guardian"].map(gate => ({ gate, source: "scripts/hooks/codex-policy-hook.py", matcher: "^(Bash|apply_patch)$", timeout: 10 }));
   const manifest = { codex_hosts: { mbp: entries, m1: entries } };
-  writeFileSync(path.join(codexHome, "config.toml"), '# keep this comment\nmodel = "my-model"\n');
+  writeFileSync(path.join(codexHome, "config.toml"), '# keep this comment\nmodel = "' + target + '"\n');
   return { root, codexHome, live, manifest, host: "mbp" };
 }
 
 const repo = path.resolve(import.meta.dir, "../..");
+const target = JSON.parse(readFileSync(path.join(repo, "standards/model-roles.json"))).roles["codex.implement"].model;
+const scrub = "shell_environment_policy.ignore_default_excludes = false\r\n";
+
+test("default model preserves approvals and profile bytes", () => {
+  const f = fixture(), at = path.join(f.codexHome, "config.toml");
+  const before = scrub + 'notes = """é\r\nmodel = "old"\r\n"""\r\n  model \t= \'stale\' # keep\r\n'
+    + 'model_reasoning_effort = "low"\r\n[profiles.other]\r\nmodel = "other"\r\n'
+    + '[hooks.state."fixture"]\r\nenabled = true # keep\r\ntrusted_hash = "unchanged"';
+  writeFileSync(at, before);
+  const plan = planCodexHooks(f), lines = [], log = console.log;
+  try { console.log = line => lines.push(line); logCodexPlan(plan); codexStatus(plan); }
+  finally { console.log = log; }
+  expect(lines.join("\n")).toContain("would set");
+  expect(lines.join("\n")).toContain("model=drifted");
+  expect(readFileSync(at, "utf8")).toBe(before);
+  applyCodexHooks(plan);
+  expect(readFileSync(at, "utf8")).toBe(before.replace("stale", target));
+  const next = planCodexHooks(f), inode = statSync(at).ino;
+  expect(next.model).toBe("ok");
+  expect(next.configNext).toBe(before.replace("stale", target));
+  applyCodexHooks(next);
+  expect(statSync(at).ino).toBe(inode);
+});
+
+test("default model skips absent and unsafe keys", () => {
+  const f = fixture(), at = path.join(f.codexHome, "config.toml");
+  const absent = planCodexHooks({ ...f, codexHome: path.join(f.root, "absent") });
+  expect(absent.model).toBe("no file");
+  expect(absent.configNext).not.toContain("model");
+  for (const extra of ["", '[profiles.other]\nmodel = "other"', "model = 42"]) {
+    writeFileSync(at, scrub + extra);
+    const plan = planCodexHooks(f);
+    expect(plan.configNext).toBe(scrub + extra);
+    expect(plan.model).toBe(extra === "model = 42" ? "unsafe" : "no top-level key");
+  }
+  writeFileSync(at, Buffer.from([255]));
+  expect(() => planCodexHooks(f)).toThrow("UTF-8");
+  expect(readFileSync(at)).toEqual(Buffer.from([255]));
+});
+
 test("Firecrawl migrates the M1 firecrawl table with an absolute command", () => {
   const f = { ...fixture(), firecrawl: true };
   const config = path.join(f.codexHome, "config.toml");
