@@ -17,7 +17,7 @@ setup() {
   export CODEX_HOME="$HOME/.codex"
   unset GOLEMS_WORKTREE_GC_PIN_ROOT GOLEMS_WORKTREE_GC_REEXEC
   mkdir -p "$HOME"
-  export NOTICE_INBOX="$TEST_ROOT/inbox" WORKTREE_GC_NOTICE_DIR="$TEST_ROOT/notices"
+  export NOTICE_INBOX="$TEST_ROOT/notice-inbox" WORKTREE_GC_NOTICE_DIR="$TEST_ROOT/notices"
   mkdir -p "$HOME/.config/golems"
   : > "$NOTICE_INBOX"
   printf '{"inbox":"%s","leads":{"sample":"@sample"},"default":"@fallback"}\n' "$NOTICE_INBOX" > "$HOME/.config/golems/worktree-gc-notify.json"
