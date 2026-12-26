@@ -2,7 +2,10 @@
 # Keep the chosen interpreter isolated; Codex needs stderr with exit 2.
 gate=$1
 python=$2
-adapter=${0%/*}/$3
+# A release can switch while the interpreter is starting. Resolve the
+# directory in a subshell so the caller's working directory stays intact.
+hooks=$(CDPATH='' cd -P "${0%/*}" 2>/dev/null && pwd -P)
+adapter=$hooks/$3
 shift 3
 
 # Keep diagnostics independent of both the pinned Python and the release.
@@ -39,8 +42,12 @@ record_failure() {
 
 started=$(/bin/date +%s)
 {
-  output=$("$python" -I -B "$adapter" "$gate" "$@")
-  code=$?
+  if [ -n "$hooks" ]; then
+    output=$("$python" -I -B "$adapter" "$gate" "$@")
+    code=$?
+  else
+    code=127
+  fi
 } 2>/dev/null
 case "$code" in
   0)
