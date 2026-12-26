@@ -697,6 +697,18 @@ run_indexed_rule() {
 }
 
 : > "$violations_file"
+# Only a lane supplies this Bash array. A standalone invocation always scans
+# the complete index. The manifest check above and verdict below use it too.
+if [[ -n ${history_input[1]:-} ]]; then
+  full_index=$GIT_INDEX_FILE
+  cache="$script_dir/ci/boundary-history-cache.py"
+  git -C "$repo_root" ls-files --stage -z > "${history_input[0]}.entries" || exit 125
+  python3 "$cache" prepare "${history_input[2]}" "${history_input[3]}" "${history_input[0]}" "$scratch_dir" || exit 125
+  if [[ -f $scratch_dir/delta ]]; then
+    export GIT_INDEX_FILE="$scratch_dir/delta.index"
+    git -C "$repo_root" update-index -z --index-info < "$scratch_dir/delta" || exit 125
+  fi
+fi
 : > "$symlink_paths"
 while IFS= read -r -d '' index_entry; do
   file_mode=${index_entry%% *}
@@ -739,6 +751,12 @@ while IFS=$'\t' read -r class_name indexed_rule; do
   run_indexed_rule "$class_name" "$indexed_rule"
 done < "$indexed_rules_file"
 
+if [[ -n ${history_input[1]:-} ]]; then
+  export GIT_INDEX_FILE="$full_index"
+  cp "$violations_file" "${history_input[0]}.raw" || exit 125
+  python3 "$cache" seal "${history_input[0]}" "${history_input[1]}" || exit 125
+fi
+
 if [[ $history_mode == ratchet ]]; then
   [[ -n $history_base ]] || fail_config "ratchet history mode requires PUBLISH_BOUNDARY_HISTORY_BASE"
   shallow_repository=$(git -C "$repo_root" rev-parse --is-shallow-repository 2>/dev/null) \
@@ -762,11 +780,12 @@ if [[ $history_mode == ratchet ]]; then
   history_count=$(wc -l < "$history_commits" | tr -d ' ')
   lanes=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
   [[ $lanes =~ ^[1-9][0-9]*$ ]] || lanes=1
-  if (( lanes > 4 )); then lanes=4; fi
+  if (( lanes > 2 )); then lanes=2; fi
   if (( lanes > history_count )); then lanes=$history_count; fi
 
   scan_history_lane() {
     local lane=$1 ordinal=0 history_commit prefix result
+    local previous='' previous_commit=''
     set +m
     while IFS= read -r history_commit; do
       ordinal=$((ordinal + 1))
@@ -778,8 +797,18 @@ if [[ $history_mode == ratchet ]]; then
       GIT_INDEX_FILE="$prefix.index" \
         PUBLISH_BOUNDARY_HISTORY_MODE=current-tree \
         PUBLISH_BOUNDARY_BASELINE_MANIFEST="$baseline_manifest" \
-        "$0" >"$prefix.output" 2>&1 || result=$?
+        bash -c 'history_input=("$@"); source "$0"' "$0" "$prefix" "$history_commit" "$previous" "$previous_commit" >"$prefix.output" 2>&1 || result=$?
+      (( result != 125 )) || fail_config "history carry failed for $history_commit"
       (( result < 128 )) || fail_config "history scan interrupted for $history_commit"
+      if [[ -n $previous ]]; then
+        rm -f -- "$previous.entries" "$previous.rules" "$previous.raw" "$previous.seal"
+      fi
+      previous=''
+      if (( result <= 1 )); then
+        [[ -s $prefix.seal ]] || fail_config "missing history carry for $history_commit"
+        previous=$prefix
+        previous_commit=$history_commit
+      fi
       rm -f -- "$prefix.index"
       if (( result != 0 )); then result=1; fi
       printf '%s\n' "$result" >> "$prefix.result"
@@ -800,11 +829,11 @@ if [[ $history_mode == ratchet ]]; then
     scan_history_lane "$lane" &
     history_pids="$history_pids $!"
   done
+  set +m
   history_failed=no
   for pid in $history_pids; do
     wait "$pid" || history_failed=yes
   done
-  set +m
   trap - INT TERM HUP
   [[ $history_failed == no ]] || fail_config "history lane failed"
 

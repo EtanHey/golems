@@ -65,7 +65,7 @@ check_history_lanes() {
   }
   history_case 8 gate "$base"
   if [[ $rc == 1 && -f $bin/overlap ]] &&
-    grep -Eq '^history scan: commits=5 lanes=4 elapsed=[0-9]+s$' "$log" &&
+    grep -Eq '^history scan: commits=5 lanes=2 elapsed=[0-9]+s$' "$log" &&
     [[ $(grep '^commit ' "$log") == "$(printf 'commit %s:\n' "$first" "$last")" ]] &&
     grep -Fq "[history-ratchet] $first" "$log" && grep -Fq "[history-ratchet] $last" "$log"; then
     record_pass "overlapping scans report both transient violations in order"
