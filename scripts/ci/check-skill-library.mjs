@@ -179,9 +179,7 @@ function failSecretValue(skillName, location, reason, expected) {
   );
 }
 
-function descriptionFromFrontmatter(skillMdPath) {
-  const text = readFileSync(skillMdPath, "utf8");
-  const lines = text.split(/\r?\n/);
+function descriptionFromFrontmatter(lines) {
   if (lines[0] !== "---") return null;
 
   for (let i = 1; i < lines.length; i += 1) {
@@ -207,9 +205,7 @@ function descriptionFromFrontmatter(skillMdPath) {
   return null;
 }
 
-function requiresFromFrontmatter(skillMdPath) {
-  const text = readFileSync(skillMdPath, "utf8");
-  const lines = text.split(/\r?\n/);
+function requiresFromFrontmatter(lines) {
   if (lines[0] !== "---") return null;
 
   for (let i = 1; i < lines.length; i += 1) {
@@ -269,8 +265,9 @@ let maxSeen = { name: "", chars: 0 };
 
 for (const { name, dir } of skillEntries) {
   const skillMd = join(dir, "SKILL.md");
-  const description = descriptionFromFrontmatter(skillMd);
-  const requires = requiresFromFrontmatter(skillMd);
+  const lines = readFileSync(skillMd, "utf8").split(/\r?\n/);
+  const description = descriptionFromFrontmatter(lines);
+  const requires = requiresFromFrontmatter(lines);
 
   if (!description) {
     fail(`ERROR ${name}: missing frontmatter description`);
