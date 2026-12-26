@@ -9,7 +9,7 @@ setup() {
     PORTABLE_STAT_DIALECT=bsd
     sleep() { tick=$((tick + 1)); }
     date() { echo "$tick"; }
-    kill() { [ "$1" = -0 ] && [ "$tick" -lt "$limit" ]; }
+    kill() { [ "$1" = -0 ] || return 1; [ "$tick" -lt "$limit" ]; }
     stalker_terminate_process_tree() { echo "$tick" > "$video.stopped"; }
     log="$video.log"
 }
