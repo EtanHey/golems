@@ -97,9 +97,13 @@ export function generateCoachingSection(data: DailyData): string {
       `> - Afternoon sun: ${protocol.huberman.afternoonLight.minMinutes}min at ${protocol.huberman.afternoonLight.idealTime}`,
     );
     lines.push(`> - Hard coding stop: ${protocol.sleep.hardCodingStop}`);
-    lines.push(
-      `> - Supplements: ${protocol.huberman.supplements.preSleep.map((s) => `${s.name} ${s.dose}`).join(", ")} — ${protocol.huberman.supplements.preSleep[0]?.minutesBeforeBed}min before bed`,
-    );
+    const { preSleep } = protocol.huberman.supplements;
+    if (preSleep.length > 0) {
+      const reminders = preSleep.map(
+        (s) => `${s.name} ${s.dose} — ${s.minutesBeforeBed}min before bed`,
+      );
+      lines.push(`> - Supplements: ${reminders.join(", ")}`);
+    }
   }
 
   return lines.join("\n");

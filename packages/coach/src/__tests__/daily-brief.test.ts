@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { migrateProtocol } from "../protocol";
 import {
   generateScheduleSection,
   generateCoachingSection,
@@ -156,6 +157,24 @@ describe("generateScheduleSection", () => {
 // --- Coaching Section Tests ---
 
 describe("generateCoachingSection", () => {
+  test("omits supplements for the starter protocol", () => {
+    const data = makeDailyData({ protocol: migrateProtocol({}) });
+    const result = generateCoachingSection(data);
+    expect(result).not.toContain("Supplements:");
+    expect(result).not.toContain("undefined");
+  });
+
+  test("shows each supplement at its own lead time", () => {
+    const protocol = migrateProtocol({});
+    protocol.huberman.supplements.preSleep = [
+      { name: "First", dose: "one", minutesBeforeBed: 60 },
+      { name: "Second", dose: "two", minutesBeforeBed: 15 },
+    ];
+    const result = generateCoachingSection(makeDailyData({ protocol }));
+    expect(result).toContain("First one — 60min before bed");
+    expect(result).toContain("Second two — 15min before bed");
+  });
+
   test("shows fallback when no coaching", () => {
     const data = makeDailyData();
     const result = generateCoachingSection(data);
