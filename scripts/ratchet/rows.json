@@ -355,6 +355,33 @@
       "command": "python3 scripts/ratchet/measure-code.py --lines skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py"
     },
     {
+      "id": "size-skill-agent-routing",
+      "metric": "skills/golem-powers/agent-routing/SKILL.md bytes; over: shorten it or move text to references/",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 84666,
+      "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/agent-routing/SKILL.md"
+    },
+    {
+      "id": "size-skill-large-plan",
+      "metric": "skills/golem-powers/large-plan/SKILL.md bytes; over: shorten it or move text to references/",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 35493,
+      "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/large-plan/SKILL.md"
+    },
+    {
+      "id": "size-skill-pr-loop",
+      "metric": "skills/golem-powers/pr-loop/SKILL.md bytes; over: shorten it or move text to references/",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 36495,
+      "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/pr-loop/SKILL.md"
+    },
+    {
       "id": "live-tier-freshness",
       "metric": "latest guarded master merge has an exact-head all-PASS lead live-tier receipt",
       "kind": "unit",
@@ -464,6 +491,18 @@
       "fix_sha": "d70e36dedc49c759405348d0802711cdecb2905c",
       "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_secret_repo_writes.py",
       "timeout_s": 120
+    },
+    {
+      "id": "secret-read-temp-home",
+      "metric": "Source hook allows an unused temporary home path and refuses directory listings, reads and unknown uses",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "32cda78e974174a27bbfeeeae29368f64aeda8a9",
+      "fix_sha": "032c7f4de5a3039fec142864b2045133a08c3d88",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py -k \"test_temporary_home_path or test_executed_reads_stay_refused\"",
+      "timeout_s": 60
     },
     {
       "id": "owner-catalog-skill-links",

@@ -6,7 +6,9 @@ Use `heavy-run --lane my-proof -- bun test`, `heavy-run -- bun run check`, or
 
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
-until `--max-wait` expires on M1 (3900 seconds by default).
+until `--max-wait` expires on M1.
+
+Run cheap checks such as the publication check and lint before joining the queue.
 
 The watchdog takes exactly one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
 M4 tries `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Each host has one FIFO
@@ -14,13 +16,12 @@ queue for all its lane slots. The oldest waiter can take any available slot,
 and a returning caller joins at the tail. Before each slot
 sweep on M4 it runs `~/.local/bin/m4-heavy-gate --quiet` if present; only exit 0
 admits. Missing gates are recorded in the heavy log and stderr; admission relies on the slot alone.
-`--max-wait` (default 3900 seconds: one holder's whole 3600-second run budget plus its kill grace) bounds admission; expiry refuses execution (75).
-
-The defaults are sized for the M1, the slowest Mac and the one where performance is measured: a full VoiceLayer
-suite there runs XCTest (~1,357 s) plus ~239 s before its bun suites. A repo may still set its own run budget
-(`--timeout-seconds` / `GOLEMS_HEAVY_TIMEOUT_SECONDS`), but the job waiting behind it usually belongs to another
-repo, so the wait default must already outlast one holder's default budget. It covers one holder ahead, not a
-queue: a waiter queued behind another waiter on a busy slot can still time out (75). Keep `--max-wait` above the budget.
+The default wait is 3900 seconds plus the time until a slot opens for you if every job ahead
+uses its full run limit and stop grace, up to a total wait of four hours (14400 seconds).
+Older jobs count as 3600 seconds plus 10 seconds to stop. A default wait over two hours
+triggers a warning when you join because agent background commands end after two hours.
+An explicit `--max-wait` or `GOLEMS_HEAVY_MAX_WAIT_SECONDS` wins. A short wait prints a warning
+and keeps your place until expiry (75). The estimate cannot predict how long a gate will stay closed.
 
 The ordinary `heavy-suite.py` flock wrapper also refuses slot/load expiry,
 unavailable load or lock setup, invalid load/poll/wait or memory settings, and `FORCE=1`
@@ -28,8 +29,7 @@ with exit 75 before `SUITE START`. Nested ordinary wrappers reuse an outer
 admission only when its active run receipt, native PID/birth ancestry and live
 slot ownership agree. An inherited `HELD` marker alone is refused. Missing or
 unreadable outer records prevent nested reuse; they do not abort the outer job.
-Admission still uses the existing load threshold and 3900-second wait budget;
-waiting does not terminate the queued push or another holder.
+It warns when the load threshold is below all three current load averages.
 
 The runtime watchdog sums Darwin physical footprint (per-PID RSS fallback) or Linux RSS every two seconds and
 stops the whole job on limit. A process of the job that moved to a group of its own counts toward the limit
@@ -37,7 +37,7 @@ and is stopped too, after a check that it is still the same process; it produces
 `ALARM escapee outside the job group` log and exit 126. Group memory limits exit 125.
 Unobserved escapees can evade measurement. RSS fallback may undercount compressed/swapped memory.
 Each acquired slot immediately receives `owner` with `lane`, `worker`, ISO UTC
-`start`, `pid`, `token`, `cmd` and the native process birth token `pid_start`
+`start`, `pid`, `token`, `cmd`, `pid_start` (native process birth token) and `run_seconds` (including grace)
 as separate `key=value` lines.
 Set `GOLEMS_HEAVY_WORKER` for a named worker (default `heavy-run:<pid>`).
 The wrapper releases its own slot after command exit or catchable signal

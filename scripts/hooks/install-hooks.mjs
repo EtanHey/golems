@@ -37,7 +37,7 @@ import { machineHost } from "./machine-host.mjs";
 import { REPAIR_REASON, failClosedCommand, permissionGuardCommand } from "./command-guards.mjs";
 import { planCheckoutCodex, applyCodexHooks, assertCodexConfig, codexStatus, logCodexPlan, CODEX_TRUST_HINT } from "./codex-hooks-install.mjs";
 import { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonProblem, resolveHookPython,
-  resolveHookNode, recordHookNode } from "./hook-interpreters.mjs";
+  resolveCheckoutNode, recordHookNode } from "./hook-interpreters.mjs";
 export { MIN_HOOK_PYTHON, HOOK_PYTHON_CANDIDATES, pathPython, pythonVersion, resolveHookPython } from "./hook-interpreters.mjs";
 
 // Hooks deleted by E1 (hooks-audit.md, 2026-09-24). Matched as substrings of the
@@ -140,7 +140,7 @@ function context(o, sha) {
   const hooksDir = path.join(homedir(), ".claude", "hooks");
   const live = path.join(o.repo, ".worktrees", "hooks-live");
   const settingsPath = path.join(homedir(), ".claude", "settings.json");
-  const hookNode = resolveHookNode(entries, hooksDir, settingsPath, o.status, o.node);
+  const { hookNode, cloneRoot } = resolveCheckoutNode(entries, hooksDir, settingsPath, o);
   if (hookNode?.problem && !o.status) die(`hook-node BAD: ${hookNode.problem}; refusing installation; repair with --node <path> (absolute executable Node)`);
   const node = hookNode?.path ?? "";
   // --python overrides the candidates for this run; it is validated the same way.
@@ -163,7 +163,7 @@ function context(o, sha) {
   // anchor pin carries an owner fingerprint at the selected sha, as on Claude.
   const codexRefused = (manifest.codex_hosts?.[o.host] ?? []).filter((e) => e.requiresPin && !pinReady(o, sha, e)).map((e) => e.gate);
   const codexContext = planCheckoutCodex(manifest, o.host, { live, hookPython, refused: codexRefused });
-  return { ...codexContext, fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, entries, golems, wrapped, hooksDir, live, hookPython, hookNode, settingsPath, driftPaths: hookDriftPaths(manifest) };
+  return { ...codexContext, fleetJobs: manifest.fleet_hosts?.includes(o.host) === true, entries, golems, wrapped, hooksDir, live, hookPython, hookNode, settingsPath, cloneRoot, driftPaths: hookDriftPaths(manifest) };
 }
 
 export function readSettings(settingsPath) {
@@ -547,14 +547,14 @@ function purgeBytecode(live, dirs = []) {
 // Clone expectations come from the selected live pin, never the invoking
 // checkout or origin/master. Empty clone sets need no boundary module.
 async function syncBoundaryClones(ctx, apply = false) {
-  const root = path.join(homedir(), 'Gits');
-  const hasClones = existsSync(root) && readdirSync(root).some(name => existsSync(path.join(root, name, '.git')));
-  if (!hasClones) {
+  if (!ctx.cloneRoot) {
     console.log('boundary-prepush-drift=0 clones=0');
     return 0;
   }
+  // Never let syncClones default to the caller or trust a path from a clone.
+  if (!ctx.hookNode?.executable) throw new Error('invalid hook Node pin');
   const boundary = await import(pathToFileURL(path.join(ctx.live, 'scripts/ci/boundary-clones.mjs')).href);
-  return boundary.syncClones({ root, apply });
+  return boundary.syncClones({ root: ctx.cloneRoot, apply, node: ctx.hookNode.executable });
 }
 
 async function install(o) {
