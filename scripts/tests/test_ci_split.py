@@ -413,6 +413,21 @@ def test_offline_suites_join_and_report_each_exit(tmp_path, failure):
         assert f"{name} exited {rc}\n{name} output" in result.stdout
 
 
+def test_offline_suites_show_logs_on_interrupt(tmp_path):
+    steps = workflow()["jobs"]["script-tests"]["steps"]
+    step, = [s for s in steps if s.get("name", "").startswith("M1 sync offline")]
+    fake = r'''
+    python() { echo "$*"; }
+    python3.9() { echo "legacy"; }
+    wait() { builtin wait; unset -f wait; kill -TERM "$$"; }
+    '''
+    result = subprocess.run(["bash", "-ec", fake + step["run"]], text=True, capture_output=True,
+                            env=small_env(RUNNER_TEMP=str(tmp_path)))
+    assert result.returncode != 0
+    for output in ("test_m1_sync.py", "test_m1_receipt_real_writer.py", "legacy"):
+        assert output in result.stdout
+
+
 def test_required_check_names_are_closing_jobs_over_all_parts():
     jobs = workflow()["jobs"]
     by_name = {job.get("name"): (ident, job) for ident, job in jobs.items()}
