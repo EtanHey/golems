@@ -763,7 +763,7 @@ def run(home, folder, dry_run, lock):
         log('inbox line: ' + text.strip())
         if routed(settings):
             pending = [*pending, text][-KEEP_PENDING:]
-        if after < alarm:
+        if after < alarm and 'config' not in steps.failed:
             state['alarm'] = {'time': now, 'free': after}
     state['pending'] = pending
     steps.run('state', save, state_file, state)

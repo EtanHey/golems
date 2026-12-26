@@ -644,6 +644,17 @@ class DiskKeeperTests(unittest.TestCase):
         self.keep()
         self.assertEqual(len(self.posts()), 1)
 
+    def test_an_alarm_stays_due_after_a_config_error(self):
+        self.free(20)
+        (self.home / '.golems/ratchet/relay.json').write_text('{')
+        self.assertIn('step failed: config', self.keep(code=1))
+        self.assertEqual(self.posts(), [])
+        self.config()
+        self.keep()
+        self.assertIn('BELOW THE ALARM LINE', self.posts()[0])
+        self.keep()
+        self.assertEqual(len(self.posts()), 1)
+
     def test_no_config_logs_only(self):
         (self.home / '.golems/ratchet/relay.json').unlink()
         self.free(20)
