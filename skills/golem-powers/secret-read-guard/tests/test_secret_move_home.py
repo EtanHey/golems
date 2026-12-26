@@ -66,6 +66,21 @@ def test_repair(world, form):
             check(world, read)
 
 
+@pytest.mark.parametrize("separator", ["\u00a0", "\f", "\v", "\x1c", "\x85", "\u2028", "\u2029"])
+@pytest.mark.parametrize("position", ["operands", "option"])
+def test_non_shell_whitespace(world, separator, position):
+    _, repo, folder, _ = world
+    after_option = separator if position == "option" else " "
+    between = separator if position == "operands" else " "
+    check(world, f"mv -n{after_option}{repo}/a.env{between}{folder}")
+
+
+@pytest.mark.parametrize("separator", ["\t", "   "])
+def test_plain_separators(world, separator):
+    _, repo, folder, _ = world
+    check(world, separator.join(["mv", "-n", str(repo / "a.env"), str(folder)]), allow=True)
+
+
 @pytest.mark.parametrize("command", [
     "mv {a} {d}", "mv -f {a} {d}", "mv -nv {a} {d}", "mv -n -n {a} {d}",
     "mv -n {a} {d} && true", "mv -n {a} {d}; true", "mv -n {a} {d} | cat",

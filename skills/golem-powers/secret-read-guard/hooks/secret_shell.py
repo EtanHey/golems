@@ -3598,7 +3598,9 @@ def _move_home(ctx, args):
     """Recognize only literal operands of a single top-level mv -n."""
     if len(args) < 3 or args[0] != "-n":
         return False
-    if "\n" in ctx.raw or "\r" in ctx.raw or ctx.raw.split() != ["mv", *args]:
+    if any(ch.isspace() and ch not in " \t" for ch in ctx.raw):
+        return False
+    if ctx.raw.split() != ["mv", *args]:
         return False
     paths = []
     for word in args[1:]:
