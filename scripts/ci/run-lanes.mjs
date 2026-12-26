@@ -13,9 +13,11 @@ export function checkManifest({ units, timeoutSeconds, ownHome }) {
       !Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds * 1000 > 2147483647)
     throw new Error('Invalid units, ownHome or timeoutSeconds');
   const names = new Set();
-  for (const { name, command, seconds, alone } of units) {
+  for (const { name, command, seconds, quiet, alone } of units) {
     if (!oneLine(name) || names.has(name)) throw new Error('Invalid or duplicate name: ' + name);
     names.add(name);
+    if (quiet !== undefined && alone !== undefined) throw new Error('Conflicting isolation: ' + name);
+    if (quiet !== undefined && !oneLine(quiet)) throw new Error('Expected one-line reason: ' + name);
     if (alone !== undefined && !oneLine(alone)) throw new Error('Expected one-line reason: ' + name);
     if (!Number.isFinite(seconds) || seconds < 0 || !Array.isArray(command) ||
         !command[0] || !command.every(arg => typeof arg === 'string'))
@@ -124,8 +126,10 @@ export async function runLanes(manifest, requested = []) {
     console.log(`checks: units=${units.length} lanes=${lanes} sum=${seconds(sum)}s elapsed=${seconds(performance.now() - start)}s`);
   }
   process.once('beforeExit', report);
-  const pool = units.filter(u => !u.alone);
+  const pool = units.filter(u => !u.alone && !u.quiet);
   await Promise.all(Array.from({ length: lanes }, () => worker(pool)));
+  const quiet = units.filter(u => u.quiet);
+  await Promise.all(Array.from({ length: Math.min(2, lanes) }, () => worker(quiet)));
   await worker(units.filter(u => u.alone));
   process.off('beforeExit', report);
   for (const signal of signals) process.off(signal, stop);

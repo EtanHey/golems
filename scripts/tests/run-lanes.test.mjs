@@ -67,6 +67,45 @@ test('longest units meet at a barrier, output stays whole and exclusive work run
   assert.match(r.stdout.trim(), new RegExp('checks: units=' + units.length + ' lanes=' + lanes + ' sum=[0-9]+s elapsed=[0-9]+s$'));
 });
 
+test('quiet units overlap in pairs between the pool and exclusive work', () => {
+  const meet = `
+    cd "$DIR" || exit 1
+    touch "$0"
+    until test -f first && test -f second; do sleep 0.05; done
+  `;
+  const quiet = 'short deadline';
+  const r = run([
+    { ...unit('exclusive', 'true'), alone: 'shared', seconds: 10 },
+    { ...unit('short', 'true'), quiet, seconds: 3 },
+    { ...unit('second', meet), quiet, seconds: 4 },
+    { ...unit('first', meet), quiet, seconds: 5 },
+    unit('pool', 'true'),
+  ], [], `
+    import os from 'node:os';
+    import cp from 'node:child_process';
+    import { appendFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    os.availableParallelism = () => 4;
+    // Observe actual spawn/close order, including children scheduled before
+    // the OS gives them time to execute their first instruction.
+    const spawn = cp.spawn;
+    cp.spawn = (...args) => {
+      const child = spawn(...args);
+      const record = sign => appendFileSync(process.env.DIR + '/events', sign + args[1].at(-1) + ' ');
+      record('+');
+      child.on('close', () => record('-'));
+      return child;
+    };
+    syncBuiltinESMExports();
+  `);
+  assert.equal(r.status, 0, r.stderr);
+  const events = readFileSync(join(r.dir, 'events'), 'utf8').trim().split(' ');
+  assert.deepEqual(events.slice(0, 4), ['+pool', '-pool', '+first', '+second']);
+  assert.deepEqual(events.slice(-2), ['+exclusive', '-exclusive']);
+  assert.ok(events.indexOf('+short') > 4);
+  assert.equal(events.length, 10);
+});
+
 test('all failures reach the summary including a hanging process group', () => {
   const r = run([unit('bad', 'exit 7'), unit('dead', 'kill -TERM $$'),
     { ...unit('missing', ''), command: ['no-such-lane-executable'] },
@@ -107,6 +146,8 @@ test('check validates metadata and file references without executing', () => {
   const good = unit('good', 'exit 9');
   assert.equal(run([good], ['--check']).status, 0);
   for (const extra of [good, { ...good, name: 'x', alone: 'a\nb' },
+    { ...good, name: 'x', quiet: 'a\nb' },
+    { ...good, name: 'x', quiet: 'deadline', alone: 'shared' },
     { ...good, name: 'x', command: ['node', 'missing.test.mjs'] }])
     assert.equal(run([good, extra], ['--check']).status, 1);
 });
