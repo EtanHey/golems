@@ -48,9 +48,16 @@ def load_cases() -> list[tuple[str, Path, dict]]:
     return cases
 
 
+def child_env(**extra: str) -> dict[str, str]:
+    """A small explicit environment for the hook, never the whole parent one."""
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", ""), "T3CODE_THREAD_ID": ""}
+    env.update(extra)
+    return env
+
+
 def run_hook(fixture: dict) -> tuple[bool, str]:
     payload = fixture["payload"]
-    env = dict(os.environ, T3CODE_THREAD_ID="")
+    env = child_env()
     cwd = None
     if "context" in fixture:
         temporary_home = tempfile.TemporaryDirectory(prefix="modelpin-t3-")
@@ -109,7 +116,7 @@ def run_hook(fixture: dict) -> tuple[bool, str]:
         for bad in (" never ", " don't ", " do not "):
             if bad in f" {lowered} ":
                 return False, f"reason uses negative framing {bad.strip()!r}: {reason!r}"
-        if ("model:'sonnet'" not in reason or "model:'opus'" not in reason) and violation == "MODELPIN_AGENT_UNPINNED":
+        if '"model": "<model>"' not in reason and violation == "MODELPIN_AGENT_UNPINNED":
             return False, f"reason missing pin fix: {reason!r}"
         return True, "block"
     if expect == "ADVISORY":
@@ -130,6 +137,7 @@ def verify_fail_open() -> tuple[bool, str]:
         proc = subprocess.run(
             [NODE, str(HOOK)],
             input="{not json",
+            env=child_env(),
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -171,6 +179,7 @@ def verify_transcript_path_tail() -> tuple[bool, str]:
                     "tool_input": {"prompt": "missing model"},
                 }
             ),
+            env=child_env(),
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -198,7 +207,7 @@ def verify_transcript_path_tail() -> tuple[bool, str]:
 
 def verify_dispatch_check() -> tuple[bool, str]:
     """The dispatch check's core verdicts; dispatch-check.test.mjs has the full table."""
-    codex = {"providerInstanceId": "codex-worker", "options": {"serviceTier": "default"}}
+    codex = {"providerInstanceId": "codex-worker", "model": "gpt-6.3-astra", "options": {"serviceTier": "default", "reasoningEffort": "medium"}}
     claude = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "medium"}}
     missing = "Read and follow /nonexistent-dispatch-check/brief.md. "
     cases = (
@@ -215,7 +224,7 @@ def verify_dispatch_check() -> tuple[bool, str]:
             "title": "skillcreator-w93", "task": task + "Report to /collab.md.", "target": target}}
         try:
             proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
-                                  env=dict(os.environ, T3CODE_THREAD_ID=""), timeout=TIMEOUT_SECONDS, check=False)
+                                  env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
             parsed = json.loads(proc.stdout)
         except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
             return False, f"{name}: {exc}"
@@ -223,6 +232,185 @@ def verify_dispatch_check() -> tuple[bool, str]:
             return False, f"{name}: expected allow {{}}, got {parsed!r}"
         if refusal and (parsed.get("decision") != "block" or refusal not in parsed.get("reason", "")):
             return False, f"{name}: expected a refusal naming {refusal!r}, got {parsed!r}"
+    return True, f"{len(cases)} cases"
+
+
+# Seats whose model the transcript shows, plus one whose model cannot be read.
+SEATS = {
+    "opus seat": [{"type": "assistant", "message": {"model": "claude-opus-5-5"}}],
+    "sonnet seat": [{"type": "assistant", "message": {"model": "claude-sonnet-5-5"}}],
+    "fable seat": [{"type": "assistant", "message": {"model": "claude-fable-5-2"}}],
+    "unreadable seat": None,
+}
+FABLE_SEAT = {"transcript": SEATS["fable seat"]}
+MISSING_TRANSCRIPT = {"transcript_path": "/nonexistent-model-pin-gate/transcript.jsonl"}
+# Valid JSONL whose newest event has a role that cannot be turned into text.
+UNDECODABLE_EVENT = {"role": {"toString": "unreadable"}}
+REPORT = "Report to /collab.md, not to the lead thread."
+CLAUDE_TARGET = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "medium"}}
+CODEX_TARGET = {"providerInstanceId": "codex-worker", "model": "gpt-6.3-astra",
+                "options": {"reasoningEffort": "medium", "serviceTier": "default"}}
+
+
+def without(target: dict, field: str) -> dict:
+    out = json.loads(json.dumps(target))
+    if field == "effort":
+        out["options"] = {k: v for k, v in out["options"].items() if k not in ("effort", "reasoningEffort")}
+    else:
+        out.pop(field, None)
+    return out
+
+
+def spawn(tool: str, target) -> tuple[str, dict]:
+    """The same pin in each tool's own field."""
+    if tool == "Agent":
+        model = target.get("model") if isinstance(target, dict) else None
+        return "Agent", {"prompt": "survey the repo", **({"model": model} if model else {})}
+    if tool == "delegate_task":
+        return "mcp__t3-code__delegate_task", {"title": "skills-w1 build", "task": f"Count files. {REPORT}", "target": target}
+    if tool == "t3_thread_launch":
+        sel = target if not isinstance(target, dict) else {
+            k2: target[k1] for k1, k2 in (("providerInstanceId", "instanceId"), ("model", "model"), ("options", "options")) if k1 in target}
+        return "mcp__t3_code__t3_thread_launch", {"title": "skills-w1 build", "message": f"Count files. {REPORT}", "modelSelection": sel}
+    return "mcp__t3-code__create_threads", {"threads": [{"title": "skills-w1 build", "prompt": REPORT, "target": target}]}
+
+
+def spawn_cases(unread: dict[str, dict]) -> list[tuple[str, str, dict, str | None]]:
+    """(name, tool_name, payload extras, expected refusal text or None for allow)."""
+    cases = []
+    for seat, transcript in SEATS.items():
+        extra = {"transcript": transcript} if transcript else {}
+        for tool in ("Agent", "delegate_task", "t3_thread_launch", "create_threads"):
+            pinned = CODEX_TARGET if tool == "create_threads" else CLAUDE_TARGET
+            name, tool_input = spawn(tool, pinned)
+            cases.append((f"{seat} {tool} pinned", name, {**extra, "tool_input": tool_input}, None))
+            code = "MODELPIN_AGENT_UNPINNED" if tool == "Agent" else "MODELPIN_SPAWN_UNPINNED"
+            name, tool_input = spawn(tool, without(pinned, "model"))
+            cases.append((f"{seat} {tool} no model", name, {**extra, "tool_input": tool_input}, code))
+            if tool != "Agent":
+                name, tool_input = spawn(tool, without(pinned, "effort"))
+                cases.append((f"{seat} {tool} no effort", name, {**extra, "tool_input": tool_input}, "options.<effort option>"))
+                name, tool_input = spawn(tool, without(pinned, "providerInstanceId"))
+                cases.append((f"{seat} {tool} no provider", name, {**extra, "tool_input": tool_input}, '"<provider instance>"'))
+    mixed = {"threads": [{"title": "pinned one", "target": CODEX_TARGET}, {"title": "loose one", "target": {"model": "gpt-6.3-astra"}}]}
+    cases.append(("create_threads one pinned, one not", "mcp__t3_code__create_threads", {"tool_input": mixed}, 'thread 1 ("loose one")'))
+    for bad in ("claudeAgent", None, []):
+        name, tool_input = spawn("delegate_task", bad)
+        cases.append((f"delegate_task unreadable target {bad!r}", name, {"tool_input": tool_input}, "MODELPIN_SPAWN_UNPINNED"))
+    name, tool_input = spawn("delegate_task", "{broken")
+    cases.append(("delegate_task target as broken JSON text", name, {"tool_input": tool_input}, "MODELPIN_SPAWN_UNPINNED"))
+    name, tool_input = spawn("delegate_task", json.dumps(CLAUDE_TARGET))
+    cases.append(("delegate_task target as JSON text, pinned", name, {"tool_input": tool_input}, None))
+    legacy = {"title": "skills-w1", "message": REPORT, "modelSelection": {"provider": "claudeAgent", "model": "claude-opus-5-5", "options": {"effort": "low"}}}
+    cases.append(("t3_thread_launch legacy modelSelection.provider", "mcp__t3-code__t3_thread_launch", {"tool_input": legacy}, None))
+    # Only the tool's own `model` field pins an Agent/Task call; an alias still feeds the Fable rules.
+    for tool in ("Agent", "Task"):
+        cases.append((f"{tool} with only modelName", tool, {"tool_input": {"modelName": "sonnet", "prompt": "x"}}, "MODELPIN_AGENT_UNPINNED"))
+    cases.append(("Agent Fable alias below the apex", "Agent",
+                  {"seat_id": "skillcreatorWorker", "tool_input": {"modelName": "claude-fable-5", "prompt": "x"}}, "MODELPIN_FABLE_BELOW_APEX"))
+    # A target sent as JSON text gets the object's answer from the Fable rules too.
+    fable_text = json.dumps({**CLAUDE_TARGET, "model": "claude-fable-5-2"})
+    name, tool_input = spawn("delegate_task", fable_text)
+    cases.append(("Fable target as JSON text below the apex", name, {"transcript": SEATS["opus seat"], "tool_input": tool_input}, "MODELPIN_FABLE_BELOW_APEX"))
+    # What the gate refused before for a text target from a Fable seat stays refused.
+    for label, target in (("Claude", CLAUDE_TARGET), ("Codex", CODEX_TARGET)):
+        name, tool_input = spawn("delegate_task", json.dumps(target))
+        cases.append((f"Fable seat, pinned {label} target as JSON text", name, {**FABLE_SEAT, "tool_input": tool_input}, "MODELPIN_DELEGATE_UNPINNED"))
+    for tool in ("t3_thread_launch", "create_threads"):
+        pinned = CODEX_TARGET if tool == "create_threads" else CLAUDE_TARGET
+        name, tool_input = spawn(tool, pinned)
+        key = "modelSelection" if tool == "t3_thread_launch" else None
+        if key:
+            tool_input[key] = json.dumps(tool_input[key])
+        else:
+            tool_input["threads"][0]["target"] = json.dumps(tool_input["threads"][0]["target"])
+        cases.append((f"{tool} pinned, sent as JSON text", name, {"tool_input": tool_input}, None))
+    # A transcript that cannot be read hides only the seat: every seat-independent rule still refuses.
+    for tool in ("Agent", "Task", "delegate_task", "t3_thread_launch", "create_threads"):
+        if tool == "Task":
+            name, tool_input = "Task", {"prompt": "x"}
+        else:
+            name, tool_input = spawn(tool, {} if tool != "Agent" else {"prompt": "x"})
+        code = "MODELPIN_AGENT_UNPINNED" if tool in ("Agent", "Task") else "MODELPIN_SPAWN_UNPINNED"
+        for how, transcript in unread.items():
+            cases.append((f"{tool} unpinned, transcript {how}", name, {**transcript, "tool_input": tool_input},
+                          (code, "could not run its Fable-seat rules")))
+    name, tool_input = spawn("delegate_task", {**CLAUDE_TARGET, "options": "effort=medium"})
+    cases.append(("delegate_task unreadable options", name, {"tool_input": tool_input}, "options.<effort option>"))
+    name, tool_input = spawn("t3_thread_launch", "claudeAgent")
+    cases.append(("t3_thread_launch unreadable modelSelection", name, {"tool_input": tool_input}, "modelSelection.instanceId"))
+    # Calls in the shape the routing docs show must keep passing.
+    docs = [
+        ("doc: Codex worker", CODEX_TARGET),
+        ("doc: Grok Build", {"providerInstanceId": "cursor", "model": "grok-4.7", "options": {"fastMode": False, "reasoning_effort": "high"}}),
+        ("doc: other Mac", {**CLAUDE_TARGET, "environmentId": "env-other-mac"}),
+        ("doc: Antigravity thought level", {"providerInstanceId": "antigravity", "model": "gemini-4-neon", "options": {"thought_level": "high"}}),
+        ("model listed with no effort option", {"providerInstanceId": "antigravity", "model": "gemini-pro-orchestrator-neon", "options": {}}),
+        ("inherited options form", {**CLAUDE_TARGET, "options": [{"id": "effort", "value": "high"}, {"id": "fastMode", "value": False}]}),
+    ]
+    for label, target in docs:
+        name, tool_input = spawn("delegate_task", target)
+        cases.append((label, name, {"tool_input": tool_input}, None))
+    launch = {"title": "skills-w1 other Mac", "message": REPORT, "environmentId": "env-other-mac", "projectId": "project-1",
+              "workspaceStrategy": {"type": "worktree", "baseRef": "origin/master"},
+              "modelSelection": {"instanceId": "codex-worker", "model": "gpt-6.3-astra",
+                                 "options": {"reasoningEffort": "medium", "serviceTier": "default"}}}
+    cases.append(("doc: code writes on the other Mac", "mcp__t3-code__t3_thread_launch", {"tool_input": launch}, None))
+    cases.append(("follow-up message is not a spawn", "mcp__t3-code__t3_thread_send", {"tool_input": {"threadId": "t", "message": "next"}}, None))
+    cases.append(("create_threads without a threads list fails open", "mcp__t3-code__create_threads", {"tool_input": {"threads": "x"}}, None))
+    return cases
+
+
+def verify_spawn_pins() -> tuple[bool, str]:
+    """Every seat, every spawn tool: unpinned model or effort refused, pinned allowed."""
+    with tempfile.TemporaryDirectory(prefix="modelpin-seat-") as tmp:
+        odd = Path(tmp) / "transcript.jsonl"
+        odd.write_text(json.dumps(UNDECODABLE_EVENT) + "\n")
+        return check_spawn_pins({
+            "missing": MISSING_TRANSCRIPT,
+            "undecodable": {"transcript_path": str(odd)},
+            "undecodable inline": {"transcript": [UNDECODABLE_EVENT]},
+        })
+
+
+def check_spawn_pins(unread: dict[str, dict]) -> tuple[bool, str]:
+    cases = spawn_cases(unread)
+    failed = []
+    for name, tool_name, extra, refusal in cases:
+        payload = {"hook_event_name": "PreToolUse", "tool_name": tool_name, **extra}
+        try:
+            proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                                  env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
+            parsed = json.loads(proc.stdout)
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+            failed.append(f"{name}: {exc}")
+            continue
+        parts = refusal if isinstance(refusal, tuple) else (refusal,)
+        if refusal is None and (parsed.get("decision") == "block" or "systemMessage" in parsed):
+            failed.append(f"{name}: expected allow, got {parsed!r}")
+        elif refusal and (parsed.get("decision") != "block" or any(p not in parsed.get("reason", "") for p in parts)):
+            failed.append(f"{name}: expected a refusal naming {refusal!r}")
+        elif refusal and any(s in parsed.get("reason", "") for s in ("model:'", "when Etan asked for it")) \
+                and refusal != "MODELPIN_FABLE_BELOW_APEX":
+            failed.append(f"{name}: the refusal suggests a model")
+    # A pinned call whose transcript cannot be read is allowed, with the advisory.
+    for how, transcript in unread.items():
+        label = f"pinned Agent, transcript {how}"
+        cases.append((label, "Agent", {}, None))
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Agent", **transcript, "tool_input": {"model": "sonnet", "prompt": "x"}}
+        try:
+            proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                                  env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
+            parsed = json.loads(proc.stdout)
+            if parsed.get("decision") == "block" or "could not run its Fable-seat rules" not in parsed.get("systemMessage", ""):
+                failed.append(f"{label}: expected allow with advisory, got {parsed!r}")
+        except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+            failed.append(f"{label}: {exc}")
+    if os.environ.get("MODEL_PIN_GATE_LIST_FAILURES"):
+        for line in failed:
+            print(f"spawn-pins FAIL {line}", file=sys.stderr)
+    if failed:
+        return False, f"{len(cases) - len(failed)}/{len(cases)} cases pass; first: {failed[0]}"
     return True, f"{len(cases)} cases"
 
 
@@ -245,6 +433,7 @@ def main() -> int:
         ("malformed-stdin-fail-open", verify_fail_open),
         ("transcript-path-tail", verify_transcript_path_tail),
         ("dispatch-check", verify_dispatch_check),
+        ("spawn-pins", verify_spawn_pins),
     ):
         ok, detail = fn()
         status = "PASS" if ok else "FAIL"

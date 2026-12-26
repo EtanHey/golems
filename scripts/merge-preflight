@@ -183,7 +183,7 @@ def advisory_gate(repo, pr, deadline):
 
 def run_checker(payload, deadline, *flags):
     return subprocess.run(['node', str(UI_SKILLS_CHECK), *flags], capture_output=True, text=True,
-                          input=json.dumps(payload), timeout=max(1, deadline - time.monotonic()))
+                          input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
 
 
 def read_source(repo, path, ref, deadline):
@@ -195,9 +195,16 @@ def read_source(repo, path, ref, deadline):
     return base64.b64decode(blob['content']).decode('utf-8', 'replace')
 
 
-def ui_skills_gate(repo, pr, before, deadline):
+def pr_files(repo, pr, deadline, cache):
+    """The PR's changed-file rows (with each file's patch), read once for every gate that needs them."""
+    if 'rows' not in cache:
+        cache['rows'] = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
+    return cache['rows']
+
+
+def ui_skills_gate(repo, pr, before, deadline, cache=None):
     """Run both UI gates with the same changed paths and Swift sources."""
-    rows = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
+    rows = pr_files(repo, pr, deadline, {} if cache is None else cache)
     current = {row.get('filename') for row in rows if isinstance(row.get('filename'), str) and row.get('filename')}
     expected = before.get('changedFiles')
     # Count current names only; previous names of renames help classification, never the count.
@@ -225,14 +232,64 @@ def ui_skills_gate(repo, pr, before, deadline):
                     print(f'NOT-OK ui-skills: could not read the {side} source of {path} at {ref}')
                     return False
                 contents[path].append(source)
-        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows)
+        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows, head=refs['head'])
         proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
+        if proc.returncode == 3:  # Only a source-classified Swift exception needs a confirmation.
+            try:
+                payload['comments'] = watch['api_list'](f'repos/{repo}/issues/{pr}/comments', None, deadline)
+            except (watch['GhCommandError'], OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+                print('NOT READY: Could not read all PR comments, so restore comment access and retry.')
+                return False
+            proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT-OK ui-skills: checker did not run ({error})')
         return False
     for line in (proc.stdout + proc.stderr).splitlines():
         print(line)
     return proc.returncode == 0
+
+
+def run_defect_class(payload, deadline):
+    return subprocess.run(['node', str(UI_SKILLS_CHECK.with_name('defect-class.mjs'))], capture_output=True, text=True,
+                          input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
+
+
+def defect_class_payload(repo, pr, view):
+    return dict(repo=repo, number=pr, title=view.get('title'), branch=view.get('headRefName'),
+                author=(view.get('author') or {}).get('login'), body=view.get('body') or '',
+                changedFiles=view.get('changedFiles'))
+
+
+def defect_class_applies(repo, pr, view, deadline):
+    """True unless the checker skips this PR as read (a failed run counts as applying)."""
+    try:
+        proc = run_defect_class(defect_class_payload(repo, pr, view), deadline)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return not (proc.returncode == 0 and proc.stdout.startswith('SKIP '))
+
+
+def defect_class_gate(repo, pr, before, deadline, cache):
+    """A golems fix PR names its defect class (scripts/ci/defect-class.mjs decides which PRs)."""
+    payload = defect_class_payload(repo, pr, before)
+    try:
+        for _ in range(2):
+            proc = run_defect_class(payload, deadline)
+            if proc.returncode or proc.stdout.strip() != 'NEED-FILES' or 'files' in payload:
+                break
+            payload['files'] = pr_files(repo, pr, deadline, cache)
+    except (watch['GhCommandError'], OSError, ValueError, TypeError, subprocess.TimeoutExpired) as error:
+        print(f'NOT READY: defect-class: the diff could not be read ({error})')
+        return False
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    if proc.returncode == 0 and lines and lines[-1].startswith('SKIP '):
+        return True
+    for line in lines:
+        print(line)
+    ok = proc.returncode == 0 and lines == ['OK defect-class']
+    if not ok and not lines:
+        print('NOT READY: defect-class: checker did not run')
+    return ok
 
 
 CODEX_PLAN = r'''
@@ -420,7 +477,7 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     read = watch['gh_json']
     fields = 'headRefOid,baseRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
     if repo.lower() == 'etanhey/golems':
-        fields += ',author,url'
+        fields += ',author,url,title,headRefName'
     def read_pr():
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
@@ -456,7 +513,9 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
         print(f'NOTE non-required red: {names}')
         if ok:
             ok = advisory_gate(repo, pr, deadline)
-    ok = ui_skills_gate(repo, pr, before, deadline) and ok
+    files = {}
+    ok = ui_skills_gate(repo, pr, before, deadline, files) and ok
+    ok = defect_class_gate(repo, pr, before, deadline, files) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok
     after = read_pr()
@@ -464,9 +523,14 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     if any(before.get(field) != after.get(field) for field in stable_fields):
         print('NOT READY: PR head/base/state/draft changed during reads')
         ok = False
-    # Both UI verdicts used the first read's body; a body edited since is unchecked.
+    # The UI and defect-class verdicts used the first read's body and title; an edit since is unchecked.
     if before.get('body') != after.get('body'):
         print('NOT READY: PR body changed during reads; rerun preflight')
+        ok = False
+    # Only where the old or the new title makes the defect-class rule apply.
+    if before.get('title') != after.get('title') and any(
+            defect_class_applies(repo, pr, view, deadline) for view in (before, after)):
+        print('NOT READY: PR title changed during reads; rerun preflight')
         ok = False
     if not strict:
         print('admin not allowed: up-to-date not required')

@@ -193,6 +193,19 @@ sweep continues with the next repository. The final exit is 2 if any repo failed
 only 3 to success and preserves other failures. Shutdown signals and timeout kill
 the prune process group before releasing the nightly instance lock.
 
+### Nightly removal notices
+
+Nightly cleanup posts eligible worktrees to the repository lead's inbox and
+keeps them for at least 20 hours. A different path, Git admin directory,
+creation time or HEAD, an intervening KEEP, or a notice older than seven days
+requires a new notice. To keep a tree, use `golems-keep.json` as above or add
+its absolute path or branch to `~/.config/golems/worktree-gc-pins.txt`.
+Configure `~/.config/golems/worktree-gc-notify.json` with
+`{"inbox":"/absolute/path/to/existing/inbox","leads":{"sample":"@team"},"default":"@fallback"}`.
+Missing delivery settings or an unwritable inbox block nightly removal.
+Notice files live under `~/.local/state/golems/worktree-gc/`
+(`WORKTREE_GC_NOTICE_DIR` overrides it). Explicit close and manual sweeps are unchanged.
+
 ### Nightly budget, PARTIAL and the resume cursor
 
 The nightly finishes inside its time limit (`WORKTREE_GC_NIGHTLY_TIMEOUT`, default

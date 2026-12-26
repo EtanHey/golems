@@ -36,8 +36,42 @@ test('line-count mutation exceeds ceiling and missing file fails closed', () => 
   expect(Number(run('--lines', 'app.py').stdout)).toBeGreaterThan(2);
   expect(run('--lines', 'missing.py').status).not.toBe(0);
 }));
+test('byte-size mode counts bytes and a missing file fails closed', () => fixture((cwd, run) => {
+  writeFileSync(join(cwd, 'SKILL.md'), 'abc\nd');
+  expect(run('--bytes', 'SKILL.md').stdout.trim()).toBe('5');
+  expect(run('--bytes', 'missing.md').status).not.toBe(0);
+}));
+
+// The lead skills load in full at every kickoff. Their ceilings sit in rows.json:
+// growth fails the ratchet, and a cut must be kept by lowering the ceiling.
+const LEAD_SKILLS = ['agent-routing', 'large-plan', 'pr-loop'];
+const SLACK = 0.05;
+function leadSkillProblems(rowList, sizeOf) {
+  const problems = [];
+  for (const skill of LEAD_SKILLS) {
+    const row = rowList.find(r => r.id === `size-skill-${skill}`);
+    const file = `skills/golem-powers/${skill}/SKILL.md`;
+    if (!row || row.command !== `python3 scripts/ratchet/measure-code.py --bytes ${file}`) { problems.push(`${skill}: no byte ceiling row`); continue; }
+    const size = sizeOf(file);
+    if (size > row.ceiling) problems.push(`${file} is ${size} bytes, over its ceiling ${row.ceiling}: shorten it or move text to references/`);
+    else if (size < row.ceiling * (1 - SLACK)) problems.push(`${file} is ${size} bytes, more than 5% below its ceiling ${row.ceiling}: lower the ceiling in scripts/ratchet/rows.json to ${size} so the cut is kept`);
+  }
+  return problems;
+}
+test('lead skill SKILL.md files stay at or under their byte ceilings, and a cut lowers the ceiling', () => {
+  const root = resolve(import.meta.dir, '../..');
+  const sizeOf = file => readFileSync(join(root, file)).length;
+  expect(leadSkillProblems(rows, sizeOf)).toEqual([]);
+  const row = rows.find(r => r.id === 'size-skill-pr-loop');
+  const at = size => leadSkillProblems(rows, file => file.includes('/pr-loop/') ? size : sizeOf(file));
+  expect(at(row.ceiling)).toEqual([]);
+  expect(at(row.ceiling + 1)[0]).toContain('shorten it or move text to references/');
+  expect(at(Math.ceil(row.ceiling * 0.95))).toEqual([]);
+  expect(at(Math.floor(row.ceiling * 0.95) - 1)[0]).toContain('lower the ceiling');
+});
+
 test('CI debt rows exist and are numeric ceilings', () => {
-  for (const id of ['py-undefined-names', 'size-repogolem-config', 'size-install-hooks', 'size-rm', 'size-codex-dispatch', 'size-tmp-block']) {
+  for (const id of ['py-undefined-names', 'size-repogolem-config', 'size-install-hooks', 'size-rm', 'size-codex-dispatch', 'size-tmp-block', 'size-skill-agent-routing', 'size-skill-large-plan', 'size-skill-pr-loop']) {
     const row = rows.find(r => r.id === id);
     expect(row).toBeDefined(); expect(row.runner).toBe('ci'); expect(row.direction).toBe('max');
     expect(typeof row.ceiling).toBe('number');
@@ -49,7 +83,7 @@ test('CI debt rows exist and are numeric ceilings', () => {
 test('each actual debt row fails the table on growth and passes after restoration', () => {
   const root = resolve(import.meta.dir, '../..');
   for (const row of rows.filter(r => r.id === 'py-undefined-names' || r.id.startsWith('size-'))) {
-    const path = join(root, row.id === 'py-undefined-names' ? 'skills/golem-powers/git-guardian/git_safety_impl/rm.py' : row.command.split('--lines ')[1]);
+    const path = join(root, row.id === 'py-undefined-names' ? 'skills/golem-powers/git-guardian/git_safety_impl/rm.py' : row.command.split(/--(?:lines|bytes) /)[1]);
     const original = readFileSync(path);
     const selected = parseRows({ schema: 1, rows: [row] });
     const verdict = () => evaluate({ rows: selected, baseRows: selected, head: 'fixture', results: runRows({ rows: selected, cwd: root, head: 'fixture' }) });
