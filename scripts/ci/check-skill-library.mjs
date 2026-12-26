@@ -218,7 +218,7 @@ function requiresFromFrontmatter(skillMdPath) {
     const match = line.match(/^requires:\s*(.*)$/);
     if (!match) continue;
 
-    const value = stripTrailingComment(match[1].trim());
+    const value = /^requires:\s+#/.test(line) ? "" : stripTrailingComment(match[1].trim());
     if (!value) {
       const values = [];
       for (let j = i + 1; j < lines.length; j += 1) {
@@ -231,7 +231,7 @@ function requiresFromFrontmatter(skillMdPath) {
           values.push(unquote(candidate));
           continue;
         }
-        values.push(unquote(item[1]));
+        values.push(unquote(stripTrailingComment(item[1])));
       }
       return { values, offending: values.length ? null : "<empty list>" };
     }

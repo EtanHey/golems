@@ -42,7 +42,7 @@ function runChecker(frontmatter, skillName = "fixture-skill") {
   return spawnSync(
     process.execPath,
     [checker, `--skills-root=${skillsRoot}`, "--max-description=1024"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: { PATH: process.env.PATH } },
   );
 }
 
@@ -85,6 +85,17 @@ test("accepts an inline requires list of environment variable names", () => {
 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^OK skills=1\b/);
+});
+
+test("accepts a YAML comment on the requires header", () => {
+  const result = runChecker("requires: # configuration\n  - APP_MODE");
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("accepts trailing comments on quoted and plain requirement names", () => {
+  const result = runChecker("requires:\n  - APP_MODE # mode\n  - 'APP_URL' # endpoint");
+  assert.equal(result.status, 0, result.stderr);
+  assert.notEqual(runChecker("requires:\n  - 'APP_MODE # mode'").status, 0);
 });
 
 test("accepts a block requires list of environment variable names", () => {
