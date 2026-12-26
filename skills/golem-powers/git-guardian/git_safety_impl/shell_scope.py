@@ -64,9 +64,13 @@ def case_start(segments):
     unterminated case, so it never runs). Quoted text may also count; that
     only makes the cwd unknown.
     """
+    # Any end marker that closes a later case also qualifies the first one.
+    first_case = None
     for index, (words, _before, _after) in enumerate(segments):
-        if "case" in words and any("esac" in later for later, _b, _a in segments[index:]):
-            return index
+        if first_case is None and "case" in words:
+            first_case = index
+        if first_case is not None and "esac" in words:
+            return first_case
     return None
 
 
