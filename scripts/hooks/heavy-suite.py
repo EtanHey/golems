@@ -906,12 +906,25 @@ def main(argv=None):
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
+    parser.add_argument("--quiet-until", metavar="HH:MM|MINUTES", help="pause heavy-run starts on this Mac")
+    parser.add_argument("--why", help="reason for --quiet-until")
+    parser.add_argument("--quiet-end", action="store_true", help="resume heavy-run starts")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     explicit_wait = args.max_wait_seconds
     if args.max_wait_seconds is None:
         args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.quiet_end or args.quiet_until is not None or args.why is not None:
+        if (not args.lane_slots or command or args.release_dead is not None or args.ignore_pids is not None
+                or args.quiet_end != (args.quiet_until is None) or args.quiet_end != (args.why is None)):
+            parser.error("use heavy-run --quiet-until HH:MM|MINUTES --why TEXT or heavy-run --quiet-end alone")
+        import heavy_lane
+        try:
+            notice(heavy_lane.set_quiet(args.quiet_until, args.why, args.lane))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        return 0
     if args.ignore_pids is not None and (args.release_dead is None or
                                          not re.fullmatch(r"[0-9]{1,10}(,[0-9]{1,10})*", args.ignore_pids)):
         parser.error("--ignore-pids takes PIDs separated by commas, and only with --release-dead")
