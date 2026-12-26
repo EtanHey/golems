@@ -168,8 +168,10 @@ function checkedInstall(command, args, description, options = {}) {
 }
 
 function installPackages(layout, home, node, source) {
-  checkedInstall(node, ['-e', 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'],
-    'Node >= 22 check', { timeout: 5000, env: {} });
+  checkedInstall(node, ['-e', `
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    if (major < 22 || (major === 22 && minor < 18)) process.exit(1);
+  `], 'Node >= 22.18.0 check', { timeout: 5000, env: {} });
   mkdirSync(layout.root, { recursive: true, mode: 0o700 });
   const toolPath = `${join(home, '.cargo/bin')}:${dirname(node)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
   const installScratch = join(layout.root, 'tmp');

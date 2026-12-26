@@ -42,7 +42,7 @@ token authorization still uses the gate's git-bound anchor contract and is not
 supported or proven for a release with no checkout.
 
 Only the M1 release client manages Firecrawl. Apply needs Tailscale, Cargo,
-and Node 22 or newer with npm on the first install. It installs
+and Node 22.18.0 or newer with npm on the first install. It installs
 `firecrawl-local` 0.1.0 with Cargo's locked dependencies and `firecrawl-mcp`
 3.47.0 with the checked-in npm lockfile. Launchd keeps the API on
 `127.0.0.1:3912` and the MCP front at `http://127.0.0.1:3913/mcp`. Once

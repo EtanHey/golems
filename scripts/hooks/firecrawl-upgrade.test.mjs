@@ -68,6 +68,28 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
   return fixture;
 }
 
+test('front rejects Node below the locked minimum before stopping a job', t => {
+  const lock = JSON.parse(readFileSync(new URL('./firecrawl-mcp/package-lock.json', import.meta.url)));
+  const minimum = lock.packages['node_modules/firecrawl-mcp'].engines.node;
+  assert.equal(minimum, '>=22.18.0');
+  const f = upgrade(t, { nodeVersion: '22.17.9' });
+  assert.equal(f.install().configNext, 'unchanged');
+  assert.ok(f.errors[0].includes('Node >= 22.18.0'));
+  assert.deepEqual(f.events, []);
+});
+
+test('front rejects an older Node major even with a high minor', t => {
+  const f = upgrade(t, { nodeVersion: '21.19.0' });
+  assert.equal(f.install().configNext, 'unchanged');
+  assert.deepEqual(f.events, []);
+});
+
+test('front accepts the minimum Node release', t => {
+  const f = upgrade(t, { nodeVersion: '22.18.0' });
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.events, ['stop', 'new']);
+});
+
 test('failed front waits for the restored version and skips migration', t => {
   const f = upgrade(t);
   let last;
