@@ -79,7 +79,7 @@ class HistoryTests(unittest.TestCase):
         self.git(self.root, 'init', '-q', '--bare', str(self.bare))
         self.git(self.bare, 'config', 'uploadpack.allowAnySHA1InWant', 'true')  # as GitHub does
         self.make_repo(self.seat)
-        # The revision's own Codex hook planner, which preflight runs from GitHub's tarball.
+        # Both revisions carry the same planner bytes and an empty host list.
         hooks = self.seat / 'scripts/hooks'
         hooks.mkdir(parents=True)
         (hooks / 'manifest.json').write_text('{"codex_hosts": {}}')
