@@ -348,7 +348,7 @@ export async function runUpdate(options: UpdateOptions): Promise<UpdateResult> {
     }
     if (mcpRecommendations.length > 0) {
       console.log(
-        `  MCPs: ${mcpRecommendations.length} recommendation(s) — run 'golems-cli mcp install <name>'`,
+        `  MCPs: ${mcpRecommendations.length} recommendation(s) — Configure MCPs in ~/.claude/.mcp.json`,
       );
     }
     if (dryRun) {

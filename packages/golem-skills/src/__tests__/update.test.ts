@@ -202,6 +202,19 @@ describe("runUpdate — dry-run mode", () => {
     await rm(tmpHome, { recursive: true, force: true });
   });
 
+  test("recommendations point to the MCP configuration file", async () => {
+    await mkdir(join(tmpHome, ".claude", "skills", "coach"), { recursive: true });
+    await writeFile(join(tmpHome, ".golems", "config.json"), "{}");
+    const proc = Bun.spawnSync([...testBun, CLI, "update", "--dry-run"], {
+      env: { HOME: tmpHome, PATH: process.env.PATH },
+    });
+    expect(proc.exitCode).toBe(0);
+    const stdout = proc.stdout.toString();
+    expect(stdout).toContain("google-calendar");
+    expect(stdout).toContain("Configure MCPs in ~/.claude/.mcp.json");
+    expect(stdout).not.toContain("mcp install");
+  });
+
   test("dry-run does not modify config file", async () => {
     const configPath = join(tmpHome, ".golems", "config.json");
     const originalConfig = { reposPath: tmpHome, tools: {} };
