@@ -175,7 +175,8 @@ async function main() {
     }
   }
   if (!all && !ranges.length) return console.error('prepush-touched: SKIP delete-only push');
-  const changed = new Set(all ? walk('scripts') : ranges.flatMap(([base, head]) =>
+  const allScripts = all ? walk('scripts') : null;
+  const changed = new Set(allScripts ?? ranges.flatMap(([base, head]) =>
     git('diff', '--name-only', '--no-renames', '-z', `${base}..${head}`).split('\0').filter(Boolean)));
   if (!listOnly) {
     // Always check every added commit, including intermediate trees, as CI does.
@@ -259,9 +260,10 @@ async function main() {
     }
   }
   // run-skill-tests also collects scripts/tests pytest files, beyond named steps.
-  for (const path of walk('scripts/tests').filter(p => /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
+  const scripts = allScripts ?? walk('scripts');
+  for (const path of scripts.filter(p => p.startsWith('scripts/tests/') && /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
     inventory.push({ command: [python, '-m', 'pytest', path, '-q'], path, patternSelected: true });
-  for (const path of walk('scripts').filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
+  for (const path of scripts.filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
     inventory.push({ command: [python, path], path });
   const manifest = JSON.parse(readFileSync('scripts/ci/bats-suites.json', 'utf8'));
   const bats = manifest.run.map(name => `scripts/tests/${name}`);
@@ -365,7 +367,7 @@ async function main() {
   }
   // Follow local consumers too: a helper's direct test must not hide regressions
   // in suites exercising its callers. Unknown mappings still fall back below.
-  const callers = walk('scripts').filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
+  const callers = scripts.filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
   for (let index = 0; index < relevant.length; index++) {
     for (const caller of callers) {
       if (!relevant.includes(caller) && references(caller, relevant[index])) relevant.push(caller);

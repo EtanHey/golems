@@ -91,6 +91,31 @@ sys.exit(0)
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
   return { ...result, log: readFileSync(log, 'utf8'), root };
 }
+test('directory listings visit each scripts directory once per selection', t => {
+  for (const path of ['packages/demo/src/index.ts', 'scripts/example.sh', null]) {
+    const r = fixture(t, [path].filter(Boolean), {
+      args: ['--list', path ? 'base..head' : '--all'], NODE_OPTIONS: '--require=./trace.cjs',
+      files: {
+        'trace.cjs': `const fs = require('node:fs'), read = fs.readdirSync;
+          fs.readdirSync = (dir, opts) => {
+            const entries = read(dir, opts);
+            if (String(dir).startsWith('scripts')) fs.appendFileSync('dirs', dir + '\\n');
+            return entries;
+          };
+          require('node:module').syncBuiltinESMExports();`,
+        'scripts/tests/nested/test_child.py': '# scripts/example.sh',
+        'scripts/tests/_archive/test_old.py': '# ignored',
+        'scripts/test_root.py': '# scripts/example.sh',
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const dirs = readFileSync(join(r.root, 'dirs'), 'utf8').trim().split('\n');
+    assert.deepEqual(dirs.sort(), ['scripts', 'scripts/ci', 'scripts/ratchet', 'scripts/tests', 'scripts/tests/nested']);
+    const selected = JSON.parse(r.stdout).suites.filter(s => s.path.endsWith('.py')).map(s => s.path);
+    assert.deepEqual(selected, path?.startsWith('packages/') ? [] : ['scripts/tests/nested/test_child.py', 'scripts/test_root.py']);
+  }
+});
+
 const quoted = ['node', '--test', join('scripts/tests', 'check-quoted-heredocs.test.mjs')];
 const debt = ['bun', 'test', './' + join('scripts/tests', 'ratchet-debt.test.mjs')];
 function skillChecks(t, path, expected) {
