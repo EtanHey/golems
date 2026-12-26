@@ -178,7 +178,10 @@ test('exact allowlist path with a space', () => {
 test('location withholds a path matching a policy rule', () => {
   checkCase(ip(8, 8, 8, 8) + '.txt', 'first\n' + ip(9, 9, 9, 9), 'push-ipv4', 2, { display: '<path withheld>' });
 });
-function checkCase(file, content, violation, lineNumber, { allow = false, display = file } = {}) {
+test('location counts lines from both merge parents', () => {
+  checkCase('merged.txt', 'left\nright\n' + ip(8, 8, 8, 8), 'push-ipv4', 3, { merge: true });
+});
+function checkCase(file, content, violation, lineNumber, { allow = false, display = file, merge = false } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'boundary-ipv4-'));
     const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => {
@@ -192,9 +195,17 @@ function checkCase(file, content, violation, lineNumber, { allow = false, displa
       git('commit', '--allow-empty', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
       mkdirSync(dirname(join(root, file)), { recursive: true });
+      const parents = [];
+      if (merge) {
+        for (const side of ['left', 'right']) {
+          writeFileSync(join(root, file), side + '\n');
+          git('add', file);
+          parents.push('-p', git('commit-tree', git('write-tree'), '-p', base, '-m', side));
+        }
+      }
       writeFileSync(join(root, file), content + '\n');
-      git('add', file); git('commit', '-qm', 'candidate');
-      const head = git('rev-parse', 'HEAD');
+      git('add', file);
+      const head = git('commit-tree', git('write-tree'), ...(merge ? parents : ['-p', base]), '-m', 'candidate');
       let script = checker;
       if (allow) {
         const ci = join(root, 'scripts', 'ci');
