@@ -4,7 +4,7 @@
 `git update-ref refs/heads/<b>` repoint a branch, and so do the
 `update|create|delete` lines `git update-ref --stdin` reads. When <b> is checked out (in
 this worktree or a linked one), its commits drop out of the branch just as a
-`reset --hard` drops them, so the guard refuses them with the same message.
+`reset --hard` drops them.
 Moving a branch that no worktree has checked out keeps today's behaviour.
 When the command does not show update-ref's stdin (a `<` file, an unseen
 producer), the guard cannot tell which branches it moves and refuses.
@@ -25,20 +25,19 @@ from .branch_aliases import (AliasUnknown, git_alias, shell_alias_bodies,
                              literal_listing_patterns)
 from .update_ref_stdin import ANY_REF, NO_DEREF, visible_targets, with_raw_command
 
-# Reads as reset --hard in the hook's operation names; never says "local branch".
-REASON = "Dangerous command: moving a checked-out branch is the same as git reset --hard"
+MOVE_PREFIX = "Dangerous command: branch move: "
+REASON = MOVE_PREFIX + "a Git alias may move a checked-out branch. Write out the Git command directly."
+UNCLEAR_REMOVAL = ("Dangerous command: git worktree remove needs a single literal target. "
+                   "Please write the one path out in full, one removal per call.")
 LISTING_REASON = "Dangerous command: unresolved git branch listing"
 SYMREF_REASON = "Dangerous command: git symbolic-ref can repoint HEAD or alias a checked-out branch"
 # The hook adds its own sentence for this case; keep the "update-ref --stdin input" needle.
-STDIN_UNSEEN_REASON = (REASON + "; the update-ref --stdin input is not in the command, "
-                       "so the guard cannot tell which branches it moves")
+STDIN_UNSEEN_REASON = MOVE_PREFIX + "git update-ref --stdin input is not in the command"
 _STDIN = "\0stdin"
 
 _GLOBAL_WITH_VALUE = {"-c", "--namespace", "--exec-path", "--config-env", "--super-prefix"}
-_BRANCH_WITH_VALUE = {
-    "-u", "--set-upstream-to", "--contains", "--no-contains", "--merged",
-    "--no-merged", "--points-at", "--sort", "--format",
-}
+_REVISION_QUERIES = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+_BRANCH_WITH_VALUE = _REVISION_QUERIES | {"-u", "--set-upstream-to", "--sort", "--format"}
 
 
 def _short_flags(word: str) -> str:
@@ -100,6 +99,15 @@ def _listing_requested(arguments, *, require_list=True):
             if 'l' in word[1:]:
                 listing = True
     return listing or not require_list
+
+
+def listing_operand(arguments):
+    """Only a final revision operand of a read-only branch query can use a loop ID."""
+    if (len(arguments) >= 2 and arguments[-2] in _REVISION_QUERIES
+            and all(re.fullmatch(r'-[a-zA-Z]+', flag) for flag in arguments[:-2])
+            and _listing_requested(arguments, require_list=False)):
+        return arguments[-1]
+    return None
 
 
 def _created_branch(arguments: list[str], short: str, long: str | None = None) -> list[str]:
@@ -259,7 +267,7 @@ def _removal_reason(directory, arguments, variables):
             parents = [p for name, p in linked.items()
                        if name.parts[-len(suffix):] == suffix or identity(p) == wanted]
         else:
-            parents = linked.values()
+            return UNCLEAR_REMOVAL
         identities = {identity(p) for p in parents}
         nested = [str(name) for name, p in roots.items()
                   if any(identity(ancestor) in identities for ancestor in p.parents)]
@@ -333,12 +341,15 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     # Keep symbolic-ref distinct all the way to the hook's user-facing refusal.
     # Retain the unborn-HEAD refusal: this read-only snapshot cannot establish
     # that HEAD stays unborn after earlier commands in the submitted shell run.
-    reason = SYMREF_REASON if family == "symbolic-ref" else REASON
-    if family == "branch" and len(arguments) == 3 and arguments[:2] == ["-r", "--contains"]:
+    reason = (SYMREF_REASON if family == "symbolic-ref" else
+              MOVE_PREFIX + f"git {family} may move a checked-out branch. "
+              "Run the lookup first, then write out the commit ID or branch name in a second call.")
+    operand = listing_operand(arguments) if family == "branch" else None
+    if operand:
         binding = LISTING_ID.get()
-        if binding and arguments[2] == binding[0]:
-            arguments = [*arguments[:2], binding[1]]
-        elif "$" in arguments[2]:
+        if binding and operand == binding[0]:
+            arguments = [*arguments[:-1], binding[1]]
+        elif "$" in operand:
             reason = LISTING_REASON
     literal_targets = _targets(family, arguments)
     if (family == "branch" and _listing_requested(arguments) and not literal_targets
@@ -414,8 +425,10 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             target = _resolved_ref(directory, target)
             if target is None:
                 return reason
-        if target == "HEAD" and current is not None:
-            return reason
-        if target in branches:
-            return reason
+        if target in branches or (target == "HEAD" and current is not None):
+            if family == "symbolic-ref":
+                return reason
+            name = (current if target == "HEAD" else target).removeprefix("refs/heads/")
+            return (MOVE_PREFIX + f"git {family} would move branch {name}, which is checked out. "
+                    "Use a new branch name or switch away from that branch first.")
     return None
