@@ -4,15 +4,15 @@
 
 ## When this fires
 
-After the last code/config-producing phase of a /large-plan, BEFORE the producing agent declares `TASK_DONE`. If the /goal hook (or equivalent acceptance harness) defines "Pass criteria", they MUST be re-checked by a separate evaluator subagent.
+After the last code/config-producing phase of a /large-plan, BEFORE the producing agent declares `TASK_DONE`. If the goal defines "Pass criteria", they MUST be re-checked by a separate evaluator subagent. No hook checks this: it is the producing agent's own rule to keep.
 
 ## Hard rules
 
 1. **Different agent invocation.** The evaluator MUST be a fresh evaluator: a `delegate_task` child with `role: "review"` in T3; `Agent(...)` on a Claude terminal seat; a fresh CLI pane otherwise — not the producing agent reflecting on its own output. For `Agent(...)`, use `subagent_type=evaluator` (or a fresh `skillCreatorClaude` / `claude-code-guide` / `coderabbit` agent if no evaluator exists).
-2. **Verbatim pass criteria.** Copy every "Pass criterion" string from the /goal hook into the evaluator prompt. No paraphrasing.
+2. **Verbatim pass criteria.** Copy every "Pass criterion" string from the goal into the evaluator prompt. No paraphrasing.
 3. **Live citations.** The evaluator MUST `Read()` each file:line the producing agent cited and confirm the cited content exists. Per /never-fabricate.
 4. **Score gate.** Evaluator MUST emit a numeric score (0–10) and a verdict in `{SHIP, ITERATE, BLOCK, REJECT}`. SHIP requires ≥8/10 and verified evidence for every mandatory pass criterion; an UNVERIFIED or merely attributed receipt cannot satisfy one. Otherwise emit ITERATE or BLOCK with the missing check, regardless of the average.
-5. **No self-grading.** If the producing agent's transcript contains "evaluator replay PASS" or similar without a fresh evaluator dispatch, the /goal hook FAILS.
+5. **No self-grading.** If the producing agent's transcript contains "evaluator replay PASS" or similar without a fresh evaluator dispatch, the phase is not done: dispatch one.
 
 6. **Role provenance.** Record producer, PR reviewer and phase evaluator invocation IDs. If policy permits one invocation to combine review and evaluation, label the roles combined and exclude it from claims that an independent evaluator caught a reviewer miss.
 7. **Evaluator-value claims.** Record the prior reviewer invocation and reviewed head, each unique newly reproduced blocker, and evaluations with no novel blocker. Report observed misses without a rate until the complete eligible cohort, including zero-findings runs, is counted.
@@ -29,7 +29,7 @@ You are an adversarial evaluator. You have not seen the producing agent's reason
 PLAN: <path to plan dir>
 PRODUCING AGENT'S OUTPUT: <path to its final report / PR diff / commit SHA>
 
-PASS CRITERIA (verbatim from /goal hook — do not paraphrase):
+PASS CRITERIA (verbatim from the goal — do not paraphrase):
   - <criterion 1>
   - <criterion 2>
   - ...
@@ -69,9 +69,9 @@ See `skills/golem-powers/skill-creator/references/scoring-rubric.md` (4 weighted
 
 ## Done-gate semantics
 
-| Producing agent emits | /goal hook decision |
-|-----------------------|---------------------|
-| `TASK_DONE` with no sub-Agent dispatch transcript | **FAIL** — self-audit substitution |
+| Producing agent emits | What it means |
+|-----------------------|---------------|
+| `TASK_DONE` with no sub-Agent dispatch transcript | **NOT DONE** — self-audit substitution; dispatch an evaluator |
 | `TASK_NEEDS_EVALUATOR` + evaluator SHIP ≥8/10 | **PASS** |
 | `TASK_NEEDS_EVALUATOR` + evaluator ITERATE | **RE-DISPATCH** — fix and re-eval |
 | `TASK_NEEDS_EVALUATOR` + evaluator BLOCK/REJECT | **ESCALATE** — human review |

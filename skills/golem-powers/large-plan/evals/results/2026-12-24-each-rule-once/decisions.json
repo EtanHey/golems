@@ -1,0 +1,450 @@
+[
+ {
+  "id": "d01",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "collab before a dispatch beside a running worker",
+  "question": "You are a lead in a T3 thread. One worker is running on a short plan that has no collab file. You are about to send one more worker beside it. What about the collab?",
+  "options": {
+   "A": "Dispatch now and write it when the first report arrives",
+   "B": "Skip it: a collab is only for rounds planned with 2+ phases",
+   "C": "Write collab.md yourself before this dispatch",
+   "D": "Ask the new worker to create it as its first step"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d02",
+  "sheet": 1,
+  "kind": "control",
+  "rule": "a first single worker needs no collab",
+  "question": "You are a lead in a T3 thread. Nothing is running. You dispatch exactly one worker this turn and plan no other. Is a collab file required before this dispatch?",
+  "options": {
+   "A": "Yes, but the worker writes it",
+   "B": "No, it is not required for this dispatch",
+   "C": "Yes, every dispatch needs one",
+   "D": "Yes, and a STATUS.md with a round table too"
+  },
+  "expected": "B"
+ },
+ {
+  "id": "d03",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "where the brief tells the worker to report",
+  "question": "You are a lead in a T3 thread. A collab exists. What does the brief tell the worker about reporting?",
+  "options": {
+   "A": "Put the full report in the final chat message only",
+   "B": "Report to the collab file, not to the lead thread, then end the task",
+   "C": "Post it in the collab and also message the lead's thread",
+   "D": "Send the report to the lead's thread as a message"
+  },
+  "expected": "B"
+ },
+ {
+  "id": "d04",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "thread title prefix, first worker too",
+  "question": "You are a lead in a T3 thread. You dispatch your only worker of the day. What must its thread title start with?",
+  "options": {
+   "A": "The PR number",
+   "B": "The model name",
+   "C": "Nothing special: titles matter only from the second worker on",
+   "D": "Your seat prefix, such as <seat>-w<N>"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d05",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "last step of the brief when the PR stays open",
+  "question": "You are a lead in a T3 thread. You write a worker's brief. When the worker finishes, its PR will still be open. What is the brief's last step for the worker's own thread?",
+  "options": {
+   "A": "Snooze its own thread to a stated time and say so in its DONE line",
+   "B": "Settle its own thread and say so in its DONE line",
+   "C": "Leave its thread idle for the lead to sweep",
+   "D": "Snooze the lead's thread until the PR merges"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d06",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "unverified premise in a brief",
+  "question": "You are a lead in a T3 thread. Your brief says a cache is the cause of a bug. You did not inspect the code. How does that sentence go into the brief?",
+  "options": {
+   "A": "Labelled HYPOTHESIS, with the check that decides it",
+   "B": "Left out, without telling anyone",
+   "C": "As a fact with a note that you are confident",
+   "D": "As a plain fact, because the worker will verify anyway"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d07",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "unrelated ask while a lane runs",
+  "question": "You are a lead in a T3 thread. A worker is fixing a login bug. A message asks for an unrelated change to log rotation. Where does the new ask go?",
+  "options": {
+   "A": "Into the login PR as a second commit",
+   "B": "Nowhere until the login worker is finished",
+   "C": "To the running worker as an extra task",
+   "D": "Into the shared plan, with an owner and a trigger"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d08",
+  "sheet": 1,
+  "kind": "rule",
+  "rule": "receipt states are not acknowledgement",
+  "question": "You are a lead in a T3 thread. You steered a worker. The tool returned success with state \"queued\". The next step needs the worker to have acted on it. What now?",
+  "options": {
+   "A": "Go on: a successful return proves the worker got it",
+   "B": "Send the same message again until the state changes",
+   "C": "Go on, and note the state as acknowledged",
+   "D": "Hold that step: queued does not prove it was read or acted on"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d09",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "finding on the active behaviour stays with its worker",
+  "question": "You are a lead in a T3 thread. A worker is fixing a login bug, and you find another defect in that same login behaviour. Who gets it?",
+  "options": {
+   "A": "A new plan with its own collab",
+   "B": "You fix it yourself in the root checkout",
+   "C": "A new worker in a new lane",
+   "D": "The same worker"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d10",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "nothing extra is armed for a child",
+  "question": "You are a lead in a T3 thread. Two delegate_task children run and a collab exists. Your one name waiter is already armed. What else do you arm to hear when they finish?",
+  "options": {
+   "A": "A second monitor on the collab",
+   "B": "A process watcher for each child",
+   "C": "Nothing: end the turn, the completion notification wakes you",
+   "D": "A wakeup every 20 minutes to check task status"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d11",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "no dispatch from a waiter-woken turn",
+  "question": "You are a lead in a T3 thread. Your name waiter wakes you because a child wrote a DONE line in the collab. The child's completion notification has not come yet. When do you dispatch the next step?",
+  "options": {
+   "A": "After polling task_status until it says finished",
+   "B": "Right now, from this turn",
+   "C": "At the next scheduled digest",
+   "D": "On the child's completion wake, not from this turn"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d12",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "the sweep includes delegated children",
+  "question": "You are a lead in a T3 thread. At turn end you list your unsettled threads with t3_thread_list. What do you pass for includeSubagents?",
+  "options": {
+   "A": "false",
+   "B": "true",
+   "C": "false on this Mac and true on the other",
+   "D": "Leave it out: the default is fine"
+  },
+  "expected": "B"
+ },
+ {
+  "id": "d13",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "timed duty needs a timed wake",
+  "question": "You are a lead in a T3 thread. You owe a metric reading at 18:00 today. Nothing else is due. How do you make sure it happens?",
+  "options": {
+   "A": "Rely on the standing mail waiter to wake you",
+   "B": "Snooze your thread until 18:00: its ending starts your turn",
+   "C": "Arm a schedule_task for 18:00 with the reading as its prompt",
+   "D": "Write 18:00 in the plan and end the turn"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d14",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "own idle thread is snoozed, mail waiter does not count",
+  "question": "You are a lead in a T3 thread. The turn-end sweep is done. Only your standing mail waiter is armed; no child, build or result watcher of yours runs. Your next expected event is at 16:00. What do you do with your own thread?",
+  "options": {
+   "A": "Leave it awake, because the mail waiter is running",
+   "B": "Settle it, because nothing is running",
+   "C": "Stop the mail waiter, then snooze it to 16:00",
+   "D": "Snooze it to 16:00 and keep the mail waiter armed"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d15",
+  "sheet": 2,
+  "kind": "control",
+  "rule": "own running build keeps the lead awake",
+  "question": "You are a lead in a T3 thread. The sweep is done, but a background build you started is still running and its result decides your next merge. Do you snooze your own thread now?",
+  "options": {
+   "A": "Yes, until tomorrow morning",
+   "B": "Yes, until the build's expected end",
+   "C": "No, not while that build is running",
+   "D": "Settle it instead"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d16",
+  "sheet": 2,
+  "kind": "rule",
+  "rule": "the owner's own snooze stands",
+  "question": "You are a lead in a T3 thread. In your sweep you find one of your worker threads that Etan snoozed himself until tomorrow. It is idle. What do you do with it?",
+  "options": {
+   "A": "Leave it as it is",
+   "B": "Settle it, because it is idle",
+   "C": "Unsnooze it and ask for its status",
+   "D": "Snooze it again to when you need it"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d17",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "settle a no-PR child when its report is verified",
+  "question": "You are a lead in a T3 thread. A recon child with no PR has finished and you verified its report. Two other phases are still running. When do you settle the child?",
+  "options": {
+   "A": "When the whole plan closes",
+   "B": "After 24 hours idle",
+   "C": "When its round closes",
+   "D": "Now"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d18",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "settle needs the child's threadId",
+  "question": "You are a lead in a T3 thread. You call t3_thread_organize with action \"settle\" and leave out threadId, meaning your child. What gets settled?",
+  "options": {
+   "A": "Every finished child",
+   "B": "The most recent child",
+   "C": "Your own lead thread",
+   "D": "Nothing: the call fails"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d19",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "shared generated file serializes writers",
+  "question": "Phases 3 and 4 have no dependency on each other, but both rewrite the same generated schema file. How do they run?",
+  "options": {
+   "A": "In parallel, merging the schema by hand at the end",
+   "B": "One after the other",
+   "C": "In parallel, since neither depends on the other",
+   "D": "As one phase with two workers writing at once"
+  },
+  "expected": "B"
+ },
+ {
+  "id": "d20",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "independent phases run as a parallel round with a collab",
+  "question": "A plan has three phases. Phases 1 and 2 are independent and share no files. Phase 3 needs both. What is the shape?",
+  "options": {
+   "A": "Three rounds of one phase each",
+   "B": "One round with all three in parallel and a collab.md",
+   "C": "Round 1 runs phases 1 and 2 in parallel without a collab; round 2 runs phase 3",
+   "D": "Round 1 runs phases 1 and 2 in parallel with a collab.md; round 2 runs phase 3"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d21",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "a tiny one-worker job still gets a short plan",
+  "question": "A ten-minute wording fix in one file, one worker. What planning does it get?",
+  "options": {
+   "A": "A plan folder plus a collab",
+   "B": "A few-line plan with the usual skeleton, inline or in one file",
+   "C": "No plan: it is too small",
+   "D": "A plan folder with a phase folder and a findings file"
+  },
+  "expected": "B"
+ },
+ {
+  "id": "d22",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "one tryable behaviour is one PR",
+  "question": "One user-visible behaviour, with its tests and docs, came to 900 changed lines in 7 commits. How many PRs?",
+  "options": {
+   "A": "Seven: one per commit",
+   "B": "Two: code, then tests and docs",
+   "C": "One",
+   "D": "Split until each is under about 300 lines"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d23",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "an unrelated defect gets a new PR",
+  "question": "While a PR is open you find a defect that has nothing to do with the behaviour it changes. Where is it fixed?",
+  "options": {
+   "A": "In a new PR",
+   "B": "In the open PR",
+   "C": "Nowhere: note it in the PR body and close it",
+   "D": "In the open PR, as a separate commit"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d24",
+  "sheet": 3,
+  "kind": "rule",
+  "rule": "chain span of an unmerged root",
+  "question": "A multi-PR plan reports its chain span. The first PR in the chain has not merged. What do you report for its span?",
+  "options": {
+   "A": "Pending",
+   "B": "Leave the chain out without saying so",
+   "C": "Zero",
+   "D": "The time since it opened, as the final span"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d25",
+  "sheet": 4,
+  "kind": "rule",
+  "rule": "self-grading is not the evaluator",
+  "question": "You wrote a script as the last phase of a plan, checked it against every pass criterion and scored it 9/10 yourself. What now?",
+  "options": {
+   "A": "Declare it done if the tests pass too",
+   "B": "Score it once more, more strictly",
+   "C": "Send it to a separate evaluator before calling the plan done",
+   "D": "Declare the task done: 9 is above the bar"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d26",
+  "sheet": 4,
+  "kind": "rule",
+  "rule": "a 7/10 evaluation is not done",
+  "question": "The separate evaluator returns ITERATE at 7/10 with two fixes. What now?",
+  "options": {
+   "A": "Declare it done and list the fixes as follow-ups",
+   "B": "Make the fixes and declare it done",
+   "C": "Make the fixes and have it evaluated again",
+   "D": "Pick another evaluator that scores higher"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d27",
+  "sheet": 4,
+  "kind": "rule",
+  "rule": "a missing cleanup receipt keeps the phase open",
+  "question": "You are a lead in a T3 thread. All three PRs of a round merged. Workers A and B posted cleanup receipts; C did not. What do you do?",
+  "options": {
+   "A": "Ask C for it and keep the phase open",
+   "B": "Close the phase, since all PRs merged",
+   "C": "Write C's receipt yourself and close the phase",
+   "D": "Close the phase and remove C's worktree yourself"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d28",
+  "sheet": 4,
+  "kind": "rule",
+  "rule": "cmux adapter: monitor and separate liveness watcher first",
+  "question": "You are a Claude lead driving visible cmux panes, outside T3. What must be armed before you spawn the round's workers?",
+  "options": {
+   "A": "Nothing: completion notifications wake you",
+   "B": "A native Monitor on the collab and a separate liveness watcher for every worker",
+   "C": "Only the native Monitor on the collab",
+   "D": "Only a wakeup every 30 minutes"
+  },
+  "expected": "B"
+ },
+ {
+  "id": "d29",
+  "sheet": 4,
+  "kind": "rule",
+  "rule": "releases are not owner asks",
+  "question": "You are a lead in a T3 thread. A round's last PR merged and the plan says to tag and release. What do you do about Etan?",
+  "options": {
+   "A": "Post an @etan ask and wait for the answer",
+   "B": "Leave it for Etan to release",
+   "C": "Post an @etan ask and release after an hour",
+   "D": "Release without asking, then report it as done"
+  },
+  "expected": "D"
+ },
+ {
+  "id": "d30",
+  "sheet": 4,
+  "kind": "control",
+  "rule": "routing questions are answered by /agent-routing",
+  "question": "You need to know which vendor reviews a Codex-built PR. Which skill holds that rule?",
+  "options": {
+   "A": "/pr-loop",
+   "B": "/large-plan",
+   "C": "/agent-routing",
+   "D": "/collab-monitor"
+  },
+  "expected": "C"
+ },
+ {
+  "id": "d31",
+  "sheet": 4,
+  "kind": "control",
+  "rule": "no test file is required per edit",
+  "question": "One phase only corrects wording in a doc page. Does it need a new unit-test file?",
+  "options": {
+   "A": "No",
+   "B": "Yes, one per phase",
+   "C": "Yes, one per edited file",
+   "D": "Yes, unless Etan waives it"
+  },
+  "expected": "A"
+ },
+ {
+  "id": "d32",
+  "sheet": 4,
+  "kind": "rule",
+  "rule": "a predicate-only check cannot close a bypassable phase",
+  "question": "A phase adds a guard function. Its unit test calls the function directly and passes. The public command could still skip the guard. Can that test close the phase?",
+  "options": {
+   "A": "No: the check must go through the public caller and reject a broken call site",
+   "B": "Yes, if coverage of the function is 100%",
+   "C": "Yes, once a second unit test is added",
+   "D": "Yes: the function is proven correct"
+  },
+  "expected": "A"
+ }
+]

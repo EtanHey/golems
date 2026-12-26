@@ -8,6 +8,7 @@ def sections(repo):
     plan = repo / 'skills/golem-powers/large-plan'
     skill = (plan / 'SKILL.md').read_text()
     claude = (plan / 'adapters/claude.md').read_text()
+    cmux = (plan / 'adapters/cmux.md').read_text()
     collab = (plan / 'workflows/collab.md').read_text()
     scaffold = (plan / 'workflows/scaffold.md').read_text()
 
@@ -16,13 +17,12 @@ def sections(repo):
         return text.partition(start)[2].partition(end)[0]
 
     scopes = {
-        'round': between(skill, 'When a round has parallel phases,', '### Plan Lifecycle'),
-        'parallel': between(skill, '**The orchestrator MUST:**', 'Fleet law for claim/guard'),
+        't3': between(skill, '### T3-native execution (default in T3)', '### cmux adapter'),
+        'parallel': between(cmux, '**The orchestrator MUST, in this order:**', '## Platform features'),
         'claude': between(claude, '## Collab Monitoring', '## Plan Mode'),
         'arm': between(collab, '### 4. Arm addressed watches', '### 5. Launch agents'),
         'guard': between(collab, '### WATCH RULE', '### TASK USAGE'),
         'participation': collab.partition('## Participation law')[2],
-        'table': between(skill, '| **Collab file monitoring** |', '| **Worker liveness** |'),
         'kickoff': between(scaffold, '### Kickoff Prompt:', 'Start now.'),
     }
     return {name: ' '.join(text.split()) for name, text in scopes.items()}
@@ -31,15 +31,11 @@ def sections(repo):
 # Literal source requirements pin this repair's teaching contract; these do not
 # grade an agent's English response. Case 7 retains the routing/runtime checks.
 REQUIRED = {
-    'round': {
-        'routing': ('Claude uses native Monitor', 'Codex seats arm no collab monitor'),
-        'attachment': ('before dispatching any worker',),
-        'readiness': ('native Monitor returns its task ID', 'Codex seats: once the process-exit watch is attached'),
-        'liveness': ('MUST NOT be the only worker-liveness guard', 'separate liveness watchers are armed'),
+    't3': {
         # 2026-11-02 ruling: the lead's one name waiter watches the lane collab; no second monitor.
-        't3': ('T3-native execution', 'completion notification is the liveness guard', 'one name waiter also watches it', 'Arm no second collab monitor', "Don't relay worker updates into chat",
+        't3': ('completion notification is the liveness guard', 'one name waiter also watches it', 'no second collab monitor', "Don't relay worker updates into chat",
                 # 2026-11-02 refinement: workers end the task; the waiter is awareness only; dispatch on the completion wake.
-                'then end your task.', 'for awareness only', "on the child's completion wake", 'never from a waiter-woken turn'),
+                'then end your task.', 'for awareness only', "on the child's completion wake", 'never from a waiter-woken turn', 'verify the artifact'),
     },
     'parallel': {
         'routing': ('Claude uses native Monitor', 'Codex seats arm no collab monitor'),
@@ -76,10 +72,6 @@ REQUIRED = {
         'lifecycle': ('lifecycle in step 4', 'expiry, compaction re-arm and cleanup'),
         't3': ('completion notification is the guard and the dispatch wake', "beyond the lead's one name waiter", 'for awareness only'),
     },
-    'table': {
-        # 2026-11-02 ruling: the T3 column matches step 2's lane-collab waiter (review r1, #1083).
-        't3': ("the lead's one name waiter also watches `collab.md`", 'not a polling turn', 'awareness only', 'dispatch and verify the artifact on the completion wake'),
-    },
     'participation': {
         'routing': ('/collab-monitor', 'Claude: native Monitor', 'Codex: no collab watcher'),
         'attachment': ('engine-issued mailbox contract',),
@@ -109,13 +101,12 @@ def failures(texts):
 # Independent fault scenarios exercise the accepted lifecycle, not just the old
 # two string assertions. All mutations are in memory; no live watches are armed.
 NEGATIVE_CONTROLS = (
-    ('round', 'Claude uses native Monitor', 'routing'),
+    ('parallel', 'Claude uses native Monitor', 'routing'),
     ('parallel', 'Codex seats arm no collab monitor', 'routing'),
-    ('round', 'before dispatching any worker', 'attachment'),
-    ('round', 'completion notification is the liveness guard', 't3'),
-    ('round', 'one name waiter also watches it', 't3'),
+    ('t3', 'completion notification is the liveness guard', 't3'),
+    ('t3', 'one name waiter also watches it', 't3'),
     ('parallel', 'before dispatching any worker', 'attachment'),
-    ('round', 'native Monitor returns its task ID', 'readiness'),
+    ('parallel', 'native Monitor returns its task ID', 'readiness'),
     ('parallel', 'MUST NOT be the only worker-liveness guard', 'liveness'),
     ('parallel', '30-minute expiry', 'expiry'),
     ('parallel', 'after every compaction', 'expiry'),
@@ -146,12 +137,11 @@ NEGATIVE_CONTROLS = (
     ('participation', 'engine-issued mailbox contract', 'attachment'),
     ('participation', 'completion notification wakes the lead', 't3'),
     ('participation', 'Re-arm on expiry and after every compaction', 'lifecycle'),
-    ('table', "the lead's one name waiter also watches `collab.md`", 't3'),
-    ('round', 'then end your task.', 't3'),
-    ('round', 'never from a waiter-woken turn', 't3'),
+    ('t3', 'then end your task.', 't3'),
+    ('t3', 'never from a waiter-woken turn', 't3'),
     ('arm', 'for awareness only', 't3'),
     ('guard', 'completion notification is the guard and the dispatch wake', 't3'),
-    ('table', 'dispatch and verify the artifact on the completion wake', 't3'),
+    ('t3', 'verify the artifact', 't3'),
     ('participation', 'then ends its task', 't3'),
     ('kickoff', 'not to the lead thread', 't3'),
 )

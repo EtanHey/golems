@@ -93,7 +93,7 @@ def test_evals_cover_receipt_on_merge_and_on_phase_close():
 # prune step BEFORE the advance.
 ADVANCE_RE = re.compile(r"advanc(?:e|es|ing)\s+(?:to (?:the )?next round|rounds?\b)", re.I)
 WAITING_RE = re.compile(r"\bwait for\b", re.I)
-TRANSITION_FILES = ("SKILL.md", "workflows/execute-phase.md", "adapters/claude.md")
+TRANSITION_FILES = ("SKILL.md", "workflows/execute-phase.md", "adapters/claude.md", "adapters/cmux.md")
 
 
 def advance_lines():
@@ -106,7 +106,7 @@ def advance_lines():
 
 def test_every_round_advance_is_gated_by_receipts_and_prune_first():
     lines = list(advance_lines())
-    assert len(lines) >= 4, lines  # SKILL.md x3 (two step-5s + lifecycle), execute-phase, claude adapter
+    assert {where.split(":")[0] for where, *_ in lines} >= {"SKILL.md", "workflows/execute-phase.md", "adapters/cmux.md"}, lines
     for where, line, advance_at in lines:
         head = line[:advance_at]
         assert "CLEANUP RECEIPT" in head, where

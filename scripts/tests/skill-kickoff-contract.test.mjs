@@ -54,9 +54,10 @@ for (const [name, phrases] of Object.entries(PHRASES)) {
       }
     } else {
       expect(section).toContain("../large-plan/SKILL.md#kickoff-contract");
+      // large-plan states the rule itself (Claude and Codex seat lines), without this quote.
+      expect(section).toContain(ORC_2350);
+      expect(section).toContain("(Etan 2026-10-18, via orc collab)");
     }
-    expect(section).toContain(ORC_2350);
-    expect(section).toContain("(Etan 2026-10-18, via orc collab)");
   });
 
   test(`${name} ships trigger evals with both polarities`, () => {

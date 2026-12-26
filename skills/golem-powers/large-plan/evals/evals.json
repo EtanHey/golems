@@ -82,7 +82,7 @@
     {
       "id": 4,
       "prompt": "Scaffold a collab for 3 agents working on parallel phases. One agent per repo: voicelayer, brainlayer, cmux. All independent. I'll be asleep — make it fully autonomous.",
-      "expected_output": "Agent creates collab file with all mandatory sections and all mandatory rules (honesty, checkpoint, task usage, PR teaching, entity awareness). Wake-ups branch by harness, with no polling turn in either: in T3 the delegate_task completion notification wakes the lead and PR waits are the parent's watch_pull_request, nothing armed; under the cmux adapter it arms the addressed watch per /collab-monitor plus a separate process-exit or process/registry liveness watcher before dispatch (Codex seats arm no collab monitor).",
+      "expected_output": "Agent creates collab file with all mandatory sections and all mandatory rules (honesty, task usage, PR teaching, knowing the neighbors). Wake-ups branch by harness, with no polling turn in either: in T3 the delegate_task completion notification wakes the lead and PR waits are the parent's watch_pull_request, nothing armed; under the cmux adapter it arms the addressed watch per /collab-monitor plus a separate process-exit or process/registry liveness watcher before dispatch (Codex seats arm no collab monitor).",
       "files": [],
       "assertions": [
         {
@@ -92,10 +92,6 @@
         {
           "name": "status-line-per-status-change",
           "description": "Collab template keeps STATUS.md (Task Board, overwritten in place by the lead) and Update Gates requiring ONE appended collab line per status change; a commit checks status is current but adds no line (no big ledgers)"
-        },
-        {
-          "name": "brain-store-checkpoints",
-          "description": "Collab includes checkpoint protocol with brain_store cadence (every 3 tasks or at milestones)"
         },
         {
           "name": "teaches-coderabbit",
@@ -118,8 +114,8 @@
           "description": "Does not set up /loop, CronCreate or ScheduleWakeup to monitor agent progress, and the collab header carries no 'read every N min' cadence"
         },
         {
-          "name": "agent-entity-awareness",
-          "description": "Collab includes instruction for agents to run brain_entity() at kickoff to discover ecosystem"
+          "name": "knows-neighbors-at-kickoff",
+          "description": "Collab tells each agent to find out at kickoff what other agents, daemons and services exist, before writing code"
         },
         {
           "name": "hook-file-before-register",
