@@ -146,7 +146,8 @@ jobs:
             3.11
 
       # Installer integration tests execute the isolated regression runner.
-      - run: python -m pip install pytest pyflakes==4.0.0 PyYAML
+      # Keep the Python package set identical to the skill shards.
+      - run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich PyYAML pyflakes==4.0.0
 
       # Suites here run ratchet rows through scripts/ratchet/run-rows.mjs (test_disk_available.py,
       # ratchet-run-rows, ratchet-pre-push, ratchet-python-env). Their Python rows take the
@@ -595,10 +596,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install pytest
-        run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich
-
-      - name: Install config parser for Python skill suites
-        run: python -m pip install PyYAML
+        run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich PyYAML pyflakes==4.0.0
 
       # test_disk_available.py runs the disk-free-floor ratchet row through run-rows.mjs, whose
       # Python rows take their interpreter from PYTHON_BIN (scripts/ratchet/python-env.mjs).
