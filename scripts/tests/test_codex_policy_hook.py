@@ -723,6 +723,14 @@ class CodexPolicyHookTests(unittest.TestCase):
 
 
 class ChildIsolation(unittest.TestCase):
+    def test_merge_child_only_for_candidates(self):
+        for command, expected in (("pwd", 0), ("echo MERGE", 1), ("echo enqueue", 1)):
+            launched = self.launched("human-confirm", payload(command))
+            self.assertEqual(len(launched), 1 + expected)
+            self.assertTrue(launched[0][-1].endswith("human-confirm-pretooluse.py"))
+            if expected:
+                self.assertEqual(launched[-1][-2:], [str(ROOT / "hooks/merge-gate.py"), "--static"])
+
     def launched(self, gate, data):
         spec = importlib.util.spec_from_file_location("codex_adapter_under_test", ADAPTER)
         adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
@@ -742,6 +750,18 @@ class ChildIsolation(unittest.TestCase):
             adapter.evaluate()
         return launched
 
+    def test_native_heredoc_starts_no_child(self):
+        patch = "*** Begin Patch\n*** Add File: note\n+hello\n*** End Patch"
+        self.assertEqual(self.launched("heredoc-guard", payload(patch, "apply_patch")), [])
+        self.assertEqual(len(self.launched("heredoc-guard", payload("pwd"))), 1)
+
+    def test_native_heredoc_keeps_expanded_size_check(self):
+        with tempfile.TemporaryDirectory() as home:
+            data = payload("é" * 180000, "apply_patch")
+            proc = run("heredoc-guard", json.dumps(data, ensure_ascii=False),
+                       env={"HOME": home, "PATH": os.defpath})
+            self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_policy_children_run_through_the_launcher_isolated(self):
         """Each policy child gets the launcher's hardening: -I -B, preload, hook dir last."""
         launcher = str(ROOT / "scripts/hooks/fail-open.py")
@@ -750,6 +770,25 @@ class ChildIsolation(unittest.TestCase):
             self.assertTrue(launched)
             for argv in launched:
                 self.assertEqual(argv[1:4], ["-I", "-B", launcher])
+
+    def test_projected_writes_share_one_isolated_child(self):
+        patch = "*** Begin Patch\n" + "".join(
+            f"*** Add File: note-{i}\n+x\n" for i in range(4)) + "*** End Patch\n"
+        launched = self.launched("human-confirm", payload(patch, "apply_patch"))
+        self.assertEqual(len(launched), 1)
+        self.assertEqual(launched[0][1:4], ["-I", "-B", str(LAUNCHER)])
+        self.assertEqual(launched[0][-1], "--write-batch")
+        with tempfile.TemporaryDirectory() as home:
+            env = {"PATH": os.defpath, "HOME": home}
+            protected = ROOT / "skills/golem-powers/human-confirm-gate/example"
+            denied = patch.replace("note-3", str(protected))
+            single = "*** Begin Patch\n*** Add File: " + str(protected) + "\n+x\n*** End Patch"
+            def decide(body):
+                return json.loads(run("human-confirm", payload(body, "apply_patch"), env=env).stdout)
+            self.assertEqual(decide(patch), {})
+            refusal = decide(single)
+            self.assertIn("approval settings", refusal["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertEqual(decide(denied), refusal)
 
     def test_guardian_batch_self_call_is_isolated(self):
         """apply_patch under git-guardian re-enters the adapter: that child is -I -B too."""

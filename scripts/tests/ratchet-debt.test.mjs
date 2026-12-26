@@ -70,6 +70,36 @@ test('lead skill SKILL.md files stay at or under their byte ceilings, and a cut 
   expect(at(Math.floor(row.ceiling * 0.95) - 1)[0]).toContain('lower the ceiling');
 });
 
+test('one size worker counts bytes and LF independently and preserves custom commands', () => fixture(cwd => {
+  const selected = rows.filter(r => r.id.startsWith('size-'));
+  expect(selected).toHaveLength(8);
+  const write = (path, body) => {
+    mkdirSync(join(cwd, path, '..'), { recursive: true });
+    writeFileSync(join(cwd, path), body, { mode: 0o755 });
+  };
+  write('scripts/ratchet/measure-code.py', readFileSync(script));
+  write('python3', '#!/bin/sh\necho started >> starts\nPATH="${PATH#*:}" exec python3 "$@"\n');
+  const data = 'é\r\ntail';
+  for (const r of selected) write(r.command.split(' ').pop(), data);
+  const measure = list => {
+    write('starts', '');
+    const logs = [];
+    const { results } = runRows({ cwd, head: 'fixture', rows: { schema: 1, rows: list },
+      python: { python: 'python3', shim: cwd }, log: (_, run) => logs.push(run.status) });
+    expect(logs).toHaveLength(list.length);
+    expect(readFileSync(join(cwd, 'starts'), 'utf8').trim().split('\n')).toEqual(['started']);
+    return results;
+  };
+  const result = measure(selected);
+  for (const r of selected) expect(result[r.id].value).toBe(r.command.includes('--bytes') ? Buffer.byteLength(data) : 1);
+  const missing = { ...selected[1], command: 'python3 scripts/ratchet/measure-code.py --lines absent' };
+  const changed = { ...selected[3], command: 'echo 47' };
+  const partial = measure([selected[0], missing, selected[2], changed]);
+  expect(partial[missing.id]).toBeUndefined();
+  expect(partial[selected[2].id].value).toBe(1);
+  expect(partial[changed.id].value).toBe(47);
+}), 30_000);
+
 test('CI debt rows exist and are numeric ceilings', () => {
   for (const id of ['py-undefined-names', 'size-repogolem-config', 'size-install-hooks', 'size-rm', 'size-codex-dispatch', 'size-tmp-block', 'size-skill-agent-routing', 'size-skill-large-plan', 'size-skill-pr-loop']) {
     const row = rows.find(r => r.id === id);

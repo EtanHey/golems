@@ -14,6 +14,7 @@ from io import StringIO
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import signal
@@ -543,6 +544,23 @@ def patch_write_denial(items):
     return result if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
 
 
+def needs_merge_check(command, started):
+    # Use the gate's own screen, reading the script just as the launcher does.
+    output, errors = StringIO(), StringIO()
+    previous = sys.path[:]
+    try:
+        with redirect_stdout(output), redirect_stderr(errors):
+            gate = runpy.run_path(str(ROOT / MERGE_GATE))
+    finally:
+        sys.path[:] = previous
+    if output.getvalue() or errors.getvalue() or not callable(gate.get("main")):
+        raise ValueError("invalid merge gate")
+    candidate = gate["MERGEISH"].search(command)
+    if time.monotonic() - started >= BUDGET_SECONDS - 1:
+        raise TimeoutError("gate budget exceeded")
+    return candidate
+
+
 def t3_merge(raw, started):
     """T3's pull_request_merge, for the merge-gate entry only. --static: like Bash merges
     through human-confirm, a merge into the default branch needs the fresh green receipt
@@ -560,6 +578,29 @@ def t3_merge(raw, started):
                       "Use an existing working directory, then retry the merge.")
     command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
     return run_child(command, p, cwd, os.environ.copy(), started)
+
+
+def native_patch_heredoc(payload, started):
+    # The native branch never reads shell syntax. Run the short entry point
+    # here so the launcher, expanded JSON size limit and error handling stay live.
+    import runpy
+    saved = sys.argv, sys.stdin, sys.path[:]
+    output, errors = StringIO(), StringIO()
+    try:
+        sys.argv = [str(LAUNCHER), str(ROOT / TARGETS["heredoc-guard"])]
+        sys.stdin = StringIO(json.dumps(payload))
+        with redirect_stdout(output), redirect_stderr(errors):
+            try:
+                runpy.run_path(str(LAUNCHER), run_name="__main__")
+            except SystemExit as exc:
+                code = exc.code
+            else:
+                raise ValueError("launcher did not exit")
+    finally:
+        sys.argv, sys.stdin, sys.path[:] = saved
+    if time.monotonic() - started >= BUDGET_SECONDS - 1:
+        raise TimeoutError("gate budget exceeded")
+    return gate_result(subprocess.CompletedProcess([], code, output.getvalue(), errors.getvalue()))
 
 
 def evaluate():
@@ -611,6 +652,8 @@ def evaluate():
     # Native Codex Bash omits workdir from tool_input; tmp-block's patch path
     # resolver expects cwd there. Both child processes also start in that cwd.
     p = {**p, "cwd": cwd, "tool_input": {**ti, "cwd": cwd}}
+    if gate == "heredoc-guard" and p["tool_name"] == "apply_patch" and os.access(cwd, os.X_OK):
+        return native_patch_heredoc(p, started)
     env = os.environ.copy()
     # Preserve existing policy environment semantics, including the worker
     # exemption. Only the library source is fixed to hooks-live.
@@ -623,6 +666,11 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
+        # A wrapped patch can have a Bash check first, in a different cwd.
+        # Only its projected writes share a process and common metadata.
+        writes = [item for item in items if item["tool_name"] == "Write"]
+        if len(writes) > 1:
+            items = items[:-len(writes)] + [{**writes[0], "tool_input": [w["tool_input"] for w in writes]}]
     if gate == "tmp-block":
         refused = patch_write_denial(items)
         if refused:
@@ -630,6 +678,8 @@ def evaluate():
     for item in items:
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
         data = item
+        if gate == "human-confirm" and item["tool_name"] == "Write" and isinstance(item["tool_input"], list):
+            command.append("--write-batch")
         if gate == "git-guardian" and item["tool_name"] == "apply_patch":
             data = guardian_inputs(item)
             if not data:
@@ -638,7 +688,7 @@ def evaluate():
         result = run_child(command, data, item["cwd"], env, started)
         if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
             return result
-    if gate == "human-confirm" and p["tool_name"] == "Bash":
+    if gate == "human-confirm" and p["tool_name"] == "Bash" and needs_merge_check(ti["command"], started):
         # Codex reaches merge-gate through this already-registered Bash entry, so
         # hooks.json gains no entry and needs no new owner trust step. --static:
         # preflight takes longer than the 10 s Codex hook (12-17 s on a ready
