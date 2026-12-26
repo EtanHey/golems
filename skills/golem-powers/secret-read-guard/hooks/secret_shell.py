@@ -21,6 +21,7 @@ import re
 import stat
 import time
 from collections import defaultdict, deque
+from pathlib import Path
 
 import skill_bulk
 from plain_python import plain_python
@@ -2973,7 +2974,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
     if cmd in SAFE:
         return None, cwds, False
     if cmd in COPIERS:
-        return _judge_copy(ctx, cmd, args, cwds), cwds, False
+        return _judge_copy(ctx, cmd, args, cwds, depth), cwds, False
     if cmd == "dd":
         source = next((a[3:] for a in args if isinstance(a, str) and a.startswith("if=")), None)
         dest = next((a[3:] for a in args if isinstance(a, str) and a.startswith("of=")), None)
@@ -3582,14 +3583,80 @@ def _find_tree_is_clean(ctx, roots, patterns):
     return True
 
 
-def _judge_copy(ctx, cmd, args, cwds):
+def _in_worktree(folder):
+    # Include home itself here. A .git file also marks a linked worktree.
+    for parent in (folder, *folder.parents):
+        try:
+            (parent / ".git").lstat()
+        except FileNotFoundError:
+            continue
+        return True
+    return False
+
+
+def _move_home(ctx, args):
+    """Recognize only literal operands of a single top-level mv -n."""
+    if len(args) < 3 or args[0] != "-n":
+        return False
+    if "\n" in ctx.raw or "\r" in ctx.raw or ctx.raw.split() != ["mv", *args]:
+        return False
+    paths = []
+    for word in args[1:]:
+        if not re.fullmatch(r"~?/[\w./-]+", word) or ".." in word.split("/"):
+            return False
+        paths.append(Path(ctx.home + word[1:] if word.startswith("~/") else word))
+    dest = paths.pop()
+    if any(word.endswith("/") for word in args[1:-1]):
+        return False
+    try:
+        directory = dest.is_dir()
+        if not directory and (len(paths) != 1 or args[-1].endswith("/")):
+            return False
+        folder = dest if directory else dest.parent
+        home = Path(ctx.home)
+        relative = folder.relative_to(home)
+        if len(relative.parts) < 2 or relative.parts[0] != ".config":
+            return False
+        real = home.resolve(strict=True) / relative
+        if folder.resolve(strict=True) != real or _in_worktree(real):
+            return False
+        target = folder.stat()
+        if (not stat.S_ISDIR(target.st_mode) or target.st_uid != os.getuid()
+                or stat.S_IMODE(target.st_mode) != 0o700):
+            return False
+        names = set()
+        for source in paths:
+            if _canon(source.name) in names:
+                return False
+            names.add(_canon(source.name))
+            info = source.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != target.st_dev:
+                return False
+            if not ctx.secrets.name_mentioned(source.name) or not _in_worktree(source.parent.resolve(strict=True)):
+                return False
+            final = folder / source.name if directory else dest
+            if final.name != source.name or not _covered(ctx, str(final)):
+                return False
+            try:
+                final.lstat()
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def _judge_copy(ctx, cmd, args, cwds, depth=0):
     """cp/mv/ln/install/rsync/ditto/scp: no secret leaves the list's protection.
 
     Every check runs before any segment executes, so a link or copy made here
     is invisible to a later read in the same command unless it is recorded:
-    links and moves of listed files are refused, every link destination is an
-    alias that later reads refuse, and allowed copies taint their destination.
+    listed links and moves (except a standalone repair) are refused, link
+    destinations become aliases, and allowed copies taint their destination.
     """
+    if depth == 0 and cmd == "mv" and _move_home(ctx, args):
+        return None
     name = cmd[1:] if cmd in ("gcp", "gmv", "gln", "ginstall") else cmd
     free = _free_words(args, COPIER_VALUES)
     target_dir = None
