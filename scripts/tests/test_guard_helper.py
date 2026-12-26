@@ -1352,7 +1352,7 @@ def test_an_interrupt_right_after_go_never_runs_the_guard_a_second_time(rel):
 
 # guard-helper.py with a stop signal sent to its question fork at one chosen moment.
 STOP_AT = r'''
-import importlib.util, os, signal, sys
+import importlib.util, os, signal, sys, time
 helper, mode = sys.argv[1], sys.argv[2]
 spec = importlib.util.spec_from_file_location("guard_helper_under_test", helper)
 module = importlib.util.module_from_spec(spec)
@@ -1364,7 +1364,13 @@ real_fork, real_killpg = os.fork, os.killpg
 def fork():
     pid = real_fork()
     if pid and asking and mode == "fork":
-        os.kill(os.getpid(), signal.SIGTERM)  # right after the runner fork, in the question fork
+        # The latch: the runner has started the guard (its ledger line), while this question
+        # fork is still right after the fork. Then the stop signal.
+        ledger = os.path.join(os.environ["HOME"], "ledger")
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline and not (os.path.exists(ledger) and "start" in open(ledger).read()):
+            time.sleep(0.005)
+        os.kill(os.getpid(), signal.SIGTERM)
     return pid
 
 
@@ -1400,7 +1406,10 @@ def _none_left(rel, helper, timeout=20):
     try:
         _wait_for(lambda: not _leftovers(rel, helper), timeout)
     except AssertionError:
-        raise AssertionError(f"left alive: {_leftovers(rel, helper)}") from None
+        left = _leftovers(rel, helper)
+        states = subprocess.run(["ps", "-o", "pid=,ppid=,stat=", "-p", ",".join(map(str, left))], capture_output=True,
+                                text=True).stdout.split("\n") if left else []
+        raise AssertionError(f"left alive (pid ppid stat): {states}; helper {helper}; ledger {rel.ledger}") from None
 
 
 @pytest.mark.parametrize("moment", ["fork", "cleanup"])

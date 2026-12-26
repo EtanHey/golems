@@ -178,9 +178,10 @@ def main(argv):
     for item in report["differ"][:20] + report["fallback_cases"][:20]:
         print(json.dumps(item))
     # A fallback is today's path answering, never a wrong answer; more than 1% means the
-    # helper path was not really measured. A died guard is a failure here.
-    return 0 if (not report["differ"] and not report["died"]
-                 and report["fallbacks"] * 100 <= report["questions"]) else 1
+    # helper path was not really measured. A died guard is a failure here, and so is a run
+    # (or a shard) with no question or no helper answer: it measured nothing.
+    return 0 if (report["questions"] > 0 and report["helper_answers"] > 0 and not report["differ"]
+                 and not report["died"] and report["fallbacks"] * 100 <= report["questions"]) else 1
 
 
 if __name__ == "__main__":
