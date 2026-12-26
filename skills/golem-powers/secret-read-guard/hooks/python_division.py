@@ -177,6 +177,80 @@ def _parse(code):
         return ast.parse(code)
 
 
+_DOC = re.compile(rb"(?m)^[ \t]*(/\*\*)(?=\s)")
+
+
+def _data_values(stmt):
+    """Only literal data, print, or the content argument of a fixed file write."""
+    if (isinstance(stmt, ast.ImportFrom) and stmt.module == "pathlib" and not stmt.level
+            and len(stmt.names) == 1 and stmt.names[0].name == "Path" and not stmt.names[0].asname):
+        return []
+    if isinstance(stmt, ast.Assign) and all(isinstance(t, ast.Name) and t.id not in ("print", "Path")
+                                            for t in stmt.targets):
+        return [stmt.value]
+    if not isinstance(stmt, ast.Expr):
+        return None
+    call = stmt.value
+    if not isinstance(call, ast.Call):
+        return [call]
+    if call.keywords:
+        return None
+    func = call.func
+    if isinstance(func, ast.Name) and func.id == "print":
+        return list(call.args)
+    if isinstance(func, ast.Attribute) and func.attr == "write_text" and len(call.args) == 1:
+        path = func.value
+        if (isinstance(path, ast.Call) and isinstance(path.func, ast.Name) and path.func.id == "Path"
+                and not path.keywords and len(path.args) == 1 and isinstance(path.args[0], ast.Constant)):
+            return list(call.args)
+    return None
+
+
+def documentation_text(code):
+    """Mask only doc delimiters in passive data. A later unknown use of a
+    variable anywhere in the program cancels the entire exemption.
+    """
+    try:
+        tree = _parse(code)
+        if any(_CODING.search(line) for line in re.split(r"\r\n|\r|\n", code, maxsplit=2)[:2]):
+            return code
+        raw = bytearray(code, "utf-8")
+        starts = [0] + [m.end() for m in re.finditer(rb"\r\n|\r|\n", raw)]
+        for stmt in tree.body:
+            values = _data_values(stmt)
+            if values is None:
+                return code
+            while values:
+                node = values.pop()
+                if isinstance(node, (ast.List, ast.Tuple)):
+                    values.extend(node.elts)
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    start = starts[node.lineno - 1] + node.col_offset
+                    end = starts[node.end_lineno - 1] + node.end_col_offset
+                    literal = raw[start:end]
+                    width = 3 if literal.startswith((b"\"\"\"", b"'''")) else 1
+                    body = literal[width:-width]
+                    if body != node.value.encode("utf-8"):
+                        continue  # escapes, prefixes, or adjacent literals
+                    previous_end = 0
+                    for match in _DOC.finditer(body):
+                        if match.start(1) < previous_end:
+                            continue
+                        pos = start + width + match.start(1)
+                        raw[pos:pos + 3] = b"   "
+                        end = body.find(b"*/", match.end(1))
+                        if end < 0:
+                            break
+                        previous_end = end + 2
+                        pos = start + width + end
+                        raw[pos:pos + 2] = b"  "
+                elif not isinstance(node, (ast.Name, ast.Constant)):
+                    return code
+        return raw.decode("utf-8")
+    except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError):
+        return code
+
+
 def division_offsets(code):
     """Offsets of every `/` character that divides numbers; empty when unsure."""
     try:
