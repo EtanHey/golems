@@ -207,7 +207,7 @@ try {
   if ((hookStatus.stdout ?? '').split('\n').some(line => line.includes('codex wiring=') && /\btrust=missing\b/.test(line))) {
     console.log('post-merge-live: BLOCKED — Codex hook trust missing (new or changed hook definitions).');
     console.log('Owner step (Etan, on this Mac): open plain `codex` (no --profile), run /hooks, approve the changed definitions.');
-    console.log(`Then re-run: scripts/ratchet/post-merge-live.sh --merged-pr ${options['--merged-pr']} --lease-pr ${options['--lease-pr']}`);
+    console.log(`Then re-run: ${replayCommand(options)}`);
     console.log("No receipt posted, so live-freshness's grace window still applies.");
     process.exit(3);
   }
