@@ -2,6 +2,7 @@
  * SVG donut chart generator — segments with labels and center text.
  */
 
+import { escapeXml } from "../templates/svg-utils";
 import { DEFAULT_THEME, type ChartTheme, type DataPoint } from "./types";
 
 export interface DonutChartOptions {
@@ -13,10 +14,6 @@ export interface DonutChartOptions {
   centerLabel?: string;
   centerValue?: string;
   innerRadiusRatio?: number;
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angle: number) {

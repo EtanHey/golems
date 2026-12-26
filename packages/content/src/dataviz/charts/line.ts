@@ -2,6 +2,7 @@
  * SVG line/area chart generator — time series with gradient fill.
  */
 
+import { escapeXml } from "../templates/svg-utils";
 import { DEFAULT_DIMENSIONS, DEFAULT_THEME, type ChartDimensions, type ChartTheme, type TimeSeriesPoint } from "./types";
 
 export interface LineChartOptions {
@@ -13,10 +14,6 @@ export interface LineChartOptions {
   showDots?: boolean;
   lineColor?: string;
   yAxisLabel?: string;
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function renderLineChart(opts: LineChartOptions): string {

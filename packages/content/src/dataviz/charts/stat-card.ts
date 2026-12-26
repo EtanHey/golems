@@ -2,6 +2,7 @@
  * SVG stat card — big number with label and optional delta indicator.
  */
 
+import { escapeXml } from "../templates/svg-utils";
 import { DEFAULT_THEME, type ChartTheme, type StatCardData } from "./types";
 
 export interface StatCardOptions {
@@ -10,10 +11,6 @@ export interface StatCardOptions {
   width?: number;
   height?: number;
   columns?: number;
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function renderStatCards(opts: StatCardOptions): string {
