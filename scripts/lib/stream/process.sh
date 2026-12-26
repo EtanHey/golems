@@ -10,7 +10,7 @@
 stalker_file_mtime() {
     local file="$1"
     [ -f "$file" ] || { echo 0; return 0; }
-    portable_stat mtime "$file" || echo 0
+    portable_stat mtime "$file"
 }
 
 stalker_terminate_process_tree() {
@@ -44,13 +44,13 @@ stalker_watch_file_growth() {
     [[ "$kill_after" =~ ^[0-9]+$ ]] || return 2
 
     local last_mtime now last_growth current_mtime
-    last_mtime=$(stalker_file_mtime "$file")
+    last_mtime=$(stalker_file_mtime "$file") || return 1
     last_growth=$(date +%s)
 
     while kill -0 "$recorder_pid" 2>/dev/null; do
         sleep "$interval"
         now=$(date +%s)
-        current_mtime=$(stalker_file_mtime "$file")
+        current_mtime=$(stalker_file_mtime "$file") || return 1
 
         if [ "$current_mtime" -gt "$last_mtime" ]; then
             last_mtime="$current_mtime"
