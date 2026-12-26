@@ -17,6 +17,10 @@ setup() {
   export CODEX_HOME="$HOME/.codex"
   unset GOLEMS_WORKTREE_GC_PIN_ROOT GOLEMS_WORKTREE_GC_REEXEC
   mkdir -p "$HOME"
+  export NOTICE_INBOX="$TEST_ROOT/inbox" WORKTREE_GC_NOTICE_DIR="$TEST_ROOT/notices"
+  mkdir -p "$HOME/.config/golems"
+  : > "$NOTICE_INBOX"
+  printf '{"inbox":"%s","leads":{"sample":"@sample"},"default":"@fallback"}\n' "$NOTICE_INBOX" > "$HOME/.config/golems/worktree-gc-notify.json"
   export WORKTREE_GC_REPORT_DIR="$TEST_ROOT/report" WORKTREE_GC_T3_DB="$TEST_ROOT/t3.sqlite"
   sqlite3 "$WORKTREE_GC_T3_DB" '
     CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT,deleted_at TEXT);
@@ -77,6 +81,12 @@ parent, root = map(pathlib.Path, sys.argv[1:])
 assert root.parent == parent and root.name.startswith("test.") and not root.is_symlink()
 shutil.rmtree(root)
 CLEANUP
+}
+
+# Exercise the first nightly pass before probing the actual removal locks.
+announce_before_probe() {
+  WORKTREE_GC_NOTICE_NOW=1700000000 "$WORKTREE_GC_NIGHTLY" --idle-hours 0 "$@" || return 1
+  export WORKTREE_GC_NOTICE_NOW=1700086400
 }
 
 make_fixture_repo() {

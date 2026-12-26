@@ -397,7 +397,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
   WORKTREE_GC_DEADLINE=$plan_deadline /bin/bash "$script" --prune-plan "$@"
   plan_rc=$?
   [[ "$plan_rc" == 0 || "$plan_rc" == 3 || "$plan_rc" == 4 ]] || exit "$plan_rc"
-  WORKTREE_GC_DEADLINE=$apply_deadline exec /bin/bash "$script" --apply "$@"
+  WORKTREE_GC_NIGHTLY_NOTICE=1 WORKTREE_GC_DEADLINE=$apply_deadline exec /bin/bash "$script" --apply "$@"
 ' nightly "$GC_SCRIPT" "$((started + BUDGET / 3))" "$((started + BUDGET))" "$@" >> "$NIGHTLY_RECEIPT" 2>&1 &
 supervisor_pid=$!
 if [[ -n "$pending_signal" ]]; then
