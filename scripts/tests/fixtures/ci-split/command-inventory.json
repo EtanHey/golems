@@ -170,6 +170,7 @@
       "python3 scripts/ci/parts-green.py python-skill-tests=skills_1,skills_2,skills_3,pristine mutant-inputs mutants=shard_1,shard_2,shard_3,shard_4 --not-needed mutants:mutant-inputs"
     ],
     "shell-skill-tests": [
+      "node --test scripts/tests/run-lanes.test.mjs",
       "node scripts/ci/run-bats-suites.mjs --check",
       "node scripts/ci/check-bats-bash32.mjs",
       "node --test scripts/tests/check-bats-bash32.test.mjs",
