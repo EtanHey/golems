@@ -42,6 +42,24 @@ for (const suffix of ['[1m]', ':latest', '@auto']) test(`model suffix ${suffix} 
 });
 test('CRLF body is accepted', () => assert.equal(check(`${record}\r\n`).status, 0));
 
+// The record is read from the visible text only, by every reader (this CLI and review-head).
+for (const [name, body] of [
+  ['only in a code fence', `\`\`\`\n${record}\n\`\`\``],
+  ['only in a tilde fence', `~~~text\n${record}\n~~~`],
+  ['only in an HTML comment', `<!--\n${record}\n-->`],
+]) test(`record ${name} is missing`, () => {
+  const result = check(`## Summary\n${body}\n`);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /missing Loop-record/);
+});
+test('one real record plus one in a fence is valid', async () => {
+  const body = `${record}\n\nExample:\n\`\`\`\n${record.replace('rounds=1/0', 'rounds=2/0')}\n\`\`\`\n`;
+  assert.equal(check(body).status, 0);
+  const { reviewHead } = await import('../ci/review-head.mjs');
+  const hidden = reviewHead({ body: `\`\`\`\n${record}\n\`\`\``, comments: [] }, () => true);
+  assert.equal(hidden, 'Add one valid Loop-record line to the PR body.');
+});
+
 test('workflow validates edited bodies through env and preserves default PR events', async () => {
   const { readFileSync } = await import('node:fs');
   const workflow = readFileSync('.github/workflows/ratchet.yml', 'utf8');
