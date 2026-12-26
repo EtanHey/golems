@@ -944,6 +944,49 @@ class HubModelTests(unittest.TestCase):
         self.assertEqual(self.verdicts(preview), ['ELIGIBLE', 'ELIGIBLE'], preview.stdout)
         self.assertEqual([name for name, _ in reads].count(xet_hash(WEIGHTS)), 1)
 
+    def test_final_bytes_exclude_a_shared_file_with_a_late_user(self):
+        files = {'model.safetensors': WEIGHTS, 'voice.safetensors': VOICE}
+        folder, _ = self.model(files=files, shared=tuple(files))
+        removed = self.shared_path(VOICE)
+        expected = self.own_bytes(folder) + sum(os.stat(str(removed) + suffix).st_blocks * 512
+                                               for suffix in ('', '.lock', '.refs'))
+        real = self.module.remove_bound
+
+        def add_user(bound, ids, **kwargs):
+            real(bound, ids, **kwargs)
+            self.user_of(WEIGHTS)
+
+        preview, applied = self.apply([self.entry(folder)], patches=(
+            mock.patch.object(self.module, 'remove_bound', add_user),))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertTrue(self.shared_path(WEIGHTS).exists())
+        self.assertFalse(removed.exists())
+        self.assertGreater(int(self.rows(preview)[0][1]), expected)
+        self.assertIn(f'REMOVED\t{folder}\t{expected}\n', applied.stdout)
+        receipt = (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1]
+        self.assertEqual(json.loads(receipt)['bytes'], expected)
+
+    def test_final_bytes_exclude_a_changed_sidecar(self):
+        folder, _ = self.model(shared=('model.safetensors',))
+        blob = self.shared_path(WEIGHTS)
+        refs = blob.with_suffix('.refs')
+        expected = self.own_bytes(folder) + blob.stat().st_blocks * 512
+        real = self.module.remove_bound
+
+        def change_refs(bound, ids, **kwargs):
+            real(bound, ids, **kwargs)
+            refs.write_bytes(b'changed')
+
+        preview, applied = self.apply([self.entry(folder)], patches=(
+            mock.patch.object(self.module, 'remove_bound', change_refs),))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertEqual(refs.read_bytes(), b'changed')
+        self.assertFalse(blob.exists())
+        self.assertGreater(int(self.rows(preview)[0][1]), expected)
+        self.assertIn(f'REMOVED\t{folder}\t{expected}\n', applied.stdout)
+        receipt = (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1]
+        self.assertEqual(json.loads(receipt)['bytes'], expected)
+
     def test_a_new_user_between_preview_and_apply_keeps_the_file(self):
         with self.subTest('before apply: the apply refuses, nothing removed'):
             folder, _ = self.model(shared=('model.safetensors',))

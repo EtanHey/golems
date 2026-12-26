@@ -5422,7 +5422,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     the store) first, then the tree identity walk, then the owner record and the process list as
     the last reads before the removal, so neither can change unseen behind a slow check.
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
-    file only while it still matches unlink_keys, the stat its content proof read during this apply."""
+    file only while it still matches unlink_keys, the stat its content proof read during this apply.
+    Return a note and final byte count when the last check can keep part of the planned removal."""
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
@@ -6198,19 +6199,20 @@ def remove_hub_model(entry, home, plan, hub):
         keys = hub['unlink_keys']  # a regular file the proof did not read gets None, which no stat matches
         ids = {rel: ident + (keys.get(rel),) if ident[2] == stat.S_IFREG else ident for rel, ident in ids.items()}
         remove_bound(bound, ids)
-        return remove_hub_shared(bound.parent_fd, hub)
+        note, shared_bytes = remove_hub_shared(bound.parent_fd, hub)
+        return note, hub['bytes'] + shared_bytes
 
 
 def remove_hub_shared(hub_fd, hub):
     """Unlink each shared file planned to go (and its .lock and .refs) through held descriptors, after one more
     scan for users: a folder that started to link it, a new hard link or a rewrite since the proof keeps it.
-    Returns a note for the receipt."""
+    Returns a note for the receipt and allocated bytes of just the names unlinked."""
     go = hub.get('go') or {}
     if not go:
-        return ''
+        return '', 0
     users = {proof['id']: set() for proof in go.values()}
     hub_scan(hub_fd, users)
-    kept, removed = [], 0
+    kept, removed, removed_bytes = [], 0, 0
     blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=hub_fd)
     try:
         for shared, proof in sorted(go.items()):
@@ -6229,6 +6231,7 @@ def remove_hub_shared(hub_fd, hub):
                     continue
                 os.unlink(shared, dir_fd=bucket)
                 removed += 1
+                removed_bytes += now.st_blocks * 512
                 for suffix, (key, _) in proof['sidecars'].items():
                     try:
                         side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
@@ -6236,12 +6239,15 @@ def remove_hub_shared(hub_fd, hub):
                         continue
                     if unlink_key(side) == key:
                         os.unlink(shared + suffix, dir_fd=bucket)
+                        removed_bytes += side.st_blocks * 512
             finally:
                 os.close(bucket)
     finally:
         os.close(blobs_fd)
     note = f'; {count_of(removed, "shared file", "shared files")} removed'
-    return note + (f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}' if kept else '')
+    if kept:
+        note += f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}'
+    return note, removed_bytes
 
 
 # ---------------------------------------------------------------- receipts
@@ -6457,10 +6463,11 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 status = 1
                 continue
             try:
-                note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
-                                    hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                    drive_host=drive_host, compiled=result.get('compiled'))
-                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
+                outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
+                                       hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
+                                       drive_host=drive_host, compiled=result.get('compiled'))
+                note, size = outcome or ('', result['bytes'])
+                result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
                 Receipts.write(log, row('apply', entry, result, preview_id))
