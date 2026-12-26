@@ -279,6 +279,106 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
 
 
+def pr_tree(tmp_path, count):
+    runner, files, _ = skill_tree(tmp_path, count, 0)
+    for relative in ("scripts/ci/pr-pytest-shard.mjs", "scripts/lib/vendor/actions-yaml.generated.mjs",
+                     "scripts/ratchet/python/.python-version", WORKFLOW.relative_to(ROOT)):
+        dest = tmp_path / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if (ROOT / relative).exists():
+            shutil.copy2(ROOT / relative, dest)
+    return runner, files, tmp_path / WORKFLOW.relative_to(ROOT)
+
+
+@pytest.mark.parametrize("change", [
+    "pr", "removed", "version", "packages", "selector", "node", "other-python",
+    "missing-row", "push", "schedule", "local",
+])
+def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, change):
+    runner, files, workflow_path = pr_tree(tmp_path, 3)
+    text = WORKFLOW.read_text()
+    owned = "scripts/tests/test_agent_browser.py"
+    command = f"python -m pytest {owned} -q"
+    edits = {
+        "removed": (command, ""),
+        "version": ("3.9\n            3.11", "3.9\n            3.12"),
+        "packages": ("rich PyYAML", "PyYAML"),
+        "selector": (command, command + " -k test_a"),
+        "node": (command, f"python -m pytest {owned}::test_a"),
+        "other-python": (command, command.replace("python ", "python3.9 ")),
+        "missing-row": ("part: python-1,", "part: absent,"),
+    }
+    if change in edits:
+        old, new = edits[change]
+        assert old in text
+        text = text.replace(old, new, 1)
+    workflow_path.write_text(text)
+    files += [owned, "scripts/tests/test_unlisted.py", "scripts/tests/test_workspace_lane.py",
+              "scripts/tests/test_release_hook_bytecode.py"]
+    env = dict(GITHUB_ACTIONS="false" if change == "local" else "true",
+               GITHUB_EVENT_NAME=change if change in ("push", "schedule") else "pull_request")
+    seen = []
+    for index in range(1, 4):
+        result, calls = run_shard(tmp_path, runner, files, f"{index}/3", **env)
+        assert result.returncode == 0, result.stderr
+        seen.append(calls[0].split()[2:-3])
+    dedicated = set()
+    if change in ("pr", "removed", "selector", "node", "other-python"):
+        dedicated.update(files[-2:])
+    if change == "pr":
+        dedicated.add(owned)
+    assert sorted(f for group in seen for f in group) == sorted(set(files) - dedicated)
+    assert max(map(len, seen)) - min(map(len, seen)) <= 1
+    def ids(paths):
+        return {f"{f}::{case}" for f in paths for case in ("test_a", "test_b[x::y]")}
+
+    assert ids(files) == ids(dedicated).union(*(ids(group) for group in seen))
+
+
+@pytest.mark.parametrize("change", ["aligned", "lsof", "image", "depth", "exclude", "extra-apt", "services"])
+def test_pr_shards_machine_parity(tmp_path, change):
+    runner, files, path = pr_tree(tmp_path, 1)
+    before, script = WORKFLOW.read_text().split("  script-tests:\n", 1)
+    script, after = script.split("  script-tests-green:\n", 1)
+    edits = {
+        "lsof": ("zsh jq lsof ffmpeg", "zsh jq ffmpeg"),
+        "image": ("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
+        "depth": ("fetch-depth: ${{ matrix.depth }}", "fetch-depth: 1"),
+        "exclude": ("      matrix:\n", "      matrix:\n        exclude: [{part: python-2}]\n"),
+        "extra-apt": ("      - name: Regression gate contracts",
+                      "      - run: sudo apt-get install curl\n      - name: Regression gate contracts"),
+        "services": ("    steps:", "    services: {db: {image: postgres}}\n    steps:"),
+    }
+    if change in edits:
+        old, new = edits[change]
+        assert old in script
+        script = script.replace(old, new, 1)
+    path.write_text(before + "  script-tests:\n" + script + "  script-tests-green:\n" + after)
+    rows = json.loads(INVENTORY.read_text())["rows"]
+    owned = sorted({arg for key, commands in rows.items() if key.startswith("script-tests/python_")
+                    for command in commands if command.startswith("python -m pytest ")
+                    for arg in command.split() if arg.endswith(".py")})
+    assert len(owned) == 63
+    assert "scripts/tests/test_guarded_remove_model_graph.py" in owned
+    result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
+                              GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+    assert result.returncode == 0, result.stderr
+    assert sorted(calls[0].split()[2:-3]) == sorted(files if change == "aligned" else files + owned)
+
+
+def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
+    runner, files, _ = pr_tree(tmp_path, 5)
+    # Each occurrence adds two collected cases. One large file fills a shard.
+    collected = files + [files[0]] * 3 + ["scripts/tests/test_agent_browser.py"] * 5
+    loads = []
+    for index in (1, 2):
+        result, calls = run_shard(tmp_path, runner, collected, f"{index}/2",
+                                  GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+        assert result.returncode == 0, result.stderr
+        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-3]))
+    assert loads == [4, 4]
+
+
 def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path):
     runner, files, _ = skill_tree(tmp_path, 4, 2)
     for shard in ("1/2", "2/2", ""):

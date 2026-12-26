@@ -59,8 +59,7 @@ printf 'Running %d golem-powers Python skill test suite(s):\n' "${#PYTEST_SUITES
 printf '  %s\n' "${PYTEST_SUITES[@]}"
 
 # RUN_SKILL_TESTS_SHARD=K/N runs shard K of N (1-based), for CI jobs side by side.
-# Test files come from pytest's own collection over the full suite list, and test file
-# i and eval suite i belong to the shard with i % N == K - 1, so each runs in exactly one.
+# Always collect the full list. PRs balance the remaining files by case count.
 if [[ -n "${SHARD}" ]]; then
   if [[ ! "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
      (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
@@ -83,9 +82,16 @@ if [[ -n "${SHARD}" ]]; then
     exit 1
   fi
   SHARD_FILES=()
-  for i in "${!ALL_FILES[@]}"; do
-    if (( i % shard_count == shard_index )); then SHARD_FILES+=("${ALL_FILES[$i]}"); fi
-  done
+  if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
+    selected="$(printf '%s\n' "$collected" | node scripts/ci/pr-pytest-shard.mjs "$shard_index" "$shard_count")"
+    while IFS= read -r file; do
+      if [[ -n "$file" ]]; then SHARD_FILES+=("$file"); fi
+    done <<< "$selected"
+  else
+    for i in "${!ALL_FILES[@]}"; do
+      if (( i % shard_count == shard_index )); then SHARD_FILES+=("${ALL_FILES[$i]}"); fi
+    done
+  fi
   SHARD_EVALS=()
   for i in "${!EVAL_SUITES[@]}"; do
     if (( i % shard_count == shard_index )); then SHARD_EVALS+=("${EVAL_SUITES[$i]}"); fi
