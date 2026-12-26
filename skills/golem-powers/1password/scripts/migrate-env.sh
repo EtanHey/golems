@@ -193,6 +193,7 @@ total=0
 migrated=0
 skipped=0
 updated=0
+failed=0
 
 # Template file
 TEMPLATE_FILE="${ENV_FILE}.template"
@@ -256,7 +257,8 @@ while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
                         updated=$((updated + 1))
                     else
                         echo -e "  ${RED}Failed to update${NC}"
-                        skipped=$((skipped + 1))
+                        failed=$((failed + 1))
+                        continue
                     fi
                 else
                     echo -e "  ${YELLOW}Skipped${NC}"
@@ -269,7 +271,8 @@ while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
                     migrated=$((migrated + 1))
                 else
                     echo -e "${RED}FAILED:${NC} $item_title"
-                    skipped=$((skipped + 1))
+                    failed=$((failed + 1))
+                    continue
                 fi
             fi
 
@@ -289,6 +292,10 @@ if $DRY_RUN; then
     echo ""
     echo "Run without --dry-run to migrate."
 else
+    if (( failed )); then
+        echo "Migration incomplete. Failed writes: $failed. Check the partial template before use." >&2
+        exit 1
+    fi
     echo -e "${GREEN}MIGRATION COMPLETE${NC}"
     echo -e "  Created:  ${GREEN}$migrated${NC}"
     echo -e "  Updated:  ${YELLOW}$updated${NC}"

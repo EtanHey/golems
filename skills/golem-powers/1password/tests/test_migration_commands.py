@@ -153,3 +153,23 @@ def test_last_existing_item_defaults_to_no_at_eof(world):
     assert result.returncode == 0
     assert "Skipped" in result.stdout
     assert (tmp / "settings.template").read_text().startswith("LAST=op://")
+
+
+@pytest.mark.parametrize("operation", ["create", "edit"])
+def test_failed_write_omits_reference_and_reports_partial_migration(world, operation):
+    tmp, env = world
+    stub = tmp / "bin/op"
+    stub.write_text(OP_STUB.replace('case "$1" in', '''
+if [ "$1" = item ]; then
+  if [ "$2" = get ] && [ "$FAIL" = edit ] && [ "$3" = demo/misc/FIRST ]; then exit 0; fi
+  if [ "$2" = "$FAIL" ] && [ "${!#}" = password=one ]; then exit 1; fi
+fi
+case "$1" in'''))
+    env["FAIL"] = operation
+    (tmp / "settings").write_text("FIRST=one\ny\nSECOND=two\n")
+    result = subprocess.run(["bash", str(SCRIPT), "settings", "--project", "demo"],
+                            cwd=tmp, env=env, input="y\n", capture_output=True, text=True)
+    assert result.returncode != 0
+    assert "Failed writes: 1" in result.stderr
+    assert "MIGRATION COMPLETE" not in result.stdout
+    assert (tmp / "settings.template").read_text().splitlines() == ["SECOND=op://Private/demo/misc/SECOND/password"]
