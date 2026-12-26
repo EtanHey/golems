@@ -136,7 +136,7 @@ function setup(jobs) {
   const calls = path.join(home, 'calls');
   const lsregister = path.join(bin, 'lsregister'); writeFileSync(lsregister, `#!/bin/sh\necho "lsregister $*" >> '${calls}'\n`, { mode: 0o755 });
   const manifest = path.join(home, 'job-apps.json'); writeFileSync(manifest, JSON.stringify(base(jobs)));
-  const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LSREGISTER: lsregister };
+  const env = { PATH: process.env.PATH, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LSREGISTER: lsregister };
   let renders = 0;
   const render = (label = 'com.golems.stream-watcher', args = [program, 'theo', 'best']) => {
     const file = path.join(home, `${label}.${++renders}.candidate.plist`);
@@ -148,6 +148,20 @@ function setup(jobs) {
   const app = path.join(home, 'Library/Application Support/Golems/Jobs.noindex/Golems Stream Watcher.app');
   return { home, env, program, render, read, app, calls, launcher: path.join(app, 'Contents/MacOS/JobLauncher') };
 }
+
+test('first disk keeper install on m1 uses the named wrapper without building an app', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup([]);
+  const label = 'com.golems.disk-keeper';
+  const file = t.render(label, [t.program, '-B', 'keeper.py']);
+  const env = { ...t.env, JOB_APPS_MANIFEST: manifestPath };
+  const route = programForInstall(file, { env, host: 'm1', adhocForTest: true, log: () => {} });
+  assert.equal(route, 'wrapper');
+  const wrapper = path.join(t.home, '.local/lib/golems/Golems Disk Keeper');
+  assert.deepEqual(t.read(file).ProgramArguments, [wrapper, '-B', 'keeper.py']);
+  assert.ok(readFileSync(wrapper, 'utf8').includes(t.program));
+  assert.equal(existsSync(t.calls), false);
+  assert.equal(existsSync(path.dirname(t.app)), false);
+});
 
 test('the VoiceLayer owner route builds a signed F5 app and refuses recordings backup', { skip: nativeReason, timeout: 60000 }, () => {
   const t = setup([]);
