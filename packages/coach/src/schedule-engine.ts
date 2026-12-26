@@ -259,14 +259,6 @@ export interface DailyPlan {
   summary: string;
 }
 
-function formatTime(date: Date): string {
-  return date.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: TIMEZONE,
-  });
-}
-
 /** Get greeting based on Israel timezone (not UTC) */
 export function getGreeting(now?: Date): string {
   const hour = getIsraelHour(now ?? new Date());
@@ -289,8 +281,8 @@ export function generateDailyPlan(
   const blocks: TimeBlock[] = events
     .filter((e) => !e.allDay)
     .map((e) => ({
-      start: formatTime(e.start),
-      end: formatTime(e.end),
+      start: getIsraelTimeStr(e.start),
+      end: getIsraelTimeStr(e.end),
       type: "meeting" as const,
       title: e.summary,
       source: "calendar" as const,

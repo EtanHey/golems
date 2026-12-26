@@ -10,7 +10,7 @@ import type { CalendarEvent } from "./calendar-client";
 import type { CoachingOutput } from "./coaching-engine";
 import type { CoachProtocol } from "./protocol";
 import type { TimeContext } from "./schedule-engine";
-import { getIsraelDateStr } from "./schedule-engine";
+import { getIsraelTimeStr } from "./schedule-engine";
 
 // --- Types ---
 
@@ -23,14 +23,6 @@ export interface DailyData {
 }
 
 // --- Helpers ---
-
-function formatEventTime(date: Date): string {
-  return date.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Asia/Jerusalem",
-  });
-}
 
 function formatDate(date: Date): string {
   return new Intl.DateTimeFormat("en-US", {
@@ -56,8 +48,8 @@ export function generateScheduleSection(events: CalendarEvent[]): string {
   lines.push("> [!example] Schedule");
 
   for (const event of nonAllDay) {
-    const start = formatEventTime(event.start);
-    const end = formatEventTime(event.end);
+    const start = getIsraelTimeStr(event.start);
+    const end = getIsraelTimeStr(event.end);
     lines.push(`> \`${start}-${end}\` ${event.summary}`);
   }
 
