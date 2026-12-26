@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
-const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });
 function fixture(t, paths, options = {}) {
   const root = mkdtempSync(join(source, 'docs.local/n4b/fake-'));
@@ -23,12 +23,20 @@ function fixture(t, paths, options = {}) {
   script-tests:
     steps:
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
+      ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
+      - run: ${debt.join(' ')}
   python-skill-tests:
     steps:
       - name: Pristine split baseline gate
-        run: python scripts/ci/pristine-harness.py check
+        run: python scripts/ci/pristine-harness.py check-and-verify
 `);
-  writeFileSync(join(root, '.github/workflows/security.yml'), 'jobs: {}');
+  writeFileSync(join(root, '.github/workflows/security.yml'),
+    'jobs:\n  lint:\n    steps:\n      - run: ' + quoted.join(' ') + '\n');
+  mkdirSync(join(root, 'scripts/ratchet'));
+  writeFileSync(join(root, 'scripts/ratchet', 'rows.json'), JSON.stringify({ rows: [{
+    id: 'size-skill-capped', ceiling: 100,
+    command: 'python3 ' + join('scripts/ratchet', 'measure-code.py') + ' --bytes skills/golem-powers/capped/SKILL.md',
+  }] }));
   if (options.skillBats) writeFileSync(join(root, 'skills/golem-powers/example/tests/example.bats'), '# test');
   if (options.missingYaml) {
     mkdirSync(join(root, 'node_modules/yaml'), { recursive: true });
@@ -77,12 +85,32 @@ sys.exit(0)
     // The real node starts the runner; only its child commands use the shim.
     writeFileSync(join(root, 'bin', name), fake, { mode: 0o755 });
   }
-  const env = { ...process.env, PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
+  const env = { PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
     TMP_BLOCK_LEDGER: join(root, 'ledger.jsonl'), PYTHON_BIN: 'python', ...options };
   const result = spawnSync(process.execPath, [join(root, 'scripts/ci/prepush-touched.mjs'), ...(options.args ?? ['base..head'])],
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
   return { ...result, log: readFileSync(log, 'utf8'), root };
 }
+const quoted = ['node', '--test', join('scripts/tests', 'check-quoted-heredocs.test.mjs')];
+const debt = ['bun', 'test', './' + join('scripts/tests', 'ratchet-debt.test.mjs')];
+function skillChecks(t, path, expected) {
+  const r = fixture(t, [path], { args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const checks = JSON.parse(r.stdout).suites.filter(s =>
+    s.path === quoted[2] || s.path === debt[2].slice(2));
+  assert.deepEqual(checks.map(s => s.command), expected, path);
+  for (const check of checks) assert.equal(check.direct, true);
+}
+test('skill text selects the quoted heredoc check', t => {
+  for (const file of ['references/guide.md', 'scripts/run.sh', 'SKILL.md'])
+    skillChecks(t, 'skills/golem-powers/example/' + file, [quoted]);
+  skillChecks(t, 'scripts/example.sh', []);
+  skillChecks(t, 'skills/golem-powers/example/tool.py', []);
+});
+test('skill text with a byte ceiling selects both direct checks', t => {
+  skillChecks(t, 'skills/golem-powers/capped/SKILL.md', [quoted, debt]);
+  skillChecks(t, 'skills/golem-powers/capped/guide.md', [quoted]);
+});
 test('skill changes scope pytest and cheap gates without unrelated pristine work', t => {
   const r = fixture(t, ['skills/golem-powers/example/SKILL.md']);
   assert.equal(r.status, 0, r.stderr);
@@ -133,6 +161,12 @@ test('stdin refs handle new branches, multiple refs, and delete-only pushes', t 
   const deleted = fixture(t, [], { args: [], input: `refs/heads/a ${'0'.repeat(40)} refs/heads/a old\n` });
   assert.equal(deleted.status, 0, deleted.stderr);
   assert.doesNotMatch(deleted.log, /check-publish-boundary/);
+});
+test('local unittest discovery leaves workflow redirection to the shell', t => {
+  const r = fixture(t, ['scripts/unknown.sh'], { sync: true, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const suite = JSON.parse(r.stdout).suites.find(s => s.path === 'scripts/tests/test_sync.py');
+  assert.deepEqual(suite.command, 'python -B -m unittest discover -s scripts/tests -p test_sync.py'.split(' '));
 });
 test('unknown script mappings fall back to CI script suites', t => {
   const r = fixture(t, ['scripts/unknown.sh']);
@@ -283,10 +317,11 @@ test('real hook runs ratchet then touched suites without the full package comman
   }
 });
 
-test('pristine input changes also run the CI baseline command', t => {
+test('pristine input changes keep the local check when CI also verifies launchers', t => {
   const r = fixture(t, ['skills/golem-powers/_shared/shell_parse.py']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.log, /pristine-harness.py.*check/);
+  assert.match(r.log, /"scripts\/ci\/pristine-harness\.py","check"\]/);
+  assert.doesNotMatch(r.log, /check-and-verify/);
 });
 
 test('missing bats defers both skill and registered suites with one warning', t => {

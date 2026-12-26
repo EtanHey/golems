@@ -275,7 +275,7 @@ test("the Script job runs the check on ready pull requests and nothing can swall
   assert.match(workflow.split("\njobs:\n")[0], /pull_request:\n\s+types: \[opened, synchronize, reopened, ready_for_review\]\n/);
   const job = workflow.split("\n  script-tests:\n")[1].split(/\n  [a-z-]+:\n/)[0];
   assert.match(job, /^    if: github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.draft == false\n/);
-  assert.match(job, /^          - \{ part: node, row: node \}$/m);
+  assert.match(job, /^          - \{ part: node, row: node, depth: 1 \}$/m);
   assert.doesNotMatch(job, /continue-on-error/);
   // The required check is the closing job; it is green only when the node part succeeded.
   const closing = workflow.split("\n  script-tests-green:\n")[1].split(/\n  [a-z-]+:\n/)[0];

@@ -1,5 +1,6 @@
 {
   "rows": {
+    "cancel-superseded": [],
     "package-tests": [
       "bun run test"
     ],
@@ -7,9 +8,9 @@
       "python -m pytest scripts/tests/test_private_regression_gate.py scripts/tests/test_release_hook_bytecode.py -q",
       "python -m pytest -q scripts/tests/test_workspace_lease.py scripts/tests/test_workspace_lane.py scripts/tests/test_workspace_retire.py scripts/tests/test_workspace_preservation.py scripts/tests/test_workspace_regenerable_walk.py",
       "python -m pytest scripts/tests/test_global_instructions.py -q",
-      "python -B -m unittest discover -s scripts/tests -p test_m1_sync.py",
-      "python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py",
-      "python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py",
+      "python -B -m unittest discover -s scripts/tests -p test_m1_sync.py >\"$RUNNER_TEMP/sync.log\" 2>&1 &",
+      "python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py >\"$RUNNER_TEMP/writer.log\" 2>&1 &",
+      "python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py >\"$RUNNER_TEMP/sync39.log\" 2>&1 &",
       "python -m pytest scripts/tests/test_agent_browser.py -q",
       "python -m pytest scripts/tests/test_block_dangerous_commands.py -q",
       "python -m pytest scripts/tests/test_canary_plugin.py -q",
@@ -69,6 +70,7 @@
       "python -m pytest scripts/tests/test_worktree_disk_floor.py -q"
     ],
     "script-tests/bun": [
+      "bun test ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs",
       "bun test ./scripts/tests/ratchet-codex-native.test.mjs",
       "bun test ./scripts/tests/refusal-count.test.mjs",
       "bun test ./scripts/tests/skill-recipes.test.mjs",
@@ -82,7 +84,7 @@
       "bun --no-install test ./scripts/tests/worktree-census-esrch.test.ts",
       "bun --no-install test ./scripts/tests/worktree-census-jcs.test.ts",
       "bun --no-install test ./scripts/tests/worktree-census-shape.test.ts",
-      "bun test ./scripts/tests/pr-sentinel.test.mjs ./scripts/tests/claude-rules-frontmatter.test.mjs ./scripts/tests/canon-drift-lint.test.mjs ./scripts/tests/design-skill-updates.test.mjs ./scripts/tests/deploy-drift-check.test.mjs ./scripts/tests/launchd-portability.test.mjs ./scripts/tests/launchd-install.test.mjs ./scripts/tests/reconcile-to-mac.test.mjs ./scripts/tests/release-gate.test.mjs ./scripts/tests/ratchet-table.test.mjs ./scripts/tests/ratchet-run-rows.test.mjs ./scripts/tests/ratchet-python-env.test.mjs ./scripts/tests/ratchet-check-comment.test.mjs ./scripts/tests/ratchet-mac.test.mjs ./scripts/tests/hc-probe.test.mjs ./scripts/tests/ratchet-pre-push.test.mjs ./scripts/tests/ratchet-debt.test.mjs ./scripts/tests/ratchet-live-freshness.test.mjs ./scripts/tests/ruleset-tight.test.mjs ./scripts/tests/ratchet-post-merge.test.mjs ./scripts/tests/ratchet-perf.test.mjs ./scripts/tests/repogolem-agents.test.ts ./scripts/tests/repogolem-managed-agents.test.ts ./scripts/tests/repogolem-values.test.ts ./scripts/tests/repogolem-varlock.test.ts ./scripts/tests/repogolem-config.test.ts ./scripts/tests/repogolem-mcp-argv.test.ts ./scripts/tests/repogolem-machines.test.ts ./scripts/tests/repogolem-secrets.test.ts ./scripts/tests/repogolem-selfsignin.test.ts ./scripts/tests/repogolem-runtime.test.ts ./scripts/tests/repogolem-install.test.ts ./scripts/tests/repogolem-sync.test.ts ./scripts/tests/repogolem-env-classifier.test.ts ./scripts/tests/skill-description-cap.test.mjs ./scripts/tests/skill-kickoff-contract.test.mjs ./scripts/tests/cross-machine-skills.test.mjs ./scripts/tests/lead-skill-etan-rules-contract.test.mjs ./scripts/tests/pr-loop-root-ff.test.mjs ./scripts/tests/hooks-fail-open.test.mjs ./scripts/tests/hooks-planted-module.test.mjs ./scripts/tests/hooks-interpreter-parity.test.mjs ./scripts/tests/codex-hooks-install.test.mjs ./scripts/tests/codex-planted-module.test.mjs ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs ./scripts/cc/cc-statusline.test.ts ./scripts/cc/cc-axiom-reporter.test.ts ./skills/golem-powers/never-fabricate/scripts/__tests__ ./skills/golem-powers/drive-filing/scripts ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs"
+      "bun test ./scripts/tests/pr-sentinel.test.mjs ./scripts/tests/claude-rules-frontmatter.test.mjs ./scripts/tests/canon-drift-lint.test.mjs ./scripts/tests/design-skill-updates.test.mjs ./scripts/tests/deploy-drift-check.test.mjs ./scripts/tests/launchd-portability.test.mjs ./scripts/tests/launchd-install.test.mjs ./scripts/tests/reconcile-to-mac.test.mjs ./scripts/tests/release-gate.test.mjs ./scripts/tests/ratchet-table.test.mjs ./scripts/tests/ratchet-run-rows.test.mjs ./scripts/tests/ratchet-python-env.test.mjs ./scripts/tests/ratchet-check-comment.test.mjs ./scripts/tests/ratchet-mac.test.mjs ./scripts/tests/hc-probe.test.mjs ./scripts/tests/ratchet-pre-push.test.mjs ./scripts/tests/ratchet-debt.test.mjs ./scripts/tests/ratchet-live-freshness.test.mjs ./scripts/tests/ruleset-tight.test.mjs ./scripts/tests/ratchet-post-merge.test.mjs ./scripts/tests/ratchet-perf.test.mjs ./scripts/tests/repogolem-agents.test.ts ./scripts/tests/repogolem-managed-agents.test.ts ./scripts/tests/repogolem-values.test.ts ./scripts/tests/repogolem-varlock.test.ts ./scripts/tests/repogolem-config.test.ts ./scripts/tests/repogolem-mcp-argv.test.ts ./scripts/tests/repogolem-machines.test.ts ./scripts/tests/repogolem-secrets.test.ts ./scripts/tests/repogolem-selfsignin.test.ts ./scripts/tests/repogolem-runtime.test.ts ./scripts/tests/repogolem-install.test.ts ./scripts/tests/repogolem-sync.test.ts ./scripts/tests/repogolem-env-classifier.test.ts ./scripts/tests/skill-description-cap.test.mjs ./scripts/tests/skill-kickoff-contract.test.mjs ./scripts/tests/cross-machine-skills.test.mjs ./scripts/tests/lead-skill-etan-rules-contract.test.mjs ./scripts/tests/pr-loop-root-ff.test.mjs ./scripts/tests/hooks-fail-open.test.mjs ./scripts/tests/hooks-planted-module.test.mjs ./scripts/tests/hooks-interpreter-parity.test.mjs ./scripts/tests/codex-hooks-install.test.mjs ./scripts/tests/codex-planted-module.test.mjs ./scripts/cc/cc-statusline.test.ts ./scripts/cc/cc-axiom-reporter.test.ts ./skills/golem-powers/never-fabricate/scripts/__tests__ ./skills/golem-powers/drive-filing/scripts ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs"
     ],
     "script-tests/node": [
       "node --test scripts/tests/check-skill-evals.test.mjs",
@@ -162,8 +164,7 @@
       "python scripts/ci/check-split-comments.py",
       "node scripts/ci/check-telegram-retirement.mjs",
       "python -m pytest scripts/tests/test_pristine_deltas.py scripts/tests/test_pristine_tmpblock_api.py -q",
-      "python scripts/ci/pristine-harness.py check",
-      "python scripts/ci/pristine-harness.py verify-goldens"
+      "python scripts/ci/pristine-harness.py check-and-verify"
     ],
     "python-skill-tests-green": [
       "python3 scripts/ci/parts-green.py python-skill-tests=skills_1,skills_2,skills_3,pristine mutant-inputs mutants=shard_1,shard_2,shard_3,shard_4 --not-needed mutants:mutant-inputs"
