@@ -171,7 +171,8 @@ console.log(JSON.stringify([...modules]));
             with self.subTest(path=path):
                 missing = self.files.copy()
                 del missing[path]
-                linked = {'copy': self.files[path], **self.files, path: None}
+                # The link must resolve to valid bytes if the file type check is removed.
+                linked = {'scripts/hooks/copy': self.files[path], **self.files, path: None}
                 for bad in (missing, {**self.files, './' + path: self.files[path]}, linked):
                     ok, output = self.check_pair(bad, bad, True)
                     self.assertFalse(ok, output)
