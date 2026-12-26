@@ -114,7 +114,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
                             "--mac", prior_mac if folder == "prior" else "M4", "--output-dir", self.root / folder,
-                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10)
+                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10, env={})
         inv = self.root / "domain-out"
         units = inv / "domain-units.jsonl"
         values = list(map(json.loads, units.read_bytes().splitlines()))
@@ -135,7 +135,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             info["folders"] = folders
         pin.write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
-                                capture_output=True, timeout=45)
+                                capture_output=True, timeout=45, env={})
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
         report = json.loads(result.stdout)
@@ -1164,6 +1164,11 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
 print(obj if"""))
         self.versions["hotvals"] = digest(script)
         self.invoke(ASK, reason="hotvals")
+
+    def test_non_string_folder_pin_is_a_scope_hold(self):
+        for cwd in (None, 7):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, ANSWER, pin_cwd=cwd, reason="scope")
 
     def test_other_cwd(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")
