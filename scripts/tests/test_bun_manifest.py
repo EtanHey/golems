@@ -23,6 +23,7 @@ def targets(commands):
 def test_bun_manifest_coverage():
     inventory = json.loads((ROOT / "scripts/tests/fixtures/ci-split/command-inventory.json").read_text())
     expected = targets(cmd.split() for cmd in inventory["rows"]["script-tests/bun"])
+    expected["./scripts/tests/install-hooks-policy.test.mjs"] = ["bun", "test"]
     manifest = json.loads(MANIFEST.read_text())
     assert manifest["ownHome"] is True
     assert targets(unit["command"] for unit in manifest["units"]) == expected

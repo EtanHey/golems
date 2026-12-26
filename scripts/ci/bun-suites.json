@@ -2,7 +2,8 @@
   "timeoutSeconds": 420,
   "ownHome": true,
   "units": [
-    {"name": "install-hooks", "command": ["bun", "test", "./scripts/tests/install-hooks.test.mjs"], "seconds": 231, "alone": "The hanging gate checks a 3.5 to 5 second window."},
+    {"name": "install-hooks", "command": ["bun", "test", "./scripts/tests/install-hooks.test.mjs"], "seconds": 115},
+    {"name": "install-hooks-policy", "command": ["bun", "test", "./scripts/tests/install-hooks-policy.test.mjs"], "seconds": 116, "alone": "The hanging gate checks a 3.5 to 5 second window."},
     {"name": "release-hooks", "command": ["bun", "test", "./scripts/tests/release-hooks.test.mjs"], "seconds": 152},
     {"name": "ratchet-pre-push", "command": ["bun", "test", "./scripts/tests/ratchet-pre-push.test.mjs"], "seconds": 46},
     {"name": "repogolem-secrets", "command": ["bun", "test", "./scripts/tests/repogolem-secrets.test.ts"], "seconds": 35, "alone": "The open pipe probe has a 2.5 second deadline."},
