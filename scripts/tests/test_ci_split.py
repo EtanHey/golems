@@ -503,6 +503,12 @@ def python_units(part):
     return json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())["units"]
 
 
+def test_python_lane_deadlines_run_in_pairs():
+    quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
+    assert quiet == {"block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
+                     "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
+
+
 def test_python_lane_coverage():
     rows = json.loads(INVENTORY.read_text())["python_units"]
     actual = command_inventory(workflow())

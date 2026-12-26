@@ -225,11 +225,11 @@
       "python -m pytest scripts/tests/test_git_guardian_trash_move.py -q",
       "python -m pytest scripts/tests/test_git_guardian_branch_moves.py -q",
       "python -m pytest scripts/tests/test_git_guardian_glob_move.py -q",
-      "python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q",
       "python -m pytest scripts/tests/test_workspace_generation.py -q",
       "python -m pytest scripts/tests/test_workspace_shared_holds.py -q"
     ],
     [
+      "python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q",
       "python -m pytest scripts/tests/test_block_dangerous_commands.py -q",
       "python -m pytest scripts/tests/test_cmuxlayer_off.py -q",
       "python -m pytest scripts/tests/test_deepsource_issues.py -q",

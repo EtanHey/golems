@@ -31,7 +31,6 @@
     {"name":"git-guardian-trash-move","command":["python","-m","pytest","scripts/tests/test_git_guardian_trash_move.py","-q"],"seconds":4},
     {"name":"git-guardian-branch-moves","command":["python","-m","pytest","scripts/tests/test_git_guardian_branch_moves.py","-q"],"seconds":54},
     {"name":"git-guardian-glob-move","command":["python","-m","pytest","scripts/tests/test_git_guardian_glob_move.py","-q"],"seconds":5},
-    {"name":"guard-refusal-ledgers","command":["python","-m","pytest","scripts/tests/test_guard_refusal_ledgers.py","-q"],"seconds":42,"alone":"Subsecond ledger latency assertions."},
     {"name":"workspace-generation","command":["python","-m","pytest","scripts/tests/test_workspace_generation.py","-q"],"seconds":4,"alone":"Creates fixtures under the common checkout."},
     {"name":"workspace-shared-holds","command":["python","-m","pytest","scripts/tests/test_workspace_shared_holds.py","-q"],"seconds":5}
   ]
