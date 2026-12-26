@@ -657,6 +657,7 @@ load lib/worktree-gc-fixtures
 @test "nightly removal holds the heavy-suite lock" {
   repo="$(make_fixture_repo nightly-free-repo)"
   worktree="$(add_branch_worktree "$repo" nightly-free-branch)"
+  announce_before_probe --repo "$repo"
   lock="$TEST_ROOT/heavy-suite.lock"
   wrapper_dir="$TEST_ROOT/lock-probe"
   mkdir -p "$wrapper_dir"
@@ -926,6 +927,7 @@ STUB
     'exec "$REAL_GIT" "$@"' > "$wrapper_dir/git"
   chmod +x "$wrapper_dir/git"
 
+  announce_before_probe --repo "$repo"
   run env GOLEMS_HEAVY_LOCK="$lock" PROBE_LOCK="$lock" PROBE_OUT="$TEST_ROOT/fd" \
     REAL_GIT="$(command -v git)" PATH="$wrapper_dir:$PATH" \
     "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo"
