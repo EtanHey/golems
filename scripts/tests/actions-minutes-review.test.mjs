@@ -98,6 +98,17 @@ test('N3 an unreadable stale lock is refused by name, never reported as a race',
   assert.match(logs[0],/stale lock unreadable \(EACCES\)/);assert(existsSync(file));
  }finally{chmodSync(file,0o600);rmSync(f.home,{recursive:true,force:true});}
 });
+test('meter skips an unavailable inbox when all alerts were sent',async()=>{
+ const f=setup();
+ try {
+  mkdirSync(join(f.home,'inbox.md'));
+  writeFileSync(join(f.state,'sent.json'),JSON.stringify(['2026-12:50','2026-12:75','2026-12:100']));
+  assert.equal(await runMeter({...f,log(){}}),4);
+  writeFileSync(join(f.state,'sent.json'),'[]');
+  assert.equal(await runMeter({...f,log(){}}),2);
+ } finally {rmSync(f.home,{recursive:true,force:true});}
+});
+
 test('B6 unconfirmed partial lower bound alerts despite unknown plan; retry dedupes',async()=>{
  const f=setup(),logs=[];try{
   assert.equal(await runMeter({...f,log:line=>logs.push(line)}),4);
