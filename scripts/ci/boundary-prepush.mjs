@@ -190,7 +190,7 @@ try {
           resultLine = Number(/ [+]([0-9]+)/.exec(line)[1]) - 1;
           inHunk = true;
         }
-        else if (!inHunk && line.startsWith('+++ b/')) file = line.slice(6);
+        else if (!inHunk && line.startsWith('+++ b/')) file = line.slice(6).replace(/\t$/, '');
         else if (!inHunk && line.startsWith('+++ "')) file = JSON.parse(line.slice(4)).slice(2);
         else if (!inHunk && line.startsWith('+++ ')) file = null;
         else if (inHunk && file) {

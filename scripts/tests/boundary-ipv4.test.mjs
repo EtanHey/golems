@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -147,7 +147,10 @@ test('location on later added line', () => {
 test('location on first line', () => {
   checkCase('example.txt', `host ${ip(8, 8, 8, 8)}\nend`, 'push-ipv4', 1);
 });
-function checkCase(file, content, violation, lineNumber) {
+test('exact allowlist path with a space', () => {
+  checkCase('docs/example file.txt', ip(8, 8, 8, 8), null, undefined, { allow: true });
+});
+function checkCase(file, content, violation, lineNumber, { allow = false } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'boundary-ipv4-'));
     const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => {
@@ -164,7 +167,18 @@ function checkCase(file, content, violation, lineNumber) {
       writeFileSync(join(root, file), content + '\n');
       git('add', file); git('commit', '-qm', 'candidate');
       const head = git('rev-parse', 'HEAD');
-      const result = spawnSync(process.execPath, [checker], {
+      let script = checker;
+      if (allow) {
+        const ci = join(root, 'scripts', 'ci');
+        mkdirSync(ci, { recursive: true });
+        script = join(ci, 'boundary-prepush.mjs');
+        copyFileSync(checker, script);
+        for (const path of ['actions-minutes-lint.mjs', '../publish-boundary-policy.yaml']) {
+          copyFileSync(join(dirname(checker), path), join(ci, path));
+        }
+        writeFileSync(join(root, '.publish-boundary-allow'), file + '\n');
+      }
+      const result = spawnSync(process.execPath, [script], {
         cwd: root, encoding: 'utf8', env,
         input: `refs/heads/x ${head} refs/heads/x ${base}\n`,
       });
