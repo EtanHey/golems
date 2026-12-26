@@ -279,6 +279,15 @@ jobs:
       - name: bun suites
         if: matrix.part == 'bun'
         run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/bun.XXXXXXXX")
+          mkdir -p "$scratch"/{hooks,rest}/{home,tmp}
+          (
+            export HOME="$scratch/hooks/home" TMPDIR="$scratch/hooks/tmp"
+            bun test ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs
+          ) >"$scratch/hooks.log" 2>&1 &
+          hooks=$!
+          (
+          export HOME="$scratch/rest/home" TMPDIR="$scratch/rest/tmp"
           bun test ./scripts/tests/ratchet-codex-native.test.mjs
           bun test ./scripts/tests/refusal-count.test.mjs
           bun test ./scripts/tests/skill-recipes.test.mjs
@@ -336,13 +345,21 @@ jobs:
                    ./scripts/tests/hooks-interpreter-parity.test.mjs \
                    ./scripts/tests/codex-hooks-install.test.mjs \
                    ./scripts/tests/codex-planted-module.test.mjs \
-                   ./scripts/tests/install-hooks.test.mjs \
-                   ./scripts/tests/release-hooks.test.mjs \
                    ./scripts/cc/cc-statusline.test.ts \
                    ./scripts/cc/cc-axiom-reporter.test.ts \
                    ./skills/golem-powers/never-fabricate/scripts/__tests__ \
                    ./skills/golem-powers/drive-filing/scripts \
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
+          ) >"$scratch/rest.log" 2>&1 &
+          rest=$!
+          hooks_rc=0 rest_rc=0
+          wait "$hooks" || hooks_rc=$?
+          wait "$rest" || rest_rc=$?
+          echo "hooks exited $hooks_rc"
+          cat "$scratch/hooks.log"
+          echo "rest exited $rest_rc"
+          cat "$scratch/rest.log"
+          (( hooks_rc == 0 && rest_rc == 0 ))
 
       # On a pull request the debt list is also held to the base: no new entry, no lower count.
       - name: Check every skill ships evals
