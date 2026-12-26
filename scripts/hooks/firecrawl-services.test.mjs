@@ -1,17 +1,33 @@
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createTailscaleCommand, ensureFirecrawlServe, firecrawlLayout, inspectFirecrawlServe, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 const hostname = 'm1.example.invalid';
+const frontVersion = '3.47.0';
 const hostPort = hostname + ':3913';
 const proxy = 'http://127.0.0.1:3913';
 const mapping = {
   TCP: { 3913: { HTTPS: true } },
   Web: { [hostPort]: { Handlers: { '/': { Proxy: proxy } } } },
 };
+
+test('Firecrawl front manifest and lockfile match the installed fixture', () => {
+  const read = name => JSON.parse(readFileSync(new URL('./firecrawl-mcp/' + name, import.meta.url), 'utf8'));
+  const packages = read('package-lock.json').packages;
+  assert.equal(read('package.json').dependencies['firecrawl-mcp'], frontVersion);
+  assert.equal(packages[''].dependencies['firecrawl-mcp'], frontVersion);
+  assert.equal(packages['node_modules/firecrawl-mcp'].version, frontVersion);
+});
+
+test('Firecrawl front install directory and release guide match the installed fixture', () => {
+  const layout = firecrawlLayout('/synthetic/home', process.execPath);
+  assert.equal(layout.frontRoot, join(layout.root, 'mcp-' + frontVersion));
+  const guide = readFileSync(new URL('./README-release-hooks.md', import.meta.url), 'utf8');
+  assert.equal(guide.match(/`firecrawl-mcp`\s+(\d+\.\d+\.\d+)/)?.[1], frontVersion);
+});
 
 test('Serve chooses the first existing absolute Tailscale candidate with an empty environment', () => {
   const tried = [], calls = [];
@@ -105,7 +121,7 @@ test('status detects each stopped Firecrawl service independently', t => {
   writeFileSync(layout.local, '#!/bin/sh\nprintf "%s\\n" "firecrawl-local 0.1.0"\n', { mode: 0o700 });
   mkdirSync(dirname(layout.front), { recursive: true });
   writeFileSync(layout.front, '');
-  writeFileSync(join(dirname(layout.front), '../package.json'), '{"version":"3.42.0"}');
+  writeFileSync(join(dirname(layout.front), '../package.json'), JSON.stringify({ version: frontVersion }));
 
   const messages = [];
   t.mock.method(console, 'log', message => messages.push(message));

@@ -12,7 +12,7 @@ const boundaryModule = new URL('../ci/boundary-clones.mjs', import.meta.url);
 const { stableNodePath = node => node } = existsSync(boundaryModule) ? await import(boundaryModule) : {};
 
 const LOCAL_VERSION = '0.1.0';
-const FRONT_VERSION = '3.42.0';
+const FRONT_VERSION = '3.47.0';
 const HOST = '127.0.0.1';
 const API_PORT = '3912';
 const MCP_PORT = '3913';
