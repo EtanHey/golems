@@ -105,7 +105,7 @@ jobs:
 
   # Suites that sat in no workflow. Each list is explicit.
   # The parts run side by side; the required check is script-tests-green below.
-  # Every part keeps the full setup: it is about 40 s of the job (run 51682351699).
+  # Python rows need the same history and system tools as the skill shards.
   script-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Script tests (${{ matrix.part }})
@@ -114,10 +114,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: python-1, row: python_1 }
-          - { part: python-2, row: python_2 }
-          - { part: bun, row: bun }
-          - { part: node, row: node }
+          - { part: python-1, row: python_1, depth: 0 }
+          - { part: python-2, row: python_2, depth: 0 }
+          - { part: bun, row: bun, depth: 1 }
+          - { part: node, row: node, depth: 1 }
     # One output per row, set by its last step: the closer checks each by name.
     outputs:
       python_1: ${{ steps.done.outputs.python_1 }}
@@ -129,6 +129,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ matrix.depth }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
@@ -164,6 +166,11 @@ jobs:
         run: |
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+
+      - name: Install launcher harness tools and ffmpeg
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        timeout-minutes: 10
+        run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ffmpeg ripgrep
 
       - name: Regression gate contracts
         if: matrix.part == 'python-1'
@@ -217,6 +224,7 @@ jobs:
       # reconcile-to-mac: the retire-law tests spawn zsh, and the CLI dry run
       # resolves its profile's sourceRef (origin/master), which a PR checkout lacks.
       - name: Cache apt downloads (zsh)
+        if: matrix.part == 'bun' || matrix.part == 'node'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
@@ -224,6 +232,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-script-zsh-v1
 
       - name: reconcile-to-mac prerequisites
+        if: matrix.part == 'bun' || matrix.part == 'node'
         timeout-minutes: 10
         run: |
           sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh
@@ -570,16 +579,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: skills, shard: 1/3, row: skills_1 }
-          - { part: skills, shard: 2/3, row: skills_2 }
-          - { part: skills, shard: 3/3, row: skills_3 }
-          - { part: pristine, shard: '', row: pristine }
+          - { part: skills, shard: 1/3, row: skills_1, image: ubuntu-24.04 }
+          - { part: skills, shard: 2/3, row: skills_2, image: ubuntu-24.04 }
+          - { part: skills, shard: 3/3, row: skills_3, image: ubuntu-24.04 }
+          - { part: pristine, shard: '', row: pristine, image: ubuntu-latest }
     outputs:
       skills_1: ${{ steps.done.outputs.skills_1 }}
       skills_2: ${{ steps.done.outputs.skills_2 }}
       skills_3: ${{ steps.done.outputs.skills_3 }}
       pristine: ${{ steps.done.outputs.pristine }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:

@@ -335,6 +335,37 @@ def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, chang
     assert ids(files) == ids(dedicated).union(*(ids(group) for group in seen))
 
 
+@pytest.mark.parametrize("change", ["aligned", "lsof", "image", "depth", "exclude", "extra-apt", "services"])
+def test_pr_shards_machine_parity(tmp_path, change):
+    runner, files, path = pr_tree(tmp_path, 1)
+    before, script = WORKFLOW.read_text().split("  script-tests:\n", 1)
+    script, after = script.split("  script-tests-green:\n", 1)
+    edits = {
+        "lsof": ("zsh jq lsof ffmpeg", "zsh jq ffmpeg"),
+        "image": ("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
+        "depth": ("fetch-depth: ${{ matrix.depth }}", "fetch-depth: 1"),
+        "exclude": ("      matrix:\n", "      matrix:\n        exclude: [{part: python-2}]\n"),
+        "extra-apt": ("      - name: Regression gate contracts",
+                      "      - run: sudo apt-get install curl\n      - name: Regression gate contracts"),
+        "services": ("    steps:", "    services: {db: {image: postgres}}\n    steps:"),
+    }
+    if change in edits:
+        old, new = edits[change]
+        assert old in script
+        script = script.replace(old, new, 1)
+    path.write_text(before + "  script-tests:\n" + script + "  script-tests-green:\n" + after)
+    rows = json.loads(INVENTORY.read_text())["rows"]
+    owned = sorted({arg for key, commands in rows.items() if key.startswith("script-tests/python_")
+                    for command in commands if command.startswith("python -m pytest ")
+                    for arg in command.split() if arg.endswith(".py")})
+    assert len(owned) == 63
+    assert "scripts/tests/test_guarded_remove_model_graph.py" in owned
+    result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
+                              GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+    assert result.returncode == 0, result.stderr
+    assert sorted(calls[0].split()[2:-3]) == sorted(files if change == "aligned" else files + owned)
+
+
 def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
     runner, files, _ = pr_tree(tmp_path, 5)
     # Each occurrence adds two collected cases. One large file fills a shard.
