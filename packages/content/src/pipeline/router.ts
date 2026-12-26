@@ -8,7 +8,7 @@
 
 import { runLLMJSON } from "@golems/shared/lib/llm";
 import { getRegistry, getRegistryForPrompt } from "./registry";
-import type { PipelineCapability, OutputFormat } from "./registry";
+import type { OutputFormat } from "./registry";
 import { z } from "zod";
 
 const routingResultSchema = z.object({
@@ -128,7 +128,7 @@ export async function routeIdea(
 
   if (result && !result.success) return result;
   if (!result || !result.steps || result.steps.length === 0) {
-    return fallbackRoute(request, registry.pipelines);
+    return fallbackRoute(request);
   }
 
   // Validate pipeline IDs exist in registry
@@ -139,7 +139,7 @@ export async function routeIdea(
       if (declined) return declined;
     }
     if (!pipeline) {
-      return fallbackRoute(request, registry.pipelines);
+      return fallbackRoute(request);
     }
   }
 
@@ -166,26 +166,10 @@ function unsupportedSource(idea: string, type?: unknown): RoutingResult | undefi
 /** Keyword-based fallback when AI routing fails. */
 function fallbackRoute(
   request: RoutingRequest,
-  pipelines: PipelineCapability[],
 ): RoutingResult {
   const idea = request.idea.toLowerCase();
 
   // Keyword matching
-  const dataKeywords = [
-    "chart",
-    "graph",
-    "data",
-    "stats",
-    "metrics",
-    "infographic",
-    "report",
-    "jobs",
-    "finance",
-    "brain",
-    "activity",
-    "weekly",
-    "monthly",
-  ];
   const videoKeywords = [
     "animate",
     "animation",
@@ -213,9 +197,6 @@ function fallbackRoute(
     outputFormat = "mp4";
   } else if (imageKeywords.some((kw) => idea.includes(kw)) || /\bart\b/.test(idea)) {
     pipelineId = "comfyui";
-    outputFormat = "png";
-  } else if (dataKeywords.some((kw) => idea.includes(kw))) {
-    pipelineId = "dataviz";
     outputFormat = "png";
   }
 
