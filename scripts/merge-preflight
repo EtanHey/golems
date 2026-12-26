@@ -26,6 +26,7 @@ import tarfile
 import tempfile
 import time
 from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -117,8 +118,8 @@ def require(checks, required, required_ids):
 
 SWIFT_FILTERS = {
     'etanhey/brainlayer': {
-        'brain-bar/**', 'scripts/launchd/**', '.github/workflows/ci.yml',
-        '.github/workflows/codeql.yml', '**/*.swift', '**/Package.resolved',
+        'brain-bar/**', 'scripts/launchd/**', '.github/workflows/**',
+        '**/*.swift', '**/Package.resolved',
     },
 }
 SWIFT_JOB = 'Analyze (swift)'
@@ -130,39 +131,64 @@ SWIFT_WARNING = re.compile(
 )
 
 
+def filter_fields(lines):
+    """Read one level of simple keys, keeping each indented block with its key."""
+    fields = {}
+    for line in lines:
+        if line.startswith('  ') and fields:
+            block.append(line[2:])
+            continue
+        match = re.fullmatch(r'([\w-]+):(?: (.+))?', line)
+        if not match or match[1] in fields:
+            raise ValueError
+        block = []
+        fields[match[1]] = (match[2], block)
+    return fields
+
+
 def base_filter_matches(source, paths):
     """Only the known block-list form inside one filter step."""
     if not source or '\t' in source or '\ufffd' in source:
         return False
-    lines = [line.rstrip() for line in source.splitlines() if line.strip()]
-    ids = [i for i, line in enumerate(lines) if line.strip() in ('- id: filter', 'id: filter')]
+    lines = [line.rstrip() for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    ids = [i for i, line in enumerate(lines)
+           if re.fullmatch(r"""(?:- )?id: ['"]?filter['"]?(?: +#.*)?""", line.strip())]
     if len(ids) != 1:
         return False
-    i = ids[0]
-    indent = len(lines[i]) - len(lines[i].lstrip())
-    if lines[i].lstrip().startswith('- '):
-        indent += 2
-    else:
-        start = i - 1
-        if start >= 0 and lines[start].startswith(' ' * indent + 'uses: '):
-            start -= 1
-        if start < 0 or not lines[start].startswith(' ' * (indent - 2) + '- '):
-            return False
-    parent = next((line for line in reversed(lines[:i]) if not line.startswith(' ' * (indent - 2))), None)
-    if indent < 4 or parent != ' ' * (indent - 4) + 'steps:':
+    # Walk back to the start of this step, then check its enclosing steps key.
+    start = ids[0]
+    while start and lines[start].startswith('        '):
+        start -= 1
+    parents = iter(reversed(lines[:start]))
+    steps = next((line for line in parents if not line.startswith('      ')), '')
+    job = next((line for line in parents if not line.startswith('    ')), '')
+    jobs = next((line for line in parents if not line.startswith('  ')), '')
+    if (jobs != 'jobs:' or not re.fullmatch(r'  [\w-]+:', job)
+            or steps != '    steps:' or not lines[start].startswith('      - ')):
         return False
-    step = []
-    for line in lines[i+1:]:
-        if not line.startswith(' ' * indent):
+    step = [lines[start][8:]]
+    for line in lines[start+1:]:
+        if not line.startswith('        '):
             break
-        step.append(line[indent:])
-    if step and step[0].startswith('uses: '):
-        step.pop(0)
-    if step[:3] != ['with:', '  filters: |', '    brain_bar:']:
+        step.append(line[8:])
+    try:
+        fields = filter_fields(step)
+        if fields.keys() - {'id', 'uses', 'if', 'name', 'with'} or fields['id'] != ('filter', []):
+            return False
+        if any(block for key, (_, block) in fields.items() if key != 'with'):
+            return False
+        if not re.fullmatch(r'dorny/paths-filter@[\w./-]+', fields['uses'][0] or ''):
+            return False
+        value, inputs = fields['with']
+        style, filters = filter_fields(inputs)['filters']
+        inline, items = filter_fields(filters)['brain_bar']
+        if value or style != '|' or inline:
+            return False
+    except (KeyError, ValueError):
         return False
     found = set()
-    for line in step[3:]:
-        item = re.fullmatch(r"""      - (['"]?)([a-zA-Z0-9_.*\-/]+)\1""", line)
+    for line in items:
+        item = re.fullmatch(r"""- (['"]?)([a-zA-Z0-9_.*\-/]+)\1(?: +#.*)?""", line)
         if not item or (not item[1] and item[2].startswith('*')) or item[2] in found:
             return False
         found.add(item[2])
@@ -180,8 +206,10 @@ def swift_files(rows, count, paths):
         for path in paths_to_check:
             if not isinstance(path, str) or not path:
                 raise ValueError
-            if (path in paths or path.startswith(('brain-bar/', 'scripts/launchd/'))
-                    or path.endswith('.swift') or path.split('/')[-1] == 'Package.resolved'):
+            # fnmatch spans slashes. A leading **/ also covers root files.
+            folded = path.casefold()
+            if any(fnmatchcase('/' + folded if pattern.startswith('**/') else folded, pattern.casefold())
+                   for pattern in paths):
                 raise ValueError
     return names
 
@@ -203,14 +231,14 @@ def full_scan(repo, branch, deadline):
             runs.append(run)
     # Compare the newest completed run of each event before looking at its verdict.
     run = max(runs, key=lambda row: row['id'])
-    finished = datetime.strptime(run['updated_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
-    if run['conclusion'] != 'success' or not 0 <= time.time() - finished.timestamp() <= 8 * 86400:
+    created = datetime.strptime(run['created_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    if run['conclusion'] != 'success' or not 0 <= time.time() - created.timestamp() <= 8 * 86400:
         raise ValueError
     jobs = watch['api_list'](f'{root}/runs/{run["id"]}/jobs?filter=latest', 'jobs', deadline)
     swift = [job for job in jobs if job['name'] == SWIFT_JOB]
     if len(swift) != 1 or swift[0]['status'] != 'completed' or swift[0]['conclusion'] != 'success':
         raise ValueError
-    return finished.date()
+    return created.date()
 
 
 def security_check(row):

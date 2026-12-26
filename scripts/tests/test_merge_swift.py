@@ -12,19 +12,21 @@ from unittest.mock import patch
 
 HEAD, BASE = 'c' * 40, 'd' * 40
 WORKFLOW = """jobs:
-  paths:
+  changes:
     steps:
-      - uses: example/filter@v2
-        id: filter
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@v3
         with:
+          # Match the Swift build inputs.
+          # Keep the paths in a literal list.
           filters: |
             brain_bar:
-              - '**/Package.resolved'
-              - "brain-bar/**"
+              - 'brain-bar/**'
               - 'scripts/launchd/**'
-              - '.github/workflows/ci.yml'
-              - '.github/workflows/codeql.yml'
+              - '.github/workflows/**'
               - '**/*.swift'
+              - '**/Package.resolved'
       - run: echo done
 """
 SUMMARY = """**Warning**: Code scanning cannot determine the alerts introduced by this pull request, because 1 configuration present on `refs/heads/main` was not found:
@@ -54,8 +56,8 @@ class SwiftTests(unittest.TestCase):
         self.checks = [self.swift, self.code, self.other]
         self.now = datetime.now(timezone.utc).replace(microsecond=0)
         self.run = dict(id=71, status='completed', conclusion='success', event='schedule',
-                        head_branch='main', updated_at=self.stamp(1))
-        self.push = dict(self.run, id=70, event='push', updated_at=self.stamp(2), conclusion='failure')
+                        head_branch='main', created_at=self.stamp(1), updated_at=self.stamp(0))
+        self.push = dict(self.run, id=70, event='push', created_at=self.stamp(2), conclusion='failure')
         self.jobs = [dict(name='Analyze (swift)', status='completed', conclusion='success')]
         self.extra = []
 
@@ -81,7 +83,7 @@ class SwiftTests(unittest.TestCase):
                 if self.workflow is None:
                     raise watch['GhCommandError']('unavailable')
                 return dict(encoding='base64', content=base64.b64encode(self.workflow.encode()).decode())
-            if '.swift?ref=' in endpoint:
+            if '.swift?ref=' in endpoint.lower():
                 return dict(encoding='base64', content='Ly8gZml4dHVyZQ==')
             for event, run in [('push', self.push), ('schedule', self.run)]:
                 if endpoint == f'{root}/actions/workflows/codeql.yml/runs?branch=main&event={event}&status=completed&per_page=1':
@@ -102,12 +104,15 @@ class SwiftTests(unittest.TestCase):
             rc = main()
         return rc, out.getvalue()
 
-    def test_accept(self):
+    def accepted(self):
         rc, out = self.gate()
         self.assertEqual(rc, 0, out)
         self.assertIn('OK security Analyze (swift) and CodeQL: no Swift in this change, '
                       f'last full scan of main {self.stamp(1)[:10]} SUCCESS', out)
         self.assertNotIn('NOT-OK', out)
+
+    def test_accept(self):
+        self.accepted()
 
     def refused(self, point=None):
         rc, out = self.gate()
@@ -123,13 +128,62 @@ class SwiftTests(unittest.TestCase):
         self.refused()
         self.assertFalse(self.extra)
 
+    def test_filter_variations(self):
+        for source in [
+            WORKFLOW.replace('        with:', '        name: Check paths\n        with:'),
+            WORKFLOW.replace("- id: filter\n", "- name: Paths\n        id: filter\n"),
+            WORKFLOW.replace("- id: filter", "- uses: dorny/paths-filter@v3").replace(
+                "        uses: dorny/paths-filter@v3", "        id: filter"),
+            WORKFLOW.replace('        uses:', '\n        # action\n        uses:'),
+            WORKFLOW.replace('          filters:', '          token: sample\n          filters:'),
+            WORKFLOW.replace('      - run:', '          list-files: shell\n      - run:'),
+            WORKFLOW.replace('            brain_bar:', "            docs:\n              - 'docs/**'\n            brain_bar:"),
+            WORKFLOW.replace('      - run:', "            docs:\n              - 'docs/**'\n      - run:"),
+            WORKFLOW.replace("              - 'scripts", "\n              # next\n              - 'scripts"),
+            WORKFLOW.replace("'brain-bar/**'", '"brain-bar/**" # sources'),
+        ]:
+            with self.subTest(source=source):
+                self.workflow = source
+                self.accepted()
+
     def test_base_filter(self):
+        item = "              - 'brain-bar/**'\n"
         for source in [None, WORKFLOW.replace('filter\n', 'other\n'), WORKFLOW.replace('brain_bar:', 'other:'),
-                       WORKFLOW.replace('ci.yml', 'other.yml'), WORKFLOW.replace('filters: |', 'filters: >'),
-                       WORKFLOW + WORKFLOW, WORKFLOW.replace('      - run:', '              - extra\n      - run:')]:
+                       WORKFLOW.replace(item, ''), WORKFLOW.replace(item, item * 2),
+                       WORKFLOW.replace(item, item + '              - extra\n'),
+                       WORKFLOW.replace('filters: |', 'filters: >'),
+                       WORKFLOW.replace('filters: |', 'filters: paths.yml'),
+                       WORKFLOW.replace('            brain_bar:', '            # brain_bar:').replace(
+                           '              - ', '              # - '),
+                       WORKFLOW + '      - id: filter\n        run: echo other\n',
+                       WORKFLOW + "      - id: 'filter'\n        run: echo other\n",
+                       WORKFLOW.replace('id: filter', "id: 'filter'"),
+                       WORKFLOW.replace('        with:', '          nested: key\n        with:'),
+                       WORKFLOW.replace('        with:', '        with: other'),
+                       WORKFLOW.replace('            brain_bar:', '            brain_bar: other'),
+                       WORKFLOW.replace('        with:', '        invalid\n        with:'),
+                       WORKFLOW.replace('      - id:', '        id:'),
+                       WORKFLOW.replace('      - id:', '      x name: sample\n        id:'),
+                       WORKFLOW.replace('jobs:', 'text: |'), WORKFLOW.replace('changes:', 'changes: |'),
+                       WORKFLOW.replace('dorny/', 'other/'), WORKFLOW.replace('@v3', '@'),
+                       WORKFLOW.replace('        uses: dorny/paths-filter@v3\n', ''),
+                       WORKFLOW.replace('        with:', '        uses: other/action@v1\n        with:'),
+                       WORKFLOW.replace('          filters:', '          filters: paths.yml\n          filters:'),
+                       WORKFLOW.replace('            brain_bar:', '            brain_bar: []\n            brain_bar:'),
+                       WORKFLOW.replace('steps:', 'env:'), WORKFLOW.replace('        if:', '        run:'),
+                       WORKFLOW.replace('              - ', '             - '),
+                       WORKFLOW.replace('        if:', '        if: ok\n        if:'),
+                       WORKFLOW.replace("'**/*.swift'", '**/*.swift'),
+                       WORKFLOW.replace(item, item.rstrip() + ' extra\n')]:
             with self.subTest(source=source):
                 self.workflow = source
                 self.refused(2)
+
+    def test_filter_drives_path_check(self):
+        check = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'merge-preflight'))['swift_files']
+        with self.assertRaises(ValueError):
+            check(self.files, 1, {'**/README.md'})
+        self.assertEqual(check(self.files, 1, {'other/**'}), {('README.md', None, 'modified')})
 
     def test_paths(self):
         for path in ['brain-bar/a', 'scripts/launchd/b', '.github/workflows/ci.yml',
@@ -139,8 +193,10 @@ class SwiftTests(unittest.TestCase):
                 self.refused(3)
 
     def test_current_path(self):
-        self.files[0]['filename'] = 'brain-bar/a'
-        self.refused(3)
+        for path in ['brain-bar/a', '.github/workflows/other.yml', 'Brain-Bar/x.json', 'a.SWIFT']:
+            with self.subTest(path=path):
+                self.files[0]['filename'] = path
+                self.refused(3)
 
     def test_incomplete(self):
         self.pr['changedFiles'] = self.after['changedFiles'] = 2
@@ -160,6 +216,8 @@ class SwiftTests(unittest.TestCase):
 
     def test_other_run(self):
         self.checks.append(dict(self.swift, id=61, workflow_id=11, conclusion='failure'))
+        self.refused(4)
+        self.checks[-1]['conclusion'] = 'success'
         self.refused(4)
 
     def test_wrong_head(self):
@@ -199,7 +257,8 @@ class SwiftTests(unittest.TestCase):
             self.refused(6)
 
     def test_scan(self):
-        for change in [dict(conclusion='failure'), dict(updated_at=self.stamp(9)), dict(updated_at='unknown'),
+        for change in [dict(conclusion='failure'), dict(created_at=self.stamp(9)), dict(created_at='unknown'),
+                       dict(created_at=self.stamp(40), updated_at=self.stamp(1)), dict(created_at=self.stamp(-1)),
                        dict(head_branch='other'), dict(event='pull_request')]:
             with self.subTest(change=change):
                 original = self.run
@@ -208,7 +267,7 @@ class SwiftTests(unittest.TestCase):
                 self.run = original
 
     def test_newer_failed_push(self):
-        self.push.update(id=72, updated_at=self.stamp(0))
+        self.push.update(id=72, created_at=self.stamp(0))
         self.refused(7)
 
     def test_missing_runs(self):
