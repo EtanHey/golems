@@ -519,6 +519,12 @@ def test_python_lane_deadlines_run_in_pairs():
                      "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
 
 
+def test_python_lane_balance():
+    first = {u["name"]: u for u in python_units(1)}
+    assert first["heavy-suite-timeout"]["quiet"]
+    assert not (first["codex-policy-parity"].get("quiet") or first["codex-policy-parity"].get("alone"))
+
+
 def test_python_lane_coverage():
     rows = json.loads(INVENTORY.read_text())["python_units"]
     actual = command_inventory(workflow())
