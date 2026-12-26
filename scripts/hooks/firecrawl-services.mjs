@@ -280,25 +280,67 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   mkdirSync(layout.runtimeHome, { mode: 0o700, recursive: true });
   mkdirSync(layout.logs, { mode: 0o700, recursive: true });
   mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
-  const domain = launchDomain();
-  for (const job of layout.jobs) {
-    const service = domain + '/' + job.label;
-    const loaded = loadedState(launchctl, service);
-    if (loaded !== 'missing' && read(job.path) === job.text) continue;
-    if (loaded !== 'missing') launchctl(['bootout', service]);
-    const stage = job.path + '.new-' + randomUUID();
-    try {
-      writeFileSync(stage, job.text, { flag: 'wx', mode: 0o600 });
-      renameSync(stage, job.path);
-    } finally {
-      rmSync(stage, { force: true });
-    }
-    launchctl(['bootstrap', domain, job.path]);
+  for (const job of layout.jobs) switchJob(layout, job);
+  // The API may have stopped while the front was starting.
+  const [api] = layout.jobs;
+  if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
+    throw new Error('Firecrawl: API unavailable after front startup');
   }
+}
+
+function writeJob(path, text) {
+  const stage = path + '.new-' + randomUUID();
+  try {
+    writeFileSync(stage, text, { flag: 'wx', mode: 0o600 });
+    renameSync(stage, path);
+  } finally {
+    rmSync(stage, { force: true });
+  }
+}
+
+function waitForJob(service, job) {
   const deadline = Date.now() + 10_000;
   do {
-    if (layout.jobs.every(job => loadedState(launchctl, domain + '/' + job.label) === 'running' && ready(job.readiness))) return;
+    if (loadedState(launchctl, service) === 'running' && ready(job.readiness)) return;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
   } while (Date.now() < deadline);
-  throw new Error('Firecrawl: pinned loopback services did not become ready; Codex config migration was not applied');
+  throw new Error(`${job.name} did not become ready`);
+}
+
+function switchJob(layout, job) {
+  const domain = launchDomain();
+  const service = domain + '/' + job.label;
+  const loaded = loadedState(launchctl, service);
+  const previous = read(job.path);
+  if (loaded !== 'missing' && previous === job.text) return waitForJob(service, job);
+
+  const front = job.name === 'firecrawl-mcp';
+  const current = front ? layout.frontRoot : layout.cargoRoot;
+  const entry = front ? layout.front : layout.local;
+  const prefix = front ? 'mcp-' : 'local-';
+  const start = '<string>' + xml(join(layout.root, prefix));
+  const version = previous?.split(start)[1]?.split('/')[0];
+  const old = version && /^\d+\.\d+\.\d+$/.test(version) ? join(layout.root, prefix + version) : null;
+  const oldEntry = old && old + entry.slice(current.length);
+  const changed = old && old !== current && previous.includes('<string>' + xml(oldEntry) + '</string>');
+
+  if (loaded !== 'missing') launchctl(['bootout', service]);
+  try {
+    writeJob(job.path, job.text);
+    launchctl(['bootstrap', domain, job.path]);
+    waitForJob(service, job);
+  } catch (error) {
+    if (!changed) throw error;
+    const failure = `Firecrawl: ${prefix}${front ? FRONT_VERSION : LOCAL_VERSION} failed (${error.message})`;
+    try {
+      if (!existsSync(oldEntry)) throw new Error('previous executable missing');
+      if (loadedState(launchctl, service) !== 'missing') launchctl(['bootout', service]);
+      writeJob(job.path, previous);
+      launchctl(['bootstrap', domain, job.path]);
+      waitForJob(service, job);
+    } catch (rollback) {
+      throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}`);
+    }
+    throw new Error(`${failure}; restored ${prefix}${version}`);
+  }
 }
