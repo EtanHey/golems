@@ -22,7 +22,12 @@ const hint = reason => console.log(`ratchet: Mac rows not run here (${reason}); 
 function measure(cwd, head, base, pr) {
   const rowsPath = join(cwd, 'scripts/ratchet/rows.json');
   const rows = parseRows(JSON.parse(readFileSync(rowsPath, 'utf8')));
-  const baseRows = baseRowsAt(rowsPath, base);
+  // Direction is judged against the commit the branch starts from, so only the branch's own changes can loosen.
+  const start = git(['merge-base', base, head]);
+  const baseRows = baseRowsAt(rowsPath, start);
+  const own = new Set([...rows.rows, ...(baseRows?.rows ?? [])].map(r => r.id));
+  const behind = start === base ? [] : (baseRowsAt(rowsPath, base)?.rows ?? []).filter(r => !own.has(r.id)).map(r => r.id);
+  if (behind.length) console.log(`ratchet: your branch is behind master and lacks ${behind.length} new row${behind.length === 1 ? '' : 's'} (${behind.join(', ')}); merge origin/master before the PR`);
   const started = Date.now();
   // Freshness observes master, not this push. Bound its network wait; keep its measured line.
   const measured = { ...rows, rows: rows.rows.map(r => r.id === 'live-tier-freshness' ? { ...r, timeout_s: 15 } : r) };
@@ -71,12 +76,14 @@ function measure(cwd, head, base, pr) {
   }
   console.log(renderTable(evaluation, { marker: 'golems-ratchet-prepush', title: 'Local CI rows (live-tier-freshness informational)' }));
   console.log(`ratchet: CI rows measured in ${((Date.now() - started) / 1000).toFixed(2)}s`);
-  const failed = blockingRows(evaluation);
-  for (const row of failed) {
-    if (row.missingTool) console.error(`ratchet: BLOCKED ${row.id} ${row.status} ${row.missingTool}: ${row.detail}`);
-    else console.error(`ratchet: BLOCKED ${row.id} ${row.status}; local command: cd ${quote(cwd)} && ${row.command}`);
+  const blocked = blockingRows(evaluation).map(row => row.missingTool
+    ? `ratchet: BLOCKED ${row.id} ${row.status} ${row.missingTool}: ${row.detail}`
+    : `ratchet: BLOCKED ${row.id} ${row.status}; local command: cd ${quote(cwd)} && ${row.command}`);
+  for (const r of evaluation.loosened.filter(r => !r.ruled)) {
+    blocked.push(`ratchet: BLOCKED ${r.id} loosened (${r.reason}); restore it as it was at ${start.slice(0, 9)}, or rule it with a line "ratchet-loosen: ${r.id} <why>" in the PR body`);
   }
-  if (failed.length || !evaluation.rows.length || evaluation.loosened.some(r => !r.ruled)) throw new Error('CI ratchet failed before push');
+  if (!evaluation.rows.length) blocked.push('ratchet: BLOCKED rows.json selects no CI rows; restore the CI rows in scripts/ratchet/rows.json');
+  if (blocked.length) throw Object.assign(new Error('CI ratchet failed before push'), { blocked });
   console.log('ratchet: local CI gate PASS (live-tier-freshness informational)');
 }
 
@@ -96,7 +103,8 @@ function mac(cwd, head, pr) {
   const missing = tools.filter(t => run('sh', ['-c', `command -v ${t}`]).status !== 0);
   if (missing.length) { hint(`missing tools: ${missing.join(', ')}`); return; }
   const r = spawnSync('bash', [join(cwd, 'scripts/ratchet/local-run.sh'), '--pr', String(pr.number), '--head', head], { cwd, stdio: 'inherit' });
-  if (r.status !== 0) throw new Error(`Mac rows failed for ${head}; run scripts/ratchet/local-run.sh --pr ${pr.number} --head ${head}`);
+  if (r.status !== 0) throw Object.assign(new Error(`Mac rows failed for ${head}`),
+    { blocked: [`ratchet: BLOCKED mac-rows FAIL (exit ${r.status}); run scripts/ratchet/local-run.sh --pr ${pr.number} --head ${head}`] });
 }
 
 try {
@@ -144,5 +152,8 @@ try {
     }
   }
 } catch (error) {
-  console.error(`ratchet: ${error.message}`); process.exitCode = 1;
+  // The causes come last, one line each, so a long table cannot bury them.
+  if (error.blocked) console.error([`ratchet: ${error.message}`, ...error.blocked].join('\n'));
+  else console.error(`ratchet: BLOCKED push: ${error.message}`);
+  process.exitCode = 1;
 }

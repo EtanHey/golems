@@ -135,6 +135,7 @@ _T3_AGENT_HEADER = re.compile(
     r'[^\]\n]{0,300} sent this message, not the user\.\]'
 )
 _T3_NOTICE_OPENERS = (
+    re.compile(r'^\s*Delegated task "[^"\r\n]+" \[[a-z_]+\] \(…[^\s()[\]]{1,12}\):\r?\n'),
     re.compile(
         r"^\s*Delegated task node:\S+ \([^\n]{1,200}\) "
         r"\[[a-z_]+\]:[ \t]*\r?\n"
