@@ -209,7 +209,7 @@ async function main() {
   const skills = [...new Set([...changed].filter(p => p.startsWith('skills/golem-powers/')).map(p => p.split('/')[2]))];
   if (skills.length) {
     suite(['node', '--test', 'scripts/tests/model-roles.test.mjs', 'scripts/tests/model-role-wiring.test.mjs']);
-    const listed = run(['bash', 'scripts/ci/run-skill-tests.sh'], { RUN_SKILL_TESTS_LIST_ONLY: '1' }, true)
+    const listed = run(['bash', 'scripts/ci/run-skill-tests.sh', ...skills], { RUN_SKILL_TESTS_LIST_ONLY: '1' }, true)
       .trim().split('\n');
     const selected = listed.filter(p => skills.some(s => p.startsWith(`skills/golem-powers/${s}/`)));
     const suites = selected.filter(p => !p.endsWith('.py'));
