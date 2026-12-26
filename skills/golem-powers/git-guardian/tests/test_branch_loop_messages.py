@@ -15,13 +15,17 @@ LOOP = f'for s in {IDS}; do {QUERY}; done'
 
 @pytest.fixture(scope='module')
 def repo(tmp_path_factory):
+    return make_repo(tmp_path_factory, nested=True)
+
+
+def make_repo(tmp_path_factory, *, nested):
     root = tmp_path_factory.mktemp('project')
     env = {'HOME': str(root), 'PATH': '/usr/bin:/bin', 'GIT_CONFIG_NOSYSTEM': '1'}
     for args in (['init', '-b', 'master'],
                  ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid',
                   'commit', '--allow-empty', '-m', 'initial'],
                  ['worktree', 'add', '--detach', 'outer'],
-                 ['worktree', 'add', '--detach', 'outer/child']):
+                 ['worktree', 'add', '--detach', 'outer/child' if nested else 'other']):
         subprocess.run(['git', *args], cwd=root, env=env, capture_output=True, check=True)
     return root, env
 
@@ -87,6 +91,11 @@ def test_unclear_removal(repo, command):
     reason = check(repo, command)
     assert 'write the one path out in full, one removal per call' in reason
     assert 'outer' not in reason
+
+
+@pytest.mark.parametrize('command', ['W=other; git worktree remove "$W"', 'git worktree remove one two'])
+def test_unclear_removal_without_nested_worktrees(tmp_path_factory, command):
+    assert not check(make_repo(tmp_path_factory, nested=False), command)
 
 
 def test_known_parent(repo):

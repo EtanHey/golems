@@ -259,7 +259,8 @@ def _removal_reason(directory, arguments, variables):
         operands = arguments[1:] if arguments[:1] == ["--"] else arguments
         target = operands[0] if len(operands) == 1 else ""
         target, complete = _expand_tilde(target, variables)
-        if target and complete and not any(c in target for c in "$`*?[]{}"):
+        unclear = not target or not complete or any(c in target for c in "$`*?[]{}")
+        if not unclear:
             candidate = Path(directory) / target
             # Git accepts a unique trailing path as well as a physical path.
             suffix = Path(target).parts
@@ -267,13 +268,15 @@ def _removal_reason(directory, arguments, variables):
             parents = [p for name, p in linked.items()
                        if name.parts[-len(suffix):] == suffix or identity(p) == wanted]
         else:
-            return UNCLEAR_REMOVAL
+            parents = linked.values()
         identities = {identity(p) for p in parents}
         nested = [str(name) for name, p in roots.items()
                   if any(identity(ancestor) in identities for ancestor in p.parents)]
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return failure
     if nested:
+        if unclear:
+            return UNCLEAR_REMOVAL
         return ("Dangerous command: nested worktrees: " + ", ".join(nested)
                 + ". Preserve each one's work, remove each separately, then remove the parent.")
     return None
