@@ -1036,6 +1036,20 @@ class UiSkillsGateTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.comment_reads, 1)
         self.assertIn('MERGE-READY', out)
+        appended = body + '\n' + self.MACROSCOPE_BLOCK
+        rc, out = self.gate(appended, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.comment_reads, 1)
+        self.assertIn('MERGE-READY', out)
+        for invalid in (appended.replace(self.MACROSCOPE_END, ''), appended.replace('Only', 'TODO Only'),
+                        appended + '\nTODO.'):
+            rc, out = self.gate(invalid, [path], sources=sources, comments=[comment])
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.comment_reads, 0)
+        stale = dict(comment, body=comment['body'].replace('a' * 40, 'b' * 40))
+        rc, out = self.gate(appended, [path], sources=sources, comments=[stale])
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.comment_reads, 1)
         for comments in ([], ValueError('unavailable'), [dict(body='unreadable')]):
             rc, out = self.gate(body, [path], sources=sources, comments=comments)
             self.assertEqual(rc, 1, out)
