@@ -228,6 +228,18 @@ export interface UserSections {
   eveningDebrief: string | null;
 }
 
+// Stop before the next callout or separator, including the blank lines
+// between blocks. Without multiline mode, $ means the end of the note.
+function callout(heading: RegExp): RegExp {
+  return new RegExp(
+    heading.source + String.raw`\r?\n([\s\S]*?)(?=(?:\r?\n)+(?:> \[!|---)|$)`,
+  );
+}
+
+const morningBlock = callout(/> \[!question\][- ]* Morning Check-in/);
+const reflectionBlock = callout(/> \[!note\][- ]* Reflections/);
+const debriefBlock = callout(/> \[!warning\][- ]* Evening Debrief/);
+
 /**
  * Extract user-filled content from existing daily note.
  * Returns non-null for sections where the user has written something.
@@ -245,38 +257,21 @@ export function extractUserSections(content: string): UserSections {
     eveningDebrief: null,
   };
 
-  const morningMatch = content.match(
-    /> \[!question\][- ]* Morning Check-in\n([\s\S]*?)(?=\n> \[!|\n---)/,
-  );
+  const morningMatch = content.match(morningBlock);
   if (morningMatch) {
     const morning = morningMatch[0].replace(/\r?\n+$/, "");
     if (morning !== generateMorningCheckIn()) sections.morningCheckIn = morning;
   }
 
-  const reflectMatch = content.match(
-    /> \[!note\][- ]* Reflections\n([\s\S]*?)(?=\n> \[!|\n---)/,
-  );
-  if (reflectMatch) {
-    const body = reflectMatch[1];
-    // Strip template markers: bold headers, quote markers, italic placeholders
-    const stripped = body
-      .replace(/> \*\*.*?\*\*/g, "")
-      .replace(/> _.*?_/g, "")
-      .replace(/>/g, "")
-      .trim();
-    if (stripped.length > 0) {
-      sections.reflections = reflectMatch[0];
-    }
+  const reflections = content.match(reflectionBlock)?.[0];
+  if (reflections && reflections !== generateReflections()) {
+    sections.reflections = reflections;
   }
 
-  const debriefMatch = content.match(
-    /> \[!warning\][- ]* Evening Debrief\n([\s\S]*?)(?=\n---)/,
-  );
-  if (debriefMatch) {
-    const body = debriefMatch[1];
-    if (body.includes("[x]") || /\*\*Biggest win:\*\*\s*\S/.test(body)) {
-      sections.eveningDebrief = debriefMatch[0];
-    }
+  const debrief = content.match(debriefBlock)?.[0];
+  // A note can end partway through the unanswered checklist.
+  if (debrief && !generateEveningDebrief().startsWith(debrief)) {
+    sections.eveningDebrief = debrief;
   }
 
   return sections;
@@ -294,25 +289,15 @@ export function mergeUserSections(fresh: string, user: UserSections): string {
     result = result.replace(generatePriorities([]), () => priorities);
   }
 
-  if (user.morningCheckIn) {
-    result = result.replace(
-      /> \[!question\][- ]* Morning Check-in\n[\s\S]*?(?=\n\n> \[!|$)/m,
-      user.morningCheckIn,
-    );
+  const { morningCheckIn, reflections, eveningDebrief } = user;
+  if (morningCheckIn) {
+    result = result.replace(morningBlock, () => morningCheckIn);
   }
-
-  if (user.reflections) {
-    result = result.replace(
-      /> \[!note\][- ]* Reflections\n[\s\S]*?(?=\n\n> \[!|$)/m,
-      user.reflections,
-    );
+  if (reflections) {
+    result = result.replace(reflectionBlock, () => reflections);
   }
-
-  if (user.eveningDebrief) {
-    result = result.replace(
-      /> \[!warning\][- ]* Evening Debrief\n[\s\S]*?(?=\n\n---|$)/m,
-      user.eveningDebrief,
-    );
+  if (eveningDebrief) {
+    result = result.replace(debriefBlock, () => eveningDebrief);
   }
 
   return result;

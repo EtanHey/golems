@@ -326,6 +326,29 @@ describe("extractUserSections", () => {
   });
 });
 
+describe("daily note round trips", () => {
+  test("leaves a blank debrief unfilled", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    expect(extractUserSections(fresh).eveningDebrief).toBeNull();
+    expect(mergeUserSections(fresh, extractUserSections(fresh))).toBe(fresh);
+  });
+
+  test("replaces each complete callout once and keeps literal dollar signs", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    const filled = fresh
+      .replace("Mood (1-5):", () => "Mood (1-5): 4 describe("mergeUserSections"")
+      .replace("**What was hard:**", () => "**What was hard:**\n> describe("mergeUserSections" and $")
+      .replace("**Biggest struggle:**", () => "**Biggest struggle:** describe("mergeUserSections"");
+    let note = filled;
+    for (let i = 0; i < 2; i++) {
+      note = mergeUserSections(fresh, extractUserSections(note));
+      expect(note).toBe(filled);
+    }
+  });
+});
+
 describe("mergeUserSections", () => {
   test("preserves user reflections when re-generating", () => {
     const fresh = `> [!example] Schedule
