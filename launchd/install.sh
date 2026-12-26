@@ -64,10 +64,10 @@ fi
 
 echo "🚀 Installing golems launchd agents..."
 
+bash "$SCRIPT_DIR/check-disk-keeper.sh"
+
 # Ensure the LaunchAgents directory and the disk keeper's log directory exist
 mkdir -p "$LAUNCH_AGENTS" "$HOME/.golems/fleet"
-
-remove_plists "${RETIRED[@]}"
 
 "$NODE_BIN" "$SCRIPT_DIR/../scripts/install-google-drive-oauth-guard.mjs" install
 
@@ -91,6 +91,9 @@ for plist in "${PLISTS[@]}"; do
         exit 1
     fi
 done
+
+# Keep the previous monitor until its replacement has bootstrapped.
+remove_plists "${RETIRED[@]}"
 
 keeper_seconds="$(python3 -B "$SCRIPT_DIR/../scripts/fleet/disk-keeper.py" --interval-seconds 2>/dev/null)"
 

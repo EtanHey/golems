@@ -263,6 +263,24 @@ class DiskKeeperTests(unittest.TestCase):
                 self.assertIn(f'its worktree {why}', out)
                 self.assertTrue((tree / 'node_modules').exists())
 
+    def test_apply_without_a_final_receipt_fails_the_job(self):
+        cache = self.cache()
+        (self.base / 'receipt-error').write_text('before')
+        out = self.keep(code=1)
+        self.assertFalse(cache.exists())
+        self.assertEqual(self.receipts('REMOVED'), [])
+        self.assertIn('apply unconfirmed (exit 2):', out)
+        self.assertIn('receipt write failed', out)
+
+    def test_failed_apply_with_a_visible_receipt_fails_the_job(self):
+        cache = self.cache()
+        (self.base / 'receipt-error').write_text('after')
+        out = self.keep(code=1)
+        self.assertFalse(cache.exists())
+        self.assertEqual(self.receipts('REMOVED'), [str(cache)])
+        self.assertIn('apply unconfirmed (exit 2):', out)
+        self.assertNotIn('~/.npm/_cacache: done', out)
+
     def test_a_preview_that_turns_stale_removes_nothing(self):
         cache = self.cache()
         (self.base / 'change-before-apply').write_text(str(cache / 'entry.js'))
@@ -270,6 +288,13 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertEqual((cache / 'entry.js').read_text(), 'changed after the preview')
         self.assertIn('tree or verdict changed since preview', out)
         self.assertEqual(self.posts(), [])
+
+    def test_uv_lock_file_permission_error_fails_the_step(self):
+        self.stub('uv', 'echo "error: cannot open cache.lock: permission denied" >&2; exit 2')
+        out = self.keep(code=1)
+        self.assertIn('step failed: uv prune', out)
+        self.assertIn('permission denied', out)
+        self.assertNotIn('a running uv', out)
 
     def test_a_running_uv_decides_through_its_own_lock(self):
         self.stub('uv', f'echo "uv $* after $UV_LOCK_TIMEOUT" >> "{self.tools}"\n'
@@ -431,6 +456,27 @@ class DiskKeeperTests(unittest.TestCase):
             out = self.keep()
             self.assertFalse(cache.exists(), out)
 
+    def test_stuck_reporters_sharing_an_old_timestamp_post_once(self):
+        loader = importlib.machinery.SourceFileLoader('disk_keeper', str(KEEPER))
+        keeper = importlib.util.module_from_spec(importlib.util.spec_from_loader('disk_keeper', loader))
+        loader.exec_module(keeper)
+        fleet = self.home / '.golems/fleet'
+        fleet.mkdir()
+        args = (self.home, fleet, OLD, 'uv prune', keeper.last_stuck_line(fleet), time.time())
+        config = keeper.config
+
+        def overlap(home):
+            # Another reporter arrives before the first one records the send.
+            keeper.config = config
+            keeper.report_stuck(*args)
+            return config(home)
+
+        keeper.config = overlap
+        keeper.report_stuck(*args)
+        self.assertEqual(len(self.posts()), 1)
+        keeper.report_stuck(*args)  # A paused caller resumes after the send with the same stale timestamp.
+        self.assertEqual(len(self.posts()), 1)
+
     def test_a_removal_that_hangs_for_hours_is_reported_once_a_day_and_never_stopped(self):
         fleet, cache = self.home / '.golems/fleet', self.cache()
 
@@ -535,7 +581,8 @@ class DiskKeeperTests(unittest.TestCase):
                 self.assertEqual(len(self.posts()), posts)
                 self.assertEqual('cleaned' in json.loads(state.read_text()), not posts)
         # The same after a run that was ended early while uv ran.
-        for says, code, posts in (('waiting for lock', 0, 1), ('Removed 9 files', 0, 2)):
+        for says, code, posts in (('waiting for lock', 0, 1), ('Removed 9 files', 0, 2),
+                                  ('error: cannot open cache.lock: permission denied', 0, 3)):
             with self.subTest(ended_early=says):
                 step = {'name': 'uv prune', 'path': None, 'preview': None, 'receipts': 0, 'free': 60 * 1024 ** 3}
                 state.write_text(json.dumps({'run': {'before': step['free'], 'gained': 0, 'not_ours': 0, 'removed': [],
@@ -626,6 +673,17 @@ class DiskKeeperTests(unittest.TestCase):
         self.free(100)
         self.keep()
         self.assertEqual(len(self.posts()), 1)
+        self.keep()
+        self.assertEqual(len(self.posts()), 1)
+
+    def test_an_alarm_stays_due_after_a_config_error(self):
+        self.free(20)
+        (self.home / '.golems/ratchet/relay.json').write_text('{')
+        self.assertIn('step failed: config', self.keep(code=1))
+        self.assertEqual(self.posts(), [])
+        self.config()
+        self.keep()
+        self.assertIn('BELOW THE ALARM LINE', self.posts()[0])
         self.keep()
         self.assertEqual(len(self.posts()), 1)
 

@@ -393,20 +393,21 @@ class Remover:
             starting(preview)
             code, output = self.carry_out(self.command('remove', '--apply', '--preview', preview))
             receipt = self.receipts.applied(row['path'], preview, start) or {}
-            if receipt.get('verdict') == 'REMOVED':
+            if code == 0 and receipt.get('verdict') == 'REMOVED':
                 return receipt['bytes'] or 0
-            if code == 2:
+            if code == 2 and receipt.get('verdict') == 'REFUSED':
                 raise Kept(output[:500])
         except Kept as why:
             log(f'kept {row["path"]}: {why}')
             return None
-        raise ValueError(receipt.get('why') or output[:500] or f'exit {code} and no receipt')
+        detail = output[:500] or receipt.get('why') or 'no matching receipt'
+        raise ValueError(f'apply unconfirmed (exit {code}): {detail}')
 
 
 # ---------------------------------------------------------------- one clearing pass
 
 def uv_was_locked(output):
-    return re.search(r'\block\b', output, re.I) is not None
+    return re.search(r'^(?:error: )?Timeout \([^)]+\) when waiting for lock\b', output, re.I | re.M) is not None
 
 
 def prune_uv(home, carry_out):
@@ -648,7 +649,9 @@ def resume(home, folder, state, free):
             ran = verdict in ('REMOVED', 'FAILED')
         else:
             output = folder / REMOVAL_LOG
-            ran = output.exists() and not uv_was_locked(output.read_text(errors='replace'))
+            text = output.read_text(errors='replace').strip() if output.exists() else None
+            # Interrupted logs may contain only the wait message, without the final timeout.
+            ran = text is not None and text != 'waiting for lock' and not uv_was_locked(text)
         progress['gained' if ran else 'not_ours'] += max(0, free - step['free'])
     return progress
 
@@ -666,6 +669,18 @@ def report_stuck(home, folder, started, removing, last, now):
     """One inbox line when a run has had the lock for hours, at most once a day. Raises when it could not be sent."""
     if now - started <= HELD_SECONDS or now - last < HELD_REPEAT_SECONDS:
         return
+    # The waiting parent and a caller denied the run lock may both have seen the same old timestamp.
+    with open(folder / 'disk-keeper.held.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        last = last_stuck_line(folder)
+        if now - last >= HELD_REPEAT_SECONDS:
+            post_stuck(home, folder, started, removing, last, now)
+
+
+def post_stuck(home, folder, started, removing, last, now):
     text = headed(f'STUCK: one run has had the lock for {(now - started) / 3600:.1f} hours, removing '
                   f'{removing or "nothing right now"}; {gib(disk(home)[0])} free now; the job does nothing until '
                   'somebody looks', now)
@@ -762,7 +777,7 @@ def run(home, folder, dry_run, lock):
         log('inbox line: ' + text.strip())
         if routed(settings):
             pending = [*pending, text][-KEEP_PENDING:]
-        if after < alarm:
+        if after < alarm and 'config' not in steps.failed:
             state['alarm'] = {'time': now, 'free': after}
     state['pending'] = pending
     steps.run('state', save, state_file, state)
