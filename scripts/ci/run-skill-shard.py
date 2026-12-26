@@ -28,7 +28,7 @@ def main(python, shard, collection_seconds, count, *paths):
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, stop)
 
-    tests = suite = None
+    tests = suite = path = suite_start = None
     failed = []
     pytest_seconds = eval_seconds = 0
     with tempfile.TemporaryFile() as output:
