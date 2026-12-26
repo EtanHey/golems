@@ -139,6 +139,8 @@ console.log(JSON.stringify([...modules]));
                     ok, output = self.check_pair(self.files, bad, True)
                     self.assertFalse(ok, output)
                     self.assertIn('cannot compute head', output)
+                    if value is None:
+                        self.assertIn(f'missing {MANIFEST}', output)
 
     def test_archive_must_identify_one_planner_and_manifest(self):
         for path in (PLANNER, MANIFEST):
@@ -157,6 +159,20 @@ console.log(JSON.stringify([...modules]));
         self.assertFalse(ok, output)
         self.assertIn('cannot compute head', output)
         self.assertIn(path, output)
+
+    def test_removed_or_renamed_module_needs_review(self):
+        for path in ('scripts/hooks/machine-host.mjs', PLANNER):
+            for rename in (False, True):
+                head = self.files.copy()
+                content = head.pop(path)
+                if rename:
+                    head['scripts/hooks/renamed.mjs'] = content
+                for owner in (False, True):
+                    with self.subTest(path=path, rename=rename, owner=owner):
+                        ok, output = self.check_pair(self.files, head, owner)
+                        self.assertEqual(ok, owner, output)
+                        prefix = 'OWNER-STEP acknowledged' if owner else 'NOT READY: OWNER-STEP'
+                        self.assertIn(f'{prefix}: Codex planner changed ({path})', output)
 
     def test_optional_import_appears(self):
         path = 'scripts/ci/boundary-clones.mjs'

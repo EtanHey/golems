@@ -357,9 +357,8 @@ def codex_inputs(archive):
                 if not member.isfile() or name in files:
                     raise ValueError(f'invalid archive entry for {name}')
                 files[name] = snapshot.extractfile(member).read()
-    for name in (CODEX_MANIFEST, CODEX_PLANNER):
-        if name not in files:
-            raise ValueError(f'missing {name}')
+    if CODEX_MANIFEST not in files:
+        raise ValueError(f'missing {CODEX_MANIFEST}')
     return files
 
 
@@ -371,8 +370,8 @@ def planned_codex_definitions(files, home, deadline, changed):
     # The installed planner may reject a new policy. Still reject malformed
     # modules without evaluating either revision, even with the owner present.
     for name in changed:
-        if name not in files and name == 'scripts/ci/boundary-clones.mjs':
-            continue  # firecrawl-services imports this only when present.
+        if name not in files:
+            continue  # Added or removed modules have only one side to check.
         check = subprocess.run(['node', '--input-type=module', '--check'], input=files[name],
                                env=env, capture_output=True, timeout=max(.001, deadline - time.monotonic()))
         if check.returncode:
@@ -402,6 +401,9 @@ def codex_hooks_gate(repo, before, owner_present, deadline):
             try:
                 for side, field in (('base', 'baseRefOid'), ('head', 'headRefOid')):
                     inputs[side] = codex_inputs(revision_archive(repo, before.get(field), deadline))
+                if CODEX_PLANNER not in inputs['base'] and CODEX_PLANNER not in inputs['head']:
+                    side = 'base'
+                    raise ValueError(f'missing {CODEX_PLANNER}')
                 modules = [name for name in CODEX_MODULES if inputs['base'].get(name) != inputs['head'].get(name)]
                 for side, files in inputs.items():
                     plans[side] = planned_codex_definitions(files, Path(temporary) / side, deadline, modules)
