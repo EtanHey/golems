@@ -70,7 +70,13 @@ Before acquiring a slot or legacy lock, the wrapper waits while uptime's
 WAIT logs are throttled to 30 seconds and report a blocking ticket's name, PID
 and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
-memory and load waits (default 3900 seconds). Slot, load and memory expiry
+memory and load waits. By default the wrapper adds 3900 seconds to the time until its turn,
+assigning jobs ahead in FIFO order to the next available slot at their run limit plus stop grace.
+The default wait tops out at 14400 seconds. Above two hours it warns at registration
+that agent background commands end after two hours. Explicit waits keep their exact value.
+The optional `.budget` file beside each ticket and `run_seconds` in owner records carry that sum.
+Missing or damaged budgets count as 3610 seconds. A short explicit wait or a load threshold
+below all three load averages gets a warning. Slot, load and memory expiry
 refuse execution with exit 75 and no SUITE START, including a caller at the
 head of the FIFO queue. Unavailable load or memory observations, unusable
 physical locks, FIFO guards or ticket namespaces also refuse with exit 75.
@@ -262,21 +268,21 @@ all its slots. A registered waiter retains its place during pressure checks.
 
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
-until `--max-wait` expires on M1 (3900 seconds by default).
+until `--max-wait` expires on M1.
 
 Before each acquisition sweep, M4 runs `~/.local/bin/m4-heavy-gate --quiet`
 when present. Nonzero results (including 1 WAIT and 2 unmeasurable), execution
 errors and gate timeout all wait/refuse; no lock is held during the gate.
 Missing gate is recorded in the heavy log and stderr; admission then relies on the slot alone. Lane admission
 uses neither the heavy-suite RAM floor nor its load gate. The 8 GiB runtime
-watchdog remains active. `--max-wait` (alias `--max-wait-seconds`, default 3900)
+watchdog remains active. `--max-wait` (alias `--max-wait-seconds`, same queue calculation as above)
 bounds the whole admission, including the pressure gate; expiry returns 75 and
 never starts unqueued. WAIT notices repeat every 30 seconds.
 
 Immediately after mkdir, each acquired directory receives a private file named
 exactly `owner`. Its fields are `lane=`, `worker=`, `start=` (ISO 8601 UTC),
-`pid=`, `token=`, `cmd=` (shell-quoted command), and `pid_start=` (native
-process birth token).
+`pid=`, `token=`, `cmd=` (shell-quoted command), `pid_start=` (native
+process birth token), and `run_seconds=` (including stop grace).
 `GOLEMS_HEAVY_WORKER` supplies the worker identity, defaulting to `heavy-run:<pid>`.
 Backslashes and CR/LF inside values are escaped, keeping one field per line.
 A directory without `owner` stays foreign; no timestamp or PID permits reclaim. Took/released entries append to

@@ -702,7 +702,8 @@ class LaneTests(unittest.TestCase):
             fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
             result, out, err = self.finish(self.launch('from pathlib import Path; from datetime import datetime; '
                 'p=Path.home(); lines=(p/".m4-heavy-2.lock/owner").read_text().splitlines(); r=dict(line.split("=",1) for line in lines); '
-                'assert list(r)==["lane","worker","start","pid","token","cmd","pid_start"] and len(lines)==7; assert r["lane"]=="fixture" and int(r["pid"])>0 and r["worker"] and r["cmd"]; assert datetime.fromisoformat(r["start"]).utcoffset().total_seconds()==0; assert r["pid_start"].startswith("v2:"); '
+                'assert list(r)==["lane","worker","start","pid","token","cmd","pid_start","run_seconds"] and len(lines)==8; '
+                'assert float(r["run_seconds"])==3600.05; assert r["lane"]=="fixture" and int(r["pid"])>0 and r["worker"] and r["cmd"]; assert datetime.fromisoformat(r["start"]).utcoffset().total_seconds()==0; assert r["pid_start"].startswith("v2:"); '
                 'assert not list((p/".local/state/golems").glob("*.slot*.lock")); print("owned")',host='m4'))
         self.assertEqual(result,0,err); self.assertIn('owned',out)
         self.assertTrue(primary.is_dir()); self.assertFalse((self.home/'.m4-heavy-2.lock').exists())
@@ -726,6 +727,8 @@ class LaneTests(unittest.TestCase):
             gate.write_text(f'#!/bin/sh\nexit {code}\n'); gate.chmod(0o700)
             result,_,err=self.finish(self.launch(host='m4'))
             self.assertEqual(result,75,err); self.assertIn('WAIT',err)
+            self.assertIn('last=load ahead_start=0 ahead_end=0',err)
+            self.assertNotIn('WARNING max-load=',err)
             self.assertFalse((self.home/'.m4-heavy.lock').exists())
         gate.write_text('#!/bin/sh\nexit 0\n')
         self.assertEqual(self.finish(self.launch(host='m4'))[0],0)

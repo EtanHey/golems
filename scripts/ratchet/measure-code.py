@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pinned pyflakes UndefinedName count (F821), or wc-compatible file line count."""
+"""Pinned pyflakes UndefinedName count (F821), wc-compatible file line count, or file byte size."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -41,7 +41,11 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--undefined-names', action='store_true')
     mode.add_argument('--lines')
+    mode.add_argument('--bytes')
     args = parser.parse_args()
+    if args.bytes:
+        print(len(Path(args.bytes).read_bytes()))
+        return
     print(undefined_names() if args.undefined_names else Path(args.lines).read_bytes().count(b'\n'))
 
 

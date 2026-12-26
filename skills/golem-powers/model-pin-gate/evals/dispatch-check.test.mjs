@@ -27,7 +27,8 @@ const CLAUDE = { providerInstanceId: "claudeAgent", model: "claude-opus-5-6", op
 const codex = (options, extra = {}) => ({ providerInstanceId: "codex-worker", model: "gpt-6-luna", options, ...extra });
 
 function hook(payload) {
-  const run = spawnSync("node", [HOOK], { input: JSON.stringify(payload), encoding: "utf8", env: { ...process.env, T3CODE_THREAD_ID: "" } });
+  const env = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", T3CODE_THREAD_ID: "" };
+  const run = spawnSync("node", [HOOK], { input: JSON.stringify(payload), encoding: "utf8", env });
   expect(run.status).toBe(0);
   return JSON.parse(run.stdout);
 }
@@ -77,9 +78,10 @@ test("refuses a brief that is not on this Mac, naming its path", () => {
 
 test("allows ordinary dispatches with no output at all", () => {
   allows({});
-  allows({ target: { ...CLAUDE, options: { fastMode: false } } });
+  allows({ target: { ...CLAUDE, options: { effort: "medium", fastMode: false } } });
   allows({ target: codex({ serviceTier: "default", reasoningEffort: "high" }) });
-  allows({ target: undefined });
+  // No target at all inherits the seat's model: the spawn-pin rule refuses it, the dispatch rules say nothing.
+  expect(refuses({ target: undefined }, "MODELPIN_SPAWN_UNPINNED")).not.toContain("DISPATCH-CHECK refused");
   allows({ task: `Summarise the open PRs. ${REPORT}` });
   allows({ task: `Read and follow ${BRIEF}` }); // the brief holds the report line
   allows({ target: { ...CLAUDE, environmentId: "other-mac" }, task: `Read and follow ${GONE}. ${REPORT}` });
@@ -163,8 +165,10 @@ test("notes a missing report line or seat prefix without refusing", () => {
   allows({ target: { ...CLAUDE, environmentId: "other-mac" }, task: `Read and follow ${GONE}` });
 });
 
-test("a call it cannot read is allowed with a note", () => {
-  expect(notes({ target: "{broken" })).toContain("its rules were not checked");
+test("a target it cannot read gets the dispatch note and counts as unpinned", () => {
+  const reason = refuses({ target: "{broken" }, "MODELPIN_SPAWN_UNPINNED");
+  expect(reason).toContain("its rules were not checked");
+  expect(reason).not.toContain("DISPATCH-CHECK refused");
 });
 
 test("a refusal still shows a failed model check and the notes", () => {
@@ -192,8 +196,8 @@ test("a failure in one check does not hide the other", () => {
   expect(both.reason).toContain("fastMode");
 });
 
-test("other tools are untouched", () => {
+test("the dispatch rules leave other tools untouched", () => {
   for (const tool of ["Agent", "mcp__t3-code__create_threads", "mcp__t3-code__t3_thread_send"]) {
-    expect(call({ target: codex({ serviceTier: "priority" }), title: "x" }, tool)).toEqual({});
+    expect(call({ model: "sonnet", target: codex({ serviceTier: "priority" }), title: "x" }, tool)).toEqual({});
   }
 });
