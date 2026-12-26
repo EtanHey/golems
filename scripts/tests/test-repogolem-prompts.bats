@@ -63,3 +63,19 @@ compare_launch() {
     compare_launch 'persona task'
     compare_launch -p 'persona print task'
 }
+
+@test "print without a prompt selects exec and leaves stdin as the task" {
+    printf '%s\n' 'piped task' > "$home/input"
+    capture_launch "$modules" "$home/actual" -p < "$home/input"
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
+    capture_launch "$modules" "$home/actual" --worker --print < "$home/input"
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
+}
+
+@test "print from stdin omits the persona argument" {
+    printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
+    printf '%s\n' 'Example context' > "$home/.claude/agents/active.md"
+    printf '%s\n' 'piped task' > "$home/input"
+    capture_launch "$modules" "$home/actual" --print < "$home/input"
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
+}
