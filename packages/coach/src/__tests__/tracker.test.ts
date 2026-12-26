@@ -3,37 +3,10 @@ import { describe, test, expect, beforeAll } from "bun:test";
 import { mkdtempSync, rmSync, existsSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { recordDay, getWeeklySummary, formatWeeklySummary } from "../tracker";
-import type { DailyPlan } from "../schedule-engine";
+import { getWeeklySummary, formatWeeklySummary } from "../tracker";
 
 // Use a temp directory for tests
 const homePrefix = join(tmpdir(), "coach-summary-");
-
-function makePlan(overrides: Partial<DailyPlan> = {}): DailyPlan {
-  return {
-    date: "2026-02-11",
-    greeting: "Good morning",
-    blocks: [
-      {
-        start: "09:00",
-        end: "09:30",
-        type: "meeting",
-        title: "Standup",
-        source: "calendar",
-      },
-      {
-        start: "14:00",
-        end: "15:00",
-        type: "meeting",
-        title: "1:1",
-        source: "calendar",
-      },
-    ],
-    pendingItems: ["[HIGH] 2 overdue follow-ups", "[MEDIUM] 3 job matches"],
-    summary: "Today: 2 meetings, 1 urgent item",
-    ...overrides,
-  };
-}
 
 describe("Tracker", () => {
   let summary: ReturnType<typeof getWeeklySummary>;
