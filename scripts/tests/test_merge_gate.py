@@ -1177,6 +1177,12 @@ class CodexT3Tool(Base):
         codex = [self.t3(case) for case in cases]
         self.assertNoPreflight()
         claude = [self.claude('mcp__t3-code__pull_request_merge', case) for case in cases]
+        # A repository that is not text crashes the check; each launcher has its own words for that.
+        crashed = next(i for i, case in enumerate(cases) if case.get('repository') == 7)
+        self.assertEqual(codex[crashed][0], claude[crashed][0])
+        self.assertIn('It crashed. Report this to the lead.', codex[crashed][1])
+        self.assertIn("a golems safety check couldn't run.", claude[crashed][1])
+        codex[crashed] = claude[crashed]
         self.assertEqual(codex, claude)
         self.assertEqual([verdict for verdict, _ in codex].count('allow'), 7, codex)
 
