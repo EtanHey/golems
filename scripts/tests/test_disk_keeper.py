@@ -263,6 +263,24 @@ class DiskKeeperTests(unittest.TestCase):
                 self.assertIn(f'its worktree {why}', out)
                 self.assertTrue((tree / 'node_modules').exists())
 
+    def test_apply_without_a_final_receipt_fails_the_job(self):
+        cache = self.cache()
+        (self.base / 'receipt-error').write_text('before')
+        out = self.keep(code=1)
+        self.assertFalse(cache.exists())
+        self.assertEqual(self.receipts('REMOVED'), [])
+        self.assertIn('apply unconfirmed (exit 2):', out)
+        self.assertIn('receipt write failed', out)
+
+    def test_failed_apply_with_a_visible_receipt_fails_the_job(self):
+        cache = self.cache()
+        (self.base / 'receipt-error').write_text('after')
+        out = self.keep(code=1)
+        self.assertFalse(cache.exists())
+        self.assertEqual(self.receipts('REMOVED'), [str(cache)])
+        self.assertIn('apply unconfirmed (exit 2):', out)
+        self.assertNotIn('~/.npm/_cacache: done', out)
+
     def test_a_preview_that_turns_stale_removes_nothing(self):
         cache = self.cache()
         (self.base / 'change-before-apply').write_text(str(cache / 'entry.js'))

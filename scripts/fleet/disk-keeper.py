@@ -393,14 +393,15 @@ class Remover:
             starting(preview)
             code, output = self.carry_out(self.command('remove', '--apply', '--preview', preview))
             receipt = self.receipts.applied(row['path'], preview, start) or {}
-            if receipt.get('verdict') == 'REMOVED':
+            if code == 0 and receipt.get('verdict') == 'REMOVED':
                 return receipt['bytes'] or 0
-            if code == 2:
+            if code == 2 and receipt.get('verdict') == 'REFUSED':
                 raise Kept(output[:500])
         except Kept as why:
             log(f'kept {row["path"]}: {why}')
             return None
-        raise ValueError(receipt.get('why') or output[:500] or f'exit {code} and no receipt')
+        detail = output[:500] or receipt.get('why') or 'no matching receipt'
+        raise ValueError(f'apply unconfirmed (exit {code}): {detail}')
 
 
 # ---------------------------------------------------------------- one clearing pass

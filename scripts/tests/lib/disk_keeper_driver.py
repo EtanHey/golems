@@ -40,6 +40,17 @@ def remover(argv):
                 time.sleep(0.05)
             return remove_entry(*args, **options)
         module.remove_entry = held_back
+    fault = FIXTURE / 'receipt-error'
+    if '--apply' in argv and fault.exists():
+        write = module.Receipts.write
+
+        def fail_receipt(handle, row):
+            if row['verdict'] == 'REMOVED':
+                if fault.read_text() == 'after':
+                    write(handle, row)
+                raise OSError('receipt write failed')
+            write(handle, row)
+        module.Receipts.write = staticmethod(fail_receipt)
     code = module.main(argv)
     other = FIXTURE / 'other-receipt'  # what another remover writes right after this apply
     if '--apply' in argv and other.exists():
