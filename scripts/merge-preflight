@@ -25,6 +25,8 @@ import sys
 import tarfile
 import tempfile
 import time
+from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -114,19 +116,204 @@ def require(checks, required, required_ids):
     return ok
 
 
-def classify_checks(repo, latest, required_ids):
+SWIFT_FILTERS = {
+    'etanhey/brainlayer': {
+        'brain-bar/**', 'scripts/launchd/**', '.github/workflows/**',
+        '**/*.swift', '**/Package.resolved',
+    },
+}
+SWIFT_JOB = 'Analyze (swift)'
+SWIFT_WARNING = re.compile(
+    r'\*\*Warning\*\*: Code scanning cannot determine the alerts introduced by this pull request, '
+    r'because 1 configuration present on `refs/heads/main` was not found:\n\n'
+    r'### [^\n]+\n\n\* :question:&nbsp;&nbsp;`/language:swift`\n\n\n'
+    r'\[View all branch alerts\]\(/[\w.-]+/[\w.-]+/security/code-scanning\?query=[\w%+.-]+\)\.'
+)
+
+
+def filter_fields(lines):
+    """Read one level of simple keys, keeping each indented block with its key."""
+    fields = {}
+    for line in lines:
+        if line.startswith('  ') and fields:
+            block.append(line[2:])
+            continue
+        match = re.fullmatch(r'([\w-]+):(?: (.+))?', line)
+        if not match or match[1] in fields:
+            raise ValueError
+        block = []
+        fields[match[1]] = (match[2], block)
+    return fields
+
+
+def base_filter_matches(source, paths):
+    """Only the known block-list form inside one filter step."""
+    if not source or '\t' in source or '\ufffd' in source:
+        return False
+    lines = [line.rstrip() for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    ids = [i for i, line in enumerate(lines)
+           if re.fullmatch(r"""(?:- )?id: ['"]?filter['"]?(?: +#.*)?""", line.strip())]
+    if len(ids) != 1:
+        return False
+    # Walk back to the start of this step, then check its enclosing steps key.
+    start = ids[0]
+    while start and lines[start].startswith('        '):
+        start -= 1
+    parents = iter(reversed(lines[:start]))
+    steps = next((line for line in parents if not line.startswith('      ')), '')
+    job = next((line for line in parents if not line.startswith('    ')), '')
+    jobs = next((line for line in parents if not line.startswith('  ')), '')
+    if (jobs != 'jobs:' or not re.fullmatch(r'  [\w-]+:', job)
+            or steps != '    steps:' or not lines[start].startswith('      - ')):
+        return False
+    step = [lines[start][8:]]
+    for line in lines[start+1:]:
+        if not line.startswith('        '):
+            break
+        step.append(line[8:])
+    try:
+        fields = filter_fields(step)
+        if fields.keys() - {'id', 'uses', 'if', 'name', 'with'} or fields['id'] != ('filter', []):
+            return False
+        if any(block for key, (_, block) in fields.items() if key != 'with'):
+            return False
+        if not re.fullmatch(r'dorny/paths-filter@[\w./-]+', fields['uses'][0] or ''):
+            return False
+        value, inputs = fields['with']
+        style, filters = filter_fields(inputs)['filters']
+        inline, items = filter_fields(filters)['brain_bar']
+        if value or style != '|' or inline:
+            return False
+    except (KeyError, ValueError):
+        return False
+    found = set()
+    for line in items:
+        item = re.fullmatch(r"""- (['"]?)([a-zA-Z0-9_.*\-/]+)\1(?: +#.*)?""", line)
+        if not item or (not item[1] and item[2].startswith('*')) or item[2] in found:
+            return False
+        found.add(item[2])
+    return found == paths
+
+
+def swift_files(rows, count, paths):
+    if type(count) is not int or len(rows) != count or len({r['filename'] for r in rows}) != count:
+        raise ValueError
+    names = set()
+    for row in rows:
+        pair = (row['filename'], row.get('previous_filename'), row.get('status'))
+        names.add(pair)
+        paths_to_check = pair[:2] if 'previous_filename' in row or pair[2] == 'renamed' else pair[:1]
+        for path in paths_to_check:
+            if not isinstance(path, str) or not path:
+                raise ValueError
+            # fnmatch spans slashes. A leading **/ also covers root files.
+            folded = path.casefold()
+            if any(fnmatchcase('/' + folded if pattern.startswith('**/') else folded, pattern.casefold())
+                   for pattern in paths):
+                raise ValueError
+    return names
+
+
+def full_scan(repo, branch, deadline):
+    root = f'repos/{repo}/actions'
+    runs = []
+    for event in ('push', 'schedule'):
+        url = (f'{root}/workflows/codeql.yml/runs?branch={quote(branch, safe="")}'
+               f'&event={event}&status=completed&per_page=1')
+        page = watch['gh_json'](['api', url], timeout=max(.001, deadline - time.monotonic()))
+        rows = page['workflow_runs']
+        if not isinstance(rows, list) or len(rows) > 1:
+            raise ValueError
+        for run in rows:
+            if (run['head_branch'] != branch or run['event'] != event or run['status'] != 'completed'
+                    or type(run['id']) is not int):
+                raise ValueError
+            runs.append(run)
+    # Compare the newest completed run of each event before looking at its verdict.
+    run = max(runs, key=lambda row: row['id'])
+    created = datetime.strptime(run['created_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    if run['conclusion'] != 'success' or not 0 <= time.time() - created.timestamp() <= 8 * 86400:
+        raise ValueError
+    jobs = watch['api_list'](f'{root}/runs/{run["id"]}/jobs?filter=latest', 'jobs', deadline)
+    swift = [job for job in jobs if job['name'] == SWIFT_JOB]
+    if len(swift) != 1 or swift[0]['status'] != 'completed' or swift[0]['conclusion'] != 'success':
+        raise ValueError
+    return created.date()
+
+
+def security_check(row):
+    app = row.get('app') or {}
+    creator = (row.get('creator') or {}).get('login')
+    return any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
+               (check_name(row), row.get('workflowName'), app.get('name'), app.get('slug'), creator))
+
+
+def swift_pair(repo, latest):
+    if repo.lower() not in SWIFT_FILTERS:
+        return None
+
+    def find(name, result):
+        return next((row for row in latest if row.get('name') == name and check_result(row) == result
+                     and str(row.get('status')).upper() == 'COMPLETED'), None)
+
+    swift, code = find(SWIFT_JOB, 'SKIPPED'), find('CodeQL', 'NEUTRAL')
+    return (swift, code) if swift and code else None
+
+
+def swift_exception(repo, pr, before, latest, required_ids, pair, files, deadline):
+    swift, code = pair
+    point = '4', 'expected one optional skipped Swift job at this head'
+    try:
+        if (id(swift) in required_ids or swift['head_sha'] != before['headRefOid']
+                or sum(check_name(row) == SWIFT_JOB for row in latest) != 1):
+            raise ValueError
+        point = '5', 'expected only the missing Swift configuration from GitHub'
+        output = code['output']
+        if (id(code) in required_ids or code['head_sha'] != before['headRefOid']
+                or code['app']['slug'] != 'github-advanced-security'
+                or type(output['annotations_count']) is not int or output['annotations_count'] != 0
+                or output['title'] != '1 configuration not found'
+                or not SWIFT_WARNING.fullmatch(output['summary'])):
+            raise ValueError
+        point = '6', 'another security check did not succeed'
+        if any(row is not swift and row is not code and security_check(row)
+               and not watch['check_success'](row) for row in latest):
+            raise ValueError
+        point = '2', 'base CodeQL filter missing or different'
+        paths = SWIFT_FILTERS[repo.lower()]
+        base = before['baseRefOid']
+        if not re.fullmatch('[0-9a-f]{40}', base) or not base_filter_matches(
+                read_source(repo, '.github/workflows/codeql.yml', base, deadline), paths):
+            raise ValueError
+        point = '3', 'changed paths incomplete or include Swift inputs'
+        names = swift_files(pr_files(repo, pr, deadline, files), before['changedFiles'], paths)
+        point = '7', 'latest full scan missing, unsuccessful or older than eight days'
+        branch = watch['gh_json'](['api', f'repos/{repo}'], timeout=max(.001, deadline - time.monotonic()))['default_branch']
+        if branch != 'main':
+            raise ValueError
+        return full_scan(repo, branch, deadline), names
+    except (watch['GhCommandError'], OSError, KeyError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        print(f'NOT-OK Swift exception refused (point {point[0]}): {point[1]}')
+        return None
+
+
+def confirm_swift_files(repo, pr, before, names, deadline):
+    try:
+        return names == swift_files(pr_files(repo, pr, deadline, {}), before['changedFiles'], SWIFT_FILTERS[repo.lower()])
+    except (watch['GhCommandError'], OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return False
+
+
+def classify_checks(repo, latest, required_ids, accepted=()):
     ok, advisory = bool(latest), []
     expected = GOLEMS_SECURITY_CHECKS.copy() if repo.lower() == 'etanhey/golems' else set()
     for row in latest:
         name = check_name(row)
-        app = row.get('app') or {}
         workflow = row.get('workflowName')
-        creator = (row.get('creator') or {}).get('login')
-        security = any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
-                       (name, workflow, app.get('name'), app.get('slug'), creator))
+        security = security_check(row)
         if row.get('_kind') != 'workflow':
             expected.discard((workflow, name))
-        if id(row) in required_ids:
+        if id(row) in required_ids or id(row) in accepted:
             continue
         result = check_result(row)
         if security and not watch['check_success'](row):
@@ -512,21 +699,34 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
         # With no required checks, nothing marks a red check as optional.
         print('NOT-OK no required checks configured, red checks block')
         ok = False
-    checks_ok, advisory = classify_checks(repo, latest, required_ids)
+    files = {}
+    pair = swift_pair(repo, latest)
+    evidence = swift_exception(repo, pr, before, latest, required_ids, pair, files, deadline) if pair else None
+    accepted = {id(row) for row in pair} if evidence else set()
+    checks_ok, advisory = classify_checks(repo, latest, required_ids, accepted)
     ok = ok and checks_ok
     if advisory:
         names = ', '.join(sorted(set(advisory)))
         print(f'NOTE non-required red: {names}')
         if ok:
             ok = advisory_gate(repo, pr, deadline)
-    files = {}
     ok = ui_skills_gate(repo, pr, before, deadline, files) and ok
     ok = defect_class_gate(repo, pr, before, deadline, files) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok
+    confirmed = evidence and confirm_swift_files(repo, pr, before, evidence[1], deadline)
     after = read_pr()
     stable_fields = ('headRefOid', 'baseRefOid', 'baseRefName', 'state', 'isDraft')
-    if any(before.get(field) != after.get(field) for field in stable_fields):
+    stable = all(before.get(field) == after.get(field) for field in stable_fields)
+    if accepted:
+        if not stable or not confirmed or before['changedFiles'] != after.get('changedFiles'):
+            print('NOT-OK Swift exception refused (point 3): PR or changed paths could not be confirmed')
+            classify_checks(repo, pair, required_ids)
+            ok = False
+        else:
+            print('OK security Analyze (swift) and CodeQL: no Swift in this change, '
+                  f'last full scan of main {evidence[0]} SUCCESS')
+    if not stable:
         print('NOT READY: PR head/base/state/draft changed during reads')
         ok = False
     # The UI and defect-class verdicts used the first read's body and title; an edit since is unchecked.

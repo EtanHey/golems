@@ -33,7 +33,7 @@ function check() {
     // A dirty tree or another head gets its own scratch checkout, which pre-push.mjs installs itself.
     if (missing.length === wanted.length && git('rev-parse', 'HEAD') === head && !git('status', '--porcelain') &&
         spawnSync('bash', ['scripts/ratchet/guarded-paths.sh', 'origin/master', head], { cwd: root }).status === 0) {
-      console.error(`packages: STOP this push runs ratchet rows that need packages, and none are installed (${names}); ${FIX}`);
+      console.error(`packages: STOP this push runs ratchet rows that need packages, and none are installed (${names}); installing the packages bun.lock pins, in the root folder of this checkout, is allowed, also where installs on the Mac are not; ${FIX}`);
       process.exitCode = 1;
       return;
     }
