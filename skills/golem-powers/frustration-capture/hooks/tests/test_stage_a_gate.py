@@ -158,6 +158,19 @@ T3_HEADER = (
 
 CHILD_REPORT = 'Delegated task "Check parser.v2 [sample]" [completed] (…a2f4):'
 
+
+@pytest.mark.parametrize("suffix", ["26-1", "X", "task_1234567"])
+def test_titled_report_accepts_short_text_ids(suffix, tmp_path):
+    prompt = CHILD_REPORT.replace("a2f4", suffix) + "\nResult: wrong field."
+    _assert_hook_output(prompt, False, tmp_path)
+
+
+@pytest.mark.parametrize("suffix", ["", "x" * 13, "a b", "a[b", "a]b", "a(b", "a)b", "a\nb"])
+def test_malformed_report_id_keeps_complaint_live(suffix, tmp_path):
+    prompt = CHILD_REPORT.replace("a2f4", suffix) + "\nResult: wrong field."
+    _assert_hook_output(prompt, True, tmp_path)
+
+
 TECHNICAL_AND_T3_CASES = [
     (CHILD_REPORT + "\nDONE. No push, nothing else changed.", True, False),
     (CHILD_REPORT + "\nResult: stop at the wrong field.", True, False),
@@ -200,6 +213,10 @@ def test_technical_text_and_t3_notifications(prompt, suppressed, fires):
 
 @pytest.mark.parametrize(("prompt", "suppressed", "fires"), TECHNICAL_AND_T3_CASES)
 def test_technical_text_and_t3_stdin_stdout(prompt, suppressed, fires, tmp_path):
+    _assert_hook_output(prompt, fires, tmp_path)
+
+
+def _assert_hook_output(prompt, fires, tmp_path):
     """Run the real hook with writes confined to an isolated fixture root."""
     env = dict(HOME=str(tmp_path),
                FRUSTRATION_HOOK_LOG=str(tmp_path / "hook.err.log"))
