@@ -10,7 +10,7 @@ try {
   if (!Array.isArray(labels) || labels.some(label => typeof label !== 'string')) throw Error('invalid PR_LABELS');
   const files = PR_CHANGED_FILES.split(/[\n\0]/).filter(Boolean);
   // The committed list uses directory/** globs; reject unsupported syntax rather than broaden silently.
-  if (globs.some(glob => !/^[^*?[\]]*\/[*]{2}$/.test(glob))) throw Error('unsupported visual glob');
+  if (globs.some(glob => typeof glob !== 'string' || !/^[^*?[\]]*\/[*]{2}$/.test(glob))) throw Error('unsupported visual glob');
   const visual = labels.includes('visual') || files.some(file => globs.some(glob => file.startsWith(glob.slice(0, -2))));
   if (!visual) {
     console.log('Visual proof: non-visual PR');

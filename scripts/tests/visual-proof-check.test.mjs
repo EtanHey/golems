@@ -136,5 +136,7 @@ test('only directory globs are supported', () => {
     };
     for (const glob of ['src/ui/**', 'src/[ui/**', 'src/u*/**', 'src/u?/**', 'src/ui/*', 'src/ui**', '**', 'src/ui/**/*.tsx'])
       assert.equal(status(glob), glob === 'src/ui/**' ? 0 : 1, glob);
+    // Not text: a list around one pattern reads like the pattern itself once it is turned into text.
+    for (const glob of [['src/ui/**'], null, 7]) assert.equal(status(glob), 1, JSON.stringify(glob));
   } finally { rmSync(dir, { recursive: true }); }
 });
