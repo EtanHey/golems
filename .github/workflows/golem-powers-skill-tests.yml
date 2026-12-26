@@ -175,9 +175,24 @@ jobs:
       - name: M1 sync offline guards (fake SSH only)
         if: matrix.part == 'python-1'
         run: |
-          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py
-          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py
-          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py
+          # Each case owns its temporary HOME and fake transport. The writer
+          # only reads the checkout. Join all three before the install below.
+          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &
+          sync_pid=$!
+          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py >"$RUNNER_TEMP/writer.log" 2>&1 &
+          writer_pid=$!
+          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py >"$RUNNER_TEMP/sync39.log" 2>&1 &
+          sync39_pid=$!
+          failed=0
+          for suite in sync writer sync39; do
+            pid_var="${suite}_pid"
+            rc=0
+            wait "${!pid_var}" || rc=$?
+            echo "$suite exited $rc"
+            cat "$RUNNER_TEMP/$suite.log" || failed=1
+            if (( rc != 0 )); then failed=1; fi
+          done
+          exit "$failed"
 
       - run: bun install --frozen-lockfile
 

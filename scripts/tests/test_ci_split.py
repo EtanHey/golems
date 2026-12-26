@@ -367,6 +367,28 @@ def test_only_new_pr_heads_cancel_superseded_runs():
         assert result.stdout.strip() == expected
 
 
+@pytest.mark.parametrize("failure", ["none", "sync", "writer", "sync39", "all"])
+def test_offline_suites_join_and_report_each_exit(tmp_path, failure):
+    steps = workflow()["jobs"]["script-tests"]["steps"]
+    step, = [s for s in steps if s.get("name", "").startswith("M1 sync offline")]
+    assert step["run"].count("2>&1 &") == 3
+    fake = r'''
+    suite() {
+      echo "$1 output" >&2
+      if [[ "$FAILURE" == "$1" || "$FAILURE" == all ]]; then return 17; fi
+      return 0
+    }
+    python() { if [[ "$*" == *real_writer* ]]; then suite writer; else suite sync; fi; }
+    python3.9() { suite sync39; }
+    '''
+    result = subprocess.run(["bash", "-ec", fake + step["run"]], text=True, capture_output=True,
+                            env=small_env(RUNNER_TEMP=str(tmp_path), FAILURE=failure))
+    assert result.returncode == int(failure != "none")
+    for name in ("sync", "writer", "sync39"):
+        rc = 17 if failure in (name, "all") else 0
+        assert f"{name} exited {rc}\n{name} output" in result.stdout
+
+
 def test_required_check_names_are_closing_jobs_over_all_parts():
     jobs = workflow()["jobs"]
     by_name = {job.get("name"): (ident, job) for ident, job in jobs.items()}
