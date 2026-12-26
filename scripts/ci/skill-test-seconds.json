@@ -1,0 +1,8 @@
+{
+  "files": {
+    "skills/golem-powers/collab-monitor/evals/state-hygiene.py": 33,
+    "skills/golem-powers/collab-monitor/evals/owner-exit.py": 17,
+    "skills/golem-powers/model-pin-gate/evals/run_suite.py": 4
+  },
+  "perCase": 0.061
+}
