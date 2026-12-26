@@ -620,6 +620,23 @@ class HubModelTests(unittest.TestCase):
             self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
             self.assertTrue(self.shared_path(WEIGHTS).is_file(), 'the shared file another folder uses stays')
 
+    def test_model_checks_again_just_before_removing(self):
+        folder, _ = self.model()
+        link = self.hub / 'datasets--sample--reader' / 'revision'
+        open_receipts = self.module.Receipts.open
+
+        def open_log(receipts):
+            log = open_receipts(receipts)
+            link.parent.mkdir()
+            link.symlink_to(folder / 'refs/main')
+            return log
+
+        _, result = self.apply([self.entry(folder)], patches=(
+            mock.patch.object(self.module.Receipts, 'open', open_log),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('would dangle', result.stderr)
+        self.assertEqual(link.read_text(), COMMIT)
+
     def test_a_link_to_any_name_in_this_model_refuses(self):
         # Fail-first (ea92c0ca): only names in blobs/ counted as this model's, so each link below was not seen
         # and the row was ELIGIBLE, leaving the other folder's link dangling after the apply.

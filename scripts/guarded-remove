@@ -6193,6 +6193,10 @@ def remove_hub_model(entry, home, plan, hub):
         hub_info = os.fstat(bound.parent_fd)
         if (hub_info.st_dev, hub_info.st_ino) != hub['hub_id']:
             raise Refused('hub-model: the hub folder is not the one checked; nothing removed')
+        owned = dict.fromkeys(hub['owned_ids'], hub['folder'])
+        into = hub_scan(bound.parent_fd, {}, owned, os.path.realpath(target.parent))
+        if links := into.get(hub['folder']):
+            raise Refused(f'hub-model: {listing(sorted(links), 3)} links into this model\'s folder and would dangle')
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
