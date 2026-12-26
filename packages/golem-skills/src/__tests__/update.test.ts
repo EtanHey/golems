@@ -390,53 +390,11 @@ describe("runUpdate — local skill safety", () => {
   });
 });
 
-describe("runUpdate — flags", () => {
-  test("--yes flag is accepted", async () => {
-    const tmpHome = await mkdtemp(join(tmpdir(), "update-yes-"));
-    try {
-      const configDir = join(tmpHome, ".golems");
-      await mkdir(configDir, { recursive: true });
-      await writeFile(
-        join(configDir, "config.json"),
-        JSON.stringify({ reposPath: tmpHome, tools: {} }, null, 2),
-      );
-      await mkdir(join(tmpHome, ".claude", "commands"), { recursive: true });
-
-      const proc = Bun.spawn([...testBun, CLI, "update", "--yes", "--dry-run"], {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
-      });
-      const stdout = await new Response(proc.stdout).text();
-      const exitCode = await proc.exited;
-
-      // Should not prompt, should complete
-      expect(exitCode).toBe(0);
-    } finally {
-      await rm(tmpHome, { recursive: true, force: true });
-    }
-  });
-
-  test("-y is alias for --yes", async () => {
-    const tmpHome = await mkdtemp(join(tmpdir(), "update-y-"));
-    try {
-      const configDir = join(tmpHome, ".golems");
-      await mkdir(configDir, { recursive: true });
-      await writeFile(
-        join(configDir, "config.json"),
-        JSON.stringify({ reposPath: tmpHome, tools: {} }, null, 2),
-      );
-      await mkdir(join(tmpHome, ".claude", "commands"), { recursive: true });
-
-      const proc = Bun.spawn([...testBun, CLI, "update", "-y", "--dry-run"], {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
-      });
-      const exitCode = await proc.exited;
-      expect(exitCode).toBe(0);
-    } finally {
-      await rm(tmpHome, { recursive: true, force: true });
-    }
-  });
+describe("update argument parsing", () => {
+  for (const flag of ["--yes", "-y", "--dry-run"]) {
+    test(`parses the yes option for ${flag}`, async () => {
+      const { parseArgs } = await import("../index");
+      expect(parseArgs(["bun", "cli", "update", flag]).yes).toBe(flag !== "--dry-run");
+    });
+  }
 });

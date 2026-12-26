@@ -70,7 +70,7 @@ Options:
                    (--commands-dir is a deprecated alias)`);
 }
 
-function parseArgs(argv: string[]) {
+export function parseArgs(argv: string[]) {
   const args = argv.slice(2); // skip bun + script
   const positional = args.filter((a) => !a.startsWith("-"));
   const flags = new Set(args.filter((a) => a.startsWith("-")));
@@ -401,7 +401,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`Error: ${err.message}`);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  });
+}
