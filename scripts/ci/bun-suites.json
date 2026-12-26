@@ -1,0 +1,24 @@
+{
+  "timeoutSeconds": 420,
+  "ownHome": true,
+  "units": [
+    {"name": "install-hooks", "command": ["bun", "test", "./scripts/tests/install-hooks.test.mjs"], "seconds": 231, "alone": "The hanging gate checks a 3.5 to 5 second window."},
+    {"name": "release-hooks", "command": ["bun", "test", "./scripts/tests/release-hooks.test.mjs"], "seconds": 152},
+    {"name": "ratchet-pre-push", "command": ["bun", "test", "./scripts/tests/ratchet-pre-push.test.mjs"], "seconds": 46},
+    {"name": "repogolem-secrets", "command": ["bun", "test", "./scripts/tests/repogolem-secrets.test.ts"], "seconds": 35, "alone": "The open pipe probe has a 2.5 second deadline."},
+    {"name": "ratchet-debt", "command": ["bun", "test", "./scripts/tests/ratchet-debt.test.mjs"], "seconds": 26},
+    {"name": "repogolem-install", "command": ["bun", "test", "./scripts/tests/repogolem-install.test.ts"], "seconds": 20},
+    {"name": "repogolem-agents", "command": ["bun", "test", "./scripts/tests/repogolem-agents.test.ts"], "seconds": 20},
+    {"name": "hooks-fail-open", "command": ["bun", "test", "./scripts/tests/hooks-fail-open.test.mjs"], "seconds": 19, "alone": "The watchdog must fire within 2.5 seconds."},
+    {"name": "launchd-install", "command": ["bun", "test", "./scripts/tests/launchd-install.test.mjs"], "seconds": 16},
+    {"name": "codex-hooks-install", "command": ["bun", "test", "./scripts/tests/codex-hooks-install.test.mjs"], "seconds": 14},
+    {"name": "pr-sentinel", "command": ["bun", "test", "./scripts/tests/pr-sentinel.test.mjs"], "seconds": 12},
+    {"name": "ratchet-post-merge", "command": ["bun", "test", "./scripts/tests/ratchet-post-merge.test.mjs"], "seconds": 12},
+    {"name": "repogolem-selfsignin", "command": ["bun", "test", "./scripts/tests/repogolem-selfsignin.test.ts"], "seconds": 12},
+    {"name": "census", "command": ["bun", "--no-install", "test", "./scripts/tests/repogolem-mcp-deny.test.ts", "./scripts/tests/worktree-census-core.test.ts", "./scripts/tests/worktree-census-lexical.test.ts", "./scripts/tests/worktree-census-esrch.test.ts", "./scripts/tests/worktree-census-jcs.test.ts", "./scripts/tests/worktree-census-shape.test.ts"], "seconds": 30},
+    {"name": "skills-and-parity", "command": ["bun", "test", "./scripts/tests/ratchet-codex-native.test.mjs", "./scripts/tests/refusal-count.test.mjs", "./scripts/tests/skill-recipes.test.mjs", "./scripts/tests/ratchet-parity-expiry.test.mjs", "./scripts/tests/stalker-launchd-adoption.test.mjs", "./scripts/tests/t3-project-parity.test.mjs", "./scripts/tests/t3-provider-parity.test.mjs", "./scripts/tests/claude-rules-frontmatter.test.mjs", "./scripts/tests/canon-drift-lint.test.mjs", "./scripts/tests/design-skill-updates.test.mjs", "./scripts/tests/deploy-drift-check.test.mjs", "./scripts/tests/launchd-portability.test.mjs", "./scripts/tests/reconcile-to-mac.test.mjs", "./scripts/tests/skill-description-cap.test.mjs", "./scripts/tests/skill-kickoff-contract.test.mjs", "./scripts/tests/cross-machine-skills.test.mjs", "./scripts/tests/lead-skill-etan-rules-contract.test.mjs"], "seconds": 45},
+    {"name": "ratchet-and-config", "command": ["bun", "test", "./scripts/tests/ratchet-table.test.mjs", "./scripts/tests/ratchet-run-rows.test.mjs", "./scripts/tests/ratchet-check-comment.test.mjs", "./scripts/tests/ratchet-mac.test.mjs", "./scripts/tests/hc-probe.test.mjs", "./scripts/tests/ratchet-live-freshness.test.mjs", "./scripts/tests/ruleset-tight.test.mjs", "./scripts/tests/ratchet-perf.test.mjs", "./scripts/tests/repogolem-managed-agents.test.ts", "./scripts/tests/repogolem-values.test.ts", "./scripts/tests/repogolem-varlock.test.ts", "./scripts/tests/repogolem-config.test.ts", "./scripts/tests/repogolem-machines.test.ts", "./scripts/tests/repogolem-runtime.test.ts", "./scripts/tests/repogolem-sync.test.ts", "./scripts/tests/repogolem-env-classifier.test.ts"], "seconds": 45},
+    {"name": "hooks-and-tools", "command": ["bun", "test", "./scripts/tests/pr-loop-root-ff.test.mjs", "./scripts/tests/hooks-planted-module.test.mjs", "./scripts/tests/hooks-interpreter-parity.test.mjs", "./scripts/tests/codex-planted-module.test.mjs", "./scripts/cc/cc-statusline.test.ts", "./scripts/cc/cc-axiom-reporter.test.ts", "./skills/golem-powers/never-fabricate/scripts/__tests__", "./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs"], "seconds": 32},
+    {"name": "checkout-and-timers", "command": ["bun", "test", "./scripts/tests/release-gate.test.mjs", "./scripts/tests/ratchet-python-env.test.mjs", "./scripts/tests/repogolem-mcp-argv.test.ts", "./skills/golem-powers/drive-filing/scripts"], "seconds": 30, "alone": "Release and argument tests create checkout entries. Python resolution and the drive scan assert wall times."}
+  ]
+}
