@@ -48,6 +48,85 @@ def git(cwd, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
+LISTING = 'git branch -r --contains $s'
+LOOP = 'for s in abc123456 def123456; do ' + LISTING + '; done'
+
+
+def loop_hook(command, home):
+    result = subprocess.run(
+        [sys.executable, str(SKILL / 'hooks/pre_tool_use.py')], cwd=home,
+        env={'HOME': str(home), 'PATH': '/usr/bin:/bin'}, text=True, capture_output=True,
+        input=json.dumps({'tool_name': 'Bash', 'tool_input': {'cwd': str(home), 'command': command}}))
+    assert result.returncode in (0, 2) and not result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize('command', [
+    LOOP, LOOP + '; echo x', 'echo x; ' + LOOP,
+    "ssh host 'echo x'; " + LOOP.replace('git branch', 'git -C /r branch'),
+    LOOP.replace(LISTING, 'echo "$s: $(git -C /r branch -r --contains $s | tr \'\\n\' \' \')"') + '; gh pr list',
+    LOOP + '; ' + LISTING,
+])
+def test_loop_listing(command, tmp_path):
+    assert loop_hook(command, tmp_path) == {}
+
+
+@pytest.mark.parametrize('command, expected', [
+    (LOOP + '; echo x', None),
+    (LOOP.replace('abc123456 def123456', 'main dev') + '; echo x', 'write out'),
+    (LISTING, 'write out'),
+    (LOOP + '; git reset --hard $s', 'reset --hard'),
+    ('git reset --hard $s; ' + LOOP, 'reset --hard'),
+    (LOOP + '; git branch -D $s', 'deleting a local branch'),
+    ('git branch -D $s; ' + LOOP, 'deleting a local branch'),
+    ('echo x; ' + LOOP.replace(LISTING, 'echo $(git branch -r --contains $s | tr a b) $(git reset --hard)'),
+     'reset --hard'),
+])
+def test_loop_diagnostic(command, expected, tmp_path):
+    result = loop_hook(command, tmp_path)
+    if expected is None:
+        assert result == {}
+    else:
+        assert result['decision'] == 'block'
+        assert expected in result['reason']
+
+
+@pytest.mark.parametrize('command', [
+    LISTING, LISTING + '; ' + LOOP,
+    *(LOOP.replace('abc123456 def123456', value) + '; echo x'
+      for value in ("'-f main'", 'abc*', '{abc,def}', '$ids', '$(echo abc123456)')),
+    *(LOOP.replace(LISTING, change + '; ' + LISTING) + '; echo x'
+      for change in ('s=abc123456', 'read s', 'unset s', 'for s in abc123456; do echo x; done')),
+    *(LOOP.replace('for s in abc123456 def123456', header) + '; echo x'
+      for header in ('for s', 'while read s')),
+    "alias git='echo'; " + LOOP, 'branch() { echo x; }; ' + LOOP,
+])
+def test_loop_unresolved(command, tmp_path):
+    result = loop_hook(command, tmp_path)
+    assert result['decision'] == 'block'
+    if command == LISTING:
+        assert 'git branch' in result['reason'] and 'write out' in result['reason']
+        assert 'reset --hard' not in result['reason']
+
+
+@pytest.mark.parametrize('action', ['git branch -D', 'git branch -f', 'git branch -M',
+                                    'git branch -C', 'git reset --hard'])
+@pytest.mark.parametrize('body', ['{}', 'echo "$({})"', '{}; echo x', 'echo x; {}'])
+def test_loop_actions(action, body, tmp_path):
+    assert loop_hook(LOOP.replace(LISTING, body.format(action + ' $s')), tmp_path)['decision'] == 'block'
+
+
+@pytest.mark.parametrize('flag', ['-d', '-m'])
+def test_loop_existing_verdict(flag, tmp_path):
+    assert loop_hook(LOOP.replace(LISTING, 'git branch ' + flag + ' $s'), tmp_path) == {}
+
+
+@pytest.mark.parametrize('wrapper', ['ssh host', 'eval', 'bash -c'])
+def test_loop_wrapper(wrapper, tmp_path):
+    command = wrapper + " '" + LOOP + "; echo x'"
+    assert (loop_hook(command, tmp_path) == {}) == (wrapper == 'ssh host')
+
+
 # ── 2. moving the checked-out branch ────────────────────────────────────────
 
 @pytest.fixture
