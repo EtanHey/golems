@@ -723,6 +723,23 @@ class CodexPolicyHookTests(unittest.TestCase):
 
 
 class ChildIsolation(unittest.TestCase):
+    def test_delete_without_body(self):
+        spec = importlib.util.spec_from_file_location("patch_adapter", ADAPTER)
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root).resolve() / "note"
+            target.write_text("old")
+            event = payload("*** Begin Patch\n*** Delete File: note\n*** End Patch", "apply_patch")
+            event["cwd"] = root
+            with mock.patch.object(adapter, "_read_text", wraps=adapter._read_text) as read:
+                items = adapter.confirm_inputs(event)
+                read.assert_not_called()
+            self.assertEqual(items[0]["tool_input"], {"file_path": str(target), "content": ""})
+            target.unlink()
+            with self.assertRaises(adapter.ConfigPatchRefusal):
+                adapter.confirm_inputs(event)
+
     def test_merge_child_only_for_candidates(self):
         for command, expected in (("pwd", 0), ("echo MERGE", 1), ("echo enqueue", 1)):
             launched = self.launched("human-confirm", payload(command))

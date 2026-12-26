@@ -432,9 +432,20 @@ def confirm_inputs(payload):
     guarded = lambda path: config._config_file(path, cwd)
     virtual, order, unknown = {}, [], object()
 
-    def read(path):
+    def read(path, deleting):
         if path in virtual:
             return virtual[path]
+        if deleting:
+            # A delete needs a readable source but never consumes its text.
+            try:
+                with open(path, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+            except OSError:
+                raise ConfigPatchRefusal("patch section targets a missing file")
+            if stat.S_ISREG(info.st_mode):
+                if guarded(path) and info.st_size > _CONFIG_BYTES:
+                    raise ConfigPatchRefusal("git config file too large to judge")
+                return unknown
         text = _read_text(path, _CONFIG_BYTES if guarded(path) else 64 * _CONFIG_BYTES)
         if text is ...:
             if guarded(path):
@@ -456,7 +467,7 @@ def confirm_inputs(payload):
         if f["op"] == "Add":
             put(source, "".join(t + "\n" for t in f["added"]))
             continue
-        current = read(source)
+        current = read(source, f["op"] == "Delete")
         if current is None:
             raise ConfigPatchRefusal("patch section targets a deleted file")
         if f["op"] == "Delete":
