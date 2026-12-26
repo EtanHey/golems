@@ -54,6 +54,7 @@ SH
     printf 'evidence\n' > "$worktree/docs.local/receipt"
   done
   make_nightly_pin "$GC_SOURCE"
+  announce_before_probe
 }
 
 @test "nightly yields to suite waiters during scans of two fixture repositories" {

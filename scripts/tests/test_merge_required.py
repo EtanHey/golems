@@ -821,7 +821,7 @@ class UiSkillsGateTests(unittest.TestCase):
     RETENTION = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift'
     SWIFTUI = 'import SwiftUI\n\nstruct BrainBarDriveRetentionLink: View {\n    var body: some View { Text("x") }\n}\n'
 
-    def gate(self, body, files, changed=None, sources=None, after_body=None, rows=None):
+    def gate(self, body, files, changed=None, sources=None, after_body=None, rows=None, comments=None):
         import base64
         from contextlib import redirect_stdout
         from io import StringIO
@@ -844,17 +844,48 @@ class UiSkillsGateTests(unittest.TestCase):
                     return dict(message='Not Found')
                 return dict(encoding='base64', content=base64.b64encode(source.encode()).decode())
             return next(reads)
+        def api_list(endpoint, _, deadline):
+            if endpoint.endswith('/comments'):
+                self.assertEqual(endpoint, 'repos/owner/repo/issues/1/comments')
+                self.assertEqual(deadline, self.files_deadline)
+                self.assertIsNotNone(comments, 'unexpected comment fetch')
+                self.comment_reads += 1
+                if isinstance(comments, Exception):
+                    raise comments
+                return comments
+            self.files_deadline = deadline
+            return rows if rows is not None else [dict(filename=name, additions=0, deletions=0) for name in files]
+
+        self.comment_reads = 0
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {
                 'gh_json': gh_json,
-                'api_list': lambda *a, **kw: rows if rows is not None else [
-                    dict(filename=name, additions=0, deletions=0) for name in files],
+                'api_list': api_list,
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), \
                 redirect_stdout(out):
             rc = preflight('owner/repo', 1, head)
         self.fetched = fetched
         return rc, out.getvalue()
+
+    def test_background_check_fetches_confirmation_only_when_eligible(self):
+        path = 'Sources/BrainBarApp.swift'
+        sources = {path: 'let window: NSWindow?'}
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## No visible change\nOnly the clock for background checks changes in BrainBarApp.swift.')
+        comment = dict(body='No-visible-change: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        rc, out = self.gate(body, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.comment_reads, 1)
+        self.assertIn('MERGE-READY', out)
+        for comments in ([], ValueError('unavailable'), [dict(body='unreadable')]):
+            rc, out = self.gate(body, [path], sources=sources, comments=comments)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('NOT READY', out)
+        rc, out = self.gate(body, [path, 'SettingsView.swift'], sources=sources)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.comment_reads, 0)
 
     def test_real_swiftui_file_without_section_is_not_merge_ready(self):
         """Review r1 P1: fails on 185f47ec, where the name-only rule returned MERGE-READY."""
