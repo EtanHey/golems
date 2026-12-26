@@ -543,6 +543,60 @@ def test_long_lane_identity_still_refuses_release(tmp_path):
     assert note.exists()
 
 
+@pytest.mark.parametrize('change', ['reclaim', 'release', 'replace', 'no-inbox', 'occupied'])
+def test_alarm_only_reports_the_owner_still_holding_the_slot(tmp_path, stranger, monkeypatch, change):
+    import heavy_lane
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(heavy_lane.watchdog, 'lane_host', lambda: 'm1')
+    tool = Tool(tmp_path, 'lane')
+    note = tool.hold([{'pid': stranger.pid, 'birth': proc.start_token(stranger.pid)}])
+    queue = tmp_path / '.m1-heavy.queue'
+    queue.mkdir()
+    marker = queue / ('dead-' + 'b' * 32)
+    marker.mkdir()
+    os.utime(marker, (1, 1))
+    inbox = tmp_path / 'inbox'
+    inbox.touch()
+    messages, attempts = [], []
+    slot = heavy_lane.LaneSlot('fixture', ['true'], messages.append)
+    original = slot.sweep
+
+    def sweep(*args):
+        due = original(*args)
+        assert len(due) == 1
+        if change == 'reclaim':
+            stranger.kill()
+            stranger.wait(timeout=20)
+        return due
+
+    def destination(home):
+        attempts.append(home)
+        if change in ('release', 'replace', 'no-inbox'):
+            stranger.kill()
+            stranger.wait(timeout=20)
+            heavy_lane.free_dead(note.parent, 'm1', messages.append)
+            if change == 'replace':
+                note.parent.mkdir()
+                (note.parent / 'owner').write_text(f'pid={os.getpid()}\ntoken={"c" * 32}\n')
+        return None if change == 'no-inbox' else inbox
+
+    monkeypatch.setattr(slot, 'sweep', sweep)
+    monkeypatch.setattr(heavy_lane, 'configured_inbox', destination)
+    try:
+        if change == 'reclaim':
+            assert slot.acquire(.01, time.monotonic() + 30) == note.parent.name
+            assert not attempts
+        else:
+            with pytest.raises(ValueError, match='wait timed out'):
+                slot.acquire(.01, 0)
+            assert attempts == [tmp_path]
+        assert inbox.read_text().count('DEAD SLOT:') == int(change == 'occupied')
+        assert marker.with_suffix('.sent').exists() == (change == 'occupied')
+        assert not any('DEAD SLOT:' in message for message in messages)
+    finally:
+        slot.release()
+
+
 def test_waiter_clears_a_stale_or_unusable_hold(tool, stranger):
     past = proc.birth_token((proc.identity(stranger.pid).start[0], 1))
     tool.hold([{'pid': 2**31 - 2, 'birth': past}, {'pid': stranger.pid, 'birth': past}, {'pid': 'x'}, {'pid': -1}, 7, None,

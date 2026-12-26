@@ -1,5 +1,5 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -308,7 +308,26 @@ def append_regular(path, text, *, create=False):
         write_synced(fd, text)
 
 
-def post_alarm(inbox, text, alarm_id, state, token):
+@contextmanager
+def alarm_owner(path, token):
+    """Check the swept owner at delivery and exclude free_dead during the write."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        yield False
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            current = os.path.samestat(path.lstat(), os.fstat(fd)) and slot_owner(fd)[0]['token'] == token
+        except (FileNotFoundError, BlockingIOError):
+            current = False
+        yield current
+    finally:
+        os.close(fd)
+
+
+def post_alarm(inbox, text, alarm_id, state, token, path):
     """Post one owner's alarm at most once, even across an inbox rotation.
 
     The owner's dead-* directory lock and the inbox flock are both held from the
@@ -333,7 +352,9 @@ def post_alarm(inbox, text, alarm_id, state, token):
             with os.fdopen(os.dup(fd), 'rb') as stream:
                 posted = any(alarm_id == line.strip() for line in stream)
             if not posted:  # A waiter killed before marking .sent left its line here.
-                write_synced(fd, text)
+                with alarm_owner(path, token) as current:
+                    if not current: return
+                    write_synced(fd, text)
             with heavy_queue.open_fd(first + '.sent', os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
                 pass
     finally:
@@ -470,11 +491,13 @@ def alarm_dead(path, owner, state, notice):
         inbox = configured_inbox(path.parent)
         if inbox is None:
             raise ValueError('no inbox configured')
-        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'])
+        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'], path)
     except (OSError, ValueError) as error:
-        notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
-               f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
-               + message)
+        with alarm_owner(path, owner['token']) as current:
+            if current:
+                notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
+                       f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
+                       + message)
 
 
 def keg_python():
@@ -646,6 +669,8 @@ class LaneSlot:
 
     def deliver(self, due, state):
         for path, owner in due:
+            if path == self.path:
+                continue  # We reclaimed this slot after the sweep.
             try:
                 alarm_dead(path, owner, state, self.notice)
             except Cancelled:
