@@ -89,22 +89,24 @@
     "test-worktree-gc-r2d.bats",
     "test-worktree-gc-r2f.bats",
     "test-worktree-gc-redteam.bats",
-    "test-worktree-gc-sibling.bats"
+    "test-worktree-gc-sibling.bats",
+    "test-guard-no-docslocal.bats"
   ],
-  "alone": {
+  "quiet": {
     "test-apt-install.bats": "The apt stub has a one-second command deadline.",
-    "test-guard-no-docslocal.bats": "Creates fixture repositories under the checkout.",
-    "test-post-stream-tail-gate.bats": "Searches for sleeping helpers by command line.",
+    "test-post-stream-tail-gate.bats": "The watchdog uses unique sleep durations and a one-second ingest deadline.",
     "test-process-stream-agy-cli.bats": "Scorer coordination polls against five and ten second deadlines.",
-    "test-qa-video-dense-windows.bats": "Dense extraction takes slots in the shared home cache.",
     "test-stalker-brainlayer.bats": "Interrupts ingest after polling for a stored record for only five seconds.",
     "test-stream-helpers.bats": "Circuit cleanup races a real lock retry and recording readiness polls.",
-    "test-worktree-bootstrap.bats": "Searches for sleep by name and requires termination within ten seconds.",
+    "test-worktree-bootstrap.bats": "Only this suite probes sleep 47 and it requires termination within ten seconds.",
     "test-worktree-close.bats": "The open-file owner must signal readiness in about two seconds.",
     "test-worktree-gc-budget.bats": "Measures an 18s partial run against a 24s hard limit.",
     "test-worktree-gc-lock.bats": "A second interpreter has one second to acquire the lock.",
     "test-worktree-gc-marketplace.bats": "Checks partial deletion against a six-second wall clock deadline.",
     "test-worktree-gc-r2.bats": "Requires the FIFO archive and removal to complete within eight seconds."
+  },
+  "alone": {
+    "test-qa-video-dense-windows.bats": "Dense extraction takes slots in the shared home cache."
   },
   "seconds": {
     "test-agy-mcp-sync.bats": 10,

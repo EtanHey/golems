@@ -5,7 +5,7 @@ import { checkManifest, runLanes } from './run-lanes.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const { run, skip, parallel = [], alone = {}, seconds = {} } = JSON.parse(readFileSync(new URL('./bats-suites.json', import.meta.url)));
+const { run, skip, parallel = [], quiet = {}, alone = {}, seconds = {} } = JSON.parse(readFileSync(new URL('./bats-suites.json', import.meta.url)));
 const suites = readdirSync(`${root}/scripts/tests`).filter(name => name.endsWith('.bats')).sort();
 const errors = [];
 if (!Array.isArray(run) || !skip || typeof skip !== 'object' || Array.isArray(skip)) {
@@ -14,9 +14,9 @@ if (!Array.isArray(run) || !skip || typeof skip !== 'object' || Array.isArray(sk
 const listed = [...run, ...Object.keys(skip)];
 if (!Array.isArray(parallel)) throw new Error('Expected parallel array');
 for (const name of parallel) {
-  if (!run.includes(name) || Object.hasOwn(alone, name)) errors.push('Invalid parallel suite: ' + name);
+  if (!run.includes(name) || Object.hasOwn(quiet, name) || Object.hasOwn(alone, name)) errors.push('Invalid parallel suite: ' + name);
 }
-for (const name of [...Object.keys(alone), ...Object.keys(seconds)]) {
+for (const name of [...Object.keys(quiet), ...Object.keys(alone), ...Object.keys(seconds)]) {
   if (!run.includes(name)) errors.push('Unknown schedule entry: ' + name);
 }
 for (const name of suites) {
@@ -41,13 +41,18 @@ for (const [name, reason] of Object.entries(skip)) console.log(`SKIP ${name}: ${
 const manifest = {
   timeoutSeconds: 180,
   ownHome: false,
-  units: run.map(name => ({
-    name, command: ['bats', '--tap', 'scripts/tests/' + name],
-    seconds: Object.hasOwn(seconds, name) ? seconds[name] : 0,
-    ...(parallel.includes(name) ? {} : {
-      alone: Object.hasOwn(alone, name) ? alone[name] : 'Awaiting isolation review',
-    }),
-  })),
+  units: run.map(name => {
+    const isolation = {};
+    if (Object.hasOwn(quiet, name)) isolation.quiet = quiet[name];
+    if (Object.hasOwn(alone, name)) isolation.alone = alone[name];
+    if (!parallel.includes(name) && !Object.hasOwn(quiet, name) && !Object.hasOwn(alone, name))
+      isolation.alone = 'Awaiting isolation review';
+    return {
+      name, command: ['bats', '--tap', 'scripts/tests/' + name],
+      seconds: Object.hasOwn(seconds, name) ? seconds[name] : 0,
+      ...isolation,
+    };
+  }),
 };
 checkManifest(manifest);
 if (process.argv[2] === '--check') process.exit(0);
