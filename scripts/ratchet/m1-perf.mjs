@@ -21,7 +21,9 @@ export function main(argv) {
     const git = (...args) => spawnSync("git", args, { encoding: "utf8" }).stdout?.trim() ?? "";
     const checkout = git("rev-parse", "HEAD");
     if (checkout !== options.head) throw new Error(`--head ${options.head} is not this checkout's HEAD (${checkout || "no git checkout"})`);
-    if (git("status", "--porcelain")) throw new Error("the checkout has uncommitted changes, so it is not --head");
+    const status = spawnSync("git", ["status", "--porcelain"], { encoding: "utf8" });
+    if (status.status !== 0) throw new Error("git status failed, cannot verify the checkout");
+    if (status.stdout.trim()) throw new Error("the checkout has uncommitted changes, so it is not --head");
     const repo = git("config", "--get", "remote.origin.url").match(/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/)?.[1];
     if (!repo) throw new Error("no origin remote: an attestation must name its repo");
     const machine = `${hostname()} (${platform()}/${arch()})`;
