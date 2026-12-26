@@ -7,7 +7,6 @@ import shutil
 import subprocess
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/golem-powers-skill-tests.yml"
@@ -29,6 +28,8 @@ fi
 
 @pytest.fixture
 def bun_step(tmp_path):
+    import yaml  # The ratchet collects this folder with a Python that has no PyYAML.
+
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["script-tests"]["steps"]
     run, = [s["run"] for s in steps if s.get("name") == "bun suites"]
     if not shutil.which("timeout") and shutil.which("gtimeout"):
