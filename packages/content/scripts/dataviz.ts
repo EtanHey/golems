@@ -121,6 +121,7 @@ async function saveSvg(svg: string, name: string): Promise<string> {
 // Execute
 const types = type === "all" ? ["brain"] : [type];
 
+let failed = false;
 for (const t of types) {
   try {
     let svg: string;
@@ -130,11 +131,13 @@ for (const t of types) {
         await saveSvg(svg, "brain");
         break;
       default:
-        console.error(`Unknown type: ${t}. Use: brain, all`);
+        throw new Error(`Unknown type: ${t}. Use: brain, all`);
     }
   } catch (err) {
+    failed = true;
     console.error(`Error generating ${t}:`, err);
   }
 }
 
-console.log("Done!");
+if (failed) process.exitCode = 1;
+else console.log("Done!");
