@@ -64,6 +64,60 @@ describe("CLI", () => {
   });
 });
 
+describe("row overlap", () => {
+  function measure(rows, args = []) {
+    const cwd = dir();
+    writeFileSync(join(cwd, "rows.json"), JSON.stringify({ schema: 1, rows }));
+    const run = spawnSync("node", [script, "--rows", "rows.json", "--head", HEAD, "--runner", "ci", "--out", "out.json", ...args], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, PYTHON_BIN: "absent-ratchet-python" },
+    });
+    expect(run.status).toBe(0);
+    return {
+      file: readFileSync(join(cwd, "out.json"), "utf8"),
+      log: run.stderr.replace(/ in [\d.]+s\n/g, "\n"),
+    };
+  }
+
+  test("two checks rendezvous across a solo row and print whole in file order", () => {
+    const ready = (id, other) => row(id,
+      `echo ${id}; touch ${id}; until test -f ${other}; do sleep 0.1; done; echo done-${id} >&2; touch ${id}.done`,
+      { overlap: true, timeout_s: 15 });
+    const rows = [
+      ready("a", "b"),
+      row("solo", "echo solo; test -f a.done && test -f b.done"),
+      ready("b", "a"),
+      row("third", "test -f a.done && test -f b.done", { overlap: true }),
+      row("skip", "exit 9"),
+    ];
+    const out = measure(rows, ["--exclude", "skip"]);
+    const values = JSON.parse(out.file).results;
+    expect(Object.keys(values)).toEqual(["a", "solo", "b", "third"]);
+    expect(Object.values(values).every(r => r.value)).toBe(true);
+    expect(out.log).toBe("a\ndone-a\nratchet row a: exit 0\nsolo\nratchet row solo: exit 0\nb\ndone-b\nratchet row b: exit 0\nratchet row third: exit 0\n");
+  }, 60000);
+
+  test("failure, timeout, malformed number and missing interpreter match serial output", () => {
+    const rows = [
+      row("good", "echo 42", { direction: "max", ceiling: 42 }), row("fail", "echo failed >&2; exit 7"),
+      row("ok", "true"), row("slow", "exec sleep 30", { timeout_s: 10 }),
+      row("fine", "true"), row("bad", "echo broken", { direction: "min", ceiling: 1 }),
+      row("last", "true"), row("missing", "python3 -V"),
+    ];
+    const args = ["--only", rows.map(r => r.id).join(",")];
+    const run = list => measure([...list, row("skip", "exit 1")], args);
+    const serial = run(rows);
+    const paired = run(rows.map(r => ({ ...r, overlap: true })));
+    expect(paired).toEqual(serial);
+    const values = JSON.parse(paired.file).results;
+    expect(values.slow.value).toBe(false);
+    expect(values.fail.detail).toBe("exit 7");
+    expect(values.good.value).toBe(42);
+    expect(values.missing.cannot_run).toBeTruthy();
+    expect(values.bad).toBeUndefined();
+    expect(values.skip).toBeUndefined();
+  }, 90000);
+});
+
 describe("disk measurement production", () => {
   const disk=(command)=>row("disk-free-floor",command,{kind:"real",runner:"mac",bug_sha:"a".repeat(40),fix_sha:"b".repeat(40),report_only:"gc-success-on-both-macs"});
   test("completed unhealthy/healthy data retain measurements, not exit-only PASS", () => {

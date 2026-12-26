@@ -11,6 +11,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 import { isPythonRow, pythonRowEnv, resolvePython } from "./python-env.mjs";
 import { CANNOT_RUN, median, parseRows, perfRepeats, validDiskMeasurement, validRunsMeasurement } from "./table.mjs";
@@ -46,16 +47,19 @@ const selectRows = (rows, runner) => parseRows(rows).rows.filter(row => row.runn
 // retry can never land on a different python3.
 export const pythonFor = (rows, runner = null) => (selectRows(rows, runner).some(isPythonRow) ? resolvePython() : undefined);
 
-// `python` is that resolution (pre-push, tests); without it, runRows resolves once itself. The
-// resolved interpreter is first on PATH for EVERY row of the run, as it is in CI.
-export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {}, python = undefined, only, exclude }) {
-  const results = {};
+function selection({ rows, runner, only, exclude }) {
   const available = selectRows(rows, runner);
   if (only && exclude) throw new Error("choose either --only or --exclude");
   for (const id of only ?? exclude ?? []) {
     if (!available.some(row => row.id === id)) throw new Error(`unknown row for this runner: ${id}`);
   }
-  const selected = available.filter(row => only ? only.includes(row.id) : !exclude?.includes(row.id));
+  return available.filter(row => only ? only.includes(row.id) : !exclude?.includes(row.id));
+}
+
+// The resolved interpreter is first on PATH for every row, including non-Python checks.
+export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {}, python = undefined, only, exclude }) {
+  const results = {};
+  const selected = selection({ rows, runner, only, exclude });
   const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
   const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
   for (const row of selected) {
@@ -89,6 +93,41 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
   return { head_sha: head, runner, results };
 }
 
+// Keep the synchronous producer (including its timeout and signal handling) in both
+// lanes. Only the measuring CLI schedules pairs. Pre-push still calls runRows directly.
+function partnerRun(options) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL(import.meta.url), { workerData: { ratchetPartner: options } });
+    worker.once("message", resolve);
+    worker.once("error", reject);
+    worker.once("exit", code => reject(new Error(`row worker exited without a result (${code})`)));
+  });
+}
+
+async function measure(options, log) {
+  const selected = selection(options);
+  const python = selected.some(isPythonRow) ? resolvePython() : undefined;
+  const single = row => ({ ...options, rows: { schema: 1, rows: [row] }, only: undefined, exclude: undefined, python });
+  const eligible = selected.filter(row => row.overlap);
+  let pending;
+  const results = {};
+  for (const row of selected) {
+    // A partner can be several rows ahead. Wait for both before starting any
+    // other row, then replay the partner only at its original position.
+    if (pending?.id === row.id) {
+      for (const args of pending.lines) log(...args);
+      Object.assign(results, pending.values);
+      pending = undefined;
+      continue;
+    }
+    const partner = row.overlap && eligible.splice(0, 2)[1];
+    const running = partner && partnerRun(single(partner));
+    Object.assign(results, runRows({ ...single(row), log }).results);
+    if (partner) pending = { id: partner.id, ...await running };
+  }
+  return { head_sha: options.head, runner: options.runner, results };
+}
+
 function parseArgs(argv) {
   const options = {};
   const keys = { "--rows": "rows", "--head": "head", "--runner": "runner", "--out": "out", "--cwd": "cwd", "--only": "only", "--exclude": "exclude" };
@@ -102,7 +141,7 @@ function parseArgs(argv) {
   return options;
 }
 
-export function main(argv) {
+export async function main(argv) {
   let options;
   let rows;
   try {
@@ -114,10 +153,16 @@ export function main(argv) {
   }
   // Each row's output goes to stderr so a CI log shows why a row failed.
   const log = (line, run) => process.stderr.write(`${run.stdout ?? ""}${run.stderr ?? ""}${line}\n`);
-  const out = runRows({ rows, head: options.head, cwd: options.cwd ?? process.cwd(), runner: options.runner ?? null, log,
-    only: options.only?.split(","), exclude: options.exclude?.split(",") });
+  const out = await measure({ rows, head: options.head, cwd: options.cwd ?? process.cwd(), runner: options.runner ?? null,
+    only: options.only?.split(","), exclude: options.exclude?.split(",") }, log);
   writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
   return 0;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+if (!isMainThread && workerData?.ratchetPartner) {
+  const lines = [];
+  const { results } = runRows({ ...workerData.ratchetPartner, log: (line, { stdout, stderr }) => lines.push([line, { stdout, stderr }]) });
+  parentPort.postMessage({ lines, values: results });
+} else if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  process.exitCode = await main(process.argv.slice(2));
+}

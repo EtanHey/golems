@@ -20,6 +20,45 @@ permissions:
   contents: read
 
 jobs:
+  # Runs can start out of order. Check the live PR head so a delayed
+  # synchronize event cannot cancel the newer head's run.
+  # No checkout or PR code in the job with permission to cancel runs.
+  cancel-superseded:
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel older runs of this workflow for previous PR heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          workflow="$repo/actions/workflows/golem-powers-skill-tests.yml"
+          for state in in_progress queued; do
+            if ! ids=$(gh api --paginate "$workflow/runs?event=pull_request&status=$state&per_page=100" |
+              jq -r --argjson pr "$PR" --argjson current "$GITHUB_RUN_NUMBER" --arg head "$HEAD_SHA" '.workflow_runs[] |
+                select(.event == "pull_request" and .run_number < $current and .head_sha != $head
+                  and (.pull_requests | length == 1) and .pull_requests[0].number == $pr) | .id'); then
+              echo "::warning::Could not list $state runs"
+              exit 0
+            fi
+            for id in $ids; do
+              # A delayed synchronize must never cancel the current head.
+              if ! live=$(gh api "$repo/pulls/$PR" --jq .head.sha); then
+                echo "::warning::Could not read PR head"
+                exit 0
+              fi
+              test "$live" = "$HEAD_SHA" || exit 0
+              gh api -X POST "$repo/actions/runs/$id/cancel" || echo "::warning::Could not cancel run $id"
+            done
+          done
+
   # Every packages/* test file. Before this job, 106 of the 108 ran in no workflow.
   package-tests:
     name: Package test suite (bun)
@@ -66,7 +105,7 @@ jobs:
 
   # Suites that sat in no workflow. Each list is explicit.
   # The parts run side by side; the required check is script-tests-green below.
-  # Every part keeps the full setup: it is about 40 s of the job (run 51682351699).
+  # Python rows need the same history and system tools as the skill shards.
   script-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Script tests (${{ matrix.part }})
@@ -75,10 +114,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: python-1, row: python_1 }
-          - { part: python-2, row: python_2 }
-          - { part: bun, row: bun }
-          - { part: node, row: node }
+          - { part: python-1, row: python_1, depth: 0 }
+          - { part: python-2, row: python_2, depth: 0 }
+          - { part: bun, row: bun, depth: 1 }
+          - { part: node, row: node, depth: 1 }
     # One output per row, set by its last step: the closer checks each by name.
     outputs:
       python_1: ${{ steps.done.outputs.python_1 }}
@@ -90,6 +129,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ matrix.depth }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
@@ -107,7 +148,8 @@ jobs:
             3.11
 
       # Installer integration tests execute the isolated regression runner.
-      - run: python -m pip install pytest pyflakes==4.0.0 PyYAML
+      # Keep the Python package set identical to the skill shards.
+      - run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich PyYAML pyflakes==4.0.0
 
       # Suites here run ratchet rows through scripts/ratchet/run-rows.mjs (test_disk_available.py,
       # ratchet-run-rows, ratchet-pre-push, ratchet-python-env). Their Python rows take the
@@ -124,6 +166,11 @@ jobs:
         run: |
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+
+      - name: Install launcher harness tools and ffmpeg
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        timeout-minutes: 10
+        run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ffmpeg ripgrep
 
       - name: Regression gate contracts
         if: matrix.part == 'python-1'
@@ -143,15 +190,41 @@ jobs:
       - name: M1 sync offline guards (fake SSH only)
         if: matrix.part == 'python-1'
         run: |
-          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py
-          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py
-          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py
+          # Each case owns its temporary HOME and fake transport. The writer
+          # only reads the checkout. Join all three before the install below.
+          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &
+          sync_pid=$!
+          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py >"$RUNNER_TEMP/writer.log" 2>&1 &
+          writer_pid=$!
+          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py >"$RUNNER_TEMP/sync39.log" 2>&1 &
+          sync39_pid=$!
+          interrupted() {
+            trap '' INT TERM
+            jobs -pr | xargs -r kill || true
+            for suite in sync writer sync39; do
+              echo "$suite log at interruption"
+              cat "$RUNNER_TEMP/$suite.log" || true
+            done
+            wait; exit 1
+          }
+          trap interrupted INT TERM
+          failed=0
+          for suite in sync writer sync39; do
+            pid_var="${suite}_pid"
+            rc=0
+            wait "${!pid_var}" || rc=$?
+            echo "$suite exited $rc"
+            cat "$RUNNER_TEMP/$suite.log" || failed=1
+            if (( rc != 0 )); then failed=1; fi
+          done
+          exit "$failed"
 
       - run: bun install --frozen-lockfile
 
       # reconcile-to-mac: the retire-law tests spawn zsh, and the CLI dry run
       # resolves its profile's sourceRef (origin/master), which a PR checkout lacks.
       - name: Cache apt downloads (zsh)
+        if: matrix.part == 'bun' || matrix.part == 'node'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
@@ -159,6 +232,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-script-zsh-v1
 
       - name: reconcile-to-mac prerequisites
+        if: matrix.part == 'bun' || matrix.part == 'node'
         timeout-minutes: 10
         run: |
           sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh
@@ -232,6 +306,17 @@ jobs:
       - name: bun suites
         if: matrix.part == 'bun'
         run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/bun.XXXXXXXX")
+          mkdir -p "$scratch"/{hooks,rest}/{home,tmp}
+          # Each timeout owns a process group, including Bun's children.
+          export scratch
+          timeout -s KILL 15m bash -ec '
+            export HOME="$scratch/hooks/home" TMPDIR="$scratch/hooks/tmp"
+            bun test ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs
+          ' >"$scratch/hooks.log" 2>&1 &
+          hooks=$!
+          timeout -s KILL 15m bash -ec '
+          export HOME="$scratch/rest/home" TMPDIR="$scratch/rest/tmp"
           bun test ./scripts/tests/ratchet-codex-native.test.mjs
           bun test ./scripts/tests/refusal-count.test.mjs
           bun test ./scripts/tests/skill-recipes.test.mjs
@@ -289,13 +374,21 @@ jobs:
                    ./scripts/tests/hooks-interpreter-parity.test.mjs \
                    ./scripts/tests/codex-hooks-install.test.mjs \
                    ./scripts/tests/codex-planted-module.test.mjs \
-                   ./scripts/tests/install-hooks.test.mjs \
-                   ./scripts/tests/release-hooks.test.mjs \
                    ./scripts/cc/cc-statusline.test.ts \
                    ./scripts/cc/cc-axiom-reporter.test.ts \
                    ./skills/golem-powers/never-fabricate/scripts/__tests__ \
                    ./skills/golem-powers/drive-filing/scripts \
                    ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
+          ' >"$scratch/rest.log" 2>&1 &
+          rest=$!
+          hooks_rc=0 rest_rc=0
+          wait "$hooks" || hooks_rc=$?
+          wait "$rest" || rest_rc=$?
+          echo "hooks exited $hooks_rc"
+          cat "$scratch/hooks.log"
+          echo "rest exited $rest_rc"
+          cat "$scratch/rest.log"
+          (( hooks_rc == 0 && rest_rc == 0 ))
 
       # On a pull request the debt list is also held to the base: no new entry, no lower count.
       - name: Check every skill ships evals
@@ -505,16 +598,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: skills, shard: 1/3, row: skills_1 }
-          - { part: skills, shard: 2/3, row: skills_2 }
-          - { part: skills, shard: 3/3, row: skills_3 }
-          - { part: pristine, shard: '', row: pristine }
+          - { part: skills, shard: 1/3, row: skills_1, image: ubuntu-24.04 }
+          - { part: skills, shard: 2/3, row: skills_2, image: ubuntu-24.04 }
+          - { part: skills, shard: 3/3, row: skills_3, image: ubuntu-24.04 }
+          - { part: pristine, shard: '', row: pristine, image: ubuntu-latest }
     outputs:
       skills_1: ${{ steps.done.outputs.skills_1 }}
       skills_2: ${{ steps.done.outputs.skills_2 }}
       skills_3: ${{ steps.done.outputs.skills_3 }}
       pristine: ${{ steps.done.outputs.pristine }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -531,10 +624,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install pytest
-        run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich
-
-      - name: Install config parser for Python skill suites
-        run: python -m pip install PyYAML
+        run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich PyYAML pyflakes==4.0.0
 
       # test_disk_available.py runs the disk-free-floor ratchet row through run-rows.mjs, whose
       # Python rows take their interpreter from PYTHON_BIN (scripts/ratchet/python-env.mjs).
@@ -592,11 +682,7 @@ jobs:
 
       - name: Pristine split baseline gate
         if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py check
-
-      - name: Verify immutable Python and launcher goldens
-        if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py verify-goldens
+        run: python scripts/ci/pristine-harness.py check-and-verify
 
       # Last step: this row's own output, set only when every step before it passed.
       - name: Row done

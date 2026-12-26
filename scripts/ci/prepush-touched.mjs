@@ -229,7 +229,9 @@ async function main() {
   if (pristine) {
     const baseline = workflow.jobs['python-skill-tests'].steps.find(s => s.name === 'Pristine split baseline gate');
     if (!baseline?.run) throw new Error('CI pristine baseline command missing');
-    suite([python, ...baseline.run.trim().split(/\s+/).slice(1)]);
+    // CI also checks launcher fingerprints. Keep the local baseline check portable.
+    const args = baseline.run.trim().split(/\s+/).slice(1);
+    suite([python, ...args.map(arg => arg === 'check-and-verify' ? 'check' : arg)]);
   }
 
   const inventory = [];
@@ -244,6 +246,8 @@ async function main() {
       const first = tokens.findIndex(t => /^(\.\/)?(scripts|skills)\//.test(t));
       if (first < 0) continue;
       if (tokens.includes('unittest')) {
+        // Local discovery runs in the foreground, without the workflow's log redirection.
+        if (/^>"\$RUNNER_TEMP\/\w+\.log" 2>&1 &$/.test(tokens.slice(-3).join(' '))) tokens.splice(-3);
         const pattern = tokens[tokens.indexOf('-p') + 1];
         inventory.push({ command: tokens, path: `scripts/tests/${pattern}` });
       } else {
@@ -375,6 +379,21 @@ async function main() {
     console.error('prepush-touched: unclear script mapping; running CI Script suite and registered Bats');
     selected = inventory;
     selectedBats = bats;
+  }
+  // Skill-wide checks read their inputs dynamically, so text references miss them.
+  function directCheck(name) {
+    const check = inventory.find(s => s.path === join('scripts/tests', name));
+    if (!check) throw new Error('CI skill check missing: ' + name);
+    suite(check.command);
+    selected = selected.filter(s => s !== check);
+  }
+  if ([...changed].some(p => /^skills\/golem-powers\/.*\.(?:md|markdown|sh|bash|zsh)$/i.test(p))) {
+    directCheck('check-quoted-heredocs.test.mjs');
+    const { rows } = JSON.parse(readFileSync(join('scripts/ratchet', 'rows.json'), 'utf8'));
+    if (rows.some(row => row.id.startsWith('size-skill-') &&
+        changed.has(row.command.split(' --bytes ')[1]))) {
+      directCheck('ratchet-debt.test.mjs');
+    }
   }
   if (listOnly) {
     console.log(JSON.stringify({ suites: [...listedSuites, ...selected.map(({ command, path, patternSelected = false }) => ({

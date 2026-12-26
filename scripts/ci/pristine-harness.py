@@ -767,7 +767,7 @@ def shard_mutants(mutants, spec):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("record", "record-delta", "check", "verify-goldens",
+    parser.add_argument("action", choices=("record", "record-delta", "check", "verify-goldens", "check-and-verify",
                                           "verify-python-goldens", "mutation-proof"))
     parser.add_argument("--candidate-root", type=Path, default=ROOT)
     for option in ("case", "reason", "authority"):
@@ -942,12 +942,13 @@ def run_locked(args, parser, cases, scratch):
                     if committed[ident] != host_goldens[ident]]
     if stale_python:
         parser.error(f"recorded Python goldens differ from immutable base: {stale_python[:8]}")
-    if args.action == "verify-goldens" and committed != host_goldens:
-        stale = [ident for ident in committed if committed[ident] != host_goldens[ident]]
-        parser.error(f"recorded launcher goldens differ from immutable base: {stale[:8]}")
-    if args.action == "verify-goldens":
+    if args.action in ("verify-goldens", "check-and-verify"):
+        if committed != host_goldens:
+            stale = [ident for ident in committed if committed[ident] != host_goldens[ident]]
+            parser.error(f"recorded launcher goldens differ from immutable base: {stale[:8]}")
         print(f"GOLDENS PASS {len(cases)}")
-        return 0
+        if args.action == "verify-goldens":
+            return 0
     actual = execute(cases, args.candidate_root.resolve(), scratch)
     try:
         deltas = load_deltas(args.candidate_root / DELTA_PATH, [case["id"] for case in cases])
