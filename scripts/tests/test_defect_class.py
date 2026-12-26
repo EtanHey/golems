@@ -46,7 +46,7 @@ class DefectClass(unittest.TestCase):
         gh.chmod(0o755)
         self.env = {'HOME': temp.name, 'PATH': f'{self.dir}:{os.environ["PATH"]}'}
 
-    def run_preflight(self, body='', title='Add a thing', branch='feat/thing', number=1802, repo='EtanHey/golems',
+    def run_preflight(self, body='', title='Add a thing', branch='feat/thing', number=1820, repo='EtanHey/golems',
                       author='builder', files=None, changed=None, after_title=None, root=ROOT):
         files = FILES if files is None else files
         pr = dict(headRefOid=HEAD, baseRefOid=BASE, baseRefName='master', state='OPEN', isDraft=False,
@@ -104,7 +104,7 @@ class DefectClass(unittest.TestCase):
 
     def test_untouched_prs(self):
         for kwargs in (dict(branch='feat/thing'), dict(branch='docs/thing'), dict(title='Make the fix button blue'),
-                       dict(title='Fixture loader'), dict(branch='fix/thing', number=1801),
+                       dict(title='Fixture loader'), dict(branch='fix/thing', number=1819),
                        dict(branch='fix/thing', author='app/dependabot'),
                        dict(branch='fix/thing', author='dependabot[bot]'), dict(branch='fix/thing', repo='owner/repo')):
             with self.subTest(**kwargs):
@@ -397,10 +397,10 @@ class DefectClass(unittest.TestCase):
     def test_old_number_is_checked_before_title_and_branch(self):
         for kwargs in (dict(title=None, branch='fix/thing'), dict(title='Fix it', branch=None)):
             with self.subTest(**kwargs):
-                self.assertReady(number=1801, **kwargs)
+                self.assertReady(number=1819, **kwargs)
 
     def test_title_edit_outside_the_rule_is_fine(self):
-        for kwargs in (dict(number=1801), dict(author='app/dependabot'), dict(repo='owner/repo'), dict()):
+        for kwargs in (dict(number=1819), dict(author='app/dependabot'), dict(repo='owner/repo'), dict()):
             with self.subTest(**kwargs):
                 after = 'Fix reader' if kwargs else 'Add the other thing'
                 self.assertReady(body=SECTION, branch='feat/thing', title='Add reader', after_title=after, **kwargs)

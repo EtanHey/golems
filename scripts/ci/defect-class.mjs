@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { visibleText } from './pr-loop-record.mjs';
 
 // AIDEV-NOTE: PRs open before this check stay untouched. The lead sets this at merge.
-export const FIRST_PR = 1802;
+export const FIRST_PR = 1820;
 const TEMPLATE = 'fill in the "## Defect class" section from pr-loop/references/pr-creation.md#defect-class-template';
 
 export function isFixPr({ title, branch }) {
