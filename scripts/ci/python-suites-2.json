@@ -2,10 +2,10 @@
   "timeoutSeconds": 420,
   "ownHome": true,
   "units": [
-    {"name":"guard-refusal-ledgers","command":["python","-m","pytest","scripts/tests/test_guard_refusal_ledgers.py","-q"],"seconds":42,"alone":"Subsecond ledger latency assertions."},
+    {"name":"guard-refusal-ledgers","command":["python","-m","pytest","scripts/tests/test_guard_refusal_ledgers.py","-q"],"seconds":42,"quiet":"Subsecond ledger latency assertions."},
     {"name":"block-dangerous-commands","command":["python","-m","pytest","scripts/tests/test_block_dangerous_commands.py","-q"],"seconds":2,"quiet":"Five-second ledger polling deadline."},
     {"name":"cmuxlayer-off","command":["python","-m","pytest","scripts/tests/test_cmuxlayer_off.py","-q"],"seconds":2},
-    {"name":"deepsource-issues","command":["python","-m","pytest","scripts/tests/test_deepsource_issues.py","-q"],"seconds":13,"alone":"Captures system process listings during requests."},
+    {"name":"deepsource-issues","command":["python","-m","pytest","scripts/tests/test_deepsource_issues.py","-q"],"seconds":13,"quiet":"Checks only its own request process tree."},
     {"name":"guarded-remove","command":["python","-m","pytest","scripts/tests/test_guarded_remove.py","-q"],"seconds":31,"quiet":"Three-second scratch scan budget."},
     {"name":"guarded-remove-hub-model","command":["python","-m","pytest","scripts/tests/test_guarded_remove_hub_model.py","-q"],"seconds":27},
     {"name":"guarded-remove-model-graph","command":["python","-m","pytest","scripts/tests/test_guarded_remove_model_graph.py","-q"],"seconds":2},

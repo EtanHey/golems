@@ -514,7 +514,8 @@ def test_python_lane_private_directories_can_overlap():
 
 def test_python_lane_deadlines_run_in_pairs():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
-    assert quiet == {"codex-policy-hook", "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
+    assert quiet == {"deepsource-issues", "guard-refusal-ledgers", "codex-policy-hook",
+                     "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
                      "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
 
 
