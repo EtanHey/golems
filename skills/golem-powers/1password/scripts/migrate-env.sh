@@ -202,6 +202,40 @@ skipped=0
 updated=0
 failed=0
 
+# Validate all destinations before changing the template or any item. Keep the
+# same input for the write pass, even if the file changes during migration.
+lines=()
+keys=()
+titles=()
+services=()
+while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
+    lines+=("$line")
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)= ]]; then
+        key="${BASH_REMATCH[1]}"
+        # Determine scope and path
+        if is_global_var "$key"; then
+            scope="_global"
+            service="misc"
+            normalized_key="$key"
+        else
+            scope="$PROJECT"
+            service=$(detect_service "$key")
+            normalized_key=$(normalize_key "$key" "$service")
+        fi
+
+        item_title="${scope}/${service}/${normalized_key}"
+        for i in "${!titles[@]}"; do
+            if [[ "${titles[i]}" == "$item_title" ]]; then
+                echo "Conflicting item for ${keys[i]} and $key: $item_title" >&2
+                exit 1
+            fi
+        done
+        keys+=("$key")
+        titles+=("$item_title")
+        services+=("$service")
+    fi
+done 3< "$ENV_FILE"
+
 # Template file
 TEMPLATE_FILE="${ENV_FILE}.template"
 if $DRY_RUN; then
@@ -211,7 +245,7 @@ else
 fi
 
 # Process .env file
-while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
+for line in "${lines[@]}"; do
     # Skip empty lines and comments
     if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
         if ! $DRY_RUN && [[ -n "$line" ]]; then
@@ -233,18 +267,8 @@ while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
 
         total=$((total + 1))  # not ((total++)): from 0 that returns 1, and set -e exits
 
-        # Determine scope and path
-        if is_global_var "$key"; then
-            scope="_global"
-            service="misc"
-            normalized_key="$key"
-        else
-            scope="$PROJECT"
-            service=$(detect_service "$key")
-            normalized_key=$(normalize_key "$key" "$service")
-        fi
-
-        item_title="${scope}/${service}/${normalized_key}"
+        item_title="${titles[total-1]}"
+        service="${services[total-1]}"
         op_ref="op://${VAULT}/${item_title}/password"
 
         if $DRY_RUN; then
@@ -287,7 +311,7 @@ while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
             echo "${key}=${op_ref}" >> "$TEMPLATE_FILE"
         fi
     fi
-done 3< "$ENV_FILE"
+done
 
 echo ""
 echo "───────────────────────────────────────────────────────"

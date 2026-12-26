@@ -184,3 +184,16 @@ def test_invalid_migration_arguments_stop_before_access(world, extra):
     assert result.returncode == 2 and "Usage:" in result.stderr
     assert not op_calls(env)
     assert not (tmp / "settings.template").exists()
+
+
+@pytest.mark.parametrize("options", [[], ["--dry-run"]])
+def test_colliding_titles_stop_before_any_write(world, options):
+    tmp, env = world
+    (tmp / "settings").write_text("FIRST=one\nDB_URL=two\nDATABASE_URL=three")
+    template = tmp / "settings.template"
+    template.write_text("previous\n")
+    result = run(["bash", str(SCRIPT), "settings", *options], tmp, env)
+    assert result.returncode != 0
+    assert "DB_URL" in result.stderr and "DATABASE_URL" in result.stderr
+    assert template.read_text() == "previous\n"
+    assert not any(call[0] == "item" for call in op_calls(env))
