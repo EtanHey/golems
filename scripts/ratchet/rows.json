@@ -47,6 +47,15 @@
       "command": "node scripts/guards/check-daily.mjs"
     },
     {
+      "id": "guards-decision-scorer-synthetic",
+      "metric": "Checks the scorer on synthetic records for at least 100 decisions per Mac, at most 1% wrong and zero wrong allows. Runs no guard and does not measure the observed rate.",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "node scripts/guards/check-decision-rate.mjs"
+    },
+    {
       "id": "heavy-run-dead-slot-recovery",
       "metric": "real heavy-run alarms once for a killed holder and verifies safe manual release across a forced slot takeover race",
       "kind": "real",
