@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 const fields = ['Desktop before', 'Desktop after', '390 px before', '390 px after', 'GIF', 'E2E screenshot diffs'];
 const body = '## Visual proof\n' + fields.map(x => `${x}: [proof](https://github.com/user-attachments/assets/example)`).join('\n');
 function run(PR_BODY = body, PR_LABELS = '["visual"]', PR_CHANGED_FILES = '') {
@@ -122,4 +124,17 @@ test('escaped closing bracket and odd/even backslash parity', () => {
       assert.equal(run(body.replace(/^Desktop before:.*$/m, `Desktop before: ${link}`)).status, 1);
   }
   assert.equal(run(body.replace(/^Desktop before:.*$/m, 'Desktop before: \\\\[proof](skills/golem-powers/pr-loop/SKILL.md)')).status, 0);
+});
+test('only directory globs are supported', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'visual-globs-'));
+  try {
+    for (const name of ['visual-proof-check.mjs', 'visible-markdown.mjs'])
+      cpSync(join('skills/golem-powers/pr-loop/scripts', name), join(dir, name));
+    const status = glob => {
+      writeFileSync(join(dir, 'visual-proof-globs.json'), JSON.stringify([glob]));
+      return spawnSync(process.execPath, [join(dir, 'visual-proof-check.mjs')], { env: {}, encoding: 'utf8' }).status;
+    };
+    for (const glob of ['src/ui/**', 'src/[ui/**', 'src/u*/**', 'src/u?/**', 'src/ui/*', 'src/ui**', '**', 'src/ui/**/*.tsx'])
+      assert.equal(status(glob), glob === 'src/ui/**' ? 0 : 1, glob);
+  } finally { rmSync(dir, { recursive: true }); }
 });
