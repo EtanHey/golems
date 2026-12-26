@@ -434,8 +434,8 @@ def codex_hooks_gate(repo, before, owner_present, deadline):
         if not changed:
             return True
         print(f'{prefix}: codex hook definitions change on {", ".join(changed)}; '
-              'Etan approves them with /hooks in plain codex on each Mac after install, '
-              'so merge only when he is there')
+              'the owner approves them with /hooks in plain codex on each Mac after install, '
+              'so merge only when the owner is there')
         return owner_present
     except OSError:
         print('NOT READY: OWNER-STEP cannot create isolated Codex planning directory')
