@@ -17,10 +17,10 @@ function available(command) {
 const warnMissing = tool => console.error(`prepush-touched: ${tool} not installed here; dependent checks will run in CI`);
 const pythonModules = new Set();
 function run(command, env = {}, capture = false, patternSelected = false, retrySuite = false) {
-  if (command[0] !== 'git' && !available(command[0])) { warnMissing(command[0]); return ''; }
+  if (command[0] !== 'git' && !available(command[0])) { warnMissing(command[0]); return capture ? '' : null; }
   if (command[1] === '-m' && command[2] === 'pytest' && !pythonModules.has(command[0])) {
     const probe = spawnSync(command[0], ['-c', "import importlib.util; raise SystemExit(0 if importlib.util.find_spec('pytest') else 1)"], { encoding: 'utf8' });
-    if (probe.status === 1) { warnMissing('pytest'); return ''; }
+    if (probe.status === 1) { warnMissing('pytest'); return capture ? '' : null; }
     pythonModules.add(command[0]);
   }
   const display = command.join(' ');
@@ -32,7 +32,7 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
     stdio: retrySuite ? ['ignore', 'pipe', 'pipe'] : capture ? ['ignore', 'pipe', 'inherit'] : ['ignore', 'inherit', 'inherit'],
   });
   let r = execute();
-  if (r.error?.code === 'ENOENT' && command[0] !== 'git') { warnMissing(command[0]); return ''; }
+  if (r.error?.code === 'ENOENT' && command[0] !== 'git') { warnMissing(command[0]); return capture ? '' : null; }
   if (!r.error && r.status === 5 && patternSelected && command[1] === '-m' && command[2] === 'pytest') {
     if (r.stdout) process.stdout.write(r.stdout);
     if (r.stderr) process.stderr.write(r.stderr);
@@ -110,7 +110,9 @@ function executeSuites() {
     }
     const before = performance.now();
     let failure;
-    try { run(s.command, {}, false, s.patternSelected, true); } catch (error) { failure = error; }
+    try {
+      if (run(s.command, {}, false, s.patternSelected, true) === null) continue;
+    } catch (error) { failure = error; }
     const elapsed = (performance.now() - before) / 1000;
     const key = s.command.join(' ');
     durations[key] = durations[key] === undefined ? elapsed : durations[key] * 0.7 + elapsed * 0.3;

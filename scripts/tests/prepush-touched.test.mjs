@@ -85,6 +85,7 @@ sys.exit(0)
     // The real node starts the runner; only its child commands use the shim.
     writeFileSync(join(root, 'bin', name), fake, { mode: 0o755 });
   }
+  if (options.brokenInterpreter) writeFileSync(join(root, 'bin/broken'), '#!./missing-interpreter\n', { mode: 0o755 });
   const env = { PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
     TMP_BLOCK_LEDGER: join(root, 'ledger.jsonl'), PYTHON_BIN: 'python', ...options };
   const result = spawnSync(process.execPath, [join(root, 'scripts/ci/prepush-touched.mjs'), ...(options.args ?? ['base..head'])],
@@ -355,6 +356,25 @@ test('missing bats defers both skill and registered suites with one warning', t 
   assert.match(r.stderr, /prepush-touched: bats not installed here; 2 bats suites will run in CI/);
   assert.equal(r.stderr.match(/bats not installed here/g)?.length, 1);
 });
+test('skipped launches leave duration estimates alone', t => {
+  for (const python of ['absent', 'broken', 'python']) {
+    const key = python + ' -m pytest scripts/tests/test_sample.py -q';
+    const fresh = python + ' -m pytest scripts/tests/test_new.py -q';
+    const r = fixture(t, ['scripts/example.sh'], {
+      isolatedPath: true, PYTHON_BIN: python, brokenInterpreter: python === 'broken', NO_PYTEST: '1',
+      GOLEMS_PREPUSH_BUDGET_SECONDS: '0', GOLEMS_PREPUSH_DURATIONS: 'times.json',
+      files: { 'times.json': JSON.stringify({ [key]: 50 }),
+        'scripts/tests/test_sample.py': '# scripts/example.sh', 'scripts/tests/test_new.py': '# scripts/example.sh' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, new RegExp((python === 'python' ? 'pytest' : python) + ' not installed'));
+    const times = JSON.parse(readFileSync(join(r.root, 'times.json')));
+    assert.equal(times[key], 50);
+    assert.equal(times[fresh], undefined);
+    assert.ok(Number.isFinite(times[suite]));
+  }
+});
+
 test('missing Python defers its suites to CI', t => {
   const r = fixture(t, ['skills/golem-powers/example/SKILL.md'], { PYTHON_BIN: 'fixture-python-not-installed' });
   assert.equal(r.status, 0, r.stderr);
