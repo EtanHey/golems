@@ -292,11 +292,14 @@ if [ -n "\${TOUCHED_MARK:-}" ]; then : > "$TOUCHED_MARK"; fi
 if [ -n "\${TOUCHED_GATE:-}" ]; then while [ ! -f "$TOUCHED_GATE" ]; do sleep 0.05; done; fi
 if [ -n "\${TOUCHED_LEFTOVER:-}" ]; then sleep "$TOUCHED_LEFTOVER" & fi
 if [ -n "\${TOUCHED_NOISE:-}" ]; then seq 1 "$TOUCHED_NOISE" >&2; fi
+if [ -n "\${TOUCHED_DONE:-}" ]; then : > "$TOUCHED_DONE"; fi
 if [ -n "\${TOUCHED_FAIL:-}" ]; then echo "touched-reason" >&2; exit "$TOUCHED_FAIL"; fi
 `);
     writeFileSync(join(work, '.gitignore'), 'docs.local/\n');
     writeFileSync(join(dir, 'gitconfig'), '');
-    for (const name of ['gh', 'scutil']) writeFileSync(join(dir, 'bin', name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'bin/gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    // Only the Mac step asks for the host name: its call is the mark that the Mac step started.
+    writeFileSync(join(dir, 'bin/scutil'), '#!/bin/sh\necho mac-step >> "$CALL_LOG"\nexit 1\n', { mode: 0o755 });
     const rows = list => writeFileSync(join(work, 'scripts/ratchet/rows.json'), JSON.stringify({ schema: 1, rows: list }));
     const row = (id, extra = {}) => ({ id, metric: id, kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true, command: 'true', ...extra });
     const start = [row('row-a'), row('row-b', { timeout_s: 30 }), row('row-max', { direction: 'max', ceiling: 5, command: 'echo 1' })];
@@ -323,17 +326,19 @@ if [ -n "\${TOUCHED_FAIL:-}" ]; then echo "touched-reason" >&2; exit "$TOUCHED_F
     };
     // Output to files, not pipes: the caller then waits for the hook alone, as git does.
     let runs = 0;
-    const pushToFiles = (extra = {}) => {
+    const pushToFiles = (extra = {}, { hold = false } = {}) => {
       const base = join(dir, `run-${++runs}`);
       const fds = [openSync(`${base}.out`, 'w'), openSync(`${base}.err`, 'w')];
       const child = spawn('bash', ['.githooks/pre-push'], { cwd: work, env: { ...env, ...extra }, stdio: ['pipe', fds[0], fds[1]] });
-      child.stdin.end(input());
+      // Held, the hook waits at its first read of the refs; release() sends them.
+      const release = () => child.stdin.end(input());
+      if (!hold) release();
       const done = new Promise(ok => child.on('exit', status => {
         fds.forEach(fd => closeSync(fd));
         const stderr = readFileSync(`${base}.err`, 'utf8');
         ok({ status, stderr, stdout: readFileSync(`${base}.out`, 'utf8'), lines: tail(stderr) });
       }));
-      return { child, done };
+      return { child, done, release };
     };
     const result = check({ scenario, push, pushToFiles, row, work, dir });
     if (result?.then) return result.finally(cleanup);
@@ -399,16 +404,19 @@ test('the newest ten logs stay, foreign files stay, and an unwritable folder cha
     writeFileSync(join(logs, name), 'mine\n'); utimesSync(join(logs, name), 1e8, 1e8);
   }
   // A running log a killed hook left a day ago goes; one that is younger stays.
-  writeFileSync(join(logs, '.pre-push-1.running'), 'killed\n'); utimesSync(join(logs, '.pre-push-1.running'), 1e9, 1e9);
-  writeFileSync(join(logs, '.pre-push-2.running'), 'fresh\n');
+  // Running logs of a hook that is gone: a day-old one goes, a fresh one stays. Files that only look like them stay.
+  const dead = spawnSync('true').pid;
+  const old = [`.pre-push-${dead}.Abc123`, '.pre-push-notes.running', '.pre-push-notes.out', '.pre-push-notes.err', `.pre-push-${dead}.Ghi789.out`];
+  for (const name of old) { writeFileSync(join(logs, name), 'killed\n'); utimesSync(join(logs, name), 1e9, 1e9); }
+  writeFileSync(join(logs, `.pre-push-${dead}.Def456`), 'fresh\n');
   const r = scenario({ behind: false, branch: list => list.filter(x => x.id !== 'row-a') });
   expect(r.status).toBe(1);
   const left = readdirSync(logs);
   expect(left.filter(f => /^pre-push-.*-\d+\.log$/.test(f))).toHaveLength(10);
   expect(left).not.toContain('pre-push-20200100T000000Z-abcd-1.log');
   expect(left).toContain('pre-push-20200101T000000Z-abcd-1.log');
-  for (const name of ['notes.txt', 'pre-push-notes.log', 'pre-push-20200101T000000Z-abcd-1.log.bak', '.pre-push-2.running']) expect(left).toContain(name);
-  expect(left).not.toContain('.pre-push-1.running');
+  for (const name of ['notes.txt', 'pre-push-notes.log', 'pre-push-20200101T000000Z-abcd-1.log.bak', `.pre-push-${dead}.Def456`, ...old.slice(1)]) expect(left).toContain(name);
+  expect(left).not.toContain(old[0]);
   chmodSync(logs, 0o500);
   try {
     const again = push();
@@ -460,3 +468,53 @@ test('a running push keeps its log while other pushes fail and rotate', async ()
   expect(existsSync(join(work, path))).toBe(true);
   expect(readFileSync(join(work, path), 'utf8')).toContain('touched-reason');
 }), 120_000);
+
+const pause = ms => new Promise(ok => setTimeout(ok, ms));
+const until = async path => { while (!existsSync(path)) await pause(20); };
+test('TERM or INT to the hook alone: the running step may finish, no later step starts, and it never passes', async () => repo(async ({ scenario, pushToFiles, dir }) => {
+  scenario({ behind: false, run: false });
+  for (const signal of ['SIGTERM', 'SIGINT']) {
+    const at = name => join(dir, `${name}-${signal}`);
+    const p = pushToFiles({ TOUCHED_MARK: at('mark'), TOUCHED_GATE: at('gate'), TOUCHED_DONE: at('done'), CALL_LOG: at('calls') });
+    await until(at('mark'));
+    p.child.kill(signal);
+    writeFileSync(at('gate'), '');
+    const r = await p.done;
+    await until(at('done'));
+    // A Mac step would start within a moment of the touched step ending.
+    await pause(1500);
+    expect(existsSync(at('calls')) ? readFileSync(at('calls'), 'utf8') : '').not.toContain('mac-step');
+    expect(r.status).not.toBe(0);
+    expect(r.status).toBe(signal === 'SIGTERM' ? 143 : 130);
+    expect(r.lines.at(-1)).toMatch(/^pre-push: FAILED \(exit 1(43|30)\); full output in /);
+  }
+}), 60_000);
+test('a reused pid never brings an old capture into this push\'s log', async () => repo(async ({ scenario, pushToFiles, work }) => {
+  scenario({ behind: false, run: false });
+  const p = pushToFiles({ TOUCHED_FAIL: '7' }, { hold: true });
+  const logs = join(work, 'docs.local/prepush-logs');
+  mkdirSync(logs, { recursive: true });
+  writeFileSync(join(logs, `.pre-push-${p.child.pid}.running`), 'previous killed push\n', { mode: 0o600 });
+  p.release();
+  const r = await p.done;
+  expect(r.status).toBe(7);
+  const log = readFileSync(join(work, /full output in (\S+)$/.exec(r.lines.at(-1))?.[1] ?? 'missing'), 'utf8');
+  expect(log).toContain('touched-reason'); expect(log).not.toContain('previous killed push');
+}), 30_000);
+test('a live push keeps its running log however old it is', async () => repo(async ({ scenario, push, pushToFiles, work, dir }) => {
+  scenario({ behind: false, run: false });
+  const mark = join(dir, 'live-started'), gate = join(dir, 'live-gate');
+  const slow = pushToFiles({ TOUCHED_MARK: mark, TOUCHED_GATE: gate, TOUCHED_FAIL: '7' });
+  await until(mark);
+  const logs = join(work, 'docs.local/prepush-logs');
+  const own = readdirSync(logs).filter(name => name.startsWith(`.pre-push-${slow.child.pid}.`));
+  expect(own.length).toBeGreaterThan(0);
+  for (const name of own) utimesSync(join(logs, name), 1e9, 1e9);
+  // Another push sweeps the folder while the old-looking one still runs.
+  expect(push().status).toBe(0);
+  writeFileSync(gate, '');
+  const r = await slow.done;
+  expect(r.status).toBe(7);
+  expect(r.lines.at(-1)).not.toContain('(lost');
+  expect(readFileSync(join(work, /full output in (\S+)$/.exec(r.lines.at(-1))?.[1] ?? 'missing'), 'utf8')).toContain('touched-reason');
+}), 60_000);
