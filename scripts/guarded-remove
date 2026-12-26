@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import csv
 import ctypes
 from datetime import datetime
@@ -33,7 +33,9 @@ import plistlib
 import posixpath
 import pwd
 import re
+import shlex
 import socket
+import sqlite3
 import ssl
 import stat
 import subprocess
@@ -123,8 +125,9 @@ NOINDEX = '.build.noindex'
 # each backslash, escapes each quote and writes a newline as \n. tool/liveness/DotLivenessStateWriter.java writes the
 # <name>_liveness.dot beside it: the same header without 'strict', and "<fingerprint>.<tableau index>", which it
 # repeats after the text. The text is tool/TLCStateMut.java's toString: '/\ variable = value' lines. A model with one
-# variable gets no '/\' there, so its graph stays unproven.
-GRAPH_STATE = rb'/\\\\ [A-Za-z0-9_]+ = (?:[^"\\\n]|\\.)*'
+# variable gets no '/\' there.
+GRAPH_ASSIGNMENT = rb'(?:/\\\\ )?[A-Za-z0-9_]+ = '
+GRAPH_STATE = GRAPH_ASSIGNMENT + rb'(?:[^"\\\n]|\\.)+'
 GRAPH_HEADER = (rb'digraph DiskGraph \{\nnode \[shape=box,style=rounded\]\n(?:edge \[colorscheme="paired12"\]\n)?'
                 rb'nodesep=0\.35;\nsubgraph cluster_graph \{\ncolor="white";\n')
 # The .json is that graph as a script saves it with json.dumps: {"nodes": {fingerprint: text}, "edges": [[from, to]]}.
@@ -136,7 +139,7 @@ GRAPH_HEADS = {
                        + rb'",style = filled\]\n|' + GRAPH_HEADER + rb'"(-?[0-9]{1,19}\.[0-9]+)" \[style = filled\] '
                        rb'\[label="' + GRAPH_STATE + rb'\n#\1#"\]\n)'),
     '.json': re.compile(rb'\{"nodes": \{"-?[0-9]{1,19}": "' + GRAPH_STATE
-                        + rb'"(?:, "-?[0-9]{1,19}": "/|\}, "edges": \[\[")'),
+                        + rb'"(?:, "-?[0-9]{1,19}": "' + GRAPH_ASSIGNMENT + rb'|\}, "edges": \[\[")'),
 }
 GRAPH_JSON_END = re.compile(rb'\["-?[0-9]{1,19}", "-?[0-9]{1,19}"\]\]\}\Z')
 # The part of a graph that is read: its start, up to the end of the first state, and the last edge of a .json.
@@ -171,6 +174,9 @@ PRODUCT_PLACE = re.compile(r'out/Intermediates\.noindex/[^/]+\.build/(?:Debug|Re
 # The endings of those files, by the ending of the source file they are compiled from.
 SOURCE_PRODUCTS = {'.swift': ('.d', '.dia', '.o', '.swiftconstvalues', '.swiftdeps'),
                    **dict.fromkeys(('.c', '.cc', '.cpp', '.cxx', '.m', '.mm'), ('.d', '.dia', '.o', '.o.scan'))}
+XC_DATABASE = 'Intermediates.noindex/XCBuildData/build.db'
+XC_DATABASES = frozenset(XC_DATABASE + tail for tail in ('', '-journal', '-wal', '-shm'))
+ARCHIVE_ROOTS = ('worktrees-closed', 'worktree-archive')
 # Closed list of cache directories, relative to the home. Exact paths only.
 CACHE_DIRS = frozenset((
     '.cache/pip', '.cache/uv', 'Library/Caches/pip', 'Library/Caches/uv', '.cache/uv/archive-v0',
@@ -947,10 +953,14 @@ class NameRules:
         if self.products is not None:
             hits = frozenset(pattern for label in SWIFTPM_LIFT for pattern in DENY_PATTERNS[label]
                              if fnmatch.fnmatchcase(folded, pattern))
-            if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel) and name in self.products():
-                self.compiled.add(name)
-                self.cleared.add(rel)
-                return hits, 'credentials'
+            if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel):
+                if name in self.products():
+                    self.compiled.add(name)
+                    self.cleared.add(rel)
+                    return hits, 'credentials'
+                if hits == {'*token*'} and name.endswith('.d'):
+                    self.cleared.add(rel)
+                    return hits, 'dependency'
             return frozenset(), None
         words = frozenset(pattern for pattern in PLACE_PATTERNS if fnmatch.fnmatchcase(folded, pattern))
         if stat.S_ISDIR(mode):
@@ -1013,10 +1023,18 @@ class NameRules:
             return
         inode = (info.st_dev, info.st_ino)
         known = self.by_inode.get(inode)
-        if known is not None and known[0] == unlink_key(info) and (known[2] == scan or known[2] == 'certificate'):
+        if (known is not None and known[0] == unlink_key(info) and scan != 'dependency'
+                and (known[2] == scan or known[2] == 'certificate')):
             self.proofs[rel] = known[:2]
             return
-        if scan == 'certificate':
+        if scan == 'dependency':
+            if info.st_size > MAX_RECEIPT_BYTES:
+                raise Refused(f'contains secret ({rel}): oversized dependency file')
+            data = read_scanned_file(fd, name, info, rel, self.kind)
+            if not swift_dependencies(data, name) or cleared_credential(data):
+                raise Refused(f'contains secret ({rel}): not a compiler dependency list')
+            digest = hashlib.sha512(data).hexdigest()
+        elif scan == 'certificate':
             if info.st_size > MAX_CERT_BYTES:
                 raise Refused(f'contains secret ({rel}): a certificate file over {MAX_CERT_BYTES >> 20} MiB is not '
                               'read, so it cannot pass')
@@ -1895,7 +1913,7 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None, build=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -1985,6 +2003,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                     scan = names.lift_exact(rel, scan)
             if label:
                 raise Refused(f'contains {label} ({rel})' + (names.advice(label, name, mode) if names else ''))
+            if build:
+                scan = build.check(fd, name, info, rel, scan)
             if scan:
                 names.scan(fd, name, info, rel, scan)
         if asset_release is not None and not stat.S_ISREG(mode):
@@ -1997,6 +2017,8 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         key = (info.st_dev, info.st_ino)
         previous = seen.get(key, (info, 0))
         seen[key] = (info, previous[1] + 1)
+    if build:
+        build.finish()
     if packages is not None:
         packages.finish()
     if names is not None and name_out is not None:
@@ -2135,7 +2157,394 @@ def layout_misfits(kinds, expected, prefix=''):
     return None
 
 
-def swiftpm_layout(fd):
+def swift_dependencies(data, name):
+    """A Swift object rule with absolute inputs, including the corresponding source."""
+    stem = os.fsencode(name[:-2])
+    if not re.fullmatch(rb'[A-Za-z0-9_-]+', stem):
+        return False
+    lines = data.splitlines()
+    if not lines:
+        return False
+    for line in lines:
+        output, separator, inputs = line.partition(b':')
+        paths = inputs.split()
+        if (not separator or not output.rstrip().endswith(b'/' + stem + b'.o')
+                or not any(path.endswith(b'/' + stem + b'.swift') for path in paths)
+                or any(not re.fullmatch(rb'/[A-Za-z0-9_+./@-]+', path) for path in [output.rstrip(), *paths])):
+            return False
+    return True
+
+
+def archive_location(path, top):
+    parts = path.relative_to(top).parts
+    return (len(parts) in (3, 4) and parts[0] == 'docs.local' and parts[1] in ARCHIVE_ROOTS
+            and parts[2] not in ARCHIVE_ROOTS and parts[3:] in ((), ('files',)))
+
+
+def inside_archive(path):
+    return any(fold(parent.name) in ARCHIVE_ROOTS and fold(parent.parent.name) == 'docs.local' for parent in path.parents)
+
+
+
+
+def build_database(data):
+    """Inspect a private in-memory copy. SQLite never opens the original or its neighbours."""
+    try:
+        with closing(sqlite3.connect(':memory:')) as db:
+            db.deserialize(data)
+            return {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")} == {
+                'info', 'key_names', 'rule_results'}
+    except (sqlite3.Error, AttributeError):
+        return False
+
+
+def cache_tag(name, data):
+    signature = b'Signature: 8a477f597d28d172789f06886806bc55\n'
+    return data in (signature, signature +
+                    b'# This file is a cache directory tag created by (Swift Package Manager).\n'
+                    b'# For information about cache directory tags, see:\n#.   http://www.brynosaurus.com/cachedir/')
+
+
+def json_file(check):
+    def valid(name, data):
+        try:
+            return check(json.loads(data.decode('utf-8')))
+        except (ValueError, RecursionError):
+            return False
+    return valid
+
+
+def keys(*required):
+    return lambda obj: isinstance(obj, dict) and obj.keys() >= set(required)
+
+
+def workspace_state(state):
+    return (isinstance(state, dict) and type(state.get('version')) is int
+            and isinstance(state.get('object'), dict))
+
+
+def workspace_pif(pif):
+    return (isinstance(pif, list) and pif and isinstance(pif[0], dict) and pif[0].get('type') == 'workspace'
+            and isinstance(pif[0].get('contents'), dict) and isinstance(pif[0]['contents'].get('projects'), list)
+            and pif[0]['contents']['projects'])
+
+
+def protocols(values):
+    return (isinstance(values, list) and 'AppEntity' in values and 'AppIntent' in values
+            and all(isinstance(v, str) and v.isidentifier() for v in values))
+
+
+def module_list(values):
+    return (isinstance(values, list) and values
+            and all(keys('moduleName', 'modulePath')(v) or keys('moduleName', 'clangModulePath', 'clangModuleMapPath')(v)
+                    for v in values))
+
+
+def output_map(mapping):
+    return (isinstance(mapping, dict) and mapping
+            and all((not path or path.startswith('/')) and isinstance(outputs, dict)
+                    and outputs.keys() & {'object', 'diagnostics', 'swiftmodule'}
+                    and all(isinstance(v, str) and v.startswith('/') for v in outputs.values())
+                    for path, outputs in mapping.items()))
+
+
+def digits(name, data):
+    return not data or data.isdigit()
+
+
+def prior_builds(name, data):
+    return data and all(re.fullmatch(rb'[a-f0-9]{32}', line) for line in data.splitlines())
+
+
+def target_graph(name, data):
+    return re.match(rb'Target dependency graph \(\d+ targets?\)\n', data)
+
+
+def session_file(name, data):
+    return re.fullmatch(rb'\d+\.\d+: Module build session file for module cache at '
+                        rb'Path\(str: "/[^"\n]+/ModuleCache\.noindex"\)\n?', data)
+
+
+def opaque(name, data):
+    if data.startswith((b'SQLite format 3', b'PK', b'%PDF')):
+        return False
+    try:
+        data.decode('utf-8')
+        return b'\0' in data
+    except UnicodeDecodeError:
+        return True
+
+
+def file_list(name, data):
+    return all(re.fullmatch(rb'/[^\x00-\x1f]+', line) for line in data.splitlines())
+
+
+def arguments(name, data):
+    try:
+        args = shlex.split(data.decode('utf-8'))
+    except ValueError:
+        return False
+    return (data.startswith(b'-') and len(data.splitlines()) == 1
+            and all(arg.startswith(('-', '/')) for arg in args))
+
+
+def module_map(name, data):
+    return re.match(rb'module [A-Za-z_]\w* \{\n', data)
+
+
+def entitlements(name, data):
+    return re.match(rb'p(?:[\x01-\x7f]|\x82..)\x02\x01\x01\xb0', data, re.S)
+
+
+def attachment(name, data):
+    # Xcode addresses attachments by their content digest. Also require a known payload.
+    return (hashlib.md5(data, usedforsecurity=False).hexdigest() == name
+            and (data.startswith((XML_PLIST, ACCESSOR, b'\x98\x92\x91\xdc'))
+                 or file_list(name, data) or module_map(name, data) or arguments(name, data)
+                 or json_file(output_map)(name, data) or json_file(protocols)(name, data)))
+
+
+def dependency_inputs(data, target):
+    prefix = target + b':'
+    paths = data[len(prefix):].replace(b'\\\n', b' ').split()
+    return (data.startswith(prefix) and paths
+            and all(re.fullmatch(rb'/[\w.+/@-]+', path) for path in paths))
+
+
+def module_deps(name, data):
+    return dependency_inputs(data, b'moduledependenciestarget')
+
+
+def object_deps(name, data):
+    if data.startswith(b'dependencies:'):
+        return dependency_inputs(data, b'dependencies')
+    if not name.endswith(('-primary.d', '-emit-module.d')):
+        return swift_dependencies(data, name)
+    lines = data.splitlines()
+    for line in lines:
+        output, sep, inputs = line.partition(b':')
+        paths = inputs.split()
+        if (not sep or not output.rstrip().endswith((b'.o', b'.swiftmodule', b'.swiftdoc', b'.swiftsourceinfo', b'-Swift.h'))
+                or not any(path.endswith(b'.swift') for path in paths)
+                or not all(re.fullmatch(rb'/[\w.+/@-]+', path) for path in [output.rstrip(), *paths])):
+            return False
+    return bool(lines)
+
+
+# Archive rules match the complete directory and basename separately. Byte checks
+# use a short prefix, while parsers receive the bounded, stable file contents.
+BUNDLE_INFO_KEYS = {
+    'BuildMachineOSBuild', 'CFBundleDevelopmentRegion', 'CFBundleIdentifier', 'CFBundleInfoDictionaryVersion',
+    'CFBundleName', 'CFBundlePackageType', 'CFBundleSupportedPlatforms', 'DTCompiler', 'DTPlatformBuild',
+    'DTPlatformName', 'DTPlatformVersion', 'DTSDKBuild', 'DTSDKName', 'DTXcode', 'DTXcodeBuild',
+    'LSMinimumSystemVersion', 'NSPrincipalClass',
+}
+
+
+def bundle_info(name, data):
+    def short(value):
+        return isinstance(value, str) and len(value) <= 256
+
+    try:
+        info = plistlib.loads(data)
+    except Exception:  # Malformed XML or binary plist.
+        return False
+    return (isinstance(info, dict) and bool(info) and info.keys() <= BUNDLE_INFO_KEYS
+            and all(short(v) or isinstance(v, (int, float, bool))
+                    or (isinstance(v, list) and all(map(short, v))) for v in info.values()))
+
+
+STEM = r'[\w.-]+'
+HEX_ID = r'[0-9a-f]{32}'
+HASHED = r'[\w]+-[A-Z0-9]{8,26}'
+INDEX_NAME = r'[\w.+-]+-[A-Z0-9]{6,16}'
+INTERMEDIATE = r'(?:out|Build)/Intermediates\.noindex'
+XC = INTERMEDIATE + '/XCBuildData'
+DESCRIPTION = XC + '/' + HEX_ID + r'\.xcbuilddata'
+CACHE_ROOT = r'(?:out/)?'
+MODULE_CACHE = CACHE_ROOT + r'ModuleCache\.noindex'
+BUCKET = MODULE_CACHE + '/[A-Z0-9]{8,16}'
+GENERIC = CACHE_ROOT + r'CompilationCache\.noindex/generic'
+PRECOMPILED = INTERMEDIATE + '/(?:Swift)?ExplicitPrecompiledModules|' + CACHE_ROOT + 'SDKExplicitPrecompiledModules'
+MAPS = INTERMEDIATE + '/GeneratedModuleMaps'
+TARGET = INTERMEDIATE + r'/[\w.-]+\.build/(?:Debug|Release)/[\w.-]+\.build'
+DERIVED = TARGET + '/DerivedSources'
+OBJECTS = TARGET + '/Objects-normal/(?:arm64|x86_64)'
+OUTPUT_MAP = r'(?:[\w.-]+-OutputFileMap\.json|supplementaryOutputs-\d+)'
+PRODUCTS = r'(?:out|Build)/Products/(?:Debug|Release)'
+MODULE = PRODUCTS + r'/[\w-]+\.swiftmodule'
+CONTENTS = PRODUCTS + r'/[\w-]+\.(?:bundle|xctest|dSYM)/Contents'
+BUNDLE = PRODUCTS + r'/(?:[\w-]+\.xctest/Contents/Resources/)?[\w-]+\.bundle/Contents'
+NESTED_SIGNING = PRODUCTS + r'/[\w-]+\.xctest/Contents/Resources/[\w-]+\.bundle/Contents/_CodeSignature'
+SIGNING = CONTENTS + '/_CodeSignature'
+SYMBOLS = PRODUCTS + r'/[\w-]+\.dSYM/Contents/Resources'
+MACH = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
+SWIFT_MODULE = b'\xe2\x9c\xa8\x0e'
+SWIFT_HEADER = (b'// Generated by Apple Swift version ', b'#if 0\n#elif defined(__')
+ACCESSOR = b'import class Foundation.Bundle\n'
+XML_PLIST = b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist'
+BUILD_FILES = tuple((re.compile(place), re.compile(name), check) for place, name, check in (
+    ('', r'\.buildSystem_(debug|release)', lambda n, d: d == b'swiftbuild'),
+    ('', r'\.lock', digits),
+    ('', r'CACHEDIR\.TAG', cache_tag),
+    ('', r'manifest\.pif', json_file(workspace_pif)),
+    ('', r'workspace-state\.json', json_file(workspace_state)),
+    (XC, r'build\.db', lambda n, d: build_database(d)),
+    (XC, r'prior-build-descriptions\.txt', prior_builds),
+    (DESCRIPTION, r'manifest\.json', json_file(keys('client', 'targets', 'nodes', 'commands'))),
+    (DESCRIPTION, r'build-request\.json', json_file(keys('buildCommand', 'configuredTargets', 'parameters'))),
+    (DESCRIPTION, r'(?:task-store|description)\.msgpack', opaque),
+    (DESCRIPTION, r'target-graph\.txt', target_graph),
+    (DESCRIPTION + '/attachments', HEX_ID, attachment),
+    (PRECOMPILED, HASHED + r'\.d', module_deps),
+    (PRECOMPILED, HASHED + r'\.scan', opaque),
+    (PRECOMPILED, HASHED + r'\.dia', b'DIAG'),
+    (PRECOMPILED + '|' + BUCKET, HASHED + r'\.pcm', MACH + (b'CPCH',)),
+    (PRECOMPILED, HASHED + r'\.swiftmodule', SWIFT_MODULE),
+    (PRECOMPILED + '|' + MODULE_CACHE, r'modules\.timestamp', digits),
+    (BUCKET, HASHED + r'\.pcm\.timestamp', lambda n, d: d == b'Timestamp file\n'),
+    (BUCKET, r'modules\.idx', b'BCGI'),
+    (MODULE_CACHE, r'Session\.modulevalidation', session_file),
+    (CACHE_ROOT + r'SDKStatCaches\.noindex', r'macosx[\d.]+-\w+-[a-f0-9]{64}\.sdkstatcache', b'STAT'),
+    (GENERIC, r'lock', digits),
+    (GENERIC + r'/v1\.1', r'(actions|data|index)\.v1\.shared', digits),
+    (GENERIC + r'/v1\.1', r'(actions|data|index)\.v1', b'S\xbaz\xda\x01\x00\x00\x00'),
+    (r'out/v5/records/[A-Z0-9]{2}', INDEX_NAME, b'IDXR'),
+    (r'out/v5/units', INDEX_NAME, b'IDXU'),
+    (MAPS + '|' + TARGET, STEM + r'\.modulemap', module_map),
+    (MAPS + '|' + OBJECTS, STEM + r'-Swift\.h', SWIFT_HEADER),
+    (TARGET, r'(?:empty-[\w-]+\.plist|[\w.-]+\.xcent)', XML_PLIST),
+    (TARGET, STEM + r'\.xcent\.der', entitlements),
+    (TARGET, r'SwiftStdLibToolInputDependencies\.dep', b'\0'),
+    (TARGET, STEM + r'\.hmap', b'pamh'),
+    (TARGET, STEM + r'\.Dependency(?:Static)?MetadataFileList', file_list),
+    (DERIVED, r'Entitlements\.plist', XML_PLIST),
+    (DERIVED, r'test_entry_point\.swift', b'#if canImport(Testing)\n'),
+    (DERIVED, r'resource_bundle_accessor\.swift', ACCESSOR),
+    (OBJECTS, STEM + r'\.o', MACH),
+    (OBJECTS, STEM + r'\.o\.scan', opaque),
+    (OBJECTS, STEM + r'\.d', object_deps),
+    (OBJECTS, STEM + r'\.dia', b'DIAG'),
+    (OBJECTS, STEM + r'\.swiftdeps', b'DEPS'),
+    (OBJECTS, STEM + r'\.priors', b'DDEP'),
+    (OBJECTS, STEM + r'_dependency_info\.dat', b'\0'),
+    (OBJECTS, STEM + r'\.(Swift|Link)FileList', file_list),
+    (OBJECTS, r'(sources|outputs|index-unit-outputs)-\d+', file_list),
+    (OBJECTS, HEX_ID + r'-common-args\.resp', arguments),
+    (OBJECTS, STEM + r'\.swiftconstvalues', json_file(lambda v: v == [])),
+    (OBJECTS, STEM + r'_const_extract_protocols\.json', json_file(protocols)),
+    (OBJECTS, STEM + r'-dependencies-\d+\.json', json_file(module_list)),
+    (OBJECTS, OUTPUT_MAP, json_file(output_map)),
+    (OBJECTS + '|' + MODULE, STEM + r'\.abi\.json', json_file(keys('ABIRoot', 'ConstValues'))),
+    (OBJECTS + '|' + MODULE, STEM + r'\.swiftmodule', SWIFT_MODULE),
+    (OBJECTS + '|' + MODULE, STEM + r'\.swiftdoc', b'\xe2\x9c\xa8\x07'),
+    (OBJECTS + '|' + MODULE + '/Project', STEM + r'\.swiftsourceinfo', b'\xf0\x9f\x8f\x8e'),
+    (PRODUCTS, r'[\w-]+(?:\.o|\.dylib)?', MACH),
+    (PRODUCTS + '/ExecutableModules', STEM + r'\.o', MACH),
+    (PRODUCTS, r'lib[\w-]+\.a', b'!<arch>\n'),
+    (PRODUCTS + r'/[\w-]+\.(?:xctest|dSYM)/Contents', r'Info\.plist', XML_PLIST),
+    (CONTENTS + '/MacOS', r'[\w-]+', MACH),
+    (SIGNING, r'CodeResources', XML_PLIST),
+    (SIGNING, r'CodeDirectory', b'\xfa\xde\x0c\x02'),
+    (SIGNING, r'CodeRequirements', b'\xfa\xde\x0c\x01'),
+    (SIGNING, r'CodeSignature', lambda n, d: d == b''),
+    (SYMBOLS + '/DWARF', r'[\w-]+', MACH),
+    (SYMBOLS + r'/Relocations/(aarch64|x86_64)', STEM + r'\.yml', b'---\ntriple:'),
+    (BUNDLE, r'Info\.plist', bundle_info),
+    (NESTED_SIGNING, r'CodeResources', XML_PLIST),
+    (NESTED_SIGNING, r'CodeDirectory', b'\xfa\xde\x0c\x02'),
+    (NESTED_SIGNING, r'CodeRequirements', b'\xfa\xde\x0c\x01'),
+    (NESTED_SIGNING, r'CodeSignature', lambda n, d: d == b''),
+))
+
+
+def machine_file(rel, head, read):
+    place, _, name = rel.rpartition('/')
+    if (head.startswith((b'RIFF', b'RF64', b'FORM', b'caff', b'fLaC', b'OggS', b'ID3', b'\xff\xfb',
+                         b'\xff\xf3', b'\xff\xf2', b'\xff\xf1', b'\xff\xf9', b'\x1aE\xdf\xa3', b'\x00\x00\x01\xba',
+                         b'\xff\xd8\xff', b'\x89PNG', b'GIF8', b'BM', b'II*\0', b'MM\0*', b'8BPS', b'FLV'))
+            or head[4:8] in (b'ftyp', b'moov', b'mdat', b'wide')):
+        return False
+    for folder, filename, check in BUILD_FILES:
+        if folder.fullmatch(place) and filename.fullmatch(name):
+            return bool(check(name, read())) if callable(check) else head.startswith(check)
+    return False
+
+
+class BuildProof:
+    """Only for archived output. Check each file during the no-follow walk."""
+    def __init__(self, top, bound, *, swift):
+        self.top = top
+        self.swift = swift
+        release = swift and 'workspace-state.json' not in os.listdir(bound.root_fd)
+        self.required = {'out/Products/Release', 'out/' + XC_DATABASE} if release else set()
+        self.resources = {}
+
+    def resource(self, name, data):
+        # Only regular files introduced in reachable commits. No index, local side branches or reflogs.
+        if name not in self.resources:
+            if not re.fullmatch(r'[\w. -]+', name):
+                return False
+            # Only real parents count: this reader ignores grafts, replacement objects and the commit graph file.
+            rows = retirement_git(self.top, 'log', '--full-history', '-m', '--raw',
+                                  '--no-renames', '--no-abbrev', '--format=', '-z', '--ignore-missing', 'HEAD',
+                                  '--tags', '--remotes', '--', ':(glob)**/' + name).split(b'\0')
+            self.resources[name] = set()
+            for meta, path in zip(rows[::2], rows[1::2]):
+                fields = meta.split()
+                if (len(fields) == 5 and fields[1] in (b'100644', b'100755')
+                        and os.path.basename(path) == os.fsencode(name)):
+                    self.resources[name].add(fields[3])
+        blob = b'blob %d\0' % len(data) + data
+        return any(digest(blob).hexdigest().encode() in self.resources[name]
+                   for digest in (hashlib.sha1, hashlib.sha256))
+
+    def check(self, fd, name, info, rel, scan):
+        folded = fold(name)
+        if folded == 'docs.local' or folded.endswith('.app'):
+            raise Refused(f'build-output: protected entry ({rel})')
+        if stat.S_ISLNK(info.st_mode):
+            if not self.swift or rel not in SWIFTPM_CONFIGS or os.readlink(name, dir_fd=fd) not in (
+                    'out/Products/' + name.title(), *(triple + '/' + name for triple in SWIFTPM_TRIPLES)):
+                raise Refused(f'build-output: unexpected link ({rel})')
+            return 'link'
+        if rel in self.required and (stat.S_ISDIR(info.st_mode) if rel == 'out/Products/Release'
+                                    else stat.S_ISREG(info.st_mode)):
+            self.required.remove(rel)
+        if not stat.S_ISREG(info.st_mode):
+            return scan
+        try:
+            proven = self.proven(fd, name, info, rel)
+        except Refused as error:
+            raise Refused(f'build-output: cannot verify {rel}: {error}') from None
+        if not proven:
+            raise Refused(f'build-output: unproven archive member ({rel})')
+        return scan or 'credentials'
+
+    def proven(self, fd, name, info, rel):
+        if rel.startswith(('checkouts/', 'repositories/', 'artifacts/', 'plugins/', 'prebuilts/')):
+            return False
+        if rel.startswith('Build/' if self.swift else 'out/'):
+            return False
+        head = read_regular(fd, name, info, 63)
+        if machine_file(rel, head, lambda: self.read(fd, name, info, rel)):
+            return True
+        if '/' not in rel or fold(name) == 'build.db':
+            return False
+        return self.resource(name, self.read(fd, name, info, rel))
+
+    @staticmethod
+    def read(fd, name, info, rel):
+        if info.st_size > MAX_RECEIPT_BYTES:
+            raise Refused(f'build-output: oversized proof ({rel})')
+        return read_regular(fd, name, info, MAX_RECEIPT_BYTES, stable=True)
+
+    def finish(self):
+        if self.required:
+            raise Refused(f'build-output: missing release output ({min(self.required)})')
+
+
+def swiftpm_layout(fd, *, archived=False):
     """Why the open folder is not a SwiftPM build folder, or None when its top level is one: only names SwiftPM
     writes, each with its entry type, a workspace-state.json that reads as SwiftPM workspace state, and a build plan
     or build products (a triple folder holding a configuration folder)."""
@@ -2155,6 +2564,9 @@ def swiftpm_layout(fd):
             return why
         products = products or any(name in SWIFTPM_CONFIGS for name in inner)
     if 'workspace-state.json' not in kinds:
+        if (archived and set(kinds) == {'manifest.pif', 'out', 'release', 'CACHEDIR.TAG', '.buildSystem_release'}
+                and os.readlink('release', dir_fd=fd) == 'out/Products/Release'):
+            return None  # the walk checks the marker bytes, PIF, products and build database
         return 'has no workspace-state.json file'
     if not ('debug.yaml' in kinds or 'release.yaml' in kinds or products
             or ('manifest.pif' in kinds and 'out' in kinds)):
@@ -2168,7 +2580,7 @@ def swiftpm_layout(fd):
         state = json.loads(data) if len(data) <= MAX_RECEIPT_BYTES else None
     except (OSError, ValueError, RecursionError):
         state = None
-    if not (isinstance(state, dict) and type(state.get('version')) is int and isinstance(state.get('object'), dict)):
+    if not workspace_state(state):
         return 'workspace-state.json is not SwiftPM workspace state'
     return None
 
@@ -2243,7 +2655,7 @@ def compiler_products(target):
     through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
     refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
     try:
-        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage').stdout
+        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage', '--full-name', ':/').stdout
     except Refused as error:
         raise Refused(f'build-output: {error}, asked because a compiler product is named like a secret, backup or '
                       'database') from None
@@ -2272,12 +2684,18 @@ def decide_build_output(target):
         top, tracked = tracked_inside(target)
         if top is None:
             raise Refused(f'{name} is outside any Git checkout')
-        if noindex and top != target.parent.parent:
+        if (noindex or target.name == 'DerivedData') and inside_archive(top):
+            raise Refused('checkout inside an archive')
+        archived = noindex and target.parent != top and archive_location(target.parent.parent, top)
+        if noindex and top != target.parent.parent and not archived:
             raise Refused(f'{NOINDEX} is not at the top of a Git checkout')
         if tracked:
             raise Refused(f'Git tracks files in this {name}')
-        if not (noindex or regenerable):
-            return
+        if target.name == 'DerivedData' and inside_archive(target):
+            if not archive_location(target.parent, top):
+                raise Refused('unexpected archive layout')
+        elif not (noindex or regenerable):
+            return top
         rel = target.relative_to(top).as_posix()
         if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
             raise Refused(f'this {name} holds files Git does not ignore')
@@ -2286,8 +2704,8 @@ def decide_build_output(target):
             raise Refused(f'Git does not ignore this {name}')
     except Refused as error:
         raise Refused(f'build-output: {error}; {hint}') from None
-    if noindex:
-        return
+    if noindex or target.name == 'DerivedData':
+        return top
     for manifest in JS_MANIFESTS:
         try:
             if stat.S_ISREG(os.lstat(target.parent / manifest).st_mode):
@@ -3948,7 +4366,9 @@ def graph_place(target):
     tracks it."""
     try:
         top, tracked = tracked_inside(target)
-        if top is None or target.relative_to(top).parts[0] != NOINDEX:
+        if top is None or inside_archive(top) or (target.relative_to(top).parts[0] != NOINDEX and not any(
+                parent.name == NOINDEX and archive_location(parent.parent, top)
+                for parent in target.parents if parent.parent.is_relative_to(top))):
             raise Refused(f'the file is not below {NOINDEX} at the top of a Git checkout')
         if tracked:
             raise Refused('Git tracks this file')
@@ -4698,7 +5118,7 @@ def require_bound_as_checked(bound, idents, index):
         raise Refused('path changed after the manifest conflict check')
 
 
-def evaluate(entries, home, releases, drive_host=None):
+def evaluate(entries, home, releases, drive_host=None, *, progress=False):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets, drive = [], {}, DriveLookups(drive_host)
     archive_cache, files = {}, []
@@ -4717,11 +5137,12 @@ def evaluate(entries, home, releases, drive_host=None):
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
     idents = manifest_conflicts(entries, targets, results)
-    for index, path in targets.items():
-        result = results[index]
+    for index, result in enumerate(results):
+        if progress:
+            print(f'Checking entry {index + 1}/{len(entries)}', file=sys.stderr, flush=True)
         if result.get('verdict'):
             continue
-        entry, target = entries[index], Path(path)
+        entry, target = entries[index], Path(targets[index])
         try:
             if entry['kind'] == 'drive-verified-raw':
                 with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
@@ -4811,13 +5232,22 @@ def evaluate(entries, home, releases, drive_host=None):
                 release_tree, deny_labels, deny_skip, lift, products = None, None, frozenset(), None, None
                 if entry['kind'] == 'build-output' and target.name == NOINDEX:
                     noindex_parent(bound, home)
+                build, own_databases, store_proof, name_out = None, frozenset(), None, {}
+                if entry['kind'] == 'build-output':
+                    top = decide_build_output(target)
                 if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
-                    why = swiftpm_layout(bound.root_fd)
+                    archived = top != target.parent.parent
+                    why = swiftpm_layout(bound.root_fd, archived=archived)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
                     lift, products = swiftpm_lift, functools.cache(functools.partial(compiler_products, target))
-                if entry['kind'] == 'build-output':
-                    decide_build_output(target)
+                    if archived:
+                        build = BuildProof(top, bound, swift=True)
+                    own_databases = {'out/' + path for path in XC_DATABASES}
+                elif entry['kind'] == 'build-output' and target.name == 'DerivedData':
+                    if inside_archive(target):
+                        build = BuildProof(top, bound, swift=False)
+                    own_databases = {'Build/' + path for path in XC_DATABASES}
                 if entry['kind'] == 'app-bundle-with-release':
                     check_app(bound, entry)
                     release_tree = releases.tree(entry['release'])
@@ -4827,7 +5257,6 @@ def evaluate(entries, home, releases, drive_host=None):
                     failed_checks(checks)
                     deny_labels, deny_skip = UNRELEASED_DENY, UNRELEASED_DENY_SKIP
                 asset_release = entry['release'] if entry['kind'] == 'release-asset-copy' else None
-                own_databases, store_proof, name_out = frozenset(), None, {}
                 if entry['kind'] == 'cache':
                     own_databases = CACHE_OWN_DATABASES.get(target.relative_to(home).as_posix(), frozenset())
                     if target.relative_to(home).as_posix() == PNPM_STORE:
@@ -4838,7 +5267,7 @@ def evaluate(entries, home, releases, drive_host=None):
                 result['bytes'], result['tree_sha256'] = inspect_tree(
                     bound, home, release_tree, deny_labels, deny_skip, asset_release=asset_release, retired=retired,
                     own_databases=own_databases, store_proof=store_proof, lift=lift, cache=entry['kind'] == 'cache',
-                    name_rules=entry['kind'], name_out=name_out, products=products)
+                    name_rules=entry['kind'], name_out=name_out, products=products, build=build)
                 result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
                 if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
@@ -5921,7 +6350,7 @@ def print_results(results):
 
 
 def preview(raw, entries, home, state, drive_host=None):
-    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True)
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
               'drive_host': drive_host,
