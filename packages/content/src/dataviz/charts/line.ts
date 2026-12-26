@@ -39,8 +39,10 @@ export function renderLineChart(opts: LineChartOptions): string {
 
   const values = opts.data.map((d) => d.value);
   const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const range = maxVal - minVal || 1;
+  const peak = Math.max(...values);
+  // A flat series starts at its value, with one unit per grid interval.
+  const maxVal = peak === minVal ? minVal + 4 : peak;
+  const range = maxVal - minVal;
 
   // Map data to coordinates
   const points = opts.data.map((d, i) => ({
