@@ -61,7 +61,7 @@ test('a guarded push from a fresh checkout stops before any long step, detached 
     if (detach) f.git('checkout', '-q', '--detach');
     const r = f.push();
     assert.deepEqual([r.status, r.reached], [1, false]);
-    assert.match(r.notes.join('\n'), /STOP .*none are installed \(parser, browser\); run: bun install --frozen-lockfile$/);
+    assert.match(r.notes.join('\n'), /STOP .*none are installed \(parser, browser\); installing the packages bun\.lock pins, in the root folder of this checkout, is allowed, .*run: bun install --frozen-lockfile$/);
   }
   f.install('parser', 'browser');
   allowed(f.push());
