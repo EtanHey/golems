@@ -183,7 +183,7 @@ def advisory_gate(repo, pr, deadline):
 
 def run_checker(payload, deadline, *flags):
     return subprocess.run(['node', str(UI_SKILLS_CHECK), *flags], capture_output=True, text=True,
-                          input=json.dumps(payload), timeout=max(1, deadline - time.monotonic()))
+                          input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
 
 
 def read_source(repo, path, ref, deadline):
@@ -225,8 +225,15 @@ def ui_skills_gate(repo, pr, before, deadline):
                     print(f'NOT-OK ui-skills: could not read the {side} source of {path} at {ref}')
                     return False
                 contents[path].append(source)
-        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows)
+        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows, head=refs['head'])
         proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
+        if proc.returncode == 3:  # Only a source-classified Swift exception needs a confirmation.
+            try:
+                payload['comments'] = watch['api_list'](f'repos/{repo}/issues/{pr}/comments', None, deadline)
+            except (watch['GhCommandError'], OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+                print('NOT READY: Could not read all PR comments, so restore comment access and retry.')
+                return False
+            proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT-OK ui-skills: checker did not run ({error})')
         return False
