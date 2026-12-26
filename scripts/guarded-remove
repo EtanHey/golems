@@ -33,6 +33,7 @@ import plistlib
 import posixpath
 import pwd
 import re
+import shlex
 import socket
 import sqlite3
 import ssl
@@ -2184,10 +2185,6 @@ def inside_archive(path):
     return any(parent.name in ARCHIVE_ROOTS and parent.parent.name == 'docs.local' for parent in path.parents)
 
 
-# Compiler and index-store file signatures observed in Swift Build output.
-COMPILER_HEADERS = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<arch>\n',
-                    b'\xe2\x9c\xa8\x0e', b'\xe2\x9c\xa8\x07', b'CPCH', b'IDXR', b'IDXU',
-                    b'DIAG\x01\x08', b'DEPS\x01\x08', b'DDEP\x01\x08', b'BCGI\x01\x08', b'\xfa\xde\x0c\xc0')
 
 
 def build_database(data):
@@ -2201,24 +2198,246 @@ def build_database(data):
         return False
 
 
-def archive_metadata(rel, data):
-    if rel in ('.buildSystem_debug', '.buildSystem_release'):
-        return data == b'swiftbuild'
-    if rel == '.lock':
-        return data.isdigit()
-    if rel == 'CACHEDIR.TAG':
-        return data in (b'Signature: 8a477f597d28d172789f06886806bc55\n',
-                        b'Signature: 8a477f597d28d172789f06886806bc55\n'
-                        b'# This file is a cache directory tag created by (Swift Package Manager).\n'
-                        b'# For information about cache directory tags, see:\n#.   http://www.brynosaurus.com/cachedir/')
-    if rel == 'manifest.pif':
+def cache_tag(name, data):
+    signature = b'Signature: 8a477f597d28d172789f06886806bc55\n'
+    return data in (signature, signature +
+                    b'# This file is a cache directory tag created by (Swift Package Manager).\n'
+                    b'# For information about cache directory tags, see:\n#.   http://www.brynosaurus.com/cachedir/')
+
+
+def json_file(check):
+    def valid(name, data):
         try:
-            pif = json.loads(data.decode('utf-8'))
+            return check(json.loads(data.decode('utf-8')))
         except (ValueError, RecursionError):
             return False
-        return (isinstance(pif, list) and pif and isinstance(pif[0], dict) and pif[0].get('type') == 'workspace'
-                and isinstance(pif[0].get('contents'), dict) and isinstance(pif[0]['contents'].get('projects'), list)
-                and pif[0]['contents']['projects'])
+    return valid
+
+
+def keys(*required):
+    return lambda obj: isinstance(obj, dict) and obj.keys() >= set(required)
+
+
+def workspace_state(state):
+    return (isinstance(state, dict) and type(state.get('version')) is int
+            and isinstance(state.get('object'), dict))
+
+
+def workspace_pif(pif):
+    return (isinstance(pif, list) and pif and isinstance(pif[0], dict) and pif[0].get('type') == 'workspace'
+            and isinstance(pif[0].get('contents'), dict) and isinstance(pif[0]['contents'].get('projects'), list)
+            and pif[0]['contents']['projects'])
+
+
+def protocols(values):
+    return (isinstance(values, list) and 'AppEntity' in values and 'AppIntent' in values
+            and all(isinstance(v, str) and v.isidentifier() for v in values))
+
+
+def module_list(values):
+    return (isinstance(values, list) and values
+            and all(keys('moduleName', 'modulePath')(v) or keys('moduleName', 'clangModulePath', 'clangModuleMapPath')(v)
+                    for v in values))
+
+
+def output_map(mapping):
+    return (isinstance(mapping, dict) and mapping
+            and all((not path or path.startswith('/')) and isinstance(outputs, dict)
+                    and outputs.keys() & {'object', 'diagnostics', 'swiftmodule'}
+                    and all(isinstance(v, str) and v.startswith('/') for v in outputs.values())
+                    for path, outputs in mapping.items()))
+
+
+def digits(name, data):
+    return not data or data.isdigit()
+
+
+def prior_builds(name, data):
+    return data and all(re.fullmatch(rb'[a-f0-9]{32}', line) for line in data.splitlines())
+
+
+def target_graph(name, data):
+    return re.match(rb'Target dependency graph \(\d+ targets?\)\n', data)
+
+
+def session_file(name, data):
+    return re.fullmatch(rb'\d+\.\d+: Module build session file for module cache at '
+                        rb'Path\(str: "/[^"\n]+/ModuleCache\.noindex"\)\n?', data)
+
+
+def opaque(name, data):
+    try:
+        data.decode('utf-8')
+        return b'\0' in data
+    except UnicodeDecodeError:
+        return True
+
+
+def file_list(name, data):
+    return all(re.fullmatch(rb'/[^\x00-\x1f]+', line) for line in data.splitlines())
+
+
+def arguments(name, data):
+    try:
+        args = shlex.split(data.decode('utf-8'))
+    except ValueError:
+        return False
+    return (data.startswith(b'-') and len(data.splitlines()) == 1
+            and all(arg.startswith(('-', '/')) for arg in args))
+
+
+def module_map(name, data):
+    return re.match(rb'module [A-Za-z_]\w* \{\n', data)
+
+
+def entitlements(name, data):
+    return re.match(rb'p(?:[\x01-\x7f]|\x82..)\x02\x01\x01\xb0', data, re.S)
+
+
+def attachment(name, data):
+    # Xcode addresses attachments by their content digest. Also require a known payload.
+    return (hashlib.md5(data, usedforsecurity=False).hexdigest() == name
+            and (data.startswith((XML_PLIST, ACCESSOR, b'\x98\x92\x91\xdc'))
+                 or file_list(name, data) or module_map(name, data) or arguments(name, data)
+                 or json_file(output_map)(name, data) or json_file(protocols)(name, data)))
+
+
+def dependency_inputs(data, target):
+    prefix = target + b':'
+    paths = data[len(prefix):].replace(b'\\\n', b' ').split()
+    return (data.startswith(prefix) and paths
+            and all(re.fullmatch(rb'/[\w.+/@-]+', path) for path in paths))
+
+
+def module_deps(name, data):
+    return dependency_inputs(data, b'moduledependenciestarget')
+
+
+def object_deps(name, data):
+    if data.startswith(b'dependencies:'):
+        return dependency_inputs(data, b'dependencies')
+    if not name.endswith(('-primary.d', '-emit-module.d')):
+        return swift_dependencies(data, name)
+    lines = data.splitlines()
+    for line in lines:
+        output, sep, inputs = line.partition(b':')
+        paths = inputs.split()
+        if (not sep or not output.rstrip().endswith((b'.o', b'.swiftmodule', b'.swiftdoc', b'.swiftsourceinfo', b'-Swift.h'))
+                or not any(path.endswith(b'.swift') for path in paths)
+                or not all(re.fullmatch(rb'/[\w.+/@-]+', path) for path in [output.rstrip(), *paths])):
+            return False
+    return bool(lines)
+
+
+# Archive rules match the complete directory and basename separately. Byte checks
+# use a short prefix, while parsers receive the bounded, stable file contents.
+STEM = r'[\w.-]+'
+HEX_ID = r'[0-9a-f]{32}'
+HASHED = r'[\w]+-[A-Z0-9]{8,26}'
+INDEX_NAME = r'[\w.+-]+-[A-Z0-9]{6,16}'
+INTERMEDIATE = r'(?:out|Build)/Intermediates\.noindex'
+XC = INTERMEDIATE + '/XCBuildData'
+DESCRIPTION = XC + '/' + HEX_ID + r'\.xcbuilddata'
+CACHE_ROOT = r'(?:out/)?'
+MODULE_CACHE = CACHE_ROOT + r'ModuleCache\.noindex'
+BUCKET = MODULE_CACHE + '/[A-Z0-9]{8,16}'
+GENERIC = CACHE_ROOT + r'CompilationCache\.noindex/generic'
+PRECOMPILED = INTERMEDIATE + '/(?:Swift)?ExplicitPrecompiledModules|' + CACHE_ROOT + 'SDKExplicitPrecompiledModules'
+MAPS = INTERMEDIATE + '/GeneratedModuleMaps'
+TARGET = INTERMEDIATE + r'/[\w.-]+\.build/(?:Debug|Release)/[\w.-]+\.build'
+DERIVED = TARGET + '/DerivedSources'
+OBJECTS = TARGET + '/Objects-normal/(?:arm64|x86_64)'
+OUTPUT_MAP = r'(?:[\w.-]+-OutputFileMap\.json|supplementaryOutputs-\d+)'
+PRODUCTS = r'(?:out|Build)/Products/(?:Debug|Release)'
+MODULE = PRODUCTS + r'/[\w-]+\.swiftmodule'
+CONTENTS = PRODUCTS + r'/[\w-]+\.(?:bundle|xctest|dSYM)/Contents'
+SIGNING = CONTENTS + '/_CodeSignature'
+SYMBOLS = PRODUCTS + r'/[\w-]+\.dSYM/Contents/Resources'
+MACH = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
+SWIFT_MODULE = b'\xe2\x9c\xa8\x0e'
+SWIFT_HEADER = (b'// Generated by Apple Swift version ', b'#if 0\n#elif defined(__')
+ACCESSOR = b'import class Foundation.Bundle\n'
+XML_PLIST = b'<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist'
+BUILD_FILES = tuple((re.compile(place), re.compile(name), check) for place, name, check in (
+    ('', r'\.buildSystem_(debug|release)', lambda n, d: d == b'swiftbuild'),
+    ('', r'\.lock', digits),
+    ('', r'CACHEDIR\.TAG', cache_tag),
+    ('', r'manifest\.pif', json_file(workspace_pif)),
+    ('', r'workspace-state\.json', json_file(workspace_state)),
+    (XC, r'build\.db', lambda n, d: build_database(d)),
+    (XC, r'prior-build-descriptions\.txt', prior_builds),
+    (DESCRIPTION, r'manifest\.json', json_file(keys('client', 'targets', 'nodes', 'commands'))),
+    (DESCRIPTION, r'build-request\.json', json_file(keys('buildCommand', 'configuredTargets', 'parameters'))),
+    (DESCRIPTION, r'(?:task-store|description)\.msgpack', opaque),
+    (DESCRIPTION, r'target-graph\.txt', target_graph),
+    (DESCRIPTION + '/attachments', HEX_ID, attachment),
+    (PRECOMPILED, HASHED + r'\.d', module_deps),
+    (PRECOMPILED, HASHED + r'\.scan', opaque),
+    (PRECOMPILED, HASHED + r'\.dia', b'DIAG'),
+    (PRECOMPILED + '|' + BUCKET, HASHED + r'\.pcm', MACH + (b'CPCH',)),
+    (PRECOMPILED, HASHED + r'\.swiftmodule', SWIFT_MODULE),
+    (PRECOMPILED + '|' + MODULE_CACHE, r'modules\.timestamp', digits),
+    (BUCKET, HASHED + r'\.pcm\.timestamp', lambda n, d: d == b'Timestamp file\n'),
+    (BUCKET, r'modules\.idx', b'BCGI'),
+    (MODULE_CACHE, r'Session\.modulevalidation', session_file),
+    (CACHE_ROOT + r'SDKStatCaches\.noindex', r'macosx[\d.]+-\w+-[a-f0-9]{64}\.sdkstatcache', b'STAT'),
+    (GENERIC, r'lock', digits),
+    (GENERIC + r'/v1\.1', r'(actions|data|index)\.v1\.shared', digits),
+    (GENERIC + r'/v1\.1', r'(actions|data|index)\.v1', b'S\xbaz\xda\x01\x00\x00\x00'),
+    (r'out/v5/records/[A-Z0-9]{2}', INDEX_NAME, b'IDXR'),
+    (r'out/v5/units', INDEX_NAME, b'IDXU'),
+    (MAPS + '|' + TARGET, STEM + r'\.modulemap', module_map),
+    (MAPS + '|' + OBJECTS, STEM + r'-Swift\.h', SWIFT_HEADER),
+    (TARGET, r'(?:empty-[\w-]+\.plist|[\w.-]+\.xcent)', XML_PLIST),
+    (TARGET, STEM + r'\.xcent\.der', entitlements),
+    (TARGET, r'SwiftStdLibToolInputDependencies\.dep', b'\0'),
+    (TARGET, STEM + r'\.hmap', b'pamh'),
+    (TARGET, STEM + r'\.Dependency(?:Static)?MetadataFileList', file_list),
+    (DERIVED, r'Entitlements\.plist', XML_PLIST),
+    (DERIVED, r'test_entry_point\.swift', b'#if canImport(Testing)\n'),
+    (DERIVED, r'resource_bundle_accessor\.swift', ACCESSOR),
+    (OBJECTS, STEM + r'\.o', MACH),
+    (OBJECTS, STEM + r'\.o\.scan', opaque),
+    (OBJECTS, STEM + r'\.d', object_deps),
+    (OBJECTS, STEM + r'\.dia', b'DIAG'),
+    (OBJECTS, STEM + r'\.swiftdeps', b'DEPS'),
+    (OBJECTS, STEM + r'\.priors', b'DDEP'),
+    (OBJECTS, STEM + r'_dependency_info\.dat', b'\0'),
+    (OBJECTS, STEM + r'\.(Swift|Link)FileList', file_list),
+    (OBJECTS, r'(sources|outputs|index-unit-outputs)-\d+', file_list),
+    (OBJECTS, HEX_ID + r'-common-args\.resp', arguments),
+    (OBJECTS, STEM + r'\.swiftconstvalues', json_file(lambda v: v == [])),
+    (OBJECTS, STEM + r'_const_extract_protocols\.json', json_file(protocols)),
+    (OBJECTS, STEM + r'-dependencies-\d+\.json', json_file(module_list)),
+    (OBJECTS, OUTPUT_MAP, json_file(output_map)),
+    (OBJECTS + '|' + MODULE, STEM + r'\.abi\.json', json_file(keys('ABIRoot', 'ConstValues'))),
+    (OBJECTS + '|' + MODULE, STEM + r'\.swiftmodule', SWIFT_MODULE),
+    (OBJECTS + '|' + MODULE, STEM + r'\.swiftdoc', b'\xe2\x9c\xa8\x07'),
+    (OBJECTS + '|' + MODULE + '/Project', STEM + r'\.swiftsourceinfo', b'\xf0\x9f\x8f\x8e'),
+    (PRODUCTS, r'[\w-]+(?:\.o|\.dylib)?', MACH),
+    (PRODUCTS + '/ExecutableModules', STEM + r'\.o', MACH),
+    (PRODUCTS, r'lib[\w-]+\.a', b'!<arch>\n'),
+    (CONTENTS, r'Info\.plist', XML_PLIST),
+    (CONTENTS + '/MacOS', r'[\w-]+', MACH),
+    (SIGNING, r'CodeResources', XML_PLIST),
+    (SIGNING, r'CodeDirectory', b'\xfa\xde\x0c\x02'),
+    (SIGNING, r'CodeRequirements', b'\xfa\xde\x0c\x01'),
+    (SIGNING, r'CodeSignature', lambda n, d: d == b''),
+    (SYMBOLS + '/DWARF', r'[\w-]+', MACH),
+    (SYMBOLS + r'/Relocations/(aarch64|x86_64)', STEM + r'\.yml', b'---\ntriple:'),
+))
+
+
+def machine_file(rel, head, read):
+    place, _, name = rel.rpartition('/')
+    if (head.startswith((b'RIFF', b'RF64', b'FORM', b'caff', b'fLaC', b'OggS', b'ID3', b'\xff\xfb',
+                         b'\xff\xf3', b'\xff\xf2', b'\xff\xf1', b'\xff\xf9', b'\x1aE\xdf\xa3', b'\x00\x00\x01\xba',
+                         b'\xff\xd8\xff', b'\x89PNG', b'GIF8', b'BM', b'II*\0', b'MM\0*', b'8BPS', b'FLV'))
+            or head[4:8] in (b'ftyp', b'moov', b'mdat', b'wide')):
+        return False
+    for folder, filename, check in BUILD_FILES:
+        if folder.fullmatch(place) and filename.fullmatch(name):
+            return bool(check(name, read())) if callable(check) else head.startswith(check)
     return False
 
 
@@ -2274,24 +2493,13 @@ class BuildProof:
     def proven(self, fd, name, info, rel):
         if rel.startswith(('checkouts/', 'repositories/', 'artifacts/', 'plugins/', 'prebuilts/')):
             return False
-        if fold(name) == 'build.db':
-            return (rel == ('out/' if self.swift else 'Build/') + XC_DATABASE
-                    and build_database(self.read(fd, name, info, rel)))
-        if self.swift and '/' not in rel:
-            # swiftpm_layout already parsed workspace-state.json.
-            return rel == 'workspace-state.json' or archive_metadata(rel, self.read(fd, name, info, rel))
-        if self.swift and rel.startswith('out/CompilationCache.noindex/generic/'):
-            member = rel.removeprefix('out/CompilationCache.noindex/generic/')
-            if member == 'lock' or re.fullmatch(r'v1\.1/(actions|data|index)\.v1\.shared', member):
-                return info.st_size == 0
-            if re.fullmatch(r'v1\.1/(actions|data|index)\.v1', member):
-                return read_regular(fd, name, info, 7) == b'S\xbaz\xda\x01\x00\x00\x00'
+        if rel.startswith('Build/' if self.swift else 'out/'):
             return False
-        if 'resources' not in fold(rel).split('/')[:-1]:
-            if read_regular(fd, name, info, 7).startswith(COMPILER_HEADERS):
-                return True
-            if PRODUCT_PLACE.fullmatch(rel) and name.endswith('.d'):
-                return swift_dependencies(self.read(fd, name, info, rel), name)
+        head = read_regular(fd, name, info, 63)
+        if machine_file(rel, head, lambda: self.read(fd, name, info, rel)):
+            return True
+        if '/' not in rel or fold(name) == 'build.db':
+            return False
         return self.resource(name, self.read(fd, name, info, rel))
 
     @staticmethod
@@ -2341,7 +2549,7 @@ def swiftpm_layout(fd, *, archived=False):
         state = json.loads(data) if len(data) <= MAX_RECEIPT_BYTES else None
     except (OSError, ValueError, RecursionError):
         state = None
-    if not (isinstance(state, dict) and type(state.get('version')) is int and isinstance(state.get('object'), dict)):
+    if not workspace_state(state):
         return 'workspace-state.json is not SwiftPM workspace state'
     return None
 

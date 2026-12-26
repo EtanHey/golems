@@ -293,10 +293,10 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
 - **Closed worktrees.** The same Git checks apply under `docs.local/worktrees-closed/<name>/` and
   `docs.local/worktree-archive/<name>/`, with an optional `files/` before `.build.noindex`. No nested archives.
   An archived release without workspace state needs the Swift Build marker, cache signature, workspace PIF,
-  release products and link, and build database. Each archived file needs a compiler signature, recognized
-  build metadata at its expected path, or a byte-for-byte match to a regular file of the same name in Git
-  history reachable from `HEAD`, a tag or a remote-tracking branch. Only the Git check can clear a recording
-  or a file anywhere under `Resources/`. Apps, nested `docs.local` and unknown files refuse the row.
+  release products and link, and build database. Generated files must match a known directory, filename
+  and format. Other files, including media and all bundle resources, need identical bytes under the same
+  name in Git history reachable from `HEAD`, a tag or a remote-tracking branch.
+  Apps, nested `docs.local` and unknown files refuse the row.
   Archived build databases must have the three llbuild tables. Live builds keep their existing file rules.
 - In `DerivedData/Build/` and Swift Build's `out/`, only `Intermediates.noindex/XCBuildData/build.db`
   and its `-journal`, `-wal` and `-shm` companions get the Xcode database exception.
