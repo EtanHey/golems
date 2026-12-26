@@ -560,6 +560,18 @@
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_retina_admission.py"
     },
     {
+      "id": "weave-tokens-per-distinct-find",
+      "metric": "Offline CLI counts reader retries and checker tokens per distinct held find across overlapping spans",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "25597937d293ec3ee97ac640074d220c13fc3158",
+      "fix_sha": "a2539175cf28a4492b3b22ee7d3e2b5d42c61da0",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_run_cost.py RunCost.test_tokens_per_true",
+      "timeout_s": 30
+    },
+    {
       "id": "weave-indexed-followups",
       "metric": "weave loop CLI selects index matches plus a blind sample instead of every mined session",
       "kind": "real",
