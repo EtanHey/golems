@@ -317,7 +317,9 @@ test('R1: client Claude and Codex shell fallbacks give release repair instructio
     const result = spawnSync('/bin/sh', ['-c', hook], { env: f.env, input: '{}', encoding: 'utf8' });
     expect(result.status).toBe(2);
     const output = result.stdout + result.stderr;
-    expect(output).toContain("Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
+    expect(output).toContain(hook === codex
+      ? "Blocked: a golems safety check could not start. Ask the lead to reinstall the hooks."
+      : "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
     expect(output).not.toContain('~/Gits');
   }
 });
