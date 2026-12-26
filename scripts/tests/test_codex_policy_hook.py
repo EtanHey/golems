@@ -686,7 +686,7 @@ class CodexPolicyHookTests(unittest.TestCase):
                             self.assertNotIn(escaped, reason)
 
     def test_existing_and_invalid_cwd_keep_their_decisions_through_both_transports(self):
-        repair = "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
+        failure = "Blocked: a golems safety check couldn't run. Use an absolute working directory that exists."
         for gate in CWD_GATES:
             for through_gate in (False, True):
                 with self.subTest(gate=gate, through_gate=through_gate):
@@ -694,7 +694,7 @@ class CodexPolicyHookTests(unittest.TestCase):
                     for cwd in ("relative-PRIVATE-VALUE", None, 123, [], {}, str(ADAPTER), str(ADAPTER / "sub")):
                         p = payload("pwd"); p["cwd"] = cwd
                         result = self.check(run(gate, p, through_gate=through_gate), True)
-                        self.assertEqual(result["hookSpecificOutput"]["permissionDecisionReason"], repair)
+                        self.assertEqual(result["hookSpecificOutput"]["permissionDecisionReason"], failure)
 
     def test_timeout_stops_descendant_effects(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:

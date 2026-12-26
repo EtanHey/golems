@@ -44,9 +44,11 @@ MERGE_INPUT_REASON = (
     "Blocked: the merge check could not read this pull_request_merge call, and a merge it "
     "cannot read is never let through. Give repository, number and expectedHeadSha as plain values."
 )
-REPAIR_REASON = (
-    "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
-)
+FAILURE = "Blocked: a golems safety check couldn't run."
+REPAIR_REASON = FAILURE + " It could not start. Ask the lead to reinstall the hooks."
+CRASH_REASON = FAILURE + " It crashed. Report this to the lead."
+NO_ANSWER_REASON = FAILURE + " It gave no answer. Report this to the lead."
+CWD_REASON = FAILURE + " Use an absolute working directory that exists."
 UNATTENDED_REASON = (
     "Blocked: this command needs a person's approval and this session runs unattended. "
     "Avoid forced deletes (no rm -f/-rf; delete one named file at a time, or leave "
@@ -60,18 +62,24 @@ def permission_denial():
             "decision": {"behavior": "deny", "message": UNATTENDED_REASON}}}
 
 BUDGET_SECONDS = 7
-TIMEOUT_REASON = "BLOCKED: policy check timed out or patch is too large; split the patch or retry a smaller tool call."
+TIMEOUT_REASON = (FAILURE + " It ran out of time. Please run the same call once more. "
+                  "If it still times out, split the patch or retry a smaller tool call.")
+SIZE_REASON = "BLOCKED: input too large to check. Please split the patch or retry a smaller tool call."
 PATCH_TRANSPORT_REASON = (
     "BLOCKED: shell-wrapped apply_patch requires a single literal patch with "
     "a resolvable cwd; use the native apply_patch tool."
 )
 
 
+class InputTooLarge(ValueError):
+    """A fixed input limit will not improve on retry."""
+
+
 class PatchTransportRefusal(ValueError):
     """Unsupported shell patch input, rather than a broken policy adapter."""
 
 
-def denial(reason=REPAIR_REASON):
+def denial(reason=CRASH_REASON):
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
             "permissionDecision": "deny", "permissionDecisionReason": reason}}
 
@@ -79,8 +87,14 @@ def denial(reason=REPAIR_REASON):
 def gate_result(proc):
     # Codex ignores stdout JSON at exit 2. Consume the Claude result ourselves
     # and emit a supported exit-0 decision, preserving deliberate policy reasons.
+    if proc.returncode in (124, -signal.SIGALRM):
+        return denial(TIMEOUT_REASON)
     if proc.returncode not in (0, 2) or proc.stderr:
+        if proc.stderr.startswith("golems-fail-open: hook missing:"):
+            return denial(REPAIR_REASON)
         raise ValueError("gate failed")
+    if not proc.stdout.strip():
+        return denial(NO_ANSWER_REASON)
     value = json.loads(proc.stdout)
     if not isinstance(value, dict):
         raise ValueError("invalid gate output")
@@ -156,7 +170,7 @@ def desynced_patch_head(command):
                     continue
                 checked += 1
                 if checked > 64:
-                    raise TimeoutError("heredoc scan budget exceeded")
+                    raise InputTooLarge("heredoc scan budget exceeded")
                 raw = head[op.end():]
                 # ANSI-C delimiter spelling is also recognized conservatively.
                 if raw.startswith("$'"):
@@ -184,7 +198,7 @@ def transport_inputs(payload):
         return [payload]
     parser = load_parser("skills/golem-powers/_shared/shell_parse.py", "codex_shell_parser")
     if parser.policy_command_size_reason(command):
-        raise TimeoutError("command size budget exceeded")
+        raise InputTooLarge("command size budget exceeded")
     tokens, positions, _, _ = parser._parse_bash(command)
     names = [token for i, token in enumerate(tokens)
              if positions[i] and token in ("apply_patch", "applypatch")]
@@ -261,7 +275,7 @@ def guardian_inputs(payload):
     command = re.sub(r"(?m)^([^\S\n]*\*\*\*[^\S\n]+)Delete File:", r"\1Update File:", command)
     paths = list(dict.fromkeys(m.group(2) for m in module._APPLY_PATCH_TARGET_RE.finditer(command)))
     if len(paths) > 64:
-        raise TimeoutError("patch budget exceeded")
+        raise InputTooLarge("patch budget exceeded")
     return [{**payload, "tool_name": "Write", "tool_input": {"file_path": p}} for p in paths]
 
 
@@ -411,7 +425,7 @@ def confirm_inputs(payload):
     cwd = payload["cwd"]
     files = _patch_files(payload["tool_input"]["command"])
     if len(files) > 64:
-        raise TimeoutError("patch budget exceeded")
+        raise InputTooLarge("patch budget exceeded")
     canon = lambda p: os.path.realpath(os.path.normpath(os.path.join(cwd, p)))
     config = load_parser("skills/golem-powers/human-confirm-gate/hooks/git_config.py", "codex_confirm_git_config")
     guarded = lambda path: config._config_file(path, cwd)
@@ -581,9 +595,11 @@ def evaluate():
             return json.loads(output.getvalue())
     cwd = p.get("cwd", os.getcwd())
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
-        raise ValueError("invalid cwd")
+        return denial(CWD_REASON)
     try:
         cwd_stat = os.stat(cwd)
+    except NotADirectoryError:
+        return denial(CWD_REASON)
     except FileNotFoundError:
         return denial(
             "Blocked: the working directory doesn't exist. "
@@ -591,7 +607,7 @@ def evaluate():
             "working directory, then retry."
         )
     if not stat.S_ISDIR(cwd_stat.st_mode):
-        raise ValueError("invalid cwd")
+        return denial(CWD_REASON)
     # Native Codex Bash omits workdir from tool_input; tmp-block's patch path
     # resolver expects cwd there. Both child processes also start in that cwd.
     p = {**p, "cwd": cwd, "tool_input": {**ti, "cwd": cwd}}
@@ -641,6 +657,8 @@ def run_child(command, data, cwd, env, started):
     remaining = BUDGET_SECONDS - 1 - (time.monotonic() - started)
     if remaining <= 0:
         raise TimeoutError("gate budget exceeded")
+    if not os.path.isfile(command[3]):
+        return denial(REPAIR_REASON)
     proc = subprocess.Popen(command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, cwd=cwd, env=env, start_new_session=True)
@@ -676,8 +694,12 @@ if __name__ == "__main__":
     signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)
     try:
         result = guardian_batch() if sys.argv[1:] == ["--guardian-batch"] else evaluate()
+    except InputTooLarge:
+        result = denial(SIZE_REASON)
     except (TimeoutError, subprocess.TimeoutExpired):
         result = denial(TIMEOUT_REASON)
+    except (FileNotFoundError, ImportError, SyntaxError):
+        result = denial(REPAIR_REASON)
     except PatchTransportRefusal:
         result = denial(PATCH_TRANSPORT_REASON)
     except ConfigPatchRefusal:

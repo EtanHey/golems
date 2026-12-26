@@ -568,9 +568,9 @@ test("shell fallback blocks missing interpreter and adapter with value-free stde
     const f = fixture();
     const adapter = path.join(f.live, "scripts/hooks/PRIVATE-VALUE.py");
     const cmd = codexCommand(python, adapter, "tmp-block");
-    const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8" });
+    const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8", env: { HOME: f.root, PATH: process.env.PATH } });
     expect(r.status).toBe(2);
-    expect(r.stderr).toContain("Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
+    expect(r.stderr).toContain("Blocked: a golems safety check could not start. Ask the lead to reinstall the hooks.");
     expect(r.stderr + r.stdout).not.toContain("PRIVATE-VALUE");
   }
 });
@@ -579,7 +579,8 @@ test("PermissionRequest shell fallback denies when interpreter or adapter fails"
   for (const python of ["/missing/interpreter", "python3"]) {
     const f = fixture();
     const command = codexCommand(python, path.join(f.live, "scripts/hooks/missing.py"), "permission-request");
-    const r = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: "{malformed" });
+    const r = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: "{malformed",
+      env: { HOME: f.root, PATH: process.env.PATH } });
     expect(r.status).toBe(0);
     expect(r.stderr).toBe("");
     const output = JSON.parse(r.stdout).hookSpecificOutput;
@@ -675,8 +676,9 @@ for (const body of ["raise RuntimeError('PRIVATE-VALUE')", "raise SystemExit(3)"
     const f = fixture();
     const adapter = path.join(f.live, "scripts/hooks/codex-policy-hook.py");
     writeFileSync(adapter, body);
-    const r = spawnSync("/bin/sh", ["-c", codexCommand("python3", adapter, "tmp-block")], { encoding: "utf8" });
-    expect([r.status, r.stdout, r.stderr.trim()]).toEqual([2, "", "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."]);
+    const r = spawnSync("/bin/sh", ["-c", codexCommand("python3", adapter, "tmp-block")],
+      { encoding: "utf8", env: { HOME: f.root, PATH: process.env.PATH } });
+    expect([r.status, r.stdout, r.stderr.trim()]).toEqual([2, "", "Blocked: a golems safety check crashed. Report this to the lead."]);
   });
 }
 
