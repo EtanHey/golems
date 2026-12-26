@@ -20,6 +20,45 @@ permissions:
   contents: read
 
 jobs:
+  # Runs can start out of order. Check the live PR head so a delayed
+  # synchronize event cannot cancel the newer head's run.
+  # No checkout or PR code in the job with permission to cancel runs.
+  cancel-superseded:
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel older runs of this workflow for previous PR heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          workflow="$repo/actions/workflows/golem-powers-skill-tests.yml"
+          for state in in_progress queued; do
+            ids=$(gh api --paginate "$workflow/runs?event=pull_request&status=$state&per_page=100" |
+              jq -r --argjson pr "$PR" --argjson current "$GITHUB_RUN_NUMBER" --arg head "$HEAD_SHA" '
+                .workflow_runs[] | select(.event == "pull_request" and .run_number < $current and .head_sha != $head
+                  and (.pull_requests | length == 1) and .pull_requests[0].number == $pr) | .id') || {
+              echo "::warning::Could not list $state runs"
+              exit 0
+            }
+            for id in $ids; do
+              # A delayed synchronize must never cancel the current head.
+              live=$(gh api "$repo/pulls/$PR" --jq .head.sha) || {
+                echo "::warning::Could not read PR head"
+                exit 0
+              }
+              [[ "$live" == "$HEAD_SHA" ]] || exit 0
+              gh api -X POST "$repo/actions/runs/$id/cancel" || echo "::warning::Could not cancel run $id"
+            done
+          done
+
   # Every packages/* test file. Before this job, 106 of the 108 ran in no workflow.
   package-tests:
     name: Package test suite (bun)
@@ -143,9 +182,34 @@ jobs:
       - name: M1 sync offline guards (fake SSH only)
         if: matrix.part == 'python-1'
         run: |
-          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py
-          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py
-          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py
+          # Each case owns its temporary HOME and fake transport. The writer
+          # only reads the checkout. Join all three before the install below.
+          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &
+          sync_pid=$!
+          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py >"$RUNNER_TEMP/writer.log" 2>&1 &
+          writer_pid=$!
+          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py >"$RUNNER_TEMP/sync39.log" 2>&1 &
+          sync39_pid=$!
+          interrupted() {
+            trap '' INT TERM
+            jobs -pr | xargs -r kill || true
+            for suite in sync writer sync39; do
+              echo "$suite log at interruption"
+              cat "$RUNNER_TEMP/$suite.log" || true
+            done
+            wait; exit 1
+          }
+          trap interrupted INT TERM
+          failed=0
+          for suite in sync writer sync39; do
+            pid_var="${suite}_pid"
+            rc=0
+            wait "${!pid_var}" || rc=$?
+            echo "$suite exited $rc"
+            cat "$RUNNER_TEMP/$suite.log" || failed=1
+            if (( rc != 0 )); then failed=1; fi
+          done
+          exit "$failed"
 
       - run: bun install --frozen-lockfile
 
@@ -592,11 +656,7 @@ jobs:
 
       - name: Pristine split baseline gate
         if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py check
-
-      - name: Verify immutable Python and launcher goldens
-        if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py verify-goldens
+        run: python scripts/ci/pristine-harness.py check-and-verify
 
       # Last step: this row's own output, set only when every step before it passed.
       - name: Row done

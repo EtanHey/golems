@@ -1,5 +1,6 @@
 {
   "rows": {
+    "cancel-superseded": [],
     "package-tests": [
       "bun run test"
     ],
@@ -7,9 +8,9 @@
       "python -m pytest scripts/tests/test_private_regression_gate.py scripts/tests/test_release_hook_bytecode.py -q",
       "python -m pytest -q scripts/tests/test_workspace_lease.py scripts/tests/test_workspace_lane.py scripts/tests/test_workspace_retire.py scripts/tests/test_workspace_preservation.py scripts/tests/test_workspace_regenerable_walk.py",
       "python -m pytest scripts/tests/test_global_instructions.py -q",
-      "python -B -m unittest discover -s scripts/tests -p test_m1_sync.py",
-      "python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py",
-      "python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py",
+      "python -B -m unittest discover -s scripts/tests -p test_m1_sync.py >\"$RUNNER_TEMP/sync.log\" 2>&1 &",
+      "python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py >\"$RUNNER_TEMP/writer.log\" 2>&1 &",
+      "python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py >\"$RUNNER_TEMP/sync39.log\" 2>&1 &",
       "python -m pytest scripts/tests/test_agent_browser.py -q",
       "python -m pytest scripts/tests/test_block_dangerous_commands.py -q",
       "python -m pytest scripts/tests/test_canary_plugin.py -q",
@@ -162,8 +163,7 @@
       "python scripts/ci/check-split-comments.py",
       "node scripts/ci/check-telegram-retirement.mjs",
       "python -m pytest scripts/tests/test_pristine_deltas.py scripts/tests/test_pristine_tmpblock_api.py -q",
-      "python scripts/ci/pristine-harness.py check",
-      "python scripts/ci/pristine-harness.py verify-goldens"
+      "python scripts/ci/pristine-harness.py check-and-verify"
     ],
     "python-skill-tests-green": [
       "python3 scripts/ci/parts-green.py python-skill-tests=skills_1,skills_2,skills_3,pristine mutant-inputs mutants=shard_1,shard_2,shard_3,shard_4 --not-needed mutants:mutant-inputs"

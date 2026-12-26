@@ -333,6 +333,101 @@ def workflow():
     return json.loads(result.stdout)
 
 
+@pytest.mark.parametrize("failure", ["list", "live"])
+def test_cancel_api_failure_warns_without_post(failure):
+    step, = workflow()["jobs"]["cancel-superseded"]["steps"]
+    fake = r'''
+    gh() {
+      case "$*" in
+        "api --paginate "*)
+          echo '{"workflow_runs":[{"id":1,"event":"pull_request","run_number":1,"head_sha":"A","pull_requests":[{"number":7}]}]}'
+          [[ "$FAILURE" != list ]] ;;
+        "api repos/r/pulls/7 --jq .head.sha") echo B; [[ "$FAILURE" != live ]] ;;
+        "api -X POST "*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+    '''
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
+                            env=small_env(PR="7", HEAD_SHA="B", GITHUB_REPOSITORY="r",
+                                          GITHUB_RUN_NUMBER="3", FAILURE=failure),
+                            text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("::warning::")
+    assert "POST" not in result.stdout
+
+
+def test_only_new_pr_heads_cancel_superseded_runs():
+    document = workflow()
+    assert "concurrency" not in document
+    job = document["jobs"]["cancel-superseded"]
+    assert job["if"] == ("github.event_name == 'pull_request' && github.event.action == 'synchronize' "
+                         "&& github.event.pull_request.head.repo.full_name == github.repository")
+    step, = job["steps"]
+    assert step["env"]["PR"] == "${{ github.event.number }}"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    # Only this workflow's active PR runs enter the group, never either master
+    # push, a schedule or a manual run. A ready event on B also stays alive.
+    fake = r'''
+    gh() {
+      case "$*" in
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=in_progress&per_page=100") echo "$RUNS" ;;
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=queued&per_page=100") echo '{"workflow_runs":[]}' ;;
+        "api repos/r/pulls/7 --jq .head.sha") echo "$LIVE" ;;
+        "api -X POST repos/r/actions/runs/"*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+    '''
+    runs = [dict(id=i, run_number=i, head_sha=head, pull_requests=[{"number": pr}], event="pull_request")
+            for i, (pr, head) in enumerate([(7, "A"), (8, "A"), (7, "B"), (7, "B"), (7, "C")])]
+    runs.extend(dict(runs[0], id=i, event=event)
+                for i, event in enumerate(["push", "push", "schedule", "workflow_dispatch"], 5))
+    for live, expected in [("B", "api -X POST repos/r/actions/runs/0/cancel"), ("C", "")]:
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
+                                env=small_env(PR="7", HEAD_SHA="B", LIVE=live, GITHUB_REPOSITORY="r",
+                                              GITHUB_RUN_NUMBER="3", RUNS=json.dumps({"workflow_runs": runs})),
+                                text=True, capture_output=True, check=True)
+        assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize("failure", ["none", "sync", "writer", "sync39", "all"])
+def test_offline_suites_join_and_report_each_exit(tmp_path, failure):
+    steps = workflow()["jobs"]["script-tests"]["steps"]
+    step, = [s for s in steps if s.get("name", "").startswith("M1 sync offline")]
+    assert step["run"].count("2>&1 &") == 3
+    fake = r'''
+    suite() {
+      echo "$1 output" >&2
+      if [[ "$FAILURE" == "$1" || "$FAILURE" == all ]]; then return 17; fi
+      return 0
+    }
+    python() { if [[ "$*" == *real_writer* ]]; then suite writer; else suite sync; fi; }
+    python3.9() { suite sync39; }
+    '''
+    result = subprocess.run(["bash", "-ec", fake + step["run"]], text=True, capture_output=True,
+                            env=small_env(RUNNER_TEMP=str(tmp_path), FAILURE=failure))
+    assert result.returncode == int(failure != "none")
+    for name in ("sync", "writer", "sync39"):
+        rc = 17 if failure in (name, "all") else 0
+        assert f"{name} exited {rc}\n{name} output" in result.stdout
+
+
+def test_offline_suites_show_logs_on_interrupt(tmp_path):
+    steps = workflow()["jobs"]["script-tests"]["steps"]
+    step, = [s for s in steps if s.get("name", "").startswith("M1 sync offline")]
+    fake = r'''
+    python() { echo "$*"; }
+    python3.9() { echo "legacy"; }
+    wait() { builtin wait; unset -f wait; kill -TERM "$$"; }
+    '''
+    result = subprocess.run(["bash", "-ec", fake + step["run"]], text=True, capture_output=True,
+                            env=small_env(RUNNER_TEMP=str(tmp_path)))
+    assert result.returncode != 0
+    for output in ("test_m1_sync.py", "test_m1_receipt_real_writer.py", "legacy"):
+        assert output in result.stdout
+
+
 def test_required_check_names_are_closing_jobs_over_all_parts():
     jobs = workflow()["jobs"]
     by_name = {job.get("name"): (ident, job) for ident, job in jobs.items()}
