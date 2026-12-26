@@ -503,6 +503,15 @@ def python_units(part):
     return json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())["units"]
 
 
+def test_python_lane_private_directories_can_overlap():
+    pool = {u["name"] for part in (1, 2) for u in python_units(part) if not (u.get("quiet") or u.get("alone"))}
+    assert {
+        "workspace-lease", "workspace-retire", "workspace-preservation", "agent-browser",
+        "codex-hooks-native", "workspace-generation", "cmuxlayer-off", "installed-skill-parity",
+        "pr-watch", "writer-locks", "stalker-admission", "stalker-runtime-context",
+    } <= pool
+
+
 def test_python_lane_deadlines_run_in_pairs():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
     assert quiet == {"block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
