@@ -203,17 +203,47 @@ def test_unwritable(home, kind):
         assert 'expected a regular history file' in err
 
 
-def test_concurrent_writers_after_release(home):
+def test_slot_released_while_history_locked(home):
     with (home / '.m4-heavy.jsonl.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        jobs = [launch(home, 'pass', '--lane', name) for name in ('left', 'right')]
-        for job in jobs:
-            # Writers inherit stderr. Check the exit with finish() after unlocking
-            # so a refusal includes its reason without blocking on a writer.
-            job.wait(timeout=30)
-        assert not list(home.glob('.m4-heavy*.lock/owner'))
+        job = launch(home, 'pass')
+        # The writer inherits stderr. Read it only after unlocking.
+        job.wait(timeout=30)
+        assert not (home / '.m4-heavy.lock').exists()
+        assert not (home / '.m4-heavy.jsonl').exists()
+    finish(job)
+
+
+def test_concurrent_writers_after_release(home):
+    jobs = [launch(home, 'pass', '--lane', name) for name in ('left', 'right')]
     for job in jobs:
         finish(job)
+    assert sorted(r['lane'] for r in records(home)) == ['left', 'right']
+
+
+def test_contending_saves_keep_both_rows(home, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_records
+
+    flock, contended = fcntl.flock, Event()
+    def overlap(fd, flags):
+        try:
+            flock(fd, flags)
+        except BlockingIOError:
+            contended.set()
+            raise
+        assert contended.wait(30)
+
+    monkeypatch.setattr(fcntl, 'flock', overlap)
+    path = home / '.m4-heavy.jsonl'
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        saves = [pool.submit(heavy_records.save, path, json.loads(line(time.time(), lane=name)))
+                 for name in ('left', 'right')]
+        for save in saves:
+            save.result()
     assert sorted(r['lane'] for r in records(home)) == ['left', 'right']
 
 
