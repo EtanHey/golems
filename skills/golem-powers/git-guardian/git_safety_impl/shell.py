@@ -2,8 +2,81 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
+
+from . import shell_parse, shell_scope
+
+
+LISTING_ID = contextvars.ContextVar("guardian_listing_id", default=None)
+
+
+def _listing_id(command, api):
+    """Prove a single literal loop and its uses, without binding arbitrary argv."""
+    if 'for ' not in command:
+        return None
+    try:
+        tokens = api['_shell_operator_words'](command)
+    except ValueError:
+        return None
+    if any(op and word not in (';', '&&') for word, op in tokens):
+        return None
+    segments, _ = shell_scope.split_segments(tokens)
+    parts = [words for words, _, _ in segments]
+    starts = [i for i, words in enumerate(parts) if words[0] == 'for']
+    if len(starts) != 1:
+        return None
+    i = starts[0]
+    header = parts[i]
+    if (len(header) < 4 or header[2] != 'in' or i + 2 >= len(parts)
+            or parts[i + 1][0] != 'do' or parts[i + 2] != ['done']):
+        return None
+    # Tokenization removes quotes. Require the actual loop header to be plain
+    # shell words at a command boundary, not data inside another command.
+    if any(before == '&&' and j != i for j, (_, before, _) in enumerate(segments)):
+        return None
+    source = shell_parse._blank_quoted(command).replace('&&', ';').replace('\n', ';').split(';')
+    if i >= len(source) or source[i].split() != header:
+        return None
+    name = header[1]
+    if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
+        return None
+    if not all(re.fullmatch(r'[0-9a-fA-F]{4,64}', value) for value in header[3:]):
+        return None
+
+    def listing(words):
+        if words[:2] == ['git', '-C'] and len(words) > 3 and re.fullmatch(r'[./\w-]+', words[2]):
+            words = words[:1] + words[3:]
+        from .branch_move import listing_operand
+        return words[:2] == ['git', 'branch'] and listing_operand(words[2:]) == '$' + name
+
+    # Only simple neighbours with no shell state effects. A preceding listing
+    # cannot borrow the final value. Keep nested shell text out of this proof.
+    body = parts[i + 1][1:]
+    for j, words in enumerate(parts):
+        if i <= j <= i + 2 or (j > i + 2 and listing(words)):
+            continue
+        if words == ['git', 'status']:
+            continue
+        if words[0] not in {'echo', 'ssh', 'gh', 'ls'} or any(
+                '$' in word or '`' in word for word in words):
+            return None
+    if not listing(body):
+        payloads = list(api['dollar_paren_bodies'](command))
+        if body[:1] != ['echo'] or len(payloads) != 1 or '$(' not in ' '.join(body):
+            return None
+        try:
+            inner, _ = shell_scope.split_segments(api['_shell_operator_words'](payloads[0]))
+        except ValueError:
+            return None
+        if not inner or not listing(inner[0][0]) or (len(inner) > 1 and not (
+                len(inner) == 2 and inner[1][1] == '|' and inner[1][0][:1] == ['tr']
+                and all('$' not in arg and '`' not in arg for arg in inner[1][0]))):
+            return None
+    # Every iteration has the same read-only classification. The last ID is
+    # also the shell's value for a following listing.
+    return '$' + name, header[-1]
 
 # GO-5 PR-4 (#4): a whole command that is one `for V in <plain names>; do …; done`
 # is checked once per value with V bound, so a loop-local target resolves. The
@@ -24,6 +97,13 @@ def _literal_loop(command: str, *, api: dict):
     if loop is None or re.search(r"\b(?:cd|pushd|popd)\b", loop.group(3)):
         return None
     values = loop.group(2).split()
+    try:
+        segments, _ = shell_scope.split_segments(api['_shell_operator_words'](loop.group(3)))
+    except ValueError:
+        return None
+    # The full match can span more than one loop. Never share its binding.
+    if any(words[0] in {'do', 'done', 'for', 'while', 'until', 'select'} for words, _, _ in segments):
+        return None
     if not values or not all(api['_LITERAL_LOOP_VALUE_RE'].fullmatch(value) for value in values):
         return None
     return loop.group(1), values, loop.group(3)
@@ -51,6 +131,17 @@ def dangerous_shell_reason(command: str, *, cwd: str | None = None, env=None, _d
             if reason:
                 return reason
         return None
+    binding = _listing_id(command, api) if _depth == 0 else None
+    if binding is None:
+        return _scan(command, cwd, env, _depth, api)
+    token = LISTING_ID.set(binding)
+    try:
+        return _scan(command, cwd, env, _depth, api)
+    finally:
+        LISTING_ID.reset(token)
+
+
+def _scan(command, cwd, env, _depth, api):
     active = api['shell_text_without_heredoc_bodies'](command)
     # Top-level backticks only: `$()` bodies are recursed into via
     # _executed_payloads, where their own quoted heredocs are stripped first.

@@ -72,6 +72,16 @@ class SecretList:
         self.private_allow = set()
         self.private_allow_text = []  # the transcript path as inline code may spell it
         self.private_exempt = False
+        # Session folders that keep <project>/<session>/tool-results/ beside
+        # <project>/<session>.jsonl; set from the payload, the own one of those.
+        # The transcript path is matched as written only.
+        self.results_roots = []  # (canonical folder, the folder as written)
+        for pattern in data.get("tool_results_dirs", []):
+            folder = os.path.normpath(self._expand(pattern))
+            if canon(folder) not in self.private_dirs:
+                raise ValueError("tool_results_dirs entries must also be private_dirs")
+            self.results_roots.append((canon(folder), folder))
+        self.own_results = set()  # canonical spellings of the own tool-results folder
 
     def allow_private(self, path: str) -> None:
         """The session's own transcript stays readable: the harness tells a
@@ -85,6 +95,38 @@ class SecretList:
                     tilde = "~" + spelling[len(self.home.rstrip("/")):]
                     if tilde not in self.private_allow_text:
                         self.private_allow_text.append(tilde)
+            self._allow_results(path)
+
+    def _allow_results(self, transcript: str) -> None:
+        """The own saved command output folder, from the transcript path alone:
+        <root>/<project>/<session>.jsonl -> <root>/<project>/<session>/tool-results."""
+        norm = os.path.normpath(transcript)
+        name = os.path.basename(norm)
+        if not name.endswith(".jsonl") or name == ".jsonl":
+            return
+        key = canon(norm)
+        for root, written in self.results_roots:
+            if key.startswith(root + "/") and len(key[len(root) + 1:].split("/")) == 2:
+                project = norm.split("/")[-2]
+                # Only the root's own link is followed (a linked home): a link
+                # inside the session folders must not widen the folder.
+                for base in (os.path.dirname(norm), os.path.join(os.path.realpath(written), project)):
+                    self.own_results.add(canon(os.path.join(base, name[:-len(".jsonl")], "tool-results")))
+
+    def is_own_result(self, path: str) -> bool:
+        """A plain file directly in the own tool-results folder, by every
+        spelling: as written (normalized) and by its real path, so a link
+        there to elsewhere, or elsewhere to there, does not count."""
+        if not self.own_results:
+            return False  # a relative path fails below: its written spelling is never in the folder set
+        try:
+            real = os.path.realpath(path)
+        except (OSError, ValueError):
+            return False
+        for spelling in (os.path.normpath(path), real):
+            if canon(os.path.dirname(spelling)) not in self.own_results:
+                return False
+        return os.path.isfile(real)
 
     def exempt_agent(self, agent_type, agent_id) -> bool:
         """A sub-agent (its payload carries an agent_id) whose agent_type is exactly
@@ -110,7 +152,7 @@ class SecretList:
         if self.private_exempt or not self.private_dirs:
             return None
         spellings = self._spellings(path)
-        if any(s in self.private_allow for s in spellings):
+        if any(s in self.private_allow for s in spellings) or self.is_own_result(path):
             return None
         for spelling in spellings:
             for folder in self.private_dirs:

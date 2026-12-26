@@ -8,16 +8,86 @@ if command -v git >/dev/null; then unset $(git rev-parse --local-env-vars); fi
 # heavy-suite consumes stdin to recognize delete-only pushes; preserve all refs for the ratchet.
 GOLEMS_PREPUSH_UPDATES="$(cat)"
 export GOLEMS_PREPUSH_UPDATES
-# Before any wait: a guarded push from a checkout without packages stops here and names the fix.
-node scripts/ci/prepush-packages.mjs >&2
-HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
-suite=(bash -c 'node scripts/ratchet/pre-push.mjs --ci && bash scripts/ci/prepush-touched.sh <<< "$GOLEMS_PREPUSH_UPDATES"')
-if [ -f "$HS" ] && command -v python3 >/dev/null; then
-  printf '%s\n' "$GOLEMS_PREPUSH_UPDATES" | GOLEMS_HEAVY_PRE_PUSH=1 python3 "$HS" -- "${suite[@]}"
-else
-  echo "heavy-suite: helper missing; running unqueued" >&2
-  "${suite[@]}"
+
+steps() {
+  set -euo pipefail
+  # Before any wait: a guarded push from a checkout without packages stops here and names the fix.
+  node scripts/ci/prepush-packages.mjs >&2
+  HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
+  suite=(bash -c 'node scripts/ratchet/pre-push.mjs --ci && bash scripts/ci/prepush-touched.sh <<< "$GOLEMS_PREPUSH_UPDATES"')
+  if [ -f "$HS" ] && command -v python3 >/dev/null; then
+    printf '%s\n' "$GOLEMS_PREPUSH_UPDATES" | GOLEMS_HEAVY_PRE_PUSH=1 python3 "$HS" -- "${suite[@]}"
+  else
+    echo "heavy-suite: helper missing; running unqueued" >&2
+    "${suite[@]}"
+  fi
+  # The installer acquires this same queue itself and refuses a nested lease.
+  node scripts/ratchet/pre-push.mjs --mac
+  echo "pre-push: skipped full suites locally. The full suites run on GitHub once the PR is ready." >&2
+}
+
+# A failed push keeps its whole output, owner-only, in the git-ignored docs.local; a passed push leaves none.
+logs=docs.local/prepush-logs
+short=$(git rev-parse --short HEAD 2>/dev/null || echo nohead)
+final_name() { printf '%s/pre-push-%s-%s-%s.log' "$logs" "$(date -u +%Y%m%dT%H%M%SZ)" "$short" "$$"; }
+final=$(final_name)
+# The running log (new for every run, never matched by rotation) and its two pipes, named after it.
+# An unignored log would dirty the tree, and the steps decide on a clean tree.
+if ! git check-ignore -q "$logs/.pre-push-$$.XXXXXX" 2>/dev/null || ! git check-ignore -q "$final" 2>/dev/null ||
+   ! running=$(umask 077 && mkdir -p "$logs" && mktemp "$logs/.pre-push-$$.XXXXXX" 2>/dev/null) ||
+   ! mkfifo -m 600 "$running.out" "$running.err" 2>/dev/null; then
+  [ -n "${running:-}" ] && rm -f "$running" "$running.out" "$running.err" 2>/dev/null
+  echo "pre-push: cannot write $final as an ignored file; this push keeps no log" >&2
+  steps
+  exit 0
 fi
-# The installer acquires this same queue itself and refuses a nested lease.
-node scripts/ratchet/pre-push.mjs --mac
-echo "pre-push: skipped full suites locally. The full suites run on GitHub once the PR is ready." >&2
+# A killed hook leaves its running log behind. Drop those of exactly this form that nobody wrote to for a day
+# and whose hook is no longer running; anything else in the folder stays.
+cap='^\.pre-push-([0-9]+)\.[A-Za-z0-9]{6}(\.out|\.err)?$'
+for f in "$logs"/.pre-push-*; do
+  name=${f##*/}
+  [[ $name =~ $cap ]] || continue
+  pid=${BASH_REMATCH[1]}
+  if [ -n "${BASH_REMATCH[2]:-}" ]; then [ -p "$f" ] || continue; else [ -f "$f" ] && [ ! -L "$f" ] || continue; fi
+  [ -n "$(find "$f" -prune -mmin +1440 2>/dev/null)" ] && ! kill -0 "$pid" 2>/dev/null && rm -f "$f" 2>/dev/null
+done
+# stdout and stderr each keep their stream and are appended to the log by a writer of their own. The steps run in
+# this process, so a signal to the hook stops the sequence; the hook waits for them, not for the writers.
+tee -a "$running" < "$running.out" & w1=$!
+tee -a "$running" < "$running.err" >&2 & w2=$!
+exec 3>&1 4>&2 1> "$running.out" 2> "$running.err"
+rm -f "$running.out" "$running.err"
+finished=0
+finish() {
+  status=$1
+  trap - EXIT INT TERM HUP
+  set +e
+  exec 1>&3 2>&4 3>&- 4>&-
+  # Writers normally finish at once; a leftover holding the pipes gets them two seconds, then the hook goes on.
+  i=0
+  while [ "$i" -lt 20 ] && { kill -0 "$w1" 2>/dev/null || kill -0 "$w2" 2>/dev/null; }; do sleep 0.1; i=$((i + 1)); done
+  if [ "$status" -eq 0 ] && [ "$finished" = 1 ]; then rm -f "$running"; exit 0; fi
+  # A hook stopped before the end of its steps never passes.
+  [ "$status" -eq 0 ] && status=1
+  # Named by the time it is published, so it sorts newest and rotation keeps it.
+  final=$(final_name)
+  mv -f "$running" "$final" 2>/dev/null || final="(lost: $running)"
+  # Keep the newest ten logs of exactly this hook's form; any other file stays. Concurrent cleanup is harmless.
+  form='^pre-push-[0-9]{8}T[0-9]{6}Z-([0-9a-f]{4,40}|nohead)-[0-9]+\.log$'
+  n=0
+  for f in "$logs"/pre-push-*.log; do
+    name=${f##*/}
+    if [[ $name =~ $form ]] && [ "$f" != "$final" ]; then kept[n]=$f; n=$((n + 1)); fi
+  done
+  i=0
+  while [ $((n - i)) -gt 9 ]; do rm -f "${kept[i]}" 2>/dev/null; i=$((i + 1)); done
+  echo "pre-push: FAILED (exit $status); full output in $final" >&2
+  exit "$status"
+}
+# In a trap run for a signal $? can be 0, so each signal passes its own code; only a finished run can pass.
+trap 'finish $?' EXIT
+trap 'finish 130' INT
+trap 'finish 143' TERM
+trap 'finish 129' HUP
+steps
+finished=1

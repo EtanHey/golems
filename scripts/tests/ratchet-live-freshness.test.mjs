@@ -144,7 +144,8 @@ test('incomplete PR scope fails closed', () => {
 
 test('BASE workflow authenticates its consumer, preserves BASE identity and PR scope, and fails on absent/stale receipts', () => {
   const workflow = parse(readFileSync(resolve(import.meta.dir, '../../.github/workflows/ratchet.yml'), 'utf8'));
-  const step = workflow.jobs.ratchet.steps.find(s => s.name === 'Measure the base');
+  const job = workflow.jobs['ratchet-base'];
+  const step = job.steps.find(s => s.name === 'Measure the base');
   const cwd = mkdtempSync(resolve('docs.local/l3-tests/base-env-'));
   const baselineDir = join(cwd, 'base');
   const bin = join(cwd, 'bin');
@@ -167,7 +168,7 @@ test('BASE workflow authenticates its consumer, preserves BASE identity and PR s
     writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
 const a = process.argv.slice(2), e = process.env;
 const fail = () => process.exit(2);
-if (a[0] === 'cat-file' && a[2] === e.FIXTURE_BASE + ':scripts/ratchet/rows.json') process.exit(0);
+if (a[0] === 'ls-tree' && a[1] === e.FIXTURE_BASE && a[3] === 'scripts/ratchet/rows.json') { console.log('rows.json'); process.exit(0); }
 // guarded-set.mjs: known refs verify; the fixture has no hook manifest, so the static guarded set applies.
 if (a[0] === 'rev-parse' && a[1] === '--verify' && [e.FIXTURE_BASE, e.FIXTURE_HEAD, 'origin/master'].map(r => r + '^{commit}').includes(a[3])) process.exit(0);
 if (a[0] === 'ls-tree' && a[a.length - 1] === 'scripts/hooks/manifest.json') process.exit(0); // no manifest: static set
@@ -225,11 +226,11 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
     // PR scope reaches the receipt check without asking whether the PR is guarded (no exemption).
     expect(run('fresh').output).not.toContain('non-guarded PR exempt');
     // Token stays in this step, using the existing permissions and event.
-    expect(step.if).toBe("github.event_name == 'pull_request'");
+    expect(job.if).toBe("github.event_name == 'pull_request'");
     expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
     expect(workflow.env?.GH_TOKEN).toBeUndefined();
     expect(workflow.jobs.ratchet.env?.GH_TOKEN).toBeUndefined();
-    expect(workflow.permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
+    expect(workflow.permissions).toEqual({ contents: 'read' });
     expect(workflow.on.pull_request_target).toBeUndefined();
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30_000);

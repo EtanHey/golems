@@ -48,9 +48,14 @@ export const pythonFor = (rows, runner = null) => (selectRows(rows, runner).some
 
 // `python` is that resolution (pre-push, tests); without it, runRows resolves once itself. The
 // resolved interpreter is first on PATH for EVERY row of the run, as it is in CI.
-export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {}, python = undefined }) {
+export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = () => {}, python = undefined, only, exclude }) {
   const results = {};
-  const selected = selectRows(rows, runner);
+  const available = selectRows(rows, runner);
+  if (only && exclude) throw new Error("choose either --only or --exclude");
+  for (const id of only ?? exclude ?? []) {
+    if (!available.some(row => row.id === id)) throw new Error(`unknown row for this runner: ${id}`);
+  }
+  const selected = available.filter(row => only ? only.includes(row.id) : !exclude?.includes(row.id));
   const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
   const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
   for (const row of selected) {
@@ -86,7 +91,7 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
 
 function parseArgs(argv) {
   const options = {};
-  const keys = { "--rows": "rows", "--head": "head", "--runner": "runner", "--out": "out", "--cwd": "cwd" };
+  const keys = { "--rows": "rows", "--head": "head", "--runner": "runner", "--out": "out", "--cwd": "cwd", "--only": "only", "--exclude": "exclude" };
   for (let index = 0; index < argv.length; index += 2) {
     const key = keys[argv[index]];
     const value = argv[index + 1];
@@ -109,7 +114,8 @@ export function main(argv) {
   }
   // Each row's output goes to stderr so a CI log shows why a row failed.
   const log = (line, run) => process.stderr.write(`${run.stdout ?? ""}${run.stderr ?? ""}${line}\n`);
-  const out = runRows({ rows, head: options.head, cwd: options.cwd ?? process.cwd(), runner: options.runner ?? null, log });
+  const out = runRows({ rows, head: options.head, cwd: options.cwd ?? process.cwd(), runner: options.runner ?? null, log,
+    only: options.only?.split(","), exclude: options.exclude?.split(",") });
   writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
   return 0;
 }
