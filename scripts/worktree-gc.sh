@@ -527,7 +527,7 @@ archive_and_remove() {
   removed_detail="clean; represented by $base_ref or a SHA-qualified merged PR; $archive_detail"
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVED" "$removed_detail"
   if [[ "$nightly_notice" == 1 ]]; then
-    notice removed "$worktree_path" "$branch_display" "$head_sha" "$archive_detail"
+    notice queue-removed "$worktree_path" "$branch_display" "$head_sha" "$archive_detail"
   fi
 }
 
@@ -1408,6 +1408,7 @@ for repo in "${repos[@]}"; do
     trap 'printf "%s %s %s\n%s\n%s\n" "$found_unpushed" "$only_seen" "$budget_done" "${repo_root:-}" "$budget_stop" > "$repo_state"' EXIT
     process_repo "$repo"
     if [[ "$nightly_notice" == 1 ]]; then
+      # Even a repository with no linked worktrees can have undelivered archive details.
       notice_start=""
       if [[ "$cursor_repo" == "$repo_root" ]]; then notice_start="$cursor_path"; fi
       notice finish "$notice_start" "$budget_stop" "$only_worktree" <<< "$census_paths"
