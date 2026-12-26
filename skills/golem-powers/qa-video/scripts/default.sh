@@ -37,13 +37,18 @@ if [ "${1:-}" = "plan" ]; then
   python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"
 EOF
   fi
+  if [ "$MODE" = qa ]; then
+    budget="max(600, 24 x video minutes) s + 300 s synthesis"
+  else
+    budget="one deadline set before setup, max(600, 24 x video minutes) s total including synthesis. A parent deadline overrides it"
+  fi
   cat <<EOF
 ## /qa-video plan — mode=$MODE, gather-first
 Requesting seat (lead, or whoever got the request): do no media work. Dispatch ONE Opus judge child and wait:
   T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: {effort: "high", fastMode: false}}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
   Claude terminal seat: Agent with that model and brief. Never t3_thread_launch/create_threads for QA.
   Wait for the judge with ONE bounded wait that always returns: t3_thread_wait({threadId: <childThreadId>, timeoutMs:
-  <judge budget left>}); budget = max(600, 24 x video minutes) s + 300 s synthesis. On timeout report PARTIAL from the
+  <remaining milliseconds>}); budget = $budget. On timeout report PARTIAL from the
   judge's progress.txt and findings so far; a late judge result becomes a dated addendum.
 Judge (you, if you were dispatched) — run these scripts in your own shell, polling each logs/<step>.exit for 0:
 EOF
@@ -72,7 +77,8 @@ EOF
   Count frame reads/waves within the same deadline; decoded PTS must lie inside the window, else refine or
   mark NOT DETERMINED. No 30 s coverage, no scene sweep.
   (Rigorous/full/exhaustive or a silent video: workflows/gems.md § Visual-first exhaustive, same gatherers.)
-  bash "$SCRIPTS/run-step.sh" "$WORKDIR" $MODE -- python3 "$SCRIPTS/debrief.py" "$VIDEO" --workdir "$WORKDIR" --mode $MODE $MUST_READ
+  Set remaining_seconds to the time left until that same deadline immediately before extraction. Stop if expired.
+  bash "$SCRIPTS/run-step.sh" "$WORKDIR" $MODE -- python3 "$SCRIPTS/debrief.py" "$VIDEO" --workdir "$WORKDIR" --mode $MODE --budget-seconds "\${remaining_seconds:?}" $MUST_READ
   (exit STILLS_READY: read transcript.srt, plan.json and debrief.md; the moment-NN-start.jpg / moment-NN-midpoint.jpg stills go to gatherers)
 Before any reader dispatch: run python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" to admit the whole dense/index.tsv.
 For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> instead.

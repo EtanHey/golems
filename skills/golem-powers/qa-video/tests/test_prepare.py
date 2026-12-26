@@ -296,3 +296,17 @@ def test_judge_startup_command_uses_declared_mode(tmp_path, mode):
     assert f"--mode {mode}" in result.stdout and "dense-windows.sh" not in result.stdout
     assert not (tmp_path / ".qa-mode").exists()
     assert "workflows/gems.md" in intro
+
+
+@pytest.mark.parametrize("mode", ["review", "debrief", "qa"])
+def test_transcript_plan_shares_the_parent_deadline(tmp_path, mode):
+    plan = subprocess.run(["bash", SCRIPT.parent / "default.sh", "plan", "unused.mp4", tmp_path, mode],
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True)
+    assert plan.returncode == 0, plan.stderr
+    if mode == "qa":
+        assert "+ 300 s synthesis" in plan.stdout and "--budget-seconds" not in plan.stdout
+        return
+    assert "max(600, 24 x video minutes) s total including synthesis" in plan.stdout
+    assert "parent deadline overrides" in plan.stdout and "+ 300" not in plan.stdout
+    command = next(line for line in plan.stdout.splitlines() if "debrief.py" in line)
+    assert '--budget-seconds "${remaining_seconds:?}"' in command
