@@ -677,7 +677,7 @@ def verified_nested_admission():
 
 
 def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None,
-                record_required=False):
+                record_required=False, job=None):
     # AIDEV-NOTE: `record_required` (heavy-run): once a job has left a lane slot dead, only this run record lets
     # `--release-dead` free it, so the job does not start without one. The save that counts is the one with the
     # leader's group, made while the gate is still shut; the save before it may fail.
@@ -735,6 +735,7 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
     previous = {sig: signal.signal(sig, lambda sig, frame: pending.append(sig)) for sig in signals}
     previous_sigchld = None
     result, reason, ok = 70, "supervision-unavailable", False
+    peak, incomplete_memory = None, False
     try:
         owner, wrapper = proc.identity(os.getppid()), proc.identity(os.getpid())
         if owner is None or wrapper is None: raise proc.ProcIdentityUnavailable("owner unavailable")
@@ -781,6 +782,7 @@ os.read(control, 1)
         if keep is not None: keep(job_hold(tree, child, suite_id), final=False)  # Before the job itself may start.
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path and unsaved():
+            reason = "start-refused"
             os.write(gate_write, b"0")  # Anything but "1": the waiting leader exits 125 without starting the job.
             child.wait()
             settle(True)
@@ -794,7 +796,9 @@ os.read(control, 1)
         try:
             held = signal.sigpending().intersection(signals).difference(caller_mask)
             launch = not pending and not held
-            if launch: os.write(gate_write, b"1")
+            if launch:
+                os.write(gate_write, b"1")
+                if job is not None: job["start"] = time.time()
         finally: signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
         if launch and not nested:
             notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
@@ -813,6 +817,9 @@ os.read(control, 1)
                 except watchdog.ReadingFailed as error:
                     total, memory, failure = error.total, error.rows, error
                 next_memory = time.monotonic() + 2
+                if job is not None:
+                    incomplete_memory |= failure is not None
+                    peak = max(peak or 0, total)
                 if total > limit_gb * 1024**3:
                     if failure is not None: readings.failed(failure)  # The partial reading's failure is recorded too.
                     result = watchdog.log_limit(lane, total, memory, child.pid, log_file)
@@ -827,7 +834,10 @@ os.read(control, 1)
             except BlockingIOError: message = None
             status = int(message) if message else None
             if pending: result, reason = 128 + pending[0], "cancelled"; break
-            if status is not None: result, reason = status if status >= 0 else 128 - status, "child-exit"; break
+            if status is not None:
+                if job is not None and status < 0: job["signal"] = -status
+                result, reason = status if status >= 0 else 128 - status, "child-exit"
+                break
             if message == b"" or (limit_gb is None and child.poll() is not None):
                 raise proc.ProcIdentityUnavailable("suite leader exited without command status")
             if time.monotonic() >= deadline:
@@ -895,6 +905,11 @@ os.read(control, 1)
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
             for sig in signal.sigpending().intersection(signals).difference(mask):
                 pending.append(sig); signal.sigwait({sig})
+            if job is not None:
+                if pending and reason != "timeout":
+                    job["signal"], reason = pending[0], "cancelled"
+                job.update(reason="cleanup-failed" if reason == "child-exit" and not ok else reason,
+                           peak_bytes=None if incomplete_memory else peak)
             for sig, handler in previous.items(): signal.signal(sig, handler)
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
     return result if reason == "timeout" or not pending else 128 + pending[0]
@@ -912,6 +927,8 @@ def main(argv=None):
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
+    parser.add_argument("--records", action="store_true", help="summarize completed lane jobs")
+    parser.add_argument("--since", type=float, metavar="HOURS")
     parser.add_argument("--quiet-until", metavar="HH:MM|MINUTES", help="pause heavy-run starts on this Mac")
     parser.add_argument("--why", help="reason for --quiet-until")
     parser.add_argument("--quiet-end", action="store_true", help="resume heavy-run starts")
@@ -921,6 +938,18 @@ def main(argv=None):
     if args.max_wait_seconds is None:
         args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.records or args.since is not None:
+        if (not args.records or not args.lane_slots or command or args.quiet_end
+                or any(x is not None for x in (args.quiet_until, args.why, args.release_dead, args.ignore_pids))
+                or args.since is not None and not (0 < args.since < math.inf)):
+            parser.error("use heavy-run --records [--since HOURS] alone with positive hours")
+        import heavy_records
+        import heavy_watchdog
+        try:
+            heavy_records.report(Path.home() / f".{heavy_watchdog.lane_host()}-heavy.jsonl", args.since)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        return 0
     if args.quiet_end or args.quiet_until is not None or args.why is not None:
         if (not args.lane_slots or command or args.release_dead is not None or args.ignore_pids is not None
                 or args.quiet_end != (args.quiet_until is None) or args.quiet_end != (args.why is None)):
@@ -953,9 +982,12 @@ def main(argv=None):
         setattr(args, flag, value)
     if args.limit_gb is not None and (not math.isfinite(args.limit_gb) or args.limit_gb <= 0):
         parser.error("limit-gb must be finite and positive")
+    job = dict(lane=args.lane, slot=None, start=None, signal=None, peak_bytes=None,
+               reason="admission-failed") if args.lane_slots else None
     def run(slot=None, keep=None):
+        if job is not None: job["slot"] = slot
         return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
-                           record_required=args.lane_slots)
+                           record_required=args.lane_slots, job=job)
     if (os.environ.get("GOLEMS_HEAVY_PRE_PUSH") == "1"
             and sys.stdin is not None and not sys.stdin.isatty()):
         updates = [line.split() for line in sys.stdin.buffer]
@@ -989,7 +1021,7 @@ def main(argv=None):
         if args.limit_gb is None:
             notice("lane admission requires a memory watchdog")
             return 75
-        return heavy_lane.run(args.lane, command, args.poll_seconds, deadline, run, notice, plan)
+        return heavy_lane.run(args.lane, command, args.poll_seconds, deadline, run, notice, plan, job)
     try:
         with ExitStack() as lease:
             try:

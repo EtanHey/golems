@@ -589,6 +589,8 @@ class LaneSlot:
         self.pid_start = None
         self.host = watchdog.lane_host()
         self.log = Path.home() / f'.{self.host}-heavy.log'
+        self.queued_at = None
+        self.wait_expired = False
         self.quiet_warning = self.swap_sample = self.failed_since = None
         self.retry_at = 0
         self.failure = None
@@ -618,6 +620,7 @@ class LaneSlot:
         if self.plan:
             self.plan.holders = lambda: [slot_budget(path) for path in paths]
         with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan) as queue:
+            self.queued_at = time.time()
             self.pid_start = queue.pid_start
             if self.plan:
                 deadline = self.plan.joined(queue, deadline, f" lane-slots={self.host}")
@@ -679,6 +682,7 @@ class LaneSlot:
                     next_notice = now + 30
                 if now >= deadline:
                     context = self.plan.expiry(queue, reason) if self.plan else ''
+                    self.wait_expired = True
                     raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context}')
                 delay = min(poll, deadline-now)
                 if now < self.retry_at:
@@ -907,7 +911,7 @@ class LaneSlot:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def run(lane, command, poll, deadline, execute, notice, plan=None):
+def run(lane, command, poll, deadline, execute, notice, plan=None, job=None):
     slot, last, result, leaving = None, None, None, False
 
     def cancel(signum, frame):
@@ -947,4 +951,15 @@ def run(lane, command, poll, deadline, execute, notice, plan=None):
         signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         for sig, handler in previous.items(): signal.signal(sig, handler)
         signal.pthread_sigmask(signal.SIG_SETMASK, entry_mask)
-    return result if last is None else 128 + last
+    result = result if last is None else 128 + last
+    if job is not None and slot is not None and slot.queued_at is not None:
+        try:
+            import heavy_records
+            if slot.wait_expired: job['reason'] = 'wait-timeout'
+            if last is not None:
+                job.update(signal=last, reason='cancelled')
+            job.update(queued=slot.queued_at, end=time.time(), exit=None if job['signal'] else result)
+            heavy_records.submit(slot.log.with_suffix('.jsonl'), job)
+        except Exception:
+            notice('WARNING heavy record unavailable')
+    return result
