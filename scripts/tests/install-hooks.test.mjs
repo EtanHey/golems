@@ -68,6 +68,40 @@ test("MCP result warnings register PostToolUse and PostToolUseFailure, fail open
   }
 });
 
+test("misplaced commands leave foreign handlers and both declared events intact", () => {
+  const cmd = "/fixture/demo.py";
+  const managed = ["PreToolUse", "PostToolUse"].map(event => ({ event, match: cmd, cmd }));
+  const ours = { type: "command", command: cmd };
+  const foreign = { type: "command", command: "echo " + cmd };
+  const declared = [{ extra: "preserve", hooks: [ours] }];
+  const hooks = desiredHooks({ PreToolUse: declared, Stop: [{ matcher: "x", hooks: [ours, foreign] }] }, managed);
+  expect(hooks.Stop).toEqual([{ matcher: "x", hooks: [foreign] }]);
+  expect(hooks.PreToolUse).toEqual(declared);
+  expect(hooks.PostToolUse).toEqual([{ hooks: [ours] }]);
+  expect(desiredHooks(hooks, managed)).toEqual(hooks);
+});
+
+test("apply moves stale managed commands and status accepts two declared events", () => {
+  const fx = fixture();
+  const manifest = manifestFor();
+  const entries = manifest.hosts.mbp;
+  entries.push({ ...entries[0], id: "second", event: "PostToolUse" });
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  expect(run(fx, "--apply").status).toBe(0);
+  const settings = JSON.parse(readFileSync(fx.settingsPath));
+  const moved = settings.hooks.PreToolUse[0].hooks[0];
+  delete settings.hooks.PreToolUse;
+  settings.hooks.Stop = [{ hooks: [{ ...moved, command: moved.command + " --old" }, EXTERNAL] }];
+  writeFileSync(fx.settingsPath, JSON.stringify(settings, null, 2) + "\n");
+  expect(run(fx, "--apply").status).toBe(0);
+  const { hooks } = JSON.parse(readFileSync(fx.settingsPath));
+  expect(hooks.Stop).toEqual([{ hooks: [EXTERNAL] }]);
+  for (const event of ["PreToolUse", "PostToolUse"]) expect(hooks[event]).toEqual([{ matcher: "Bash", hooks: [moved] }]);
+  const status = run(fx, "--status");
+  expect(status.status, status.out).toBe(0);
+  expect(status.out).toContain("settings-drift=0");
+});
+
 function manifestFor() {
   return {
     hosts: {
