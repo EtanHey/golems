@@ -4578,9 +4578,9 @@ def work_copy_git(target):
     copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
     root = Path(os.fsdecode(top.stdout.removesuffix(b'\n')))
     copy_require(target.parent.is_relative_to(root), 'target is not inside the Git checkout at its parent')
-    listed = git(root, 'ls-files', '-z')
-    copy_require(listed.returncode == 0 and not listed.stderr, 'git ls-files failed')
-    copy_require(not tracked_under(listed.stdout, target.relative_to(root)), 'Git tracks the target or a file in it')
+    nearest, tracked = tracked_inside(target)
+    copy_require(nearest == root, 'Git repository root changed during the check')
+    copy_require(not tracked, 'Git tracks the target or a file in it')
     ignored = git(target.parent, 'check-ignore', '-q', '--', './' + target.name)
     copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
 
