@@ -557,6 +557,68 @@ def test_no_process_is_left_out_of_a_long_hold(monkeypatch, stranger):
     assert f'({len(pids)} in all)' in line and line.endswith(' --ignore-pids ' + ','.join(map(str, sorted(pids))))
 
 
+@pytest.mark.parametrize("manual", [False, True])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_long_command_hold_recovery(monkeypatch, tmp_path, manual, legacy):
+    import heavy_lane
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GOLEMS_HEAVY_WORKER", "worker")
+    monkeypatch.setattr(heavy_watchdog, "lane_host", lambda: "m1")
+    slot = heavy_lane.LaneSlot("lane", ["printf", "λ\\\n" * 1500], lambda _: None)
+    slot.pid_start = proc.start_token(os.getpid())
+    slot.plan = SimpleNamespace(run=120)
+    path = tmp_path / ".m1-heavy.lock"
+    assert slot.take(path)
+    slot.keep(dict(suite_id="c" * 32, processes=[dict(pid=321, birth=slot.pid_start)]))
+    slot.release()
+    file = path / "owner"
+    with file.open() as stream:
+        record = heavy_lane.read_owner(stream)
+    assert record["pid_start"] == slot.pid_start and record["token"] == slot.token
+    assert record["run_seconds"] == "120" and record["cmd"].startswith("printf")
+    if legacy:
+        file.write_text(file.read_text().replace("cmd=", "cmd=" + "x" * 5120))
+    else:
+        assert len(file.read_bytes()) <= 4096
+    states = {os.getpid(): "live", 321: "live"}
+    monkeypatch.setattr(heavy_queue, "process_identity_status", lambda pid, start: states[pid])
+    monkeypatch.setattr(heavy_queue, "related_processes", lambda held: {})
+
+    def release():
+        if manual:
+            return heavy_lane.release_dead(path.name, slot.notice) == 0
+        return slot.clear_held(path)
+
+    assert not release() and path.exists()
+    states[os.getpid()] = "gone"
+    assert "321 (live)" in heavy_lane.holder_status(path)
+    assert not release() and path.exists()
+    states[321] = "gone"
+    if legacy:
+        original = file.read_bytes()
+        for damaged in (original + b"extra=x\n", original.rstrip(), original + b"token=other\n",
+                        original.replace(b"run_seconds=", b"run_seconds=" + b"0" * 4096)):
+            file.write_bytes(damaged)
+            assert not release() and file.read_bytes() == damaged
+        file.write_bytes(original)
+    assert release() and not path.exists()
+
+
+def test_escaped_owner_size_reserves_identity():
+    import heavy_lane
+    import io
+
+    out = io.StringIO()
+    record = dict(lane="λ" * 800, worker="\n" * 1000, cmd="\\" * 1000, pid=42, token="a" * 32)
+    heavy_lane.write_owner(out, record)
+    assert len(out.getvalue().encode()) <= 4096
+    out.seek(0)
+    parsed = heavy_lane.read_owner(out)
+    assert parsed["token"] == record["token"] and parsed["pid"] == "42"
+
+
 def test_a_failed_write_leaves_the_old_hold(monkeypatch, tmp_path):
     first, path = dict(suite_id='1' * 32, leader=None, processes=[]), tmp_path / 'held'
     heavy_queue.write_held(None, path, first)
@@ -672,6 +734,7 @@ def test_a_heavy_run_job_does_not_start_without_its_run_record(tmp_path, nth):
         status, error = tool.finish(tool.start('from pathlib import Path; (Path.home()/"ran").touch()',
                                                prelude=record_unsaved(nth)))
         assert status == 75 and 'REFUSED START: the run record could not be saved: OSError(ENOSPC)' in error, error
+        assert 'SUITE START' not in error, error
         assert not (tmp_path / 'ran').exists() and not (tmp_path / '.m1-heavy.lock').exists()
         assert not list((tmp_path / '.local/state/golems/runs').glob('*.json'))
         status, waited = tool.finish(tool.start('pass', wait='5'))

@@ -160,13 +160,18 @@ def verify_fail_open() -> tuple[bool, str]:
 
 
 def verify_transcript_path_tail() -> tuple[bool, str]:
-    lines = [
-        {"type": "assistant", "message": {"role": "assistant", "model": "claude-opus-4-8", "content": []}},
-        {"type": "assistant", "message": {"role": "assistant", "model": "claude-fable-5", "content": []}},
-    ]
+    for order in (("alpha", "beta"), ("beta", "alpha")):
+        ok, detail = _verify_tail_order(order)
+        if not ok:
+            return False, detail
+    return True, "last assistant in both orders"
+
+
+def _verify_tail_order(order: tuple[str, str]) -> tuple[bool, str]:
     with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as tmp:
         path = Path(tmp.name)
-        for line in lines:
+        for model in order:
+            line = {"type": "assistant", "message": {"role": "assistant", "model": model, "content": []}}
             tmp.write(json.dumps(line) + "\n")
     try:
         proc = subprocess.run(
@@ -202,6 +207,8 @@ def verify_transcript_path_tail() -> tuple[bool, str]:
     reason = parsed.get("reason", "")
     if parsed.get("decision") != "block" or "MODELPIN_AGENT_UNPINNED" not in reason:
         return False, f"expected transcript_path block, got {parsed!r}"
+    if f"seat model {order[-1]} has no tool_input.model" not in reason or parsed.get("systemMessage"):
+        return False, f"expected the last assistant without a read advisory, got {parsed!r}"
     return True, "block"
 
 

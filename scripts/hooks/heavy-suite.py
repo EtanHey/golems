@@ -744,7 +744,6 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
                 directory.chmod(0o700)
             outer_record(prepare_directory)
             path = directory / (suite_id + ".json"); outer_record(save_run, path, record)
-            notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         if pending: raise InterruptedError()
         gate_read, gate_write = private_pipe()
         status_read, status_write = private_pipe()
@@ -790,7 +789,10 @@ os.read(control, 1)
         caller_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             held = signal.sigpending().intersection(signals).difference(caller_mask)
-            if not pending and not held: os.write(gate_write, b"1")
+            if not pending and not held:
+                os.write(gate_write, b"1")
+                if not nested:
+                    notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         finally: signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None

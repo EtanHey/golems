@@ -29,6 +29,9 @@ def _listing_id(command, api):
         return None
     i = starts[0]
     header = parts[i]
+    separate_do = parts[i + 1:i + 2] == [['do']]
+    if separate_do and i + 2 < len(parts):
+        parts[i + 1:i + 3] = [['do', *parts[i + 2]]]
     if (len(header) < 4 or header[2] != 'in' or i + 2 >= len(parts)
             or parts[i + 1][0] != 'do' or parts[i + 2] != ['done']):
         return None
@@ -36,8 +39,11 @@ def _listing_id(command, api):
     # shell words at a command boundary, not data inside another command.
     if any(before == '&&' and j != i for j, (_, before, _) in enumerate(segments)):
         return None
-    source = shell_parse._blank_quoted(command).replace('&&', ';').replace('\n', ';').split(';')
+    plain = shell_parse._blank_quoted(command).replace('&&', ';')
+    source = plain.replace('\n', ';').split(';')
     if i >= len(source) or source[i].split() != header:
+        return None
+    if separate_do and not re.match(r'[ \t]*do[ \t]*\n', re.split(r'[;\n]', plain, maxsplit=i + 1)[-1]):
         return None
     name = header[1]
     if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', name):
@@ -54,6 +60,8 @@ def _listing_id(command, api):
     # Only simple neighbours with no shell state effects. A preceding listing
     # cannot borrow the final value. Keep nested shell text out of this proof.
     body = parts[i + 1][1:]
+    if separate_do and not listing(body):
+        return None
     for j, words in enumerate(parts):
         if i <= j <= i + 2 or (j > i + 2 and listing(words)):
             continue
