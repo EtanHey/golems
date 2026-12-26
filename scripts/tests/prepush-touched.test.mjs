@@ -26,7 +26,7 @@ function fixture(t, paths, options = {}) {
   python-skill-tests:
     steps:
       - name: Pristine split baseline gate
-        run: python scripts/ci/pristine-harness.py check
+        run: python scripts/ci/pristine-harness.py check-and-verify
 `);
   writeFileSync(join(root, '.github/workflows/security.yml'), 'jobs: {}');
   if (options.skillBats) writeFileSync(join(root, 'skills/golem-powers/example/tests/example.bats'), '# test');
@@ -77,7 +77,7 @@ sys.exit(0)
     // The real node starts the runner; only its child commands use the shim.
     writeFileSync(join(root, 'bin', name), fake, { mode: 0o755 });
   }
-  const env = { ...process.env, PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
+  const env = { PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
     TMP_BLOCK_LEDGER: join(root, 'ledger.jsonl'), PYTHON_BIN: 'python', ...options };
   const result = spawnSync(process.execPath, [join(root, 'scripts/ci/prepush-touched.mjs'), ...(options.args ?? ['base..head'])],
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
@@ -272,10 +272,11 @@ test('real hook runs ratchet then touched suites without the full package comman
   }
 });
 
-test('pristine input changes also run the CI baseline command', t => {
+test('pristine input changes keep the local check when CI also verifies launchers', t => {
   const r = fixture(t, ['skills/golem-powers/_shared/shell_parse.py']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.log, /pristine-harness.py.*check/);
+  assert.match(r.log, /"scripts\/ci\/pristine-harness\.py","check"\]/);
+  assert.doesNotMatch(r.log, /check-and-verify/);
 });
 
 test('missing bats defers both skill and registered suites with one warning', t => {

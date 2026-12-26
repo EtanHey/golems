@@ -226,7 +226,9 @@ async function main() {
   if (pristine) {
     const baseline = workflow.jobs['python-skill-tests'].steps.find(s => s.name === 'Pristine split baseline gate');
     if (!baseline?.run) throw new Error('CI pristine baseline command missing');
-    suite([python, ...baseline.run.trim().split(/\s+/).slice(1)]);
+    // CI also checks launcher fingerprints. Keep the local baseline check portable.
+    const args = baseline.run.trim().split(/\s+/).slice(1);
+    suite([python, ...args.map(arg => arg === 'check-and-verify' ? 'check' : arg)]);
   }
 
   const inventory = [];
