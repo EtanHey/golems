@@ -126,7 +126,9 @@ def test_concurrent_writers_after_release(home):
         fcntl.flock(lock, fcntl.LOCK_EX)
         jobs = [launch(home, 'pass', '--lane', name) for name in ('left', 'right')]
         for job in jobs:
-            assert job.wait(timeout=30) == 0
+            # Writers inherit stderr. Check the exit with finish() after unlocking
+            # so a refusal includes its reason without blocking on a writer.
+            job.wait(timeout=30)
         assert not list(home.glob('.m4-heavy*.lock/owner'))
     for job in jobs:
         finish(job)
