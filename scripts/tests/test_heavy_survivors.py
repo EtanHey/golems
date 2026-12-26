@@ -795,7 +795,7 @@ def test_long_command_hold_recovery(monkeypatch, tmp_path, manual, legacy):
         assert len(file.read_bytes()) <= 4096
     states = {os.getpid(): "live", 321: "live"}
     monkeypatch.setattr(heavy_queue, "process_identity_status", lambda pid, start: states[pid])
-    monkeypatch.setattr(heavy_queue, "related_processes", lambda held: {})
+    monkeypatch.setattr(heavy_queue, "related_processes", lambda held, ignore=(): {})
 
     def release():
         if manual:
