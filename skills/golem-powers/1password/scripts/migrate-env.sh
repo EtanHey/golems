@@ -259,11 +259,10 @@ for line in "${lines[@]}"; do
         key="${BASH_REMATCH[1]}"
         value="${BASH_REMATCH[2]}"
 
-        # Remove quotes if present
-        value="${value#\"}"
-        value="${value%\"}"
-        value="${value#\'}"
-        value="${value%\'}"
+        # Strip only a matching outer pair.
+        case "$value" in
+            \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
+        esac
 
         total=$((total + 1))  # not ((total++)): from 0 that returns 1, and set -e exits
 

@@ -197,3 +197,15 @@ def test_colliding_titles_stop_before_any_write(world, options):
     assert "DB_URL" in result.stderr and "DATABASE_URL" in result.stderr
     assert template.read_text() == "previous\n"
     assert not any(call[0] == "item" for call in op_calls(env))
+
+
+@pytest.mark.parametrize(("literal", "expected"), [
+    ('''"'word'"''', "'word'"), ("'inside'", "inside"), ("end'", "end'"),
+    ('"start', '"start'), ('"', '"'), ("''", ""),
+])
+def test_only_one_matching_pair_is_removed(world, literal, expected):
+    tmp, env = world
+    (tmp / "settings").write_text(f"FIELD={literal}\n")
+    result = run(["bash", str(SCRIPT), "settings"], tmp, env)
+    assert result.returncode == 0
+    assert [call[-1] for call in op_calls(env) if call[:2] == ["item", "create"]] == [f"password={expected}"]
