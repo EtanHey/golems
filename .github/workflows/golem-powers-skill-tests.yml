@@ -639,11 +639,7 @@ jobs:
 
       - name: Pristine split baseline gate
         if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py check
-
-      - name: Verify immutable Python and launcher goldens
-        if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py verify-goldens
+        run: python scripts/ci/pristine-harness.py check-and-verify
 
       # Last step: this row's own output, set only when every step before it passed.
       - name: Row done

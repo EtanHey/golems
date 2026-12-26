@@ -163,8 +163,7 @@
       "python scripts/ci/check-split-comments.py",
       "node scripts/ci/check-telegram-retirement.mjs",
       "python -m pytest scripts/tests/test_pristine_deltas.py scripts/tests/test_pristine_tmpblock_api.py -q",
-      "python scripts/ci/pristine-harness.py check",
-      "python scripts/ci/pristine-harness.py verify-goldens"
+      "python scripts/ci/pristine-harness.py check-and-verify"
     ],
     "python-skill-tests-green": [
       "python3 scripts/ci/parts-green.py python-skill-tests=skills_1,skills_2,skills_3,pristine mutant-inputs mutants=shard_1,shard_2,shard_3,shard_4 --not-needed mutants:mutant-inputs"
