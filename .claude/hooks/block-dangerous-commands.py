@@ -50,7 +50,7 @@ AUTONOMOUS = os.environ.get("AUTONOMOUS") == "1"
 _branch_cache = {"branch": None, "checked": 0, "cwd": None}
 
 def _current_branch(cwd=None):
-    """An empty branch means detached HEAD. A failed lookup returns None."""
+    """An empty branch means detached HEAD. Propagate timeouts for retry advice."""
     import time
     now = time.time()
     cwd = cwd if cwd is not None else os.getcwd()
@@ -67,14 +67,24 @@ def _current_branch(cwd=None):
         _branch_cache["cwd"] = cwd
         _branch_cache["checked"] = now
         return branch
+    except subprocess.TimeoutExpired:
+        raise
     except Exception:
         return None
 
 
 def _on_protected_branch(cwd=None, *, push=None):
-    branch = _current_branch(cwd)
-    if branch == "" and push is not None:
-        return not _explicit_feature_push(push, cwd)
+    import subprocess
+    try:
+        branch = _current_branch(cwd)
+        if branch == "" and push is not None:
+            return not _explicit_feature_push(push.strip(), cwd)
+    except subprocess.TimeoutExpired:
+        if push is None:
+            return True
+        if _verified_branch_cleanup(push, cwd):
+            return False
+        block("Push blocked because the branch check timed out. Retry the push.", "bdc.push-protected")
     return branch in (None, "main", "master", "")
 
 # Directories where Kilo is blocked (matches any path component)
@@ -192,7 +202,7 @@ def _explicit_feature_push(command, cwd):
             ["git", "check-ref-format", "--branch", branch],
             capture_output=True, timeout=5, cwd=cwd,
         ).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return False
 
 
@@ -234,7 +244,7 @@ def check_bash(command, cwd=None):
     stripped = command.strip()
 
     # 1. A detached checkout needs an explicit feature destination.
-    if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd, push=stripped):
+    if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd, push=command):
         if _verified_branch_cleanup(command, cwd): return
         if not _push_names_branch(stripped):
             # No refspec: git picks the target, which can be the default branch.
