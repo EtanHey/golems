@@ -394,7 +394,7 @@ load lib/worktree-gc-fixtures
   run "$WORKTREE_GC" --repo "$requested_worktree"
 
   [ "$status" -eq 2 ]
-  [ -d "$requested_worktree" ] && [ -d "$reported_worktree" ]
+  [ -d "$requested_worktree" ] && [ -d "$reported_worktree" ] || return 1
   [[ "$output" != *" · "* ]] || false
 }
 
