@@ -37,16 +37,15 @@ function measure(cwd, head, base, pr) {
   const blockingRows = evaluation => evaluation.rows.filter(r => r.id !== 'live-tier-freshness' && !['PASS', 'WARN'].includes(r.status));
   try {
     Object.assign(process.env, { RATCHET_PR_BASE: base, RATCHET_PR_HEAD: head });
-    const ciRows = measured.rows.filter(r => r.runner === 'ci');
     const firstRuns = new Map();
-    let index = 0;
     const log = (line, r) => {
       console.log(line); if (r.status !== 0) process.stderr.write(`${r.stdout ?? ''}${r.stderr ?? ''}`);
     };
     // One interpreter for the first run and its retry: a retry subset must not resolve differently.
     const python = pythonFor(measured, 'ci');
-    results = runRows({ rows: measured, head, cwd, runner: 'ci', python, log: (line, r) => {
-      firstRuns.set(ciRows[index++].id, r); log(line, r);
+    results = runRows({ rows: measured, head, cwd, runner: 'ci', python, log: (line, r, id) => {
+      // Keep the last sample of the first attempt, including a failed sample.
+      firstRuns.set(id, r); log(line, r);
     } });
     evaluation = assess(results);
     // A row that could not start for want of a tool would not start on a retry either.

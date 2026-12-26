@@ -349,6 +349,15 @@ if [ -n "\${TOUCHED_FAIL:-}" ]; then echo "touched-reason" >&2; exit "$TOUCHED_F
 // After "CI ratchet failed before push" come only the causes, then the log path.
 const causes = r => r.lines.slice(r.lines.lastIndexOf('ratchet: CI ratchet failed before push') + 1, -1);
 
+test('repeated performance samples render one row on push', () => repo(({ scenario, row }) => {
+  const r = scenario({ behind: false, branch: list => [...list, row('sample', {
+    metric: 'latency_p50_ms', kind: 'perf', direction: 'max', ceiling: 10, repeats: 2, command: 'echo 4',
+  })] });
+  expect(r.status).toBe(0);
+  expect(r.stdout.match(/ratchet row sample: exit 0/g)).toHaveLength(2);
+  expect(r.stdout).toContain('| `sample` latency_p50_ms | perf |');
+}));
+
 test('a branch behind master is not refused for the rows master added since', () => repo(({ scenario }) => {
   const r = scenario();
   expect(r.status).toBe(0);

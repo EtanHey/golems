@@ -24,7 +24,7 @@ function runCommand(row, cwd, log, env) {
     cwd, env, encoding: "utf8", timeout: (row.timeout_s ?? DEFAULT_TIMEOUT_S) * 1000, maxBuffer: 256 * 1024 * 1024,
   });
   const code = run.status ?? (run.signal ? `killed by ${run.signal}` : "spawn error");
-  log(`ratchet row ${row.id}: exit ${code} in ${((Date.now() - started) / 1000).toFixed(1)}s`, run);
+  log(`ratchet row ${row.id}: exit ${code} in ${((Date.now() - started) / 1000).toFixed(1)}s`, run, row.id);
   return { run, code };
 }
 
@@ -65,8 +65,7 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
   for (const row of selected) {
     if (isPythonRow(row) && !resolved.python) {
       results[row.id] = { cannot_run: resolved.cannot_run, detail: resolved.detail };
-      // One log line per row, like a run: pre-push pairs log lines with rows in order.
-      log(`ratchet row ${row.id}: ${CANNOT_RUN} ${resolved.cannot_run}: ${resolved.detail}`, { status: null, stdout: "", stderr: "" });
+      log(`ratchet row ${row.id}: ${CANNOT_RUN} ${resolved.cannot_run}: ${resolved.detail}`, { status: null, stdout: "", stderr: "" }, row.id);
       continue;
     }
     if (row.kind === "perf") {
