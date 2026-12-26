@@ -67,7 +67,7 @@ test('longest units meet at a barrier, output stays whole and exclusive work run
   assert.match(r.stdout.trim(), new RegExp('checks: units=' + units.length + ' lanes=' + lanes + ' sum=[0-9]+s elapsed=[0-9]+s$'));
 });
 
-test('quiet units overlap in pairs between the pool and exclusive work', () => {
+test('quiet units join the last pool unit then overlap in pairs before exclusive work', () => {
   const meet = `
     cd "$DIR" || exit 1
     touch "$0"
@@ -79,7 +79,8 @@ test('quiet units overlap in pairs between the pool and exclusive work', () => {
     { ...unit('short', 'true'), quiet, seconds: 3 },
     { ...unit('second', meet), quiet, seconds: 4 },
     { ...unit('first', meet), quiet, seconds: 5 },
-    unit('pool', 'true'),
+    unit('tail', 'until test -f "$DIR/first"; do sleep 0.05; done'),
+    ...['a', 'b', 'c', 'queued'].map(name => unit(name, 'true')),
   ], [], `
     import os from 'node:os';
     import cp from 'node:child_process';
@@ -100,10 +101,19 @@ test('quiet units overlap in pairs between the pool and exclusive work', () => {
   `);
   assert.equal(r.status, 0, r.stderr);
   const events = readFileSync(join(r.dir, 'events'), 'utf8').trim().split(' ');
-  assert.deepEqual(events.slice(0, 4), ['+pool', '-pool', '+first', '+second']);
+  const starts = events.filter(event => event.startsWith('+'));
+  assert.deepEqual(starts, ['+tail', '+a', '+b', '+c', '+queued', '+first', '+second', '+short', '+exclusive']);
+  const active = new Set();
+  for (const event of events) {
+    const name = event.slice(1);
+    if (event === '+first') assert.deepEqual([...active], ['tail']);
+    if (event === '+second') assert.deepEqual([...active], ['first']);
+    if (event[0] === '+') active.add(name);
+    else assert.ok(active.delete(name));
+    if (['first', 'second', 'short'].some(n => active.has(n))) assert.ok(active.size <= 2);
+  }
   assert.deepEqual(events.slice(-2), ['+exclusive', '-exclusive']);
-  assert.ok(events.indexOf('+short') > 4);
-  assert.equal(events.length, 10);
+  assert.equal(active.size, 0);
 });
 
 test('all failures reach the summary including a hanging process group', () => {
