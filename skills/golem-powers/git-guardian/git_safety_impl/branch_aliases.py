@@ -145,14 +145,51 @@ def literal_listing_patterns(api):
     if command is None:
         return False
     active = api["_shell_text_with_comments_blanked"](shell_parse.shell_text_without_heredoc_bodies(command))
-    if any(char in shell_parse._blank_quoted(active) for char in '*?['):
-        return False
+    globbed = any(char in shell_parse._blank_quoted(active) for char in '*?[')
     # Alias definition quotes protect definition text, not its later execution.
     tokens, positions, segments, _scopes = shell_parse._parse_bash(active)
     if not _may_define_alias(tokens, positions, segments, _python_programs(active, tokens)):
-        return True  # `x=[1]` in inline Python is data, not a definition
-    return not any('=' in token and any(char in shell_parse._blank_quoted(token.split('=', 1)[1])
-                                       for char in '*?[') for token in tokens)
+        # `x=[1]` in inline Python is data, not a definition
+        return not globbed or _globs_miss_git(active)
+    return not globbed and not any(
+        '=' in token and any(char in shell_parse._blank_quoted(token.split('=', 1)[1])
+                             for char in '*?[') for token in tokens)
+
+
+# One command of a line: an escape, or a redirection such as `2>&1`, `&>f` and `>|`, does not end it.
+_ONE_COMMAND = re.compile(r'(?:\\[\s\S]|&?[<>]+[&|]*|[^;|&\n])+')
+# Commands that only read or print their words, and the git subcommands that do.
+_READS_WORDS = frozenset(('grep', 'egrep', 'fgrep', 'rg', 'ls', 'cat', 'head', 'tail', 'wc', 'echo'))
+_GIT_READS_WORDS = frozenset(('log', 'show', 'diff', 'status', 'grep', 'ls-files'))
+
+
+def _globs_miss_git(active):
+    """Does every unquoted glob belong to a command that cannot be the listing?
+
+    A glob adds words only to its own command. Anything this split cannot follow
+    (parentheses, a function, git run by another command such as xargs) says no.
+    """
+    blank = shell_parse._blank_quoted(active)
+    if re.search(r'\(\s*\)|\bfunction\b', blank):
+        return False
+    for match in _ONE_COMMAND.finditer(blank):
+        words = shell_parse._shell_tokens(active[match.start():match.end()])
+        while words and words[0] in _STARTS_COMMAND:
+            words = words[1:]
+        if not words:
+            continue
+        globbed = any(char in match.group() for char in '*?[')
+        if globbed and re.search(r'[()`]', match.group()):
+            return False
+        if words[0] in _READS_WORDS or words[0] == 'git' and words[1:2] and words[1] in _GIT_READS_WORDS:
+            continue
+        runs_git = any(os.path.basename(part).lower() == 'git' or part.lower().startswith('git-')
+                       for word in words for part in word.split())
+        if runs_git and words[0] != 'git':
+            return False  # its words may come from a glob in another command
+        if globbed and (runs_git or any(re.search(r'[$`{]', word) for word in words)):
+            return False
+    return True
 
 
 # Commands that run other words as shell text, or run a builtin under another word.
@@ -195,7 +232,9 @@ def _may_define_alias(tokens, positions, segments, programs=frozenset()):
             return True
         if index not in programs:
             name, equals, _value = token.partition('=')
-            if equals and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*\+?', name):
+            # `--include=*.py` is an option of its command, not a name it assigns.
+            option = segments[index] not in assigning and re.fullmatch(r'--[A-Za-z][A-Za-z-]*', name)
+            if equals and not option and not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*\+?', name):
                 return True
             if segments[index] in assigning and re.search(r'[$`]', token):
                 return True

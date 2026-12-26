@@ -41,6 +41,7 @@ Call the CI tools from `scripts/ci/` and the sync tools from `scripts/sync/`.
 
 ## Other top-level files
 
+- `run-package-tests.sh`: what `bun run test` runs. On a Mac it takes a heavy slot first (`scripts/hooks/heavy-suite.md`), also with extra arguments; inside a push it reuses the push's slot. Linux, or a Mac without the helper or `python3`, runs the suite directly.
 - Security and repo guards: `guard-no-docslocal.sh`, `google-drive-oauth-guard.mjs` (+ `install-…`), `materialize-deep-security-plan.sh`
 - Document generators live with their skills: `skills/branded-doc/scripts/` and `skills/explanatory-doc/scripts/`.
 - Daily health check: `git-fetch-bloat-check [--json] [repo ...]` scans direct children of `~/Gits` by default. Read-only. Wildcard warnings exit 0, bloat exits 1, scan errors alone exit 2.

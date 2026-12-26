@@ -130,7 +130,14 @@ class CollisionTests(unittest.TestCase):
 
 
 class AdvisoryPreflightTests(unittest.TestCase):
-    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo'):
+    def setUp(self):
+        import tempfile
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)  # main() writes its receipt under HOME: never the real one
+
+    def gate(self, extra=(), ruling=None, threads=(), required='success', repo='owner/repo',
+             policy=([('suite', None)], True), rows=None, classic=None, read_checks=None):
         from contextlib import redirect_stderr, redirect_stdout
         from io import StringIO
         from unittest.mock import patch
@@ -144,6 +151,13 @@ class AdvisoryPreflightTests(unittest.TestCase):
         def gh_json(argv, **kwargs):
             if argv[:2] == ['api', 'graphql']:
                 return next(pages)
+            if argv[0] == 'api' and argv[1].endswith('/protection'):
+                self.assertEqual(argv[1], f'repos/{repo}/branches/master/protection')
+                self.assertIs(kwargs.get('unprotected_ok'), True)
+                if classic == 'unreadable':
+                    raise ns['watch']['GhCommandError']('protection unavailable')
+                # None is the reader's answer for an unprotected branch (HTTP 404).
+                return dict(required_status_checks=classic)
             self.assertEqual(argv[:2], ['pr', 'view'])
             return pr
 
@@ -151,10 +165,20 @@ class AdvisoryPreflightTests(unittest.TestCase):
         argv = ['merge-preflight', repo, '1', '--head', head]
         if ruling is not None:
             argv.extend(['--advisory-ruling', ruling])
+        def read_policy(*a):
+            if policy == 'unreadable':
+                raise ns['watch']['GhCommandError']('policy unavailable')
+            return policy
+
+        checks = [self.check('suite', required), *extra] if rows is None else rows
+        # The golems-only hook and review gates need live data; stub them so only check rules decide.
+        golems = {name: lambda *a: True for name in ('codex_hooks_gate', 'review_head_gate')
+                  } if repo.lower() == 'etanhey/golems' else {}
         with patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
-                'read_required_policy': lambda *a: ([('suite', None)], True),
-                'read_checks': lambda *a: [self.check('suite', required), *extra]}), \
-                patch('sys.argv', argv), redirect_stdout(out), redirect_stderr(err):
+                'read_required_policy': read_policy, 'read_checks': read_checks or (lambda *a: checks)}), \
+                patch.dict(ns['main'].__globals__, golems), \
+                patch('sys.argv', argv), patch.dict(os.environ, {'HOME': str(self.home)}), \
+                redirect_stdout(out), redirect_stderr(err):
             try:
                 rc = ns['main']()
             except SystemExit as error:
@@ -184,10 +208,141 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(lines[-1], 'READY-WITH-NOTE Example Analyzer (ruling: ruling-X)')
         self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
 
-    def test_advisory_red_without_ruling_is_not_ready(self):
-        rc, lines, err = self.gate([self.ADVISORY])
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), err)
-        self.assertTrue(any('--advisory-ruling' in line for line in lines), lines)
+    def test_advisory_red_without_ruling_is_ready_with_note(self):
+        for check, name in [(self.ADVISORY, 'Example Analyzer'), (self.LEGACY_ADVISORY, 'DeepSource: Python')]:
+            with self.subTest(name=name):
+                rc, lines, err = self.gate([check], threads=[self.page((True, 'User', 'other'))])
+                self.assertEqual((rc, lines[-1]), (0, f'READY-WITH-NOTE {name}'), (lines, err))
+                self.assertIn(f'NOTE non-required red: {name}', lines)
+                self.assertNotIn('ADMIN-ELIGIBLE: BEHIND only', lines)
+
+    def test_advisory_red_without_ruling_unresolved_thread_blocks(self):
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page((False, 'User', 'reviewer'))])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK advisory checks: unresolved review thread by reviewer', lines)
+
+    def test_no_required_checks_red_blocks(self):
+        for ruling in (None, 'ruling-X'):
+            with self.subTest(ruling=ruling):
+                rc, lines, err = self.gate(ruling=ruling, threads=[self.page()], policy=([], True),
+                                           rows=[self.check('suite', 'success'), self.ADVISORY])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertIn('NOT-OK no required checks configured, red checks block', lines)
+        rc, lines, err = self.gate(threads=[self.page()], policy=([], True),
+                                   rows=[self.check('suite', 'success'), self.check('CodeQL')])
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK no required checks configured, red checks block', lines)
+        self.assertIn('NOT-OK security CodeQL: FAILURE', lines)
+        rc, lines, err = self.gate(policy=([], True), rows=[self.check('suite', 'success')])
+        self.assertEqual(rc, 0, (lines, err))
+
+    def test_security_red_blocks_without_ruling(self):
+        builtin = [dict(self.check(name, 'success'), workflowName=workflow) for workflow, name in [
+            ('CodeQL', 'Analyze (javascript-typescript)'), ('CodeQL', 'Analyze (python)'),
+            ('Security Checks', 'Bun Dependency Audit'), ('Security Checks', 'Secret Scanning')]]
+        rc, lines, err = self.gate([*builtin, self.ADVISORY], threads=[self.page()], repo='EtanHey/golems')
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
+        for name in ['Analyze (python)', 'Bun Dependency Audit', 'Secret Scanning']:
+            rows = [dict(row, conclusion='failure') if row['name'] == name else row for row in builtin]
+            with self.subTest(name=name):
+                rc, lines, err = self.gate([*rows, self.ADVISORY], threads=[self.page()], repo='EtanHey/golems')
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertIn(f'NOT-OK security {name}: FAILURE', lines)
+        for check in [self.check('Code Scanning', app={'id': 7}), self.check('Scan', app={'slug': 'snyk'}),
+                      self.check('Dependency Review', 'skipped'), self.check('CodeQL', None, status='queued')]:
+            with self.subTest(check=check):
+                rc, lines, err = self.gate([check, self.ADVISORY], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any(line.startswith(f'NOT-OK security {check["name"]}') for line in lines), lines)
+
+    def test_missing_golems_security_job_blocks_without_ruling(self):
+        rows = [dict(self.check(name, 'success'), workflowName=workflow) for workflow, name in [
+            ('CodeQL', 'Analyze (javascript-typescript)'), ('CodeQL', 'Analyze (python)'),
+            ('Security Checks', 'Bun Dependency Audit')]]
+        rc, lines, err = self.gate([*rows, self.ADVISORY], threads=[self.page()], repo='EtanHey/golems')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK security Secret Scanning: MISSING', lines)
+
+    def test_required_gap_blocks_with_or_without_optional_red(self):
+        suite = self.check('suite', 'success', app={'id': 8})
+        cases = [('red', None, [self.check('suite', 'failure')]),
+                 ('pending', None, [self.check('suite', None, status='in_progress')]),
+                 ('missing', None, [self.check('other', 'success')]),
+                 ('wrong app', 7, [suite])]
+        for label, app, rows in cases:
+            for extra in ([], [self.ADVISORY]):
+                with self.subTest(label=label, optional_red=bool(extra)):
+                    rc, lines, err = self.gate(threads=[self.page()], policy=([('suite', app)], True),
+                                               rows=[*rows, *extra])
+                    self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                    self.assertTrue(any(line.startswith('NOT-OK suite') for line in lines), lines)
+
+    def test_unreadable_policy_fails_closed(self):
+        for extra in ([], [self.ADVISORY]):
+            with self.subTest(optional_red=bool(extra)):
+                rc, lines, err = self.gate(extra, threads=[self.page()], policy='unreadable')
+                self.assertEqual(rc, 2, (lines, err))
+                self.assertIn('NOT READY', err)
+                self.assertFalse(any(line.startswith(('READY', 'MERGE-READY')) for line in lines), lines)
+
+    def test_optional_red_cannot_hide_a_second_required_source(self):
+        # Every source of a required name counts; only its own latest run decides it.
+        green = dict(id=5, name='suite', status='completed', conclusion='success', app={'id': 7})
+        for label, rows in [
+            ('status pending', [green, dict(id=1, context='suite', state='pending')]),
+            ('status rerun red', [green, dict(id=1, context='suite', state='success'),
+                                  dict(id=2, context='suite', state='failure')]),
+            ('other app rerun red', [green, dict(green, id=3, app={'id': 8}),
+                                     dict(green, id=4, app={'id': 8}, conclusion='failure')]),
+            ('other app rerun queued', [green, dict(green, id=3, app={'id': 8}),
+                                        dict(green, id=6, app={'id': 8}, status='queued', conclusion=None)]),
+        ]:
+            with self.subTest(label=label):
+                rc, lines, err = self.gate(threads=[self.page()], rows=[*rows, self.ADVISORY])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any(line.startswith('NOT-OK suite') for line in lines), lines)
+
+    def test_scanner_names_and_apps_block_and_plain_red_gets_note(self):
+        cases = [self.check('SAST', app={'slug': 'checkmarx', 'name': 'Checkmarx One'}),
+                 dict(self.check('npm audit'), workflowName='ci'),
+                 # A plain CI workflow run by GitHub Actions: only the check's own name can give it away.
+                 *[dict(self.check(name, app={'slug': 'github-actions', 'name': 'GitHub Actions'}), workflowName='CI')
+                   for name in ('OWASP Dependency-Check', 'Dependency-Check', 'Checkov', 'govulncheck', 'tfsec',
+                                'gosec', 'KICS', 'Terrascan', 'Brakeman', 'zizmor', 'njsscan', 'Nuclei', 'Prowler',
+                                'ClamAV', 'ZAP baseline', 'OpenSSF Scorecard', 'cargo-deny')],
+                 *[self.check(f'{word} lane') for word in
+                   ('SAST', 'DAST', 'SCA', 'secret', 'secrets', 'vulnerabilities', 'security', 'audit', 'CVE')],
+                 *[self.check('lint', app={'slug': vendor}) for vendor in
+                   ('sonarcloud', 'semgrep', 'gitguardian', 'osv-scanner', 'bandit', 'socket-security',
+                    'aikido', 'veracode', 'trufflehog', 'snyk')]]
+        for check in cases:
+            with self.subTest(check=check):
+                rc, lines, err = self.gate([check], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertIn(f'NOT-OK security {check["name"]}: FAILURE', lines)
+        for result in ('failure', 'cancelled', 'timed_out'):
+            with self.subTest(result=result):
+                rc, lines, err = self.gate([self.check('docs preview', result)], threads=[self.page()])
+                self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE docs preview'), (lines, err))
+
+    def test_classic_protection_requirements_still_block(self):
+        policy = ([('suite', None)], True)
+        for label, rows in [('red', [self.check('classic', 'failure')]),
+                            ('pending', [self.check('classic', None, status='queued')]),
+                            ('missing', [])]:
+            with self.subTest(label=label):
+                rc, lines, err = self.gate([*rows, self.ADVISORY], threads=[self.page()], policy=policy,
+                                           classic=dict(contexts=['classic'], checks=[]))
+                self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+                self.assertTrue(any(line.startswith('NOT-OK classic app=None') for line in lines), lines)
+        rc, lines, err = self.gate([self.check('classic', 'success'), self.ADVISORY], threads=[self.page()],
+                                   policy=policy, classic=dict(contexts=['classic'], checks=[]))
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()], classic='unreadable')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK classic branch protection unreadable, red checks block', lines)
+        rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()], classic=None)
+        self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
 
     def test_advisory_bot_unresolved_thread_on_later_page_blocks(self):
         pages = [self.page(cursor='page-2'), self.page((False, 'Bot', 'example-analyzer'))]
@@ -255,6 +410,137 @@ class AdvisoryPreflightTests(unittest.TestCase):
         self.assertEqual(rc, 0, (lines, err))
         self.assertEqual(lines[-1],
                          'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+
+    # ---- the receipt file merge-gate --static reads --------------------------------
+
+    def receipt_file(self, repo='owner/repo'):
+        return self.home / '.golems' / 'preflight-receipts' / f'{repo.lower().replace("/", "+")}+1.json'
+
+    def receipt(self, repo='owner/repo'):
+        import json
+        return json.loads(self.receipt_file(repo).read_text())
+
+    def test_receipt_records_a_green_run(self):
+        import stat
+        import time
+        rc, lines, err = self.gate(repo='Owner/Repo')
+        self.assertEqual((rc, err), (0, ''), lines)
+        receipt = self.receipt('Owner/Repo')
+        self.assertLess(abs(receipt.pop('time') - time.time()), 30)
+        self.assertRegex(receipt.pop('run'), r'^[0-9a-f]{32}$')
+        self.assertEqual(receipt, dict(repo='owner/repo', pr=1, head='a' * 40, base='master', base_commit=None,
+                                       verdict='MERGE-READY', script=os.path.realpath(ROOT / 'scripts/merge-preflight')))
+        self.assertEqual(stat.S_IMODE(self.receipt_file().stat().st_mode), 0o600)
+        self.assertEqual(sorted(p.name for p in self.receipt_file().parent.iterdir()),
+                         ['owner+repo+1.json', 'owner+repo+1.lock'])  # no temporary file left behind
+
+    def test_receipt_records_ready_with_note(self):
+        rc, lines, err = self.gate([self.ADVISORY], 'ruling-X', [self.page()])
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(self.receipt()['verdict'], 'READY-WITH-NOTE')
+
+    def test_a_later_red_run_or_error_replaces_the_green(self):
+        self.gate()
+        self.assertEqual(self.receipt()['verdict'], 'MERGE-READY')
+        rc, lines, _ = self.gate(required='failure')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'))
+        self.assertEqual(self.receipt()['verdict'], 'NOT READY')
+        self.gate()
+        rc, _, err = self.gate([self.ADVISORY], 'ruling-X', [{'errors': [{'message': 'unavailable'}]}])
+        self.assertEqual(rc, 2, err)
+        self.assertEqual(self.receipt()['verdict'], 'NOT READY')
+
+    def test_a_killed_run_leaves_running_not_green(self):
+        self.gate()
+        green = self.receipt()
+
+        def killed(*a):
+            raise KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.gate(read_checks=killed)
+        self.assertEqual(self.receipt()['verdict'], 'RUNNING')
+        self.assertNotEqual(self.receipt()['run'], green['run'])
+
+    def test_an_unwritable_receipt_never_changes_the_verdict(self):
+        (self.home / '.golems').mkdir()
+        (self.home / '.golems' / 'preflight-receipts').write_text('a file where the folder goes')
+        rc, lines, err = self.gate()
+        self.assertEqual((rc, lines[-1]), (0, 'MERGE-READY (CI and UI gates passed; routed review and authority '
+                                               'still required)'))
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertIn('could not save a receipt', err)
+        rc, lines, err = self.gate(required='failure')
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'))
+        self.assertIn('could not save a receipt', err)
+
+    def test_an_old_green_that_cannot_be_replaced_is_said(self):
+        self.receipt_file().mkdir(parents=True)  # replace cannot touch it
+        rc, lines, err = self.gate()
+        self.assertEqual(rc, 0, (lines, err))
+        self.assertEqual(len(err.splitlines()), 1, err)
+        self.assertIn('an older green receipt there, if any, still counts', err)
+
+    def receipts(self):
+        """merge-preflight's receipt functions, with HOME pointing at this test's folder."""
+        from unittest.mock import patch
+        with patch.dict(os.environ, {'HOME': str(self.home)}):
+            ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+            path = ns['receipt_path']('owner/repo', 1)
+        return ns, path
+
+    def test_an_older_run_never_overwrites_a_newer_one(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        ns, path = self.receipts()
+        claim, publish = ns['claim_receipt'], ns['publish_receipt']
+        for first, second in (('MERGE-READY', 'NOT READY'), ('NOT READY', 'MERGE-READY')):
+            with self.subTest(older=first, newer=second):
+                self.assertTrue(claim(path, dict(run='a', verdict='RUNNING')))
+                self.assertTrue(claim(path, dict(run='b', verdict='RUNNING')))  # b started last: b owns it
+                publish(path, 'b', dict(run='b', verdict=second))
+                err = StringIO()
+                with redirect_stderr(err):
+                    publish(path, 'a', dict(run='a', verdict=first))
+                self.assertEqual(self.receipt(), dict(run='b', verdict=second))
+                self.assertIn(f'a later preflight run for this PR owns {path}, so this run\'s verdict ({first}) '
+                              'was not saved there', err.getvalue())
+        # b killed after its start: a finishes later and still saves nothing.
+        claim(path, dict(run='a', verdict='RUNNING'))
+        claim(path, dict(run='b', verdict='RUNNING'))
+        with redirect_stderr(StringIO()):
+            publish(path, 'a', dict(run='a', verdict='MERGE-READY'))
+        self.assertEqual(self.receipt(), dict(run='b', verdict='RUNNING'))
+
+    def test_a_failed_publish_is_said_and_never_raises(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        ns, path = self.receipts()
+        ns['claim_receipt'](path, dict(run='a', verdict='RUNNING'))
+        path.parent.chmod(0o500)  # the folder can no longer take the new file
+        self.addCleanup(path.parent.chmod, 0o700)
+        err = StringIO()
+        with redirect_stderr(err):
+            ns['publish_receipt'](path, 'a', dict(run='a', verdict='MERGE-READY'))
+        self.assertIn('could not save the receipt', err.getvalue())
+        self.assertIn('it still says RUNNING', err.getvalue())
+        self.assertEqual(self.receipt()['verdict'], 'RUNNING')
+
+    def test_publishing_waits_for_the_receipt_lock(self):
+        import fcntl
+        import threading
+        ns, path = self.receipts()
+        ns['claim_receipt'](path, dict(run='a', verdict='RUNNING'))
+        lock = os.open(path.with_name('owner+repo+1.lock'), os.O_WRONLY)
+        self.addCleanup(os.close, lock)
+        fcntl.flock(lock, fcntl.LOCK_EX)  # another run is between its read and its replace
+        worker = threading.Thread(target=ns['publish_receipt'], args=(path, 'a', dict(run='a', verdict='MERGE-READY')))
+        worker.start()
+        worker.join(0.5)
+        self.assertTrue(worker.is_alive())
+        self.assertEqual(self.receipt()['verdict'], 'RUNNING')
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        worker.join(10)
+        self.assertEqual(self.receipt()['verdict'], 'MERGE-READY')
 
 
 class AdminReceiptTests(unittest.TestCase):
@@ -535,7 +821,7 @@ class UiSkillsGateTests(unittest.TestCase):
     RETENTION = 'brain-bar/Sources/BrainBar/BrainBarDriveRetention.swift'
     SWIFTUI = 'import SwiftUI\n\nstruct BrainBarDriveRetentionLink: View {\n    var body: some View { Text("x") }\n}\n'
 
-    def gate(self, body, files, changed=None, sources=None, after_body=None, rows=None):
+    def gate(self, body, files, changed=None, sources=None, after_body=None, rows=None, comments=None):
         import base64
         from contextlib import redirect_stdout
         from io import StringIO
@@ -558,17 +844,48 @@ class UiSkillsGateTests(unittest.TestCase):
                     return dict(message='Not Found')
                 return dict(encoding='base64', content=base64.b64encode(source.encode()).decode())
             return next(reads)
+        def api_list(endpoint, _, deadline):
+            if endpoint.endswith('/comments'):
+                self.assertEqual(endpoint, 'repos/owner/repo/issues/1/comments')
+                self.assertEqual(deadline, self.files_deadline)
+                self.assertIsNotNone(comments, 'unexpected comment fetch')
+                self.comment_reads += 1
+                if isinstance(comments, Exception):
+                    raise comments
+                return comments
+            self.files_deadline = deadline
+            return rows if rows is not None else [dict(filename=name, additions=0, deletions=0) for name in files]
+
+        self.comment_reads = 0
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {
                 'gh_json': gh_json,
-                'api_list': lambda *a, **kw: rows if rows is not None else [
-                    dict(filename=name, additions=0, deletions=0) for name in files],
+                'api_list': api_list,
                 'read_required_policy': lambda *a: ([('suite', None)], True),
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), \
                 redirect_stdout(out):
             rc = preflight('owner/repo', 1, head)
         self.fetched = fetched
         return rc, out.getvalue()
+
+    def test_background_check_fetches_confirmation_only_when_eligible(self):
+        path = 'Sources/BrainBarApp.swift'
+        sources = {path: 'let window: NSWindow?'}
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## No visible change\nOnly the clock for background checks changes in BrainBarApp.swift.')
+        comment = dict(body='No-visible-change: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        rc, out = self.gate(body, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.comment_reads, 1)
+        self.assertIn('MERGE-READY', out)
+        for comments in ([], ValueError('unavailable'), [dict(body='unreadable')]):
+            rc, out = self.gate(body, [path], sources=sources, comments=comments)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('NOT READY', out)
+        rc, out = self.gate(body, [path, 'SettingsView.swift'], sources=sources)
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.comment_reads, 0)
 
     def test_real_swiftui_file_without_section_is_not_merge_ready(self):
         """Review r1 P1: fails on 185f47ec, where the name-only rule returned MERGE-READY."""

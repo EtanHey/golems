@@ -25,37 +25,76 @@ def wait_until(predicate):
 
 def test_killed_wrapper_blocks_retry_until_group_dies(tmp_path):
     command = ['bash', str(SCRIPTS / 'run-step.sh'), str(tmp_path), 'probe', '--']
+    env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}
     childfile = tmp_path / 'child.pid'
+    paused = tmp_path / 'pid-write-paused'
+    release = tmp_path / 'pid-write-release'
+    # The child stages its pid, holds the write half done, then publishes by
+    # rename, so a reader never sees a partial pid at the final path.
+    child_script = """
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+
+pidfile, paused, release = map(Path, sys.argv[1:])
+pid = str(os.getpid())
+staged = pidfile.with_suffix('.tmp')
+with staged.open('w') as stream:
+    stream.write(pid[:-1])
+    stream.flush()
+    paused.touch()
+    while not release.exists():
+        time.sleep(.01)
+    stream.write(pid[-1])
+staged.replace(pidfile)
+signal.pause()
+"""
     child = None
     wrapper = None
+    group_killed = False
+    def dead(pid):
+        state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True,
+                               text=True, env=env).stdout.strip()
+        return not state or state.startswith('Z')
     try:
-        subprocess.run(command + [sys.executable, '-c',
-                       'import os, signal, pathlib; pathlib.Path(' + repr(str(childfile)) +
-                       ').write_text(str(os.getpid())); signal.pause()'], check=True)
-        wait_until(childfile.exists)
-        child = int(childfile.read_text())
+        subprocess.run(command + [sys.executable, '-c', child_script,
+                                  str(childfile), str(paused), str(release)], check=True, env=env)
         wrapper = int((tmp_path / 'logs/probe.pid').read_text())
+        wait_until(paused.exists)
+        assert not childfile.exists(), 'child pid became visible before the last byte'
+        prefix = childfile.with_suffix('.tmp').read_text()
+        release.touch()
+        wait_until(childfile.exists)
+        published = childfile.read_text()
+        assert published[:-1] == prefix
+        child = int(published)
+        assert os.getpgid(child) == wrapper
         os.kill(wrapper, signal.SIGKILL)
-        def dead(pid):
-            state = subprocess.run(['ps', '-o', 'stat=', '-p', str(pid)], capture_output=True, text=True).stdout.strip()
-            return not state or state.startswith('Z')
         wait_until(lambda: dead(wrapper))
-        result = subprocess.run(command + ['true'], capture_output=True)
+        result = subprocess.run(command + ['true'], capture_output=True, env=env)
         assert result.returncode != 0, 'retry allowed a duplicate writer while child lives'
+        assert b'run-step: already running: probe' in result.stderr
         assert os.getpgid(child) == wrapper
         os.killpg(wrapper, signal.SIGKILL)
+        group_killed = True
         wait_until(lambda: dead(child))
         # The group must be fully reaped before reclamation, not merely zombied.
         def restarted():
-            return subprocess.run(command + ['true'], capture_output=True).returncode == 0
+            return subprocess.run(command + ['true'], capture_output=True, env=env).returncode == 0
         wait_until(restarted)
     finally:
-        for pid in (child, wrapper):
-            if pid:
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+        if wrapper is not None and not group_killed:
+            try:
+                os.killpg(wrapper, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        if child is not None:
+            try:
+                os.kill(child, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def test_bounded_drain_and_finally_summary(tmp_path, monkeypatch):

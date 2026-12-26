@@ -120,6 +120,58 @@ def payload(command):
     return {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(ROOT)}
 
 
+def run_note_hook(hook, command, home):
+    return subprocess.run(
+        [sys.executable, "-B", str(hook)], input=json.dumps(payload(command)),
+        env={"HOME": str(home), "PATH": "/usr/bin:/bin",
+             "HEREDOC_GUARD_LEDGER": str(home / "ledgers/denials.jsonl")},
+        text=True, capture_output=True, cwd=ROOT, timeout=12,
+    )
+
+
+@pytest.mark.parametrize("command", [
+    # heredoc-lint: allow-unquoted
+    "cat >> notes.md <<EOF\n### note $(date '+%H:%M')\ndone\nEOF",
+    "cat <<EOF\n$(date)\nEOF",
+    # heredoc-lint: allow-unquoted
+    'tee -a notes.md <<EOF\n$(TZ=Europe/Paris date -u "+%F %T")\nEOF',
+    "cat <<EOF > notes.md\n`date +%F` $(date -u)\nEOF",
+    "tee <<-EOF\n\t`TZ='UTC' date '+%H:%M'`\n\tEOF",
+])
+def test_note_date(command, isolated_home):
+    skills = ROOT / "skills/golem-powers"
+    for hook in (HOOK, skills / "secret-read-guard/hooks/secret-read-guard-pretooluse.py",
+                 skills / "git-guardian/hooks/pre_tool_use.py"):
+        proc = run_note_hook(hook, command, isolated_home)
+        assert proc.returncode == 0 and json.loads(proc.stdout or "{}") == {}, (hook, proc.stdout, proc.stderr)
+
+
+@pytest.mark.parametrize("command", [
+    *(f"cat <<EOF\n$({call})\nEOF" for call in [
+        "date; id", "date | sh", "date && x", "date > out", "date +$(id)",
+        'date "+$zone"', "date +%F +%T", "date +*", "date tomorrow", "datex",
+        "/bin/date", "command date", "env date", "TZ=$zone date", "LANG=C date",
+        "date -s now", "date --set=now", "date -f file", "date --file=file",
+        "date -r", "date -r file", "date -j -f file", "date -u -u", "date '+$zone'",
+        'date "+`id`"', 'date "+$(id)"', "date +$zone", "date +%F > out",
+    ]),
+    *(f"{reader} <<EOF\n$(date)\nEOF" for reader in [
+        "bash", "sh", "python3 -", "ssh host", "cat | sh", "alias date=id; cat",
+        "date() { id; }\ncat", "cat > out extra",
+    ]),
+    *(f"cat <<EOF\n{body}\nEOF" for body in [
+        "$(date) $(id)", "`date` `id`", "`date; id`", "$(date`", "$((1+$(date)))",
+    ]),
+    "cat <<EOF | sh\n$(date)\nEOF",
+    "cat <<$MARK\n$(date)\n$MARK",
+])
+def test_date_still_denied(command, isolated_home):
+    proc = run_note_hook(HOOK, command, isolated_home)
+    assert proc.returncode == 2 and json.loads(proc.stdout)["reason"] == PLAIN_REASON
+    row = json.loads((isolated_home / "ledgers/denials.jsonl").read_text())
+    assert row["rule"] == "command-substitution"
+
+
 @pytest.mark.parametrize("codex", [False, True])
 @pytest.mark.parametrize("command", DENY)
 def test_hook_denial(codex, command):
