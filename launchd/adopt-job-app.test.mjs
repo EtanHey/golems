@@ -141,6 +141,9 @@ case "$1" in
     if [ -e '${listFail}' ]; then rm '${listFail}'; exit 1; fi
     printf 'PID\\tStatus\\tLabel\\n'; while read -r l; do [ -z "$l" ] || printf -- '-\\t0\\t%s\\n' "$l"; done < '${state}' ;;
   bootout) l="\${2##*/}"; grep -vxF "$l" '${state}' > '${state}.n' || true; mv '${state}.n' '${state}'
+    if [ -n "$FAKE_SWAP_APP" ]; then
+      mv "$FAKE_SWAP_APP" '${home}/aside' && mv '${home}/arrival' "$FAKE_SWAP_APP" || exit 1
+    fi
     if [ -n "$FAKE_LOCK_AGENTS" ]; then chmod 555 '${agents}'; fi
     if [ -n "$FAKE_LIST_FAIL_AFTER_BOOTOUT" ]; then : > '${listFail}'; fi
     if [ -n "$FAKE_REWRITE_ON_BOOTOUT" ]; then cp "$FAKE_REWRITE_ON_BOOTOUT" '${agents}/${LABEL}.plist'; fi ;;
@@ -466,6 +469,32 @@ test('reprogram: a newer plist written mid-run is kept, the old app comes back a
     assert.deepEqual(readFileSync(t.plist), readFileSync(t.newer));
     assert.equal(t.recorded(), t.program, 'old app in place');
     assert.ok(t.signed());
+  }
+});
+
+test('job app checks again just before removing', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const rollback of [false, true]) {
+    const t = adoptedJob();
+    if (rollback) assert.equal(t.reprogram(t.other).status, 0);
+    const arrival = path.join(t.home, 'arrival');
+    mkdirSync(arrival);
+    writeFileSync(path.join(arrival, 'marker'), 'new');
+    const before = t.log().length;
+    const env = { FAKE_SWAP_APP: t.app };
+    const r = rollback ? t.run(['--rollback'], env) : t.reprogram(t.other, [], env);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /changed during the exchange/);
+    assert.equal(readFileSync(path.join(t.app, 'marker'), 'utf8'), 'new');
+    assert.deepEqual(readFileSync(t.plist), t.adopted);
+    assert.equal(t.isLoaded(), false);
+    assert.deepEqual(t.log().slice(before).map(line => line.split(' ')[0]), ['bootout']);
+    const suffix = rollback ? '.replaced.app.zip' : '.reprogram.app.zip';
+    const archive = path.join(t.backups, readdirSync(t.backups).find(file => file.endsWith(suffix)));
+    const restored = path.join(t.home, 'restored');
+    const unpack = spawnSync('/usr/bin/ditto', ['-x', '-k', archive, restored], { env: { HOME: t.home, PATH: process.env.PATH } });
+    assert.equal(unpack.status, 0, unpack.stderr.toString());
+    const info = t.read(path.join(restored, path.basename(t.app), 'Contents/Info.plist'));
+    assert.equal(info.JobLauncherProgram, rollback ? t.other : t.program);
   }
 });
 

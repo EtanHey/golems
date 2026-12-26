@@ -4578,9 +4578,9 @@ def work_copy_git(target):
     copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
     root = Path(os.fsdecode(top.stdout.removesuffix(b'\n')))
     copy_require(target.parent.is_relative_to(root), 'target is not inside the Git checkout at its parent')
-    listed = git(root, 'ls-files', '-z')
-    copy_require(listed.returncode == 0 and not listed.stderr, 'git ls-files failed')
-    copy_require(not tracked_under(listed.stdout, target.relative_to(root)), 'Git tracks the target or a file in it')
+    nearest, tracked = tracked_inside(target)
+    copy_require(nearest == root, 'Git repository root changed during the check')
+    copy_require(not tracked, 'Git tracks the target or a file in it')
     ignored = git(target.parent, 'check-ignore', '-q', '--', './' + target.name)
     copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
 
@@ -5271,6 +5271,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
                 result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
                 if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
+                    result['cleared'] = name_out['cleared']
                 if name_out.get('digest'):
                     # The proofs stay in memory only, like unlink_keys; the digest of the bytes and link targets read
                     # goes into the preview, and apply's repeat scan must reach the same one (a rewrite that keeps
@@ -5415,7 +5416,7 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
-                 compiled=None):
+                 compiled=None, cleared=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -5506,6 +5507,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             if compiled and (lost := compiled - compiler_products(target)):
                 raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
             decide_build_output(target)
+        if cleared:
+            untracked_cleared(target, cleared)
         if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
             if unlink_keys is None or entry_keys(bound) != unlink_keys:
                 raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
@@ -6193,6 +6196,10 @@ def remove_hub_model(entry, home, plan, hub):
         hub_info = os.fstat(bound.parent_fd)
         if (hub_info.st_dev, hub_info.st_ino) != hub['hub_id']:
             raise Refused('hub-model: the hub folder is not the one checked; nothing removed')
+        owned = dict.fromkeys(hub['owned_ids'], hub['folder'])
+        into = hub_scan(bound.parent_fd, {}, owned, os.path.realpath(target.parent))
+        if links := into.get(hub['folder']):
+            raise Refused(f'hub-model: {listing(sorted(links), 3)} links into this model\'s folder and would dangle')
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
@@ -6465,7 +6472,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             try:
                 outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                        hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                       drive_host=drive_host, compiled=result.get('compiled'))
+                                       drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'))
                 note, size = outcome or ('', result['bytes'])
                 result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
