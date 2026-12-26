@@ -195,6 +195,10 @@ if [ -f "$GEMS_FILE" ] && ! stalker_gems_complete "$GEMS_FILE"; then
     # re-score's completion actually notifies instead of skipping on the marker.
     rm -f "$OUT_DIR/.stage-complete-notify.done"
 fi
+if [ ! -f "$GEMS_FILE" ]; then
+    # A new score invalidates both artifacts, even on a run without JSON output.
+    rm -f "$OUT_DIR/gems-manifest.json" "$OUT_DIR/.stage-5-manifest.done"
+fi
 AGY_BIN=$(stalker_resolve_command agy || true)
 CODEX_BIN=$(stalker_resolve_command codex || true)
 CODEX_TIMEOUT_BIN=$(stalker_resolve_command timeout || stalker_resolve_command gtimeout || true)
