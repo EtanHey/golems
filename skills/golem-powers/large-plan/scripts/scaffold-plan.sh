@@ -16,6 +16,27 @@ if [ "$PHASE_COUNT" -lt 1 ] || [ "$PHASE_COUNT" -gt 50 ]; then
   exit 1
 fi
 
+# Check the entire plan before creating even the first file.
+check_destination() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    echo "Error: plan destination already exists: $1" >&2
+    exit 1
+  fi
+}
+
+check_destination "$PLAN_DIR/README.md"
+for i in $(seq 1 "$PHASE_COUNT"); do
+  phase="$PLAN_DIR/phase-$i"
+  if [[ -L "$phase" || ( -e "$phase" && ! -d "$phase" ) ]]; then
+    echo "Error: expected a phase directory: $phase" >&2
+    exit 1
+  fi
+  check_destination "$phase/README.md"
+  check_destination "$phase/findings.md"
+done
+
+# Refuse a competing writer that creates a destination after the checks.
+set -C
 # Create main directory
 mkdir -p "$PLAN_DIR"
 
