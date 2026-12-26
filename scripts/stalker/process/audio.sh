@@ -98,7 +98,6 @@ TRANSCRIPT="$OUT_DIR/transcript.md"
 if stalker_stage_done "$OUT_DIR" "1e-transcript" && [ -f "$TRANSCRIPT" ]; then
     log "Pass 1e: Stage complete, skipping transcription"
     SEG_NUM=$(grep -c "^## \[" "$TRANSCRIPT" || echo 0)
-    FAILED_SEGMENTS=$(grep -c "transcription unavailable" "$TRANSCRIPT" || true)
 else
     # An unmarked legacy transcript may end halfway through a segment.
     local pending="$TRANSCRIPT.partial"
