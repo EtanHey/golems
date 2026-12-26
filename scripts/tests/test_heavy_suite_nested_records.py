@@ -19,9 +19,9 @@ spec.loader.exec_module(m)
 native_snapshot, native_identity = m.proc.children_snapshot, m.proc.identity
 target = None
 injected = False
-def snapshot():
+def snapshot(*args):
     global target, injected
-    rows = native_snapshot()
+    rows = native_snapshot(*args)
     if not injected:
         injected = True
         if {fault!r} == 'exception':
@@ -256,7 +256,7 @@ spec.loader.exec_module(m)
 native_snapshot, calls = m.proc.children_snapshot, []
 def broken(*args):
     calls.append(1)
-    if fault != 'start' and len(calls) != 3: return native_snapshot()  # Healthy scans first; cleanup scans work.
+    if fault != 'start' and len(calls) != 3: return native_snapshot(*args)  # Healthy scans first; cleanup scans work.
     if fault == 'own-file': m.proc.identity(0)  # Raises inside proc_identity.py.
     raise OSError(12, 'denied {MARKER}', '/{MARKER}/python') from KeyError('{MARKER}')  # raised here
 setattr(m.proc, 'identity' if fault == 'start' else 'children_snapshot', broken)

@@ -462,8 +462,8 @@ class SuiteTree:
             except proc.ProcIdentityUnavailable: runtime_wait(.005)
         return proc.same_process(leader)
 
-    def scan(self, markers=True, cleanup=False):
-        snapshot = proc.children_snapshot()
+    def scan(self, markers=True, cleanup=False, watching=False):
+        snapshot = proc.children_snapshot((self.leader.pgid, self.known)) if watching else proc.children_snapshot()
         # A verified foreign incarnation blocks cleanup while alive. Unknown
         # identity/lineage gaps remain sticky, even after the PID disappears.
         self.incomplete.difference_update(self.uid_filtered)
@@ -816,7 +816,7 @@ os.read(control, 1)
                 elif readings.failed(failure):
                     result, reason = 70, "memory-unreadable"
                     break
-            tree.scan(markers=False)  # Capture authority before reaping; marker inspection is cleanup-only.
+            tree.scan(markers=False, watching=True)  # Keep the 20 ms beat even after a long quiet spell.
             try: message = os.read(status_read, 64)
             except BlockingIOError: message = None
             status = int(message) if message else None

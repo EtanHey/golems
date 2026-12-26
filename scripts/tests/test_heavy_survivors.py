@@ -56,10 +56,10 @@ gone = proc_identity.identity(int((Path.home()/'detached').read_text())) is None
 SCANNED = '''
 import pathlib, proc_identity, sys
 see, listed = proc_identity.children_snapshot, []
-def seen():
+def seen(*args):
     home = pathlib.Path.home()
     if listed: (home/'scanned').touch()
-    rows = see()
+    rows = see(*args)
     if sys._getframe(1).f_code.co_name == 'scan' and (home/'detached').exists() and int((home/'detached').read_text()) in rows:
         listed.append(1)
     return rows
@@ -68,8 +68,8 @@ proc_identity.children_snapshot = seen
 NEVER_SCANNED = '''
 import pathlib, proc_identity, sys
 see = proc_identity.children_snapshot
-def unseen():
-    rows, note = see(), pathlib.Path.home()/'detached'
+def unseen(*args):
+    rows, note = see(*args), pathlib.Path.home()/'detached'
     if sys._getframe(1).f_code.co_name == 'scan' and note.exists(): rows.pop(int(note.read_text()), None)
     return rows
 proc_identity.children_snapshot = unseen
@@ -77,10 +77,10 @@ proc_identity.children_snapshot = unseen
 LOSE_SUPERVISION = '''
 import pathlib, proc_identity
 look, count = proc_identity.children_snapshot, []
-def lost():
+def lost(*args):
     if (pathlib.Path.home()/'detached').exists(): count.append(1)
     if len(count) == 5: raise proc_identity.ProcIdentityUnavailable('injected')
-    return look()
+    return look(*args)
 proc_identity.children_snapshot = lost
 '''
 CANNOT_SIGNAL = SCANNED + '''
