@@ -34,6 +34,7 @@ def job(options='start_new_session=True', then='time.sleep(40)', marked=True):
     kept = 'True' if marked else 'not name.startswith("GOLEMS_HEAVY")'
     return f'''import os,subprocess,sys,time
 from pathlib import Path
+(Path.home()/'command-pid').write_text(str(os.getpid()))
 subprocess.Popen([sys.executable,'-c',{DETACHED!r}],{options},stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,
                  stderr=subprocess.DEVNULL,env={{name: value for name, value in os.environ.items() if {kept}}})
 def until(name):  # Bounded: a failing test leaves no job behind.
@@ -144,6 +145,19 @@ class Tool:
                 f'runpy.run_path({str(HOOKS / "heavy-suite.py")!r},run_name="__main__")', *lane]
 
     def start(self, source, prelude='', limit='8', timeout='90', wait=str(EVENT_TIMEOUT)):
+        if self.path == 'lane' and wait == self.refused_wait():
+            # Advance only the lane clock once the real slot description is ready.
+            prelude += '''
+import heavy_lane, time
+from unittest.mock import Mock
+describe = heavy_lane.holder_status
+def first_look(path):
+    detail = describe(path)
+    heavy_lane.time = Mock(wraps=time)
+    heavy_lane.time.monotonic.return_value = time.monotonic() + 10
+    return detail
+heavy_lane.holder_status = first_look
+'''
         limits = ['--limit-gb', limit] if self.path == 'lane' else []
         child = subprocess.Popen([*self.command(prelude), *limits, '--lane', 'fixture', '--min-free-gb', '0', '--max-load',
             '99999', '--poll-seconds', '.02', '--max-wait-seconds', wait, '--timeout-seconds', timeout,
@@ -158,7 +172,7 @@ class Tool:
         return child
 
     def refused_wait(self):
-        # Give a lane time for its initial pressure sample. Flock has no such probe.
+        # Lane admission has ten seconds to reach its first slot report.
         return '10' if self.path == 'lane' else '.3'
 
     def finish(self, child):
@@ -184,7 +198,16 @@ class Tool:
     def release(self, *ignore):
         slot = '.m1-heavy.lock' if self.path == 'lane' else '0'
         extra = ['--ignore-pids', ','.join(map(str, ignore))] if ignore else []
-        return subprocess.run([*self.command(), '--release-dead', slot, *extra], env=self.env, capture_output=True,
+        prelude = ''
+        if self.path == 'lane' and (self.home / 'detached').exists():
+            # A missing hold makes release search for escaped children. List only
+            # this fixture's processes, keeping identity and marker reads real.
+            pids = {child.pid for child in self.started}
+            for name in ('detached', 'command-pid'):
+                if (self.home / name).exists():
+                    pids.add(int((self.home / name).read_text()))
+            prelude = f'import proc_identity; proc_identity.list_pids = lambda: {sorted(pids)}'
+        return subprocess.run([*self.command(prelude), '--release-dead', slot, *extra], env=self.env, capture_output=True,
                               text=True, timeout=EVENT_TIMEOUT)
 
     def release_soon(self):
@@ -365,7 +388,7 @@ def test_the_printed_release_command_works_as_pasted(tool):
 
 
 @pytest.mark.parametrize('room', [0, 20], ids=['nothing-written', 'short-write'])
-def test_a_hold_that_was_not_written_is_not_announced(tool, room):
+def test_a_hold_that_was_not_written_is_not_announced(tool, room, monkeypatch):
     first = tool.start(job(), prelude=disk_full(room))
     tool.wait_for('scanned', first)
     first.terminate()
@@ -378,7 +401,23 @@ def test_a_hold_that_was_not_written_is_not_announced(tool, room):
     if tool.path == 'flock': return tool.next_job_waits_for(pid)
     # The directory is still there with its owner: a dead slot, which only the release command frees.
     assert '--release-dead .m1-heavy.lock' in line
-    assert tool.release().returncode == 75
+    noisy_host = '''
+import proc_identity
+def host_listing():
+    raise AssertionError("release enumerated unrelated processes")
+proc_identity.list_pids = host_listing
+'''
+    deadline = time.monotonic() + EVENT_TIMEOUT
+    command = tool.command
+    with monkeypatch.context() as patch:
+        patch.setattr(tool, 'command', lambda prelude='': command(noisy_host + prelude))
+        while True:
+            refused = tool.release()
+            assert refused.returncode == 75, refused.stderr
+            if f'live workload marker (pid {pid})' in refused.stderr:
+                break
+            assert time.monotonic() < deadline, refused.stderr
+            time.sleep(.05)
     os.kill(pid, signal.SIGKILL)
     status, waited = tool.finish(tool.start(NEXT, wait=tool.refused_wait()))
     assert status == 75 and not (tool.home / 'next').exists(), waited
@@ -444,7 +483,8 @@ def test_known_processes_hold_the_slot_when_the_cleanup_itself_breaks(tool):
 
 def test_wrapper_killed_while_it_writes_its_hold(tool):
     """A part of a hold says nothing. SIGKILL frees an ordinary slot at once, and leaves a lane slot dead."""
-    first = tool.start('import os,time; from pathlib import Path; began=time.monotonic(); (Path.home()/"detached.new").write_text(str(os.getppid()))\n'
+    first = tool.start('import os,time; from pathlib import Path; began=time.monotonic(); (Path.home()/"command-pid").write_text(str(os.getpid()))\n'
+                       '(Path.home()/"detached.new").write_text(str(os.getppid()))\n'
                        '(Path.home()/"detached.new").rename(Path.home()/"detached")\n'
                        'while not (Path.home()/"end").exists() and time.monotonic() < 60 + began: time.sleep(.02)')
     tool.wait_for('detached', first)
@@ -802,6 +842,25 @@ def test_a_hold_that_cannot_be_read_now_keeps_the_slot(tool, stranger):
     assert note.exists()
     status, waited = tool.finish(tool.start('pass', wait=tool.refused_wait()))
     assert status == 75 and f'{stranger.pid} (live)' in waited, waited
+
+
+def test_lane_refusal_needs_only_one_slot_report(tmp_path):
+    tool = Tool(tmp_path, 'lane')
+    tool.hold([]).write_text('{')
+    try:
+        status, waited = tool.finish(tool.start('pass', wait=tool.refused_wait(), prelude='''
+import heavy_lane
+original_status = heavy_lane.holder_status
+def repeated(path):
+    raise AssertionError("lane repeated its slot report")
+def once(path):
+    heavy_lane.holder_status = repeated
+    return original_status(path)
+heavy_lane.holder_status = once
+'''))
+        assert status == 75 and 'the hold is damaged' in waited, waited
+    finally:
+        tool.close()
 
 
 def test_a_damaged_hold_keeps_the_slot_until_it_is_released(tool):
