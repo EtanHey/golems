@@ -36,6 +36,18 @@ night() {
   [ "$(grep -c '^###' "$NOTICE_INBOX")" = 2 ]
 }
 
+@test "two removals add only the post separator and no extra blank lines" {
+  candidate
+  other="$(add_branch_worktree "$repo" second)"
+  night 0
+  : > "$NOTICE_INBOX"
+  night 24
+  [ ! -e "$tree" ]
+  [ ! -e "$other" ]
+  grep -F '2 removed today' "$NOTICE_INBOX"
+  [ "$(grep -c '^$' "$NOTICE_INBOX")" -eq 1 ]
+}
+
 @test "19 hours stays silent, exactly 20 hours permits removal" {
   candidate
   night 0
@@ -65,7 +77,8 @@ night() {
   git -C "$repo" worktree remove "$other"
   git -C "$repo" worktree add -q "$other" second
   night 24
-  [ -d "$tree" ] && [ -d "$other" ]
+  [ -d "$tree" ]
+  [ -d "$other" ]
   [ "$(grep -c '2 worktrees go tomorrow' "$NOTICE_INBOX")" = 2 ]
   grep -F "$tree" "$NOTICE_INBOX" | grep detached
 }
@@ -82,7 +95,8 @@ night() {
   mv "$admin/golems-keep.json" "$TEST_ROOT/expired"
   : > "$HOME/.config/golems/worktree-gc-pins.txt"
   night 48
-  [ -d "$tree" ] && [ -d "$other" ]
+  [ -d "$tree" ]
+  [ -d "$other" ]
   [ "$(grep -c '2 worktrees go tomorrow' "$NOTICE_INBOX")" = 2 ]
 }
 
@@ -117,7 +131,8 @@ bad_delivery() {
     readonly) chmod 400 "$NOTICE_INBOX" ;;
   esac
   night 24 2
-  [ -d "$tree" ] && [ -d "$other" ]
+  [ -d "$tree" ]
+  [ -d "$other" ]
   case "$1" in
     config) mv "$TEST_ROOT/config" "$config" ;;
     missing) [ ! -e "$NOTICE_INBOX" ]; mv "$TEST_ROOT/original" "$NOTICE_INBOX" ;;
@@ -162,9 +177,11 @@ SH
   ! grep -F "$other" "$NOTICE_INBOX" || return 1
   night 24
   grep -F "$other" "$NOTICE_INBOX"
-  [ -d "$tree" ] && [ -d "$other" ]
+  [ -d "$tree" ]
+  [ -d "$other" ]
   night 25
-  [ ! -e "$tree" ] && [ -d "$other" ]
+  [ ! -e "$tree" ]
+  [ -d "$other" ]
 }
 
 @test "same basename in two repositories has independent notices" {
@@ -176,12 +193,14 @@ SH
   repo="$TEST_ROOT/nested/sample"
   second="$(add_branch_worktree "$repo" topic)"
   night 24
-  [ -d "$first" ] && [ -d "$second" ]
+  [ -d "$first" ]
+  [ -d "$second" ]
   [ "$(grep -c '^###' "$NOTICE_INBOX")" = 2 ]
   grep -F "$second" "$NOTICE_INBOX"
   repo="$TEST_ROOT/sample"
   night 25
-  [ ! -d "$first" ] && [ -d "$second" ]
+  [ ! -d "$first" ]
+  [ -d "$second" ]
 }
 
 @test "owned close still works immediately without notice configuration" {

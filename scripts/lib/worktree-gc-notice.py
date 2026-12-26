@@ -69,12 +69,14 @@ def delivery():
     return inbox, tag
 
 
-def append(inbox, text):
+def check_or_append(inbox, text=None):
     fd = os.open(inbox, os.O_WRONLY | os.O_APPEND | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o222:
             raise ValueError("inbox is not a writable regular file")
+        if text is None:
+            return
         raw = text.encode()
         if os.write(fd, raw) != len(raw):
             raise OSError("short inbox write")
@@ -103,10 +105,10 @@ def gate(path, branch, admin, head, phase):
         age = now() - old["posted"]
         if 20 * 3600 <= age <= 7 * 86400:
             if phase == "final":
-                # Exercise the actual append and sync before Git can remove.
+                # Check append access without adding a line to the shared inbox.
                 try:
                     inbox, _ = delivery()
-                    append(inbox, "\n")
+                    check_or_append(inbox)
                 except Exception:
                     invalidate()
                     raise
@@ -157,7 +159,7 @@ def finish(start, stop, only):
             lines.append(f"- Removed · {detail}")
         lines.append("Keep one with golems-keep.json or add its path or branch to "
                      "~/.config/golems/worktree-gc-pins.txt.")
-        append(inbox, "\n" + "\n".join(lines) + "\n")
+        check_or_append(inbox, "\n" + "\n".join(lines) + "\n")
         posted = now()
         for path, row in fresh.items():
             entries[path] = dict(identity=row["identity"], posted=posted)

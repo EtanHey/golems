@@ -56,7 +56,8 @@ make_dirty() {
   [ -f "$(cursor)" ]
   # Portable mode read: GNU `stat -f` is filesystem status, not a format flag.
   [ "$(python3 -c 'import os,stat,sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$(cursor)")" = 600 ]
-  [ -d "$free1" ] && [ -d "$free2" ]
+  [ -d "$free1" ]
+  [ -d "$free2" ]
 
   run nightly --idle-hours 0 --repo "$repo"
   printf 'night 2 (exit %s):\n%s\n' "$status" "$output"
@@ -64,7 +65,8 @@ make_dirty() {
   [[ "$output" == *"Resuming budgeted cycle at $repo"* ]] || false
   [[ "$output" == *" · $free1 · z-free-1 · "*"KEEP-announced"* ]] || false
   [[ "$output" == *" · $free2 · z-free-2 · "*"KEEP-announced"* ]] || false
-  [ -d "$free1" ] && [ -d "$free2" ]
+  [ -d "$free1" ]
+  [ -d "$free2" ]
   [ ! -e "$(cursor)" ]
   for keep in "${keeps[@]}"; do
     [ -f "$keep/uncommitted.txt" ]
