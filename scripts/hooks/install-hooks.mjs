@@ -583,13 +583,10 @@ async function install(o) {
     if (o.apply) die(`${msg}. Refusing.`);
     console.log(`WARN ${msg}; --apply will refuse.`);
   }
-  // Gate every selected source; missing guards and git errors cannot skip it.
   const gate = path.join(here, "private-regression-gate.py");
   const gateArgs = ["-I", "-B", gate, o.repo, sha, ...(machine === "mbp" ? ["--require-private"] : [])];
   console.log(`private regression gate: python3 ${gateArgs.join(" ")}; suites=${o.repo}/docs.local/private-guard-suites`);
-  // --restore-live resets only to the RECORDED pin: a HEAD moved away from it
-  // (possible tampering) is never adopted or blessed (#656 R1 F1; plain
-  // --apply's moved-HEAD acceptance is #665).
+  // Never adopt a moved HEAD during --restore-live (#656, #665).
   if (o.restoreLive && liveHead(ctx.live)) {
     const recorded = existsSync(pinRecord(ctx)) ? readFileSync(pinRecord(ctx), "utf8").trim() : null;
     const head = liveHead(ctx.live);
@@ -609,7 +606,11 @@ async function install(o) {
     const resolved = spawnSync("sh", ["-c", "command -v python3"], { env, encoding: "utf8" });
     const python = resolved.stdout?.trim();
     if (resolved.status !== 0 || !python || !path.isAbsolute(python)) die("isolated Python runner unavailable");
-    const result = spawnSync(python, gateArgs, { env, stdio: "inherit", timeout: 3_600_000 });
+    const query = "import runpy, sys; print(runpy.run_path(sys.argv[1])['INSTALL_TIMEOUT_SECONDS'])";
+    const budget = spawnSync(python, ["-I", "-B", "-c", query, gate], { env, encoding: "utf8", timeout: 30_000 });
+    const timeout = Number(budget.stdout) * 1000;
+    if (budget.status !== 0 || !Number.isSafeInteger(timeout) || timeout <= 0) die("cannot determine private regression gate timeout");
+    const result = spawnSync(python, gateArgs, { env, stdio: "inherit", timeout });
     assertLiveClean(ctx.live, importDirs(ctx));
     purgeBytecode(ctx.live, importDirs(ctx));
     if (result.status !== 0) die("private regression gate refused; hooks-live and host configuration untouched");

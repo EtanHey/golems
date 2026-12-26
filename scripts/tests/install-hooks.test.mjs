@@ -1264,6 +1264,41 @@ function runDefault(fx, ...args) {
     { env: fixtureEnv(fx), encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
 }
+test("installer timeout covers admission and both suites with room for cleanup", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  const dir = path.dirname(fx.defaultInstaller);
+  const queue = path.join(dir, "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS += 1234\n");
+  const gate = path.join(dir, "private-regression-gate.py");
+  writeFileSync(gate, readFileSync(gate, "utf8").replace(/^PRIVATE_SECONDS = \d+/m, "PRIVATE_SECONDS = 1100")
+    .replace(/^PUBLIC_SECONDS = \d+/m, "PUBLIC_SECONDS = 1200"));
+  const probe = spawnSync("python3", ["-I", "-B", "-c",
+    "import runpy,sys; g=runpy.run_path(sys.argv[1]); print(g['heavy_suite'].DEFAULT_MAX_WAIT_SECONDS)",
+    path.join(dir, "private-regression-gate.py")], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: fx.home } });
+  expect(probe.status).toBe(0);
+  const preload = path.join(fx.root, "timeout.cjs");
+  writeFileSync(preload, `const cp = require("node:child_process"), spawn = cp.spawnSync;
+cp.spawnSync = (file, args, opts) => {
+  if (args?.[2]?.endsWith("private-regression-gate.py")) console.log("gate-ms=" + opts.timeout);
+  return spawn(file, args, opts);
+};
+require("node:module").syncBuiltinESMExports();`);
+  fx.env = { NODE_OPTIONS: "--require=" + preload };
+  const result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(0);
+  const ms = Number(/gate-ms=(\d+)/.exec(result.out)?.[1]);
+  expect(ms).toBeGreaterThan((Number(probe.stdout) + 1100 + 1200) * 1000);
+  const source = readFileSync(gate, "utf8");
+  for (const bad of ["INSTALL_TIMEOUT_SECONDS = 0", "INSTALL_TIMEOUT_SECONDS = 'invalid'", "print(42); sys.exit(1)"]) {
+    writeFileSync(gate, source + "\n" + bad + "\n");
+    const invalid = runDefault(fx, "--apply");
+    expect(invalid.status).toBe(1);
+    expect(invalid.out).toContain("cannot determine private regression gate timeout");
+    expect(invalid.out).not.toContain("gate-ms=");
+  }
+});
+
 test("tdd-guard retirement: selected manifest removes stale PreToolUse wiring on update and reapply", () => {
   const fx = pinnedManifestFixture();
   const manifest = manifestFor();
