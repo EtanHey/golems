@@ -289,6 +289,13 @@ class DiskKeeperTests(unittest.TestCase):
         self.assertIn('tree or verdict changed since preview', out)
         self.assertEqual(self.posts(), [])
 
+    def test_uv_lock_file_permission_error_fails_the_step(self):
+        self.stub('uv', 'echo "error: cannot open cache.lock: permission denied" >&2; exit 2')
+        out = self.keep(code=1)
+        self.assertIn('step failed: uv prune', out)
+        self.assertIn('permission denied', out)
+        self.assertNotIn('a running uv', out)
+
     def test_a_running_uv_decides_through_its_own_lock(self):
         self.stub('uv', f'echo "uv $* after $UV_LOCK_TIMEOUT" >> "{self.tools}"\n'
                         'echo "error: Timeout (30s) when waiting for lock on the cache" >&2; exit 2')
@@ -550,7 +557,8 @@ class DiskKeeperTests(unittest.TestCase):
                 self.assertEqual(len(self.posts()), posts)
                 self.assertEqual('cleaned' in json.loads(state.read_text()), not posts)
         # The same after a run that was ended early while uv ran.
-        for says, code, posts in (('waiting for lock', 0, 1), ('Removed 9 files', 0, 2)):
+        for says, code, posts in (('waiting for lock', 0, 1), ('Removed 9 files', 0, 2),
+                                  ('error: cannot open cache.lock: permission denied', 0, 3)):
             with self.subTest(ended_early=says):
                 step = {'name': 'uv prune', 'path': None, 'preview': None, 'receipts': 0, 'free': 60 * 1024 ** 3}
                 state.write_text(json.dumps({'run': {'before': step['free'], 'gained': 0, 'not_ours': 0, 'removed': [],

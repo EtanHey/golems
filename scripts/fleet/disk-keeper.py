@@ -407,7 +407,7 @@ class Remover:
 # ---------------------------------------------------------------- one clearing pass
 
 def uv_was_locked(output):
-    return re.search(r'\block\b', output, re.I) is not None
+    return re.search(r'^(?:error: )?Timeout \([^)]+\) when waiting for lock\b', output, re.I | re.M) is not None
 
 
 def prune_uv(home, carry_out):
@@ -649,7 +649,9 @@ def resume(home, folder, state, free):
             ran = verdict in ('REMOVED', 'FAILED')
         else:
             output = folder / REMOVAL_LOG
-            ran = output.exists() and not uv_was_locked(output.read_text(errors='replace'))
+            text = output.read_text(errors='replace').strip() if output.exists() else None
+            # Interrupted logs may contain only the wait message, without the final timeout.
+            ran = text is not None and text != 'waiting for lock' and not uv_was_locked(text)
         progress['gained' if ran else 'not_ours'] += max(0, free - step['free'])
     return progress
 
