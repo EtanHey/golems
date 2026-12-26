@@ -2178,6 +2178,30 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertNotIn(key.splitlines()[0], result.stdout + result.stderr)
         self.assertEqual(child.read_text(), key)
 
+    def test_scratch_display_tokens_source(self):
+        self.scratch_worktree()
+        source = self.scratch / 'display-tokens.ts'
+        source.write_text('export const spacing = 8')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        source.write_bytes(b' ' * 4096 + b'sk' + b'_live_' + b'f' * 20)
+        self.assert_scratch_refused(self.scratch, 'contains provider token (display-tokens.ts)')
+
+    def test_scratch_display_tokens_neighbors(self):
+        self.scratch_worktree()
+        source = self.scratch / 'display-tokens.ts'
+        source.write_text('export const spacing = 8')
+        for name in ('display-tokens.json', 'display-tokens.yml', 'display-tokens.txt', 'display-tokens.env',
+                     'display-tokens', 'display-tokens.pem', 'display-tokens.key', 'id_display-tokens.ts',
+                     '.env.display-tokens.ts', 'access-tokens.ts'):
+            neighbor = self.scratch / name
+            neighbor.touch()
+            self.assert_scratch_refused(self.scratch, f'contains secret ({name})')
+            neighbor.unlink()
+        source.unlink()
+        source.symlink_to('note')
+        self.assert_scratch_refused(self.scratch, 'contains secret (display-tokens.ts)')
+
     def test_scratch_directory_preview(self):
         self.scratch_worktree()
         (self.scratch / 'link').symlink_to('note')

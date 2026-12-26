@@ -1849,9 +1849,9 @@ def scan_stream(fd, name, info, rel, kind):
     return digest.hexdigest()
 
 
-def check_scratch_file(fd, name, info, rel):
+def check_scratch_file(fd, name, info, rel, *, cleared=False):
     data = read_scanned_file(fd, name, info, rel, 'worktree-scratch')
-    if hit := credential_hit(data):
+    if hit := (cleared_credential(data) if cleared else credential_hit(data)):
         raise Refused(f'worktree-scratch: contains {hit} ({rel})')
     digest = hashlib.sha512(data).hexdigest() if info.st_nlink > 1 else None
     return (*entry_id(info), (unlink_key(info), digest))
@@ -1965,6 +1965,7 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a mount point: {rel}')
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
+        display_source = False
         if scratch_ids is not None:
             if len(identity) >= max_entries:
                 raise Refused(f'{cap_prefix} entry limit exceeded')
@@ -1980,12 +1981,15 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                     raise Refused(f'contains {label} ({rel})')
                 if stat.S_ISLNK(mode):
                     check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd))
-                scratch_ids[rel] = (check_scratch_file(fd, name, info, rel) if stat.S_ISREG(mode)
-                                    else entry_id(info))
+                display_source = stat.S_ISREG(mode) and name == 'display-tokens.ts'
+                scratch_ids[rel] = (check_scratch_file(fd, name, info, rel, cleared=display_source)
+                                    if stat.S_ISREG(mode) else entry_id(info))
         if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
             raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
         if release_tree is None and not ruled:
             skip, folders = deny_skip, parts[:-1]
+            if display_source:
+                skip = skip | {'*token*'}
             if store_proof is not None and store_proof.get(rel) == stat_key(info):
                 proven.add(rel)
                 # The large-binary rule and the folder rules for unproven folders still apply.
