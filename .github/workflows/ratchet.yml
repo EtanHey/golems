@@ -54,7 +54,7 @@ jobs:
       - name: Test reviewed changes on temporary repositories
         run: python3 -m unittest scripts.tests.test_review_head
 
-      # A PR touching UI files must name both design skills (pr-loop § Design skills).
+      # Only merge-preflight can verify a no-visible-change confirmation.
       # merge-preflight runs the same checker on every repo's merge gate. PR text stays in env.
       - name: Validate design skills
         env:
@@ -63,7 +63,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: >-
           printf '%s' "${PR_BODY:-}" > "$RUNNER_TEMP/ui-skills-body.md" &&
-          node scripts/ci/ui-skills-check.mjs --base "$BASE_SHA" --head "$HEAD_SHA"
+          node scripts/ci/ui-skills-check.mjs --ci --base "$BASE_SHA" --head "$HEAD_SHA"
           --body-file "$RUNNER_TEMP/ui-skills-body.md"
 
       - name: Validate visual proof
