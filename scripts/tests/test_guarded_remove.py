@@ -6812,6 +6812,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         generic = 'out/CompilationCache.noindex/generic'
         prod = 'out/Products/Debug'
         bundle = prod + '/Core.xctest/Contents'
+        nested = bundle + '/Resources/Data.bundle/Contents'
         sign = bundle + '/_CodeSignature'
         symbols = prod + '/Core.dSYM/Contents/Resources'
         mach = b'\xcf\xfa\xed\xfe'
@@ -6886,6 +6887,11 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             (sign + '/CodeSignature', b''),
             (symbols + '/DWARF/Core', mach),
             (symbols + '/Relocations/aarch64/Core.yml', b'---\ntriple: arm64'),
+            (nested + '/Info.plist', plistlib.dumps({'CFBundleName': 'Data'})),
+            (nested + '/_CodeSignature/CodeResources', xml),
+            (nested + '/_CodeSignature/CodeDirectory', b'\xfa\xde\x0c\x02'),
+            (nested + '/_CodeSignature/CodeRequirements', b'\xfa\xde\x0c\x01'),
+            (nested + '/_CodeSignature/CodeSignature', b''),
         )
         for path, data in examples:
             with self.subTest(path):
@@ -6899,6 +6905,41 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertFalse(any(place.fullmatch(directory) and pattern.fullmatch('unknown.note')
                                      for place, pattern, _ in self.module.BUILD_FILES))
         self.assertEqual(len(examples), len(self.module.BUILD_FILES))
+
+    def test_closed_output_bundle_plist(self):
+        prod = 'out/Products/Debug/'
+        bundle = 'Data.bundle/Contents/Info.plist'
+        nested = 'Run.xctest/Contents/Resources/' + bundle
+        valid = plistlib.dumps({'CFBundleName': 'Data', 'CFBundleSupportedPlatforms': ['MacOSX'],
+                                'DTXcode': 123, 'NSPrincipalClass': False}, fmt=plistlib.FMT_BINARY)
+        for path in (prod + bundle, prod + nested):
+            self.assertTrue(self.module.machine_file(path, valid[:63], lambda: valid))
+            for value in (['Data'], {}, {'CFBundleOther': 'Data'}, {'DTUnknown': 1}, {'CFBundleName': 'x' * 257},
+                          {'CFBundleName': 'Data', 'Other': 'unknown'},
+                          {'CFBundleName': {}}, {'CFBundleName': b'data'}, {'CFBundleName': [1]},
+                          {'CFBundleName': ['x' * 257]}):
+                with self.subTest(path, value=value):
+                    data = plistlib.dumps(value)
+                    self.assertFalse(self.module.machine_file(path, data[:63], lambda: data))
+        for path in (prod + 'Other.bundle/Contents/Resources/' + bundle,
+                     prod + 'Run.xctest/Contents/Resources/sub/' + bundle,
+                     prod + 'Run.xctest/Contents/Resources/' + nested):
+            self.assertFalse(self.module.machine_file(path, valid[:63], lambda: valid))
+
+    def test_closed_output_nested_bundle(self):
+        repo = self.noindex_repo('sample')
+        (repo / 'fixture.wav').write_bytes(b'audio')
+        self.fixture_git('-C', repo, 'add', 'fixture.wav')
+        self.fixture_git('-C', repo, '-c', 'user.name=Test', '-c', 'user.email=t@example.org', 'commit', '-qm', 'data')
+        target = self.archived_output()
+        bundle = target / 'out/Products/Debug/Run.xctest/Contents/Resources/Data.bundle/Contents'
+        (bundle / 'Resources').mkdir(parents=True)
+        resource = bundle / 'Resources/fixture.wav'
+        resource.write_bytes(b'audiX')
+        self.assert_refused(self.entry(target), 'fixture.wav')
+        resource.write_bytes(b'audio')
+        (bundle / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.example.Data'}))
+        self.removed_output(target)
 
     def test_closed_output_format_twins(self):
         obj = self.PRODUCTS

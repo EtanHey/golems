@@ -294,7 +294,9 @@ evidence (captures, stills, review shots), Git bundles, scripts and model files.
   `docs.local/worktree-archive/<name>/`, with an optional `files/` before `.build.noindex`. No nested archives.
   An archived release without workspace state needs the Swift Build marker, cache signature, workspace PIF,
   release products and link, and build database. Generated files must match a known directory, filename
-  and format. Other files, including media and all bundle resources, need identical bytes under the same
+  and format. A resource bundle directly inside a test bundle can carry its generated signature files
+  and an `Info.plist` with known build keys and simple values. Resource files at every depth, including
+  media, and all other files without a build rule need identical bytes under the same
   name in Git history reachable from `HEAD`, a tag or a remote-tracking branch.
   Apps, nested `docs.local` and unknown files refuse the row.
   Archived build databases must have the three llbuild tables. Live builds keep their existing file rules.

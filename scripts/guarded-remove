@@ -2331,6 +2331,27 @@ def object_deps(name, data):
 
 # Archive rules match the complete directory and basename separately. Byte checks
 # use a short prefix, while parsers receive the bounded, stable file contents.
+BUNDLE_INFO_KEYS = {
+    'BuildMachineOSBuild', 'CFBundleDevelopmentRegion', 'CFBundleIdentifier', 'CFBundleInfoDictionaryVersion',
+    'CFBundleName', 'CFBundlePackageType', 'CFBundleSupportedPlatforms', 'DTCompiler', 'DTPlatformBuild',
+    'DTPlatformName', 'DTPlatformVersion', 'DTSDKBuild', 'DTSDKName', 'DTXcode', 'DTXcodeBuild',
+    'LSMinimumSystemVersion', 'NSPrincipalClass',
+}
+
+
+def bundle_info(name, data):
+    def short(value):
+        return isinstance(value, str) and len(value) <= 256
+
+    try:
+        info = plistlib.loads(data)
+    except Exception:  # Malformed XML or binary plist.
+        return False
+    return (isinstance(info, dict) and bool(info) and info.keys() <= BUNDLE_INFO_KEYS
+            and all(short(v) or isinstance(v, (int, float, bool))
+                    or (isinstance(v, list) and all(map(short, v))) for v in info.values()))
+
+
 STEM = r'[\w.-]+'
 HEX_ID = r'[0-9a-f]{32}'
 HASHED = r'[\w]+-[A-Z0-9]{8,26}'
@@ -2351,6 +2372,8 @@ OUTPUT_MAP = r'(?:[\w.-]+-OutputFileMap\.json|supplementaryOutputs-\d+)'
 PRODUCTS = r'(?:out|Build)/Products/(?:Debug|Release)'
 MODULE = PRODUCTS + r'/[\w-]+\.swiftmodule'
 CONTENTS = PRODUCTS + r'/[\w-]+\.(?:bundle|xctest|dSYM)/Contents'
+BUNDLE = PRODUCTS + r'/(?:[\w-]+\.xctest/Contents/Resources/)?[\w-]+\.bundle/Contents'
+NESTED_SIGNING = PRODUCTS + r'/[\w-]+\.xctest/Contents/Resources/[\w-]+\.bundle/Contents/_CodeSignature'
 SIGNING = CONTENTS + '/_CodeSignature'
 SYMBOLS = PRODUCTS + r'/[\w-]+\.dSYM/Contents/Resources'
 MACH = (b'\xcf\xfa\xed\xfe', b'\xce\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
@@ -2417,7 +2440,7 @@ BUILD_FILES = tuple((re.compile(place), re.compile(name), check) for place, name
     (PRODUCTS, r'[\w-]+(?:\.o|\.dylib)?', MACH),
     (PRODUCTS + '/ExecutableModules', STEM + r'\.o', MACH),
     (PRODUCTS, r'lib[\w-]+\.a', b'!<arch>\n'),
-    (CONTENTS, r'Info\.plist', XML_PLIST),
+    (PRODUCTS + r'/[\w-]+\.(?:xctest|dSYM)/Contents', r'Info\.plist', XML_PLIST),
     (CONTENTS + '/MacOS', r'[\w-]+', MACH),
     (SIGNING, r'CodeResources', XML_PLIST),
     (SIGNING, r'CodeDirectory', b'\xfa\xde\x0c\x02'),
@@ -2425,6 +2448,11 @@ BUILD_FILES = tuple((re.compile(place), re.compile(name), check) for place, name
     (SIGNING, r'CodeSignature', lambda n, d: d == b''),
     (SYMBOLS + '/DWARF', r'[\w-]+', MACH),
     (SYMBOLS + r'/Relocations/(aarch64|x86_64)', STEM + r'\.yml', b'---\ntriple:'),
+    (BUNDLE, r'Info\.plist', bundle_info),
+    (NESTED_SIGNING, r'CodeResources', XML_PLIST),
+    (NESTED_SIGNING, r'CodeDirectory', b'\xfa\xde\x0c\x02'),
+    (NESTED_SIGNING, r'CodeRequirements', b'\xfa\xde\x0c\x01'),
+    (NESTED_SIGNING, r'CodeSignature', lambda n, d: d == b''),
 ))
 
 
