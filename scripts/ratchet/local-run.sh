@@ -199,9 +199,21 @@ RECEIPT="$(cat "$HERE/rows.json" "$RUN/results.json" "$RUN/install.log" | shasum
 args=(--rows "$HERE/rows.json" --results "$RUN/results.json" --head "$INSTALL" --runner mac --producer "$HERE_HEAD" --receipt "$RECEIPT"
       --marker golems-ratchet-mac --title "Ratchet table (Mac candidate rows: real binaries, scratch HOME)"
       --out "$RUN/table.md")
-# Rule 5 against the PR's base row file, which table.mjs reads itself at --base-ref.
+# The row file comes from HERE_HEAD, even when replaying an older install.
 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null || true
-args+=(--base-ref "$BASE")
+START="$(git -C "$HERE" merge-base "$BASE" "$HERE_HEAD")" || die "cannot find the common ancestor of $BASE and $HERE_HEAD"
+args+=(--base-ref "$START")
+if [ "$START" != "$BASE" ]; then
+  (cd "$HERE" && "$NODE" --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { baseRowsAt } from "./table.mjs";
+    const [start, base] = process.argv.slice(1);
+    const current = JSON.parse(readFileSync("rows.json", "utf8")).rows;
+    const known = new Set([...current, ...(baseRowsAt("rows.json", start)?.rows ?? [])].map(row => row.id));
+    const missing = (baseRowsAt("rows.json", base)?.rows ?? []).map(row => row.id).filter(id => !known.has(id));
+    if (missing.length) console.log("local-run: behind master, missing new rows: " + missing.join(", "));
+  ' "$START" "$BASE")
+fi
 [ -n "$PR_BODY_FILE" ] && args+=(--pr-body-file "$PR_BODY_FILE")
 if [ "$POST" = 1 ] && [ -n "$PUSH_HEAD" ]; then
   current="$(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state -q '"\(.headRefOid) \(.headRefName) \(.state)"')"
