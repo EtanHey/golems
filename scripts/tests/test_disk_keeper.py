@@ -453,6 +453,27 @@ class DiskKeeperTests(unittest.TestCase):
             out = self.keep()
             self.assertFalse(cache.exists(), out)
 
+    def test_stuck_reporters_sharing_an_old_timestamp_post_once(self):
+        loader = importlib.machinery.SourceFileLoader('disk_keeper', str(KEEPER))
+        keeper = importlib.util.module_from_spec(importlib.util.spec_from_loader('disk_keeper', loader))
+        loader.exec_module(keeper)
+        fleet = self.home / '.golems/fleet'
+        fleet.mkdir()
+        args = (self.home, fleet, OLD, 'uv prune', keeper.last_stuck_line(fleet), time.time())
+        config = keeper.config
+
+        def overlap(home):
+            # Another reporter arrives before the first one records the send.
+            keeper.config = config
+            keeper.report_stuck(*args)
+            return config(home)
+
+        keeper.config = overlap
+        keeper.report_stuck(*args)
+        self.assertEqual(len(self.posts()), 1)
+        keeper.report_stuck(*args)  # A paused caller resumes after the send with the same stale timestamp.
+        self.assertEqual(len(self.posts()), 1)
+
     def test_a_removal_that_hangs_for_hours_is_reported_once_a_day_and_never_stopped(self):
         fleet, cache = self.home / '.golems/fleet', self.cache()
 

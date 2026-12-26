@@ -669,6 +669,18 @@ def report_stuck(home, folder, started, removing, last, now):
     """One inbox line when a run has had the lock for hours, at most once a day. Raises when it could not be sent."""
     if now - started <= HELD_SECONDS or now - last < HELD_REPEAT_SECONDS:
         return
+    # The waiting parent and a caller denied the run lock may both have seen the same old timestamp.
+    with open(folder / 'disk-keeper.held.lock', 'a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        last = last_stuck_line(folder)
+        if now - last >= HELD_REPEAT_SECONDS:
+            post_stuck(home, folder, started, removing, last, now)
+
+
+def post_stuck(home, folder, started, removing, last, now):
     text = headed(f'STUCK: one run has had the lock for {(now - started) / 3600:.1f} hours, removing '
                   f'{removing or "nothing right now"}; {gib(disk(home)[0])} free now; the job does nothing until '
                   'somebody looks', now)
