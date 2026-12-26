@@ -173,3 +173,14 @@ case "$1" in'''))
     assert "Failed writes: 1" in result.stderr
     assert "MIGRATION COMPLETE" not in result.stdout
     assert (tmp / "settings.template").read_text().splitlines() == ["SECOND=op://Private/demo/misc/SECOND/password"]
+
+
+@pytest.mark.parametrize("extra", [["--dryrun"], ["another"], ["--project", "--dry-run"], ["--vault", "--dry-run"],
+                                   ["--project"], ["--vault"]])
+def test_invalid_migration_arguments_stop_before_access(world, extra):
+    tmp, env = world
+    (tmp / "settings").write_text("FIELD=one\n")
+    result = run(["bash", str(SCRIPT), "settings", *extra], tmp, env)
+    assert result.returncode == 2 and "Usage:" in result.stderr
+    assert not op_calls(env)
+    assert not (tmp / "settings.template").exists()

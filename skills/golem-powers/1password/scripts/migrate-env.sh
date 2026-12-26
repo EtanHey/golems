@@ -52,6 +52,11 @@ DRY_RUN=false
 VAULT="Private"
 PROJECT=""
 
+usage_error() {
+    echo "Usage: migrate-env.sh <.env path> [--dry-run] [--vault <name>] [--project <name>]" >&2
+    exit 2
+}
+
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dry-run)
@@ -59,10 +64,12 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --vault)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage_error
             VAULT="$2"
             shift 2
             ;;
         --project)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage_error
             PROJECT="$2"
             shift 2
             ;;
@@ -79,10 +86,10 @@ while [[ $# -gt 0 ]]; do
             echo "  migrate-env.sh ~/myapp/.env --vault Work --project myapp"
             exit 0
             ;;
+        -*) usage_error ;;
         *)
-            if [[ -z "$ENV_FILE" ]]; then
-                ENV_FILE="$1"
-            fi
+            [[ -z "$ENV_FILE" && -n "$1" ]] || usage_error
+            ENV_FILE="$1"
             shift
             ;;
     esac
