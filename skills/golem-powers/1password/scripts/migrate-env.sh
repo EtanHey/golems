@@ -4,6 +4,9 @@
 # Usage: migrate-env.sh <.env path> [--dry-run] [--vault <name>] [--project <name>]
 
 set -e
+# Read the file as bytes: in a UTF-8 locale one invalid byte hides its key, and
+# some bash versions then also lose the next line.
+export LC_ALL=C
 
 # Color codes
 RED='\033[0;31m'
