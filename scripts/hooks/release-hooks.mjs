@@ -179,6 +179,7 @@ export function runReleaseHooks(o, helpers) {
     applyCodexHooks(ctx.codex);
     if (syncBoundary(true)) throw new Error('boundary-prepush: clone hook drift remains after apply');
     migration?.commit();
+    migration = undefined;
     console.log(`applied release ${ctx.release.version}; ${CODEX_TRUST_HINT}`);
     if (ctx.firecrawl && firecrawlDown(ctx.home)) {
       console.error('Hooks installed, but Firecrawl is down');
@@ -186,7 +187,8 @@ export function runReleaseHooks(o, helpers) {
       // step runs the candidate link phase after disarming rollback.
       const lock = path.join(ctx.home, '.golems/.install-lock');
       if (!process.env.GOLEMS_FIRECRAWL_EXIT && existsSync(lock)) {
-        writeFileSync(path.join(lock, 'firecrawl-down'), '', { flag: 'wx' });
+        try { writeFileSync(path.join(lock, 'firecrawl-down'), '', { flag: 'wx' }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
         return 0;
       }
       return 78;

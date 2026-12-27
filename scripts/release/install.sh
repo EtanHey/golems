@@ -388,7 +388,13 @@ if [ "$already" = true ] && [ -f "$hook_receipt" ] && command -v node >/dev/null
     [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
   node "$destination/scripts/hooks/firecrawl-services.mjs" || firecrawl_down=true
 fi
-if [ "$already" = true ] && [ "$replace" = false ]; then
+# An older wrapper can stop after link reconciliation, before recording history.
+finish_update=false
+if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
+    ! awk -v v="$version" '$0==v {seen=1} END {exit !seen}' "$prefix/release-history" 2>/dev/null; then
+  finish_update=true
+fi
+if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false ]; then
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
   check_firecrawl_result
   exit 0
@@ -414,7 +420,7 @@ if [ "$already" = false ] && [ -z "$hook_source" ]; then
   atomic_move "$work/current" "$prefix/current"
   atomic_move "$work/release.json" "$prefix/release.json"
 fi
-if [ "$already" = false ]; then
+if [ "$already" = false ] || [ "$finish_update" = true ]; then
   { printf '%s\n' "$version"; [ ! -f "$prefix/release-history" ] || cat "$prefix/release-history"; } | awk '!seen[$0]++' > "$work/history"
   : > "$work/release-prune-plan"
   retained=0
@@ -550,7 +556,7 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   if [ -f "$prefix/.install-lock/firecrawl-down" ]; then
     rm -f "$prefix/.install-lock/firecrawl-down"
     printf '%s\n' 'installed, but Firecrawl is down' >&2
-    exit 1
+    exit 78
   fi
 else
   main "$@"
