@@ -43,6 +43,7 @@ PUBLIC_SUITES = (
     "skills/golem-powers/git-guardian/tests",
     "skills/golem-powers/git-guardian/hooks/tests",
     "scripts/tests/test_codex_policy_hook.py",
+    "scripts/tests/test_codex_policy_parity.py",
 )
 # Environment names through which fixtures select the source they test.
 SOURCE_ROOT_ALIASES = ("GUARD_ROOT", "GOLEMS_GUARD_CANDIDATE", "S616B_SOURCE", "S616_R2_SOURCE")
@@ -160,7 +161,8 @@ def pytest_runtest_logreport(report):
     if report.failed or report.skipped:
         bad = True
     if report.when == 'call' and report.passed:
-        passed.add(report.nodeid)
+        # Outside the gate's pytest root, different files can share a node ID.
+        passed.add((report.location[0], report.nodeid))
 @hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
     yield

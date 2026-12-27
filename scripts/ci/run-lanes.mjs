@@ -22,8 +22,9 @@ export function checkManifest({ units, timeoutSeconds, ownHome }) {
     if (!Number.isFinite(seconds) || seconds < 0 || !Array.isArray(command) ||
         !command[0] || !command.every(arg => typeof arg === 'string'))
       throw new Error('Invalid duration or command: ' + name);
-    for (const arg of command) {
-      const file = arg.split('::')[0];
+    const discovery = command.slice(1, 6).join(' ') === '-B -m unittest discover -s' && command[7] === '-p';
+    for (const [index, arg] of command.entries()) {
+      const file = discovery && index === 8 ? join(command[6], arg) : arg.split('::')[0];
       if (/\.(?:[cm]?[jt]sx?|py|bats|sh)$/.test(file) &&
           !statSync(resolve(root, file), { throwIfNoEntry: false })?.isFile())
         throw new Error(name + ': missing file ' + file);
