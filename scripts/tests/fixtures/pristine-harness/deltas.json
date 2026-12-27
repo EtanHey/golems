@@ -594,6 +594,15 @@
     "reason": "Prompted or worker Codex launch without explicit effort is intentionally refused before setup"
   },
   {
+    "authority": "golems#1853",
+    "candidate_sha256": {
+      "darwin": "161dfc806dc0844262cbfda53a7e7b2b0975cc7e14f7e9d98ea353691bd8529d",
+      "linux": "161dfc806dc0844262cbfda53a7e7b2b0975cc7e14f7e9d98ea353691bd8529d"
+    },
+    "case": "launcher-023",
+    "reason": "Place the worker task once just after --print so options that take multiple values cannot consume it."
+  },
+  {
     "authority": "golems#1390",
     "candidate_sha256": {
       "darwin": "7bea9cc08b8db39f310d87fa24a36b5dc8d076cd655bd88579202d8b1f54e02a",
@@ -1384,6 +1393,15 @@
     },
     "case": "r2-launch-gemini-worker-s",
     "reason": "Gemini worker launches without an installed shell-worker profile now refuse before workspace setup or AGY invocation, as required by the role-aware fail-closed profile contract."
+  },
+  {
+    "authority": "golems#1853",
+    "candidate_sha256": {
+      "darwin": "d5d98bfe748324c6ea3842c91aac244448458fffde7142cb9acea0a0d95adf93",
+      "linux": "d5d98bfe748324c6ea3842c91aac244448458fffde7142cb9acea0a0d95adf93"
+    },
+    "case": "r2-launch-persona-claude-lead",
+    "reason": "Place the lead task once just after --print so multi-value options cannot consume it. Keep the agent selection and all other options in order."
   },
   {
     "authority": "golems#475",

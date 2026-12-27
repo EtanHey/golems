@@ -86,7 +86,7 @@ function sectionDiff(sourceSections, installedSections) {
   };
 }
 
-function compareCanonDrift(options = {}) {
+function compareCanonDrift(options, texts) {
   const canonPath = path.resolve(expandHome(options.canonPath ?? defaultCanonPath));
   const installedPath = path.resolve(expandHome(options.installedPath ?? defaultInstalledPath));
 
@@ -101,7 +101,9 @@ function compareCanonDrift(options = {}) {
   }
 
   const source = summarizeBlock(canonPath, sourceBlock);
-  const installedText = readTextIfExists(installedPath);
+  const installedText = installedPath === canonPath ? canonText : readTextIfExists(installedPath);
+  texts.set(canonPath, canonText);
+  texts.set(installedPath, installedText);
   const installedBlock = installedText == null ? null : extractCanonBlock(installedText);
 
   if (installedBlock == null) {
@@ -229,13 +231,13 @@ function routingAllowlist(options) {
 }
 
 export function lintCanonDrift(options = {}) {
-  const result = compareCanonDrift(options);
+  const texts = new Map();
+  const result = compareCanonDrift(options, texts);
   const hits = [];
   const exemptions = [];
   const allowlist = routingAllowlist(options);
   if (options.check) {
-    for (const filePath of [result.source.path, result.installed.path]) {
-      const text = readTextIfExists(filePath);
+    for (const [filePath, text] of texts) {
       if (text == null) continue;
       const range = extractCanonBlockRange(text);
       if (range) hits.push(...scanRouting(range.block, filePath, text.slice(0, range.start).split("\n").length - 1));
@@ -243,7 +245,7 @@ export function lintCanonDrift(options = {}) {
   }
   const files = new Set((options.routingScan ?? []).map(input => path.resolve(expandHome(input))));
   for (const filePath of files) {
-    const text = readFileSync(filePath, "utf8");
+    const text = texts.get(filePath) ?? readFileSync(filePath, "utf8");
     const lines = text.split("\n");
     for (const hit of scanRouting(text, filePath, 0, { skill: true })) {
       const marker = lines[hit.line - 1].trim();

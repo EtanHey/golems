@@ -17,10 +17,10 @@ function available(command) {
 const warnMissing = tool => console.error(`prepush-touched: ${tool} not installed here; dependent checks will run in CI`);
 const pythonModules = new Set();
 function run(command, env = {}, capture = false, patternSelected = false, retrySuite = false) {
-  if (command[0] !== 'git' && !available(command[0])) { warnMissing(command[0]); return ''; }
+  if (command[0] !== 'git' && !available(command[0])) { warnMissing(command[0]); return capture ? '' : null; }
   if (command[1] === '-m' && command[2] === 'pytest' && !pythonModules.has(command[0])) {
     const probe = spawnSync(command[0], ['-c', "import importlib.util; raise SystemExit(0 if importlib.util.find_spec('pytest') else 1)"], { encoding: 'utf8' });
-    if (probe.status === 1) { warnMissing('pytest'); return ''; }
+    if (probe.status === 1) { warnMissing('pytest'); return capture ? '' : null; }
     pythonModules.add(command[0]);
   }
   const display = command.join(' ');
@@ -32,7 +32,7 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
     stdio: retrySuite ? ['ignore', 'pipe', 'pipe'] : capture ? ['ignore', 'pipe', 'inherit'] : ['ignore', 'inherit', 'inherit'],
   });
   let r = execute();
-  if (r.error?.code === 'ENOENT' && command[0] !== 'git') { warnMissing(command[0]); return ''; }
+  if (r.error?.code === 'ENOENT' && command[0] !== 'git') { warnMissing(command[0]); return capture ? '' : null; }
   if (!r.error && r.status === 5 && patternSelected && command[1] === '-m' && command[2] === 'pytest') {
     if (r.stdout) process.stdout.write(r.stdout);
     if (r.stderr) process.stderr.write(r.stderr);
@@ -95,6 +95,7 @@ function executeSuites() {
   }
   const ordered = [...unique.values()].sort((a, b) => Number(b.direct) - Number(a.direct) || estimate(a) - estimate(b));
   const started = performance.now();
+  let failure, updated = false;
   for (let i = 0; i < ordered.length; i++) {
     const s = ordered[i];
     if (budget && (performance.now() - started) / 1000 + estimate(s) > budget) {
@@ -109,20 +110,29 @@ function executeSuites() {
       break;
     }
     const before = performance.now();
-    let failure;
-    try { run(s.command, {}, false, s.patternSelected, true); } catch (error) { failure = error; }
+    try {
+      if (run(s.command, {}, false, s.patternSelected, true) === null) continue;
+    } catch (error) { failure = error; }
     const elapsed = (performance.now() - before) / 1000;
     const key = s.command.join(' ');
-    durations[key] = durations[key] === undefined ? elapsed : durations[key] * 0.7 + elapsed * 0.3;
+    const prior = durations[key];
+    // Refresh insertion order so the least recently measured commands expire first.
+    delete durations[key];
+    durations[key] = prior === undefined ? elapsed : prior * 0.7 + elapsed * 0.3;
+    updated = true;
+    if (failure) break;
+  }
+  if (updated) {
+    const retained = Object.fromEntries(Object.entries(durations).slice(-1024));
     const temporary = `${ledger}.${process.pid}.tmp`;
     try {
       mkdirSync(dirname(ledger), { recursive: true });
-      writeFileSync(temporary, JSON.stringify(durations) + '\n', { flag: 'wx' });
+      writeFileSync(temporary, JSON.stringify(retained) + '\n', { flag: 'wx' });
       renameSync(temporary, ledger);
     } catch (error) { console.error(`prepush-touched: WARN duration ledger update: ${error.message}`); }
     finally { try { rmSync(temporary, { force: true }); } catch {} }
-    if (failure) throw failure;
   }
+  if (failure) throw failure;
   console.error(`prepush-touched: touched suites wall time ${((performance.now() - started) / 1000).toFixed(2)}s`);
 }
 const git = (...args) => run(['git', ...args], {}, true).trim();
@@ -175,7 +185,8 @@ async function main() {
     }
   }
   if (!all && !ranges.length) return console.error('prepush-touched: SKIP delete-only push');
-  const changed = new Set(all ? walk('scripts') : ranges.flatMap(([base, head]) =>
+  const allScripts = all ? walk('scripts') : null;
+  const changed = new Set(allScripts ?? ranges.flatMap(([base, head]) =>
     git('diff', '--name-only', '--no-renames', '-z', `${base}..${head}`).split('\0').filter(Boolean)));
   if (!listOnly) {
     // Always check every added commit, including intermediate trees, as CI does.
@@ -214,7 +225,7 @@ async function main() {
   const skills = [...new Set([...changed].filter(p => p.startsWith('skills/golem-powers/')).map(p => p.split('/')[2]))];
   if (skills.length) {
     suite(['node', '--test', 'scripts/tests/model-roles.test.mjs', 'scripts/tests/model-role-wiring.test.mjs']);
-    const listed = run(['bash', 'scripts/ci/run-skill-tests.sh'], { RUN_SKILL_TESTS_LIST_ONLY: '1' }, true)
+    const listed = run(['bash', 'scripts/ci/run-skill-tests.sh', ...skills], { RUN_SKILL_TESTS_LIST_ONLY: '1' }, true)
       .trim().split('\n');
     const selected = listed.filter(p => skills.some(s => p.startsWith(`skills/golem-powers/${s}/`)));
     const suites = selected.filter(p => !p.endsWith('.py'));
@@ -267,9 +278,10 @@ async function main() {
     }
   }
   // run-skill-tests also collects scripts/tests pytest files, beyond named steps.
-  for (const path of walk('scripts/tests').filter(p => /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
+  const scripts = allScripts ?? walk('scripts');
+  for (const path of scripts.filter(p => p.startsWith('scripts/tests/') && /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
     inventory.push({ command: [python, '-m', 'pytest', path, '-q'], path, patternSelected: true });
-  for (const path of walk('scripts').filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
+  for (const path of scripts.filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
     inventory.push({ command: [python, path], path });
   const manifest = JSON.parse(readFileSync('scripts/ci/bats-suites.json', 'utf8'));
   const bats = manifest.run.map(name => `scripts/tests/${name}`);
@@ -373,7 +385,7 @@ async function main() {
   }
   // Follow local consumers too: a helper's direct test must not hide regressions
   // in suites exercising its callers. Unknown mappings still fall back below.
-  const callers = walk('scripts').filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
+  const callers = scripts.filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
   for (let index = 0; index < relevant.length; index++) {
     for (const caller of callers) {
       if (!relevant.includes(caller) && references(caller, relevant[index])) relevant.push(caller);

@@ -19,6 +19,15 @@ function fixture(text, file = 'skills/example/SKILL.md') {
   writeFileSync(join(dir, file), text);
   return dir;
 }
+test('allowlist pairs must be unique even with different reasons', () => {
+  const { exclusions } = JSON.parse(readFileSync(join(root, 'scripts/ci/model-role-allowlist.json')));
+  assert.equal(new Set(exclusions.map(e => JSON.stringify([e.file, e.marker]))).size, exclusions.length);
+  const dir = fixture('sample');
+  const entry = { file: 'example.md', marker: 'sample', reason: 'history' };
+  assert.throws(() => lint(dir, config(), [entry, { ...entry, reason: 'other' }]), /duplicate allowlist/);
+  assert.doesNotThrow(() => lint(dir, config(), [entry, { ...entry, file: 'other.md' }]));
+});
+
 test('schema accepts canonical config and rejects invalid contracts', () => {
   assert.deepEqual(validate(config(), schema()), []);
   for (const mutate of [c => delete c.schema, c => delete c.roles,

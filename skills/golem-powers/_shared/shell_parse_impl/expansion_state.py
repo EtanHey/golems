@@ -10,6 +10,7 @@ from . import patterns as _patterns
 from . import structure as _structure
 from . import units as _units
 from . import variables as _variables
+from .masks import _brace_ends
 from .positions import _parse_bash, _function_signature_parens
 from .tokens import _shell_tokens
 
@@ -141,6 +142,7 @@ def collect_line_definitions(unit, expansion_state, active_compounds_execute):
     line_definitions = []
     source_definitions = _units.raw_function_definitions(line)
     source_definition_index = 0
+    ends = None
     line_pos = 0
     while line_pos + 3 < len(tokens):
         function_name = None
@@ -160,15 +162,10 @@ def collect_line_definitions(unit, expansion_state, active_compounds_execute):
         if body_open is None:
             line_pos += 1
             continue
-        depth = 1
-        close = body_open + 1
-        while close < len(tokens) and depth:
-            if tokens[close] == "{":
-                depth += 1
-            elif tokens[close] == "}":
-                depth -= 1
-            close += 1
-        if not depth:
+        if ends is None:
+            ends = _brace_ends(tokens)
+        close = ends.get(body_open)
+        if close is not None:
             raw_body = " ".join(tokens[body_open + 1:close - 1])
             if source_definition_index < len(source_definitions):
                 source_name, source_body = source_definitions[

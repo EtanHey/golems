@@ -11,6 +11,19 @@ unset RUN_SKILL_TESTS_SHARD
 
 cd "$ROOT"
 
+roots=(skills/golem-powers)
+include_scripts=1
+if [[ "${RUN_SKILL_TESTS_LIST_ONLY:-}" == 1 && $# -gt 0 ]]; then
+  include_scripts=0
+  roots=()
+  for name in "$@"; do
+    case "$name" in ''|.|..|*/*|_archive) continue ;; esac
+    dir="skills/golem-powers/$name"
+    if [[ -d "$dir" && ! -L "$dir" ]]; then roots+=("$dir"); fi
+  done
+  if [[ ${#roots[@]} -eq 0 ]]; then exit 0; fi
+fi
+
 PYTEST_SUITES=()
 while IFS= read -r -d '' suite; do
   if find "$suite" -maxdepth 1 -type f -name 'test*.py' -print -quit | grep -q .; then
@@ -20,12 +33,12 @@ done < <(
   # __tests__ dirs hold pytest suites too (weave, cursor-workflows,
   # convention-audit); ones with no test*.py are dropped by the check above.
   # _archive/ is retired code and is not collected.
-  find skills/golem-powers -path 'skills/golem-powers/_archive' -prune -o -type d \
+  find "${roots[@]}" -path 'skills/golem-powers/_archive' -prune -o -type d \
     \( -path '*/tests' -o -path '*/hooks/tests' -o -path '*/checks/tests' -o -name '__tests__' \) \
     -print0 \
     | sort -z
   # The repo's own Python tests, including this runner's.
-  printf '%s\0' scripts/tests
+  if (( include_scripts )); then printf '%s\0' scripts/tests; fi
 )
 
 # Gate eval suites (evals/run_suite.py): contract tables for the hook gates.
@@ -34,7 +47,7 @@ EVAL_SUITES=()
 while IFS= read -r -d '' suite; do
   EVAL_SUITES+=("$suite")
 done < <(
-  find skills/golem-powers -path 'skills/golem-powers/_archive' -prune -o \
+  find "${roots[@]}" -path 'skills/golem-powers/_archive' -prune -o \
     -type f \( -path '*/evals/run_suite.py' -o \
       -path '*/collab-monitor/evals/route-contract.py' -o \
       -path '*/collab-monitor/evals/owner-exit.py' -o \
@@ -42,12 +55,14 @@ done < <(
       -path '*/collab-monitor/evals/monitor-howto.py' \) -print0 | sort -z
   # Stdlib test scripts at scripts/ top level (exit 0 = pass) run the same
   # way as the gate suites.
-  find scripts -maxdepth 1 -name 'test_*.py' -type f -print0 | sort -z
+  if (( include_scripts )); then
+    find scripts -maxdepth 1 -name 'test_*.py' -type f -print0 | sort -z
+  fi
 )
 
 if [[ "${RUN_SKILL_TESTS_LIST_ONLY:-}" == "1" ]]; then
-  printf '%s\n' "${PYTEST_SUITES[@]}"
-  printf '%s\n' "${EVAL_SUITES[@]}"
+  if (( ${#PYTEST_SUITES[@]} )); then printf '%s\n' "${PYTEST_SUITES[@]}"; fi
+  if (( ${#EVAL_SUITES[@]} )); then printf '%s\n' "${EVAL_SUITES[@]}"; fi
   exit 0
 fi
 

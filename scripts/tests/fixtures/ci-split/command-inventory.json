@@ -218,7 +218,7 @@
       "python -m pytest scripts/tests/test_codex_worker_routing_guidance.py -q",
       "python -m pytest scripts/tests/test_daemon_gate_precheck.py -q",
       "python -m pytest scripts/tests/test_disk_available.py -q",
-      "python -m pytest scripts/tests/test_disk_keeper.py -q",
+      "python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q",
       "python -m pytest scripts/tests/test_frontend_proof_guidance.py -q",
       "python -m pytest scripts/tests/test_gemini_brain_worker.py -q",
       "python -m pytest scripts/tests/test_gemini_context.py -q",
@@ -232,7 +232,7 @@
       "python -m pytest scripts/tests/test_workspace_shared_holds.py -q"
     ],
     [
-      "python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q",
+      "python -m pytest scripts/tests/test_disk_keeper.py -q",
       "python -m pytest scripts/tests/test_block_dangerous_commands.py -q",
       "python -m pytest scripts/tests/test_cmuxlayer_off.py -q",
       "python -m pytest scripts/tests/test_deepsource_issues.py -q",

@@ -8,14 +8,15 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { syncClones } from '../ci/boundary-clones.mjs';
 const checker = resolve(process.env.BOUNDARY_CHECKER || 'scripts/ci/boundary-prepush.mjs');
-const realGit = spawnSync('which', ['git'], { encoding: 'utf8' }).stdout.trim();
+const realGit = spawnSync('which', ['git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 const Z = '0'.repeat(40), credential = 'ghp_' + 'z'.repeat(32);
 function fixture(fn) {
   const root = mkdtempSync(join(tmpdir(), 'boundary-destination-'));
   const repo = join(root, 'repo'), remote = join(root, 'destination.git'), bin = join(root, 'bin'), log = join(root, 'calls');
   mkdirSync(repo); mkdirSync(bin);
   const git = (...args) => {
-    const r = spawnSync(realGit, args, { cwd: repo, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    const r = spawnSync(realGit, args, { cwd: repo, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+      env: { PATH: process.env.PATH, HOME: root } });
     assert.equal(r.status, 0, r.stderr); return r.stdout.trim();
   };
   const commit = (file, value) => {
@@ -30,6 +31,9 @@ function fixture(fn) {
 const {spawnSync} = require('node:child_process');
 const {appendFileSync} = require('node:fs');
 const args = process.argv.slice(2);
+if (process.env.DIFF_LOG && args.includes('diff-tree')) {
+  appendFileSync(process.env.DIFF_LOG, JSON.stringify(args.slice(args.indexOf('diff-tree'))) + '\\n');
+}
 if (args.includes('ls-remote') && !args.includes('--get-url')) {
   appendFileSync(process.env.FIXTURE_LOG, JSON.stringify(args) + '\\n');
   if (process.env.FIXTURE_ADVERTISEMENT !== undefined) {
@@ -41,11 +45,11 @@ if (args.includes('ls-remote') && !args.includes('--get-url')) {
 }
 const r = spawnSync(${JSON.stringify(realGit)}, args, {stdio: 'inherit'}); process.exit(r.status ?? 1);
 `, { mode: 0o755 });
-    const env = { ...process.env, PATH: bin + ':' + process.env.PATH, FIXTURE_LOG: log, FIXTURE_REMOTE: remote };
-    const check = ({ url = remote, overrides = {}, rows = 1 } = {}) => {
+    const env = { HOME: root, PATH: bin + ':' + process.env.PATH, FIXTURE_LOG: log, FIXTURE_REMOTE: remote };
+    const check = ({ url = remote, overrides = {}, rows = 1, heads } = {}) => {
       const head = git('rev-parse', 'HEAD');
       return spawnSync(process.execPath, [checker, 'origin', url], { cwd: repo, encoding: 'utf8', env: { ...env, ...overrides },
-        input: Array.from({ length: rows }, (_, i) => `refs/heads/candidate ${head} refs/heads/candidate${i} ${Z}\n`).join('') });
+        input: (heads ?? Array(rows).fill(head)).map((tip, i) => `refs/heads/candidate ${tip} refs/heads/candidate${i} ${Z}\n`).join('') });
     };
     fn({ root, repo, remote, log, git, commit, check, base });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -59,6 +63,21 @@ for (const url of [undefined, 'ssh://git@github.com:22/fixture/fork.git', 'https
     assert.equal(JSON.parse(readFileSync(log, 'utf8').trim()).at(-1), url || remote, 'query the actual push URL');
   }));
 }
+test('shared patches run once while each ref keeps its workflow checks', () => fixture(({ root, commit, check }) => {
+  const first = commit('first', 'safe\n');
+  const next = commit('next', 'also safe\n');
+  const patch = id => ['diff-tree', '--root', '-c', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', id];
+  for (const tip of [first, next]) {
+    const log = join(root, tip);
+    const result = check({ heads: [first, tip], overrides: { DIFF_LOG: log } });
+    assert.equal(result.status, 0, result.stderr);
+    const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const ids = tip === first ? [first, first] : [first, next, first];
+    assert.ok(result.stderr.includes(`PASS (${ids.length} commits)`));
+    assert.deepEqual(calls.filter(a => a.includes('--name-only')).map(a => a.at(-1)), ids);
+    assert.deepEqual(calls.filter(a => a.includes('-p')), [...new Set(ids)].map(patch));
+  }
+}));
 test('real advertised origin/master history is excluded without any local tracking refs', () => fixture(({ git, commit, check, base, remote, log }) => {
   // The old secret is already on the destination; the candidate adds one clean commit.
   const published = commit('old', credential); git('push', '-q', remote, 'HEAD:refs/heads/master');
