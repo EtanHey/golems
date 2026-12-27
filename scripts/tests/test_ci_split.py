@@ -431,6 +431,16 @@ def test_monitor_evals_collect_distinct_cases():
     assert set(owners).isdisjoint(hygiene)
 
 
+@pytest.mark.parametrize("path, samples", [
+    ("m1-window-gate/tests/test_display_power.py", (57.57, 49.19)),
+    ("human-confirm-gate/tests/test_false_positives.py", (38.32, 36.44)),
+])
+def test_skill_seconds_cover_slowest_call(path, samples):
+    # Each sample is one call on one of the four workers in a CI run.
+    weights = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())["files"]
+    assert weights[f"skills/golem-powers/{path}"] >= round(sum(samples) / len(samples) / 4)
+
+
 def test_skill_seconds_inventory():
     data = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())
     assert data["perCase"] > 0
