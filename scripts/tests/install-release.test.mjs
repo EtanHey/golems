@@ -842,6 +842,42 @@ test('client hooks survive four release installs: verified pins, drift zero and 
     }
   }
 });
+test('Firecrawl outage fails updates and retries after committing client hooks', () => {
+  const dir = home(), runtimeEnv = runtime(dir);
+  const { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER } = runtimeEnv;
+  const env = { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER,
+    NODE_OPTIONS: '--import=' + pathToFileURL(join(PATH, 'fixture-hostname.mjs')).href };
+  ok(update(dir, env, release));
+  ok(hooks(dir, env, '--apply'));
+  const preload = join(dir, 'outage.mjs');
+  writeFileSync(preload, `
+    import child from 'node:child_process';
+    import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = child.spawnSync;
+    os.userInfo = () => ({ homedir: process.env.HOME });
+    child.spawnSync = (file, args, ...rest) => {
+      if (file === 'scutil') return { status: 0, stdout: 'Locals-MacBook-Pro' };
+      if (file === '/usr/bin/curl') return { status: args.at(-1).endsWith('/ready') ? 1 : 0 };
+      if (file.toLowerCase().includes('tailscale') || file.endsWith('launchctl') ||
+          file === 'cargo' || file === 'npm') return { status: 1 };
+      return spawn(file, args, ...rest);
+    };
+    syncBuiltinESMExports();
+  `);
+  env.NODE_OPTIONS += ' --import=' + pathToFileURL(preload).href;
+  const next = upgrade();
+  for (let i = 0; i < 2; i++) {
+    const result = update(dir, env, next);
+    expect(result.stderr.trim().split('\n').at(-1)).toContain('installed, but Firecrawl is down');
+    expect(result.status).toBe(1);
+    expect(result.stdout).not.toContain('skills-sync receipt: LIVE');
+    expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+    expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+    expect(readFileSync(join(dir, '.golems/release-history'), 'utf8').split('\n')[0]).toBe(next.version);
+  }
+});
+
 test('failed client reinstallation restores previous current, receipts and partially rewritten hooks', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
   writeFileSync(join(dir, '.codex/config.toml'), 'model = "synthetic-pre-scrub"\n');

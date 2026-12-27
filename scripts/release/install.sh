@@ -343,6 +343,7 @@ already=false
 [ "$(readlink "$prefix/current" 2>/dev/null || :)" != "releases/$version" ] || already=true
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
+firecrawl_down=false
 hook_source='' hook_receipt=$HOME/.claude/hooks/golems-hooks-release.json
 if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ]; }; then
   [ ! -L "$HOME/.claude/hooks" ] && [ ! -L "$hook_receipt" ] && [ -f "$hook_receipt" ] || fail 'client hook receipt must be a regular file in a regular hooks directory'
@@ -361,7 +362,11 @@ if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ];
     atomic_move "$work/current" "$prefix/current"
     atomic_move "$work/release.json" "$prefix/release.json"
   fi
-  if ! node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
+  if GOLEMS_FIRECRAWL_EXIT=1 node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
+    :
+  elif [ "$?" = 78 ]; then
+    firecrawl_down=true
+  else
     fail 'client hook reinstallation failed; restoring previous release and hooks'
   fi
   hooks_pending=false
@@ -373,8 +378,13 @@ if awk '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {found=1} END {exit !found}' "$destin
 else
   reconcile_skills
 fi
+if [ "$already" = true ] && [ -f "$hook_receipt" ] && command -v node >/dev/null 2>&1 &&
+    [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
+  node "$destination/scripts/hooks/firecrawl-services.mjs" || firecrawl_down=true
+fi
 if [ "$already" = true ] && [ "$replace" = false ]; then
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
+  [ "$firecrawl_down" = false ] || fail 'installed, but Firecrawl is down'
   exit 0
 fi
 for cli in pr-watch golems-cli; do
@@ -420,6 +430,7 @@ fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
 printf 'golems %s installed (%s)\ncommit: %s\ntarball sha256: %s\n' "$version" "$channel" "$commit" "$tarball_sha256"
+[ "$firecrawl_down" = false ] || fail 'installed, but Firecrawl is down'
 receipt_writer=$prefix/current/scripts/skills-sync-receipt.mjs
 if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
   if ! node "$receipt_writer" emit release-channel auto "$prefix/current" "$prefix"; then
@@ -530,6 +541,11 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   prefix=$1 work=$2 replace=$3
   select_atomic_move
   reconcile_skills
+  if [ -f "$prefix/.install-lock/firecrawl-down" ]; then
+    rm -f "$prefix/.install-lock/firecrawl-down"
+    printf '%s\n' 'installed, but Firecrawl is down' >&2
+    exit 1
+  fi
 else
   main "$@"
 fi

@@ -5,6 +5,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
+import { pathToFileURL } from 'node:url';
 import { launchctl, loadJob, unloadJob, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
 
@@ -217,6 +218,23 @@ function ready(url) {
   const result = spawnSync('/usr/bin/curl', ['--noproxy', '*', '-fsS', '--max-time', '1', '--output', '/dev/null', url],
     { env: {}, timeout: 1500 });
   return result.status === 0;
+}
+
+// Check both local listeners after hook publication, independent of Serve or config drift.
+export function firecrawlDown(home) {
+  try {
+    if (!actualHome(home)) return false;
+    return [API_URL + '/health', MCP_URL + '/ready'].some(url => !ready(url));
+  } catch {
+    return true;
+  }
+}
+
+// An already-current install only reconciles links. Check readiness without
+// reapplying hooks or changing a service.
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const manifest = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url)));
+  if (managesFirecrawl(manifest, 'client') && firecrawlDown(homedir())) process.exitCode = 78;
 }
 
 export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), command = launchctl, probe = ready,
