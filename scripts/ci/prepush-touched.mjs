@@ -189,6 +189,8 @@ async function main() {
   const allScripts = all ? walk('scripts') : null;
   const changed = new Set(allScripts ?? ranges.flatMap(([base, head]) =>
     git('diff', '--name-only', '--no-renames', '-z', `${base}..${head}`).split('\0').filter(Boolean)));
+  const rowTest = 'scripts/tests/ratchet-python-env.test.mjs';
+  const checkRows = [...changed].some(p => p.startsWith('scripts/ratchet/'));
   if (!listOnly) {
     // Always check every added commit, including intermediate trees, as CI does.
     for (const [base, head] of ranges) {
@@ -207,6 +209,19 @@ async function main() {
       suite(['node', '--test', 'scripts/tests/check-bats-dead-asserts.test.mjs']);
     }
     run(['node', 'scripts/ci/check-model-role-drift.mjs']);
+    const ledger = 'scripts/tests/fixtures/split-comments.json';
+    const checker = 'scripts/ci/check-split-comments.py';
+    const { files, transitions } = JSON.parse(readFileSync(ledger, 'utf8'));
+    if (changed.has(ledger) || changed.has(checker) || Object.keys(files).some(p => changed.has(p)) ||
+        transitions.some(s => changed.has(s.original_path) || s.parts.some(p => changed.has(p)))) {
+      run([python, checker]);
+    }
+    const coupling = 'scripts/sync/check-skill-coupling.py';
+    if ([...changed].some(p => p.startsWith('skills/golem-powers/')) || changed.has(coupling) ||
+        changed.has('scripts/sync/golems-sync.sh') || changed.has('scripts/sync/golems-sync-coupling-allowlist.tsv')) {
+      run([python, coupling, git('rev-parse', ranges[0][1])]);
+    }
+    if (checkRows) run(['bun', 'test', '--timeout', '60000', './' + rowTest]);
     const scans = git('ls-files', '-z', 'skills/**/*.md').split('\0').filter(Boolean);
     run(['node', 'scripts/ci/canon-drift-lint.mjs', '--check', '--routing-allowlist',
       'scripts/ci/routing-restatement-allowlist.json', ...scans.flatMap(p => ['--routing-scan', p])]);
@@ -429,7 +444,8 @@ async function main() {
     return;
   }
   const seen = new Set();
-  for (const { command, patternSelected } of selected) {
+  for (const { command, path, patternSelected } of selected) {
+    if (checkRows && path === rowTest) continue;
     if (seen.has(JSON.stringify(command))) continue;
     seen.add(JSON.stringify(command));
     suite(command[0] === 'python' ? [python, ...command.slice(1)] : command, patternSelected, directPaths.some(p => references(command.find(t => /^(scripts|skills)\//.test(t)) || '', p)));
