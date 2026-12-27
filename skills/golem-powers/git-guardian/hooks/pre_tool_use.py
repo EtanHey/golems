@@ -1314,6 +1314,12 @@ def block(reason, rule=None):
                                   'Dangerous command: cannot list worktrees')):
         rule = 'gg.worktree-remove-nested'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')
+    if (reason or '').startswith(branch.READ_TIMEOUT):
+        rule = 'gg.git-read-timeout'
+        result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Run the command again, or ask the lead.'
+    elif (reason or '').startswith(branch.ALIAS_REASON):
+        rule = 'gg.unparseable'
+        result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Ask the lead.'
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     _record_refusal(given or rule)
     sys.exit(2)

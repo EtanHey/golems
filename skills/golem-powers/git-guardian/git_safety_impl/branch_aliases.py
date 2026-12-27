@@ -15,6 +15,12 @@ from .update_ref_stdin import RAW_COMMAND
 _ALIAS_INPUT = contextvars.ContextVar("branch_alias_input_unseen", default=False)
 _ALIAS_LISTING_LITERAL = contextvars.ContextVar("branch_alias_listing_literal", default=None)
 
+# Git never expands aliases over builtins. Check this subset against both Mac Gits.
+COMMON_BUILTINS = frozenset("""
+    status log diff show add commit push pull fetch merge rebase reset restore clean
+    rm mv stash tag remote rev-parse rev-list worktree config ls-files cat-file
+""".split())
+
 
 class AliasUnknown(ValueError):
     """The alias expansion cannot be inspected safely."""
@@ -25,6 +31,8 @@ def _git(*arguments):
     try:
         return subprocess.run(['/usr/bin/git', '-c', 'core.fsmonitor=false', *arguments],
                               env=environment, capture_output=True, timeout=1, check=False)
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError) as error:
         raise AliasUnknown from error
 
@@ -40,6 +48,8 @@ def _builtins():
 
 def git_alias(family, arguments, directory, configs, *, config_unknown=False):
     """Expanded builtin argv, or None for a builtin/nonalias; cycles/errors deny."""
+    if family in COMMON_BUILTINS:
+        return None
     builtins = _builtins()
     if family in builtins:
         return None
@@ -49,7 +59,7 @@ def git_alias(family, arguments, directory, configs, *, config_unknown=False):
     options = [word for value in configs for word in ('-c', value)]
     for _ in range(16):
         if family in seen:
-            raise AliasUnknown
+            raise AliasUnknown("the Git alias chain contains a cycle")
         seen.add(family)
         result = _git('-C', directory, *options, 'config', '--get', 'alias.' + family)
         if result.returncode == 1:
@@ -62,7 +72,7 @@ def git_alias(family, arguments, directory, configs, *, config_unknown=False):
             # Configured shell programs are outside ordinary argv alias expansion.
             if any(value.startswith('alias.' + family + '=!') for value in configs):
                 return None
-            raise AliasUnknown
+            raise AliasUnknown("the Git alias runs a shell command")
         try:
             words = shlex.split(definition)
         except ValueError as error:
