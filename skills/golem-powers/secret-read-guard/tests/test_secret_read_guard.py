@@ -162,6 +162,7 @@ DENY = [
     ("env", "repo"),
     ("env | grep -i proxy", "repo"),
     ("printenv", "repo"),
+    ("xctest -help", "repo"),
     ("printenv ANTHROPIC_AUTH_TOKEN", "repo"),
     ("export -p", "repo"),
     ("declare -x", "repo"),
@@ -223,6 +224,8 @@ DENY = [
 ]
 
 ALLOW = [
+    ("xctest Sample.xctest", "repo"),
+    ("echo xctest -help", "repo"),
     ("cat README.md", "repo"),
     ("cat .env.example", "repo"),
     ("head -20 src/app.ts", "repo"),

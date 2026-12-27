@@ -3509,6 +3509,8 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
             return REASON_ENV.format(what="launchctl " + free[0])
         if free and free[0] == "getenv" and any(isinstance(n, str) and s.secret_var_re.search(n) for n in free[1:]):
             return REASON_ENV.format(what="launchctl getenv " + " ".join(map(str, free[1:])))
+    if cmd == "xctest" and "-help" in args:
+        return REASON_ENV.format(what="xctest -help")
     if cmd == "env":
         if not [w for w in _free_words(args, WRAPPERS["env"])
                 if not (isinstance(w, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w))]:
