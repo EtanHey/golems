@@ -23,20 +23,40 @@ check_history_lanes() {
   git -C "$repo" rm -q outside-link
   git -C "$repo" commit -qm tip
 
-  mkfifo "$bin/gate"
   printf '%s\n' '#!/bin/bash' 'echo "$CORES"' > "$bin/getconf"
   printf '%s\n' '#!/bin/bash' '
     set -eu
     if [[ ${3:-} == read-tree ]]; then
+      index=${GIT_INDEX_FILE##*/}
+      ordinal=${index#history-}
+      lane=$(( (${ordinal%.index} - 1) % (CORES > 1 ? 2 : 1) ))
+      step=$FAULT
+      report_exit() {
+        rc=$?
+        if (( rc != 0 )); then
+          echo "history shim: lane=$lane $index step=$step exit=$rc" >&2
+        fi
+      }
+      trap report_exit EXIT
+      trap "exit 129" HUP
+      trap "exit 130" INT
+      trap "exit 143" TERM
       case "$FAULT" in
         gate)
-          exec 3<>"$BIN/gate"
-          if mkdir "$BIN/first" 2>/dev/null; then
-            read -r -t 20 peer <&3 || exit 3
-            [[ $peer != "$GIT_INDEX_FILE" ]] || exit 3
-            touch "$BIN/overlap"
-          elif mkdir "$BIN/second" 2>/dev/null; then
-            echo "$GIT_INDEX_FILE" >&3
+          # Only the first commit of each lane can satisfy the barrier.
+          case "$index" in
+            history-1.index) peer=history-2.index ;;
+            history-2.index) peer=history-1.index ;;
+            *) peer= ;;
+          esac
+          if [[ -n $peer ]]; then
+            step=announce
+            : > "$BIN/$index"
+            step=wait-for-$peer
+            until [[ -f $BIN/$peer ]]; do
+              (( SECONDS < 20 )) || exit 3
+              sleep 0.05
+            done
           fi ;;
         killed) kill -KILL "$PPID"; exit 3 ;;
         read-error) exit 3 ;;
@@ -50,6 +70,9 @@ check_history_lanes() {
             fi
           fi ;;
       esac
+      step=read-tree
+      "$REAL_GIT" "$@"
+      exit 0
     fi
     exec "$REAL_GIT" "$@"
   ' > "$bin/git"
@@ -64,7 +87,7 @@ check_history_lanes() {
       "$guard" > "$log" 2>&1 || rc=$?
   }
   history_case 8 gate "$base"
-  if [[ $rc == 1 && -f $bin/overlap ]] &&
+  if [[ $rc == 1 && -f $bin/history-1.index && -f $bin/history-2.index ]] &&
     grep -Eq '^history scan: commits=5 lanes=2 elapsed=[0-9]+s$' "$log" &&
     [[ $(grep '^commit ' "$log") == "$(printf 'commit %s:\n' "$first" "$last")" ]] &&
     grep -Fq "[history-ratchet] $first" "$log" && grep -Fq "[history-ratchet] $last" "$log"; then
@@ -88,6 +111,7 @@ check_history_lanes() {
   for fault in killed read-error missing duplicate; do
     history_case 1 "$fault" HEAD~2
     if [[ $rc == 2 ]] && grep -Fq 'configuration error:' "$log" &&
+      { [[ $fault != read-error ]] || grep -Fxq 'history shim: lane=0 history-1.index step=read-error exit=3' "$log"; } &&
       { [[ $fault != killed ]] || grep -Fq 'history lane failed' "$log"; }; then
       record_pass "history fails closed on $fault"
     else

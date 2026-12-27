@@ -57,7 +57,7 @@ OWNER = 'etanhey'
 BUDGET_SECONDS = 40.0
 # Codex: the adapter shares 7 s (minus 1 s margin) between human-confirm and this check.
 STATIC_BUDGET_SECONDS = 4.5
-# The default-branch lookup gets its own limit and always leaves the PR reads a reserve.
+# Leave time for later PR reads or preflight when the event can have either.
 LOOKUP_SECONDS, RESERVE_SECONDS = 4.0, 20.0  # Claude: preflight (12-17 s) needs the rest
 STATIC_LOOKUP_SECONDS, STATIC_RESERVE_SECONDS = 1.5, 2.0
 EVENT = {'defaults': {}, 'lookup_seconds': LOOKUP_SECONDS, 'reserve_seconds': RESERVE_SECONDS}
@@ -715,7 +715,8 @@ class Unavailable(Refuse):
 def gh(args, cwd, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise Unavailable('Blocked: the merge check ran out of time before GitHub answered. A merge can wait a minute: retry it.')
+        error = Refuse if EVENT.get('static_t3') else Unavailable
+        raise error('Blocked: the merge check ran out of time before starting the lookup. Retry the merge.')
     try:
         proc = subprocess.run(['gh', *args], cwd=cwd or None, capture_output=True, text=True, timeout=remaining)
     except subprocess.TimeoutExpired:
@@ -1090,13 +1091,15 @@ def decide(merge, deadline, static, event_cwd, landed):
 def evaluate(payload, static=False):
     started = time.monotonic()
     deadline = started + (STATIC_BUDGET_SECONDS if static else BUDGET_SECONDS)
-    EVENT.update(defaults={}, lookup_seconds=STATIC_LOOKUP_SECONDS if static else LOOKUP_SECONDS,
+    EVENT.update(defaults={}, static_t3=False, lookup_seconds=STATIC_LOOKUP_SECONDS if static else LOOKUP_SECONDS,
                  reserve_seconds=STATIC_RESERVE_SECONDS if static else RESERVE_SECONDS)
     name = payload.get('tool_name')
     cwd = payload.get('cwd') or os.getcwd()
     tool_input = payload.get('tool_input')
     if isinstance(name, str) and T3_MERGE.match(name):
         merges = [t3_merge(tool_input, cwd)]
+        if static:  # one PR, no preflight, and a missing default must refuse
+            EVENT.update(static_t3=True, reserve_seconds=0)
     elif name == 'Bash' and isinstance(tool_input, dict) and isinstance(tool_input.get('command'), str):
         command = tool_input['command']
         if not MERGEISH.search(command):

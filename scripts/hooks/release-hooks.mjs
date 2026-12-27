@@ -10,7 +10,7 @@ import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, ou
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
-import { managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
+import { firecrawlDown, managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 // Older release payloads predate publication hooks. A missing declared file
 // still fails releaseContext's integrity check; only legacy payloads may skip.
@@ -119,7 +119,8 @@ function releaseStatus(ctx, { readSettings, linkState, hookSpec, retiredRegistra
   if (!ctx.codex.registered) settingsDrift++;
   // Missing approvals alone stay report-only on a client; any skipped hook is drift.
   if (!ctx.codex.registered || ctx.codex.trust === 'disabled' || ctx.codex.outdated.length) drift++;
-  if (ctx.codex.envScrub !== 'ok') { drift++; settingsDrift++; }
+  if (ctx.codex.envScrub !== 'ok' || ctx.codex.model === 'drifted') { drift++; settingsDrift++; }
+  console.log(`codex model=${ctx.codex.model}`);
   if (ctx.firecrawl) {
     if (ctx.codex.firecrawl !== 'ok') { drift++; settingsDrift++; }
     console.log(`codex firecrawl=${ctx.codex.firecrawl}`);
@@ -147,6 +148,7 @@ export function runReleaseHooks(o, helpers) {
     console.log('private_gate: skipped (client host)');
     if (o.status) return releaseStatus(ctx, helpers);
     assertCodexConfig(ctx.codex, { checkFirecrawl: false });
+    if (!o.apply) console.log(ctx.codex.model === 'drifted' ? 'codex config.toml: would set model to ' + ctx.codex.modelTarget : 'codex model=' + ctx.codex.model);
     const settings = readSettings(ctx.settingsPath);
     if (!settings.canonical) throw new Error('settings.json is not canonical 2-space JSON; refusing rewrite');
     const next = JSON.stringify({ ...settings.json, hooks: withoutHooks(withoutRetired(desiredHooks(settings.json.hooks, ctx.golems), retiredRegistrations(ctx, settings.json.hooks)), ctx.skipped.filter(e => e.kind === 'golems')) }, null, 2) + '\n';
@@ -177,7 +179,21 @@ export function runReleaseHooks(o, helpers) {
     applyCodexHooks(ctx.codex);
     if (syncBoundary(true)) throw new Error('boundary-prepush: clone hook drift remains after apply');
     migration?.commit();
+    migration = undefined;
     console.log(`applied release ${ctx.release.version}; ${CODEX_TRUST_HINT}`);
+    if (ctx.firecrawl && (ctx.codex.departureUnconfirmed || firecrawlDown(ctx.home))) {
+      const uncertain = ctx.codex.departureUnconfirmed;
+      console.error(uncertain ? 'Hooks installed, but Firecrawl departure unfinished; no replacement confirmed' : 'Hooks installed, but Firecrawl is down');
+      // Older update wrappers roll back on every nonzero exit. Their next
+      // step runs the candidate link phase after disarming rollback.
+      const lock = path.join(ctx.home, '.golems/.install-lock');
+      if (!process.env.GOLEMS_FIRECRAWL_EXIT && existsSync(lock)) {
+        try { writeFileSync(path.join(lock, uncertain ? 'firecrawl-unconfirmed' : 'firecrawl-down'), '', { flag: 'wx' }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+        return 0;
+      }
+      return uncertain ? 79 : 78;
+    }
     return 0;
   } catch (error) {
     try { migration?.rollback(); } catch (rollbackError) { console.error(`install-hooks: rollback failed: ${rollbackError.message}`); }

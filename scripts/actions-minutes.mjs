@@ -171,12 +171,14 @@ export async function runMeter({ home = homedir(), api = ghApi, now = Date.now()
     atomic(join(stateDir, 'cache.json'), JSON.stringify(cache));
     const sentFile = join(stateDir, 'sent.json'), sent = readJSON(sentFile, []);
     const inbox = config.inbox_path;
-    mkdirSync(dirname(inbox), { recursive: true });
     let contents;
-    try { contents = readFileSync(inbox, 'utf8'); } catch(e) { if (e.code !== 'ENOENT') throw e; contents = ''; }
     // Read the inbox too: a crash after append but before saving sent state must
     // not duplicate the alert on restart. One cooperating process holds the lock.
     for (const n of unknown ? [] : thresholds(result.used, allowance, result.month, sent)) {
+      if (contents === undefined) {
+        mkdirSync(dirname(inbox), { recursive: true });
+        try { contents = readFileSync(inbox, 'utf8'); } catch(e) { if (e.code !== 'ENOENT') throw e; contents = ''; }
+      }
       const pattern = new RegExp(`^### @actions-minutes → @orc — ${result.month}-[^\\n]+ ${n}% of the monthly Actions allowance:`, 'm');
       if (!pattern.test(contents)) {
         const line = `### @actions-minutes → @orc — ${result.at} ${n}% of the monthly Actions allowance: ${result.used.toFixed(2)}/${allowance ?? 'UNKNOWN'} min; top repo ${top[0]} ${top[1].toFixed(2)}; ${allowanceStatus}${partial}${result.provisional ? '; in-progress lower bound' : ''}\n`;

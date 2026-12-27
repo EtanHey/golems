@@ -6,6 +6,7 @@ import ast
 import re
 
 from .heredocs import _strip_heredoc_bodies
+from .masks import _brace_ends
 from .tokens import (
     _ASSIGNMENT_RE, _WRAPPER_CMDS, _is_command_sub_close,
     _is_command_sub_open, _is_separator, _shell_tokens,
@@ -259,6 +260,7 @@ def _command_position_flags(tokens):
     # Function definitions are inert until invoked. Re-scan only the body of
     # the latest definition that exists at an invocation's execution point.
     definitions = []
+    ends = None
     i = 0
     while i + 3 < len(tokens):
         name_idx = i
@@ -277,15 +279,10 @@ def _command_position_flags(tokens):
         if body_open is None:
             i += 1
             continue
-        depth = 1
-        close = body_open + 1
-        while close < len(tokens) and depth:
-            if tokens[close] == "{":
-                depth += 1
-            elif tokens[close] == "}":
-                depth -= 1
-            close += 1
-        if depth:
+        if ends is None:
+            ends = _brace_ends(tokens)
+        close = ends.get(body_open)
+        if close is None:
             i += 1
             continue
         definitions.append((tokens[name_idx], name_idx, body_open + 1, close - 1))

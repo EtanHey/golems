@@ -669,13 +669,19 @@ def test_python_lane_private_directories_can_overlap():
 
 def test_python_lane_deadlines_run_in_pairs():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
-    assert quiet == {"deepsource-issues", "guard-refusal-ledgers", "codex-policy-hook",
+    assert quiet == {"guard-refusal-ledgers", "codex-policy-hook",
                      "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
                      "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
 
 
 def test_python_lane_balance():
     first = {u["name"]: u for u in python_units(1)}
+    second = {u["name"]: u for u in python_units(2)}
+    # The request uses an ephemeral port and checks only its own process tree.
+    assert not (second["deepsource-issues"].get("quiet") or second["deepsource-issues"].get("alone"))
+    assert first["guard-refusal-ledgers"]["quiet"] and "disk-keeper" in second
+    assert first["codex-policy-hook"]["seconds"] > first["heavy-suite-timeout"]["seconds"]
+    assert second["heavy-survivors"]["seconds"] > second["merge-gate-history"]["seconds"]
     assert first["heavy-suite-timeout"]["quiet"]
     assert not (first["codex-policy-parity"].get("quiet") or first["codex-policy-parity"].get("alone"))
 
@@ -877,10 +883,44 @@ def command_inventory(document):
     return found
 
 
+def bun_units():
+    return json.loads((ROOT / "scripts/ci/bun-suites.json").read_text())["units"]
+
+
+def test_bun_lane_coverage():
+    expected = json.loads(INVENTORY.read_text())
+    actual = command_inventory(workflow())
+    assert actual["script-tests/bun"] == ["node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json"]
+    commands = [u["command"] for u in bun_units()]
+    original = [line.split() for line in expected["bun_units"]]
+    # The first and last calls may split. All previously separate calls keep their flags.
+    for command in original[1:-1]:
+        assert command in commands
+    for path in original[0][2:]:
+        assert ["bun", "test", path] in commands
+    paths = []
+    for command in commands:
+        if command[:2] != ["bun", "test"]:
+            assert command in original[1:-1]
+        args = command[command.index("test") + 1:]
+        assert args and all(arg.startswith("./") and (ROOT / arg).exists() for arg in args)
+        paths.extend(args)
+    assert len(paths) == len(set(paths))
+    assert sorted(paths) == sorted(arg for cmd in original for arg in cmd if arg.startswith("./"))
+
+    # Freeze the existing exceptions, including tests run by other workflows.
+    listed = {arg.removeprefix("./") for row in actual.values() for cmd in row for arg in cmd.split()}
+    listed.update(path.removeprefix("./") for path in paths)
+    discovered = {str(path.relative_to(ROOT)) for folder in ("scripts/tests", "scripts/cc")
+                  for path in (ROOT / folder).glob("*.test.*") if path.suffix in (".mjs", ".ts", ".js")}
+    assert sorted(discovered - listed) == expected["scripts_outside_inventory"]
+
+
 def file_overlaps(inventory):
     """Test files run by more than one command, and named Python files run-skill-tests also collects."""
     counts = {}
     lanes = [" ".join(u["command"]) for part in (1, 2) for u in python_units(part)]
+    lanes.extend(" ".join(u["command"]) for u in bun_units())
     for commands in [*inventory.values(), lanes]:
         for command in commands:
             for token in command.split():

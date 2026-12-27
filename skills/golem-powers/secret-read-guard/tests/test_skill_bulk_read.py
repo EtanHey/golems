@@ -49,10 +49,15 @@ def decide(w, command, host):
         argv = [sys.executable, str(ADAPTER), "secret-read-guard"]
     env = {"PATH": os.environ.get("PATH", ""), "HOME": str(w["home"]), "SECRET_READ_GUARD_LEDGER": str(w["ledger"])}
     proc = subprocess.run(argv, input=json.dumps(payload), capture_output=True, text=True, timeout=30, env=env)
-    value = json.loads(proc.stdout or "{}")
+    assert proc.returncode in (0, 2)
+    value = json.loads(proc.stdout)
+    # The adapter reports both decisions at exit zero.
+    assert (proc.returncode == 2) == (host == "claude" and value != {})
+    if value == {}:
+        return "allow", "", proc
     specific = value.get("hookSpecificOutput", {})
-    denied = value.get("decision") == "block" or specific.get("permissionDecision") == "deny"
-    return ("deny" if denied else "allow"), specific.get("permissionDecisionReason", ""), proc
+    assert specific.get("permissionDecision") == "deny"
+    return "deny", specific["permissionDecisionReason"], proc
 
 
 A = "~/skills/big-a/SKILL.md"
@@ -140,6 +145,22 @@ def test_whole_skill_files_over_limit_are_refused(world, host, case):
 def test_other_reads_pass(world, host, case):
     decision, reason, proc = decide(world, ALLOWED[case], host)
     assert decision == "allow", (case, reason, proc.stderr)
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_successful_cd_counts_only_the_printed_skill(world, host):
+    repo = world["home"] / "repo"
+    (repo / "child").mkdir()
+    for folder in (repo, repo / "child"):
+        (folder / "SKILL.md").write_text(LINE * 200)
+    command = "cd child && cat SKILL.md"
+    decision, reason, _ = decide(world, "cd child & cat SKILL.md child/SKILL.md", host)
+    assert decision == "deny" and "whole SKILL.md files" in reason
+    for extra in (" ../SKILL.md", " " + B, "; cat " + B):
+        decision, reason, _ = decide(world, command + extra, host)
+        assert decision == "deny" and "whole SKILL.md files" in reason
+    decision, reason, proc = decide(world, command, host)
+    assert proc.returncode == 0 and decision == "allow", (reason, proc.stderr)
 
 
 def test_refusal_is_filed_under_its_own_rule(world):

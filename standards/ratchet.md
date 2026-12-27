@@ -17,7 +17,10 @@
 3. **Required check.** The ratchet job is in the branch ruleset's required checks. A missing
    result, socket or binary is FAIL, never SKIP. So is a run that selects no rows.
 4. **PR-comment table** on every PR: baseline | this PR | Δ | ceiling | status, as ONE sticky
-   comment refreshed in place, so implementer and reviewer self-correct.
+   comment refreshed in place, so implementer and reviewer self-correct. The baseline cell of a
+   pass/fail row may be `—`: its base value never decides a verdict, so a producer may skip it.
+   To see whether a red pass/fail row is already red on master, look at the hourly `ratchet` run
+   there. Numeric rows keep a measured baseline.
 5. **Ratchet direction only.** Any PR may add a row or tighten a ceiling. These need a lead ruling
    in the PR body, one line per row, `ratchet-loosen: <row-id> <ruling>`:
    - loosening a ceiling;
@@ -149,12 +152,16 @@ node scripts/ratchet/table.mjs --rows <rows.json> --results <results.json> --hea
 ## Rerunning the required check
 
 On a PR, `ratchet-head` and `ratchet-base` measure in parallel with read-only tokens.
-The base uses its own checkout, producer and rows. The required job `ratchet` reads the
-latest receipts and ruleset (`live-tier-freshness` and `ruleset-strict`), checks the two
-commit IDs and row membership, then posts the table and checks the Mac receipt.
+`ratchet-base` first measures the base's numeric rows with the base's own checkout, producer
+and rows, and uploads them. Only then does it measure the head rows listed in
+`RATCHET_BASE_JOB_ROWS` (`.github/workflows/ratchet.yml`). `ratchet-head` measures every other
+head row, so a new row needs no edit there. Rename or remove a listed row in the list too.
+The required job `ratchet` reads the latest receipts and ruleset (`live-tier-freshness` and
+`ruleset-strict`), checks the commit IDs and that each file holds only its own rows, then posts
+the table and checks the Mac receipt.
 Only this job can write comments. A failed, skipped or cancelled measurement fails
 the decision unless the whole run was cancelled. Outside PRs the base job is skipped
-by design. Only a verified absence of the row file at the PR base allows bootstrap.
+by design and `ratchet-head` measures all its rows. Only a verified absence of the row file at the PR base allows bootstrap.
 
 After posting a receipt, open the workflow run, choose the **ratchet** job and re-run
 that job alone if both measurements succeeded. Or use the numeric job ID from the
@@ -448,11 +455,13 @@ assets via BatchMode SSH/SCP, `install.sh --from-file --sums --preserve-releases
 repoint dry-run/apply. Preserve M1-only entries and Codex `Keeping existing path` messages;
 release/vendor links may be replaced. Managed checkout links may repoint to the installed
 same-name skill, but must remain present. Compare config.toml hashes even after install failure.
-The only accepted change is one exact managed Codex env-scrub insertion. With Python 3.11 or newer,
+The guard accepts an exact top-level model replacement with the verified release's
+`codex.implement` value (`default-model`), alone or before the existing env-scrub
+insertion and Firecrawl migration. Every other byte must match. With Python 3.11 or newer,
 the guard verifies that the insertion adds only `shell_environment_policy.ignore_default_excludes = false`
 to the parsed TOML and preserves every other byte. The guard refuses the insertion without
 `tomllib` (Python before 3.11). The hash report records `config_change` as
-`none` or `env-scrub-insertion` when the guard passes.
+`none` or the applied changes joined by `+` when the guard passes.
 No /Applications, BrainLayer, audio,
 restarts or signals. Failures stop before parity. Local run logs/assets: `m1-sync.log`,
 `m1-sync/`; remote stage retains before.json/install.log. `after_m1_sync` reserves RC-I5's future

@@ -70,6 +70,15 @@ STUB
   run "$SCRIPT" classify 401; [ "$status" -eq 0 ]; [ "$output" = "size:L" ]
 }
 
+@test "classify reads padded line counts as decimal" {
+  run "$SCRIPT" classify 051
+  [ "$status" -eq 0 ]
+  [ "$output" = "size:S" ]
+  run "$SCRIPT" classify 008
+  [ "$status" -eq 0 ]
+  [ "$output" = "size:XS" ]
+}
+
 @test "classify rejects non-numeric input" {
   run "$SCRIPT" classify abc
   [ "$status" -eq 1 ]

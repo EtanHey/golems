@@ -1,6 +1,7 @@
 {
   "run": [
     "test-repogolem-dispatch.bats",
+    "test-repogolem-prompts.bats",
     "test-worktree-gc-notice.bats",
     "test-post-stream-tail-gate.bats",
     "test-agy-mcp-sync.bats",
@@ -60,6 +61,7 @@
   "skip": {},
   "parallel": [
     "test-repogolem-dispatch.bats",
+    "test-repogolem-prompts.bats",
     "test-worktree-gc-notice.bats",
     "test-worktree-gc.bats",
     "test-worktree-gc-astra.bats",
@@ -143,6 +145,7 @@
     "test-qa-video-package.bats": 10,
     "test-ratchet-live-rows-common-dir.bats": 10,
     "test-repogolem-dispatch.bats": 71,
+    "test-repogolem-prompts.bats": 10,
     "test-session-handoff-context-occupancy.bats": 10,
     "test-skill-catalog-lint.bats": 10,
     "test-stalker-brainlayer.bats": 21,

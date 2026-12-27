@@ -1,17 +1,33 @@
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { createTailscaleCommand, ensureFirecrawlServe, firecrawlLayout, inspectFirecrawlServe, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 const hostname = 'm1.example.invalid';
+const frontVersion = '3.47.0';
 const hostPort = hostname + ':3913';
 const proxy = 'http://127.0.0.1:3913';
 const mapping = {
   TCP: { 3913: { HTTPS: true } },
   Web: { [hostPort]: { Handlers: { '/': { Proxy: proxy } } } },
 };
+
+test('Firecrawl front manifest and lockfile match the installed fixture', () => {
+  const read = name => JSON.parse(readFileSync(new URL('./firecrawl-mcp/' + name, import.meta.url), 'utf8'));
+  const packages = read('package-lock.json').packages;
+  assert.equal(read('package.json').dependencies['firecrawl-mcp'], frontVersion);
+  assert.equal(packages[''].dependencies['firecrawl-mcp'], frontVersion);
+  assert.equal(packages['node_modules/firecrawl-mcp'].version, frontVersion);
+});
+
+test('Firecrawl front install directory and release guide match the installed fixture', () => {
+  const layout = firecrawlLayout('/synthetic/home', process.execPath);
+  assert.equal(layout.frontRoot, join(layout.root, 'mcp-' + frontVersion));
+  const guide = readFileSync(new URL('./README-release-hooks.md', import.meta.url), 'utf8');
+  assert.equal(guide.match(/`firecrawl-mcp`\s+(\d+\.\d+\.\d+)/)?.[1], frontVersion);
+});
 
 test('Serve chooses the first existing absolute Tailscale candidate with an empty environment', () => {
   const tried = [], calls = [];
@@ -88,6 +104,20 @@ test('the front plist uses the stable Homebrew Node path for an existing keg', t
   assert.ok(!plist.includes(keg));
 });
 
+test('Firecrawl watcher runs every five minutes without KeepAlive', () => {
+  const watch = firecrawlLayout('/synthetic/home', process.execPath).jobs[2];
+  assert.match(watch.text, /<key>StartInterval<\/key><integer>300<\/integer>/);
+  assert.doesNotMatch(watch.text, /KeepAlive|RunAtLoad/);
+  assert.ok(watch.text.includes('/current/scripts/fleet/firecrawl-watch.py'));
+  assert.doesNotMatch(watch.text, /<string>-i<\/string>/);
+  assert.ok(watch.text.includes('<key>Nice</key><integer>10</integer>'));
+  assert.ok(watch.text.includes('<key>LowPriorityIO</key><true/>'));
+  assert.ok(watch.text.includes('<key>ProcessType</key><string>Background</string>'));
+  for (const job of firecrawlLayout('/synthetic/home', process.execPath).jobs.slice(0, 2)) {
+    assert.ok(job.text.includes('<string>-i</string>'));
+  }
+});
+
 test('status detects each stopped Firecrawl service independently', t => {
   const scratch = fileURLToPath(new URL('../../docs.local/firecrawl-status/', import.meta.url));
   mkdirSync(scratch, { recursive: true });
@@ -105,11 +135,14 @@ test('status detects each stopped Firecrawl service independently', t => {
   writeFileSync(layout.local, '#!/bin/sh\nprintf "%s\\n" "firecrawl-local 0.1.0"\n', { mode: 0o700 });
   mkdirSync(dirname(layout.front), { recursive: true });
   writeFileSync(layout.front, '');
-  writeFileSync(join(dirname(layout.front), '../package.json'), '{"version":"3.42.0"}');
+  writeFileSync(join(dirname(layout.front), '../package.json'), JSON.stringify({ version: frontVersion }));
 
   const messages = [];
   t.mock.method(console, 'log', message => messages.push(message));
-  for (const stopped of layout.jobs) {
+  const watch = layout.jobs[2];
+  mkdirSync(dirname(watch.args.at(-1)), { recursive: true });
+  writeFileSync(watch.args.at(-1), '');
+  for (const stopped of layout.jobs.filter(job => job.readiness)) {
     messages.length = 0;
     const command = ([, service]) => service.endsWith(stopped.label) ? '\tstate = waiting\n' : '\tstate = running\n';
     assert.equal(reportFirecrawlStatus({ home, node, activate: true, command, tailscaleCommand, probe: () => true }), 1);
@@ -119,6 +152,14 @@ test('status detects each stopped Firecrawl service independently', t => {
   }
   assert.equal(reportFirecrawlStatus({ home, node, activate: true,
     command: () => '\tstate = running\n', tailscaleCommand, probe: () => true }), 0);
+  assert.equal(reportFirecrawlStatus({ home, node, activate: true,
+    command: ([, label]) => label.endsWith(watch.label) ? 'state = waiting' : 'state = running',
+    tailscaleCommand, probe: () => true }), 0);
+  assert.equal(reportFirecrawlStatus({ home, node, activate: true,
+    command: ([, label]) => {
+      if (label.endsWith(watch.label)) throw Object.assign(Error(), { code: 'LAUNCHD_NOT_LOADED' });
+      return 'state = running';
+    }, tailscaleCommand, probe: () => true }), 1);
   for (const config of [{}, { ...mapping, AllowFunnel: { [hostPort]: true } }]) {
     messages.length = 0;
     assert.equal(reportFirecrawlStatus({ home, node, activate: true, command: () => '\tstate = running\n',

@@ -32,6 +32,17 @@ def cell():
         yield home, config, registry
 
 
+def test_single_settings_read(cell, monkeypatch):
+    import runpy
+    from unittest.mock import patch
+
+    monkeypatch.setenv("HOME", str(cell[0]))
+    evaluate = runpy.run_path(str(HOOK))["evaluate"]
+    with patch.object(os, "open", wraps=os.open) as opened:
+        assert evaluate({"tool_name": "Bash", "tool_input": {"command": "ssh m1 true"}})
+    assert [call.args[0] for call in opened.call_args_list].count(cell[1]) == 1
+
+
 def call(cell, command='ssh m1 true', ti=None, name='Bash', codex=False, hook=HOOK, mode=None):
     argv = ([str(ROOT / 'scripts/hooks/codex-policy-hook.py'), 'm1-window-gate'] if codex
             else [str(ROOT / 'scripts/hooks/fail-open.py'), str(hook)])

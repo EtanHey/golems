@@ -77,6 +77,29 @@ def test_loop_listing(command, tmp_path):
     assert loop_hook(command, tmp_path) == {}
 
 
+@pytest.mark.parametrize("separator", [" ", "\n  "])
+def test_listing_after_literal_loop(tmp_path, separator):
+    listing = LISTING.replace('$s', '"$s"')
+    loop = LOOP.replace(LISTING, listing).replace("do ", "do" + separator)
+    assert loop_hook(loop + "; " + listing, tmp_path) == {}
+
+
+@pytest.mark.parametrize("change", ["nonliteral", "extra", "earlier", "later", "other", "quoted", "echo"])
+def test_multiline_listing_neighbours(tmp_path, change):
+    command = LOOP.replace("do ", "do\n  ") + "; " + LISTING
+    changed = {
+        "nonliteral": command.replace("def123456", "topic"),
+        "extra": command.replace("do\n", "do\n  read s\n"),
+        "earlier": LISTING + "; " + command,
+        "later": command.replace("done;", "done; unset s;"),
+        "other": command.replace("$s", "$other", 1),
+        "quoted": command.replace("do\n", "'do'\n"),
+        "echo": command.replace(LISTING, 'echo "$(' + LISTING + ')"', 1),
+    }[change]
+    result = loop_hook(changed, tmp_path)
+    assert result["decision"] == "block" and "write out" in result["reason"]
+
+
 @pytest.mark.parametrize('command, expected', [
     (LOOP + '; echo x', None),
     (LOOP.replace('abc123456 def123456', 'main dev') + '; echo x', 'write out'),

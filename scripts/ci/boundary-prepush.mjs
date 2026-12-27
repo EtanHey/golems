@@ -151,6 +151,7 @@ try {
   const minutes = await import('./actions-minutes-lint.mjs');
   let minutesVisibility;
   let checked = 0;
+  const scanned = new Set();
   for (const row of input.split('\n')) {
     const fields = row.split(/\s+/);
     if (fields.length !== 4 || !fields[1].match(/^[a-f0-9]{40,64}$/) || !fields[3].match(/^[a-f0-9]{40,64}$/)) throw new Error('invalid pre-push ref evidence');
@@ -180,16 +181,25 @@ try {
     // are checked in their originating commits, including transient violations.
     // Neither -m nor an aggregate old-tip diff can distinguish imported public
     // lines from authored changes, so use per-commit combined patches only.
-    const diffs = commits.map(commit => ['diff-tree', '--root', '-c', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', commit]);
-    for (const args of diffs) {
-      let file = null, columns = 1, inHunk = false;
+    for (const commit of commits) {
+      // Only the fixed combined patch is shared. Workflow checks still run per tip.
+      if (scanned.has(commit)) continue;
+      const args = ['diff-tree', '--root', '-c', '-p', '--no-ext-diff', '--no-textconv', '--no-renames', '--unified=0', commit];
+      let file = null, columns = 1, inHunk = false, resultLine = 0;
       for (const line of git(...args).split('\n')) {
         if (line.startsWith('diff ')) { file = null; inHunk = false; }
-        else if (/^@@+ /.test(line)) { columns = line.indexOf(' ') - 1; inHunk = true; }
-        else if (!inHunk && line.startsWith('+++ b/')) file = line.slice(6);
+        else if (/^@@+ /.test(line)) {
+          columns = line.indexOf(' ') - 1;
+          resultLine = Number(/ [+]([0-9]+)/.exec(line)[1]) - 1;
+          inHunk = true;
+        }
+        else if (!inHunk && line.startsWith('+++ b/')) file = line.slice(6).replace(/\t$/, '');
         else if (!inHunk && line.startsWith('+++ "')) file = JSON.parse(line.slice(4)).slice(2);
         else if (!inHunk && line.startsWith('+++ ')) file = null;
-        else if (inHunk && file && line.startsWith('+'.repeat(columns)) && !allowed.has(file) && file !== '.publish-boundary-allow' && file !== 'scripts/publish-boundary-policy.yaml') {
+        else if (inHunk && file) {
+          // Combined diffs also count result lines shared with some parents.
+          if (/^[+ ]+$/.test(line.slice(0, columns))) resultLine++;
+          if (!line.startsWith('+'.repeat(columns)) || allowed.has(file) || file === '.publish-boundary-allow' || file === 'scripts/publish-boundary-policy.yaml') continue;
           for (const [name, rule] of rules) {
             let text = line.slice(columns);
             for (const re of rule.allowed_patterns) text = text.replace(re, '');
@@ -211,11 +221,14 @@ try {
               } else if (name === 'push-raw-session') {
                 remedy = '; remove the private record or use a synthetic fixture without the session envelope';
               }
-              throw new Error(`publication violation (${name}); content withheld${remedy}`);
+              const sensitive = [...rules.values()].some(r => r.patterns.some(re => file.search(re) !== -1));
+              const path = sensitive ? '<path withheld>' : JSON.stringify(file).slice(1, -1);
+              throw new Error(`publication violation (${name}); content withheld at ${path}:${resultLine}${remedy}`);
             }
           }
         }
       }
+      scanned.add(commit);
     }
     checked += commits.length;
   }

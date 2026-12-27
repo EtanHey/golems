@@ -161,6 +161,11 @@ brainlayer topology note).
 
 ### Stacked PR Branch-Delete Trap
 
+If GitHub refuses a merge because the PR belongs to a stack, the repo lead can
+dissolve the group with `gh stack unstack <number>` or
+`gh api -X POST repos/<owner>/<repo>/stacks/<number>/unstack`.
+Neither command changes a branch or a commit.
+
 If a child PR is based on the branch you are merging, deleting the base branch
 can auto-close the child. Closed PRs cannot be retargeted (`Cannot change the
 base branch of a closed pull request`; #456 needed replacement #462).

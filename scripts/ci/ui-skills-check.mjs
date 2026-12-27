@@ -21,6 +21,7 @@ import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { parseRecord, visibleText } from './pr-loop-record.mjs';
 import { reviewComments, vendor } from './review-head.mjs';
+import { withoutTrailingSummary } from '../../skills/golem-powers/pr-loop/scripts/visible-markdown.mjs';
 import { visualProof } from '../../skills/golem-powers/pr-loop/scripts/visual-proof-tables.mjs';
 
 // What counts as a UI file. Matching is on the repo-relative path; deleted and renamed-away
@@ -211,7 +212,9 @@ function backgroundFiles(files, validManifest) {
 // File names are evidence of coverage, not words in the explanation. Require full
 // paths where two UI files share a name. The reviewer judges the actual diff.
 function exceptionImplementer(body, files, heading) {
-  const section = sectionLines(body, new RegExp('^## ' + heading + '[ \\t]*$'));
+  let prose;
+  try { prose = withoutTrailingSummary(body); } catch { return; }
+  const section = sectionLines(prose, new RegExp('^## ' + heading + '[ \\t]*$'));
   if (!section) return;
   const footer = section.findIndex(line => line.startsWith('Loop-record:'));
   let reason = section.slice(0, footer < 0 ? section.length : footer).join(' ').trim();

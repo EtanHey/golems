@@ -255,20 +255,46 @@ describe("review r1 guards", () => {
     expect(judgePerf("enforced", { samples: samples() }).rows[0].status).toBe("PASS");
   });
 
+  test("module body reads happen once per traversal", () => {
+    const root = dir();
+    writeFileSync(join(root, "start.mjs"), 'import "./child.mjs";');
+    writeFileSync(join(root, "child.mjs"), 'run("python3");');
+    const output = execFileSync("node", ["--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { pythonReach } from "./scripts/ratchet/python-reach.mjs";
+      const read = fs.readFileSync, files = [];
+      fs.readFileSync = (path, ...args) => {
+        files.push(path.split("/").pop());
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const result = pythonReach("node start.mjs", { root: process.argv[1] });
+      console.log(JSON.stringify({ files, hits: result.python }));
+    `, root], { encoding: "utf8", env: { PATH: process.env.PATH } });
+    expect(JSON.parse(output)).toEqual({ files: ["start.mjs", "child.mjs"],
+      hits: [{ file: "child.mjs", via: ["start.mjs", "child.mjs"] }] });
+  });
+
   test("B3: rows that reach python3 through their script are Python rows, and the list stays complete", () => {
     const rows = JSON.parse(readFileSync(resolve(import.meta.dir, "../ratchet/rows.json"), "utf8")).rows;
     const ids = new Set(rows.map((row) => row.id));
     for (const id of INDIRECT_PYTHON_ROWS) expect(ids.has(id)).toBe(true);
     // Followed transitively through imports and script paths, not just the command's own files.
-    expect(unlistedPythonRows(rows, isPythonRow).map((row) => row.id)).toEqual([]);
+    const byCommand = new Map();
+    const reach = command => {
+      if (!byCommand.has(command)) byCommand.set(command, pythonReach(command));
+      return byCommand.get(command);
+    };
+    expect(rows.filter(row => !isPythonRow(row) && reach(row.command).python.length).map(row => row.id)).toEqual([]);
     // No stale listing: every listed row really reaches Python.
     for (const id of INDIRECT_PYTHON_ROWS) {
       const row = rows.find((entry) => entry.id === id);
-      expect({ id, reaches: pythonReach(row.command).python.length > 0 }).toEqual({ id, reaches: true });
+      expect({ id, reaches: reach(row.command).python.length > 0 }).toEqual({ id, reaches: true });
     }
     // The reviewed inventories are live: each host-inspection file and each not-executed edge is
     // still reached by some row, so neither can hide a path that no longer exists.
-    const reaches = rows.filter((row) => !INVOKES_PYTHON.test(row.command)).map((row) => pythonReach(row.command));
+    const reaches = rows.filter((row) => !INVOKES_PYTHON.test(row.command)).map((row) => reach(row.command));
     const inspected = new Set(reaches.flatMap((reach) => reach.hostInspection));
     const skipped = new Set(reaches.flatMap((reach) => reach.skippedEdges));
     for (const path of HOST_INTERPRETER_INSPECTION.keys()) expect({ path, reached: inspected.has(path) }).toEqual({ path, reached: true });

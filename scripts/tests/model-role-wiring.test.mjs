@@ -163,17 +163,17 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   const text = skill.split('## Routing rules (SSOT)')[1]?.split('## Model roles')[0];
   assert.ok(text, 'routing SSOT section is required');
   assert.match(text, /single source of truth for fleet routing/);
-  assert.match(text, /\| UX\/UI \| `claude.judgment` \| Codex \(`codex.implement`\)/);
+  assert.match(text, /\| UX\/UI \| `claude.build` at medium \| Codex \(`codex.implement`\)/);
   assert.match(text, /\| Security \| `codex.security` at effort `high` \| `claude.judgment` \|.*`codex-security` deep scan per security PR/);
   assert.match(text, /Security effort is `high` on the interim route/); // MF-2: canon-only rule carried into the SSOT
   assert.match(text, /When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair/); // MF-1
   assert.doesNotMatch(text, /Sonnet 5\.5 otherwise/);
-  assert.match(text, /\| Holistic\/product work \(.*\| `claude.judgment` \(Opus; Sonnet\/Haiku only as sub-agents for trivial wording edits\), 2026-10-29 \| Codex Astra \(`codex.implement`\) \|/);
+  assert.match(text, /\| Holistic\/product work \(.*\| `claude.build` at medium \(Opus; Sonnet\/Haiku only as sub-agents for trivial wording edits\), 2026-10-29 \| Codex Astra \(`codex.implement`\) \|/);
   assert.match(text, /\| Narrow technical work \(.*\| Codex Astra at medium by default \(high with one line of why\), § Codex seats D, 2026-12-14 \| `claude.judgment` \|/);
   // Ratchets and TLC/TLA+ specs are Opus-designed and Opus-built unless tiny; this row beats "CI script" above.
   const ratchet = text.split('\n').find(line => line.startsWith('| Ratchets and TLC/TLA+ specs ('));
   assert.ok(ratchet, 'ratchet/TLA+ row is required');
-  for (const clause of [/`claude.judgment` \(Opus\) designs and builds/, /mechanical edit to an existing Opus-designed threshold or row/, /no new runner, attestation, model or invariant design/,
+  for (const clause of [/`claude.build` at medium \(Opus\) designs and builds/, /mechanical edit to an existing Opus-designed threshold or row/, /no new runner, attestation, model or invariant design/,
     /Codex Astra \(`codex.implement`\) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance/, /wins over "CI script"/, /design-conformance review and rework before merge/, /Lead Topology cap/]) assert.match(ratchet, clause);
   assert.doesNotMatch(text, /\| Everything else/);
   assert.doesNotMatch(text, /only Sol reviews a Claude implementation/);
@@ -199,11 +199,12 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.match(canon, /at most 5 parallel Claude lead tracks fleet-wide, normally 3-4/);
   assert.ok(canon.includes('maybe 3-5 leads parallel at a time might have to be the max? since they also use claudes for review and implementations?'));
   const roleMap = config.roles;
-  for (const id of ['claude.judgment', 'claude.subagent.cheap', 'claude.subagent.mechanical']) {
+  for (const id of ['claude.judgment', 'claude.build', 'claude.subagent.cheap', 'claude.subagent.mechanical']) {
     assert.ok(id in roleMap, `${id} must exist in model-roles.json`);
     assert.ok(canon.includes('`' + id + '`'), `canon #5 must name ${id}`);
   }
-  assert.match(canon, /<=2 `claude\.judgment`.*<=2 `claude\.subagent\.cheap`, <=4 `claude\.subagent\.mechanical`/s);
+  // Owner ruling, 27 Dec 2026: a builder counts in the same worker cap as a reviewer.
+  assert.match(canon, /<=2 `claude\.judgment` \+ `claude\.build` together.*<=2 `claude\.subagent\.cheap`, <=4 `claude\.subagent\.mechanical`/s);
   assert.match(canon, /7-slot `claude\.judgment` ceiling with leads/);
   // Etan, 2026-10-31: no usage brake; tokenlayer is telemetry only.
   assert.match(canon, /No usage brake: tokenlayer `usage\.json` is telemetry only and never pauses, slows or refuses an agent/);
@@ -224,6 +225,22 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
     assert.ok(e?.expected_output.includes(role), `eval ${id} covers ${role}`);
     assert.ok(e?.assertions.some(a => a.type === 'negative'), `eval ${id} has a negative assertion`);
   }
+});
+
+// Owner ruling, 27 Dec 2026: claude.build builds, designs and writes text; claude.judgment keeps review and decisions.
+test('no routing line gives a build to claude.judgment, and the new evals split builder from reviewer', () => {
+  const skill = read('skills/golem-powers/agent-routing/SKILL.md');
+  assert.doesNotMatch(skill, /`claude\.judgment`(?: \([^)]*\))? (?:or the Codex builder|still builds|designs and builds|implements)|UX\/UI -> `claude\.judgment`/);
+  for (const model of [config.roles['claude.build'].model, config.roles['claude.judgment'].model]) assert.ok(!skill.includes(model), `SKILL.md names ${model}; use the role`);
+  const pins = skill.split('### Model pins and dispatch')[1].split('\n### ')[0];
+  assert.match(pins, /`claude\.build` builds, designs and writes text: pass `effort:"medium"` and no `fastMode`/);
+  assert.match(pins, /`claude\.judgment` reviews Codex-built work.*`fastMode:false`/);
+  const evals = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json')).evals;
+  const design = evals.find(e => e.name === 'design-task-claude-build');
+  assert.match(design?.expected_output ?? '', /^claude\.build .*effort medium and no fastMode/);
+  const review = evals.find(e => e.name === 'codex-built-pr-review-claude-judgment');
+  assert.match(review?.expected_output ?? '', /^A fresh claude\.judgment reviews it/);
+  for (const e of [design, review]) assert.ok(e.assertions.some(a => a.type === 'negative'), e.name);
 });
 
 test('large-plan generated phases and authored templates retain config-driven staffing', () => {
@@ -369,7 +386,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
   for (const rule of [
     '"**EXPERIMENT, starting now for a few days: FLIP the roles.** Claude Opus 5.5 IMPLEMENTS and Codex gpt-6.1-sol REVIEWS." (Etan 2026-10-18, via orc collab)',
     '"Track it in your STATUS: PRs merged per day, hours from open to merge, defects caught after merge. We compare at the end." (Etan 2026-10-18, via orc collab)',
-    'Default implementers (2026-10-29,', 'holistic/product work', 'Claude Opus implements. Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model is the code reviewer, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
+    'Default implementers (2026-10-29,', 'holistic/product work', '→ `claude.build` implements, at medium by default (owner ruling, 27 Dec 2026). Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model is the code reviewer, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
   ]) assert.ok(block.includes(rule), rule);
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
