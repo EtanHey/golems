@@ -163,6 +163,12 @@ _golem_launch_codex() {
     _golem_print_codex_help
     return 0
   fi
+  if $_flag_codex_scan && ! (( $+functions[_golem_codex_scan_conflict] &&
+                              $+functions[_golem_codex_config_key_is_scan_sandbox] &&
+                              $+functions[_golem_codex_scan_computer_use_overrides] )); then
+    print -u2 -- "repoGolem: --scan is missing codex-scan.zsh helpers. Reload the shell or run the install again."
+    return 2
+  fi
   _golem_parse_unified_flags "${_codex_extra_args[@]}" || return $?
   local codex_args=("${_extra_args[@]}" "${_codex_passthrough_args[@]}")
   local explicit_resume=false
