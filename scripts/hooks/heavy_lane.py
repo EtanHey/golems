@@ -126,8 +126,21 @@ def has_line():
     heavy-run decides: a hosted Mac also calls itself an Apple M1, and must stay without a line."""
     if sys.platform != 'darwin': return False
     try: host = watchdog.lane_host()
-    except ValueError: return False  # Neither of the two Macs. A failed reading still raises: it is no answer.
+    except ValueError: return False  # Neither of the two Macs.
+    except subprocess.SubprocessError as error: raise OSError(f'cannot read which Mac this is: {error}') from error
     return (Path.home() / (GATE if host == 'm4' else 'Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-run')).exists()
+
+
+def wait_for_gate(notice, poll, deadline):
+    """Until the line's own check and its pause let a job start. Returns what still holds it back at the deadline."""
+    slot, next_notice = LaneSlot('heavy-suite', [], notice), 0
+    while not slot.pressure_ok(Path.home() / GATE, deadline):
+        now = time.monotonic()
+        if now >= deadline: return slot.pressure_detail
+        if now >= next_notice:
+            notice(f'WAIT check of the heavy line: {slot.pressure_detail}')
+            next_notice = now + 30
+        time.sleep(min(poll, deadline - now))
 
 
 def slot_paths(home, host):

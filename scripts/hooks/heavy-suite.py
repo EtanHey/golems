@@ -100,7 +100,23 @@ def cleanup_kept_out(poll_seconds, deadline):
         yield
 
 
+LINE_CHECK = "the check of the heavy line"
+
+
+def load_limit(value):
+    """The load up to which a suite may start: the number somebody set. Without one, the line's own check where this Mac
+    has the line, so that its limit is written in one place only, else twice the CPU count."""
+    if value is not None: return float(value)
+    import heavy_lane
+    return LINE_CHECK if heavy_lane.has_line() else 2 * (os.cpu_count() or 1)
+
+
 def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True, initial=None):
+    if max_load is LINE_CHECK:
+        import heavy_lane
+        detail = heavy_lane.wait_for_gate(notice, poll_seconds, deadline)
+        if detail: raise WaitExpired(f"load gate timed out ({LINE_CHECK}: {detail}); refusing execution")
+        return
     next_notice = 0
     while True:
         load = initial if initial is not None else os.getloadavg()[0]
@@ -251,7 +267,7 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
             initial = None
             if plan:
                 deadline = plan.joined(queue, deadline)
-                if max_load is not None:
+                if max_load is not None and max_load is not LINE_CHECK:
                     try:
                         averages = os.getloadavg()
                     except OSError as error:
@@ -956,7 +972,7 @@ os.read(control, 1)
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for flag, env, default in (("max-load", "MAX_LOAD", str(2 * (os.cpu_count() or 1))), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", None), ("min-free-gb", "MIN_FREE_GB", "6")):
+    for flag, env, default in (("max-load", "MAX_LOAD", None), ("poll-seconds", "POLL_SECONDS", "5"), ("max-wait-seconds", "MAX_WAIT_SECONDS", None), ("min-free-gb", "MIN_FREE_GB", "6")):
         parser.add_argument("--" + flag, type=float, default=os.environ.get("GOLEMS_HEAVY_" + env, default))
     for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
@@ -1063,6 +1079,7 @@ def main(argv=None):
         notice("invalid min-free-gb; refusing START")
         return 75
     for value, name, minimum in ((args.max_load, "max-load", 0), (args.poll_seconds, "poll-seconds", 0), (args.max_wait_seconds, "max-wait-seconds", 0)):
+        if value is None: continue  # No load limit was set: load_limit picks it below.
         if not math.isfinite(value) or value < minimum or (name == "poll-seconds" and value == 0):
             notice(f"invalid {name}; refusing START")
             return 75
@@ -1087,7 +1104,7 @@ def main(argv=None):
         with ExitStack() as lease:
             try:
                 fd, index, record = lease.enter_context(acquire_slot(
-                    args.poll_seconds, deadline, args.min_free_gb, args.max_load,
+                    args.poll_seconds, deadline, args.min_free_gb, load_limit(args.max_load),
                     executable=Path(command[0]).name, plan=plan))
             except OSError as error:
                 raise ValueError(f"lock unavailable; refusing START: {error}") from error

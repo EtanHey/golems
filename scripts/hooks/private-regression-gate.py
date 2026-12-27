@@ -305,8 +305,8 @@ def slot():
     in_line = bool(os.environ.get("GOLEMS_HEAVY_SUITE_HELD"))
     if in_line and heavy_suite.verified_nested_admission() != "line":
         raise ValueError("run installer outside an existing heavy suite")
-    max_load = float(os.environ.get("GOLEMS_HEAVY_MAX_LOAD", 2 * (os.cpu_count() or 1)))
-    if not math.isfinite(max_load) or max_load < 0:
+    max_load = heavy_suite.load_limit(os.environ.get("GOLEMS_HEAVY_MAX_LOAD"))
+    if max_load is not heavy_suite.LINE_CHECK and (not math.isfinite(max_load) or max_load < 0):
         raise ValueError("invalid heavy-suite max load")
     floor = float(os.environ.get("GOLEMS_HEAVY_MIN_FREE_GB", "6"))
     if not math.isfinite(floor) or floor < 0:

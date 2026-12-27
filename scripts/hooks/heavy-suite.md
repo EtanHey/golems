@@ -86,8 +86,10 @@ after the load wait, before acquiring any slot or legacy lock. Unavailable memor
 below the floor returns 75 without starting the suite.
 
 Before acquiring a slot or legacy lock, the wrapper waits while uptime's
-1-minute load exceeds twice the CPU count. No load/RAM wait holds either lock.
-`GOLEMS_HEAVY_MAX_LOAD` / `--max-load` changes the threshold;
+1-minute load exceeds twice the CPU count. On a Mac with the heavy-run line it
+asks the line's own check instead (the M4's gate script, the M1's readings), with
+the same pause switch, so the limit has one source. No load/RAM wait holds either lock.
+`GOLEMS_HEAVY_MAX_LOAD` / `--max-load` replaces either with a load number;
 `GOLEMS_HEAVY_POLL_SECONDS` / `--poll-seconds` changes the 5-second poll interval.
 WAIT logs are throttled to 30 seconds and report a blocking ticket's name, PID
 and identity status, a busy guard, a slot holder, or a resource gate.
@@ -104,7 +106,7 @@ below all three load averages gets a warning. Slot, load and memory expiry
 refuse execution with exit 75 and no SUITE START, including a caller at the
 head of the FIFO queue. Unavailable load or memory observations, unusable
 physical locks, FIFO guards or ticket namespaces also refuse with exit 75.
-The private installer gate uses the same CPU-based default and load environment
+The private installer gate uses the same default and load environment
 override and continues to refuse slot/load expiry.
 `GOLEMS_HEAVY_FORCE=1` refuses with exit 75; it grants no scheduling bypass.
 Nonfinite load/wait/floor/poll settings, negative load/wait/floor values and

@@ -64,6 +64,8 @@ After a quiet window, sampling starts fresh. Failed readings retry
 once a minute. After ten minutes of continuous failures a warning allows
 slot admission. A busy Mac keeps the first waiter at the front, so jobs
 behind it wait too. WAIT and timeout messages explain the hold.
+A suite that takes only the suite lock asks the same check, unless
+`GOLEMS_HEAVY_MAX_LOAD` or `--max-load` sets a load number for it.
 
 On either Mac, pause new starts for a measurement with
 `heavy-run --quiet-until 15 --why "timing run" --lane benchmark` (15 minutes)

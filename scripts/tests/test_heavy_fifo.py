@@ -839,6 +839,45 @@ def test_worktree_cleanup_stays_out_while_a_line_job_runs(line):
         fcntl.flock(cleanup, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+@pytest.mark.parametrize("caller", ["suite", "gate"])
+def test_a_suite_lock_alone_starts_by_the_check_of_the_line(line, caller):
+    command = [*HEAVY, "--", "touch", "a.ran"] if caller == "suite" else [sys.executable, "gate_child.py", "a", ""]
+    ran = line.home / "a.ran"
+    status, out = line.run(command)
+    assert status == 0 and ran.exists() and line.took() == [], out
+    ran.unlink()
+    (line.home / "go").unlink()
+    # The load is 0, far below twice the CPU count: only the line's own check says no.
+    if caller == "suite":
+        status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+        assert status == 75 and "the check of the heavy line" in out and "Waited for the suite lock" in out, out
+    else:
+        waiting = line.start(["bash", "-c", 'exec "$@" 2> gate.log', "_", *command])
+        log = line.home / "gate.log"
+        observe_long(lambda: log.exists() and "WAIT check of the heavy line" in log.read_text())
+        waiting.terminate()
+        waiting.wait(timeout=60)
+    assert not ran.exists()
+    # A limit somebody set keeps its meaning, in both directions.
+    status, out = line.run(command, GOLEMS_HEAVY_MAX_LOAD="10")
+    assert status == 0 and ran.exists(), out
+    (line.home / "go").touch()
+    (line.home / "busy").touch()
+    status, out = line.run([*HEAVY, "--", "true"], GOLEMS_HEAVY_MAX_LOAD="10", GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    assert status == 75 and "load=50 limit=10" in out, out
+
+
+def test_a_pause_holds_a_suite_lock_alone_back(line):
+    pause = [sys.executable, "-B", HOOKS / "heavy-run"]
+    status, out = line.run([*pause, "--quiet-until", "15", "--why", "timing run", "--lane", "bench"])
+    assert status == 0, out
+    status, out = line.run([*HEAVY, "--", "touch", "a.ran"], GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    assert status == 75 and "for bench: timing run" in out and not (line.home / "a.ran").exists(), out
+    line.run([*pause, "--quiet-end"])
+    status, out = line.run([*HEAVY, "--", "touch", "a.ran"])
+    assert status == 0 and (line.home / "a.ran").exists(), out
+
+
 @pytest.mark.parametrize("host,marker", [("m4", ".local/bin/m4-heavy-gate"),
                                          ("m1", "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-run")])
 def test_only_an_installed_line_counts(monkeypatch, tmp_path, host, marker):
@@ -851,5 +890,9 @@ def test_only_an_installed_line_counts(monkeypatch, tmp_path, host, marker):
     (tmp_path / marker).parent.mkdir(parents=True)
     (tmp_path / marker).touch()
     assert heavy_lane.has_line() is True
+    # A reading that failed is no answer. An OSError refuses the start, where a traceback would look like a failed test.
+    monkeypatch.setattr(heavy_lane.watchdog, "lane_host", lambda: subprocess.run(["false"], check=True))
+    with pytest.raises(OSError, match="cannot read which Mac this is"):
+        heavy_lane.has_line()
     monkeypatch.setattr(sys, "platform", "linux")
     assert heavy_lane.has_line() is False
