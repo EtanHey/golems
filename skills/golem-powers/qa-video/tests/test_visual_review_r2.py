@@ -108,16 +108,17 @@ def test_retry_oserror_is_fresh_failed_attempt(tmp_path, monkeypatch):
     assert 'secret-value' not in item['cause'] and '/outside' not in item['cause']
 
 
-def test_setup_obeys_total_deadline(tmp_path, monkeypatch):
+def test_setup_stops_at_batch_deadline_before_probe_cap(tmp_path):
     fake = tmp_path/'agy'
-    fake.write_text('#!' + sys.executable + '\nimport time\ntime.sleep(.6)\n')
+    fake.write_text('#!' + sys.executable + '\nimport time\ntime.sleep(30)\n')
     fake.chmod(0o755)
-    monkeypatch.setenv('PATH', str(tmp_path)+os.pathsep+os.environ['PATH'])
     image = tmp_path/'sheet.png'
     image.write_bytes(PNG)
-    start = time.monotonic()
-    result = subprocess.run([sys.executable, str(SCRIPT), '--helper', str(SCRIPT.with_name('visual-gather.py')), '--budget-seconds', '.15', '--workdir', str(tmp_path), '--question', 'facts', str(image)], capture_output=True, text=True, timeout=2)
-    assert time.monotonic() - start < .55
+    # Allow 10s for startup and the .15s budget. Ignoring it takes the full 20s probe cap.
+    result = subprocess.run([sys.executable, str(SCRIPT), '--helper', str(SCRIPT.with_name('visual-gather.py')),
+                             '--budget-seconds', '.15', '--workdir', str(tmp_path), '--question', 'facts', str(image)],
+                            capture_output=True, text=True, timeout=10,
+                            env={'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']})
     summary = json.loads(result.stdout)
     assert summary['status'] == 'BUDGET_EXCEEDED'
     assert summary['sheets'][0]['state'] == 'NOT_READ'
