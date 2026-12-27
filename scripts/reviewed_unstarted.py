@@ -11,6 +11,7 @@ GitHub authenticates the EtanHey account. It cannot distinguish its human and ag
 """
 import re
 import time
+from datetime import datetime
 
 
 COMMENTS = """
@@ -29,7 +30,7 @@ query($owner: String!, $repo: String!, $pr: Int!) {
 """
 BILLING = re.compile(
     r'The job was not started because recent account payments have failed or your spending limit '
-    r"""needs to be increased\.(?: Please check the ['"]Billing & plans['"] section in your settings\.)?"""
+    r"""needs to be increased\.(?: Please check the (['"])Billing & plans\1 section in your settings\.?)?"""
 )
 
 
@@ -78,6 +79,40 @@ def verify_comments(read, args, label, evidence, approval):
            'expected subsequent gate-owner approval of this evidence')
 
 
+def verify_execution(joined, fresh, jobs, run):
+    """pr-watch substitutes the job for the check when their IDs match."""
+    common = ('id', 'name', 'head_sha', 'status', 'conclusion', 'started_at')
+    ensure(all(fresh[k] == joined[k] for k in (*common, 'app'))
+           and fresh['check_suite']['id'] == run['check_suite_id']
+           and type(fresh['output']['annotations_count']) is int and fresh['output']['annotations_count'] == 1,
+           'check changed or missing annotation')
+    if not jobs:
+        ensure(fresh['started_at'] is None and fresh['check_suite'] == joined['check_suite']
+               and 'run_id' not in joined, 'expected unstarted check without jobs')
+        return
+
+    # GitHub can stamp a refused job as started at creation. Neither its
+    # duration nor its timestamps establish that a runner did no work.
+    job = one(jobs, 'multiple jobs')
+    fields = (*common, 'run_id', 'run_attempt', 'created_at', 'completed_at',
+              'runner_id', 'runner_group_id', 'runner_name', 'runner_group_name', 'steps')
+    ensure(all(type(job[k]) is type(joined[k]) and job[k] == joined[k] for k in fields)
+           and job['run_id'] == run['id'] and job['run_attempt'] == run['run_attempt']
+           and type(job['run_id']) is int and type(job['run_attempt']) is int,
+           'missing or changed job identity')
+    ensure(all(type(job[k]) is int and job[k] == 0 for k in ('runner_id', 'runner_group_id'))
+           and job['runner_name'] == job['runner_group_name'] == '' and job['steps'] == [],
+           'job assignment or execution cannot be excluded')
+    ensure(job['created_at'] == job['started_at'] and job['completed_at'] == fresh['completed_at'],
+           'inconsistent check and job timestamps')
+    try:
+        created, completed = (datetime.strptime(job[k], '%Y-%m-%dT%H:%M:%SZ')
+                              for k in ('created_at', 'completed_at'))
+    except ValueError:
+        raise ValueError('reviewed unstarted check refused: invalid job timestamp') from None
+    ensure(created <= completed, 'inconsistent job timestamps')
+
+
 def review(args, before, checks, required_ids, selection, watch, deadline):
     name, evidence, approval = selection
     ensure(name and name.isprintable() and name == name.strip() and evidence != approval
@@ -106,13 +141,18 @@ def review(args, before, checks, required_ids, selection, watch, deadline):
                    for r in checks), 'other check or job in workflow')
         ensure(id(check) not in required_ids and 'context' not in check and '_kind' not in check
                and check['app']['id'] == 15368 and check['app']['slug'] == 'github-actions'
-               and check['head_sha'] == args.head and check['started_at'] is None
+               and check['head_sha'] == args.head
                and all(row['status'] == 'completed' and row['conclusion'] == 'failure'
                        for row in (check, workflow)), 'expected non-required unstarted Actions failure')
-        suite, run_id, check_id = check['check_suite']['id'], workflow['id'], check['id']
-        ensure(all(type(i) is int and i > 0 for i in (suite, run_id, check_id, check['workflow_id'])),
+        run_id, check_id = workflow['id'], check['id']
+        ensure(all(type(i) is int and i > 0 for i in (run_id, check_id, check['workflow_id'])),
                'invalid Actions identity')
-        # With no jobs there is no job-to-attempt mapping. Never guess on a rerun.
+        # Read the raw check again: a joined job has no check_suite.
+        rows = complete(f'commits/{args.head}/check-runs?filter=all', 'check_runs')
+        fresh = one((r for r in rows if r['name'] == name or r['id'] == check_id), 'ambiguous check source')
+        suite = fresh['check_suite']['id']
+        ensure(type(suite) is int and suite > 0 and type(fresh['id']) is int
+               and all(r is fresh or r['check_suite']['id'] != suite for r in rows), 'ambiguous check suite')
         runs = complete(f'actions/runs?head_sha={args.head}', 'workflow_runs')
         run = one((r for r in runs if r['workflow_id'] == check['workflow_id']
                    or r['check_suite_id'] == suite or r['id'] == run_id), 'ambiguous workflow run')
@@ -127,13 +167,8 @@ def review(args, before, checks, required_ids, selection, watch, deadline):
         pr = one(run['pull_requests'], 'ambiguous run PR')
         ensure(pr['number'] == args.pr and pr['head']['sha'] == args.head
                and pr['base']['ref'] == before['baseRefName'], 'wrong run PR or head')
-        ensure(not complete(f'actions/runs/{run_id}/jobs?filter=all', 'jobs'), 'jobs exist')
-        rows = complete(f'commits/{args.head}/check-runs?filter=all', 'check_runs')
-        fresh = one((r for r in rows if r['check_suite']['id'] == suite or r['name'] == name
-                     or r['id'] == check_id), 'ambiguous check source')
-        ensure(all(fresh[k] == check[k] for k in ('id', 'name', 'app', 'head_sha', 'check_suite',
-                                                  'status', 'conclusion', 'started_at'))
-               and fresh['output']['annotations_count'] == 1, 'check changed or missing annotation')
+        jobs = complete(f'actions/runs/{run_id}/jobs?filter=all', 'jobs')
+        verify_execution(check, fresh, jobs, run)
         annotation = one(read(f'repos/{args.repo}/check-runs/{check_id}/annotations'), 'ambiguous annotation')
         ensure(annotation['annotation_level'] == 'failure' and BILLING.fullmatch(annotation['message']),
                'GitHub did not report a billing refusal')

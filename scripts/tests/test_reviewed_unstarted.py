@@ -47,6 +47,19 @@ def fixture():
                 checks=dict(total_count=1, check_runs=[check]), annotations=[annotation])
 
 
+def unassigned_job():
+    f = fixture()
+    start, end = '2026-01-01T00:00:10Z', '2026-01-01T00:00:15Z'
+    f['check'].update(started_at=start, completed_at=end)
+    f['job'] = dict(id=81, name='Tests', run_id=27, run_attempt=1, head_sha=HEAD,
+                    status='completed', conclusion='failure', created_at=start, started_at=start,
+                    completed_at=end, runner_id=0, runner_group_id=0, runner_name='',
+                    runner_group_name='', steps=[])
+    f['jobs'].update(total_count=1, jobs=[f['job']])
+    f['annotation']['message'] += " Please check the 'Billing & plans' section in your settings"
+    return f
+
+
 class ReviewedUnstarted(unittest.TestCase):
     def setUp(self):
         self.cli = load_preflight(self)
@@ -98,6 +111,68 @@ class ReviewedUnstarted(unittest.TestCase):
         rc, out = self.gate(f)
         self.assertNotEqual(rc, 0, out)
         self.assertNotIn('AUDIT', out)
+
+    def test_unassigned_job_with_github_timestamps(self):
+        rc, out = self.gate(unassigned_job())
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(out.count('AUDIT reviewed-unstarted'), 1)
+        self.assertIn('run=27/1 check=81', out)
+
+    def test_unassigned_job_needs_complete_and_consistent_evidence(self):
+        for key, value in [
+            ('runner_id', 71), ('runner_group_id', 11), ('runner_id', False), ('runner_group_id', None),
+            ('runner_name', 'worker'), ('runner_group_name', 'default'), ('steps', [dict(name='Checkout')]),
+            ('steps', None), ('started_at', '2026-01-01T00:00:11Z'), ('created_at', '2026-01-01T00:00:09Z'),
+            ('completed_at', None), ('run_id', 28), ('run_attempt', 2), ('run_attempt', True),
+            ('head_sha', 'b'*40), ('id', 82), ('name', 'Other'), ('conclusion', 'cancelled'), ('status', 'queued'),
+        ]:
+            for phase in ('both', 'initial', 'fresh'):
+                with self.subTest(key=key, value=value, phase=phase):
+                    f = unassigned_job()
+                    if phase != 'both':
+                        f['refresh'] = dict(jobs=deepcopy(f['jobs']))
+                    if phase == 'fresh':
+                        f['refresh']['jobs']['jobs'][0][key] = value
+                    else:
+                        f['job'][key] = value
+                    self.refused(f)
+        for key in unassigned_job()['job']:
+            with self.subTest(missing=key):
+                f = unassigned_job()
+                del f['job'][key]
+                self.refused(f)
+
+    def test_raw_check_independent_of_job_and_other_gates(self):
+        for key, value in [
+            ('id', 82), ('name', 'Other'), ('head_sha', 'b'*40), ('check_suite', dict(id=45)),
+            ('app', dict(id=33, slug='github-actions')), ('status', 'pending'), ('conclusion', 'cancelled'),
+            ('started_at', None), ('completed_at', '2026-01-01T00:00:16Z'), ('output', dict(annotations_count=0)),
+        ]:
+            with self.subTest(fresh_check=key):
+                f = unassigned_job()
+                f['refresh'] = dict(checks=dict(total_count=1, check_runs=[dict(f['check'], **{key: value})]))
+                self.refused(f)
+        for area, key, value in [
+            ('annotation', 'message', 'The job failed'), ('annotation', 'annotation_level', 'warning'),
+            ('run', 'run_attempt', 2), ('run', 'pull_requests', []), ('run', 'check_suite_id', 45),
+            ('owner', 'lastEditedAt', '2026-01-01T03:00:00Z'), ('repo', 'isPrivate', False),
+            ('after', 'mergeStateStatus', 'BLOCKED'), ('after', 'headRefOid', 'b'*40),
+            ('protection', 'required_status_checks', dict(contexts=['Tests'])),
+        ]:
+            with self.subTest(area=area, key=key):
+                f = unassigned_job()
+                f[area][key] = value
+                self.refused(f)
+        f = unassigned_job()
+        f['jobs'].update(total_count=2, jobs=[f['job'], dict(f['job'])])
+        self.refused(f)
+        f = unassigned_job()
+        f['refresh'] = dict(jobs=dict(total_count=0, jobs=[]))
+        self.refused(f)
+        f = unassigned_job()
+        f['annotation']['message'] += ' unrelated text'
+        self.refused(f)
+        self.refused(dict(unassigned_job(), flags=[]))
 
     def test_reviewed_only(self):
         rc, out = self.gate(fixture())
