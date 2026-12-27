@@ -161,7 +161,7 @@ late_member() {
 #!/bin/bash
 exec python3 -c 'import os, signal
 with open(os.environ["HOME"] + "/group", "w") as f: print(os.getpgrp(), file=f)
-os.kill(int(os.environ["WRAPPER"]), signal.SIGTERM)
+os.kill(int(os.environ["NIGHTLY_PID"]), signal.SIGTERM)
 signal.pause()'
 SH
   cat > "$TEST_ROOT/bin/ps" <<'PY'
@@ -185,7 +185,7 @@ PY
   make_nightly_pin "$TEST_ROOT/member"
   run env -i HOME="$HOME" PATH="$TEST_ROOT/bin:$PATH" MODE="$1" \
     GOLEMS_WORKTREE_GC_LOCK="$GOLEMS_WORKTREE_GC_LOCK" WORKTREE_GC_MARKETPLACE_LSOF="$TEST_ROOT/member" \
-    bash -c 'export WRAPPER=$$; exec "$1" "${@:2}"' _ "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" "${@:2}"
+    bash -c 'export NIGHTLY_PID=$$; exec "$1" "${@:2}"' _ "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" "${@:2}"
   printf '%s\n' "$output"
   [ "$status" -eq 143 ]
 }
