@@ -32,7 +32,7 @@ function fixture(check, { pythonRow = false, indirectRow = false } = {}) {
     writeFileSync(join(dir, 'scripts/ratchet/indirect-row.sh'), 'command -v python3 >> "$ROW_WHICH"\nif [ ! -f indirect-attempt ]; then touch indirect-attempt; exit 7; fi\n');
     writeFileSync(join(dir, 'scripts/ci/prepush-touched.sh'), '#!/bin/bash\nrefs="$(cat)"\nprintf "touched held=%s refs=%s\\n" "${GOLEMS_HEAVY_SUITE_HELD:-}" "$refs" >> "$CALL_LOG"\nexit "${TOUCHED_FAIL:-0}"\n');
     writeFileSync(join(dir, 'scripts/ratchet/local-run.sh'), `#!/bin/bash
-set -e
+set -e # Like the real one it knows the line: take_line mac-table
 if [ "\${REQUIRE_MAC_OWN_LEASE:-0}" = 1 ]; then
 python3 - <<'PY'
 import errno, fcntl, os
@@ -302,6 +302,17 @@ test('Mac rows that never got a slot block the push as not run, not as failed', 
   const r = run({ HOST_NAME: 'MacBook-Pro', MAC_FAIL: '75' });
   expect(r.status).toBe(75); expect(r.output).toContain(`Mac rows NOT RUN for ${head}`);
   expect(r.output).toContain('BLOCKED mac-rows NOT RUN'); expect(r.output).not.toContain('mac-rows FAIL');
+}));
+test('a branch whose table script is older than the line stops before anything is measured', () => fixture((run, dir) => {
+  // The script as it was before the line, where this checkout has that commit. The first lines keep a red run harmless.
+  const before = spawnSync('git', ['show', 'd631857eccee0aed379cf4a41d758cfc4dc7aaac:scripts/ratchet/local-run.sh'], { encoding: 'utf8' });
+  writeFileSync(join(dir, 'scripts/ratchet/local-run.sh'), `#!/bin/bash\necho "mac $*" >> "$CALL_LOG"\nexit 1\n${before.status === 0 ? before.stdout : ''}`);
+  const r = run({ HOST_NAME: 'MacBook-Pro' });
+  expect(r.output).toContain("NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.");
+  expect(r.status).toBe(1); expect(r.output).not.toContain('mac-rows FAIL');
+  expect(r.calls).not.toContain('mac --pr'); expect(existsSync(join(dir, 'row-calls'))).toBe(false);
+  // Where no Mac table would run, its age does not matter.
+  expect(run({ HOST_NAME: 'MacBook-Pro', NO_PR: '1' }).status).toBe(0);
 }));
 test('each failing step keeps its exit code and its log; a pass leaves none', () => fixture((run, dir) => {
   const kept = () => { try { return readdirSync(join(dir, 'docs.local/prepush-logs')); } catch { return []; } };

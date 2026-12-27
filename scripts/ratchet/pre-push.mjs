@@ -5,7 +5,7 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { machineHost } from '../hooks/machine-host.mjs';
 import { pythonFor, runRows } from './run-rows.mjs';
-import { baseRowsAt, evaluate, parseRows, renderTable } from './table.mjs';
+import { baseRowsAt, evaluate, olderThanLine, parseRows, renderTable } from './table.mjs';
 
 const root = process.cwd();
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
@@ -143,6 +143,9 @@ try {
         const installed = run('bun', ['install', '--frozen-lockfile', '--ignore-scripts'], cwd);
         if (installed.status !== 0) throw new Error(`candidate dependencies: ${installed.stderr}`);
       }
+      // Asked in both phases, so that the CI rows are not measured for a push that cannot pass.
+      const older = pr && process.env.GOLEMS_PREPUSH_RATCHET !== '0' && machineHost() === 'mbp' && olderThanLine(cwd);
+      if (older) throw Object.assign(new Error(`Mac rows cannot run for ${head}`), { blocked: [`ratchet: BLOCKED mac-rows ${older}`] });
       if (phase === '--ci') measure(cwd, head, base, pr);
       else mac(cwd, head, pr);
     } finally {

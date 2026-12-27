@@ -141,6 +141,21 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
       expect(JSON.parse(readFileSync(state,'utf8')).body).toContain('declaration_mismatches');
       expect(worktrees()).toEqual([realpathSync(dir)]);
     }
-
+    // A batch tip whose table script is older than the line: nothing is measured, posted or installed.
+    git('checkout','-q','--detach',base);
+    const before = spawnSync('git', ['show','d631857eccee0aed379cf4a41d758cfc4dc7aaac:scripts/ratchet/local-run.sh'], { encoding: 'utf8' });
+    writeFileSync(join(dir,'scripts/ratchet/local-run.sh'), before.status === 0 ? before.stdout : '#!/usr/bin/env bash\nset -euo pipefail\n');
+    git('add','scripts/ratchet/local-run.sh'); git('commit','-qm','older\n\nBatch: older 1/2');
+    const older = git('rev-parse','HEAD');
+    map[`commits/${older}/pulls`] = [{number:31, body:'Batch: older 1/2', merged_at:new Date().toISOString(), base:{ref:'master'}, merge_commit_sha:older}];
+    map['issues/31/comments'] = [];
+    git('checkout','-q','--detach',heads[2]); git('update-ref','refs/remotes/origin/master',older);
+    writeFileSync(state,'null'); writeFileSync(macState,'null'); writeFileSync(log,'');
+    const stopped = run('post-merge-live.mjs',['--batch','older','--close-short','fixture','--lease-pr','7','--no-sync-m1','fixture'],{ TIP:older, TIP_PR:'31' });
+    expect(stopped.stderr).toContain("NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.");
+    expect(stopped.status).toBe(1);
+    expect(readFileSync(log,'utf8')).not.toMatch(/local-run\.sh|install-hooks\.sh|live-rows\.sh/);
+    expect([state, macState].map(path => readFileSync(path,'utf8'))).toEqual(['null','null']);
+    expect(worktrees()).toEqual([realpathSync(dir)]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 300000);

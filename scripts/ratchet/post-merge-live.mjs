@@ -179,6 +179,8 @@ try {
     run('git', ['worktree', 'add', '--detach', checkout, tip]);
     try {
       assertTip();
+      const older = batchTools.olderThanLine(checkout);
+      if (older) throw new Error(`batch Mac rows at ${tip}: ${older}`);
       mac = spawnSync('bash', [checkout + '/scripts/ratchet/local-run.sh', '--pr', String(lease.pr.number),
         '--install', tip, '--batch-tip', tip, '--pr-body-file', evidence + '/pr-body.md'],
         { cwd: checkout, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
