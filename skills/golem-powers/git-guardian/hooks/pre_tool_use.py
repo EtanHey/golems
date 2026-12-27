@@ -1164,7 +1164,7 @@ def classify_tool(tool_name, tool_input):
                 guardian_reason = dangerous_shell_reason(raw_command, cwd=cwd)
                 # A variable deletion target can also produce the generic move
                 # warning before the Git scanner sees the explicit operation.
-                if '--contains' in command and guardian_reason in (branch.LISTING_REASON, branch.REASON):
+                if guardian_reason == branch.LISTING_REASON or (guardian_reason or '').startswith(branch.MOVE_PREFIX):
                     operation = _git_safety._dangerous_git_reason(command)
                     if operation:
                         return "RED", operation
@@ -1261,9 +1261,14 @@ def block(reason, rule=None):
         rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
-    if reason == _git_safety._pkg.branch_move.LISTING_REASON:
+    branch = _git_safety._pkg.branch_move
+    if reason == branch.LISTING_REASON:
         rule = 'gg.unparseable'
-        result_reason = "Blocked: can't resolve the git branch listing. Please write out the commit ID."
+        result_reason = ("Blocked: git branch may move a checked-out branch if the listing value expands "
+                         "to options. Run the lookup first, then write out the commit ID in a second call.")
+    if (reason or '').startswith(branch.MOVE_PREFIX):
+        rule = 'gg.destructive'
+        result_reason = 'Blocked: ' + reason.removeprefix(branch.MOVE_PREFIX)
     if 'git worktree remove --force' in (reason or ''):
         rule = 'gg.worktree-remove-force'
         result_reason = (
@@ -1285,8 +1290,8 @@ def block(reason, rule=None):
     if 'cannot be resolved safely' in (reason or ''):
         result_reason += ' Name the path literally, e.g. rm -r "$TMPDIR/<dir>".'
     if 'update-ref --stdin input is not in the command' in (reason or ''):
-        result_reason += (' git update-ref --stdin reads its input from somewhere this command does not show, '
-                          'so the guard cannot tell which branches it moves; put the lines in a heredoc or printf.')
+        result_reason = ('Blocked: git update-ref --stdin may move a checked-out branch because the input '
+                         'is not visible. Put the lines in a heredoc or printf.')
     if 'protected root' in (reason or ''):
         rule = 'gg.protected-root-move'
         result_reason = f"Blocked: protected root move rule ({reason}). Use a safe alternative, or ask the lead."
@@ -1305,7 +1310,7 @@ def block(reason, rule=None):
             "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
             "Name the paths explicitly, or ask the lead."
         )
-    if (reason or '').startswith(('Dangerous command: nested worktrees:',
+    if reason == branch.UNCLEAR_REMOVAL or (reason or '').startswith(('Dangerous command: nested worktrees:',
                                   'Dangerous command: cannot list worktrees')):
         rule = 'gg.worktree-remove-nested'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')

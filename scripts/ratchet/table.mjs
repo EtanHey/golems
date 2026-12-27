@@ -41,7 +41,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 const FIXTURE_HASH = /^[0-9a-f]{8,64}$/;
 // Strict schema: a key nobody validates is a key a producer could later read unchecked.
 const FILE_KEYS = new Set(["schema", "rows"]);
-const ROW_KEYS = new Set(["id", "metric", "kind", "runner", "direction", "ceiling", "command", "timeout_s", "bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until", "repeats", "tolerance", "status"]);
+const ROW_KEYS = new Set(["id", "metric", "kind", "runner", "direction", "ceiling", "command", "timeout_s", "overlap", "bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until", "repeats", "tolerance", "status"]);
 // Evidence, not measurement: editing these is allowed but always listed in the table.
 const METADATA_KEYS = ["bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until"];
 const short = (sha) => (typeof sha === "string" && sha ? escapeCell(sha.slice(0, 8)) : "none");
@@ -115,6 +115,9 @@ export function parseRows(doc, { base = false } = {}) {
       throw new Error(`${where}: ceiling must be ${row.direction === "pass" ? "true" : "a number"}`);
     }
     if (typeof row.command !== "string" || !row.command) throw new Error(`${where}: command is required`);
+    if (row.overlap !== undefined && typeof row.overlap !== "boolean") throw new Error(`${where}: overlap must be boolean`);
+    if (row.overlap && (row.kind === "perf" || row.runner !== "ci" || ["live-tier-freshness", "ruleset-strict"].includes(row.id)))
+      throw new Error(`${where}: only independent CI checks may overlap`);
     if (row.kind === "real") {
       // Rule 1: a real row is a failure we hit, shown FAIL on the bug commit and PASS on the fix.
       for (const key of ["bug_sha", "fix_sha"]) {

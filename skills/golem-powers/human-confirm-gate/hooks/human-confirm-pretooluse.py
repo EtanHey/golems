@@ -196,8 +196,19 @@ def main():
             if stray_importables():
                 raise ValueError('stray importable files beside the gate sources')
             payload = json.load(sys.stdin)
-            evaluate(payload, Path(os.path.expanduser('~')).resolve(),
-                     archive_check_only=sys.argv[1:] == ['--archive-check-only'])
+            home = Path(os.path.expanduser('~')).resolve()
+            if sys.argv[1:] == ['--write-batch']:
+                targets = payload['tool_input']
+                # Each of the adapter's 64 sections can touch both ends of a move.
+                if payload['tool_name'] != 'Write' or not isinstance(targets, list) or not 1 <= len(targets) <= 128:
+                    raise ValueError('invalid write batch')
+                for target in targets:
+                    payload = {**payload, 'tool_input': target}
+                    if not isinstance(target['file_path'], str) or not isinstance(target['content'], str):
+                        raise ValueError('invalid write')
+                    evaluate(payload, home)
+            else:
+                evaluate(payload, home, archive_check_only=sys.argv[1:] == ['--archive-check-only'])
     except ConfirmationRequired as exc:
         denied = True
         reason = str(exc)

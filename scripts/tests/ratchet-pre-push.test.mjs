@@ -181,6 +181,41 @@ test('CI rows retry only failures once and record recovered rows in the FLK-L le
   expect(entry.command).toContain('ROW_FLAKE'); expect(entry.host.length).toBeGreaterThan(0);
   expect(Number.isNaN(Date.parse(entry.ts))).toBe(false);
 }));
+function batchRetry(missing) {
+  fixture((_, dir) => {
+    const rows = ['left', 'right'].map(id => ({
+      id, metric: id, kind: 'unit', runner: 'ci', direction: 'max', ceiling: 1,
+      command: 'python3 scripts/ratchet/measure-code.py --lines ' + id,
+    }));
+    writeFileSync(join(dir, missing === 'left' ? 'right' : 'left'), 'ready\n');
+    // The next row restores the missing file before the single-row retry.
+    rows.push({ id: 'restore', metric: 'restore', kind: 'unit', runner: 'ci',
+      direction: 'pass', ceiling: true, command: 'touch ' + missing });
+    const file = join(dir, 'scripts/ratchet/rows.json');
+    writeFileSync(file, JSON.stringify({ schema: 1, rows }));
+    copyFileSync(resolve('scripts/ratchet/measure-code.py'), join(dir, 'scripts/ratchet/measure-code.py'));
+    const userBase = spawnSync('python3', ['-m', 'site', '--user-base'], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    }).stdout.trim();
+    const result = spawnSync('node', ['scripts/ratchet/pre-push.mjs', '--ci'], {
+      cwd: dir, encoding: 'utf8', env: {
+        HOME: dir, PATH: join(dir, 'bin') + ':' + process.env.PATH, PYTHON_BIN: 'python3', PYTHONUSERBASE: userBase,
+        CALL_LOG: join(dir, 'calls'), ROWS_FILE: file, GOLEMS_PREPUSH_UPDATES: `HEAD ${head} refs/tags/test ${old}`,
+      },
+    });
+    expect(result.stdout).toContain(`row ${missing}: exit 1 (size batch)`);
+    expect(result.stdout).toContain(`row ${missing}: exit 0 in`);
+    expect(result.status, result.stderr).toBe(0);
+    const entry = JSON.parse(readFileSync(join(dir, '.golems/prepush-flakes.jsonl'), 'utf8'));
+    expect(entry.row).toBe(missing);
+    expect(entry.first_exit).toBe(1);
+    expect(entry.first_tail).toContain('ratchet measure-code:');
+    expect(entry.first_tail).toContain(`'${missing}'`);
+  });
+}
+test('size retry preserves the first batch error before a successful neighbor', () => batchRetry('left'));
+test('size retry preserves the last batch error after a successful neighbor', () => batchRetry('right'));
+
 test('CI passing rows run once and persistent failures run twice before blocking', () => fixture((run, dir) => {
   expect(run().status).toBe(0);
   expect(readFileSync(join(dir, 'row-calls'), 'utf8').trim().split('\n')).toHaveLength(1);
@@ -348,6 +383,15 @@ if [ -n "\${TOUCHED_FAIL:-}" ]; then echo "touched-reason" >&2; exit "$TOUCHED_F
 }
 // After "CI ratchet failed before push" come only the causes, then the log path.
 const causes = r => r.lines.slice(r.lines.lastIndexOf('ratchet: CI ratchet failed before push') + 1, -1);
+
+test('repeated performance samples render one row on push', () => repo(({ scenario, row }) => {
+  const r = scenario({ behind: false, branch: list => [...list, row('sample', {
+    metric: 'latency_p50_ms', kind: 'perf', direction: 'max', ceiling: 10, repeats: 2, command: 'echo 4',
+  })] });
+  expect(r.status).toBe(0);
+  expect(r.stdout.match(/ratchet row sample: exit 0/g)).toHaveLength(2);
+  expect(r.stdout).toContain('| `sample` latency_p50_ms | perf |');
+}));
 
 test('a branch behind master is not refused for the rows master added since', () => repo(({ scenario }) => {
   const r = scenario();

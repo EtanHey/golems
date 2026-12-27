@@ -220,7 +220,15 @@ status=0
 [ -z "$BATCH_TIP" ] || echo "<!-- ratchet-table-end: golems-ratchet-mac -->"
 if [ "$POST" = 1 ] && [ -z "$PUSH_HEAD" ]; then
   # A comment does not re-trigger pull_request; re-run this head's ratchet check so it reads it.
-  run_id="$(gh run list --repo "$REPO_SLUG" --workflow ratchet.yml --commit "$HEAD" --json databaseId -q '.[0].databaseId' || true)"
-  if [ -n "$run_id" ]; then gh run rerun "$run_id" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"; fi
+  run_id="$(gh run list --repo "$REPO_SLUG" --workflow ratchet.yml --event pull_request --commit "$HEAD" --json databaseId -q '.[0].databaseId' || true)"
+  if [ -n "$run_id" ]; then
+    job_id="$(gh run view "$run_id" --repo "$REPO_SLUG" --json jobs | jq -er '
+      def job($name): [.jobs[] | select(.name == $name)] | select(length == 1) | .[0];
+      select(job("ratchet-head").conclusion == "success" and job("ratchet-base").conclusion == "success")
+      | job("ratchet").databaseId | numbers' || true)"
+    rerun=("$run_id")
+    if [[ "$job_id" =~ ^[0-9]+$ ]]; then rerun=(--job "$job_id"); fi
+    gh run rerun "${rerun[@]}" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"
+  fi
 fi
 exit "$status"

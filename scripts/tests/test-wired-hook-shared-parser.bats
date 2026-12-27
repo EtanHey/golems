@@ -116,7 +116,7 @@ assert second._parse_bash("caffeinate tee /tmp/out")[1][1] is False
   cp "$REPO_ROOT/skills/golem-powers/_shared/shell_parse.py" "$TEST_ROOT/source/shell_parse.py"
   rsync -r --exclude '__pycache__' --exclude '*.pyc' "$REPO_ROOT/skills/golem-powers/_shared/shell_parse_impl/" "$TEST_ROOT/source/shell_parse_impl/"
   run env -u PYTHONDONTWRITEBYTECODE python3 -I -c 'import importlib.util,sys; p=sys.argv[1]; s=importlib.util.spec_from_file_location("source_parser",p); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); assert m._shell_tokens("echo ok") == ["echo", "ok"]; assert not sys.dont_write_bytecode' "$TEST_ROOT/source/shell_parse.py"
-  [ "$status" -eq 0 ] && [ ! -d "$TEST_ROOT/source/shell_parse_impl/__pycache__" ]
+  [ "$status" -eq 0 ] && [ ! -d "$TEST_ROOT/source/shell_parse_impl/__pycache__" ] || return 1
 
   WIRED_HOOKS_ROOT="$TEST_ROOT/hooks" run "$REPO_ROOT/skills/golem-powers/tmp-block/scripts/install.sh"
   [ "$status" -eq 0 ]

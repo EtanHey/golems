@@ -194,6 +194,18 @@ test('post-merge wrapper reports a failed live-rows run: receipt URL, freshness,
 });
 
 
+test('trust retry preserves the batch, lease directory and quoted reasons', () => {
+  // Exercise the actual formatter and message without running installation or sync.
+  const source = readFileSync(resolve('scripts/ratchet/post-merge-live.mjs'), 'utf8');
+  const formatter = source.slice(source.indexOf('function shellQuote'), source.indexOf('// The parity row'));
+  const message = source.split('\n').find(line => line.includes('Then re-run:'));
+  const options = { '--merged-pr': '42', '--batch': 'demo', '--lease-pr': '7', '--lease-repo': '/fixture/lease dir',
+    '--release-wait-min': '12', '--no-sync-m1': "don't sync", '--close-short': 'closed early' };
+  const lines = [];
+  Function('options', 'console', formatter + message)(options, { log: line => lines.push(line) });
+  expect(lines).toEqual([String.raw`Then re-run: scripts/ratchet/post-merge-live.sh --merged-pr 42 --batch demo --lease-pr 7 --lease-repo '/fixture/lease dir' --release-wait-min 12 --no-sync-m1 'don'\''t sync' --close-short 'closed early'`]);
+});
+
 test('post-merge wrapper blocks missing Codex trust after the lease and before receipts', () => {
   const { dir, run } = sandbox('post-merge-trust-');
   try {

@@ -267,7 +267,28 @@ MP_BUDGET="${WORKTREE_GC_MARKETPLACE_BUDGET:-600}"
 [[ "$MP_BUDGET" =~ ^[1-9][0-9]*$ ]] || MP_BUDGET=600
 MP_HARD="${WORKTREE_GC_MARKETPLACE_HARD_TIMEOUT:-$((MP_BUDGET + 30))}"
 [[ "$MP_HARD" =~ ^[1-9][0-9]*$ ]] || MP_HARD=$((MP_BUDGET + 30))
-perl -MPOSIX=:sys_wait_h,:signal_h -e '
+# Reaping the leader alone says nothing about descendants. Inspect states
+# directly: signal 0 can still find zombies (or report EPERM on macOS).
+group_wait='
+  use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+  sub wait_group {
+    my ($pid, $label) = @_;
+    my $end = clock_gettime(CLOCK_MONOTONIC) + 3;
+    do {
+      my $reaped = waitpid($pid, WNOHANG) != 0;
+      my $live = 0;
+      if (open my $ps, "-|", "ps", "-A", "-o", "pgid=,stat=") {
+        while (<$ps>) {
+          $live = 1 if /^\s*$pid\s+[^Z\s]/;
+        }
+        return if close($ps) && $reaped && !$live;
+      }
+      select undef, undef, undef, 0.05;
+    } while (clock_gettime(CLOCK_MONOTONIC) < $end);
+    warn "$label: could not confirm group $pid stopped within 3s after KILL\n";
+  }
+'
+perl -MPOSIX=:sys_wait_h,:signal_h -e "$group_wait" -e '
   my ($limit, @cmd) = @ARGV;
   # Hold shutdown signals until the child has its own group and the handlers are set.
   my $mask = POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP);
@@ -286,7 +307,7 @@ perl -MPOSIX=:sys_wait_h,:signal_h -e '
     alarm 0;
     print "marketplace-backups: $reason; killing the step\n";
     kill "TERM", -$pid; sleep 2; kill "KILL", -$pid;
-    waitpid($pid, 0); exit $code;
+    wait_group($pid, "marketplace-backups"); exit $code;
   };
   $SIG{TERM} = sub { $stop->(143, "TERM") };
   $SIG{INT} = sub { $stop->(130, "INT") };
@@ -342,7 +363,7 @@ ROTATE_HOURLY
 fi
 started="$(date +%s)"
 # Capture the actual apply rows and raw exit; KEEP-only 3 is normalized below.
-perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
+perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e "$group_wait" -e '
   my ($lock, $limit, @cmd) = @ARGV;
   my $fh;
   if (!open($fh, ">>", $lock)) {
@@ -374,7 +395,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
     alarm 0;
     print STDERR "worktree-gc-nightly: $reason; killing the prune\n";
     kill "TERM", -$pid; sleep 5; kill "KILL", -$pid;
-    waitpid($pid, 0); flock($fh, LOCK_UN); exit $code;
+    wait_group($pid, "worktree-gc-nightly"); flock($fh, LOCK_UN); exit $code;
   };
   $SIG{TERM} = sub { $stop->(143, "TERM") };
   $SIG{INT} = sub { $stop->(130, "INT") };

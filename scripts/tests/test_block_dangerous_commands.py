@@ -19,6 +19,28 @@ import pytest
 HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "block-dangerous-commands.py"
 
 
+@pytest.mark.parametrize("stage", ["branch", "check-ref-format"])
+def test_push_timeout_reason(stage, monkeypatch, capsys):
+    import runpy
+
+    check = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(check.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(check.__globals__, "_record_refusal", lambda rule: None)
+
+    def lookup(argv, **kwargs):
+        if argv[1] == stage:
+            raise subprocess.TimeoutExpired(argv, 5)
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", lookup)
+    with pytest.raises(SystemExit) as error:
+        check("git push origin HEAD:refs/heads/topic")
+    assert error.value.code == 2
+    message = json.loads(capsys.readouterr().out)["reason"].lower()
+    assert "timed out" in message and "retry" in message
+    assert "main" not in message and "master" not in message
+
+
 def _repo(tmp_path, branch):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)

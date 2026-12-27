@@ -744,7 +744,6 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
                 directory.chmod(0o700)
             outer_record(prepare_directory)
             path = directory / (suite_id + ".json"); outer_record(save_run, path, record)
-            notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         if pending: raise InterruptedError()
         gate_read, gate_write = private_pipe()
         status_read, status_write = private_pipe()
@@ -790,7 +789,10 @@ os.read(control, 1)
         caller_mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
         try:
             held = signal.sigpending().intersection(signals).difference(caller_mask)
-            if not pending and not held: os.write(gate_write, b"1")
+            if not pending and not held:
+                os.write(gate_write, b"1")
+                if not nested:
+                    notice(f"SUITE START pid={os.getpid()} slot={slot} suite_id={suite_id} timeout={timeout:g}")
         finally: signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
@@ -906,12 +908,25 @@ def main(argv=None):
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
+    parser.add_argument("--quiet-until", metavar="HH:MM|MINUTES", help="pause heavy-run starts on this Mac")
+    parser.add_argument("--why", help="reason for --quiet-until")
+    parser.add_argument("--quiet-end", action="store_true", help="resume heavy-run starts")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
     explicit_wait = args.max_wait_seconds
     if args.max_wait_seconds is None:
         args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.quiet_end or args.quiet_until is not None or args.why is not None:
+        if (not args.lane_slots or command or args.release_dead is not None or args.ignore_pids is not None
+                or args.quiet_end != (args.quiet_until is None) or args.quiet_end != (args.why is None)):
+            parser.error("use heavy-run --quiet-until HH:MM|MINUTES --why TEXT or heavy-run --quiet-end alone")
+        import heavy_lane
+        try:
+            notice(heavy_lane.set_quiet(args.quiet_until, args.why, args.lane))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            parser.error(str(error))
+        return 0
     if args.ignore_pids is not None and (args.release_dead is None or
                                          not re.fullmatch(r"[0-9]{1,10}(,[0-9]{1,10})*", args.ignore_pids)):
         parser.error("--ignore-pids takes PIDs separated by commas, and only with --release-dead")

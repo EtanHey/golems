@@ -78,7 +78,8 @@ def launch(tmp_path, fake_probe):
                        f"import runpy; main=runpy.run_path({command[-1]!r})['main']; "
                        f"main.__globals__['DEFAULT_MAX_WAIT_SECONDS']={default}; raise SystemExit(main())"]
             if kind == "lane":
-                command[2] = (f"import sys; sys.path.insert(0,{str(hooks)!r}); import heavy_watchdog; "
+                command[2] = (f"import sys; sys.path.insert(0,{str(hooks)!r}); import heavy_lane,heavy_watchdog; "
+                              "heavy_lane.LaneSlot.m1_ok=lambda *_: True; "
                               "heavy_watchdog.lane_host=lambda: 'm1'; " + command[2])
                 command += ["--lane-slots", "--limit-gb", "8"]
         elif kind == "lane":
@@ -87,6 +88,7 @@ def launch(tmp_path, fake_probe):
                 f"import sys,runpy; sys.path.insert(0,{str(hooks)!r}); "
                 f"from pathlib import Path; import heavy_lane,heavy_watchdog; "
                 f"heavy_watchdog.lane_host=lambda: {host!r}; "
+                "heavy_lane.LaneSlot.m1_ok=lambda *_: True; "
                 f"heavy_lane.keg_python=lambda: Path({str(fake_probe)!r}); "
                 f"runpy.run_path({command[-1]!r},run_name='__main__')"
             )
@@ -569,6 +571,7 @@ def test_head_retries_guard_collision_on_deadline_poll(monkeypatch, tmp_path, ki
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("GOLEMS_HEAVY_LOCK", raising=False)
     monkeypatch.setattr(heavy_lane.watchdog, "lane_host", lambda: "m1")
+    monkeypatch.setattr(heavy_lane.LaneSlot, "m1_ok", lambda *_: True)
     guard = queue_path(tmp_path, kind) / "guard"
     flock = fcntl.flock
     attempts = 0

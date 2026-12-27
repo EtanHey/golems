@@ -30,6 +30,11 @@ _spec = importlib.util.spec_from_file_location("heavy_suite", Path(__file__).wit
 heavy_suite = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(heavy_suite)
 
+PRIVATE_SECONDS = 300
+PUBLIC_SECONDS = 900
+# Allow ten minutes for worktree setup, validation and cleanup outside the suites.
+INSTALL_TIMEOUT_SECONDS = heavy_suite.DEFAULT_MAX_WAIT_SECONDS + PRIVATE_SECONDS + PUBLIC_SECONDS + 600
+
 GUARD_FILES = (
     "skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py",
     "skills/golem-powers/git-guardian/git_safety.py",
@@ -43,6 +48,7 @@ PUBLIC_SUITES = (
     "skills/golem-powers/git-guardian/tests",
     "skills/golem-powers/git-guardian/hooks/tests",
     "scripts/tests/test_codex_policy_hook.py",
+    "scripts/tests/test_codex_policy_parity.py",
 )
 # Environment names through which fixtures select the source they test.
 SOURCE_ROOT_ALIASES = ("GUARD_ROOT", "GOLEMS_GUARD_CANDIDATE", "S616B_SOURCE", "S616_R2_SOURCE")
@@ -160,7 +166,8 @@ def pytest_runtest_logreport(report):
     if report.failed or report.skipped:
         bad = True
     if report.when == 'call' and report.passed:
-        passed.add(report.nodeid)
+        # Outside the gate's pytest root, different files can share a node ID.
+        passed.add((report.location[0], report.nodeid))
 @hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
     yield
@@ -314,7 +321,7 @@ def slot():
             print(f"private regression gate: SUITE DONE pid={os.getpid()} slot={index}", flush=True)
 
 
-def execute_suite(paths, out, tree, name, expected=None, timeout=900):
+def execute_suite(paths, out, tree, name, expected=None, timeout=PUBLIC_SECONDS):
     # Every documented fixture source-root alias names the validated candidate,
     # overriding inherited values; otherwise a GUARD_ROOT fixture outside the
     # candidate falls back to its own checkout (the live install layout).
@@ -397,7 +404,7 @@ def run(repo, sha, required=False):
                 if not adapter.is_file() or adapter.is_symlink() or not adapter.resolve().is_relative_to(tree):
                     raise ValueError("selected candidate adapter missing")
                 execute_suite([r["path"] for r in manifest["fixtures"]], out, tree,
-                              "private", manifest["expectedCases"], timeout=300)
+                              "private", manifest["expectedCases"], timeout=PRIVATE_SECONDS)
                 verify_files(manifest["fixtures"] + manifest["dependencies"],
                              repo / "docs.local/private-guard-suites")
             if suites:

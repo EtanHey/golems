@@ -10,6 +10,48 @@ WATCH = runpy.run_path(str(Path(os.environ.get('MERGE_RULE_ROOT', ROOT)) / 'scri
 NO_FILES = {'api_list': lambda *a, **kw: []}
 
 
+def load_preflight(case):
+    """Keep runpy isolation and reuse only the Node launcher within this test."""
+    import json
+    import select
+    import subprocess
+    from types import SimpleNamespace
+
+    def run(args, *, input, timeout, capture_output, text):
+        case.assertTrue(capture_output and text)
+        case.assertEqual(args[0], 'node')
+        case.assertIn(args[1], [str(ROOT / 'scripts/ci' / name)
+                                for name in ('ui-skills-check.mjs', 'defect-class.mjs')])
+        if not hasattr(case, 'launcher'):
+            fixture = Path(__file__).parent / 'fixtures/merge-required/checkers.mjs'
+            case.launcher = subprocess.Popen(
+                ['node', str(fixture)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                text=True, encoding='utf-8', env={'PATH': os.environ['PATH']})
+            case.addCleanup(stop, case.launcher)
+        child = case.launcher
+        print(json.dumps([args[1], args[2:], input]), file=child.stdin, flush=True)
+        if not select.select([child.stdout], [], [], timeout)[0]:
+            child.kill()
+            case.fail(f'checker timed out: {args}')
+        return subprocess.CompletedProcess(args, *json.loads(child.stdout.readline()))
+
+    def stop(child):
+        child.stdin.close()
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise
+        finally:
+            child.stdout.close()
+        case.assertEqual(child.returncode, 0)
+
+    ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+    ns['preflight'].__globals__['subprocess'] = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+    return ns
+
+
 class RequiredCheckTests(unittest.TestCase):
     def verdict(self, rows):
         return WATCH['checks_verdict'](dict(requiredChecks=[('suite', None)], statusCheckRollup=rows))
@@ -50,7 +92,7 @@ class PreflightTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+        ns = load_preflight(self)
         preflight = ns['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
@@ -75,6 +117,17 @@ class PreflightTests(unittest.TestCase):
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), redirect_stdout(StringIO()):
             self.assertEqual(preflight('owner/repo', 1, head), 1)
 
+        with self.subTest(isolation='independent cases'):
+            import time
+            other = unittest.TestCase()
+            self.addCleanup(other.doCleanups)
+            with patch.dict(watch, {'case_marker': True}):
+                fresh = load_preflight(other)
+                self.assertNotIn('case_marker', fresh['preflight'].__globals__['watch'])
+                result = fresh['run_checker']({'files': []}, time.monotonic() + 30, '--needs-content')
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, '[]'))
+                self.assertIsNot(self.launcher, other.launcher)
+
 
 # Distinct source identities deliberately use colliding names and unrelated IDs.
 def collision_cases():
@@ -98,7 +151,7 @@ class CollisionTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
         pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
@@ -118,7 +171,7 @@ class CollisionTests(unittest.TestCase):
         rows.append(dict(rows[0], id=3, conclusion='success'))
         data = dict(requiredChecks=[('suite', None)], statusCheckRollup=rows)
         self.assertEqual(WATCH['checks_verdict'](data), 'green')
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         head = 'a' * 40
         pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='CLEAN')
@@ -142,7 +195,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
         from io import StringIO
         from unittest.mock import patch
 
-        ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+        ns = load_preflight(self)
         head = 'a' * 40
         pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN',
                   isDraft=False, mergeStateStatus='BEHIND')
@@ -484,7 +537,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
         """merge-preflight's receipt functions, with HOME pointing at this test's folder."""
         from unittest.mock import patch
         with patch.dict(os.environ, {'HOME': str(self.home)}):
-            ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+            ns = load_preflight(self)
             path = ns['receipt_path']('owner/repo', 1)
         return ns, path
 
@@ -549,7 +602,7 @@ class AdminReceiptTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
         for state in ['BEHIND', 'BLOCKED', 'CLEAN', 'UNKNOWN']:
@@ -614,7 +667,7 @@ class AdminBypassTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         watch = preflight.__globals__['watch']
         pr = dict(headRefOid='a' * 40, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus=state)
@@ -708,7 +761,7 @@ class PolicyAndWorkflowTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         fake, _ = bypass_watch(preflight.__globals__['watch'], [before, after])
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {**fake,
@@ -735,6 +788,39 @@ class PolicyAndWorkflowTests(unittest.TestCase):
             rc, out = self.gate(rows, pr, dict(pr, **{field: value}), True)
             self.assertEqual(rc, 1, field)
             self.assertNotIn('ADMIN-ELIGIBLE', out)
+
+    def test_protection_without_classic_checks(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        read = WATCH['read_required_policy']
+        args = SimpleNamespace(repo='owner/repo')
+        url = 'https://api.github.com/repos/owner/repo/branches/master/protection'
+        protection = dict(url=url, enforce_admins=dict(enabled=False), allow_deletions=dict(enabled=False),
+                          allow_force_pushes=dict(enabled=False), required_linear_history=dict(enabled=True))
+        rules = [dict(type='required_status_checks', parameters=dict(
+            required_status_checks=[dict(context='suite')], strict_required_status_checks_policy=False))]
+        with patch.dict(read.__globals__, {'api_list': lambda *a: rules, 'gh_json': lambda *a, **kw: protection}):
+            self.assertEqual(read(args, 'master', 100), ([('suite', None)], False))
+            rules.clear()
+            self.assertEqual(read(args, 'master', 100), ([], False))
+            required = WATCH['read_required_checks'](args, 'master', 100)
+            self.assertEqual(required, [])
+            for conclusion, expected in [(None, 'pending'), ('success', 'green'), ('failure', 'failed')]:
+                rows = [] if not conclusion else [dict(id=1, name='suite', status='completed', conclusion=conclusion)]
+                self.assertEqual(WATCH['checks_verdict'](dict(requiredChecks=required, statusCheckRollup=rows)), expected)
+
+    def test_incomplete_protection_stays_unreadable(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        read = WATCH['read_required_policy']
+        url = 'https://api.github.com/repos/owner/repo/branches/master/protection'
+        for answer in [{}, [], 'error', dict(message='error'), dict(url=url), dict(enforce_admins={}),
+                       dict(url=42, enforce_admins={}), dict(url=url.replace('master', 'next'), enforce_admins={}),
+                       dict(url=url.replace('owner', 'other'), enforce_admins={})]:
+            with self.subTest(answer=answer), patch.dict(read.__globals__, {
+                    'api_list': lambda *a: [], 'gh_json': lambda *a, **kw: answer}):
+                with self.assertRaisesRegex(WATCH['GhCommandError'], 'missing or invalid branch protection from gh'):
+                    read(SimpleNamespace(repo='owner/repo'), 'master', 100)
 
     def test_ruleset_and_classic_strict_policy(self):
         from types import SimpleNamespace
@@ -826,7 +912,7 @@ class UiSkillsGateTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         head = 'a' * 40
         pr = dict(headRefOid=head, baseRefOid='b' * 40, changedFiles=len(files) if changed is None else changed,
                   baseRefName='master', state='OPEN', isDraft=False, mergeStateStatus='CLEAN', body=body)
@@ -834,12 +920,16 @@ class UiSkillsGateTests(unittest.TestCase):
         fetched = []
 
         def gh_json(argv, *a, **kw):
-            if argv[0] == 'api':  # contents API for a Swift source the path rules cannot decide
+            if argv[0] == 'api':  # contents API for Swift or JSON
                 fetched.append(argv[1])
                 path, ref = argv[1].split('/contents/')[1].split('?ref=')
                 source = (sources or {}).get(path)
                 if isinstance(source, dict):  # {ref: text}: a different source on each side
                     source = source.get(ref)
+                if isinstance(source, Exception):
+                    raise source
+                if isinstance(source, dict):
+                    return source
                 if source is None:
                     return dict(message='Not Found')
                 return dict(encoding='base64', content=base64.b64encode(source.encode()).decode())
@@ -868,6 +958,126 @@ class UiSkillsGateTests(unittest.TestCase):
         self.fetched = fetched
         return rc, out.getvalue()
 
+    def test_unreadable_json_keeps_full_design_proof_available(self):
+        body = self.BOTH + self.proof()
+        for path in ['site/data/catalog.json', 'site/package.json']:
+            for response in [dict(encoding='none', content=''), dict(type='symlink'), OSError('read failed')]:
+                with self.subTest(path=path, response=response):
+                    sources = {path: {'a' * 40: '[]', 'b' * 40: response}}
+                    rc, out = self.gate(body, [path], sources=sources)
+                    self.assertEqual(rc, 0, out)
+                    self.assertEqual(len(self.fetched), 2)
+                    self.assertIn('OK UI visual proof', out)
+
+    def test_panel_skips_json_fetches_but_still_requires_swift(self):
+        body = self.BOTH + self.proof()
+        files = ['site/data/catalog.json', 'site/package.json', self.PANEL]
+        rc, out = self.gate(body, files)
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.fetched, [])
+        rc, out = self.gate(body, files + [self.RETENTION], sources={self.RETENTION: {'a' * 40: self.SWIFTUI}})
+        self.assertEqual(rc, 1, out)
+        self.assertIn('could not read the base source of', out)
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{self.RETENTION}?ref={ref * 40}' for ref in 'ab'])
+
+    def test_data_change_requires_two_readable_json_sides(self):
+        path = 'site/data/catalog.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## Data change only\nThe generated list in site/data/catalog.json changes its labels today.' + self.proof())
+        comment = dict(body='Data-change-only: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        for status, base in [('modified', '[]'), ('modified', None), ('modified', 'invalid'), ('added', None), ('removed', '[]')]:
+            with self.subTest(status=status, base=base):
+                rows = [dict(filename=path, status=status, additions=0, deletions=0)]
+                sources = {path: {'a' * 40: '[1]', 'b' * 40: base}}
+                rc, out = self.gate(body, [path], sources=sources, rows=rows, comments=[comment])
+                if status == 'modified' and base == '[]':
+                    self.assertEqual(rc, 0, out)
+                    self.assertIn('OK Data change only', out)
+                    continue
+                self.assertEqual(rc, 1, out)
+                self.assertIn('UI skills missing', out)
+                self.assertNotIn('Data-change-only: confirmed', out)
+                self.assertEqual(self.comment_reads, 0)
+
+    def test_data_change_keeps_pictures_and_confirmation(self):
+        path, pkg = 'app/lib/catalog.json', 'site/package.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## Data change only\nThe generated list in app/lib/catalog.json changes its labels alongside site/package.json.')
+        comment = dict(body='Data-change-only: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        sources = {path: {'a' * 40: '["after"]', 'b' * 40: '["before"]'},
+                   pkg: {'a' * 40: '{"dependencies":{"tool":"2"}}', 'b' * 40: '{"dependencies":{"tool":"1"}}'}}
+        for files in [[path], [path, pkg]]:
+            rc, out = self.gate(body + self.proof(), files, sources=sources, comments=[comment])
+            self.assertEqual(rc, 0, out)
+            self.assertIn('OK Data change only', out)
+        rc, out = self.gate(body, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 1, out)
+        self.assertIn('UI visual proof', out)
+        for comments in ([], [dict(comment, body=comment['body'].replace('Data-change-only', 'No-visible-change'))],
+                         [dict(comment, body=comment['body'].replace('a' * 40, 'b' * 40))],
+                         [dict(comment, body=comment['body'].replace('claude/', 'codex/'))],
+                         [comment, dict(comment, body='Data-change-only: withdrawn', created_at='2026-01-02T00:00:00Z')]):
+            rc, out = self.gate(body + self.proof(), [path], sources=sources, comments=comments)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('Data-change-only: confirmed', out)
+
+    def test_data_change_excludes_new_deleted_invalid_and_design_files(self):
+        for path, status, extra in [('site/data.json', 'added', []), ('site/data.json', 'removed', []),
+                                    ('site/bad.json', 'modified', []), ('site/data.json', 'modified', [self.PANEL]),
+                                    ('site/theme.json', 'modified', []), ('site/Tokens/values.json', 'modified', []),
+                                    ('site/tailwind.config.json', 'modified', [])]:
+            files = [path, *extra]
+            body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                    '## Data change only\nThe generated list changes its labels in ' + ' and '.join(files) + '.')
+            sources = {path: {'a' * 40: '[]', 'b' * 40: 'bad' if 'bad' in path else '[1]'}}
+            rows = [dict(filename=name, status=status, additions=1, deletions=1) for name in files]
+            rc, out = self.gate(body + self.proof(), files, sources=sources, rows=rows)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.comment_reads, 0)
+
+    def test_dependency_confirmation_at_merge(self):
+        path = 'site/package.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## No visible change\nOnly dependency versions change in site/package.json for the nightly build.')
+        comment = dict(body='No-visible-change: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                       author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+        base = '{"dependencies":{"tool":"1.0.0"},"scripts":{"check":"tool"}}'
+        head = '{"scripts":{"check":"tool"}, "dependencies":{"tool":"1.0.1"}}'
+        sources = {path: {'a' * 40: head, 'b' * 40: base}}
+        rc, out = self.gate(body, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 0, out)
+        self.assertIn('MERGE-READY', out)
+        self.assertEqual(self.fetched, [f'repos/owner/repo/contents/{path}?ref={ref * 40}' for ref in 'ab'])
+        for comments in ([], [dict(comment, body=comment['body'].replace('a' * 40, 'b' * 40))],
+                         [dict(comment, body=comment['body'].replace('claude/', 'codex/'))],
+                         [comment, dict(comment, body='No-visible-change: withdrawn', created_at='2026-01-02T00:00:00Z')]):
+            rc, out = self.gate(body, [path], sources=sources, comments=comments)
+            self.assertEqual(rc, 1, out)
+            self.assertIn('UI visual proof', out)
+            self.assertIn('No-visible-change: confirmed head=', out)
+        rc, out = self.gate('', [path], sources=sources)
+        self.assertEqual(rc, 1, out)
+        self.assertIn('## No visible change', out)
+
+    def test_other_manifest_changes_need_design_proof(self):
+        path = 'site/package.json'
+        body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                '## No visible change\nOnly dependency versions change in site/package.json and site/Panel.tsx today.')
+        base = '{"dependencies":{"tool":"1"},"scripts":{"test":"check"}}'
+        head = base.replace('"1"', '"2"')
+        for text, extra, status in [(head.replace('"2"', '"2","added":"1"'), [], 'modified'),
+                                    (head.replace('check', 'other'), [], 'modified'), ('bad json', [], 'modified'),
+                                    (head, ['site/Panel.tsx'], 'modified'), (head, [], 'added'), (head, [], 'removed'),
+                                    (None, [], 'modified')]:
+            files = [path, *extra]
+            rows = [dict(filename=name, status=status, additions=1, deletions=1) for name in files]
+            rc, out = self.gate(body, files, sources={path: {'a' * 40: text, 'b' * 40: base}}, rows=rows)
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.comment_reads, 0)
+            self.assertNotIn('No-visible-change: confirmed', out)
+
     def test_background_check_fetches_confirmation_only_when_eligible(self):
         path = 'Sources/BrainBarApp.swift'
         sources = {path: 'let window: NSWindow?'}
@@ -879,6 +1089,20 @@ class UiSkillsGateTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertEqual(self.comment_reads, 1)
         self.assertIn('MERGE-READY', out)
+        appended = body + '\n' + self.MACROSCOPE_BLOCK
+        rc, out = self.gate(appended, [path], sources=sources, comments=[comment])
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.comment_reads, 1)
+        self.assertIn('MERGE-READY', out)
+        for invalid in (appended.replace(self.MACROSCOPE_END, ''), appended.replace('Only', 'TODO Only'),
+                        appended + '\nTODO.'):
+            rc, out = self.gate(invalid, [path], sources=sources, comments=[comment])
+            self.assertEqual(rc, 1, out)
+            self.assertEqual(self.comment_reads, 0)
+        stale = dict(comment, body=comment['body'].replace('a' * 40, 'b' * 40))
+        rc, out = self.gate(appended, [path], sources=sources, comments=[stale])
+        self.assertEqual(rc, 1, out)
+        self.assertEqual(self.comment_reads, 1)
         for comments in ([], ValueError('unavailable'), [dict(body='unreadable')]):
             rc, out = self.gate(body, [path], sources=sources, comments=comments)
             self.assertEqual(rc, 1, out)

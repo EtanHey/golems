@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
+import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { launchctl, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
@@ -12,7 +13,7 @@ const boundaryModule = new URL('../ci/boundary-clones.mjs', import.meta.url);
 const { stableNodePath = node => node } = existsSync(boundaryModule) ? await import(boundaryModule) : {};
 
 const LOCAL_VERSION = '0.1.0';
-const FRONT_VERSION = '3.42.0';
+const FRONT_VERSION = '3.47.0';
 const HOST = '127.0.0.1';
 const API_PORT = '3912';
 const MCP_PORT = '3913';
@@ -167,8 +168,10 @@ function checkedInstall(command, args, description, options = {}) {
 }
 
 function installPackages(layout, home, node, source) {
-  checkedInstall(node, ['-e', 'if (Number(process.versions.node.split(".")[0]) < 22) process.exit(1)'],
-    'Node >= 22 check', { timeout: 5000, env: {} });
+  checkedInstall(node, ['-e', `
+    const [major, minor] = process.versions.node.split('.').map(Number);
+    if (major < 22 || (major === 22 && minor < 18)) process.exit(1);
+  `], 'Node >= 22.18.0 check', { timeout: 5000, env: {} });
   mkdirSync(layout.root, { recursive: true, mode: 0o700 });
   const toolPath = `${join(home, '.cargo/bin')}:${dirname(node)}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
   const installScratch = join(layout.root, 'tmp');
@@ -280,25 +283,98 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   mkdirSync(layout.runtimeHome, { mode: 0o700, recursive: true });
   mkdirSync(layout.logs, { mode: 0o700, recursive: true });
   mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
-  const domain = launchDomain();
-  for (const job of layout.jobs) {
-    const service = domain + '/' + job.label;
-    const loaded = loadedState(launchctl, service);
-    if (loaded !== 'missing' && read(job.path) === job.text) continue;
-    if (loaded !== 'missing') launchctl(['bootout', service]);
-    const stage = job.path + '.new-' + randomUUID();
-    try {
-      writeFileSync(stage, job.text, { flag: 'wx', mode: 0o600 });
-      renameSync(stage, job.path);
-    } finally {
-      rmSync(stage, { force: true });
-    }
-    launchctl(['bootstrap', domain, job.path]);
+  const replacements = layout.jobs.map(job => switchJob(layout, job));
+  // The API may have stopped while the front was starting.
+  const [api] = layout.jobs;
+  if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
+    throw new Error('Firecrawl: API unavailable after front startup');
   }
+  for (const replacement of replacements) {
+    if (replacement) pruneVersions(layout.root, replacement);
+  }
+}
+
+function removePackage(directory) {
+  for (const name of readdirSync(directory)) {
+    const path = join(directory, name);
+    if (lstatSync(path).isDirectory()) removePackage(path);
+    else unlinkSync(path);
+  }
+  rmdirSync(directory);
+}
+
+function pruneVersions(root, { prefix, old, current }) {
+  try {
+    if (!lstatSync(dirname(root)).isDirectory() || !lstatSync(root).isDirectory()) return;
+    for (const name of readdirSync(root)) {
+      if (!name.startsWith(prefix) || !/^(?:mcp|local)-\d+\.\d+\.\d+$/.test(name)) continue;
+      const path = join(root, name);
+      if (path === old || path === current) continue;
+      try {
+        if (lstatSync(path).isDirectory()) removePackage(path);
+      } catch (error) {
+        console.error(`Firecrawl: could not remove ${name} (${error.code})`);
+      }
+    }
+  } catch (error) {
+    console.error(`Firecrawl: could not list old packages (${error.code})`);
+  }
+}
+
+function writeJob(path, text) {
+  const stage = path + '.new-' + randomUUID();
+  try {
+    writeFileSync(stage, text, { flag: 'wx', mode: 0o600 });
+    renameSync(stage, path);
+  } finally {
+    rmSync(stage, { force: true });
+  }
+}
+
+function waitForJob(service, job) {
   const deadline = Date.now() + 10_000;
   do {
-    if (layout.jobs.every(job => loadedState(launchctl, domain + '/' + job.label) === 'running' && ready(job.readiness))) return;
+    if (loadedState(launchctl, service) === 'running' && ready(job.readiness)) return;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
   } while (Date.now() < deadline);
-  throw new Error('Firecrawl: pinned loopback services did not become ready; Codex config migration was not applied');
+  throw new Error(`${job.name} did not become ready`);
+}
+
+function switchJob(layout, job) {
+  const domain = launchDomain();
+  const service = domain + '/' + job.label;
+  const loaded = loadedState(launchctl, service);
+  const previous = read(job.path);
+  if (loaded !== 'missing' && previous === job.text) return waitForJob(service, job);
+
+  const front = job.name === 'firecrawl-mcp';
+  const current = front ? layout.frontRoot : layout.cargoRoot;
+  const entry = front ? layout.front : layout.local;
+  const prefix = front ? 'mcp-' : 'local-';
+  const start = '<string>' + xml(join(layout.root, prefix));
+  const version = previous?.split(start)[1]?.split('/')[0];
+  const old = version && /^\d+\.\d+\.\d+$/.test(version) ? join(layout.root, prefix + version) : null;
+  const oldEntry = old && old + entry.slice(current.length);
+  const changed = old && old !== current && previous.includes('<string>' + xml(oldEntry) + '</string>');
+
+  if (loaded !== 'missing') launchctl(['bootout', service]);
+  try {
+    writeJob(job.path, job.text);
+    launchctl(['bootstrap', domain, job.path]);
+    waitForJob(service, job);
+  } catch (error) {
+    if (!changed) throw error;
+    const failure = `Firecrawl: ${prefix}${front ? FRONT_VERSION : LOCAL_VERSION} failed (${error.message})`;
+    try {
+      if (!existsSync(oldEntry)) throw new Error('previous executable missing');
+      if (loadedState(launchctl, service) !== 'missing') launchctl(['bootout', service]);
+      writeJob(job.path, previous);
+      launchctl(['bootstrap', domain, job.path]);
+      waitForJob(service, job);
+    } catch (rollback) {
+      throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}`);
+    }
+    throw new Error(`${failure}; restored ${prefix}${version}`);
+  }
+  if (changed) return { prefix, old, current };
 }

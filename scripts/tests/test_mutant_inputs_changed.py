@@ -101,6 +101,6 @@ def test_workflow_gates_only_the_mutant_step():
     shards = workflow.split("\n  mutants:\n", 1)[1].split("\n\n  ", 1)[0]
     assert "if: needs.mutant-inputs.outputs.needed == 'true'" in shards
     assert "- name: Catch all required semantic policy mutants" in shards
-    for gate in ("pristine-harness.py check", "pristine-harness.py verify-goldens", "run-skill-tests.sh"):
+    for gate in ("pristine-harness.py check-and-verify", "run-skill-tests.sh"):
         line = next(l for l in workflow.splitlines() if gate in l)
         assert "if:" not in line

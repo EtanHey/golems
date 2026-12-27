@@ -186,6 +186,8 @@ CYCLE=0
 log "=== live guard start: channel=${CHANNEL} quality=${QUALITY} interval=${CHECK_INTERVAL}s ==="
 log "log: $LOG_FILE"
 
+# Populate the cache here so both stat substitutions inherit it every cycle.
+portable_stat_dialect >/dev/null
 while true; do
   CYCLE=$((CYCLE + 1))
   now="$(date +%s)"

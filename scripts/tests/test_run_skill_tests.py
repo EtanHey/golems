@@ -51,6 +51,27 @@ def test_runner_collects_python_dunder_tests_dirs_and_scripts_tests():
     assert not any("/_archive/" in suite for suite in suites)
 
 
+def test_touched_listing_visits_only_requested_skills(tmp_path):
+    trace = tmp_path / "calls"
+    shim = tmp_path / "find"
+    shim.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$TRACE"\nexec "$FIND" "$@"\n')
+    shim.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.defpath}", "TRACE": str(trace),
+           "FIND": shutil.which("find"), "RUN_SKILL_TESTS_LIST_ONLY": "1"}
+
+    def listed(*names):
+        return subprocess.run([str(RUNNER), *names], env=env, capture_output=True, text=True,
+                              check=True).stdout.splitlines()
+
+    names = ("weave", "collab-monitor", "false-green-gate")
+    expected = [p for p in listed() if p.startswith(tuple(f"skills/golem-powers/{s}/" for s in names))]
+    trace.write_text("")
+    assert expected and listed(*names, "_archive", "missing-skill") == expected
+    assert "skills/golem-powers" not in trace.read_text().splitlines()
+    assert "frustration-capture" not in trace.read_text()
+    assert listed("_archive", "missing-skill") == []
+
+
 def test_workflow_runs_the_shared_skill_test_runner():
     workflow = WORKFLOW.read_text()
 
@@ -117,7 +138,7 @@ def test_runner_uses_four_workers_and_keeps_evals_serial(tmp_path):
                             env={**os.environ, "PYTHON_BIN": str(fake),
                                  "CALLS": str(calls), "PROBE": "env-preserved"})
     assert calls.read_text().splitlines() == [
-        "-m pytest skills/golem-powers/example/tests -q -n 4",
+        "-m pytest skills/golem-powers/example/tests -q -n 4 --durations=25 --durations-min=3",
         "skills/golem-powers/example/evals/run_suite.py",
     ]
     assert "env-preserved" in result.stdout

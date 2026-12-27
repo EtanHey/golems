@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test';
 import { evaluate, parseRows } from '../ratchet/table.mjs';
-import { runRows } from '../ratchet/run-rows.mjs';
+import { pythonFor, runRows } from '../ratchet/run-rows.mjs';
+import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -70,6 +71,36 @@ test('lead skill SKILL.md files stay at or under their byte ceilings, and a cut 
   expect(at(Math.floor(row.ceiling * 0.95) - 1)[0]).toContain('lower the ceiling');
 });
 
+test('one size worker counts bytes and LF independently and preserves custom commands', () => fixture(cwd => {
+  const selected = rows.filter(r => r.id.startsWith('size-'));
+  expect(selected).toHaveLength(8);
+  const write = (path, body) => {
+    mkdirSync(join(cwd, path, '..'), { recursive: true });
+    writeFileSync(join(cwd, path), body, { mode: 0o755 });
+  };
+  write('scripts/ratchet/measure-code.py', readFileSync(script));
+  write('python3', '#!/bin/sh\necho started >> starts\nPATH="${PATH#*:}" exec python3 "$@"\n');
+  const data = 'é\r\ntail';
+  for (const r of selected) write(r.command.split(' ').pop(), data);
+  const measure = list => {
+    write('starts', '');
+    const logs = [];
+    const { results } = runRows({ cwd, head: 'fixture', rows: { schema: 1, rows: list },
+      python: { python: 'python3', shim: cwd }, log: (_, run) => logs.push(run.status) });
+    expect(logs).toHaveLength(list.length);
+    expect(readFileSync(join(cwd, 'starts'), 'utf8').trim().split('\n')).toEqual(['started']);
+    return results;
+  };
+  const result = measure(selected);
+  for (const r of selected) expect(result[r.id].value).toBe(r.command.includes('--bytes') ? Buffer.byteLength(data) : 1);
+  const missing = { ...selected[1], command: 'python3 scripts/ratchet/measure-code.py --lines absent' };
+  const changed = { ...selected[3], command: 'echo 47' };
+  const partial = measure([selected[0], missing, selected[2], changed]);
+  expect(partial[missing.id]).toBeUndefined();
+  expect(partial[selected[2].id].value).toBe(1);
+  expect(partial[changed.id].value).toBe(47);
+}), 30_000);
+
 test('CI debt rows exist and are numeric ceilings', () => {
   for (const id of ['py-undefined-names', 'size-repogolem-config', 'size-install-hooks', 'size-rm', 'size-codex-dispatch', 'size-tmp-block', 'size-skill-agent-routing', 'size-skill-large-plan', 'size-skill-pr-loop']) {
     const row = rows.find(r => r.id === id);
@@ -78,25 +109,45 @@ test('CI debt rows exist and are numeric ceilings', () => {
   }
 });
 
-// Three full-repo pyflakes scans plus 15 line-count subprocesses exceeded Bun's
-// 5s default on CI; keep the real growth/restoration probes bounded at 30s.
+// Scan the checkout once. Only the scratch index tracks the Python probe,
+// so the two follow-up scans count just its names, even beside size fixtures.
 test('each actual debt row fails the table on growth and passes after restoration', () => {
   const root = resolve(import.meta.dir, '../..');
-  for (const row of rows.filter(r => r.id === 'py-undefined-names' || r.id.startsWith('size-'))) {
-    const path = join(root, row.id === 'py-undefined-names' ? 'skills/golem-powers/git-guardian/git_safety_impl/rm.py' : row.command.split(/--(?:lines|bytes) /)[1]);
-    const original = readFileSync(path);
-    const selected = parseRows({ schema: 1, rows: [row] });
-    const verdict = () => evaluate({ rows: selected, baseRows: selected, head: 'fixture', results: runRows({ rows: selected, cwd: root, head: 'fixture' }) });
-    try {
-      const baseline = runRows({ rows: selected, cwd: root, head: 'fixture' });
-      expect(evaluate({ rows: selected, baseRows: selected, head: 'fixture', results: baseline }).ok).toBe(true);
-      // Refactors can shrink a metric below its ceiling; cross the actual ceiling
-      // rather than assuming one added line or undefined name is enough.
-      const growth = row.ceiling - baseline.results[row.id].value + 1;
-      const mutation = row.id === 'py-undefined-names' ? '\nprint(ratchet_new_undefined_name)\n' : '\n';
-      writeFileSync(path, Buffer.concat([original, Buffer.from(mutation.repeat(growth))]));
-      expect(verdict().rows[0].status).toBe('FAIL');
-    } finally { writeFileSync(path, original); }
-    expect(verdict().ok).toBe(true);
+  const debt = rows.filter(r => r.id === 'py-undefined-names' || r.id.startsWith('size-'));
+  expect(debt.map(r => r.id)).toEqual(rows.filter(r => r.command.includes('measure-code.py')).map(r => r.id));
+  const selected = parseRows({ schema: 1, rows: debt });
+  const python = pythonFor(selected);
+  function measure(cwd, status) {
+    const results = runRows({ rows: selected, cwd, head: 'fixture', python });
+    const table = evaluate({ rows: selected, baseRows: selected, head: 'fixture', results });
+    expect(table.ok).toBe(status === 'PASS');
+    expect(table.rows.map(r => [r.id, r.status])).toEqual(debt.map(r => [r.id, status]));
+    return table.rows.map(r => r.value);
   }
+
+  const baseline = measure(root, 'PASS');
+  const cwd = mkdtempSync(join(tmpdir(), 'debt-'));
+  try {
+    const git = (...args) => spawnSync('git', args, { cwd, env: { PATH: process.env.PATH } });
+    expect(git('init', '-q').status).toBe(0);
+    mkdirSync(join(cwd, 'scripts/ratchet'), { recursive: true });
+    writeFileSync(join(cwd, 'scripts/ratchet/measure-code.py'), readFileSync(script));
+    const originals = debt.map((row, i) => {
+      const names = row.id === 'py-undefined-names';
+      const file = names ? 'probe.py' : row.command.split(/--(?:lines|bytes) /)[1];
+      const path = resolve(cwd, file);
+      expect(path.startsWith(cwd + '/')).toBe(true);
+      mkdirSync(resolve(path, '..'), { recursive: true });
+      // Reproduce the measured name count, including any slack below the ceiling.
+      const unit = names ? 'print(ratchet_undefined_name)\n' : '\n';
+      const original = names ? Buffer.from(unit.repeat(baseline[i])) : readFileSync(join(root, file));
+      const growth = row.ceiling + 1 - baseline[i];
+      writeFileSync(path, Buffer.concat([original, Buffer.from(unit.repeat(growth))]));
+      return { path, original };
+    });
+    expect(git('add', '-f', 'probe.py').status).toBe(0);
+    expect(measure(cwd, 'FAIL')).toEqual(debt.map(r => r.ceiling + 1));
+    for (const { path, original } of originals) writeFileSync(path, original);
+    expect(measure(cwd, 'PASS')).toEqual(baseline);
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30_000);

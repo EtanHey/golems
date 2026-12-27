@@ -26,6 +26,10 @@ spec.loader.exec_module(gate)
 SHA = "1" * 40
 
 
+def test_public_gate_keeps_both_policy_suites():
+    assert {"scripts/tests/test_codex_policy_hook.py", "scripts/tests/test_codex_policy_parity.py"} <= set(gate.PUBLIC_SUITES)
+
+
 @fixture
 def manifest(tmp_path):
     root = tmp_path / "docs.local/private-guard-suites"

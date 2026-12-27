@@ -154,12 +154,79 @@ read_worktree_status() {
 # an explicit refspec, ls-files -v hidden flags, submodule refusal, fail closed)
 # and the runtime guards below also fail closed: a check that cannot run KEEPs.
 
+# One look with lsof between two process lists. Adds to live_cwds, so that a later
+# look never forgets a process an earlier one saw, and fills live_reason.
+# Returns 1 when lsof really saw too little, 2 when another look may settle it:
+# processes came and went, or it missed at most a tenth of those that stayed.
+look_at_live_cwds() {
+  local out
+  local rc=0
+  local ps_before
+  local ps_after
+  local seen_pids=" "
+  local pid
+  local before_count=0
+  local lsof_count=0
+  local after_count=0
+  local after_seen=0
+  local steady_count=0
+  local steady_seen=0
+  local line
+  local look_cwds=""
+
+  if ! ps_before="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+    live_reason="ps failed; cannot cross-check lsof coverage"
+    return 1
+  fi
+  out="$(lsof -a -u "$(id -u)" -d cwd -Fpn 2>/dev/null)" || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
+    return 1
+  fi
+  if ! ps_after="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+    live_reason="ps failed; cannot cross-check lsof coverage"
+    return 1
+  fi
+  while IFS= read -r line; do
+    case "$line" in
+      p*) lsof_count=$((lsof_count + 1)); seen_pids+="${line#p} " ;;
+      n*) look_cwds+="${line#n}"$'\n' ;;
+    esac
+  done <<< "$out"
+  live_cwds+="$look_cwds"
+  while read -r pid; do
+    if [[ -n "$pid" ]]; then before_count=$((before_count + 1)); fi
+  done <<< "$ps_before"
+  ps_before=" ${ps_before//$'\n'/ } "
+  while read -r pid; do
+    [[ -n "$pid" ]] || continue
+    after_count=$((after_count + 1))
+    if [[ "$ps_before" == *" $pid "* ]]; then
+      steady_count=$((steady_count + 1))
+      if [[ "$seen_pids" == *" $pid "* ]]; then steady_seen=$((steady_seen + 1)); fi
+    fi
+    if [[ "$seen_pids" == *" $pid "* ]]; then after_seen=$((after_seen + 1)); fi
+  done <<< "$ps_after"
+  if [[ -z "$look_cwds" ]]; then
+    live_reason="lsof listed no process cwd; refusing to treat that as idle"
+    return 1
+  fi
+  # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
+  live_reason="lsof saw $lsof_count of $before_count processes, $steady_seen of the $steady_count that stayed, $after_seen of the $after_count there afterwards (partial view); refusing to treat that as idle"
+  if (( steady_count == 0 || steady_seen * 10 < steady_count * 9 )); then return 1; fi
+  if (( lsof_count * 10 >= before_count * 9 )); then return 0; fi
+  # Processes ended meanwhile: go on only if every one that stayed was seen, and
+  # nearly all of those there now. An unseen new one could be at work in the tree.
+  if (( steady_seen < steady_count )); then return 2; fi
+  if (( after_seen * 10 < after_count * 9 )); then return 2; fi
+}
+
 # AIDEV-NOTE: in-use = any of this user's processes has its cwd inside (lsof),
 # or a cmux-registered agent whose pid is alive was launched inside. A partial
 # view is not proof: lsof exiting non-zero, or an unreadable registry, KEEPs.
 refresh_live_cwds() {
-  local out
-  local rc=0
+  local look
+  local rc
 
   if [[ "$apply" -eq 0 && "${live_snapshot_loaded:-0}" -eq 1 ]]; then
     return "${live_snapshot_rc:-1}"
@@ -170,37 +237,12 @@ refresh_live_cwds() {
     live_reason="lsof unavailable; cannot prove no process uses the worktree"
     return 1
   fi
-  local ps_pids
-  local ps_count=0
-  local lsof_count=0
-  local line
-  if ! ps_pids="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
-    live_reason="ps failed; cannot cross-check lsof coverage"
-    return 1
-  fi
-  out="$(lsof -a -u "$(id -u)" -d cwd -Fpn 2>/dev/null)" || rc=$?
-  if [[ "$rc" -ne 0 ]]; then
-    live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
-    return 1
-  fi
-  while IFS= read -r line; do
-    case "$line" in
-      p*) lsof_count=$((lsof_count + 1)) ;;
-      n*) live_cwds+="${line#n}"$'\n' ;;
-    esac
-  done <<< "$out"
-  while IFS= read -r line; do
-    [[ -n "${line// /}" ]] && ps_count=$((ps_count + 1))
-  done <<< "$ps_pids"
-  if [[ -z "$live_cwds" ]]; then
-    live_reason="lsof listed no process cwd; refusing to treat that as idle"
-    return 1
-  fi
-  # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
-  if (( lsof_count * 10 < ps_count * 9 )); then
-    live_reason="lsof saw $lsof_count of $ps_count processes (partial view); refusing to treat that as idle"
-    return 1
-  fi
+  for look in 1 2 3; do
+    rc=0
+    look_at_live_cwds || rc=$?
+    [[ "$rc" -eq 2 ]] || break
+  done
+  if [[ "$rc" -ne 0 ]]; then return 1; fi
   if [[ "$registry_required" -eq 1 || -e "$cmux_registry" || -L "$cmux_registry" ]]; then
     if [[ ! -f "$cmux_registry" || ! -r "$cmux_registry" ]] ||
         ! agent_cwds="$(python3 "$SCRIPT_DIR/lib/worktree-registry-cwds.py" "$cmux_registry")"; then

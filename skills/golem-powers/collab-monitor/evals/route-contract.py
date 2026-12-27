@@ -38,11 +38,13 @@ def normalize(value, sandbox):
     return re.sub(r"pid=[0-9]+", "pid=<PID>", value)
 
 
-def invoke(entry, cwd, state, *args):
+def invoke(entry, cwd, state, *args, slow=None):
     if args[0] in ("run", "start"):
         args = (args[0], "--owner-pid", str(os.getpid()), *args[1:])
     env = os.environ.copy()
     env.update(MONITOR_STATE_DIR=str(state), POLL_SECONDS="0.1", LC_ALL="C")
+    if slow:
+        env["PATH"] = f"{slow}:{env['PATH']}"
     proc = subprocess.run(["/bin/bash", str(entry), *args], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=30)
     return {"exit": proc.returncode, "stdout": proc.stdout, "stderr": proc.stderr}
@@ -85,18 +87,26 @@ def copied_tree_case():
         state, board, cwd = sandbox / "state", sandbox / "board.md", sandbox / "elsewhere"
         cwd.mkdir()
         board.write_text("")
-        start = invoke(entry, cwd, state, "start", "@skillcreator", str(board))
+        # The monitor prints an event, then saves its state with mv. A slow mv holds that gap open:
+        # stopping at the printed line would lose the state.
+        slow = sandbox / "slow"
+        slow.mkdir()
+        (slow / "mv").write_text('#!/bin/sh\nsleep 0.3\nexec /bin/mv "$@"\n')
+        (slow / "mv").chmod(0o755)
+        start = invoke(entry, cwd, state, "start", "@skillcreator", str(board), slow=slow)
         assert start["exit"] == 0, start
         try:
             board.write_bytes((FIXTURES / "addressed-event.md").read_bytes())
             log = state / "skillcreator/monitor.log"
+            saved = str(board.stat().st_size)
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
-                if log.exists() and "NEW-FOR-@skillcreator" in log.read_text():
+                sizes = [path.read_text().strip() for path in state.glob("skillcreator/sizes/*.size")]
+                if log.exists() and "NEW-FOR-@skillcreator" in log.read_text() and sizes == [saved]:
                     break
                 time.sleep(0.05)
             else:
-                raise AssertionError("copied-tree detached monitor did not route fixture")
+                raise AssertionError("copied-tree detached monitor did not route the fixture and save its state")
             status = invoke(entry, cwd, state, "status", "@skillcreator")
             assert status["exit"] == 0, status
             emitted = normalize(log.read_text(), sandbox)

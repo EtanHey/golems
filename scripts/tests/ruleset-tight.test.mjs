@@ -1,5 +1,8 @@
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, unlinkSync, rmdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkRuleset } from '../ci/ruleset-tight.mjs';
 
@@ -90,8 +93,27 @@ test('master coverage follows fnmatch and fails closed on syntax it does not mod
 });
 
 // Real GET responses for ruleset 23948189 before and after Etan's 2026-11-29 change, through the CLI.
-const cli = (...args) => spawnSync('node', [fileURLToPath(new URL('../ci/ruleset-tight.mjs', import.meta.url)), ...args], { encoding: 'utf8' });
+const cli = (...args) => spawnSync('node', [fileURLToPath(new URL('../ci/ruleset-tight.mjs', import.meta.url)), ...args],
+  { encoding: 'utf8', env: { PATH: process.env.PATH } });
 const saved = name => fileURLToPath(new URL(`./fixtures/ruleset/23948189-${name}.json`, import.meta.url));
+
+test('saved ruleset must identify the requested rule', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ruleset-'));
+  const file = join(dir, 'saved.json');
+  try {
+    const response = JSON.parse(readFileSync(saved('after'), 'utf8'));
+    writeFileSync(file, JSON.stringify({ ...response, id: 1 }));
+    for (const options of [[], ['--visible']]) {
+      const result = cli('--file', file, ...options);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('saved ruleset ID does not match');
+      expect(result.stdout).not.toContain('PASS');
+    }
+  } finally {
+    unlinkSync(file);
+    rmdirSync(dir);
+  }
+});
 
 test('the saved pre-change ruleset FAILs in full mode and the applied one PASSes', () => {
   const before = cli('--file', saved('before'));

@@ -180,9 +180,12 @@ def read_required_policy(args, branch, deadline, include_strict=True):
     if not required or (include_strict and not strict):
         protection = gh_json(['api', f'{base}/branches/{branch}/protection'],
                              timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
-        if not isinstance(protection, dict) or 'required_status_checks' not in protection:
+        # GitHub omits the key when protection exists but requires no checks.
+        if not isinstance(protection, dict) or ('required_status_checks' not in protection and (
+                protection.get('url') != f'https://api.github.com/{base}/branches/{branch}/protection'
+                or 'enforce_admins' not in protection)):
             raise GhCommandError('missing or invalid branch protection from gh\n')
-        checks = protection['required_status_checks']
+        checks = protection.get('required_status_checks')
         if checks is not None:
             if (not isinstance(checks, dict) or not isinstance(checks.get('contexts'), list)
                     or not isinstance(checks.get('checks', []), list)):

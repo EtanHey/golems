@@ -144,7 +144,8 @@ test('incomplete PR scope fails closed', () => {
 
 test('BASE workflow authenticates its consumer, preserves BASE identity and PR scope, and fails on absent/stale receipts', () => {
   const workflow = parse(readFileSync(resolve(import.meta.dir, '../../.github/workflows/ratchet.yml'), 'utf8'));
-  const step = workflow.jobs.ratchet.steps.find(s => s.name === 'Measure the base');
+  const job = workflow.jobs['ratchet-base'];
+  const step = job.steps.find(s => s.name === 'Measure the base');
   const cwd = mkdtempSync(resolve('docs.local/l3-tests/base-env-'));
   const baselineDir = join(cwd, 'base');
   const bin = join(cwd, 'bin');
@@ -160,6 +161,10 @@ test('BASE workflow authenticates its consumer, preserves BASE identity and PR s
       copyFileSync(resolve(import.meta.dir, '../ratchet', file), join(baselineDir, 'scripts/ratchet', file));
     }
     mkdirSync(join(baselineDir, 'scripts/hooks'), { recursive: true });
+    // Only the workspace has the helper. The older base supplies the source.
+    mkdirSync(join(cwd, 'scripts/ci'), { recursive: true });
+    copyFileSync(resolve(import.meta.dir, '../ci/compile-guard-hooks.py'), join(cwd, 'scripts/ci/compile-guard-hooks.py'));
+    writeFileSync(join(baselineDir, 'scripts/hooks/example.py'), 'answer = 1\n');
     copyFileSync(resolve(import.meta.dir, '../hooks/hook-paths.mjs'), join(baselineDir, 'scripts/hooks/hook-paths.mjs'));
     writeFileSync(join(cwd, 'fixture-rows.json'), JSON.stringify(rows));
     // Only external setup/GitHub data are stubbed; execute the workflow shell, producer,
@@ -167,7 +172,7 @@ test('BASE workflow authenticates its consumer, preserves BASE identity and PR s
     writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
 const a = process.argv.slice(2), e = process.env;
 const fail = () => process.exit(2);
-if (a[0] === 'cat-file' && a[2] === e.FIXTURE_BASE + ':scripts/ratchet/rows.json') process.exit(0);
+if (a[0] === 'ls-tree' && a[1] === e.FIXTURE_BASE && a[3] === 'scripts/ratchet/rows.json') { console.log('rows.json'); process.exit(0); }
 // guarded-set.mjs: known refs verify; the fixture has no hook manifest, so the static guarded set applies.
 if (a[0] === 'rev-parse' && a[1] === '--verify' && [e.FIXTURE_BASE, e.FIXTURE_HEAD, 'origin/master'].map(r => r + '^{commit}').includes(a[3])) process.exit(0);
 if (a[0] === 'ls-tree' && a[a.length - 1] === 'scripts/hooks/manifest.json') process.exit(0); // no manifest: static set
@@ -202,13 +207,14 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
       return [key, values[expression]];
     }));
     // Exclude inherited real credentials/scope: this test never invokes gh auth or live APIs.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GIT_|GITHUB_|GH_|RATCHET_|FIXTURE_)/.test(key)));
+    const env = { PATH: process.env.PATH, HOME: cwd, GITHUB_WORKSPACE: cwd, PYTHON_BIN: 'python3' };
     const run = (receipt, extra = {}) => {
       rmSync(join(cwd, 'baseline.json'), { force: true });
       const shell = spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', timeout: 20000, env: { ...env, ...stepEnv,
         PATH: `${bin}:${env.PATH}`, RUNNER_TEMP: cwd, FIXTURE_BASE: base, FIXTURE_HEAD: head,
         FIXTURE_GUARDED: guarded, FIXTURE_RECEIPT: receipt, ...extra } });
       expect(shell.status).toBe(0);
+      expect(shell.stdout).toContain('Guard cache: 1 files compiled, 0 skipped');
       const results = JSON.parse(readFileSync(join(cwd, 'baseline.json'), 'utf8'));
       expect(results.head_sha).toBe(base); expect(results.runner).toBe('ci');
       expect(results.results['base-environment'].value).toBe(extra.GH_TOKEN === '' ? false : true);
@@ -225,11 +231,11 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
     // PR scope reaches the receipt check without asking whether the PR is guarded (no exemption).
     expect(run('fresh').output).not.toContain('non-guarded PR exempt');
     // Token stays in this step, using the existing permissions and event.
-    expect(step.if).toBe("github.event_name == 'pull_request'");
+    expect(job.if).toBe("github.event_name == 'pull_request'");
     expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
     expect(workflow.env?.GH_TOKEN).toBeUndefined();
     expect(workflow.jobs.ratchet.env?.GH_TOKEN).toBeUndefined();
-    expect(workflow.permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
+    expect(workflow.permissions).toEqual({ contents: 'read' });
     expect(workflow.on.pull_request_target).toBeUndefined();
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30_000);

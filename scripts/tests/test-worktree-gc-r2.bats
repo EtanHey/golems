@@ -161,7 +161,7 @@ print(out,err); sys.exit(p.returncode)' "$WORKTREE_GC" --apply --idle-hours 0 --
   [ "$status" -eq 0 ]
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]] || false
   [[ "$output" == *" · $live · "*"KEEP-live"* ]] || false
-  [ -d "$worktree" ] && [ -d "$live" ]
+  [ -d "$worktree" ] && [ -d "$live" ] || return 1
   run "$WORKTREE_GC" --prune-plan --repo "$repo"
   [ "$status" -eq 0 ]
   [[ "$output" == *"KEEP-active"* && "$output" != *" · REMOVE · "* ]] || false

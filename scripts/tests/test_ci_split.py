@@ -10,9 +10,11 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 
 import pytest
@@ -238,6 +240,10 @@ def skill_tree(tmp_path: Path, n_files: int, n_evals: int) -> tuple[Path, list[s
     runner = tmp_path / "scripts" / "ci" / RUNNER.name
     runner.parent.mkdir(parents=True)
     shutil.copy2(RUNNER, runner)
+    for name in ("run-skill-shard.py", "skill-test-seconds.json"):
+        source = RUNNER.with_name(name)
+        if source.exists():
+            shutil.copy2(source, runner.parent)
     suite = tmp_path / "skills" / "golem-powers" / "example" / "tests"
     suite.mkdir(parents=True)
     files = []
@@ -272,11 +278,268 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
         result, lines = run_shard(tmp_path, runner, files, f"{index}/3")
         assert result.returncode == 0, result.stderr
         pytest_calls = [l for l in lines if l.startswith("-m pytest")]
-        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4")
-        seen_files.extend(pytest_calls[0].split()[2:-3])
+        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4 --durations=25 --durations-min=3")
+        assert pytest_calls[0].split()[2:-5] == files[index - 1::3]
+        assert [l for l in lines if not l.startswith("-m pytest")] == evals[index - 1::3]
+        seen_files.extend(pytest_calls[0].split()[2:-5])
         seen_evals.extend(l for l in lines if not l.startswith("-m pytest"))
     assert sorted(seen_files) == files and len(seen_files) == len(set(seen_files))
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
+
+
+def pr_tree(tmp_path, count):
+    runner, files, _ = skill_tree(tmp_path, count, 0)
+    for relative in ("scripts/ci/python-suites-1.json", "scripts/ci/python-suites-2.json",
+                     "scripts/ci/pr-pytest-shard.mjs", "scripts/lib/vendor/actions-yaml.generated.mjs",
+                     "scripts/ratchet/python/.python-version", WORKFLOW.relative_to(ROOT)):
+        dest = tmp_path / relative
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if (ROOT / relative).exists():
+            shutil.copy2(ROOT / relative, dest)
+    return runner, files, tmp_path / WORKFLOW.relative_to(ROOT)
+
+
+@pytest.mark.parametrize("change", [
+    "pr", "removed", "version", "packages", "selector", "node", "other-python",
+    "missing-row", "push", "schedule", "local",
+])
+def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, change):
+    runner, files, workflow_path = pr_tree(tmp_path, 3)
+    text = WORKFLOW.read_text()
+    owned = "scripts/tests/test_agent_browser.py"
+    manifest = tmp_path / "scripts/ci/python-suites-1.json"
+    data = json.loads(manifest.read_text())
+    unit, = [u for u in data["units"] if owned in u["command"]]
+    if change == "removed":
+        data["units"].remove(unit)
+    elif change == "selector":
+        unit["command"].extend(["-k", "test_a"])
+    elif change == "node":
+        unit["command"][3] += "::test_a"
+    elif change == "other-python":
+        unit["command"][0] = "python3.9"
+    manifest.write_text(json.dumps(data))
+    edits = {
+        "version": ("3.9\n            3.11", "3.9\n            3.12"),
+        "packages": ("rich PyYAML", "PyYAML"),
+        "missing-row": ("part: python-1,", "part: absent,"),
+    }
+    if change in edits:
+        old, new = edits[change]
+        assert old in text
+        text = text.replace(old, new, 1)
+    workflow_path.write_text(text)
+    files += [owned, "scripts/tests/test_unlisted.py", "scripts/tests/test_workspace_lane.py",
+              "scripts/tests/test_release_hook_bytecode.py"]
+    env = dict(GITHUB_ACTIONS="false" if change == "local" else "true",
+               GITHUB_EVENT_NAME=change if change in ("push", "schedule") else "pull_request")
+    seen = []
+    for index in range(1, 4):
+        result, calls = run_shard(tmp_path, runner, files, f"{index}/3", **env)
+        assert result.returncode == 0, result.stderr
+        seen.append(calls[0].split()[2:-5])
+    dedicated = set()
+    if change in ("pr", "removed", "selector", "node", "other-python"):
+        dedicated.update(files[-2:])
+    if change == "pr":
+        dedicated.add(owned)
+    assert sorted(f for group in seen for f in group) == sorted(set(files) - dedicated)
+    assert max(map(len, seen)) - min(map(len, seen)) <= 1
+    def ids(paths):
+        return {f"{f}::{case}" for f in paths for case in ("test_a", "test_b[x::y]")}
+
+    assert ids(files) == ids(dedicated).union(*(ids(group) for group in seen))
+
+
+@pytest.mark.parametrize("change", ["aligned", "lsof", "image", "depth", "exclude", "extra-apt", "services"])
+def test_pr_shards_machine_parity(tmp_path, change):
+    runner, files, path = pr_tree(tmp_path, 1)
+    before, script = WORKFLOW.read_text().split("  script-tests:\n", 1)
+    script, after = script.split("  script-tests-green:\n", 1)
+    edits = {
+        "lsof": ("zsh jq lsof ffmpeg", "zsh jq ffmpeg"),
+        "image": ("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
+        "depth": ("fetch-depth: ${{ matrix.depth }}", "fetch-depth: 1"),
+        "exclude": ("      matrix:\n", "      matrix:\n        exclude: [{part: python-2}]\n"),
+        "extra-apt": ("      - name: Python script suites 1",
+                      "      - run: sudo apt-get install curl\n      - name: Python script suites 1"),
+        "services": ("    steps:", "    services: {db: {image: postgres}}\n    steps:"),
+    }
+    if change in edits:
+        old, new = edits[change]
+        assert old in script
+        script = script.replace(old, new, 1)
+    path.write_text(before + "  script-tests:\n" + script + "  script-tests-green:\n" + after)
+    rows = json.loads(INVENTORY.read_text())["python_units"]
+    owned = sorted({arg for commands in rows
+                    for command in commands if command.startswith("python -m pytest ")
+                    for arg in command.split() if arg.endswith(".py")})
+    assert len(owned) == 64
+    assert "scripts/tests/test_guarded_remove_model_graph.py" in owned
+    result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
+                              GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+    assert result.returncode == 0, result.stderr
+    assert sorted(calls[0].split()[2:-5]) == sorted(files if change == "aligned" else files + owned)
+
+
+def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
+    runner, files, _ = pr_tree(tmp_path, 5)
+    # Each occurrence adds two collected cases. One large file fills a shard.
+    collected = files + [files[0]] * 3 + ["scripts/tests/test_agent_browser.py"] * 5
+    loads = []
+    for index in (1, 2):
+        result, calls = run_shard(tmp_path, runner, collected, f"{index}/2",
+                                  GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+        assert result.returncode == 0, result.stderr
+        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-5]))
+    assert loads == [4, 4]
+
+
+def test_monitor_evals_collect_distinct_cases():
+    folder = ROOT / "skills/golem-powers/collab-monitor/evals"
+    names = unittest.defaultTestLoader.getTestCaseNames
+    owners = names(runpy.run_path(str(folder / "owner-exit.py"))["OwnerExit"])
+    hygiene = names(runpy.run_path(str(folder / "state-hygiene.py"))["StateHygiene"])
+    assert owners and hygiene
+    assert set(owners).isdisjoint(hygiene)
+
+
+def test_skill_seconds_inventory():
+    data = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())
+    assert data["perCase"] > 0
+    assert data["files"]
+    for path, seconds in data["files"].items():
+        assert (ROOT / path).is_file(), path
+        assert seconds >= 3, path
+
+
+@pytest.mark.parametrize("parts", [3, 4])
+def test_skill_seconds_membership_and_load(tmp_path, parts):
+    runner, files, _ = pr_tree(tmp_path, 10)
+    evals = []
+    for i in range(5):
+        path = f"skills/golem-powers/gate{i}/evals/run_suite.py"
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).touch()
+        evals.append(path)
+    # Two short collections dominate by time. A stale row cannot enter the run.
+    weights = {files[-1]: 101, evals[-1]: 100, "removed.py": 200}
+    runner.with_name("skill-test-seconds.json").write_text(json.dumps(
+        {"files": weights, "perCase": 1}))
+    seen = []
+    for index in range(1, parts + 1):
+        result, calls = run_shard(tmp_path, runner, files + [files[0]] * 4, f"{index}/{parts}",
+                                  GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+        assert result.returncode == 0, result.stderr
+        paths = []
+        for call in calls:
+            paths.extend(call.split()[2:call.split().index("-q")] if call.startswith("-m pytest") else [call])
+        if index == 1:
+            assert paths == [files[-1]]
+        if index == 2:
+            assert paths == [evals[-1]]
+        seen.extend(paths)
+    assert sorted(seen) == sorted(files + evals)
+
+
+@pytest.mark.parametrize("test_exit,eval_exit", [(0, 1), (1, 0), (1, 1), (0, 0)])
+def test_skill_seconds_parallel_failures(tmp_path, test_exit, eval_exit):
+    runner, files, _ = skill_tree(tmp_path, 1, 1)
+    safe = tmp_path / "skills/golem-powers/coach/evals/run_suite.py"
+    safe.parent.mkdir(parents=True)
+    safe.touch()
+    fake = tmp_path / "python"
+    fake.write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a" ;;
+  *" -m pytest "*)
+    echo pytest-start
+    case " $* " in *" --durations=25 --durations-min=3 "*) ;; *) exit 41 ;; esac
+    for i in $(seq 1 300); do [ ! -f evaluated ] || break; sleep .1; done
+    [ -f evaluated ] || exit 42
+    echo pytest-end
+    touch done
+    exit "$TEST_EXIT" ;;
+  *"/coach/"*)
+    echo eval-output
+    touch evaluated
+    exit "$EVAL_EXIT" ;;
+  *) [ -f done ] || exit 43; echo serial-output ;;
+esac
+''')
+    result, _ = run_shard(tmp_path, runner, files, "1/1", TEST_EXIT=str(test_exit), EVAL_EXIT=str(eval_exit))
+    assert result.returncode == int(bool(test_exit or eval_exit))
+    log = result.stdout
+    assert log.index("pytest-end") < log.index("eval-output") < log.index("serial-output")
+    assert ("Failed: pytest (1)" in log) == bool(test_exit)
+    assert ("Failed: skills/golem-powers/coach/evals/run_suite.py (1)" in log) == bool(eval_exit)
+    assert re.fullmatch(r"skill tests: shard=1/1 files=1 pytest=\d+s evals=\d+s elapsed=\d+s",
+                        log.splitlines()[-1])
+
+
+def test_monitor_evals_overlap_pytest_and_report_failure(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 1, 0)
+    folder = Path("skills/golem-powers/collab-monitor/evals")
+    (tmp_path / folder).mkdir(parents=True)
+    for name in ("owner-exit.py", "state-hygiene.py"):
+        (tmp_path / folder / name).touch()
+    (tmp_path / "python").write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a" ;;
+  *" -m pytest "*)
+    for i in $(seq 1 150); do
+      if [ -f owner ] && [ -f hygiene ]; then echo pytest-end; exit 0; fi
+      sleep .1
+    done
+    exit 42 ;;
+  *"/owner-exit.py "*) echo owner-out; echo owner-error >&2; touch owner; exit 7 ;;
+  *"/state-hygiene.py "*) echo hygiene-out; echo hygiene-error >&2; touch hygiene ;;
+esac
+''')
+    result, _ = run_shard(tmp_path, runner, files, "1/1")
+    assert result.returncode == 1
+    assert "pytest-end" in result.stdout
+    assert f"== {folder}/owner-exit.py\nowner-out\nowner-error\n" in result.stdout
+    assert f"== {folder}/state-hygiene.py\nhygiene-out\nhygiene-error\n" in result.stdout
+    assert f"Failed: {folder}/owner-exit.py (7)" in result.stdout
+
+
+def test_skill_seconds_signal_stops_both_groups(tmp_path):
+    import time
+
+    runner, files, _ = skill_tree(tmp_path, 1, 0)
+    safe = tmp_path / "skills/golem-powers/coach/evals/run_suite.py"
+    safe.parent.mkdir(parents=True)
+    safe.touch()
+    (tmp_path / "python").write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a"; exit ;;
+  *" -m pytest "*" --durations=25 "*) echo $$ > tests.pid ;;
+  *" -m pytest "*) exit 41 ;;
+  *) echo $$ > eval.pid ;;
+esac
+exec sleep 45
+''')
+    pids = [tmp_path / name for name in ("tests.pid", "eval.pid")]
+    proc = subprocess.Popen(["bash", str(runner)], cwd=tmp_path,
+                            env=small_env(PYTHON_BIN=str(tmp_path / "python"), FILES=files[0],
+                                          RUN_SKILL_TESTS_SHARD="1/1"))
+    try:
+        deadline = time.monotonic() + 30
+        while proc.poll() is None and time.monotonic() < deadline:
+            if all(path.exists() and path.read_text().strip() for path in pids):
+                break
+            time.sleep(.05)
+        assert all(path.exists() for path in pids)
+        proc.terminate()
+        assert proc.wait(timeout=15) == 1
+        for path in pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(path.read_text()), 0)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=15)
 
 
 def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path):
@@ -292,7 +555,7 @@ def test_skill_shard_without_env_runs_the_whole_list(tmp_path):
     runner, files, _ = skill_tree(tmp_path, 3, 1)
     result, lines = run_shard(tmp_path, runner, files, "")
     assert result.returncode == 0, result.stderr
-    assert lines[0] == "-m pytest skills/golem-powers/example/tests -q -n 4"
+    assert lines[0] == "-m pytest skills/golem-powers/example/tests -q -n 4 --durations=25 --durations-min=3"
 
 
 @pytest.mark.parametrize("bad", ["0/3", "4/3", "3/0", "1", "x/3", "1/3/1", "01/3"])
@@ -331,6 +594,148 @@ def workflow():
     result = subprocess.run(["node", "-e", script, parser.as_uri(), str(WORKFLOW)], env=small_env(),
                             text=True, capture_output=True, check=True)
     return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize("failure", ["list", "live"])
+def test_cancel_api_failure_warns_without_post(failure):
+    step, = workflow()["jobs"]["cancel-superseded"]["steps"]
+    fake = r'''
+    gh() {
+      case "$*" in
+        "api --paginate "*)
+          echo '{"workflow_runs":[{"id":1,"event":"pull_request","run_number":1,"head_sha":"A","pull_requests":[{"number":7}]}]}'
+          [[ "$FAILURE" != list ]] ;;
+        "api repos/r/pulls/7 --jq .head.sha") echo B; [[ "$FAILURE" != live ]] ;;
+        "api -X POST "*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+    '''
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
+                            env=small_env(PR="7", HEAD_SHA="B", GITHUB_REPOSITORY="r",
+                                          GITHUB_RUN_NUMBER="3", FAILURE=failure),
+                            text=True, capture_output=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("::warning::")
+    assert "POST" not in result.stdout
+
+
+def test_only_new_pr_heads_cancel_superseded_runs():
+    document = workflow()
+    assert "concurrency" not in document
+    job = document["jobs"]["cancel-superseded"]
+    assert job["if"] == ("github.event_name == 'pull_request' && github.event.action == 'synchronize' "
+                         "&& github.event.pull_request.head.repo.full_name == github.repository")
+    step, = job["steps"]
+    assert step["env"]["PR"] == "${{ github.event.number }}"
+    assert step["env"]["HEAD_SHA"] == "${{ github.event.pull_request.head.sha }}"
+    # Only this workflow's active PR runs enter the group, never either master
+    # push, a schedule or a manual run. A ready event on B also stays alive.
+    fake = r'''
+    gh() {
+      case "$*" in
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=in_progress&per_page=100") echo "$RUNS" ;;
+        "api --paginate repos/r/actions/workflows/golem-powers-skill-tests.yml/runs?event=pull_request&status=queued&per_page=100") echo '{"workflow_runs":[]}' ;;
+        "api repos/r/pulls/7 --jq .head.sha") echo "$LIVE" ;;
+        "api -X POST repos/r/actions/runs/"*) echo "$*" ;;
+        *) exit 2 ;;
+      esac
+    }
+    '''
+    runs = [dict(id=i, run_number=i, head_sha=head, pull_requests=[{"number": pr}], event="pull_request")
+            for i, (pr, head) in enumerate([(7, "A"), (8, "A"), (7, "B"), (7, "B"), (7, "C")])]
+    runs.extend(dict(runs[0], id=i, event=event)
+                for i, event in enumerate(["push", "push", "schedule", "workflow_dispatch"], 5))
+    for live, expected in [("B", "api -X POST repos/r/actions/runs/0/cancel"), ("C", "")]:
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", fake + step["run"]],
+                                env=small_env(PR="7", HEAD_SHA="B", LIVE=live, GITHUB_REPOSITORY="r",
+                                              GITHUB_RUN_NUMBER="3", RUNS=json.dumps({"workflow_runs": runs})),
+                                text=True, capture_output=True, check=True)
+        assert result.stdout.strip() == expected
+
+
+def python_units(part):
+    return json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())["units"]
+
+
+def test_python_lane_private_directories_can_overlap():
+    pool = {u["name"] for part in (1, 2) for u in python_units(part) if not (u.get("quiet") or u.get("alone"))}
+    assert {
+        "workspace-lease", "workspace-retire", "workspace-preservation", "agent-browser",
+        "codex-hooks-native", "workspace-generation", "cmuxlayer-off", "installed-skill-parity",
+        "pr-watch", "writer-locks", "stalker-admission", "stalker-runtime-context",
+    } <= pool
+
+
+def test_python_lane_deadlines_run_in_pairs():
+    quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
+    assert quiet == {"guard-refusal-ledgers", "codex-policy-hook",
+                     "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
+                     "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
+
+
+def test_python_lane_balance():
+    first = {u["name"]: u for u in python_units(1)}
+    second = {u["name"]: u for u in python_units(2)}
+    # The request uses an ephemeral port and checks only its own process tree.
+    assert not (second["deepsource-issues"].get("quiet") or second["deepsource-issues"].get("alone"))
+    assert first["guard-refusal-ledgers"]["quiet"] and "disk-keeper" in second
+    assert first["codex-policy-hook"]["seconds"] > first["heavy-suite-timeout"]["seconds"]
+    assert second["heavy-survivors"]["seconds"] > second["merge-gate-history"]["seconds"]
+    assert first["heavy-suite-timeout"]["quiet"]
+    assert not (first["codex-policy-parity"].get("quiet") or first["codex-policy-parity"].get("alone"))
+
+
+def test_python_lane_coverage():
+    rows = json.loads(INVENTORY.read_text())["python_units"]
+    actual = command_inventory(workflow())
+    for part, expected in enumerate(rows, 1):
+        assert actual[f"script-tests/python_{part}"] == [
+            f"node scripts/ci/run-lanes.mjs scripts/ci/python-suites-{part}.json"]
+        commands = [u["command"] for u in python_units(part)]
+        assert commands == [line.split() for line in expected]
+        for args in commands:
+            path = ("scripts/tests/" + args[-1] if "unittest" in args
+                    else next(arg for arg in args if arg.endswith(".py")))
+            assert (ROOT / path).is_file(), path
+
+
+@pytest.mark.parametrize("failure", ["none", "sync", "writer", "sync39", "all",
+                                     "interrupt-sync", "interrupt-writer", "interrupt-sync39"])
+def test_offline_suites_join_and_report_each_exit(tmp_path, failure):
+    # Use the production commands and substitute only the interpreters.
+    units = [u for u in python_units(1) if "unittest" in u["command"]]
+    assert len(units) == 3
+    for binary in ("python", "python3.9"):
+        fake = tmp_path / binary
+        fake.write_text("""#!/bin/sh
+case "$0 $*" in
+  *python3.9*) suite=sync39 ;;
+  *real_writer*) suite=writer ;;
+  *) suite=sync ;;
+esac
+echo "<$suite> output" >&2
+if [ "$FAILURE" = "interrupt-$suite" ]; then
+  kill -TERM "$PPID"
+  sleep 30
+fi
+if [ "$FAILURE" = "$suite" ] || [ "$FAILURE" = all ]; then exit 17; fi
+exit 0
+""")
+        fake.chmod(0o755)
+    manifest = tmp_path / "offline.json"
+    manifest.write_text(json.dumps(dict(timeoutSeconds=45, ownHome=False, units=units)))
+    result = subprocess.run(["node", "scripts/ci/run-lanes.mjs", str(manifest)], cwd=ROOT,
+                            text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
+                            env=small_env(PATH=f"{tmp_path}:{os.environ['PATH']}", FAILURE=failure,
+                                          HOME=str(tmp_path), TMPDIR=str(tmp_path)))
+    assert result.returncode == int(failure != "none"), result.stdout
+    for name in ("sync", "writer", "sync39"):
+        if not failure.startswith("interrupt-") or failure == f"interrupt-{name}":
+            assert f"<{name}> output" in result.stdout
+    if not failure.startswith("interrupt-"):
+        for name, unit in zip(("sync", "sync39", "writer"), units):
+            assert (f"FAIL {unit['name']}: exit 17," in result.stdout) == (failure in (name, "all"))
 
 
 def test_required_check_names_are_closing_jobs_over_all_parts():
@@ -481,7 +886,8 @@ def command_inventory(document):
 def file_overlaps(inventory):
     """Test files run by more than one command, and named Python files run-skill-tests also collects."""
     counts = {}
-    for commands in inventory.values():
+    lanes = [" ".join(u["command"]) for part in (1, 2) for u in python_units(part)]
+    for commands in [*inventory.values(), lanes]:
         for command in commands:
             for token in command.split():
                 path = token.removeprefix("./")
