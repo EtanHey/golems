@@ -343,6 +343,18 @@ already=false
 [ "$(readlink "$prefix/current" 2>/dev/null || :)" != "releases/$version" ] || already=true
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
+firecrawl_down=false
+firecrawl_unconfirmed=false
+check_firecrawl_result() {
+  if [ "$firecrawl_unconfirmed" = true ]; then
+    printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
+    exit 79
+  fi
+  if [ "$firecrawl_down" = true ]; then
+    printf '%s\n' 'installed, but Firecrawl is down' >&2
+    exit 78
+  fi
+}
 hook_source='' hook_receipt=$HOME/.claude/hooks/golems-hooks-release.json
 if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ]; }; then
   [ ! -L "$HOME/.claude/hooks" ] && [ ! -L "$hook_receipt" ] && [ -f "$hook_receipt" ] || fail 'client hook receipt must be a regular file in a regular hooks directory'
@@ -361,8 +373,14 @@ if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ];
     atomic_move "$work/current" "$prefix/current"
     atomic_move "$work/release.json" "$prefix/release.json"
   fi
-  if ! node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
-    fail 'client hook reinstallation failed; restoring previous release and hooks'
+  if GOLEMS_FIRECRAWL_EXIT=1 node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
+    :
+  else
+    case $? in
+      78) firecrawl_down=true ;;
+      79) firecrawl_unconfirmed=true ;;
+      *) fail 'client hook reinstallation failed; restoring previous release and hooks' ;;
+    esac
   fi
   hooks_pending=false
 fi
@@ -373,8 +391,27 @@ if awk '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {found=1} END {exit !found}' "$destin
 else
   reconcile_skills
 fi
-if [ "$already" = true ] && [ "$replace" = false ]; then
+if [ "$already" = true ] && [ -f "$hook_receipt" ] && command -v node >/dev/null 2>&1 &&
+    [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
+  node "$destination/scripts/hooks/firecrawl-services.mjs" || {
+    status=$?
+    if [ "$status" = 78 ]; then
+      firecrawl_down=true
+    else
+      printf 'installed, but readiness check failed (exit %s)\n' "$status" >&2
+      exit "$status"
+    fi
+  }
+fi
+# An older wrapper can stop after link reconciliation, before recording history.
+finish_update=false
+if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
+    ! awk -v v="$version" '$0==v {seen=1} END {exit !seen}' "$prefix/release-history" 2>/dev/null; then
+  finish_update=true
+fi
+if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false ]; then
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
+  check_firecrawl_result
   exit 0
 fi
 for cli in pr-watch golems-cli; do
@@ -398,7 +435,7 @@ if [ "$already" = false ] && [ -z "$hook_source" ]; then
   atomic_move "$work/current" "$prefix/current"
   atomic_move "$work/release.json" "$prefix/release.json"
 fi
-if [ "$already" = false ]; then
+if [ "$already" = false ] || [ "$finish_update" = true ]; then
   { printf '%s\n' "$version"; [ ! -f "$prefix/release-history" ] || cat "$prefix/release-history"; } | awk '!seen[$0]++' > "$work/history"
   : > "$work/release-prune-plan"
   retained=0
@@ -420,6 +457,7 @@ fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
 printf 'golems %s installed (%s)\ncommit: %s\ntarball sha256: %s\n' "$version" "$channel" "$commit" "$tarball_sha256"
+check_firecrawl_result
 receipt_writer=$prefix/current/scripts/skills-sync-receipt.mjs
 if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
   if ! node "$receipt_writer" emit release-channel auto "$prefix/current" "$prefix"; then
@@ -530,6 +568,16 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   prefix=$1 work=$2 replace=$3
   select_atomic_move
   reconcile_skills
+  if [ -f "$prefix/.install-lock/firecrawl-unconfirmed" ]; then
+    rm -f "$prefix/.install-lock/firecrawl-unconfirmed"
+    printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
+    exit 79
+  fi
+  if [ -f "$prefix/.install-lock/firecrawl-down" ]; then
+    rm -f "$prefix/.install-lock/firecrawl-down"
+    printf '%s\n' 'installed, but Firecrawl is down' >&2
+    exit 78
+  fi
 else
   main "$@"
 fi

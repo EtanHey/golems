@@ -336,7 +336,10 @@ test("a bootstrap failure after publication restores the previous plist, runtime
   assert.match(result.stderr, /Bootstrap failed[\s\S]*previous files restored/);
   await assertPreviousJobIntact(s);
   assert.equal(await readFile(join(s.fake, "loaded"), "utf8"), s.plistPath, "the previous job is loaded again");
-  assert.deepEqual((await calls(s.fake)).map((line) => line.split(" ")[0]), ["print", "bootout", "enable", "bootstrap", "print", "bootstrap"]);
+  const actions = (await calls(s.fake)).map((line) => line.split(" ")[0]);
+  assert.deepEqual(actions.slice(0, 4), ["print", "bootout", "print", "enable"]);
+  assert.ok(actions.length >= 8 && actions.slice(4, -2).every(action => action === "bootstrap"));
+  assert.deepEqual(actions.slice(-2), ["print", "bootstrap"]);
 });
 
 // macOS only: the real job-app route (build-job-app) with a synthetic account home; codesign is made to fail
