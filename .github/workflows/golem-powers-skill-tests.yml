@@ -446,8 +446,8 @@ jobs:
           fi
           echo "needed=$NEEDED" | tee -a "$GITHUB_OUTPUT"
 
-  # The mutants split over shards side by side: mutant i runs in the shard with
-  # i % N == K - 1 (pristine-harness.py --shard K/N), so each runs exactly once.
+  # The mutants split over shards side by side, the longest first by measured seconds
+  # (pristine-harness.py --shard K/N); each runs exactly once.
   mutants:
     needs: [mutant-inputs]
     if: needs.mutant-inputs.outputs.needed == 'true'

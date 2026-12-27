@@ -383,7 +383,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     before, script = WORKFLOW.read_text().split("  script-tests:\n", 1)
     script, after = script.split("  script-tests-green:\n", 1)
     edits = {
-        "lsof": ("zsh jq lsof ffmpeg", "zsh jq ffmpeg"),
+        "lsof": ("apt-install.sh zsh jq lsof ffmpeg", "apt-install.sh zsh jq ffmpeg"),
         "image": ("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
         "depth": ("fetch-depth: ${{ matrix.depth }}", "fetch-depth: 1"),
         "exclude": ("      matrix:\n", "      matrix:\n        exclude: [{part: python-2}]\n"),
