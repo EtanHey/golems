@@ -19,10 +19,10 @@ log([tool, ...args]);
 const kind = tool === 'supabase' || args[0] === 'compose' ? 'stop' : args[0];
 if (process.env.HANG_COMMAND === kind) {
   const { spawn } = require('node:child_process');
-  const descendant = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), 4000)'], { stdio: 'inherit' });
+  const descendant = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setTimeout(() => process.exit(0), 20000)'], { stdio: 'inherit' });
   log(['stub', 'hung', process.pid, descendant.pid]);
   process.on('SIGTERM', () => log(['stub', 'TERM']));
-  setTimeout(() => process.exit(0), 4000);
+  setTimeout(() => process.exit(0), 20000);
   (process.env.ESCALATE_SIGNALS || '').split(',').filter(Boolean).forEach((signal, i) => {
     setTimeout(() => process.kill(process.ppid, signal), 100 + i * 60);
   });
@@ -341,8 +341,9 @@ test(`teardown deadline kills hung ${kind} group for ${selector}`, { skip: proce
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) test(`second ${signal} during teardown kills its group promptly`, { skip: process.platform === 'win32' }, () => fixture(async ({ run, calls }) => {
   const r = await run('run', 'hook'); assert.equal(r.code, 130, r.stderr);
   assert.match(r.stderr, /Teardown FAILED: .*second signal/); assert.match(r.stderr, /docker compose/);
-  const hung = calls().find(c => c[1] === 'stub' && c[2] === 'hung'); assert.ok(hung);
-  assert.ok(Date.now() - hung[0] < 1500, 'second signal did not stop cleanup promptly');
+  // The wrapper has a 10s watchdog. Both hung processes take 20s to exit
+  // unaided, and a second signal must skip the normal TERM grace period.
+  assert.equal(index(calls(), 'stub', 'TERM'), -1);
   assertNoRunningCleanup(calls());
 }, { HANG_COMMAND: 'stop', ESCALATE_SIGNALS: `SIGINT,${signal}` }));
 test('interrupted preflight cleanup is not repeated', { skip: process.platform === 'win32' }, () => fixture(async ({ run, seed, calls }) => {

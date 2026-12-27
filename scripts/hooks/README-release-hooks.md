@@ -42,9 +42,9 @@ token authorization still uses the gate's git-bound anchor contract and is not
 supported or proven for a release with no checkout.
 
 Only the M1 release client manages Firecrawl. Apply needs Tailscale, Cargo,
-and Node 22 or newer with npm on the first install. It installs
+and Node 22.18.0 or newer with npm on the first install. It installs
 `firecrawl-local` 0.1.0 with Cargo's locked dependencies and `firecrawl-mcp`
-3.42.0 with the checked-in npm lockfile. Launchd keeps the API on
+3.47.0 with the checked-in npm lockfile. Launchd keeps the API on
 `127.0.0.1:3912` and the MCP front at `http://127.0.0.1:3913/mcp`. Once
 both jobs are ready, Tailscale Serve shares only the front at
 `https://<m1-tailnet-name>:3913/mcp`. The installer derives the name from
@@ -59,6 +59,26 @@ legacy Codex stdio entry with the shared MCP URL under
 `[mcp_servers.firecrawl]`. It accepts the original `firecrawl` table and the
 older `firecrawl-local` spelling. A Firecrawl installation or readiness
 failure leaves the MCP entry as-is and hook installation continues.
+After hook publication, either local listener failing its readiness check
+makes the install exit nonzero. The hooks remain installed. A Serve-only
+problem still prints a warning.
+
+The third launch agent, `com.golems.firecrawl-watch`, checks both local
+listeners every five minutes. It waits 30 seconds after a miss and loads
+only a repeatedly failing service whose label launchd explicitly reports
+missing. It uses the installed plist unchanged. A shared SQLite write lock
+on `switch.db` excludes the watcher during switches and releases on exit.
+Down and recovery messages go through the disk keeper's inbox route.
+Undelivered messages stay queued for the next run. The watcher is normally
+idle between checks. Without a relay it logs one warning on the first
+queued alarm and continues recovery. It inherits the launch agent's SSH
+socket and runs at background priority. A 130-second limit bounds the
+whole run, below the installer's 150-second lock wait.
+
+To remove the watcher, boot out `gui/$(id -u)/com.golems.firecrawl-watch`
+with launchctl and remove just `~/Library/LaunchAgents/com.golems.firecrawl-watch.plist`.
+A later managed hook install will add it again.
+
 Status reports each job and the Serve mapping independently and labels the Codex entry
 `ok`, `stdio`, `missing`, or `conflict`. The M1 sync config guard uses
 Python 3.11 or newer to validate the exact migration. Local Codex uses the

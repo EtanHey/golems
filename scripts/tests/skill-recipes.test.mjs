@@ -43,6 +43,23 @@ test("splits a block into commands, joining continuations, compounds and heredoc
   ]);
 });
 
+test("a here-string leaves the next recipe on its own line", () => {
+  const [block] = shellBlocks("```bash\ncat <<< sample\necho next\n```");
+  expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([
+    [2, "cat <<< sample"],
+    [3, "echo next"],
+  ]);
+});
+
+test("a here-string still scans quotes and a following heredoc", () => {
+  const [block] = shellBlocks("```bash\ncat <<<word; cat <<END\nbody\nEND\ncat <<<'two\nlines'\nls\n```");
+  expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([
+    [2, "cat <<<word; cat <<END\nbody\nEND"],
+    [5, "cat <<<'two\nlines'"],
+    [7, "ls"],
+  ]);
+});
+
 // C2: fences as Markdown reads them.
 test("a shell fence inside a blockquote counts", () => {
   expect(commandsOf("> Run:\n>\n> ```bash\n> pgrep -fl x\n> ```\n")).toEqual(["pgrep -fl x"]);

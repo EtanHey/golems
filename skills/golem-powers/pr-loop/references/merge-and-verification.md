@@ -94,6 +94,10 @@ OSV, Bandit, Socket, Aikido, Veracode, Checkov, OWASP Dependency-Check and
 others), any word containing "vuln", and the whole words SAST, DAST, SCA,
 secret(s), security, audit and CVE.
 
+In `EtanHey/brainlayer`, preflight can accept a skipped Swift analysis and a neutral GitHub CodeQL check reporting only the missing Swift configuration with zero annotations.
+The base workflow must match the approved filter, and the complete change list, including old names, must touch none of its paths.
+Every other security check must succeed, and the latest completed push or scheduled CodeQL run on main must have passed with Swift within eight days.
+
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
 A PR that adds or changes a Codex hook definition needs the owner's `/hooks` approval in plain `codex` on each Mac after install; an agent never approves a hook. Ask the owner first and merge only while the owner is there; merge-preflight refuses it until `--codex-hooks-owner-present`.
@@ -156,6 +160,11 @@ into multi-worktree repos must pin the exact worktree path (see /repogolem's
 brainlayer topology note).
 
 ### Stacked PR Branch-Delete Trap
+
+If GitHub refuses a merge because the PR belongs to a stack, the repo lead can
+dissolve the group with `gh stack unstack <number>` or
+`gh api -X POST repos/<owner>/<repo>/stacks/<number>/unstack`.
+Neither command changes a branch or a commit.
 
 If a child PR is based on the branch you are merging, deleting the base branch
 can auto-close the child. Closed PRs cannot be retargeted (`Cannot change the

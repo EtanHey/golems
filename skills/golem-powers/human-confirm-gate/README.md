@@ -159,6 +159,8 @@ Unknown subcommands or flags fail closed with a named explanation;
 `list` and `status` are allowed as read-only names by the lead's ruling, although
 v0.1.0 does not implement them and rejects them itself.
 
+The plain `gh api -X POST repos/<owner>/<repo>/stacks/<number>/unstack` also passes with literal names, a numeric stack ID and no extra arguments.
+
 `push`, `submit`, and `sync` require the existing force-push confirmation because
 they implicitly use force-with-lease. `rebase` and `modify` require history-rewrite
 confirmation. These stack-wide operations cannot use the narrow own-branch lease

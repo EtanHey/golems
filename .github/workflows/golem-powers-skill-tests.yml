@@ -20,6 +20,45 @@ permissions:
   contents: read
 
 jobs:
+  # Runs can start out of order. Check the live PR head so a delayed
+  # synchronize event cannot cancel the newer head's run.
+  # No checkout or PR code in the job with permission to cancel runs.
+  cancel-superseded:
+    if: github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - name: Cancel older runs of this workflow for previous PR heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          workflow="$repo/actions/workflows/golem-powers-skill-tests.yml"
+          for state in in_progress queued; do
+            if ! ids=$(gh api --paginate "$workflow/runs?event=pull_request&status=$state&per_page=100" |
+              jq -r --argjson pr "$PR" --argjson current "$GITHUB_RUN_NUMBER" --arg head "$HEAD_SHA" '.workflow_runs[] |
+                select(.event == "pull_request" and .run_number < $current and .head_sha != $head
+                  and (.pull_requests | length == 1) and .pull_requests[0].number == $pr) | .id'); then
+              echo "::warning::Could not list $state runs"
+              exit 0
+            fi
+            for id in $ids; do
+              # A delayed synchronize must never cancel the current head.
+              if ! live=$(gh api "$repo/pulls/$PR" --jq .head.sha); then
+                echo "::warning::Could not read PR head"
+                exit 0
+              fi
+              test "$live" = "$HEAD_SHA" || exit 0
+              gh api -X POST "$repo/actions/runs/$id/cancel" || echo "::warning::Could not cancel run $id"
+            done
+          done
+
   # Every packages/* test file. Before this job, 106 of the 108 ran in no workflow.
   package-tests:
     name: Package test suite (bun)
@@ -66,7 +105,7 @@ jobs:
 
   # Suites that sat in no workflow. Each list is explicit.
   # The parts run side by side; the required check is script-tests-green below.
-  # Every part keeps the full setup: it is about 40 s of the job (run 51682351699).
+  # Python rows need the same history and system tools as the skill shards.
   script-tests:
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     name: Script tests (${{ matrix.part }})
@@ -75,10 +114,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: python-1, row: python_1 }
-          - { part: python-2, row: python_2 }
-          - { part: bun, row: bun }
-          - { part: node, row: node }
+          - { part: python-1, row: python_1, depth: 0 }
+          - { part: python-2, row: python_2, depth: 0 }
+          - { part: bun, row: bun, depth: 1 }
+          - { part: node, row: node, depth: 1 }
     # One output per row, set by its last step: the closer checks each by name.
     outputs:
       python_1: ${{ steps.done.outputs.python_1 }}
@@ -90,6 +129,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: ${{ matrix.depth }}
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '24.22.1'
@@ -107,7 +148,8 @@ jobs:
             3.11
 
       # Installer integration tests execute the isolated regression runner.
-      - run: python -m pip install pytest pyflakes==4.0.0 PyYAML
+      # Keep the Python package set identical to the skill shards.
+      - run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich PyYAML pyflakes==4.0.0
 
       # Suites here run ratchet rows through scripts/ratchet/run-rows.mjs (test_disk_available.py,
       # ratchet-run-rows, ratchet-pre-push, ratchet-python-env). Their Python rows take the
@@ -124,178 +166,57 @@ jobs:
         run: |
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+          echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
 
-      - name: Regression gate contracts
-        if: matrix.part == 'python-1'
-        run: python -m pytest scripts/tests/test_private_regression_gate.py scripts/tests/test_release_hook_bytecode.py -q
-
-      - name: Workspace lifecycle guards and lane helper
-        if: matrix.part == 'python-1'
-        run: >-
-          python -m pytest -q scripts/tests/test_workspace_lease.py
-          scripts/tests/test_workspace_lane.py scripts/tests/test_workspace_retire.py
-          scripts/tests/test_workspace_preservation.py scripts/tests/test_workspace_regenerable_walk.py
-
-      - name: Global instruction installer (synthetic HOME only)
-        if: matrix.part == 'python-1'
-        run: python -m pytest scripts/tests/test_global_instructions.py -q
-
-      - name: M1 sync offline guards (fake SSH only)
-        if: matrix.part == 'python-1'
+      - name: Compile guard hooks for both test interpreters
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
         run: |
-          python -B -m unittest discover -s scripts/tests -p test_m1_sync.py
-          python -B -m unittest discover -s scripts/tests -p test_m1_receipt_real_writer.py
-          python3.9 -B -m unittest discover -s scripts/tests -p test_m1_sync.py
+          python -I scripts/ci/compile-guard-hooks.py
+          python3.9 -I scripts/ci/compile-guard-hooks.py
+
+      - name: Cache apt downloads (zsh jq lsof ffmpeg ripgrep)
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # Exclude root-owned locks and incomplete downloads.
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
+
+      - name: Install launcher harness tools and ffmpeg
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        timeout-minutes: 10
+        run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ffmpeg ripgrep
 
       - run: bun install --frozen-lockfile
 
       # reconcile-to-mac: the retire-law tests spawn zsh, and the CLI dry run
       # resolves its profile's sourceRef (origin/master), which a PR checkout lacks.
       - name: Cache apt downloads (zsh)
+        if: matrix.part == 'bun' || matrix.part == 'node'
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-script-zsh-v1
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-script-zsh-v1
 
       - name: reconcile-to-mac prerequisites
+        if: matrix.part == 'bun' || matrix.part == 'node'
         timeout-minutes: 10
         run: |
           sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh
           git fetch --no-tags --depth=1 origin +refs/heads/master:refs/remotes/origin/master
 
-      # Cut in two so neither Python part passes about 12 min. test_guarded_remove.py
-      # alone took 198 s on a dev Mac; it opens the second half.
-      - name: Additional Python script suites
+      - name: Python script suites 1
         if: matrix.part == 'python-1'
-        run: |
-          python -m pytest scripts/tests/test_agent_browser.py -q
-          python -m pytest scripts/tests/test_block_dangerous_commands.py -q
-          python -m pytest scripts/tests/test_canary_plugin.py -q
-          python -m pytest scripts/tests/test_cleanup_receipt_guidance.py -q
-          python -m pytest scripts/tests/test_cmuxlayer_off.py -q
-          python -m pytest scripts/tests/test_codex_hooks_native.py -q
-          python -m pytest scripts/tests/test_codex_hooks_required.py -q
-          python -m pytest scripts/tests/test_codex_policy_hook.py -q
-          python -m pytest scripts/tests/test_codex_worker_routing_guidance.py -q
-          python -m pytest scripts/tests/test_daemon_gate_precheck.py -q
-          python -m pytest scripts/tests/test_deepsource_issues.py -q
-          python -m pytest scripts/tests/test_disk_available.py -q
-          python -m pytest scripts/tests/test_disk_keeper.py -q
-          python -m pytest scripts/tests/test_frontend_proof_guidance.py -q
-          python -m pytest scripts/tests/test_gemini_brain_worker.py -q
-          python -m pytest scripts/tests/test_gemini_context.py -q
-          python -m pytest scripts/tests/test_gemini_templates.py -q
-          python -m pytest scripts/tests/test_gemini_video_qa.py -q
-          python -m pytest scripts/tests/test_git_guardian_trash_move.py -q
-          python -m pytest scripts/tests/test_git_guardian_branch_moves.py -q
-          python -m pytest scripts/tests/test_git_guardian_glob_move.py -q
-          python -m pytest scripts/tests/test_guard_refusal_ledgers.py -q
+        run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json
 
-      - name: Additional Python script suites (second half)
+      - name: Python script suites 2
         if: matrix.part == 'python-2'
-        run: |
-          python -m pytest scripts/tests/test_guarded_remove.py -q
-          python -m pytest scripts/tests/test_guarded_remove_hub_model.py -q
-          python -m pytest scripts/tests/test_guarded_remove_model_graph.py -q
-          python -m pytest scripts/tests/test_guarded_remove_moved_aside.py -q
-          python -m pytest scripts/tests/test_guarded_remove_work_copy.py -q
-          python -m pytest scripts/tests/test_heavy_suite_lock.py -q
-          python -m pytest scripts/tests/test_heavy_suite_nested_records.py -q
-          python -m pytest scripts/tests/test_heavy_suite_optin.py -q
-          python -m pytest scripts/tests/test_heavy_suite_setuid.py -q
-          python -m pytest scripts/tests/test_heavy_suite_timeout.py -q
-          python -m pytest scripts/tests/test_heavy_survivors.py -q
-          python -m pytest scripts/tests/test_hook_import_fail_closed.py -q
-          python -m pytest scripts/tests/test_installed_skill_live_config.py -q
-          python -m pytest scripts/tests/test_installed_skill_parity.py -q
-          python -m pytest scripts/tests/test_lifecycle_no_temp_clones.py -q
-          python -m pytest scripts/tests/test_mutant_inputs_changed.py -q
-          python -m pytest scripts/tests/test_pr_watch.py -q
-          python -m pytest scripts/tests/test_merge_required.py -q
-          python -m pytest scripts/tests/test_merge_gate.py -q
-          python -m pytest scripts/tests/test_merge_gate_history.py -q
-          python -m pytest scripts/tests/test_writer_locks.py -q
-          python -m pytest scripts/tests/test_pyyaml_runtime.py -q
-          python -m pytest scripts/tests/test_run_skill_tests.py -q
-          python -m pytest scripts/tests/test_scheduled_task_gates.py -q
-          python -m pytest scripts/tests/test_stalker_admission.py -q
-          python -m pytest scripts/tests/test_stalker_runtime_context.py -q
-          python -m pytest scripts/tests/test_status_collab_settle_guidance.py -q
-          python -m pytest scripts/tests/test_t3_deep_scan_interim_guidance.py -q
-          python -m pytest scripts/tests/test_t3_settle_detach_guidance.py -q
-          python -m pytest scripts/tests/test_workspace_generation.py -q
-          python -m pytest scripts/tests/test_workspace_shared_holds.py -q
-          python -m pytest scripts/tests/test_worktree_deps_guidance.py -q
-          python -m pytest scripts/tests/test_worktree_disk_floor.py -q
+        run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-2.json
 
       - name: bun suites
         if: matrix.part == 'bun'
-        run: |
-          bun test ./scripts/tests/ratchet-codex-native.test.mjs
-          bun test ./scripts/tests/refusal-count.test.mjs
-          bun test ./scripts/tests/skill-recipes.test.mjs
-          bun test ./scripts/tests/ratchet-parity-expiry.test.mjs
-          bun test ./scripts/tests/stalker-launchd-adoption.test.mjs
-          bun test ./scripts/tests/t3-project-parity.test.mjs
-          bun test ./scripts/tests/t3-provider-parity.test.mjs
-          bun --no-install test ./scripts/tests/repogolem-mcp-deny.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-core.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-lexical.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-esrch.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-jcs.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-shape.test.ts
-          bun test ./scripts/tests/pr-sentinel.test.mjs \
-                   ./scripts/tests/claude-rules-frontmatter.test.mjs \
-                   ./scripts/tests/canon-drift-lint.test.mjs \
-                   ./scripts/tests/design-skill-updates.test.mjs \
-                   ./scripts/tests/deploy-drift-check.test.mjs \
-                   ./scripts/tests/launchd-portability.test.mjs \
-                   ./scripts/tests/launchd-install.test.mjs \
-                   ./scripts/tests/reconcile-to-mac.test.mjs \
-                   ./scripts/tests/release-gate.test.mjs \
-                   ./scripts/tests/ratchet-table.test.mjs \
-                   ./scripts/tests/ratchet-run-rows.test.mjs \
-                   ./scripts/tests/ratchet-python-env.test.mjs \
-                   ./scripts/tests/ratchet-check-comment.test.mjs \
-                   ./scripts/tests/ratchet-mac.test.mjs \
-                   ./scripts/tests/hc-probe.test.mjs \
-                   ./scripts/tests/ratchet-pre-push.test.mjs \
-                   ./scripts/tests/ratchet-debt.test.mjs \
-                   ./scripts/tests/ratchet-live-freshness.test.mjs \
-                   ./scripts/tests/ruleset-tight.test.mjs \
-                   ./scripts/tests/ratchet-post-merge.test.mjs \
-                   ./scripts/tests/ratchet-perf.test.mjs \
-                   ./scripts/tests/repogolem-agents.test.ts \
-                   ./scripts/tests/repogolem-managed-agents.test.ts \
-                   ./scripts/tests/repogolem-values.test.ts \
-                   ./scripts/tests/repogolem-varlock.test.ts \
-                   ./scripts/tests/repogolem-config.test.ts \
-                   ./scripts/tests/repogolem-mcp-argv.test.ts \
-                   ./scripts/tests/repogolem-machines.test.ts \
-                   ./scripts/tests/repogolem-secrets.test.ts \
-                   ./scripts/tests/repogolem-selfsignin.test.ts \
-                   ./scripts/tests/repogolem-runtime.test.ts \
-                   ./scripts/tests/repogolem-install.test.ts \
-                   ./scripts/tests/repogolem-sync.test.ts \
-                   ./scripts/tests/repogolem-env-classifier.test.ts \
-                   ./scripts/tests/skill-description-cap.test.mjs \
-                   ./scripts/tests/skill-kickoff-contract.test.mjs \
-                   ./scripts/tests/cross-machine-skills.test.mjs \
-                   ./scripts/tests/lead-skill-etan-rules-contract.test.mjs \
-                   ./scripts/tests/pr-loop-root-ff.test.mjs \
-                   ./scripts/tests/hooks-fail-open.test.mjs \
-                   ./scripts/tests/hooks-planted-module.test.mjs \
-                   ./scripts/tests/hooks-interpreter-parity.test.mjs \
-                   ./scripts/tests/codex-hooks-install.test.mjs \
-                   ./scripts/tests/codex-planted-module.test.mjs \
-                   ./scripts/tests/install-hooks.test.mjs \
-                   ./scripts/tests/release-hooks.test.mjs \
-                   ./scripts/cc/cc-statusline.test.ts \
-                   ./scripts/cc/cc-axiom-reporter.test.ts \
-                   ./skills/golem-powers/never-fabricate/scripts/__tests__ \
-                   ./skills/golem-powers/drive-filing/scripts \
-                   ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
+        run: node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json
 
       # On a pull request the debt list is also held to the base: no new entry, no lower count.
       - name: Check every skill ships evals
@@ -443,8 +364,8 @@ jobs:
           fi
           echo "needed=$NEEDED" | tee -a "$GITHUB_OUTPUT"
 
-  # The mutants split over shards side by side: mutant i runs in the shard with
-  # i % N == K - 1 (pristine-harness.py --shard K/N), so each runs exactly once.
+  # The mutants split over shards side by side, the longest first by measured seconds
+  # (pristine-harness.py --shard K/N); each runs exactly once.
   mutants:
     needs: [mutant-inputs]
     if: needs.mutant-inputs.outputs.needed == 'true'
@@ -477,12 +398,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
+      - run: echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
       - name: Cache apt downloads (zsh jq lsof ripgrep)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-mutants-zsh-jq-lsof-ripgrep-v1
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-mutants-zsh-jq-lsof-ripgrep-v1
       # The launcher cases run golem-dispatch.zsh; ffmpeg and the pytest stack are not used here.
       - name: Install launcher harness tools
         timeout-minutes: 10
@@ -505,16 +427,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: skills, shard: 1/3, row: skills_1 }
-          - { part: skills, shard: 2/3, row: skills_2 }
-          - { part: skills, shard: 3/3, row: skills_3 }
-          - { part: pristine, shard: '', row: pristine }
+          - { part: skills, shard: 1/3, row: skills_1, image: ubuntu-24.04 }
+          - { part: skills, shard: 2/3, row: skills_2, image: ubuntu-24.04 }
+          - { part: skills, shard: 3/3, row: skills_3, image: ubuntu-24.04 }
+          - { part: pristine, shard: '', row: pristine, image: ubuntu-latest }
     outputs:
       skills_1: ${{ steps.done.outputs.skills_1 }}
       skills_2: ${{ steps.done.outputs.skills_2 }}
       skills_3: ${{ steps.done.outputs.skills_3 }}
       pristine: ${{ steps.done.outputs.pristine }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.image }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -531,10 +453,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install pytest
-        run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich
-
-      - name: Install config parser for Python skill suites
-        run: python -m pip install PyYAML
+        run: python -m pip install --upgrade pip pytest pytest-xdist==3.8.0 rich PyYAML pyflakes==4.0.0
 
       # test_disk_available.py runs the disk-free-floor ratchet row through run-rows.mjs, whose
       # Python rows take their interpreter from PYTHON_BIN (scripts/ratchet/python-env.mjs).
@@ -550,23 +469,29 @@ jobs:
         run: |
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+          echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
 
       - name: Cache apt downloads (zsh jq lsof ffmpeg)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
 
       # qa-video Python safety tests need ffmpeg/ffprobe to render synthetic media.
       - name: Install launcher harness tools and ffmpeg
         timeout-minutes: 10
         run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ffmpeg ripgrep
 
+      - name: Compile guard hooks
+        if: matrix.part == 'skills'
+        run: '"$PYTHON_BIN" -I scripts/ci/compile-guard-hooks.py'
+
       - name: Run golem-powers Python skill suites
         if: matrix.part == 'skills'
         env:
           RUN_SKILL_TESTS_SHARD: ${{ matrix.shard }}
+          RUN_SKILL_TESTS_PR: ${{ github.event_name == 'pull_request' }}
         run: scripts/ci/run-skill-tests.sh
 
       - name: Install JEV test certificate dependency
@@ -592,11 +517,7 @@ jobs:
 
       - name: Pristine split baseline gate
         if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py check
-
-      - name: Verify immutable Python and launcher goldens
-        if: matrix.part == 'pristine'
-        run: python scripts/ci/pristine-harness.py verify-goldens
+        run: python scripts/ci/pristine-harness.py check-and-verify
 
       # Last step: this row's own output, set only when every step before it passed.
       - name: Row done
@@ -649,12 +570,13 @@ jobs:
       # ffmpeg: the qa-video dense-windows suite renders synthetic video.
       # Keep its required libraries (including libpocketsphinx), but omit
       # recommended packages such as the unused pocketsphinx-en-us model.
+      - run: echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
       - name: Cache apt downloads (bats zsh ripgrep ffmpeg)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-bats-bats-zsh-ripgrep-ffmpeg-v1
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-bats-bats-zsh-ripgrep-ffmpeg-v1
 
       - name: Install bats, zsh, ripgrep and ffmpeg
         # Three stalled updates can take 450s, plus the install. Keep a hard
@@ -688,6 +610,9 @@ jobs:
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
 
+      - name: Verify the shared check runner
+        run: node --test scripts/tests/run-lanes.test.mjs
+
       - name: Guard scripts/tests Bats coverage
         run: node scripts/ci/run-bats-suites.mjs --check
 
@@ -696,6 +621,12 @@ jobs:
 
       - name: Verify Bash 3.2 assertion checker
         run: node --test scripts/tests/check-bats-bash32.test.mjs
+
+      - name: Lint non-final Bats assertions
+        run: node scripts/ci/check-bats-dead-asserts.mjs
+
+      - name: Verify non-final assertion checker
+        run: node --test scripts/tests/check-bats-dead-asserts.test.mjs
 
       - name: Verify non-final Bats assertions fail
         run: node --test scripts/tests/bats-assertions.test.mjs

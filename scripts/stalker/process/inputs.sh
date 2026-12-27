@@ -129,6 +129,10 @@ PY
 }
 
 prepare_stream_inputs() {
+if [ -f "$CHAT_LOG" ] && [ ! -r "$CHAT_LOG" ]; then
+    log "Chat log unreadable, continuing without chat"
+    CHAT_LOG=""
+fi
 # --- Convert JSON chat to text format if needed ---
 if [ -n "$CHAT_LOG" ] && [ "$CHAT_IS_JSON" = true ] && [ -f "$CHAT_LOG" ]; then
     CHAT_TEXT="$OUT_DIR/chat-converted.txt"
@@ -194,6 +198,10 @@ if [ -f "$GEMS_FILE" ] && ! stalker_gems_complete "$GEMS_FILE"; then
     # A partial run also never fired its digest; clear the notify marker so the
     # re-score's completion actually notifies instead of skipping on the marker.
     rm -f "$OUT_DIR/.stage-complete-notify.done"
+fi
+if [ ! -f "$GEMS_FILE" ]; then
+    # A new score invalidates both artifacts, even on a run without JSON output.
+    rm -f "$OUT_DIR/gems-manifest.json" "$OUT_DIR/.stage-5-manifest.done"
 fi
 AGY_BIN=$(stalker_resolve_command agy || true)
 CODEX_BIN=$(stalker_resolve_command codex || true)

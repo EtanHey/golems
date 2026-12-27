@@ -249,7 +249,7 @@ JSON
 }
 
 @test "without -w no bootstrap runs" {
-    mkdir -p "$TMPDIR_/project" && touch "$TMPDIR_/project/bun.lock"
+    mkdir -p "$TMPDIR_/project" && touch "$TMPDIR_/project/bun.lock" || return 1
     launch 'testrepoClaude -s'
     [ "$status" -eq 0 ]
     [ ! -s "$CALLS" ]
@@ -281,7 +281,7 @@ JSON
 
 @test "a trailing-slash link target: the link is replaced, the target keeps its files" {
     touch "$WT/bun.lock"
-    mkdir -p "$TMPDIR_/main/node_modules/dep" && touch "$TMPDIR_/main/node_modules/dep/SENTINEL"
+    mkdir -p "$TMPDIR_/main/node_modules/dep" && touch "$TMPDIR_/main/node_modules/dep/SENTINEL" || return 1
     ln -s "$TMPDIR_/main/node_modules/" "$WT/node_modules"
     bootstrap "$WT"
     [ "$status" -eq 0 ]
@@ -292,7 +292,7 @@ JSON
 
 @test "a trailing-slash worktree argument: same result" {
     touch "$WT/bun.lock"
-    mkdir -p "$TMPDIR_/main/node_modules/dep" && touch "$TMPDIR_/main/node_modules/dep/SENTINEL"
+    mkdir -p "$TMPDIR_/main/node_modules/dep" && touch "$TMPDIR_/main/node_modules/dep/SENTINEL" || return 1
     ln -s "$TMPDIR_/main/node_modules" "$WT/node_modules"
     bootstrap "$WT/"
     [ "$status" -eq 0 ]
@@ -302,7 +302,7 @@ JSON
 
 @test "a real node_modules directory is left alone" {
     touch "$WT/bun.lock"
-    mkdir -p "$WT/node_modules/dep" && touch "$WT/node_modules/dep/SENTINEL"
+    mkdir -p "$WT/node_modules/dep" && touch "$WT/node_modules/dep/SENTINEL" || return 1
     bootstrap "$WT"
     [ "$status" -eq 0 ]
     [ -f "$WT/node_modules/dep/SENTINEL" ]

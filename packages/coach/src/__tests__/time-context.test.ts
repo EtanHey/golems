@@ -8,61 +8,18 @@ import {
   getIsraelDateStr,
   formatTimeContext,
 } from "../schedule-engine";
-import type { CoachProtocol } from "../protocol";
+import { makeProtocol } from "./protocol-fixture";
 
-// Minimal protocol for testing — only sleep + huberman fields needed
-const TEST_PROTOCOL: CoachProtocol = {
-  sleep: {
-    phase: "shift",
-    currentDay: 7,
-    targetBed: "02:30",
-    targetWake: "10:30",
-    hardCodingStop: "00:30",
-    preSleepBufferMinutes: 120,
-    windDownDuration: 120,
-    baselines: {
-      avgHRV: null,
-      avgRHR: null,
-      sleepNeed: 8,
-      recoveryGreenThreshold: 67,
-      recoveryYellowThreshold: 34,
-    },
-  },
-  body: {
-    injuries: [],
-    workoutTiming: "after-wake",
-    workoutTypes: ["easy-run"],
-  },
-  career: {
-    phase: "active-search",
-    interviewPrepRotation: {},
-    dailyApplicationTarget: 2,
-    strategy: "quality-targeted",
-  },
-  schedule: {
-    flowBlocks: 3,
-    flowBlockMinutes: 90,
-    breakMinutes: 15,
-    shabbatAware: true,
-  },
-  huberman: {
-    morningLight: { minMinutes: 5, cloudyMinutes: 20, withinMinutesOfWake: 60 },
-    caffeineDelay: { minutesAfterWake: 120 },
-    ultradianCycle: { focusMinutes: 90, breakMinutes: 15 },
-    nsdr: { durationMinutes: 10, idealTime: "14:00" },
-    afternoonLight: { minMinutes: 10, idealTime: "15:00" },
-    preSleepNoFood: { hoursBeforeBed: 3 },
-    preSleepNoScreens: { hoursBeforeBed: 2 },
-    lastCaffeine: { hoursBeforeBed: 10 },
-    roomTemp: { celsius: { min: 18, max: 20 } },
-    supplements: {
-      preSleep: [
-        { name: "Mag L-Threonate", dose: "145mg", minutesBeforeBed: 60 },
-      ],
-    },
-  },
-  coaching: { tone: "direct-casual", language: "english", neverNag: true },
-};
+function timeProtocol() {
+  const protocol = makeProtocol();
+  protocol.body.injuries = [];
+  protocol.body.workoutTypes = ["easy-run"];
+  protocol.career.interviewPrepRotation = {};
+  protocol.huberman.supplements.preSleep = [
+    { name: "Mag L-Threonate", dose: "145mg", minutesBeforeBed: 60 },
+  ];
+  return protocol;
+}
 
 /** Create a Date in Israel timezone at a specific hour.
  *  We construct UTC time that corresponds to the desired Israel time.
@@ -146,7 +103,7 @@ describe("detectAnomaly", () => {
 describe("getTimeContext", () => {
   it("returns correct phase for peak focus time (12:30 IST)", () => {
     // 12:30 IST = 2h after 10:30 wake
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(12, 30));
+    const ctx = getTimeContext(timeProtocol(), israelTime(12, 30));
     expect(ctx.phase).toBe("peak-focus");
     expect(ctx.peakFocus).toBe(true);
     expect(ctx.caffeineOk).toBe(true);
@@ -155,50 +112,50 @@ describe("getTimeContext", () => {
   });
 
   it("returns sleep phase at 05:00 IST", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(5, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(5, 0));
     expect(ctx.phase).toBe("sleep");
     expect(ctx.hoursSinceWake).toBeLessThan(0);
     expect(ctx.caffeineOk).toBe(false);
   });
 
   it("returns cortisol-peak right after wake (11:00 IST)", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(11, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(11, 0));
     expect(ctx.phase).toBe("cortisol-peak");
     expect(ctx.caffeineOk).toBe(false); // only 0.5h, need 2h
     expect(ctx.workoutWindow).toBe(true);
   });
 
   it("returns sleep at 03:00 IST (between bed 02:30 and wake 10:30)", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(3, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(3, 0));
     // Between bed and wake = sleeping zone
     expect(ctx.phase).toBe("sleep");
     expect(ctx.hoursSinceWake).toBeLessThan(0);
   });
 
   it("returns late-night at 02:00 IST (before bed 02:30, still up)", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(2, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(2, 0));
     // 2:00 IST, wake 10:30 → hoursSinceWake = 24 - 10.5 + 2 = 15.5
     expect(ctx.phase).toBe("wind-down");
     expect(ctx.hoursSinceWake).toBeGreaterThan(14);
   });
 
   it("sets shouldWindDown at 01:00 IST (past hardCodingStop 00:30)", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(1, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(1, 0));
     expect(ctx.shouldWindDown).toBe(true);
   });
 
   it("does not shouldWindDown at 23:00 IST (before hardCodingStop)", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(23, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(23, 0));
     expect(ctx.shouldWindDown).toBe(false);
   });
 
   it("sets correct dateStr in Israel timezone", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(14, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(14, 0));
     expect(ctx.dateStr).toBe("2026-02-27");
   });
 
   it("formats timeStr correctly", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(14, 30));
+    const ctx = getTimeContext(timeProtocol(), israelTime(14, 30));
     expect(ctx.timeStr).toBe("14:30");
   });
 });
@@ -219,7 +176,7 @@ describe("getGreeting", () => {
 
 describe("formatTimeContext", () => {
   it("includes phase and signals in output", () => {
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(14, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(14, 0));
     const output = formatTimeContext(ctx);
     expect(output).toContain("IST");
     expect(output).toContain("Phase:");
@@ -229,7 +186,7 @@ describe("formatTimeContext", () => {
 
   it("includes anomaly warning when present", () => {
     // 8:00 IST with hoursSinceWake < 0 and between 6-12 → "rough night"
-    const ctx = getTimeContext(TEST_PROTOCOL, israelTime(8, 0));
+    const ctx = getTimeContext(timeProtocol(), israelTime(8, 0));
     const output = formatTimeContext(ctx);
     expect(output).toContain("Warning:");
   });

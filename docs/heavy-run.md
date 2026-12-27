@@ -8,14 +8,81 @@ Use `heavy-run --lane my-proof -- bun test`, `heavy-run -- bun run check`, or
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
 until `--max-wait` expires on M1.
 
+A golems push, the Mac ratchet table (`local-run.sh`), the live receipt
+(`post-merge-live.sh`, `live-rows.sh`) and `prepush-touched.sh` take one slot of
+this line by themselves, for their whole run, and honour the pause below. The
+limits only warn there: such a job is never stopped by the line. Start them
+plainly. Inside a `heavy-run` job they use its slot, and that job's limits hold.
+Exit 75 means that a stage did not start: its wait ran out or its slot was refused.
+Stages before it may have run. A push can finish its CI rows and touched suites
+before the private suites of its Mac table wait. A command's own 75 is reported as 1.
+See [Inside the line](../scripts/hooks/heavy-suite.md#inside-the-line---in-line).
+
 Run cheap checks such as the publication check and lint before joining the queue.
+
+## How much work fits on this machine?
+
+Use `heavy-run --line` (or `--line --json`) for a read-only snapshot of
+slots, run limits including stop grace, and tickets in order. Places include
+stale tickets until admission clears them. Older tickets show “lane not known”.
+The last line explains a quiet window, pressure check or slot availability.
+
+Use `heavy-run --records --since 24` for jobs that ended in the last day.
+Each lane shows jobs, jobs per hour over that window, median and longest run
+in seconds, median wait in seconds and largest known peak in bytes. Without
+`--since`, the window starts at the earliest retained queue entry, with a
+minimum of one hour. Both windows stop at 90 days. A waiter that never starts
+contributes its full wait and no run time. Missing measurements show as a dash.
+Broken lines are counted by line number on stderr.
+
+After slot cleanup a separate writer updates `~/.m1-heavy.jsonl` or
+`~/.m4-heavy.jsonl`. The newest 5,000 jobs within 90 days survive each
+atomic replacement. The final line may appear just after the wrapper exits.
+A write failure warns without changing the result. An uncatchable kill or
+power loss can leave no record. Each line stores the lane, slot basename,
+queue, start and end times in Unix seconds, exit code or signal, stop reason
+and sampled peak. Use short non-sensitive lane labels with letters, digits,
+dots, colons, underscores or hyphens. Other labels are grouped as `other`.
+The history excludes commands, working directories and environment values.
+
+Peak bytes are the largest sum across owned processes in any one watchdog
+reading, at most once every two seconds. Samples miss short peaks and shared
+pages can count more than once. Any incomplete reading makes the peak null.
+
+## Admission
 
 The watchdog takes exactly one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
 M4 tries `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Each host has one FIFO
 queue for all its lane slots. The oldest waiter can take any available slot,
 and a returning caller joins at the tail. Before each slot
 sweep on M4 it runs `~/.local/bin/m4-heavy-gate --quiet` if present; only exit 0
-admits. Missing gates are recorded in the heavy log and stderr; admission relies on the slot alone.
+admits. A missing M4 gate is recorded in the heavy log and stderr. Linux uses
+the single-slot queue without a pressure check.
+
+On M1, heavy-run checks for normal memory pressure (level 1), one-minute
+load below 20 and fewer than 1000 swapped-out pages per 30 seconds. It
+samples the swap counter twice two seconds apart on the first check, then
+compares successive polls at the same rate limit. On M1, a `--max-wait`
+under about two seconds expires before the first reading can finish.
+After a quiet window, sampling starts fresh. Failed readings retry
+once a minute. After ten minutes of continuous failures a warning allows
+slot admission. A busy Mac keeps the first waiter at the front, so jobs
+behind it wait too. WAIT and timeout messages explain the hold.
+A suite that takes only the suite lock asks the same check, unless
+`GOLEMS_HEAVY_MAX_LOAD` or `--max-load` sets a load number for it.
+
+On either Mac, pause new starts for a measurement with
+`heavy-run --quiet-until 15 --why "timing run" --lane benchmark` (15 minutes)
+or `heavy-run --quiet-until 13:05 --why "timing run"` (next local 13:05).
+The optional lane names the requester, otherwise the worker name or
+`heavy-run` is shown. Running jobs continue. A second `--quiet-until`
+replaces the current window, and `--quiet-end` ends it regardless of who
+set it. The command refuses to write windows longer than four hours.
+The window is stored in
+`~/.m1-heavy.quiet` or `~/.m4-heavy.quiet` (UTC `from` and `until`, `who`,
+`why`). Waiters ignore expired, unreadable or over-four-hour windows
+with a notice. A quiet window still counts against your wait budget.
+
 The default wait is 3900 seconds plus the time until a slot opens for you if every job ahead
 uses its full run limit and stop grace, up to a total wait of four hours (14400 seconds).
 Older jobs count as 3600 seconds plus 10 seconds to stop. A default wait over two hours

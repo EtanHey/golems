@@ -33,6 +33,81 @@ function background(overrides = {}, mode = '--preflight') {
   });
 }
 
+const pkg = 'site/package.json';
+const versions = ['^2.0.1', '^2.0.0'].map(tool => JSON.stringify({ dependencies: { tool } }));
+function dependency(files = [pkg], sides = versions) {
+  return { files, contents: { [pkg]: sides, [app]: SWIFTUI_SOURCE },
+    body: record + '\n## No visible change\nOnly build tooling versions change for the nightly checks in ' + files.join(', ') + '.' };
+}
+
+test('dependency versions and sibling scripts share the Swift confirmation in CI and at merge', () => {
+  for (const [index, field] of ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies',
+    'overrides', 'resolutions'].entries()) {
+    const script = 'site/scripts/check.' + ['mjs', 'cjs', 'js', 'ts', 'sh', 'py'][index];
+    const sides = ['2', '1'].map(tool => JSON.stringify({ [field]: field === 'overrides' ? { parent: { tool } } : { tool } }));
+    const input = dependency([script, pkg, app], sides);
+    for (const mode of ['--preflight', '--ci']) {
+      const result = background(input, mode);
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.equal(background({ ...input, body: input.body.replace(script, 'another') }, mode).status, 1);
+    }
+  }
+});
+
+test('only changed version strings on both sides qualify', () => {
+  for (const sides of [undefined, versions.slice(1), [...versions, versions[0]], [versions[0], versions[0]],
+    [versions[0], null], [versions[0], 'invalid'], ...[
+      { dependencies: {} }, { dependencies: { other: '2' } }, { dependencies: { tool: 2 } },
+      ...['', '*', 'x', '1 || X', '2 - *', '>=1 <x'].map(tool => ({ dependencies: { tool } })),
+      { dependencies: { tool: '2' }, name: 'new' },
+      { dependencies: { tool: 'file:../tool' } }, { dependencies: { tool: '2', extra: '1' } },
+    ].map(value => [JSON.stringify(value), versions[1]]),
+    ...['scripts', 'config', 'dependencies'].map(field => ['1', '2'].map(value =>
+      JSON.stringify({ [field]: { tool: { nested: value } } }))),
+    ['{"scripts":{"test":"2"}}', '{"scripts":{"test":"1"}}'],
+    ['{"dependencies":{"tool":"2"}}', '{"dependencies":{"tool":"file:../tool"}}'],
+    ['{"dependencies":"2"}', '{"dependencies":"1"}'],
+    ['{"dependencies":["2"]}', '{"dependencies":["1"]}']]) {
+    const input = dependency();
+    input.contents[pkg] = sides;
+    assert.equal(background(input, '--ci').status, 1, JSON.stringify(sides));
+  }
+});
+
+test('a script needs its own changed manifest and an allowed path', () => {
+  for (const files of [['site/scripts/check.js'], [pkg, 'app/scripts/check.js'], [pkg, 'site/check.js'],
+    [pkg, 'site/scripts/check.tsx'], [pkg, 'site/lib/scripts/check.ts'], [pkg, 'site/scripts/sub/check.ts']]) {
+    for (const mode of ['--preflight', '--ci']) assert.equal(background(dependency(files), mode).status, 1, files.join());
+  }
+});
+
+test('JSON reads require a possible exception for the whole UI diff', async () => {
+  const { needsContent } = await import(CHECKER);
+  const data = 'site/data/catalog.json';
+  const script = 'site/scripts/check.js';
+  assert.deepEqual(needsContent([pkg, script, 'README.md']), [pkg]);
+  assert.deepEqual(needsContent([data, pkg, 'site/package-lock.json']), [data, pkg]);
+  assert.deepEqual(needsContent([pkg, data, script]), []);
+  assert.deepEqual(needsContent([pkg, 'app/scripts/check.js']), []);
+  assert.deepEqual(needsContent([pkg, data, ...UI, app]), [app]);
+});
+
+test('CI defers data review only for existing JSON data and eligible versions', () => {
+  for (const name of ['catalog', 'theme', 'Tokens/index', 'style', 'colors', 'palette', 'postcss.config',
+    'color', 'colour', 'typography', 'spacing', 'font', 'fonts', 'components', 'app', 'pages/home']) {
+    const file = 'app/' + name + '.json';
+    const input = dependency([pkg, file]);
+    input.body = input.body.replace('No visible change', 'Data change only');
+    input.contents[file] = ['[1]', '[]'];
+    assert.equal(background(input, '--ci').status, name === 'catalog' ? 0 : 1, name);
+    input.contents[pkg] = ['{"scripts":{"test":"2"}}', '{"scripts":{"test":"1"}}'];
+    assert.equal(background(input, '--ci').status, 1);
+  }
+  const input = dependency();
+  input.body = input.body.replace('No visible change', 'Data change only');
+  assert.equal(background(input, '--ci').status, 1);
+});
+
 test('a current independent confirmation covers a background change in a source-classified Swift file', () => {
   const result = background();
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -361,7 +436,7 @@ if (args[0] === 'pr') {
 `);
     chmodSync(join(dir, 'gh'), 0o755);
     return spawnSync(process.execPath, [CHECKER, '--repo', 'owner/repo', '--pr', '1', '--head', 'a'.repeat(40)],
-      { env: { ...process.env, PATH: dir + delimiter + process.env.PATH }, encoding: 'utf8' });
+      { env: { PATH: dir + delimiter + process.env.PATH }, encoding: 'utf8' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -381,6 +456,19 @@ test('review r1 P2-4: PR mode counts current names only, needs a valid count, fa
   }
   const complete = prMode({ view: { ...view, changedFiles: 3 }, rows: rows.slice(0, 3), sources: {} });
   assert.equal(complete.status, 0, complete.stderr);
+});
+
+test('PR mode accepts full design notes when a JSON side cannot be read', () => {
+  const view = { headRefOid: head, baseRefOid: 'b'.repeat(40), body: BOTH, changedFiles: 1 };
+  for (const filename of [pkg, 'site/data/catalog.json']) {
+    const rows = [{ filename, status: 'modified' }];
+    const sources = { [filename]: { [head]: '[]' } };
+    const result = prMode({ view, rows, sources });
+    assert.equal(result.status, 0, result.stderr);
+    const missing = prMode({ view: { ...view, body: '' }, rows, sources });
+    assert.equal(missing.status, 1, missing.stderr);
+    assert.doesNotMatch(missing.stderr, /confirmed head=/);
+  }
 });
 
 test('PR mode reads an undecided Swift file at head, a deleted one at base', () => {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .masks import _brace_ends
 from .substitutions import _backtick_substitution, _dollar_substitution
 from .quotes import ansi_c_quote, ansi_c_opens_at
 
@@ -24,9 +25,14 @@ function_pending_re = re.compile(
 )
 
 def structural_source_with_status(source):
+    structural, quote, _, _ = _scan_structure(source)
+    return structural, quote is None
+
+
+def _scan_structure(source, quote=None, comment=False):
+    """Return the mask and state needed to continue on the next source line."""
     structural = list(source)
-    quote = None
-    comment = False
+    unfinished = ""
     i = 0
     while i < len(source):
         char = source[i]
@@ -40,6 +46,8 @@ def structural_source_with_status(source):
             continue
         if quote not in {"'", "ansi-c"} and source.startswith("$(", i):
             found = _dollar_substitution(source, i)
+            if found is None:
+                unfinished = source[i:]
             end = found[1] if found is not None else len(source)
             for nested_index in range(i, end):
                 if source[nested_index] not in "\r\n":
@@ -48,6 +56,8 @@ def structural_source_with_status(source):
             continue
         if quote not in {"'", "ansi-c"} and char == "`":
             found = _backtick_substitution(source, i)
+            if found is None:
+                unfinished = source[i:]
             end = found[1] if found is not None else len(source)
             for nested_index in range(i, end):
                 if source[nested_index] not in "\r\n":
@@ -95,7 +105,7 @@ def structural_source_with_status(source):
             else:
                 structural[i] = "_"
         i += 1
-    return "".join(structural), quote is None
+    return "".join(structural), quote, comment, unfinished
 
 
 def structural_source(source):
@@ -103,16 +113,11 @@ def structural_source(source):
 
 def has_unclosed_function_definition(source):
     structural = structural_source(source)
+    ends = None
     for match in function_open_re.finditer(structural):
-        depth = 1
-        for char in structural[match.end("brace"):]:
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-        if depth:
+        if ends is None:
+            ends = _brace_ends(structural)
+        if match.start("brace") not in ends:
             return True
     return function_pending_re.search(structural) is not None
 
@@ -346,6 +351,7 @@ def normalize_function_signature_braces(source):
 
 def mask_quoted_braces(source):
     masked = list(source)
+    ends = {}
     quote = None
     i = 0
     while i < len(source):
@@ -358,7 +364,7 @@ def mask_quoted_braces(source):
             i = end
             continue
         if quote != "'" and source.startswith("$(", i):
-            found = _dollar_substitution(source, i)
+            found = _dollar_substitution(source, i, ends)
             if found is not None:
                 _body, end = found
                 for nested_index in range(i, end):

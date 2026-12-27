@@ -3,24 +3,10 @@
 //   scripts/hooks/install-hooks.sh --host mbp|client [--source <release dir>] [--apply] [--update [<sha>]] [--python <abs path>] [--node <abs path>] [--restore-live]
 //   scripts/hooks/install-hooks.sh --host mbp --status [--python <abs path>]
 //   node scripts/hooks/install-hooks.mjs --host client --source <release dir> --migrate-owner-install [--apply]
-// Source: a detached, LOCKED worktree `<repo>/.worktrees/hooks-live`. Only
-// `--update` moves it (default origin/master), so a `git checkout` in the main
-// checkout can never swap a live hook. Every golems hook in the host's manifest
-// entry is read from the selected commit (including dry-run updates), never
-// from the invoking checkout. --manifest is an explicit fixture/override path.
-// Each golems hook is SYMLINKED from hooks-live into ~/.claude/hooks (copies silently break
-// the gates' `../../_shared` imports) and registered in ~/.claude/settings.json.
-// `external` entries are owned by another repo and left byte-identical.
-// `wrapped-external` entries register a golems wrapper around another repo's
-// script, but never link that script into ~/.claude/hooks.
-//
-// Dry-run is the default; --apply writes: hooks-live, the fail-open wrapper
-// copy, the links (a real file/dir in the way is renamed to .bak-<stamp>), and
-// settings.json (dated .bak first, only when a byte would change).
-//
-// AIDEV-NOTE: supersedes _shared/install-wired-hook.sh's copy contract. That
-// contract existed because symlinks into a WORKING tree got swapped by
-// checkouts; hooks-live is not a working tree anyone checks out.
+// Only --update moves the locked, detached hooks-live pin (default origin/master).
+// Even dry runs use its manifest unless --manifest overrides it. Symlink hooks
+// to preserve shared imports. Leave external scripts alone, wrapping only as declared.
+// Dry-run by default. Apply backs up displaced files and changed settings.
 import { spawnSync } from "node:child_process";
 import {
   chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync,
@@ -174,6 +160,14 @@ export function readSettings(settingsPath) {
   return { text, json, canonical: `${JSON.stringify(json, null, 2)}\n` === text, mode };
 }
 
+function checkSettings(ctx, settings) {
+  let current;
+  try { current = readSettings(ctx.settingsPath); } catch { /* An edit may still be in progress. */ }
+  if (current?.text !== settings.text || current.mode !== settings.mode) {
+    die("settings.json changed or became unreadable during installation. Check the file and run the installer again.");
+  }
+}
+
 export function hookSpec(e) {
   let command = e.cmd;
   if (e.event === "Stop" && command.includes("stop-telemetry.mjs ")) {
@@ -188,8 +182,20 @@ export function hookSpec(e) {
 
 // Replace each managed hook's command in place (same event + matcher), drop
 // stale duplicates of it, append a new matcher group if none matched.
-export function desiredHooks(current, managed) {
+export function desiredHooks(current, managed, ctx) {
   const hooks = structuredClone(current ?? {});
+  // A filename alone cannot establish ownership on another event.
+  const misplaced = [];
+  for (const e of managed) {
+    const want = hookSpec(e);
+    for (const { event, hook } of registrationMatches(hooks, e)) {
+      if (managed.some(other => other.event === event && other.match === e.match)) continue;
+      if (hook.command === want.command || (ctx && golemsOwned(ctx, hook.command))) {
+        misplaced.push({ event, command: hook.command });
+      }
+    }
+  }
+  withoutRetired(hooks, misplaced);
   for (const e of managed) {
     const want = hookSpec(e);
     let placed = false;
@@ -221,14 +227,8 @@ export function withoutHooks(hooks, refused) {
   return hooks;
 }
 
-// AIDEV-NOTE: retired golems hooks (#579 precompact-checkpoint, the #576 gap).
-// A registration is golems-owned when the path it EXECUTES (the program, or the
-// script an interpreter runs) is the installed launcher, lies under hooks-live,
-// or goes through a hooks-dir link into hooks-live. A path passed only as data
-// never counts (#661 review F1). It is retired when no entry of this host's
-// manifest (any kind, externals included) matches it. Only those registrations,
-// and only dangling links into hooks-live that no entry links, are removed;
-// foreign files, links and anything named *.bak* stay.
+// Retire only owned commands missing from the host manifest, including externals.
+// Ownership follows executed paths, never paths passed as data (#661).
 const INTERPRETER = /^(python[0-9.]*|node|bun|bash|sh|zsh)$/;
 function unwrapFailClosed(command) {
   const body = /^\/bin\/sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'");
@@ -283,9 +283,7 @@ export function retiredRegistrations(ctx, hooks) {
   }
   return found;
 }
-// Touch only what the prune empties: a group loses only retired handlers and
-// is dropped only if that left it empty; an event likewise. Pre-existing empty
-// or malformed foreign entries stay byte-identical (#661 review F2).
+// Preserve mixed groups and pre-existing empty or malformed foreign entries (#661).
 export function withoutRetired(hooks, retired) {
   const drop = new Set(retired.map((r) => `${r.event}\0${r.command}`));
   for (const event of new Set(retired.map((r) => r.event))) {
@@ -585,13 +583,10 @@ async function install(o) {
     if (o.apply) die(`${msg}. Refusing.`);
     console.log(`WARN ${msg}; --apply will refuse.`);
   }
-  // Gate every selected source; missing guards and git errors cannot skip it.
   const gate = path.join(here, "private-regression-gate.py");
   const gateArgs = ["-I", "-B", gate, o.repo, sha, ...(machine === "mbp" ? ["--require-private"] : [])];
   console.log(`private regression gate: python3 ${gateArgs.join(" ")}; suites=${o.repo}/docs.local/private-guard-suites`);
-  // --restore-live resets only to the RECORDED pin: a HEAD moved away from it
-  // (possible tampering) is never adopted or blessed (#656 R1 F1; plain
-  // --apply's moved-HEAD acceptance is #665).
+  // Never adopt a moved HEAD during --restore-live (#656, #665).
   if (o.restoreLive && liveHead(ctx.live)) {
     const recorded = existsSync(pinRecord(ctx)) ? readFileSync(pinRecord(ctx), "utf8").trim() : null;
     const head = liveHead(ctx.live);
@@ -611,10 +606,16 @@ async function install(o) {
     const resolved = spawnSync("sh", ["-c", "command -v python3"], { env, encoding: "utf8" });
     const python = resolved.stdout?.trim();
     if (resolved.status !== 0 || !python || !path.isAbsolute(python)) die("isolated Python runner unavailable");
-    const result = spawnSync(python, gateArgs, { env, stdio: "inherit", timeout: 3_600_000 });
+    const query = "import runpy, sys; print(runpy.run_path(sys.argv[1])['INSTALL_TIMEOUT_SECONDS'])";
+    const budget = spawnSync(python, ["-I", "-B", "-c", query, gate], { env, encoding: "utf8", timeout: 30_000 });
+    const timeout = Number(budget.stdout) * 1000;
+    if (budget.status !== 0 || !Number.isSafeInteger(timeout) || timeout <= 0) die("cannot determine private regression gate timeout");
+    const result = spawnSync(python, gateArgs, { env, stdio: "inherit", timeout });
     assertLiveClean(ctx.live, importDirs(ctx));
     purgeBytecode(ctx.live, importDirs(ctx));
+    if (result.status === 75) die("NOT RUN: the private regression gate never got a heavy slot (its WAIT EXPIRED line names the place and the holder); hooks-live and host configuration untouched; run this again later", 75);
     if (result.status !== 0) die("private regression gate refused; hooks-live and host configuration untouched");
+    checkSettings(ctx, settings);
   }
   console.log(pinLive(o, ctx.live, sha, importDirs(ctx)));
   const refused = ctx.golems.filter((g) => !pinReady(o, sha, g));
@@ -633,7 +634,7 @@ async function install(o) {
   const verb = o.apply ? "removing" : "would remove";
   for (const r of retired) console.log(`${verb} retired registration: ${r.name} (${r.event})`);
   for (const name of dangling) console.log(`${verb} dangling golems link: ${name}`);
-  const next = { ...settings.json, hooks: withoutRetired(withoutHooks(desiredHooks(settings.json.hooks, [...ctx.golems, ...ctx.wrapped]), refused), retired) };
+  const next = { ...settings.json, hooks: withoutRetired(withoutHooks(desiredHooks(settings.json.hooks, [...ctx.golems, ...ctx.wrapped], ctx), refused), retired) };
   const nextText = `${JSON.stringify(next, null, 2)}\n`;
   const changed = nextText !== settings.text;
   console.log(`settings.json: ${changed ? "would change" : "unchanged"} (${ctx.golems.length + ctx.wrapped.length} managed hooks)`);
@@ -708,8 +709,9 @@ function registrationMatches(hooks, e) {
     .filter((hook) => String(hook?.command ?? "").includes(e.match))
     .map((hook) => ({ event, matcher: group.matcher ?? null, hook }))));
 }
-function registeredExactly(hooks, e) {
-  const matches = registrationMatches(hooks, e);
+function registeredExactly(hooks, e, managed) {
+  const matches = registrationMatches(hooks, e).filter(({ event }) => event === e.event ||
+    !managed.some(other => other.event === event && other.match === e.match));
   return matches.length === 1 && matches[0].event === e.event && matches[0].matcher === (e.matcher ?? null)
     && isDeepStrictEqual(matches[0].hook, hookSpec(e));
 }
@@ -734,10 +736,7 @@ async function status(o) {
     bad = true;
     console.log(`hook-python=NONE: ${NO_PYTHON}${tried(o)})`);
   }
-  // AIDEV-NOTE: the gate's anchor pin is only as strong as this tree. Detects
-  // in-place edits/untracked files, a HEAD off origin/master, and a HEAD moved
-  // outside --apply (recorded pin). It cannot see a same-UID edit that is
-  // reverted before --status runs.
+  // Check the recorded pin, ancestry and actual files. Transient edits can escape status.
   if (current) {
     const dirty = liveGit(ctx.live, "status", "--porcelain", "--untracked-files=all");
     if (dirty === null || dirty) {
@@ -777,10 +776,11 @@ async function status(o) {
   const wrapper = path.join(ctx.hooksDir, "golems-fail-open.py");
   const source = readFileSync(WRAPPER_SRC);
   const wrapperState = !existsSync(wrapper) ? "dangling" : readFileSync(wrapper).equals(source) ? "ok" : "stale";
+  const managed = [...ctx.golems, ...ctx.wrapped];
   for (const e of ctx.entries) {
     if (e.kind === "wrapped-external") {
       const expected = ctx.wrapped.find((x) => x.id === e.id);
-      const ok = registeredExactly(hooks, expected);
+      const ok = registeredExactly(hooks, expected, managed);
       if (!ok) bad = true;
       console.log(`${e.id} ${ok ? "ok" : "drifted"}`);
       continue;
@@ -796,7 +796,7 @@ async function status(o) {
       const active = state !== "missing" || registrationMatches(hooks, g).length > 0;
       if (active) bad = true;
       state = active ? "refused(unpinned) but STILL ACTIVE" : "refused(unpinned)";
-    } else if (state === "ok" && !registeredExactly(hooks, g)) {
+    } else if (state === "ok" && !registeredExactly(hooks, g, managed)) {
       state = registrationMatches(hooks, g).length ? "drifted" : "unregistered";
       bad = true;
     }
@@ -825,7 +825,7 @@ async function status(o) {
     console.log(`dangling golems link: ${name}`);
   }
   const active = ctx.golems.filter((g) => !(current && !pinReady(o, current, g)));
-  const settingsDrift = [...active, ...ctx.wrapped].filter((e) => !registeredExactly(hooks, e)).length;
+  const settingsDrift = [...active, ...ctx.wrapped].filter((e) => !registeredExactly(hooks, e, managed)).length;
   console.log(`settings-drift=${settingsDrift}`);
   if (current && settingsDrift) bad = true;
   if (text.includes(wrapper)) {

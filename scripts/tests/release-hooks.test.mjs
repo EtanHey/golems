@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -7,19 +7,20 @@ import { buildRelease, shipped } from '../release/build-release.mjs';
 
 setDefaultTimeout(60_000);
 const repo = path.resolve(import.meta.dir, '../..');
+const scratch = path.join(repo, 'docs.local');
+let buildRoot, sharedRelease;
 const roots = [];
 afterEach(() => roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })));
 function command(bin, args, options = {}) {
-  const r = spawnSync(bin, args, { encoding: 'utf8', ...options });
+  const r = spawnSync(bin, args, { encoding: 'utf8', env: { PATH: process.env.PATH }, ...options });
   if (r.status !== 0) throw new Error(r.stderr || r.stdout);
   return r.stdout.trim();
 }
-function fixture() {
-  const scratch = path.join(repo, 'docs.local/release-hooks-fixtures');
+beforeAll(() => {
   mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(path.join(scratch, 'client-')); roots.push(root);
-  const candidate = path.join(root, 'candidate'), source = path.join(root, 'release'), home = path.join(root, 'home');
-  mkdirSync(candidate); mkdirSync(source); mkdirSync(home);
+  buildRoot = mkdtempSync(path.join(scratch, 'release-build-'));
+  const candidate = path.join(buildRoot, 'candidate');
+  mkdirSync(candidate);
   const paths = command('git', ['-C', repo, 'ls-files', '-z']).split('\0').filter(file => shipped(file) || file === 'package.json');
   for (const file of paths) {
     mkdirSync(path.dirname(path.join(candidate, file)), { recursive: true });
@@ -28,15 +29,37 @@ function fixture() {
   command('git', ['init', '-q', candidate]);
   command('git', ['-C', candidate, 'add', '.']);
   command('git', ['-C', candidate, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'release fixture']);
-  const release = buildRelease({ repo: candidate, out: path.join(root, 'assets') });
+  sharedRelease = buildRelease({ repo: candidate, out: path.join(buildRoot, 'assets') });
+}, 60_000);
+afterAll(() => {
+  if (buildRoot) rmSync(buildRoot, { recursive: true, force: true });
+});
+function fixture() {
+  const root = mkdtempSync(path.join(scratch, 'client-')); roots.push(root);
+  const source = path.join(root, 'release'), home = path.join(root, 'home');
+  mkdirSync(source); mkdirSync(home);
+  const release = { ...sharedRelease };
   command('tar', ['-xzf', release.tarball, '-C', source]);
   // The installer gets only node/python/sh on PATH; neither git nor scutil is available.
   const bin = path.join(root, 'bin'); mkdirSync(bin);
   for (const name of ['node', 'python3', 'sh']) symlinkSync(command('sh', ['-c', `command -v ${name}`]), path.join(bin, name));
-  const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: bin, TMP_BLOCK_LEDGER: path.join(root, 'ledger.jsonl') };
-  for (const key of ['WEAVE_ALLOW_TMP', 'PYTHONPATH', 'PYTHONHOME', 'GOLEM_ROLE', 'GOLEMS_WORKER', 'GOLEMS_HEAVY_SUITE_HELD']) delete env[key];
+  const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: bin, TMP_BLOCK_LEDGER: path.join(root, 'ledger.jsonl') };
   return { root, source, home, env, release };
 }
+test('release fixtures isolate extracted files and metadata', () => {
+  const first = fixture();
+  const archive = readFileSync(first.release.tarball);
+  const manifest = readFileSync(path.join(first.source, 'MANIFEST.json'));
+  writeFileSync(path.join(first.source, 'MANIFEST.json'), '{}');
+  writeFileSync(path.join(first.home, 'marker'), 'first');
+  first.release.commit = 'changed';
+  const next = fixture();
+  expect(next.release.tarball).toBe(first.release.tarball);
+  expect(readFileSync(next.release.tarball)).toEqual(archive);
+  expect(readFileSync(path.join(next.source, 'MANIFEST.json'))).toEqual(manifest);
+  expect(next.release.commit).toBe(JSON.parse(manifest).commit);
+  expect(readdirSync(next.home)).toEqual([]);
+});
 function run(f, ...args) {
   const r = spawnSync('node', [path.join(f.source, 'scripts/hooks/install-hooks.mjs'), '--host', 'client', '--source', f.source, ...args], { env: f.env, encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
@@ -50,7 +73,12 @@ const exists = fs.existsSync, spawn = child.spawnSync;
 const binary = '/usr/local/bin/tailscale';
 os.userInfo = () => ({ homedir: process.env.HOME });
 fs.existsSync = file => file === binary || exists(file);
-child.spawnSync = (file, ...args) => file === 'tailscale' || file === binary
+// No listener answers here, whatever runs on this machine, and waiting for one takes no real time.
+let waited = 0;
+const now = Date.now;
+Date.now = () => now() + waited;
+Atomics.wait = (array, index, value, timeout) => { waited += timeout; return 'timed-out'; };
+child.spawnSync = (file, ...args) => file === '/usr/bin/curl' ? { status: 7 } : file === 'tailscale' || file === binary
   ? fixture ? spawn(fixture, ...args) : { status: null }
   : spawn(file, ...args);
 require('node:module').syncBuiltinESMExports();
@@ -159,7 +187,8 @@ test('client installer adds env-scrub to an existing policy and refuses an expli
   const installed = run(f, '--apply');
   expect(installed.status, installed.out).toBe(0);
   const parsed = Bun.TOML.parse(readFileSync(config, 'utf8'));
-  expect(parsed).toEqual({ model: 'synthetic', shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
+  const target = JSON.parse(readFileSync(path.join(f.source, 'standards/model-roles.json'))).roles['codex.implement'].model;
+  expect(parsed).toEqual({ model: target, shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
   const overridden = original + 'ignore_default_excludes = true\n';
   writeFileSync(config, overridden);
   const status = run(f, '--status');
@@ -204,7 +233,9 @@ test('M1 installs hooks and env-scrub when Cargo fails, leaving Firecrawl stdio 
   writeFileSync(cargo, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const applied = run(f, '--apply');
   expect(applied.out).toContain('firecrawl drift: Firecrawl: cargo install firecrawl-local@0.1.0 failed (1); Codex config migration skipped');
-  expect(applied.status, applied.out).toBe(0);
+  // The hooks stay installed; 78 says that no Firecrawl listener answers.
+  expect(applied.status, applied.out).toBe(78);
+  expect(applied.out).toContain('Hooks installed, but Firecrawl is down');
   expect(readFileSync(config, 'utf8')).toBe(legacy + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
   expect(existsSync(path.join(f.home, '.claude/hooks/golems-hooks-release.json'))).toBe(true);
   expect(existsSync(path.join(f.home, '.codex/hooks.json'))).toBe(true);
@@ -231,7 +262,8 @@ case "$*" in
 esac
 `, { mode: 0o755 });
   const installed = run(f, '--apply');
-  expect(installed.status, installed.out).toBe(0);
+  expect(installed.status, installed.out).toBe(78);
+  expect(installed.out).toContain('Hooks installed, but Firecrawl is down');
   expect(installed.out).toContain('firecrawl-tailnet drift: port 3913 already has a different Serve mapping');
   expect(readFileSync(config, 'utf8')).toBe(legacy + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
   expect(existsSync(path.join(f.home, '.claude/hooks/golems-hooks-release.json'))).toBe(true);
@@ -317,7 +349,9 @@ test('R1: client Claude and Codex shell fallbacks give release repair instructio
     const result = spawnSync('/bin/sh', ['-c', hook], { env: f.env, input: '{}', encoding: 'utf8' });
     expect(result.status).toBe(2);
     const output = result.stdout + result.stderr;
-    expect(output).toContain("Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
+    expect(output).toContain(hook === codex
+      ? "Blocked: a golems safety check could not start. Ask the lead to reinstall the hooks."
+      : "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
     expect(output).not.toContain('~/Gits');
   }
 });
@@ -368,8 +402,15 @@ test('dry-run writes nothing; re-applying preserves configuration bytes and crea
   expect(run(f, '--status').status).toBe(0);
 });
 test('tampered bytes and symlinked source files refuse before configuration writes', () => {
+  let previous;
   for (const link of [false, true]) {
     const f = fixture(), at = path.join(f.source, 'scripts/hooks/codex-policy-hook.py');
+    if (previous) {
+      expect(f.release.tarball).toBe(previous.release.tarball);
+      expect(f.source).not.toBe(previous.source);
+      expect(readFileSync(at)).toEqual(previous.bytes);
+    }
+    previous = { ...f, bytes: readFileSync(at) };
     if (link) { rmSync(at); symlinkSync('/etc/passwd', at); } else writeFileSync(at, '# tampered');
     const result = run(f, '--apply'); expect(result.status).not.toBe(0); expect(result.out).toContain('release integrity');
     expect(readdirSync(f.home)).toEqual([]);
@@ -439,10 +480,11 @@ test('P5: explicit former-owner migration archives pin/links, installs both clie
   expect(readlinkSync(path.join(archive, 'hooks/nested/old'))).toContain('hooks-live');
   const status = run(f, '--status');
   expect(status.status, status.out).toBe(1);
-  expect(status.out).toMatch(/release=.* drift=3\nsettings-drift=0/);
+  expect(status.out).toMatch(/release=.* drift=4\nsettings-drift=0/);
   expect(status.out).toContain('codex firecrawl=ok');
   expect(status.out).toContain('firecrawl-serve drift: launch agent missing or changed');
   expect(status.out).toContain('firecrawl-mcp drift: launch agent missing or changed');
+  expect(status.out).toContain('firecrawl-watch drift: launch agent missing or changed');
   expect(status.out).toContain('firecrawl-tailnet drift: synthetic home');
   for (const client of ['.claude/settings.json', '.codex/hooks.json']) {
     const groups = JSON.parse(readFileSync(path.join(f.home, client))).hooks.PreToolUse;

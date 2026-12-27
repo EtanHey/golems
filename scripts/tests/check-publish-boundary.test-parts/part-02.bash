@@ -520,6 +520,8 @@ expect_single_root_history_accept
 expect_known_violation_ratchet
 expect_known_violation_content_ratchet
 expect_history_ratchet_rejects_add_then_delete
+source "$script_dir/check-publish-boundary.test-parts/history-lanes.bash"
+source "$script_dir/check-publish-boundary.test-parts/history-cache.bash"
 expect_workflow_history_fail_closed
 
 printf 'summary: %d passed, %d failed\n' "$pass_count" "$fail_count"

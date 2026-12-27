@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -27,10 +28,15 @@ SYMREF_MESSAGE = (
 )
 
 
+def assert_move_blocked(result):
+    code, decision = result
+    assert code == 2 and decision['decision'] == 'block'
+    assert 'reset --hard' not in decision['reason']
+    assert 'checked-out branch' in decision['reason'] or 'which is checked out' in decision['reason']
+
+
 def hook(command, cwd, home):
-    env = {k: v for k, v in os.environ.items()
-           if k not in {'GIT_GUARDIAN_LIB', 'AUTONOMOUS', 'CLAUDE_WORKER'} and not k.startswith('GIT_')}
-    env['HOME'] = str(home)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(home)}
     result = subprocess.run([sys.executable, str(SKILL / 'hooks/pre_tool_use.py')], cwd=cwd,
                             env=env, text=True, capture_output=True,
                             input=json.dumps({'tool_name': 'Bash', 'cwd': str(cwd),
@@ -40,7 +46,7 @@ def hook(command, cwd, home):
 
 
 def git(cwd, *args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env = {'PATH': os.environ['PATH']}
     env.update(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
                GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid',
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
@@ -48,21 +54,149 @@ def git(cwd, *args):
                           capture_output=True, text=True).stdout.strip()
 
 
+LISTING = 'git branch -r --contains $s'
+LOOP = 'for s in abc123456 def123456; do ' + LISTING + '; done'
+
+
+def loop_hook(command, home):
+    result = subprocess.run(
+        [sys.executable, str(SKILL / 'hooks/pre_tool_use.py')], cwd=home,
+        env={'HOME': str(home), 'PATH': '/usr/bin:/bin'}, text=True, capture_output=True,
+        input=json.dumps({'tool_name': 'Bash', 'tool_input': {'cwd': str(home), 'command': command}}))
+    assert result.returncode in (0, 2) and not result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize('command', [
+    LOOP, LOOP + '; echo x', 'echo x; ' + LOOP,
+    "ssh host 'echo x'; " + LOOP.replace('git branch', 'git -C /r branch'),
+    LOOP.replace(LISTING, 'echo "$s: $(git -C /r branch -r --contains $s | tr \'\\n\' \' \')"') + '; gh pr list',
+    LOOP + '; ' + LISTING,
+])
+def test_loop_listing(command, tmp_path):
+    assert loop_hook(command, tmp_path) == {}
+
+
+@pytest.mark.parametrize("separator", [" ", "\n  "])
+def test_listing_after_literal_loop(tmp_path, separator):
+    listing = LISTING.replace('$s', '"$s"')
+    loop = LOOP.replace(LISTING, listing).replace("do ", "do" + separator)
+    assert loop_hook(loop + "; " + listing, tmp_path) == {}
+
+
+@pytest.mark.parametrize("change", ["nonliteral", "extra", "earlier", "later", "other", "quoted", "echo"])
+def test_multiline_listing_neighbours(tmp_path, change):
+    command = LOOP.replace("do ", "do\n  ") + "; " + LISTING
+    changed = {
+        "nonliteral": command.replace("def123456", "topic"),
+        "extra": command.replace("do\n", "do\n  read s\n"),
+        "earlier": LISTING + "; " + command,
+        "later": command.replace("done;", "done; unset s;"),
+        "other": command.replace("$s", "$other", 1),
+        "quoted": command.replace("do\n", "'do'\n"),
+        "echo": command.replace(LISTING, 'echo "$(' + LISTING + ')"', 1),
+    }[change]
+    result = loop_hook(changed, tmp_path)
+    assert result["decision"] == "block" and "write out" in result["reason"]
+
+
+@pytest.mark.parametrize('command, expected', [
+    (LOOP + '; echo x', None),
+    (LOOP.replace('abc123456 def123456', 'main dev') + '; echo x', 'write out'),
+    (LISTING, 'write out'),
+    (LOOP + '; git reset --hard $s', 'reset --hard'),
+    ('git reset --hard $s; ' + LOOP, 'reset --hard'),
+    (LOOP + '; git branch -D $s', 'deleting a local branch'),
+    ('git branch -D $s; ' + LOOP, 'deleting a local branch'),
+    ('echo x; ' + LOOP.replace(LISTING, 'echo $(git branch -r --contains $s | tr a b) $(git reset --hard)'),
+     'reset --hard'),
+])
+def test_loop_diagnostic(command, expected, tmp_path):
+    result = loop_hook(command, tmp_path)
+    if expected is None:
+        assert result == {}
+    else:
+        assert result['decision'] == 'block'
+        assert expected in result['reason']
+
+
+@pytest.mark.parametrize('command', [
+    LISTING, LISTING + '; ' + LOOP,
+    *(LOOP.replace('abc123456 def123456', value) + '; echo x'
+      for value in ("'-f main'", 'abc*', '{abc,def}', '$ids', '$(echo abc123456)')),
+    *(LOOP.replace(LISTING, change + '; ' + LISTING) + '; echo x'
+      for change in ('s=abc123456', 'read s', 'unset s', 'for s in abc123456; do echo x; done')),
+    *(LOOP.replace('for s in abc123456 def123456', header) + '; echo x'
+      for header in ('for s', 'while read s')),
+    "alias git='echo'; " + LOOP, 'branch() { echo x; }; ' + LOOP,
+])
+def test_loop_unresolved(command, tmp_path):
+    result = loop_hook(command, tmp_path)
+    assert result['decision'] == 'block'
+    if command == LISTING:
+        assert 'git branch' in result['reason'] and 'write out' in result['reason']
+        assert 'reset --hard' not in result['reason']
+
+
+@pytest.mark.parametrize('action', ['git branch -D', 'git branch -f', 'git branch -M',
+                                    'git branch -C', 'git reset --hard'])
+@pytest.mark.parametrize('body', ['{}', 'echo "$({})"', '{}; echo x', 'echo x; {}'])
+def test_loop_actions(action, body, tmp_path):
+    assert loop_hook(LOOP.replace(LISTING, body.format(action + ' $s')), tmp_path)['decision'] == 'block'
+
+
+@pytest.mark.parametrize('flag', ['-d', '-m'])
+def test_loop_existing_verdict(flag, tmp_path):
+    assert loop_hook(LOOP.replace(LISTING, 'git branch ' + flag + ' $s'), tmp_path) == {}
+
+
+@pytest.mark.parametrize('wrapper', ['ssh host', 'eval', 'bash -c'])
+def test_loop_wrapper(wrapper, tmp_path):
+    command = wrapper + " '" + LOOP + "; echo x'"
+    assert (loop_hook(command, tmp_path) == {}) == (wrapper == 'ssh host')
+
+
 # ── 2. moving the checked-out branch ────────────────────────────────────────
 
-@pytest.fixture
-def repo(tmp_path):
-    home = tmp_path / 'owner'
-    root = home / 'Gits' / 'scratch'
-    root.mkdir(parents=True)
+@pytest.fixture(scope='module')
+def repo_seed(tmp_path_factory):
+    root = tmp_path_factory.mktemp('history')
     git(root, 'init', '-q', '-b', 'main')
     for message in ('one', 'two'):
         (root / 'f').write_text(message)
         git(root, 'add', 'f')
         git(root, 'commit', '-q', '-m', message)
     git(root, 'branch', 'other', 'HEAD~1')
+    return root
+
+
+def make_repo(tmp_path, repo_seed):
+    home = tmp_path / 'owner'
+    root = home / 'Gits' / 'scratch'
+    shutil.copytree(repo_seed, root)
+    # Git records absolute paths in both directions when linking a worktree.
     git(root, 'worktree', 'add', '-q', str(home / 'Gits' / 'scratch-wt'), '-b', 'feat')
     return home, root
+
+
+@pytest.fixture
+def repo(tmp_path, repo_seed):
+    return make_repo(tmp_path, repo_seed)
+
+
+def test_repo_copies_keep_local_changes_private(tmp_path, repo_seed):
+    _, first = make_repo(tmp_path / 'first', repo_seed)
+    git(first, 'branch', 'local-only')
+    git(first, 'config', 'test.marker', 'first')
+    git(first, 'worktree', 'add', '-q', '--detach', str(first.parent / 'extra'))
+
+    home, second = make_repo(tmp_path / 'second', repo_seed)
+    assert git(second, 'branch', '--list', 'local-only') == ''
+    assert 'test.marker=' not in git(second, 'config', '--local', '--list')
+    paths = [line for line in git(second, 'worktree', 'list', '--porcelain').splitlines()
+             if line.startswith('worktree ')]
+    assert paths == [f'worktree {second.resolve()}', f'worktree {(second.parent / "scratch-wt").resolve()}']
+    assert_move_blocked(hook('git update-ref refs/heads/feat HEAD~1', second, home))
 
 
 CHECKED_OUT_MOVES = [
@@ -88,7 +222,7 @@ CHECKED_OUT_MOVES = [
 def test_moving_the_checked_out_branch_is_refused_like_reset_hard(repo, command):
     home, root = repo
     assert guardian.dangerous_shell_reason(command, cwd=str(root), env={'HOME': str(home)})
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 @pytest.mark.parametrize('command', [
@@ -99,7 +233,7 @@ def test_moving_the_checked_out_branch_is_refused_like_reset_hard(repo, command)
 ])
 def test_repo_is_found_through_cd_and_dash_c(repo, command):
     home, root = repo
-    assert hook(command, root.parent, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root.parent, home))
 
 
 @pytest.mark.parametrize('command', [
@@ -160,13 +294,13 @@ def test_symbolic_ref_reads_stay_allowed(repo, command):
 def test_unknown_directory_fails_closed(repo):
     home, root = repo
     code, decision = hook('cd "$UNKNOWN" && git branch -f main HEAD~1', root, home)
-    assert code == 2 and decision['reason'] == RESET_HARD_MESSAGE
+    assert_move_blocked((code, decision))
 
 
 # ── 3. `git update-ref --stdin` ─────────────────────────────────────────────
 
-STDIN_UNSEEN_SUFFIX = ('git update-ref --stdin reads its input from somewhere this command does not show, '
-                       'so the guard cannot tell which branches it moves; put the lines in a heredoc or printf.')
+STDIN_UNSEEN_MESSAGE = ('Blocked: git update-ref --stdin may move a checked-out branch because the input '
+                        'is not visible. Put the lines in a heredoc or printf.')
 
 STDIN_VISIBLE_MOVES = [
     "printf 'update refs/heads/main HEAD~1\\n' | git update-ref --stdin",
@@ -205,21 +339,20 @@ STDIN_UNSEEN = [
 def test_update_ref_stdin_that_moves_the_checked_out_branch_is_refused(repo, command):
     home, root = repo
     assert guardian.dangerous_shell_reason(command, cwd=str(root), env={'HOME': str(home)})
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 def test_update_ref_stdin_finds_the_repo_through_cd(repo):
     home, root = repo
     command = "cd scratch && git update-ref --stdin <<'EOF'\nupdate refs/heads/main HEAD~1\nEOF"
-    assert hook(command, root.parent, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root.parent, home))
 
 
 @pytest.mark.parametrize('command', STDIN_UNSEEN)
 def test_update_ref_stdin_with_unseen_input_fails_closed_and_says_why(repo, command):
     home, root = repo
     assert guardian.dangerous_shell_reason(command, cwd=str(root), env={'HOME': str(home)})
-    assert hook(command, root, home) == (
-        2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE + ' ' + STDIN_UNSEEN_SUFFIX})
+    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': STDIN_UNSEEN_MESSAGE})
 
 
 @pytest.mark.parametrize('command', [
@@ -263,8 +396,10 @@ def test_symbolic_refs_cannot_hide_checked_out_branch(repo, command, existing):
         git(root, 'symbolic-ref', 'refs/remotes/local/alias', 'refs/heads/main')
     else:
         command = 'git symbolic-ref refs/remotes/local/alias refs/heads/main; ' + command
-    message = RESET_HARD_MESSAGE if existing else SYMREF_MESSAGE
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': message})
+    if existing:
+        assert_move_blocked(hook(command, root, home))
+    else:
+        assert hook(command, root, home) == (2, {'decision': 'block', 'reason': SYMREF_MESSAGE})
 
 
 @pytest.mark.parametrize('command', [
@@ -279,7 +414,7 @@ def test_symbolic_refs_cannot_hide_checked_out_branch(repo, command, existing):
 ])
 def test_variable_targets_fail_closed(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 @pytest.mark.parametrize('command', [
@@ -293,14 +428,14 @@ def test_variable_targets_fail_closed(repo, command):
 ])
 def test_expanded_options_cannot_hide_branch_moves(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 def test_literal_dollar_ref_is_checked_before_assignment_expansion(repo):
     home, root = repo
     git(root, 'symbolic-ref', 'refs/remotes/local/$ALIAS', 'refs/heads/main')
     command = "ALIAS=other; git update-ref 'refs/remotes/local/$ALIAS' HEAD~1"
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 def test_no_deref_known_non_checked_out_ref_stays_allowed(repo):
@@ -320,7 +455,7 @@ def test_no_deref_known_non_checked_out_ref_stays_allowed(repo):
 ])
 def test_r1_clustered_force_create_is_refused(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 @pytest.mark.parametrize('command', [
@@ -333,19 +468,19 @@ def test_r1_clustered_force_create_is_refused(repo, command):
 ])
 def test_r1_alias_branch_moves_are_refused(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 def test_r1_stored_git_alias_is_refused(repo):
     home, root = repo
     git(root, 'config', 'alias.back', 'update-ref refs/heads/main HEAD~1')
-    assert hook('git back', root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook('git back', root, home))
 
 
 def test_r1_shell_alias_uses_invocation_directory(repo):
     home, root = repo
     command = "cd scratch\nshopt -s expand_aliases\nalias back='git update-ref refs/heads/main HEAD~1'\nback"
-    assert hook(command, root.parent, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root.parent, home))
 
 
 @pytest.mark.parametrize('command', [
@@ -519,7 +654,7 @@ _ON = 'shopt -s expand_aliases\n'
 ])
 def test_an_alias_beside_a_list_stays_refused(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 # An alias is also an entry of a table. No word spells the table's name here: a
@@ -553,7 +688,7 @@ _LATE = [
 ])
 def test_an_alias_table_named_at_run_time_beside_a_list_stays_refused(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    assert_move_blocked(hook(command, root, home))
 
 
 # A glob or an option that belongs to another command. The guard read the whole
@@ -611,4 +746,7 @@ _MOVE = 'git branch -f main HEAD~1'
 ])
 def test_a_move_beside_another_commands_glob_stays_refused(repo, command):
     home, root = repo
-    assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    if 'git reset --hard' in command:
+        assert hook(command, root, home) == (2, {'decision': 'block', 'reason': RESET_HARD_MESSAGE})
+    else:
+        assert_move_blocked(hook(command, root, home))

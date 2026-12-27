@@ -1157,9 +1157,21 @@ def classify_tool(tool_name, tool_input):
             size_reason = policy_command_size_reason(raw_command)
             if size_reason:
                 return "RED", size_reason
-            with _git_safety._pkg.move_glob.inspect_secret_matches(sensitive_path) as admitted_move_globs:
-                guardian_reason = dangerous_shell_reason(raw_command, cwd=tool_input.get("cwd", os.getcwd()))
+            cwd = tool_input.get("cwd", os.getcwd())
+            branch = _git_safety._pkg.branch_move
             command = shell_text_without_heredoc_bodies(raw_command)
+            with _git_safety._pkg.move_glob.inspect_secret_matches(sensitive_path) as admitted_move_globs:
+                guardian_reason = dangerous_shell_reason(raw_command, cwd=cwd)
+                # A variable deletion target can also produce the generic move
+                # warning before the Git scanner sees the explicit operation.
+                if guardian_reason == branch.LISTING_REASON or (guardian_reason or '').startswith(branch.MOVE_PREFIX):
+                    operation = _git_safety._dangerous_git_reason(command)
+                    if operation:
+                        return "RED", operation
+                if guardian_reason == branch.LISTING_REASON:
+                    diagnostic = _git_safety._rm.listing_diagnostic(dangerous_shell_reason, raw_command, cwd)
+                    if diagnostic != branch.LISTING_REASON:
+                        return "RED", diagnostic
         except PolicyEvaluationDeadlineExceeded:
             raise
         except Exception:  # policy uncertainty must never become fail-open allow
@@ -1167,7 +1179,7 @@ def classify_tool(tool_name, tool_input):
         if (guardian_reason and 'remote reference deletion' in guardian_reason
                 and archived_delete_allowed(raw_command, tool_input.get("cwd", os.getcwd()))):
             guardian_reason = None
-        if guardian_reason:
+        if guardian_reason and guardian_reason != branch.LISTING_REASON:
             reason = (
                 guardian_reason
                 if guardian_reason.startswith("Dangerous command:")
@@ -1187,6 +1199,10 @@ def classify_tool(tool_name, tool_input):
                 return "RED", reason
         except Exception:
             return "RED", "security policy could not evaluate command safely"
+
+        # A listing refusal remains final even if no other check found a cause.
+        if guardian_reason == branch.LISTING_REASON:
+            return "RED", guardian_reason
 
         # GREEN commands
         for green_cmd in GREEN_COMMANDS:
@@ -1245,6 +1261,14 @@ def block(reason, rule=None):
         rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
+    branch = _git_safety._pkg.branch_move
+    if reason == branch.LISTING_REASON:
+        rule = 'gg.unparseable'
+        result_reason = ("Blocked: git branch may move a checked-out branch if the listing value expands "
+                         "to options. Run the lookup first, then write out the commit ID in a second call.")
+    if (reason or '').startswith(branch.MOVE_PREFIX):
+        rule = 'gg.destructive'
+        result_reason = 'Blocked: ' + reason.removeprefix(branch.MOVE_PREFIX)
     if 'git worktree remove --force' in (reason or ''):
         rule = 'gg.worktree-remove-force'
         result_reason = (
@@ -1266,8 +1290,8 @@ def block(reason, rule=None):
     if 'cannot be resolved safely' in (reason or ''):
         result_reason += ' Name the path literally, e.g. rm -r "$TMPDIR/<dir>".'
     if 'update-ref --stdin input is not in the command' in (reason or ''):
-        result_reason += (' git update-ref --stdin reads its input from somewhere this command does not show, '
-                          'so the guard cannot tell which branches it moves; put the lines in a heredoc or printf.')
+        result_reason = ('Blocked: git update-ref --stdin may move a checked-out branch because the input '
+                         'is not visible. Put the lines in a heredoc or printf.')
     if 'protected root' in (reason or ''):
         rule = 'gg.protected-root-move'
         result_reason = f"Blocked: protected root move rule ({reason}). Use a safe alternative, or ask the lead."
@@ -1286,7 +1310,7 @@ def block(reason, rule=None):
             "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
             "Name the paths explicitly, or ask the lead."
         )
-    if (reason or '').startswith(('Dangerous command: nested worktrees:',
+    if reason == branch.UNCLEAR_REMOVAL or (reason or '').startswith(('Dangerous command: nested worktrees:',
                                   'Dangerous command: cannot list worktrees')):
         rule = 'gg.worktree-remove-nested'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')

@@ -17,10 +17,10 @@ function available(command) {
 const warnMissing = tool => console.error(`prepush-touched: ${tool} not installed here; dependent checks will run in CI`);
 const pythonModules = new Set();
 function run(command, env = {}, capture = false, patternSelected = false, retrySuite = false) {
-  if (command[0] !== 'git' && !available(command[0])) { warnMissing(command[0]); return ''; }
+  if (command[0] !== 'git' && !available(command[0])) { warnMissing(command[0]); return capture ? '' : null; }
   if (command[1] === '-m' && command[2] === 'pytest' && !pythonModules.has(command[0])) {
     const probe = spawnSync(command[0], ['-c', "import importlib.util; raise SystemExit(0 if importlib.util.find_spec('pytest') else 1)"], { encoding: 'utf8' });
-    if (probe.status === 1) { warnMissing('pytest'); return ''; }
+    if (probe.status === 1) { warnMissing('pytest'); return capture ? '' : null; }
     pythonModules.add(command[0]);
   }
   const display = command.join(' ');
@@ -32,7 +32,7 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
     stdio: retrySuite ? ['ignore', 'pipe', 'pipe'] : capture ? ['ignore', 'pipe', 'inherit'] : ['ignore', 'inherit', 'inherit'],
   });
   let r = execute();
-  if (r.error?.code === 'ENOENT' && command[0] !== 'git') { warnMissing(command[0]); return ''; }
+  if (r.error?.code === 'ENOENT' && command[0] !== 'git') { warnMissing(command[0]); return capture ? '' : null; }
   if (!r.error && r.status === 5 && patternSelected && command[1] === '-m' && command[2] === 'pytest') {
     if (r.stdout) process.stdout.write(r.stdout);
     if (r.stderr) process.stderr.write(r.stderr);
@@ -62,7 +62,8 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
   }
   if (r.error || r.status !== 0) {
     console.error(`prepush-touched: FAIL ${command.join(' ')} (${r.error?.message || r.status})`);
-    throw Object.assign(new Error(`suite command failed: ${display}`), { exitCode: r.status > 0 ? r.status : 1 });
+    // 75 would tell the hook that a stage of this push waited in vain for a heavy slot. The suite's own code is in the line above.
+    throw Object.assign(new Error(`suite command failed: ${display}`), { exitCode: r.status > 0 && r.status !== 75 ? r.status : 1 });
   }
   return r.stdout || '';
 }
@@ -95,6 +96,7 @@ function executeSuites() {
   }
   const ordered = [...unique.values()].sort((a, b) => Number(b.direct) - Number(a.direct) || estimate(a) - estimate(b));
   const started = performance.now();
+  let failure, updated = false;
   for (let i = 0; i < ordered.length; i++) {
     const s = ordered[i];
     if (budget && (performance.now() - started) / 1000 + estimate(s) > budget) {
@@ -109,20 +111,29 @@ function executeSuites() {
       break;
     }
     const before = performance.now();
-    let failure;
-    try { run(s.command, {}, false, s.patternSelected, true); } catch (error) { failure = error; }
+    try {
+      if (run(s.command, {}, false, s.patternSelected, true) === null) continue;
+    } catch (error) { failure = error; }
     const elapsed = (performance.now() - before) / 1000;
     const key = s.command.join(' ');
-    durations[key] = durations[key] === undefined ? elapsed : durations[key] * 0.7 + elapsed * 0.3;
+    const prior = durations[key];
+    // Refresh insertion order so the least recently measured commands expire first.
+    delete durations[key];
+    durations[key] = prior === undefined ? elapsed : prior * 0.7 + elapsed * 0.3;
+    updated = true;
+    if (failure) break;
+  }
+  if (updated) {
+    const retained = Object.fromEntries(Object.entries(durations).slice(-1024));
     const temporary = `${ledger}.${process.pid}.tmp`;
     try {
       mkdirSync(dirname(ledger), { recursive: true });
-      writeFileSync(temporary, JSON.stringify(durations) + '\n', { flag: 'wx' });
+      writeFileSync(temporary, JSON.stringify(retained) + '\n', { flag: 'wx' });
       renameSync(temporary, ledger);
     } catch (error) { console.error(`prepush-touched: WARN duration ledger update: ${error.message}`); }
     finally { try { rmSync(temporary, { force: true }); } catch {} }
-    if (failure) throw failure;
   }
+  if (failure) throw failure;
   console.error(`prepush-touched: touched suites wall time ${((performance.now() - started) / 1000).toFixed(2)}s`);
 }
 const git = (...args) => run(['git', ...args], {}, true).trim();
@@ -175,7 +186,8 @@ async function main() {
     }
   }
   if (!all && !ranges.length) return console.error('prepush-touched: SKIP delete-only push');
-  const changed = new Set(all ? walk('scripts') : ranges.flatMap(([base, head]) =>
+  const allScripts = all ? walk('scripts') : null;
+  const changed = new Set(allScripts ?? ranges.flatMap(([base, head]) =>
     git('diff', '--name-only', '--no-renames', '-z', `${base}..${head}`).split('\0').filter(Boolean)));
   if (!listOnly) {
     // Always check every added commit, including intermediate trees, as CI does.
@@ -188,9 +200,11 @@ async function main() {
         PUBLISH_BOUNDARY_HISTORY_MODE: 'ratchet', PUBLISH_BOUNDARY_HISTORY_BASE: base,
       });
     }
-    if (all || [...changed].some(p => p.endsWith('.bats') || /-parts\/.*\.bash$/.test(p) || p.includes('bats-bash32'))) {
+    if (all || [...changed].some(p => p.endsWith('.bats') || /-parts\/.*\.bash$/.test(p) || /bats-(bash32|dead-asserts|suites)/.test(p))) {
       run(['node', 'scripts/ci/check-bats-bash32.mjs']);
       suite(['node', '--test', 'scripts/tests/check-bats-bash32.test.mjs']);
+      run(['node', 'scripts/ci/check-bats-dead-asserts.mjs']);
+      suite(['node', '--test', 'scripts/tests/check-bats-dead-asserts.test.mjs']);
     }
     run(['node', 'scripts/ci/check-model-role-drift.mjs']);
     const scans = git('ls-files', '-z', 'skills/**/*.md').split('\0').filter(Boolean);
@@ -205,11 +219,14 @@ async function main() {
     return warnMissing('yaml');
   }
   const skillBats = [];
+  if (all || [...changed].some(p => p.startsWith('.github/workflows/'))) {
+    suite(['bun', 'test', './scripts/tests/build-release.test.mjs', '-t', 'workflow']);
+  }
   const workflow = parse(readFileSync('.github/workflows/golem-powers-skill-tests.yml', 'utf8'));
   const skills = [...new Set([...changed].filter(p => p.startsWith('skills/golem-powers/')).map(p => p.split('/')[2]))];
   if (skills.length) {
     suite(['node', '--test', 'scripts/tests/model-roles.test.mjs', 'scripts/tests/model-role-wiring.test.mjs']);
-    const listed = run(['bash', 'scripts/ci/run-skill-tests.sh'], { RUN_SKILL_TESTS_LIST_ONLY: '1' }, true)
+    const listed = run(['bash', 'scripts/ci/run-skill-tests.sh', ...skills], { RUN_SKILL_TESTS_LIST_ONLY: '1' }, true)
       .trim().split('\n');
     const selected = listed.filter(p => skills.some(s => p.startsWith(`skills/golem-powers/${s}/`)));
     const suites = selected.filter(p => !p.endsWith('.py'));
@@ -224,21 +241,37 @@ async function main() {
   if (pristine) {
     const baseline = workflow.jobs['python-skill-tests'].steps.find(s => s.name === 'Pristine split baseline gate');
     if (!baseline?.run) throw new Error('CI pristine baseline command missing');
-    suite([python, ...baseline.run.trim().split(/\s+/).slice(1)]);
+    // CI also checks launcher fingerprints. Keep the local baseline check portable.
+    const args = baseline.run.trim().split(/\s+/).slice(1);
+    suite([python, ...args.map(arg => arg === 'check-and-verify' ? 'check' : arg)]);
   }
 
   const inventory = [];
   const security = parse(readFileSync('.github/workflows/security.yml', 'utf8'));
   const steps = [...workflow.jobs['script-tests'].steps, ...Object.values(security.jobs).flatMap(job => job.steps || [])];
   for (const step of steps) {
-    for (const line of (step.run || '').replace(/\\\n\s*/g, ' ').split('\n')) {
+    const lines = (step.run || '').replace(/\\\n\s*/g, ' ').split('\n');
+    for (const line of lines.flatMap(line => {
+      if (line.trim() !== 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json') return [line];
+      return JSON.parse(readFileSync('scripts/ci/bun-suites.json', 'utf8')).units.map(u => u.command.join(' '));
+    })) {
       const tokens = line.trim().split(/\s+/);
+      if (/^node scripts\/ci\/run-lanes\.mjs scripts\/ci\/python-suites-[12]\.json$/.test(line.trim())) {
+        for (const { command } of JSON.parse(readFileSync(tokens[2], 'utf8')).units) {
+          const path = command.includes('unittest') ? `scripts/tests/${command.at(-1)}`
+            : command.find(arg => arg.endsWith('.py'));
+          inventory.push({ command, path });
+        }
+        continue;
+      }
       if (!/^(bun|node|bash|python|python3\.9)$/.test(tokens[0])) continue;
       if (!(tokens.includes('test') || tokens.includes('--test') || tokens.includes('pytest') ||
             tokens.includes('unittest') || tokens.some(t => t.endsWith('.test.sh')))) continue;
       const first = tokens.findIndex(t => /^(\.\/)?(scripts|skills)\//.test(t));
       if (first < 0) continue;
       if (tokens.includes('unittest')) {
+        // Local discovery runs in the foreground, without the workflow's log redirection.
+        if (/^>"\$RUNNER_TEMP\/\w+\.log" 2>&1 &$/.test(tokens.slice(-3).join(' '))) tokens.splice(-3);
         const pattern = tokens[tokens.indexOf('-p') + 1];
         inventory.push({ command: tokens, path: `scripts/tests/${pattern}` });
       } else {
@@ -250,9 +283,10 @@ async function main() {
     }
   }
   // run-skill-tests also collects scripts/tests pytest files, beyond named steps.
-  for (const path of walk('scripts/tests').filter(p => /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
+  const scripts = allScripts ?? walk('scripts');
+  for (const path of scripts.filter(p => p.startsWith('scripts/tests/') && /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
     inventory.push({ command: [python, '-m', 'pytest', path, '-q'], path, patternSelected: true });
-  for (const path of walk('scripts').filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
+  for (const path of scripts.filter(p => /^scripts\/test_[^/]*\.py$/.test(p)))
     inventory.push({ command: [python, path], path });
   const manifest = JSON.parse(readFileSync('scripts/ci/bats-suites.json', 'utf8'));
   const bats = manifest.run.map(name => `scripts/tests/${name}`);
@@ -344,19 +378,21 @@ async function main() {
   const cap = 10;
   const named = candidates.filter(p => !extra.has(p) && relevant.some(file => text(p).includes(file)));
   if (named.length) console.error('prepush-touched: additional script references (cap ' + cap + '): ' +
-    Math.min(cap, named.length) + ' of ' + named.length + ' local' + (named.length > cap ? ', remainder on GitHub' : ''));
+    Math.min(cap, named.length) + ' of ' + named.length + ' selected locally');
   for (const path of named.slice(0, cap)) extra.add(path);
-  for (const path of extra) {
-    if (path.endsWith('.py')) {
-      suite([python, '-m', 'pytest', path, '-q']);
-      continue;
-    }
+  const extraCommand = path => {
+    if (path.endsWith('.py')) return [python, '-m', 'pytest', path, '-q'];
     const bun = path.startsWith('packages/') || /\bfrom\s*(['"])bun:test\1/.test(text(path));
-    suite(bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path]);
+    return bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path];
+  };
+  for (const path of extra) suite(extraCommand(path));
+  const quote = arg => /^[\w./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
+  for (const path of named.slice(cap)) {
+    console.error('prepush-touched: unmeasured (reference cap), run locally: ' + extraCommand(path).map(quote).join(' '));
   }
   // Follow local consumers too: a helper's direct test must not hide regressions
   // in suites exercising its callers. Unknown mappings still fall back below.
-  const callers = walk('scripts').filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
+  const callers = scripts.filter(p => !p.startsWith('scripts/tests/') && /\.(mjs|ts|py|sh|zsh)$/.test(p));
   for (let index = 0; index < relevant.length; index++) {
     for (const caller of callers) {
       if (!relevant.includes(caller) && references(caller, relevant[index])) relevant.push(caller);
@@ -370,6 +406,21 @@ async function main() {
     console.error('prepush-touched: unclear script mapping; running CI Script suite and registered Bats');
     selected = inventory;
     selectedBats = bats;
+  }
+  // Skill-wide checks read their inputs dynamically, so text references miss them.
+  function directCheck(name) {
+    const check = inventory.find(s => s.path === join('scripts/tests', name));
+    if (!check) throw new Error('CI skill check missing: ' + name);
+    suite(check.command);
+    selected = selected.filter(s => s !== check);
+  }
+  if ([...changed].some(p => /^skills\/golem-powers\/.*\.(?:md|markdown|sh|bash|zsh)$/i.test(p))) {
+    directCheck('check-quoted-heredocs.test.mjs');
+    const { rows } = JSON.parse(readFileSync(join('scripts/ratchet', 'rows.json'), 'utf8'));
+    if (rows.some(row => row.id.startsWith('size-skill-') &&
+        changed.has(row.command.split(' --bytes ')[1]))) {
+      directCheck('ratchet-debt.test.mjs');
+    }
   }
   if (listOnly) {
     console.log(JSON.stringify({ suites: [...listedSuites, ...selected.map(({ command, path, patternSelected = false }) => ({

@@ -1,6 +1,6 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
-from contextlib import suppress
-from datetime import datetime, timezone
+from contextlib import contextmanager, suppress
+from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
 import io
@@ -19,6 +19,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 import heavy_queue
+from heavy_records import LABEL
 import heavy_watchdog as watchdog
 import proc_identity as proc
 
@@ -50,11 +51,26 @@ def interrupted(signum, frame):
     raise Cancelled(signum)
 
 
+OWNER_BYTES = 4096  # Nested jobs read this much to verify the wrapper.
+LEGACY_OWNER_BYTES = 8 * 1024 * 1024  # Older writers included every escaped argument.
+
+
 def write_owner(stream, record):
+    lines = {}
     for key, value in record.items():
         # Keep attribution one field per line even for multiline command arguments.
         value = str(value).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '\\r')
-        stream.write(f'{key}={value}\n')
+        lines[key] = f'{key}={value}\n'.encode('utf-8', 'backslashreplace')
+    # Only shorten display fields. Keep the identity and run budget intact.
+    for key in ('cmd', 'worker', 'lane'):
+        if sum(map(len, lines.values())) <= OWNER_BYTES:
+            break
+        if len(lines.get(key, b'')) > 1024:
+            lines[key] = lines[key][:1020].decode(errors='ignore').encode() + b'...\n'
+    data = b''.join(lines.values())
+    if len(data) > OWNER_BYTES:
+        raise ValueError('lane owner identity exceeds its size limit')
+    stream.write(data.decode())
 
 
 def read_owner(stream):
@@ -70,10 +86,9 @@ def read_owner(stream):
 def holder_status(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
-            data = regular_read(directory, 'owner', 4096)
+            record, _ = owner_record(directory)
             try: held = heavy_queue.read_held(directory, HELD)
             except heavy_queue.UnreadableHold as error: held = error
-        record = read_owner(io.StringIO(data.decode()))
         pid = int(record.get('pid', ''))
         status = heavy_queue.identity_status(pid, record.get('pid_start'))
         command = heavy_queue.release_command('heavy-run', path.name)
@@ -82,7 +97,7 @@ def holder_status(path):
         if status != 'live' and held is not None:
             running = heavy_queue.still_running(held, command)
             return f"held, its last job is not fully gone: {running or 'clearing now'}"
-        return f'pid={pid}' if status == 'live' else f'{status} owner'
+        return f'pid={pid} lane={label(record.get("lane", ""))}' if status == 'live' else f'{status} owner'
     except (OSError, ValueError):
         return 'unverified owner'
 
@@ -90,6 +105,8 @@ def holder_status(path):
 def slot_budget(path):
     try:
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+            if heavy_queue.blocking_hold(directory, HELD):
+                return None
             try:
                 owner, _ = slot_owner(directory)
                 return heavy_queue.budget(owner.get('run_seconds'))
@@ -101,30 +118,66 @@ def slot_budget(path):
         return heavy_queue.budget(None)
 
 
+GATE = '.local/bin/m4-heavy-gate'
+
+
+def has_line():
+    """Whether this Mac has a line. The M4's check is a script of its own. The M1's is m1_ok below, so there the installed
+    heavy-run decides: a hosted Mac also calls itself an Apple M1, and must stay without a line."""
+    if sys.platform != 'darwin': return False
+    try: host = watchdog.lane_host()
+    except ValueError: return False  # Neither of the two Macs.
+    except subprocess.SubprocessError as error: raise OSError(f'cannot read which Mac this is: {error}') from error
+    return (Path.home() / (GATE if host == 'm4' else 'Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-run')).exists()
+
+
+def wait_for_gate(notice, poll, deadline):
+    """Until the line's own check and its pause let a job start. Returns what still holds it back at the deadline."""
+    slot, next_notice = LaneSlot('heavy-suite', [], notice), 0
+    while not slot.pressure_ok(Path.home() / GATE, deadline):
+        now = time.monotonic()
+        if now >= deadline: return slot.pressure_detail
+        if now >= next_notice:
+            notice(f'WAIT check of the heavy line: {slot.pressure_detail}')
+            next_notice = now + 30
+        time.sleep(min(poll, deadline - now))
+
+
 def slot_paths(home, host):
     primary = home / f'.{host}-heavy.lock'
     return (primary, home / '.m4-heavy-2.lock') if host == 'm4' else (primary,)
 
 
-def regular_read(directory, name, limit, *, since=None):
+def regular_read(directory, name, limit, *, since=None, own=False):
     with heavy_queue.open_fd(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or (own and info.st_uid != os.geteuid()):
             raise ValueError(f'{name} is not a regular file')
         if info.st_size > limit or (since is not None and info.st_mtime < since):
             raise ValueError('file is oversized or predates the owner')
-        data = os.pread(fd, limit + 1, 0)
-        if len(data) > limit:
-            raise ValueError(f'{name} exceeds its read limit')
+        data = os.pread(fd, info.st_size + 1, 0)
+        if len(data) != info.st_size:
+            raise ValueError(f'{name} changed size while reading')
         return data
+
+
+def owner_record(directory):
+    data = regular_read(directory, 'owner', LEGACY_OWNER_BYTES)
+    owner = read_owner(io.StringIO(data.decode()))
+    if len(data) > OWNER_BYTES:
+        fields = ['lane', 'worker', 'start', 'pid', 'token', 'cmd', 'pid_start']
+        identity_bytes = len(data) - sum(len(owner.get(k, '').encode()) for k in ('lane', 'worker', 'cmd'))
+        if (list(owner) not in (fields, fields + ['run_seconds']) or not data.endswith(b'\n')
+                or identity_bytes > OWNER_BYTES):
+            raise ValueError('unrecognized oversized lane owner')
+    return owner, data
 
 
 def slot_owner(directory):
     try:
-        data = regular_read(directory, 'owner', 4096)
+        owner, data = owner_record(directory)
     except FileNotFoundError as error:
         raise ValueError('unknown owner (missing owner file)') from error
-    owner = read_owner(io.StringIO(data.decode()))
     if not re.fullmatch(r'[a-f0-9]{32}', owner.get('token', '')):
         raise ValueError('unknown owner (missing or invalid ownership token)')
     if not re.fullmatch(r'[0-9]{1,10}', owner.get('pid', '')):
@@ -282,7 +335,26 @@ def append_regular(path, text, *, create=False):
         write_synced(fd, text)
 
 
-def post_alarm(inbox, text, alarm_id, state, token):
+@contextmanager
+def alarm_owner(path, token):
+    """Check the swept owner at delivery and exclude free_dead during the write."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        yield False
+        return
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            current = os.path.samestat(path.lstat(), os.fstat(fd)) and slot_owner(fd)[0]['token'] == token
+        except (FileNotFoundError, BlockingIOError):
+            current = False
+        yield current
+    finally:
+        os.close(fd)
+
+
+def post_alarm(inbox, text, alarm_id, state, token, path):
     """Post one owner's alarm at most once, even across an inbox rotation.
 
     The owner's dead-* directory lock and the inbox flock are both held from the
@@ -307,7 +379,9 @@ def post_alarm(inbox, text, alarm_id, state, token):
             with os.fdopen(os.dup(fd), 'rb') as stream:
                 posted = any(alarm_id == line.strip() for line in stream)
             if not posted:  # A waiter killed before marking .sent left its line here.
-                write_synced(fd, text)
+                with alarm_owner(path, token) as current:
+                    if not current: return
+                    write_synced(fd, text)
             with heavy_queue.open_fd(first + '.sent', os.O_WRONLY | os.O_CREAT | os.O_EXCL, dir_fd=state):
                 pass
     finally:
@@ -444,11 +518,13 @@ def alarm_dead(path, owner, state, notice):
         inbox = configured_inbox(path.parent)
         if inbox is None:
             raise ValueError('no inbox configured')
-        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'])
+        post_alarm(inbox, message + alarm_id + '\n', alarm_id.encode(), state, owner['token'], path)
     except (OSError, ValueError) as error:
-        notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
-               f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
-               + message)
+        with alarm_owner(path, owner['token']) as current:
+            if current:
+                notice(f'WARNING dead-slot alarm unavailable for inbox delivery: {error}\n'
+                       f'Set GOLEMS_HEAVY_INBOX or put one absolute path in ~/{INBOX_SETTING}.'
+                       + message)
 
 
 def keg_python():
@@ -495,6 +571,123 @@ def primary_withhold_reason(deadline, home):
         return 'primary withheld: probe unverifiable'
 
 
+def set_quiet(value, why, lane):
+    if sys.platform != 'darwin':
+        raise ValueError('quiet windows require an M1 or M4 Mac')
+    path = Path.home() / f'.{watchdog.lane_host()}-heavy.quiet'
+    if value is None:
+        path.unlink(missing_ok=True)
+        return 'quiet window ended'
+    now = datetime.now(timezone.utc)
+    if re.fullmatch(r'[0-9]{1,3}', value):
+        end = now + timedelta(minutes=int(value))
+    elif re.fullmatch(r'[0-9]{2}:[0-9]{2}', value):
+        hour, minute = map(int, value.split(':'))
+        local = now.astimezone().replace(tzinfo=None, hour=hour, minute=minute, second=0, microsecond=0)
+        if local.astimezone(timezone.utc) <= now:
+            local += timedelta(days=1)
+        end = local.astimezone(timezone.utc)
+    else:
+        raise ValueError('expected local HH:MM or minutes')
+    if not now < end <= now + timedelta(hours=4):
+        raise ValueError('quiet window must end within the next 4 hours')
+    who = lane if lane != 'heavy-suite' else os.getenv('GOLEMS_HEAVY_WORKER') or 'heavy-run'
+    data = json.dumps({'from': now.isoformat(), 'until': end.isoformat(), 'who': who, 'why': why})
+    if not why.strip() or not who.strip() or len(data) > 4096:
+        raise ValueError('provide a short lane and reason')
+    temp = path.with_suffix(f'.{uuid.uuid4().hex}')
+    try:
+        with temp.open('x') as stream:
+            stream.write(data)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+    return f'quiet until {end.astimezone():%H:%M} for {who}: {why}'
+
+
+def label(value):
+    return value if LABEL.fullmatch(value) else 'other'
+
+
+def line_snapshot(deadline):
+    probe = LaneSlot('', [], lambda _: None)
+    home, slots, waiters = Path.home(), [], []
+    paths = slot_paths(home, probe.host)
+    now = time.time()
+    for path in paths:
+        row = dict(state='occupied', lane='lane not known', minutes=None, limit_seconds=None)
+        slots.append(row)
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            row.clear()
+            row.update(state='free')
+            continue
+        with suppress(OSError, ValueError, KeyError, OverflowError):
+            with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
+                owner = read_owner(io.StringIO(regular_read(directory, 'owner', OWNER_BYTES, own=True).decode()))
+            row.update(lane=label(owner['lane']))
+            started = datetime.fromisoformat(owner['start']).timestamp()
+            row.update(minutes=max(0, int((now-started)/60)))
+            limit = float(owner['run_seconds'])
+            if 0 < limit < float('inf'):
+                row.update(limit_seconds=limit)
+    with suppress(FileNotFoundError):
+        with heavy_queue.open_fd(paths[0].with_suffix('.queue'), os.O_RDONLY | os.O_DIRECTORY) as directory:
+            for name, _, pid, birth in heavy_queue.Queue(directory, None).tickets():
+                lane, minutes = 'lane not known', None
+                with suppress(OSError, ValueError):
+                    info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid():
+                        minutes = max(0, int((now-info.st_mtime)/60))
+                        data = regular_read(directory, Path(name).with_suffix('.lane'), 129, own=True)
+                        if data.endswith(b'\n'):
+                            lane = label(data[:-1].decode())
+                waiters.append(dict(place=len(waiters)+1, lane=lane, minutes=minutes,
+                                    status=heavy_queue.identity_status(pid, birth)))
+    reason = 'Nobody waits.'
+    if waiters:
+        if not probe.pressure_ok(home/'.local/bin/m4-heavy-gate', deadline, view=True):
+            reason = probe.pressure_detail if probe.pressure_detail.startswith('quiet until ') else 'Pressure gate closed.'
+        elif all(w['status'] == 'stale' for w in waiters):
+            reason = 'No waiter is still alive.'
+        elif any(s['state'] == 'free' for s in slots):
+            reason = 'A slot is free, the first waiter starts at its next look.'
+        else:
+            reason = 'All slots are occupied.'
+    return dict(slots=slots, waiters=waiters, reason=reason)
+
+
+def show_line(as_json):
+    class Expired(Exception):
+        pass
+    def expire(*_):
+        raise Expired
+    previous = signal.signal(signal.SIGALRM, expire)
+    signal.setitimer(signal.ITIMER_REAL, 4.5)
+    try:
+        report = line_snapshot(time.monotonic()+4)
+    except (Expired, OSError, ValueError, subprocess.SubprocessError):
+        print(json.dumps({'error': 'Line unavailable.'}) if as_json else 'Line unavailable.')
+        return 1
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    if as_json:
+        print(json.dumps(report))
+    else:
+        for i, row in enumerate(report['slots'], 1):
+            print(f'Slot {i}', 'free' if row['state'] == 'free' else
+                  '{lane}, {minutes} min, limit {limit_seconds} s'.format(**row))
+        for row in report['waiters']:
+            print("#{place} {lane}, waiting {minutes} min, {status}".format(**row))
+        print(report['reason'])
+
+
+LINE_WAIT = ('Waited for the heavy line of this machine; heavy-run --line shows who is in it. '
+             'What waited did not start, so no test of it failed: start it again later.')
+
+
 class LaneSlot:
     def __init__(self, lane, command, notice):
         self.lane, self.command, self.notice = lane, command, notice
@@ -506,6 +699,13 @@ class LaneSlot:
         self.pid_start = None
         self.host = watchdog.lane_host()
         self.log = Path.home() / f'.{self.host}-heavy.log'
+        self.queued_at = None
+        self.wait_expired = False
+        self.quiet_warning = self.swap_sample = self.failed_since = None
+        self.retry_at = 0
+        self.failure = None
+        self.fail_open = False
+        self.pressure_detail = 'pressure gate did not open'
 
     def log_event(self, event):
         line = f'{self.lane} {event} {time.strftime("%H:%M")} pid={os.getpid()} slot={self.path.name}'
@@ -525,11 +725,13 @@ class LaneSlot:
         primary = paths[0]
         gate = home/'.local/bin/m4-heavy-gate'
         next_notice = 0
-        if self.host != 'm4' or not gate.exists():
+        if not (self.host == 'm1' and sys.platform == 'darwin') and (self.host != 'm4' or not gate.exists()):
             self.log_message(f'{self.lane} pressure gate missing on this host; relying on lane slot alone {time.strftime("%H:%M")} pid={os.getpid()} host={self.host}')
         if self.plan:
+            self.plan.lane = label(self.lane)
             self.plan.holders = lambda: [slot_budget(path) for path in paths]
-        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan) as queue:
+        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan, LINE_WAIT) as queue:
+            self.queued_at = time.time()
             self.pid_start = queue.pid_start
             if self.plan:
                 deadline = self.plan.joined(queue, deadline, f" lane-slots={self.host}")
@@ -566,9 +768,15 @@ class LaneSlot:
                                         if withheld is not None:
                                             self.release()
                                             break
+                                    # The gate or primary probe may have taken seconds.
+                                    quiet = self.quiet_reason()
+                                    if quiet:
+                                        self.release()
+                                        reason, detail = 'load', quiet
+                                        break
                                     queue.leave()
                                     break
-                                if self.path is None:  # In full on every look: the last one goes into the time-out line.
+                                if self.path is None and reason == 'slot':
                                     holders = [f'{path.name}: {holder_status(path)}' for path in paths]
                                     detail = '; '.join([withheld, *holders] if withheld else holders)
                     # A slow inbox must not hold the queue lock that every waiter needs.
@@ -577,7 +785,7 @@ class LaneSlot:
                         self.log_event('took')
                         return self.path.name
                 else:
-                    detail = 'pressure gate did not open'
+                    detail = self.pressure_detail
                     reason = 'load'
                 now = time.monotonic()
                 if now >= next_notice:
@@ -585,8 +793,12 @@ class LaneSlot:
                     next_notice = now + 30
                 if now >= deadline:
                     context = self.plan.expiry(queue, reason) if self.plan else ''
-                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context}')
-                time.sleep(min(poll, deadline-now))
+                    self.wait_expired = True
+                    raise heavy_queue.WaitExpired(f'lane slot/pressure wait timed out; refusing START ({detail}) {context} {LINE_WAIT}')
+                delay = min(poll, deadline-now)
+                if now < self.retry_at:
+                    delay = min(delay, self.retry_at-now)
+                time.sleep(delay)
 
     def sweep(self, paths, state):
         """Under the queue lock: return the (path, owner) alarms due for delivery."""
@@ -620,6 +832,8 @@ class LaneSlot:
 
     def deliver(self, due, state):
         for path, owner in due:
+            if path == self.path:
+                continue  # We reclaimed this slot after the sweep.
             try:
                 alarm_dead(path, owner, state, self.notice)
             except Cancelled:
@@ -627,11 +841,105 @@ class LaneSlot:
             except Exception as error:
                 self.notice(f'WARNING dead-slot alarm unavailable for {path.name}: {error}')
 
-    def pressure_ok(self, gate, deadline):
+    def quiet_reason(self, *, view=False):
+        if sys.platform != 'darwin' or self.host not in ('m1', 'm4'):
+            return None
+        try:
+            data = json.loads(regular_read(None, Path.home()/f'.{self.host}-heavy.quiet', 4096, own=view))
+            start, end = (datetime.fromisoformat(data[key].replace('Z', '+00:00')) for key in ('from', 'until'))
+            who, why = (' '.join(data[key].split()) for key in ('who', 'why'))
+            if not who or not why or start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0) or end <= start:
+                raise ValueError('invalid fields')
+            now = datetime.now(timezone.utc)
+            if end - start > timedelta(hours=4):
+                warning = 'longer than 4 hours'
+            elif end <= now:
+                warning = 'expired'
+            elif start <= now:
+                # Don't average a new burst over the quiet interval.
+                self.swap_sample = None
+                if view:
+                    who = label(who)
+                    if not re.fullmatch(r'[A-Za-z0-9_.: -]{1,256}', why):
+                        why = 'reason not known'
+                return f'quiet until {end.astimezone():%H:%M} for {who}: {why}'
+            else:
+                return None
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            warning = 'unreadable or invalid'
+        if warning != self.quiet_warning:
+            self.notice(f'ignoring quiet window: {warning}')
+            self.quiet_warning = warning
+
+    def m1_ok(self, deadline):
+        def read(*command):
+            return subprocess.check_output(list(command), text=True, timeout=max(.001, min(5, deadline-time.monotonic())))
+
+        def sample():
+            match = re.search(r'^Swapouts:\s*([0-9]+)\.?\s*$', read('/usr/bin/vm_stat'), re.M)
+            if not match:
+                raise ValueError('missing Swapouts in vm_stat')
+            return time.monotonic(), int(match[1])
+
+        if time.monotonic() < self.retry_at:
+            self.pressure_detail = self.failure
+            return self.fail_open
+        try:
+            if self.swap_sample is None:
+                self.swap_sample = sample()
+                time.sleep(min(2, max(0, deadline-time.monotonic())))
+                # The sample interval itself can exhaust a short wait. Don't
+                # diagnose a broken probe then. Leave failure recovery alone.
+                if self.failed_since is None and time.monotonic() >= deadline:
+                    self.pressure_detail = 'wait expired during pressure reading'
+                    return False
+            before, pages = self.swap_sample
+            self.swap_sample = after, current = sample()
+            elapsed, delta = after-before, current-pages
+            level = int(read('/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'))
+            load = os.getloadavg()[0]
+            if delta < 0 or elapsed <= 0 or not 0 <= load < float('inf'):
+                raise ValueError('invalid swap interval or load')
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            now = time.monotonic()
+            if self.failed_since is None:
+                self.failed_since = now
+            self.failure = self.pressure_detail = f'reading failed: {error}'
+            self.retry_at = now+60
+            if not self.fail_open and now-self.failed_since >= 600:
+                self.fail_open = True
+                self.notice(f'WARNING {self.pressure_detail} for 10 minutes, relying on slot alone')
+            return self.fail_open
+        self.failed_since = None
+        self.fail_open = False
+        if level != 1:
+            self.pressure_detail = f'memory pressure level {level} (1 = normal)'
+        elif load >= 20:
+            self.pressure_detail = f'load {load:.1f} (limit 20)'
+        elif delta*30 >= 1000*elapsed:
+            self.pressure_detail = f'{delta} swapouts in {elapsed:.1f}s (limit 1000 per 30s)'
+        else:
+            if time.monotonic() >= deadline:
+                self.pressure_detail = 'wait expired during pressure reading'
+                return False
+            return True
+        return False
+
+    def pressure_ok(self, gate, deadline, *, view=False):
+        quiet = self.quiet_reason(view=view)
+        if quiet:
+            self.pressure_detail = quiet
+            return False
+        if self.host == 'm1' and sys.platform == 'darwin':
+            return self.m1_ok(deadline)
+        self.pressure_detail = 'pressure gate did not open'
         if self.host != 'm4' or not gate.exists():
             return True
         try:
             return subprocess.run([str(gate), '--quiet'],
+                                  **({'stdout': subprocess.DEVNULL, 'stderr': subprocess.DEVNULL} if view else {}),
                                   timeout=max(.001, deadline-time.monotonic())).returncode == 0
         except (OSError, subprocess.TimeoutExpired) as error:
             self.notice(f'WAIT pressure gate unavailable: {error}')
@@ -670,7 +978,7 @@ class LaneSlot:
             fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
             info = os.fstat(fd)
             self.owner_identity = (info.st_dev, info.st_ino)
-            with os.fdopen(fd, 'w') as stream:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                 write_owner(stream, record)
             self.record_written = True
             return True
@@ -717,14 +1025,17 @@ class LaneSlot:
         except (OSError, ValueError) as error:
             self.notice(f'WARNING lane release refused: {error}')
         finally:
-            if self.fd is not None: os.close(self.fd)
+            try:
+                if self.fd is not None: os.close(self.fd)
+            except OSError as error:
+                self.notice(f'WARNING lane close failed: {error}')
             self.fd = None; self.path = None
             self.identity = self.owner_identity = None
             self.record_written = False
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 
-def run(lane, command, poll, deadline, execute, notice, plan=None):
+def run(lane, command, poll, deadline, execute, notice, plan=None, job=None):
     slot, last, result, leaving = None, None, None, False
 
     def cancel(signum, frame):
@@ -753,8 +1064,15 @@ def run(lane, command, poll, deadline, execute, notice, plan=None):
                 # this does nothing, even if the next holder already owns the path.
                 if slot is not None: slot.release()
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            notice(f'lane admission failed: {error}')  # Inside the outer try: a cancel can land in this print too.
-            result = 75
+            if result is not None:
+                notice(f'WARNING lane cleanup failed: {error}')
+            elif job is not None and job.get('start') is not None:
+                notice(f'supervision unavailable: {error}')
+                job['reason'] = 'supervision-unavailable'
+                result = 70
+            else:
+                notice(f'lane admission failed: {"WAIT EXPIRED: " if isinstance(error, heavy_queue.WaitExpired) else ""}{error}')
+                result = 75
         finally:
             leaving = True
     except Cancelled:
@@ -764,4 +1082,15 @@ def run(lane, command, poll, deadline, execute, notice, plan=None):
         signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         for sig, handler in previous.items(): signal.signal(sig, handler)
         signal.pthread_sigmask(signal.SIG_SETMASK, entry_mask)
-    return result if last is None else 128 + last
+    result = result if last is None else 128 + last
+    if job is not None and slot is not None and slot.queued_at is not None:
+        try:
+            import heavy_records
+            if slot.wait_expired: job['reason'] = 'wait-timeout'
+            if last is not None:
+                job.update(signal=last, reason='cancelled')
+            job.update(queued=slot.queued_at, end=time.time(), exit=None if job['signal'] else result)
+            heavy_records.submit(slot.log.with_suffix('.jsonl'), job)
+        except Exception:
+            notice('WARNING heavy record unavailable')
+    return result

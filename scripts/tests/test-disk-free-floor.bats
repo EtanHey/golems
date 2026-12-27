@@ -89,7 +89,7 @@ load lib/worktree-gc-fixtures
     GIT_DIR="$admin" GIT_WORK_TREE="$b" GIT_COMMON_DIR="$b/.git" GIT_INDEX_FILE="$admin/index" \
     GIT_OBJECT_DIRECTORY="$b/.git/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$b/.git/objects" \
     GIT_CONFIG_COUNT=broken "$REPO_ROOT/scripts/ratchet/mac/disk-free-floor.sh"
-  [ "$status" -eq 0 ]; [ -d "$target" ] && [ -d "$victim" ]
+  [ "$status" -eq 0 ]; [ -d "$target" ] && [ -d "$victim" ] || return 1
   [[ "$output" == *'merged_worktrees=1 '* ]] || false
   [ "$(find "$b" -type f -exec shasum -a 256 {} + | LC_ALL=C sort)" = "$before" ]
 }

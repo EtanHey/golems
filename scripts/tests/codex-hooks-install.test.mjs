@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSyn
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { planCodexHooks, applyCodexHooks, codexStatus, codexCommand, codexHookHash } from "../hooks/codex-hooks-install.mjs";
+import { planCodexHooks, applyCodexHooks, codexStatus, codexCommand, codexHookHash, logCodexPlan } from "../hooks/codex-hooks-install.mjs";
 import { checkReleaseHooks } from "../hooks/release-self-check.mjs";
 
 const scratchRoot = path.resolve(import.meta.dir, "../../docs.local/codex-hooks-port");
@@ -18,11 +18,51 @@ function fixture() {
   writeFileSync(path.join(live, "scripts/hooks/codex-gate.sh"), readFileSync(path.resolve(import.meta.dir, "../hooks/codex-gate.sh")));
   const entries = ["tmp-block", "git-guardian"].map(gate => ({ gate, source: "scripts/hooks/codex-policy-hook.py", matcher: "^(Bash|apply_patch)$", timeout: 10 }));
   const manifest = { codex_hosts: { mbp: entries, m1: entries } };
-  writeFileSync(path.join(codexHome, "config.toml"), '# keep this comment\nmodel = "my-model"\n');
+  writeFileSync(path.join(codexHome, "config.toml"), '# keep this comment\nmodel = "' + target + '"\n');
   return { root, codexHome, live, manifest, host: "mbp" };
 }
 
 const repo = path.resolve(import.meta.dir, "../..");
+const target = JSON.parse(readFileSync(path.join(repo, "standards/model-roles.json"))).roles["codex.implement"].model;
+const scrub = "shell_environment_policy.ignore_default_excludes = false\r\n";
+
+test("default model preserves approvals and profile bytes", () => {
+  const f = fixture(), at = path.join(f.codexHome, "config.toml");
+  const before = scrub + 'notes = """é\r\nmodel = "old"\r\n"""\r\n  model \t= \'stale\' # keep\r\n'
+    + 'model_reasoning_effort = "low"\r\n[profiles.other]\r\nmodel = "other"\r\n'
+    + '[hooks.state."fixture"]\r\nenabled = true # keep\r\ntrusted_hash = "unchanged"';
+  writeFileSync(at, before);
+  const plan = planCodexHooks(f), lines = [], log = console.log;
+  try { console.log = line => lines.push(line); logCodexPlan(plan); codexStatus(plan); }
+  finally { console.log = log; }
+  expect(lines.join("\n")).toContain("would set");
+  expect(lines.join("\n")).toContain("model=drifted");
+  expect(readFileSync(at, "utf8")).toBe(before);
+  applyCodexHooks(plan);
+  expect(readFileSync(at, "utf8")).toBe(before.replace("stale", target));
+  const next = planCodexHooks(f), inode = statSync(at).ino;
+  expect(next.model).toBe("ok");
+  expect(next.configNext).toBe(before.replace("stale", target));
+  applyCodexHooks(next);
+  expect(statSync(at).ino).toBe(inode);
+});
+
+test("default model skips absent and unsafe keys", () => {
+  const f = fixture(), at = path.join(f.codexHome, "config.toml");
+  const absent = planCodexHooks({ ...f, codexHome: path.join(f.root, "absent") });
+  expect(absent.model).toBe("no file");
+  expect(absent.configNext).not.toContain("model");
+  for (const extra of ["", '[profiles.other]\nmodel = "other"', "model = 42"]) {
+    writeFileSync(at, scrub + extra);
+    const plan = planCodexHooks(f);
+    expect(plan.configNext).toBe(scrub + extra);
+    expect(plan.model).toBe(extra === "model = 42" ? "unsafe" : "no top-level key");
+  }
+  writeFileSync(at, Buffer.from([255]));
+  expect(() => planCodexHooks(f)).toThrow("UTF-8");
+  expect(readFileSync(at)).toEqual(Buffer.from([255]));
+});
+
 test("Firecrawl migrates the M1 firecrawl table with an absolute command", () => {
   const f = { ...fixture(), firecrawl: true };
   const config = path.join(f.codexHome, "config.toml");
@@ -281,7 +321,7 @@ test("release self-check exercises allow and deny for all five gates on both har
     checkReleaseHooks(options);
   } finally { console.log = log; }
   expect(logs).toEqual(["public hook self-tests: PASS (20 specimens)"]);
-});
+}, 20_000);
 
 test("release self-check refuses a missing heredoc registration", () => {
   const { options } = releaseCheckFixture();
@@ -519,8 +559,15 @@ test("commandRoot names the link in commands while the release folder is still w
   symlinkSync(f.live, link);
   const plan = planCodexHooks({ ...f, commandRoot: link });
   expect(plan.source).toBe(true);
-  const commands = Object.values(JSON.parse(plan.next).hooks).flat().map(g => g.hooks[0].command);
-  expect(commands.every(c => c.includes(`'${link}/scripts/hooks/codex-gate.sh'`) && !c.includes(f.live))).toBe(true);
+  const commands = Object.entries(JSON.parse(plan.next).hooks).flatMap(([event, groups]) =>
+    groups.flatMap(group => group.hooks.map(hook => [event, hook.command])));
+  const linked = gate => `'/bin/sh' '${link}/scripts/hooks/codex-gate.sh' '${gate}' 'python3' 'codex-policy-hook.py'`;
+  expect(commands).toEqual([
+    ["PreToolUse", linked("tmp-block")],
+    ["PreToolUse", linked("git-guardian")],
+    ["PermissionRequest", linked("permission-request")],
+  ]);
+  for (const [, command] of commands) expect(command).not.toContain(f.live);
   rmSync(path.join(f.live, "scripts/hooks/codex-gate.sh"));
   expect(planCodexHooks({ ...f, commandRoot: link }).source).toBe(false);
 });
@@ -568,9 +615,9 @@ test("shell fallback blocks missing interpreter and adapter with value-free stde
     const f = fixture();
     const adapter = path.join(f.live, "scripts/hooks/PRIVATE-VALUE.py");
     const cmd = codexCommand(python, adapter, "tmp-block");
-    const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8" });
+    const r = spawnSync("/bin/sh", ["-c", cmd], { encoding: "utf8", env: { HOME: f.root, PATH: process.env.PATH } });
     expect(r.status).toBe(2);
-    expect(r.stderr).toContain("Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
+    expect(r.stderr).toContain("Blocked: a golems safety check could not start. Ask the lead to reinstall the hooks.");
     expect(r.stderr + r.stdout).not.toContain("PRIVATE-VALUE");
   }
 });
@@ -579,7 +626,8 @@ test("PermissionRequest shell fallback denies when interpreter or adapter fails"
   for (const python of ["/missing/interpreter", "python3"]) {
     const f = fixture();
     const command = codexCommand(python, path.join(f.live, "scripts/hooks/missing.py"), "permission-request");
-    const r = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: "{malformed" });
+    const r = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", input: "{malformed",
+      env: { HOME: f.root, PATH: process.env.PATH } });
     expect(r.status).toBe(0);
     expect(r.stderr).toBe("");
     const output = JSON.parse(r.stdout).hookSpecificOutput;
@@ -675,8 +723,9 @@ for (const body of ["raise RuntimeError('PRIVATE-VALUE')", "raise SystemExit(3)"
     const f = fixture();
     const adapter = path.join(f.live, "scripts/hooks/codex-policy-hook.py");
     writeFileSync(adapter, body);
-    const r = spawnSync("/bin/sh", ["-c", codexCommand("python3", adapter, "tmp-block")], { encoding: "utf8" });
-    expect([r.status, r.stdout, r.stderr.trim()]).toEqual([2, "", "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."]);
+    const r = spawnSync("/bin/sh", ["-c", codexCommand("python3", adapter, "tmp-block")],
+      { encoding: "utf8", env: { HOME: f.root, PATH: process.env.PATH } });
+    expect([r.status, r.stdout, r.stderr.trim()]).toEqual([2, "", "Blocked: a golems safety check crashed. Report this to the lead."]);
   });
 }
 

@@ -394,7 +394,7 @@ load lib/worktree-gc-fixtures
   run "$WORKTREE_GC" --repo "$requested_worktree"
 
   [ "$status" -eq 2 ]
-  [ -d "$requested_worktree" ] && [ -d "$reported_worktree" ]
+  [ -d "$requested_worktree" ] && [ -d "$reported_worktree" ] || return 1
   [[ "$output" != *" · "* ]] || false
 }
 
@@ -910,6 +910,97 @@ STUB
   [ "$status" -eq 0 ] &&
     [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw"* ]] &&
     [ -d "$worktree" ]
+}
+
+# $1 and $2: process lists before and after lsof looks; $3: the ones lsof shows.
+# $4, if given: all three from the second look on. $5: one at work in the worktree.
+# $6: the ones lsof shows from the second look on. $7: --apply instead of the plan.
+plan_with_process_lists() {
+  repo="$(make_fixture_repo process-lists)"
+  worktree="$(add_branch_worktree "$repo" process-lists-branch)"
+  lists="$TEST_ROOT/lists"
+  mkdir -p "$lists"
+  echo "$1" > "$lists/before"
+  echo "$2" > "$lists/after"
+  echo "$3" > "$lists/seen"
+  echo "${4:-}" > "$lists/later"
+  printf '%s\n%s\n' "${5:-none}" "$worktree" > "$lists/inside"
+  echo "${6:-${4:-}}" > "$lists/later-seen"
+  cat > "$lists/ps" <<'SHIM'
+#!/bin/sh
+cd "${0%/*}" || exit 1
+if [ -e looked ]; then
+  rm looked
+  cat after
+  if [ -s later ] && [ "$(cat later)" ]; then cp later before; cp later after; cp later-seen seen; fi
+else
+  cat before
+fi
+SHIM
+  cat > "$lists/lsof" <<'SHIM'
+#!/bin/sh
+cd "${0%/*}" || exit 1
+list=before
+case "$*" in *"-d cwd"*) : > looked; list=seen ;; esac # not the look for open files
+{ read -r worker; read -r tree; } < inside
+while read -r pid; do
+  if [ "$pid" = "$worker" ]; then dir=$tree; else dir=/outside; fi
+  printf 'p%s\nfcwd\nn%s\n' "$pid" "$dir"
+done < "$list"
+SHIM
+  chmod +x "$lists/ps" "$lists/lsof"
+  run env PATH="$lists:$PATH" "$WORKTREE_GC" "${7:---prune-plan}" --idle-hours 0 --repo "$repo"
+}
+
+@test "M3: processes that end while lsof looks are not held against its view" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 9; echo '  10')" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
+@test "M3: one steady process missing from a changing list fails closed" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 9 of 11 processes, 9 of the 10 that stayed"* ]]
+}
+
+@test "M3: processes that stay and that lsof never lists still fail closed" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 20)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 10 of 20"* ]]
+}
+
+@test "M3: new processes do not make up for steady ones that lsof misses" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 20)" "$(seq 1 8; seq 11 20)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"8 of the 10 that stayed"* ]]
+}
+
+@test "M3: new processes that lsof never lists fail closed" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 10; seq 21 30)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"10 of the 10 that stayed, 10 of the 20 there afterwards"* ]]
+}
+
+@test "M3: a look that misses one steady process is taken again" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
+@test "M3: a missed process at work in the worktree is found by the next look" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10
+  [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
+}
+
+@test "M3: a later look does not forget a process that an earlier one saw in the worktree" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)"
+  [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
+}
+
+@test "M3: apply keeps a worktree whose process only the first look saw" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  [ -d "$worktree" ]
+  [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
+}
+
+@test "M3: a look disturbed by processes coming and going is taken again" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 10; seq 21 30)" "$(seq 1 10)" "$(seq 1 10; seq 21 30)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
 }
 
 @test "nightly wrapper: the prune's children never inherit the heavy-suite lock fd" {

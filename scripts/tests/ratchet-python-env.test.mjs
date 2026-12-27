@@ -255,20 +255,46 @@ describe("review r1 guards", () => {
     expect(judgePerf("enforced", { samples: samples() }).rows[0].status).toBe("PASS");
   });
 
+  test("module body reads happen once per traversal", () => {
+    const root = dir();
+    writeFileSync(join(root, "start.mjs"), 'import "./child.mjs";');
+    writeFileSync(join(root, "child.mjs"), 'run("python3");');
+    const output = execFileSync("node", ["--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { pythonReach } from "./scripts/ratchet/python-reach.mjs";
+      const read = fs.readFileSync, files = [];
+      fs.readFileSync = (path, ...args) => {
+        files.push(path.split("/").pop());
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const result = pythonReach("node start.mjs", { root: process.argv[1] });
+      console.log(JSON.stringify({ files, hits: result.python }));
+    `, root], { encoding: "utf8", env: { PATH: process.env.PATH } });
+    expect(JSON.parse(output)).toEqual({ files: ["start.mjs", "child.mjs"],
+      hits: [{ file: "child.mjs", via: ["start.mjs", "child.mjs"] }] });
+  });
+
   test("B3: rows that reach python3 through their script are Python rows, and the list stays complete", () => {
     const rows = JSON.parse(readFileSync(resolve(import.meta.dir, "../ratchet/rows.json"), "utf8")).rows;
     const ids = new Set(rows.map((row) => row.id));
     for (const id of INDIRECT_PYTHON_ROWS) expect(ids.has(id)).toBe(true);
     // Followed transitively through imports and script paths, not just the command's own files.
-    expect(unlistedPythonRows(rows, isPythonRow).map((row) => row.id)).toEqual([]);
+    const byCommand = new Map();
+    const reach = command => {
+      if (!byCommand.has(command)) byCommand.set(command, pythonReach(command));
+      return byCommand.get(command);
+    };
+    expect(rows.filter(row => !isPythonRow(row) && reach(row.command).python.length).map(row => row.id)).toEqual([]);
     // No stale listing: every listed row really reaches Python.
     for (const id of INDIRECT_PYTHON_ROWS) {
       const row = rows.find((entry) => entry.id === id);
-      expect({ id, reaches: pythonReach(row.command).python.length > 0 }).toEqual({ id, reaches: true });
+      expect({ id, reaches: reach(row.command).python.length > 0 }).toEqual({ id, reaches: true });
     }
     // The reviewed inventories are live: each host-inspection file and each not-executed edge is
     // still reached by some row, so neither can hide a path that no longer exists.
-    const reaches = rows.filter((row) => !INVOKES_PYTHON.test(row.command)).map((row) => pythonReach(row.command));
+    const reaches = rows.filter((row) => !INVOKES_PYTHON.test(row.command)).map((row) => reach(row.command));
     const inspected = new Set(reaches.flatMap((reach) => reach.hostInspection));
     const skipped = new Set(reaches.flatMap((reach) => reach.skippedEdges));
     for (const path of HOST_INTERPRETER_INSPECTION.keys()) expect({ path, reached: inspected.has(path) }).toEqual({ path, reached: true });
@@ -310,9 +336,10 @@ describe("review r1 guards", () => {
     expect(rows.rows).toHaveLength(1);
     expect(pythonFor(rows)).toBeDefined();
     const failed = { cannot_run: "uv", detail: "fixture: no uv" };
-    const started = Date.now();
-    expect(runRows({ rows, head: HEAD, cwd: dir(), python: failed }).results).toEqual({ "stalker-completion": failed });
-    expect(Date.now() - started).toBeLessThan(2000);
+    const cwd = dir();
+    rows.rows[0].command = "touch ran; " + rows.rows[0].command;
+    expect(runRows({ rows, head: HEAD, cwd, python: failed }).results).toEqual({ "stalker-completion": failed });
+    expect(existsSync(join(cwd, "ran"))).toBe(false);
   });
 
   test("B3: an indirect Python row alone triggers resolution, and a failed one makes it CANNOT RUN HERE", () => {
@@ -454,11 +481,12 @@ console.log(JSON.stringify(resolvePython({ env: JSON.parse(env), pinsDir, lockWa
     unlinkSync(a.python);
     mkdirSync(join(lock, "owner"), { recursive: true }); // reading the record fails with EISDIR
     const started = Date.now();
-    const out = resolvePython({ env, pinsDir, lockWaitMs: 5_000 });
-    expect(Date.now() - started).toBeLessThan(2_000);
+    // Allow 10s for setup and reporting. Retrying until lock expiry takes 25s.
+    const out = resolvePython({ env, pinsDir, lockWaitMs: 25_000 });
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(out.cannot_run).toBe("python");
     expect(out.detail).toContain("EISDIR");
-  });
+  }, 35_000);
 
   test("B5: a lock is released only while it is still this run's", () => {
     const root = dir();

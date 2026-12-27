@@ -953,6 +953,20 @@ class NameRules:
         if self.products is not None:
             hits = frozenset(pattern for label in SWIFTPM_LIFT for pattern in DENY_PATTERNS[label]
                              if fnmatch.fnmatchcase(folded, pattern))
+            if (hits and self.base[-1:] == ('.build',) and stat.S_ISREG(mode)
+                    and (self.index_record(dirs, name) or
+                         (dirs[:2] == ['out', 'v5'] and len(dirs) in (3, 4)
+                          and swiftpm_lift(parts, mode) == SWIFTPM_LIFT))):
+                self.cleared.add(rel)
+                return hits & PLACE_PATTERNS, 'credentials'
+            if (hits == {'*token*'} and stat.S_ISREG(mode) and self.base[-1:] == ('.build',)
+                    and info.st_size <= MAX_SCRATCH_BYTES):
+                native = dirs[1:] if dirs[:1] == ['index-build'] else dirs
+                if (len(native) == 3 and native[0] in SWIFTPM_TRIPLES and native[1] in SWIFTPM_CONFIGS
+                        and re.fullmatch(r'[\w-]+\.build', native[2]) and 'native/' + name in self.products()):
+                    self.compiled.add('native/' + name)
+                    self.cleared.add(rel)
+                    return hits, 'credentials'
             if hits and stat.S_ISREG(mode) and PRODUCT_PLACE.fullmatch(rel):
                 if name in self.products():
                     self.compiled.add(name)
@@ -1849,9 +1863,9 @@ def scan_stream(fd, name, info, rel, kind):
     return digest.hexdigest()
 
 
-def check_scratch_file(fd, name, info, rel):
+def check_scratch_file(fd, name, info, rel, *, cleared=False):
     data = read_scanned_file(fd, name, info, rel, 'worktree-scratch')
-    if hit := credential_hit(data):
+    if hit := (cleared_credential(data) if cleared else credential_hit(data)):
         raise Refused(f'worktree-scratch: contains {hit} ({rel})')
     digest = hashlib.sha512(data).hexdigest() if info.st_nlink > 1 else None
     return (*entry_id(info), (unlink_key(info), digest))
@@ -1965,6 +1979,7 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a mount point: {rel}')
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
+        display_source = False
         if scratch_ids is not None:
             if len(identity) >= max_entries:
                 raise Refused(f'{cap_prefix} entry limit exceeded')
@@ -1980,12 +1995,15 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
                     raise Refused(f'contains {label} ({rel})')
                 if stat.S_ISLNK(mode):
                     check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd))
-                scratch_ids[rel] = (check_scratch_file(fd, name, info, rel) if stat.S_ISREG(mode)
-                                    else entry_id(info))
+                display_source = stat.S_ISREG(mode) and name == 'display-tokens.ts'
+                scratch_ids[rel] = (check_scratch_file(fd, name, info, rel, cleared=display_source)
+                                    if stat.S_ISREG(mode) else entry_id(info))
         if store_proof is not None and parts[0] == 'projects' and len(parts) > 1 and not stat.S_ISLNK(mode):
             raise Refused(f'contains more than symlinks in the pnpm store projects folder ({rel})')
         if release_tree is None and not ruled:
             skip, folders = deny_skip, parts[:-1]
+            if display_source:
+                skip = skip | {'*token*'}
             if store_proof is not None and store_proof.get(rel) == stat_key(info):
                 proven.add(rel)
                 # The large-binary rule and the folder rules for unproven folders still apply.
@@ -2651,11 +2669,12 @@ def tracked_inside(target):
 
 def compiler_products(target):
     """The names the compiler gives its files (SOURCE_PRODUCTS) for the source files Git tracks in the checkout around
-    target, a folder in a .build.noindex that sits at the checkout's top (decide_build_output). A name counts only
+    target, either .build or a folder in .build.noindex (decide_build_output). A name counts only
     through such a source: an untracked one, a tracked link, or a path in an unresolved merge gives none. A Git error
     refuses. Package checkouts inside the folder give no names: a clone there has a .git, which refuses the row."""
     try:
-        listed = ask_git(target.parent.parent, 'ls-files', '-z', '--stage', '--full-name', ':/').stdout
+        checkout = target.parent.parent if target.parent.name == NOINDEX else target.parent
+        listed = ask_git(checkout, 'ls-files', '-z', '--stage', '--full-name', ':/').stdout
     except Refused as error:
         raise Refused(f'build-output: {error}, asked because a compiler product is named like a secret, backup or '
                       'database') from None
@@ -2667,7 +2686,19 @@ def compiler_products(target):
         source, ending = os.path.splitext(path.rsplit('/', 1)[-1])
         if mode.startswith('100') and stage == '0':
             names.update(source + product for product in SOURCE_PRODUCTS.get(ending, ()))
+            if target.name == '.build' and ending == '.swift':
+                names.update('native/' + source + suffix for suffix in
+                             ('.swift.o', '.d', '.dia', '.swiftdeps', '.swiftmodule', '~partial.swiftmodule'))
     return names
+
+
+def ignored_output(top, target, name):
+    rel = target.relative_to(top).as_posix()
+    if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
+        raise Refused(f'this {name} holds files Git does not ignore')
+    # check-ignore reads a leading colon as pathspec syntax even after --, and takes no literal magic: hence ./
+    if ask_git(top, 'check-ignore', '-q', '--', f'./{rel}/', codes=(0, 1)).returncode:
+        raise Refused(f'Git does not ignore this {name}')
 
 
 def decide_build_output(target):
@@ -2696,12 +2727,7 @@ def decide_build_output(target):
                 raise Refused('unexpected archive layout')
         elif not (noindex or regenerable):
             return top
-        rel = target.relative_to(top).as_posix()
-        if ask_git(top, 'ls-files', '-z', '--others', '--exclude-standard', '--', ':(literal,icase)' + rel).stdout:
-            raise Refused(f'this {name} holds files Git does not ignore')
-        # check-ignore reads a leading colon as pathspec syntax even after --, and takes no literal magic: hence ./
-        if ask_git(top, 'check-ignore', '-q', '--', f'./{rel}/', codes=(0, 1)).returncode:
-            raise Refused(f'Git does not ignore this {name}')
+        ignored_output(top, target, name)
     except Refused as error:
         raise Refused(f'build-output: {error}; {hint}') from None
     if noindex or target.name == 'DerivedData':
@@ -2731,12 +2757,15 @@ def untracked_cleared(target, cleared):
                           'tracked file is not build output')
 
 
-def swiftpm_lift(parts, mode):
+def swiftpm_lift(parts, mode, *, plain=False):
     """The name classes lifted for one file of a proven SwiftPM build folder, parts being its path inside it:
     the build database at the places SwiftPM writes it, and index-store records and units."""
     if not stat.S_ISREG(mode):
         return frozenset()
     name, parent = parts[-1], parts[:-1]
+    # Plain builds scan index entries in NameRules and bind the exact XC database through own_databases.
+    if plain and parent not in ([], ['index-build']):
+        return frozenset()
     if name == 'build.db' and (parent in ([], ['index-build']) or parent[-2:] == ['Intermediates.noindex',
                                                                                   'XCBuildData']):
         return frozenset(('database',))
@@ -3532,7 +3561,7 @@ def read_info_plist(bound):
         raise Refused('bundle has no regular Contents/Info.plist') from None
     try:
         try:
-            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=contents)
+            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=contents)
         except OSError:
             raise Refused('bundle has no regular Contents/Info.plist') from None
         with os.fdopen(fd, 'rb') as handle:
@@ -4578,9 +4607,9 @@ def work_copy_git(target):
     copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
     root = Path(os.fsdecode(top.stdout.removesuffix(b'\n')))
     copy_require(target.parent.is_relative_to(root), 'target is not inside the Git checkout at its parent')
-    listed = git(root, 'ls-files', '-z')
-    copy_require(listed.returncode == 0 and not listed.stderr, 'git ls-files failed')
-    copy_require(not tracked_under(listed.stdout, target.relative_to(root)), 'Git tracks the target or a file in it')
+    nearest, tracked = tracked_inside(target)
+    copy_require(nearest == root, 'Git repository root changed during the check')
+    copy_require(not tracked, 'Git tracks the target or a file in it')
     ignored = git(target.parent, 'check-ignore', '-q', '--', './' + target.name)
     copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
 
@@ -5235,12 +5264,23 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
                 build, own_databases, store_proof, name_out = None, frozenset(), None, {}
                 if entry['kind'] == 'build-output':
                     top = decide_build_output(target)
-                if entry['kind'] == 'build-output' and target.parent.name == NOINDEX:
-                    archived = top != target.parent.parent
-                    why = swiftpm_layout(bound.root_fd, archived=archived)
+                plain = False
+                if (entry['kind'] == 'build-output' and target.name == '.build' and target.parent.name != NOINDEX
+                        and not swiftpm_layout(bound.root_fd)):
+                    try:
+                        ignored_output(top, target, target.name)
+                        plain = True
+                    except Refused:
+                        pass  # An ordinary .build keeps the existing build-output rules.
+                if plain or (entry['kind'] == 'build-output' and target.parent.name == NOINDEX):
+                    archived = not plain and top != target.parent.parent
+                    why = None if plain else swiftpm_layout(bound.root_fd, archived=archived)
                     if why:
                         raise Refused(f'build-output: not a proven SwiftPM build folder: it {why}')
-                    lift, products = swiftpm_lift, functools.cache(functools.partial(compiler_products, target))
+                    lift = functools.partial(swiftpm_lift, plain=plain)
+                    products = functools.cache(functools.partial(compiler_products, target))
+                    if plain:
+                        result['plain_swift'] = True
                     if archived:
                         build = BuildProof(top, bound, swift=True)
                     own_databases = {'out/' + path for path in XC_DATABASES}
@@ -5271,6 +5311,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
                 result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
                 if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
+                    result['cleared'] = name_out['cleared']
                 if name_out.get('digest'):
                     # The proofs stay in memory only, like unlink_keys; the digest of the bytes and link targets read
                     # goes into the preview, and apply's repeat scan must reach the same one (a rewrite that keeps
@@ -5415,14 +5456,15 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
-                 compiled=None):
+                 compiled=None, plain_swift=False, cleared=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
     the store) first, then the tree identity walk, then the owner record and the process list as
     the last reads before the removal, so neither can change unseen behind a slow check.
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
-    file only while it still matches unlink_keys, the stat its content proof read during this apply."""
+    file only while it still matches unlink_keys, the stat its content proof read during this apply.
+    Return a note and final byte count when the last check can keep part of the planned removal."""
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
@@ -5504,7 +5546,11 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         if entry['kind'] == 'build-output':
             if compiled and (lost := compiled - compiler_products(target)):
                 raise Refused(f'build-output: Git no longer tracks the source file of {min(lost)}; nothing removed')
-            decide_build_output(target)
+            top = decide_build_output(target)
+            if plain_swift:
+                ignored_output(top, target, target.name)
+        if cleared:
+            untracked_cleared(target, cleared)
         if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
             if unlink_keys is None or entry_keys(bound) != unlink_keys:
                 raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
@@ -6192,25 +6238,30 @@ def remove_hub_model(entry, home, plan, hub):
         hub_info = os.fstat(bound.parent_fd)
         if (hub_info.st_dev, hub_info.st_ino) != hub['hub_id']:
             raise Refused('hub-model: the hub folder is not the one checked; nothing removed')
+        owned = dict.fromkeys(hub['owned_ids'], hub['folder'])
+        into = hub_scan(bound.parent_fd, {}, owned, os.path.realpath(target.parent))
+        if links := into.get(hub['folder']):
+            raise Refused(f'hub-model: {listing(sorted(links), 3)} links into this model\'s folder and would dangle')
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
         keys = hub['unlink_keys']  # a regular file the proof did not read gets None, which no stat matches
         ids = {rel: ident + (keys.get(rel),) if ident[2] == stat.S_IFREG else ident for rel, ident in ids.items()}
         remove_bound(bound, ids)
-        return remove_hub_shared(bound.parent_fd, hub)
+        note, shared_bytes = remove_hub_shared(bound.parent_fd, hub)
+        return note, hub['bytes'] + shared_bytes
 
 
 def remove_hub_shared(hub_fd, hub):
     """Unlink each shared file planned to go (and its .lock and .refs) through held descriptors, after one more
     scan for users: a folder that started to link it, a new hard link or a rewrite since the proof keeps it.
-    Returns a note for the receipt."""
+    Returns a note for the receipt and allocated bytes of just the names unlinked."""
     go = hub.get('go') or {}
     if not go:
-        return ''
+        return '', 0
     users = {proof['id']: set() for proof in go.values()}
     hub_scan(hub_fd, users)
-    kept, removed = [], 0
+    kept, removed, removed_bytes = [], 0, 0
     blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=hub_fd)
     try:
         for shared, proof in sorted(go.items()):
@@ -6229,6 +6280,7 @@ def remove_hub_shared(hub_fd, hub):
                     continue
                 os.unlink(shared, dir_fd=bucket)
                 removed += 1
+                removed_bytes += now.st_blocks * 512
                 for suffix, (key, _) in proof['sidecars'].items():
                     try:
                         side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
@@ -6236,12 +6288,15 @@ def remove_hub_shared(hub_fd, hub):
                         continue
                     if unlink_key(side) == key:
                         os.unlink(shared + suffix, dir_fd=bucket)
+                        removed_bytes += side.st_blocks * 512
             finally:
                 os.close(bucket)
     finally:
         os.close(blobs_fd)
     note = f'; {count_of(removed, "shared file", "shared files")} removed'
-    return note + (f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}' if kept else '')
+    if kept:
+        note += f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}'
+    return note, removed_bytes
 
 
 # ---------------------------------------------------------------- receipts
@@ -6457,10 +6512,12 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 status = 1
                 continue
             try:
-                note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
-                                    hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                    drive_host=drive_host, compiled=result.get('compiled'))
-                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
+                outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
+                                       hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
+                                       drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),
+                                       plain_swift=result.get('plain_swift', False))
+                note, size = outcome or ('', result['bytes'])
+                result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
                 Receipts.write(log, row('apply', entry, result, preview_id))

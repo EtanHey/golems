@@ -32,7 +32,8 @@ def main(argv):
         path = repo / name
         if not path.is_file() or path.is_symlink():
             continue
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES or b"\0" in data[:8192]:
             continue  # binary or past the hook's inspection cap
         try:

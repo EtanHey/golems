@@ -30,6 +30,11 @@ _spec = importlib.util.spec_from_file_location("heavy_suite", Path(__file__).wit
 heavy_suite = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(heavy_suite)
 
+PRIVATE_SECONDS = 300
+PUBLIC_SECONDS = 900
+# Allow ten minutes for worktree setup, validation and cleanup outside the suites.
+INSTALL_TIMEOUT_SECONDS = heavy_suite.DEFAULT_MAX_WAIT_SECONDS + PRIVATE_SECONDS + PUBLIC_SECONDS + 600
+
 GUARD_FILES = (
     "skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py",
     "skills/golem-powers/git-guardian/git_safety.py",
@@ -43,6 +48,7 @@ PUBLIC_SUITES = (
     "skills/golem-powers/git-guardian/tests",
     "skills/golem-powers/git-guardian/hooks/tests",
     "scripts/tests/test_codex_policy_hook.py",
+    "scripts/tests/test_codex_policy_parity.py",
 )
 # Environment names through which fixtures select the source they test.
 SOURCE_ROOT_ALIASES = ("GUARD_ROOT", "GOLEMS_GUARD_CANDIDATE", "S616B_SOURCE", "S616_R2_SOURCE")
@@ -160,7 +166,8 @@ def pytest_runtest_logreport(report):
     if report.failed or report.skipped:
         bad = True
     if report.when == 'call' and report.passed:
-        passed.add(report.nodeid)
+        # Outside the gate's pytest root, different files can share a node ID.
+        passed.add((report.location[0], report.nodeid))
 @hookimpl(hookwrapper=True, tryfirst=True)
 def pytest_sessionfinish(session, exitstatus):
     yield
@@ -293,19 +300,21 @@ def prune_runs(repo, keep=20):
 
 @contextmanager
 def slot():
-    # The install gate cannot nest inside a full suite that already owns this lock.
-    if os.environ.get("GOLEMS_HEAVY_SUITE_HELD"):
+    # The install gate cannot nest inside a full suite that already owns this lock. A proven slot of the line is another
+    # place: the gate takes a suite slot as ever, but does not wait for the load of the job it runs in.
+    in_line = bool(os.environ.get("GOLEMS_HEAVY_SUITE_HELD"))
+    if in_line and heavy_suite.verified_nested_admission() != "line":
         raise ValueError("run installer outside an existing heavy suite")
-    max_load = float(os.environ.get("GOLEMS_HEAVY_MAX_LOAD", 2 * (os.cpu_count() or 1)))
-    if not math.isfinite(max_load) or max_load < 0:
+    max_load = heavy_suite.load_limit(os.environ.get("GOLEMS_HEAVY_MAX_LOAD"))
+    if max_load is not heavy_suite.LINE_CHECK and (not math.isfinite(max_load) or max_load < 0):
         raise ValueError("invalid heavy-suite max load")
     floor = float(os.environ.get("GOLEMS_HEAVY_MIN_FREE_GB", "6"))
     if not math.isfinite(floor) or floor < 0:
         raise ValueError("invalid heavy-suite memory floor")
     deadline = time.monotonic() + heavy_suite.DEFAULT_MAX_WAIT_SECONDS
     print(f"private regression gate: QUEUED pid={os.getpid()} max_wait={heavy_suite.DEFAULT_MAX_WAIT_SECONDS}", flush=True)
-    with heavy_suite.acquire_slot(1, deadline, floor, max_load, executable="private-regression-gate",
-                                  strict_load=True, strict_slot=True) as (fd, index, record):
+    with heavy_suite.acquire_slot(1, deadline, floor, None if in_line else max_load, executable="private-regression-gate",
+                                  strict_load=True, strict_slot=True, in_line=in_line) as (fd, index, record):
         print(f"private regression gate: SUITE START pid={os.getpid()} slot={index}", flush=True)
         try:
             yield
@@ -314,7 +323,7 @@ def slot():
             print(f"private regression gate: SUITE DONE pid={os.getpid()} slot={index}", flush=True)
 
 
-def execute_suite(paths, out, tree, name, expected=None, timeout=900):
+def execute_suite(paths, out, tree, name, expected=None, timeout=PUBLIC_SECONDS):
     # Every documented fixture source-root alias names the validated candidate,
     # overriding inherited values; otherwise a GUARD_ROOT fixture outside the
     # candidate falls back to its own checkout (the live install layout).
@@ -397,7 +406,7 @@ def run(repo, sha, required=False):
                 if not adapter.is_file() or adapter.is_symlink() or not adapter.resolve().is_relative_to(tree):
                     raise ValueError("selected candidate adapter missing")
                 execute_suite([r["path"] for r in manifest["fixtures"]], out, tree,
-                              "private", manifest["expectedCases"], timeout=300)
+                              "private", manifest["expectedCases"], timeout=PRIVATE_SECONDS)
                 verify_files(manifest["fixtures"] + manifest["dependencies"],
                              repo / "docs.local/private-guard-suites")
             if suites:
@@ -442,6 +451,9 @@ def main():
     try:
         run(args.repo.resolve(), args.sha, args.require_private)
         return 0
+    except heavy_suite.WaitExpired as error:  # local-run.sh reads this line: a wait is not a failed suite.
+        print(f"private regression gate: WAIT EXPIRED: {error}", file=sys.stderr)
+        return 75
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError,
             subprocess.SubprocessError) as error:
         print(f"private regression gate: REFUSED: {error}", file=sys.stderr)

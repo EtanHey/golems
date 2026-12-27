@@ -105,7 +105,7 @@ if (name === 'bash') {
     console.log('codex wiring=ok enabled=true registered=true source=true trust=' + (e.HOOK_TRUST || 'ok'));
     process.exit(1);
   }
-  if (a[0].endsWith('install-hooks.sh')) process.exit(0);
+  if (a[0].endsWith('install-hooks.sh')) process.exit(Number(e.INSTALL_EXIT || 0));
   if (a[0].endsWith('live-rows.sh')) { if (e.STICKY_AFTER) require('fs').writeFileSync(e.CALL_LOG + '.posted', ''); process.exit(Number(e.LIVE_ROWS_EXIT || 0)); }
   process.exit(8);
 }
@@ -162,6 +162,17 @@ test('post-merge wrapper changes nothing on the machine without a valid lease', 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('an install that never got a heavy slot ends the receipt with 75, before any row; a refused one stays 1', () => {
+  const { dir, run } = sandbox('post-merge-waited-');
+  try {
+    const waited = run({ INSTALL_EXIT: '75' });
+    expect(waited.status).toBe(75); expect(waited.stderr).toContain('hooks NOT INSTALLED and no live receipt posted');
+    const refused = run({ INSTALL_EXIT: '1' });
+    expect(refused.status).toBe(1); expect(refused.stderr).toContain('bash failed (exit 1)');
+    for (const r of [waited, refused]) { expect(r.calls).not.toContain('--status'); expect(r.calls).not.toContain('live-rows.sh'); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('post-merge wrapper reports a failed live-rows run: receipt URL, freshness, prune, exit non-zero', () => {
   const { dir, run } = sandbox('post-merge-rowsfail-');
   try {
@@ -193,6 +204,18 @@ test('post-merge wrapper reports a failed live-rows run: receipt URL, freshness,
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+
+test('trust retry preserves the batch, lease directory and quoted reasons', () => {
+  // Exercise the actual formatter and message without running installation or sync.
+  const source = readFileSync(resolve('scripts/ratchet/post-merge-live.mjs'), 'utf8');
+  const formatter = source.slice(source.indexOf('function shellQuote'), source.indexOf('// The parity row'));
+  const message = source.split('\n').find(line => line.includes('Then re-run:'));
+  const options = { '--merged-pr': '42', '--batch': 'demo', '--lease-pr': '7', '--lease-repo': '/fixture/lease dir',
+    '--release-wait-min': '12', '--no-sync-m1': "don't sync", '--close-short': 'closed early' };
+  const lines = [];
+  Function('options', 'console', formatter + message)(options, { log: line => lines.push(line) });
+  expect(lines).toEqual([String.raw`Then re-run: scripts/ratchet/post-merge-live.sh --merged-pr 42 --batch demo --lease-pr 7 --lease-repo '/fixture/lease dir' --release-wait-min 12 --no-sync-m1 'don'\''t sync' --close-short 'closed early'`]);
+});
 
 test('post-merge wrapper blocks missing Codex trust after the lease and before receipts', () => {
   const { dir, run } = sandbox('post-merge-trust-');

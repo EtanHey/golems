@@ -87,6 +87,19 @@ class ReviewHead(unittest.TestCase):
         if error:
             self.assertIn(preflight_error or error, out.getvalue())
 
+    def test_merge_count(self):
+        trace = self.repo / 'trace.jsonl'
+        self.env['GIT_TRACE2_EVENT'] = str(trace)
+        approval = self.verdict()
+        for count in (1, 2):
+            trace.write_text('')
+            self.check(approval, error='diff changed' if count == 2 else None)
+            events = map(json.loads, trace.read_text().splitlines())
+            merges = [e for e in events if e['event'] == 'start' and e['argv'][1:2] == ['merge-tree']]
+            self.assertEqual(len(merges), count)
+            if count == 1:
+                self.head = self.commit('another')
+
     def test_tests_only(self):
         approval = self.verdict()
         self.head = self.commit('tests')
