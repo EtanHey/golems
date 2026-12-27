@@ -324,7 +324,6 @@ function installFirecrawlServices(source, home, node, tailnetName) {
 }
 
 function switchServices(layout) {
-  switchJob(layout, layout.jobs[2]);
   const replacements = layout.jobs.filter(job => job.readiness).map(job => switchJob(layout, job));
   // The API may have stopped while the front was starting.
   const [api] = layout.jobs;
@@ -334,6 +333,8 @@ function switchServices(layout) {
   for (const replacement of replacements) {
     if (replacement) pruneVersions(layout.root, replacement);
   }
+  try { switchJob(layout, layout.jobs[2]); }
+  catch (error) { console.error(`firecrawl-watch drift: ${error.message}`); }
 }
 
 function removePackage(directory) {

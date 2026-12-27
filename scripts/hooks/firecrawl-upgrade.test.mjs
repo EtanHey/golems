@@ -47,6 +47,11 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     }
     if (file === layout.local) return { status: 0, stdout: 'firecrawl-local 0.1.0' };
     if (file === 'launchctl') {
+      if (fixture.watchFailure && args.at(-1).includes('firecrawl-watch')) {
+        if (args[0] === 'print') return { status: 1, stderr: 'Could not find service' };
+        events.push(args[0]);
+        return { status: 1, stderr: 'watch unavailable' };
+      }
       fixture.timeout = options.timeout;
       const timedOut = { status: null, error: Object.assign(Error('timed out'), { code: 'ETIMEDOUT' }) };
       if (now >= leaving) { loaded = null; leaving = undefined; }
@@ -94,6 +99,14 @@ test('final readiness retries a busy listener within one shared deadline', t => 
   f.ready = () => false;
   assert.equal(firecrawlDown(dirname(dirname(f.layout.root))), true);
   assert.ok(Date.now() - start >= 12000 && Date.now() - start <= 15000);
+});
+
+test('watch bootstrap failure comes after service startup and leaves migration enabled', t => {
+  const f = upgrade(t);
+  f.watchFailure = true;
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.events, ['stop', 'new', 'bootstrap']);
+  assert.match(f.errors[0], /firecrawl-watch drift: .*watch unavailable/);
 });
 
 test('front waits for departure before loading the replacement', t => {
