@@ -11,6 +11,25 @@ const ip = (...parts) => parts.join('.');
 const dated = ip(2026, 9, 21, 13);
 const pin = `trove-classifiers==${dated}`;
 const requirements = 'requirements.txt';
+// In two parts: the check that is installed today refuses these lines as they stand.
+const call = 'exampleMeaning' + 'Change(';
+test('projected before a validation call', () => checkCase('source.ts', 'projected, validationReason: ' + call, null));
+test('projecting before a validation call', () => checkCase('source.ts', 'projecting, validationReason: ' + call, null));
+test('projection before a validation call', () => checkCase('source.ts', 'projection, validationReason: ' + call, null));
+test('projections before a validation call', () => checkCase('source.ts', 'projections, validationReason: ' + call, null));
+test('projector before a validation call', () => checkCase('source.ts', 'Projector, validationReason: ' + call, null));
+const ref = 'abcdefghij' + '0123456789';
+test('project colon', () => checkCase('config.txt', 'project: ' + ref, 'real-identifiers'));
+test('project underscore id', () => checkCase('config.txt', 'project_id=' + ref, 'real-identifiers'));
+test('project hyphen ref', () => checkCase('config.txt', 'project-ref = ' + ref, 'real-identifiers'));
+test('project ref key', () => checkCase('config.txt', 'projectRef: ' + ref, 'real-identifiers'));
+test('project url key', () => checkCase('config.txt', 'projectUrl: ' + ref, 'real-identifiers'));
+test('project id key', () => checkCase('config.txt', 'projectId: ' + ref, 'real-identifiers'));
+test('projects key', () => checkCase('config.txt', 'projects: ' + ref, 'real-identifiers'));
+test('hosted database ref', () => checkCase('config.txt', 'supabase database ' + ref, 'real-identifiers'));
+test('projected beside a real key', () => checkCase('config.txt', 'projected, projectId: ' + ref, 'real-identifiers'));
+test('projected after a real key', () => checkCase('config.txt', 'project: ' + ref + ', projected', 'real-identifiers'));
+test('projected inside a longer key', () => checkCase('config.txt', 'projectedId: ' + ref, 'real-identifiers'));
 test('dated package pin with SHA256 hash', () => {
   checkCase(requirements, `${pin} --hash=sha256:${'aF09'.repeat(16)}`, null);
 });

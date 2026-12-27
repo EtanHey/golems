@@ -22,7 +22,10 @@ symlink_rule: 'tracked-symlinks-must-resolve-inside-repository'
 forbidden_classes:
   real-identifiers:
     patterns:
-      - '((project[ _-]?(id|ref)?|supabase[ _-]?project)[^[:cntrl:]]{0,40}[:=][^[:alnum:][:cntrl:]]{0,8}[a-z0-9]{20}([^a-z0-9=]|$)|supabase[^[:cntrl:]]{0,40}[^a-z0-9][a-z0-9]{20}([^a-z0-9=]|$)|[a-z0-9]{20}[.]supabase[.]co|postgres[.:][a-z0-9]{20}([^a-z0-9]|$)|supabase[.]com/dashboard/project/[a-z0-9]{20})'
+      # POSIX ERE has no lookahead. Match a delimiter, a known key, or
+      # a suffix that diverges from ed, ing, ion(s) or or. Count consumed
+      # characters against the 40-character gap. Keep longer keys intact.
+      - '((project(e|i|in|io|o)?[:=]|(project([ _-]?(id|ref)|[ _-])|supabase[ _-]?project)[^[:cntrl:]]{0,40}[:=]|project([^eio[:cntrl:]][^[:cntrl:]]{0,39}|(e[^d[:cntrl:]]|i[^no[:cntrl:]]|o[^r[:cntrl:]])[^[:cntrl:]]{0,38}|(in[^g[:cntrl:]]|io[^n[:cntrl:]])[^[:cntrl:]]{0,37}|(ed|or)[[:alnum:]_][^[:cntrl:]]{0,37}|(ing[[:alnum:]_]|ion[a-rt-z0-9_])[^[:cntrl:]]{0,36}|ions[[:alnum:]_][^[:cntrl:]]{0,35})[:=])[^[:alnum:][:cntrl:]]{0,8}[a-z0-9]{20}([^a-z0-9=]|$)|supabase[^[:cntrl:]]{0,40}[^a-z0-9][a-z0-9]{20}([^a-z0-9=]|$)|[a-z0-9]{20}[.]supabase[.]co|postgres[.:][a-z0-9]{20}([^a-z0-9]|$)|supabase[.]com/dashboard/project/[a-z0-9]{20})'
       - 'https://(docs[.]google[.]com/(document/d|spreadsheets/d|presentation/d|forms/d|drawings/d)|drive[.]google[.]com/(file/d|drive/folders))/[[:alnum:]_-]{20,}'
       - 'https://drive[.]google[.]com/open[?]id=[[:alnum:]_-]{20,}'
       - '[a-z0-9-]+[.][a-z0-9-]+[.]ts[.]net'
