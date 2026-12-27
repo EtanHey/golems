@@ -277,12 +277,12 @@ def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(mode, h
     ledger = home / "ledger.jsonl"
     for guard, g in sorted(GUARDS.items()):
         off = run_hook(guard, home, g["deny"](home), environment(home, GOLEMS_GUARD_LEDGER_OFF="1"))
-        started = time.monotonic()
         # subprocess.run returns only once the hook has exited AND its pipes have closed.
         got = run_hook(guard, home, g["deny"](home), environment(home, **{g["env"]: str(ledger)}),
                        hook=tree / g["hook"].relative_to(ROOT), launcher=tree / "scripts/hooks/fail-open.py")
-        assert got == off and time.monotonic() - started < 2.0, (guard, got)
-    # Each launcher run left a child that reached the hang.
+        assert got == off, (guard, got)
+    # All three recorders must still be alive after the answers. Joining even
+    # one would wait for its 5s alarm and leave a dead child here.
     end = time.monotonic() + 3
     while len(pids(home)) < 3 and time.monotonic() < end:
         time.sleep(0.02)
