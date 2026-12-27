@@ -138,7 +138,7 @@ def skips_verification(sub, args, *, api):
         if token in values:
             skip_next = True
             continue
-        if token == "--no-verify":
+        if token.startswith("--no-ve") and "--no-verify".startswith(token):
             return True
         if token.startswith("-") and not token.startswith("--"):
             for index, flag in enumerate(token[1:], 2):

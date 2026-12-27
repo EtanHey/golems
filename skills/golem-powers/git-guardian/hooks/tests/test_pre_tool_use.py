@@ -144,7 +144,20 @@ def test_git_verification_required(tmp_path, operation, options):
     assert result.returncode == 2, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("operation", ("push", "commit"))
+@pytest.mark.parametrize("length", range(7, len("--no-verify")))
+def test_git_verification_prefix(tmp_path, operation, length):
+    option = "--no-verify"[:length]
+    result = _run(_fake_home(tmp_path), f"git {operation} {option}", cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("command,expected", (
+    ("git commit -m '--no-ve'", 0),
+    ("git push -o --no-ve", 0),
+    ("git commit -- --no-ve", 0),
+    ("git commit --no-v", 0),
+    ("git push --no-verbose", 0),
     ("git push -n origin main", 0),
     ("git commit --dry-run", 0),
     ("git commit -m '--no-verify'", 0),
