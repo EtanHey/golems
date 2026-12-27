@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .masks import _brace_ends
 from .substitutions import _backtick_substitution, _dollar_substitution
 from .quotes import ansi_c_quote, ansi_c_opens_at
 
@@ -103,16 +104,11 @@ def structural_source(source):
 
 def has_unclosed_function_definition(source):
     structural = structural_source(source)
+    ends = None
     for match in function_open_re.finditer(structural):
-        depth = 1
-        for char in structural[match.end("brace"):]:
-            if char == "{":
-                depth += 1
-            elif char == "}":
-                depth -= 1
-                if depth == 0:
-                    break
-        if depth:
+        if ends is None:
+            ends = _brace_ends(structural)
+        if match.start("brace") not in ends:
             return True
     return function_pending_re.search(structural) is not None
 
