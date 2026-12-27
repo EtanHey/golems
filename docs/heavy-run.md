@@ -11,7 +11,9 @@ until `--max-wait` expires on M1.
 A golems push, the Mac ratchet table (`local-run.sh`), the live receipt
 (`post-merge-live.sh`, `live-rows.sh`) and `prepush-touched.sh` take one slot of
 this line by themselves, for their whole run, and honour the pause below. The
-limits only warn there: such a job is never stopped by the line. Start them plainly. Inside a `heavy-run` job they use its slot.
+limits only warn there: such a job is never stopped by the line. Start them
+plainly. Inside a `heavy-run` job they use its slot, and that job's limits hold.
+Exit 75 means that a job never got a slot: a command's own 75 is reported as 1.
 See [Inside the line](../scripts/hooks/heavy-suite.md#inside-the-line---in-line).
 
 Run cheap checks such as the publication check and lint before joining the queue.
