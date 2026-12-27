@@ -28,6 +28,45 @@ write_model_roles_fixture() {
 JSON
 }
 
+run_scan_helper_check() {
+    run env -i PATH="$PATH" HOME="$TMPDIR_" CODEX_HOME="$CODEX_HOME" \
+        RALPH_REGISTRY_FILE="$REGISTRY_FILE" GOLEMS_MODEL_ROLES_ROOT="$TMPDIR_/roles" zsh -f -c '
+        source "$1" || exit 1
+        if [[ -n "$2" ]]; then unfunction "$2" || exit 1; fi
+        shift 2
+        function _ralph_setup_mcps() { return 0; }
+        function _ralph_setup_secrets() { return 0; }
+        function _ralph_build_mcp_config() { print -r -- "{\"mcpServers\":{}}"; }
+        function _golem_setup_env() { return 0; }
+        function _golem_setup_title() { return 0; }
+        function _golem_reset_title() { return 0; }
+        function codex() { print -r -- STAND_IN_STARTED; }
+        testrepoCodex -E high "$@"
+    ' _ "$@"
+}
+
+check_scan_helpers() {
+    local old="$TMPDIR_/golem-dispatch.zsh" missing
+    write_model_roles_fixture "$TMPDIR_/roles"
+    ln -s "$SOURCE_MODULES" "$TMPDIR_/dispatch"
+    # Use the pre-split module list with today's installed modules.
+    sed 's/ codex-scan codex / codex /' "$SOURCE_DISPATCHER" > "$old"
+    for missing in '' _golem_codex_scan_conflict _golem_codex_config_key_is_scan_sandbox \
+                   _golem_codex_scan_computer_use_overrides; do
+        if [ -z "$missing" ]; then
+            run_scan_helper_check "$old" '' --scan
+        else
+            run_scan_helper_check "$SOURCE_DISPATCHER" "$missing" --scan
+        fi
+        refute_contains STAND_IN_STARTED "$output" || return 1
+        [ "$status" -eq 2 ]
+        [ "$output" = "repoGolem: --scan is missing codex-scan.zsh helpers. Reload the shell or run the install again." ]
+    done
+    run_scan_helper_check "$old" ''
+    [ "$status" -eq 0 ]
+    [[ "$output" == *STAND_IN_STARTED* ]]
+}
+
 # run_codex_scan_launch <launch> [roles-root] [caller cap file]
 run_codex_scan_launch() {
     local launch="$1" roles_root="${2-$TMPDIR_/roles}" caller_cap="${3:-}" marker

@@ -60,7 +60,7 @@ function measureSizes(rows, index, cwd, env, log, results) {
     if (ok) results[id] = { value, detail: undefined };
     log(`ratchet row ${id}: exit ${ok ? 0 : 1} (size batch)`, {
       status: ok ? 0 : 1, stdout: ok ? value + "\n" : "", stderr: ok ? "" : `ratchet measure-code: ${value}\n`,
-    });
+    }, id);
   });
   return values.length;
 }
@@ -121,7 +121,7 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
       const probe = runCommand({ ...row, command: subset + " --collect-only" }, cwd, () => {}, env);
       const ids = String(probe.run.stdout).split("\n").filter(line => line.includes("test_data_writes.py::"));
       if (probe.run.status === 0 && ids.length && ids.every(id => passedWrites.has("PASSED " + id))) {
-        log(`ratchet row ${row.id}: ${ids.length} cases passed in secret-read-literal-data`, probe.run);
+        log(`ratchet row ${row.id}: ${ids.length} cases passed in secret-read-literal-data`, probe.run, row.id);
         results[row.id] = { value: true, detail: "exit 0" };
         continue;
       }
@@ -223,7 +223,7 @@ export async function main(argv) {
 
 if (!isMainThread && workerData?.ratchetPartner) {
   const lines = [];
-  const { results } = runRows({ ...workerData.ratchetPartner, log: (line, { stdout, stderr }) => lines.push([line, { stdout, stderr }]) });
+  const { results } = runRows({ ...workerData.ratchetPartner, log: (line, { stdout, stderr }, id) => lines.push([line, { stdout, stderr }, id]) });
   parentPort.postMessage({ lines, values: results });
 } else if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   process.exitCode = await main(process.argv.slice(2));
