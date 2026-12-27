@@ -156,6 +156,9 @@ jobs:
 
       - run: bun install --frozen-lockfile --ignore-scripts
 
+      - name: Compile guard hooks
+        run: '"$PYTHON_BIN" -I scripts/ci/compile-guard-hooks.py'
+
       - run: node --test scripts/tests/ratchet-jobs.test.mjs
 
       - name: Measure this head
@@ -251,6 +254,8 @@ jobs:
           git show "$BASE_SHA:scripts/ratchet/rows.json" > "$RUNNER_TEMP/base-rows.json"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           (cd "$RUNNER_TEMP/base" && bun install --frozen-lockfile --ignore-scripts)
+          # The base may predate this helper. Compile only the tree measured below.
+          (cd "$RUNNER_TEMP/base" && "$PYTHON_BIN" -I "$GITHUB_WORKSPACE/scripts/ci/compile-guard-hooks.py")
           node "$RUNNER_TEMP/base/scripts/ratchet/run-rows.mjs" --rows "$RUNNER_TEMP/base-rows.json" --runner ci \
             --head "$BASE_SHA" --cwd "$RUNNER_TEMP/base" --out "$RUNNER_TEMP/baseline.json"
 
