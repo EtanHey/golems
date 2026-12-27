@@ -83,8 +83,6 @@ The `gemini.gather.text` and `gemini.gather.visual` roles in `standards/model-ro
 
 Superseded by § Antigravity (Neon/Gemini) (owner ruling 2026-12-01): Antigravity now has six uses only, and gathering is not one of them. The quotes above are dated history.
 
-Historical, superseded on 2026-12-01: easy gathers once went to Antigravity Flash-high, other gathers to Antigravity first when Gemini Argon was out, with Codex Luna/Terra or Claude Haiku as the fallback. No Gemini model gathers, recons or verifies now, and a `gemini.gather.*` role is not a gather route (§ Antigravity (Neon/Gemini)). A gatherer never implements, reviews or decides.
-
 ### Execution capability
 
 A task that must RUN COMMANDS (shell, ffmpeg/media conversion, builds, tests, installs, or file writes) never goes to a read-only gatherer profile (agy `gatherer`, no shell). The brief names the execution profile and required tool access.
@@ -303,13 +301,11 @@ Decision rules:
 
 **Evidence (skill-creator eval, 2026-09-25; visible cmux workers, mechanical answer keys, lead-scored):** 40 bounded text-gather tasks: Flash-Low 40/40 and Opus 5.5 40/40, 0 fabricated claims each; higher Gemini effort on text gave the same accuracy 2.8–4.7× slower. 20 mixed tasks (8 image reads, 4 video): Opus 20/20, Pro-High 20/20 (2:35), Flash-High 20/20 (6:17), Flash-Low 19/20 (missed counting distinct screens across a video). An open-ended Pro research draft had a dead citation, a stale "recent" item, and missed the key release. Limits: screening sample (n=60) on one Mac; not evidence for judgment, design, review, or code. 2026-09-25 ruling: Low tiers are not used for gathering. On a real narrated QA review Flash-Low found 15–16/22 vs Flash-High 21/22, with an invented quote.
 
-Visual re-bench 2026-09-30 (22 visual items incl. 10 harder: near-dup screens, one-frame flash, 10 px OCR, contact-sheet diffs; n=2, headers verified): Flash-High 44/44, 0 fabrications, ~11 min per batch; Pro-High 43/44, ~3 min, fabricated its self-reported timing in 2/2 runs → visual tier = Flash-High.
-
 ### Evidence: deletion reachability
 
 **Evidence for rule 2 (cmuxlayer CX-3 real recon slices; one repo, 28 tools, scored against a truth table from fresh `rg`):** callers=0 for 28 tools about to be deleted: Opus surfaced 3/3 deletion hazards; Flash-High and Haiku 0/3 (Flash-Low, a lower tier, was not run on this slice), and Flash-High called all 28 safe, which would have broken a by-name engine accessor used by 23 test files; Pro made 59 false positives. Tool→test-file map errors: Opus 1, Flash-High 16, Pro 21, Haiku 23. Docs/link audit: Opus, Flash-High and Flash-Low 0 errors (82 s, 87 s, ≈270 s); Pro 47 false positives from a gitignored build directory; Haiku 20 errors (16 misses, 4 substring-match false positives). The eval above passed callers=0 because its tasks were literal greps against a known answer key; deciding a deletion needs reachability reasoning (by-name lookups, policy tables, agent-facing text).
 
-**Neon bench for rule 2 (skill-creator, 2026-11-24, after the owner's ruling).** Gemini 4 Neon (agy, its Medium tier) against same-day Opus 5.5, in sandbox clones with nothing deleted, each answer scored by two independent graders. *Deletion-hazard recon* on the 2026-09-29 cleanup-routing cases (the cmuxlayer slice above, plus a golems scripts slice), original answer key, 3 reps per arm: Neon caught 15/15 hazards under both graders; Opus caught 15/15 under one grader and 14/15 under the other. Fisher p = 1.0, so read it as parity, not superiority. On the cmuxlayer slice, where Flash-High caught 0/3, Neon caught 9/9 across its 3 reps, including the by-name `_engine` test hook. It repeated one false positive in every rep: it counted a call inside a handler that is itself being deleted as a live caller. *Seeded-defect review* (4 PRs, 10 seeded defects, 2 reps): Neon found 14/20, Opus 13/20 (Opus on 2026-09-29: 13/20), Fisher p = 1.0. False positives were 0 for Neon under both graders and 6 and 2 for Opus. The samples are small (3 and 2 reps per arm), so this supports parity on these cases only. Since the owner ruling of 2026-12-01 this bench is history: Neon reviews and decides nothing (§ Antigravity (Neon/Gemini)).
+**Bench history** (Neon on deletions, visual gatherers, the old Antigravity gathers) routes nothing: [verification-and-incidents](references/verification-and-incidents.md#bench-history).
 
 ## Cheap sub-agents
 
