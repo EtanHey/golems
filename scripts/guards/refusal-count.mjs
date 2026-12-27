@@ -33,8 +33,8 @@ const TOOLS = new Set(["shell", "write", "read", "mcp", "other"]);
 // and the older guards' deny() calls; an id outside the list counts as "other".
 export const LEDGERS = [
   { guard: "git-guardian", file: "git-guardian-ledger.jsonl", env: "GIT_GUARDIAN_LEDGER", schema: 1,
-    rules: ["gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.unchecked-write-target",
-      "gg.worktree-remove-force", "gg.symbolic-ref", "gg.protected-root-move", "gg.local-branch-delete",
+    rules: ["gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.git-read-timeout",
+      "gg.unchecked-write-target", "gg.worktree-remove-force", "gg.symbolic-ref", "gg.protected-root-move", "gg.local-branch-delete",
       "gg.force-push", "gg.reset-hard", "gg.remote-branch-delete", "gg.clean", "gg.branch-delete",
       "gg.discard-changes", "gg.delete-files", "gg.sql-destructive", "gg.service-stop", "gg.secret-file-write",
       "gg.kill", "gg.destructive"] },

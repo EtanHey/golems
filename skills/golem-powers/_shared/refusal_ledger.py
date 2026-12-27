@@ -38,7 +38,7 @@ LEDGERS = {
 
 RULES = {
     "git-guardian": frozenset({
-        "gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable",
+        "gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.git-read-timeout",
         "gg.unchecked-write-target", "gg.worktree-remove-force", "gg.symbolic-ref",
         "gg.protected-root-move", "gg.local-branch-delete", "gg.force-push", "gg.reset-hard",
         "gg.remote-branch-delete", "gg.clean", "gg.branch-delete", "gg.discard-changes",
