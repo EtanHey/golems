@@ -258,7 +258,10 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     next_notice = 0
     fd = index = record = None
-    previous_owner = None
+    previous_owner = line = None
+    if max_load is LINE_CHECK:
+        import heavy_lane
+        line = heavy_lane.LaneSlot("heavy-suite", [], notice)
     with ExitStack() as lease:
         if plan:
             plan.holders = lambda: [slot_budget(base, i) for i in range(slot_count())]
@@ -295,8 +298,12 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                 with queue.locked(deadline=deadline) as locked:
                     if locked:
                         blocker = queue.blocking_ticket()
+                        # A pause may have begun while this waited for memory. Asked before a slot is tried, so none is held.
+                        paused = line.quiet_reason() if line else None
                         if blocker is not None and not in_line:
                             summary = str(blocker)
+                        elif paused:
+                            summary = paused
                         else:
                             fd, index, holders = try_slot(base, lease)
                             summary = "; ".join(holders)

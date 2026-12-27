@@ -989,6 +989,19 @@ def test_a_lock_let_go_after_the_deadline_starts_nothing(line):
     assert status == 75 and "WAIT EXPIRED: suite lock wait timed out" in out, out
 
 
+def test_a_pause_set_during_the_memory_wait_holds_a_suite_back(line):
+    # The second look at the memory comes after the check of the line, which saw no pause.
+    pause = [sys.executable, "-B", str(HOOKS / "heavy-run"), "--quiet-until", "15", "--why", "timing run", "--lane", "bench"]
+    command = patched(line, "looks, wait = [], g['wait_for_memory']\n"
+                            "def waited(*args):\n"
+                            "    wait(*args); looks.append(1)\n"
+                            f"    if len(looks) == 2: subprocess.run({pause!r}, check=True)\n"
+                            "g['wait_for_memory'] = waited")
+    status, out = line.run([*command, "--", "touch", "a.ran"], GOLEMS_HEAVY_MAX_WAIT_SECONDS="8")
+    assert not (line.home / "a.ran").exists() and "for bench: timing run" in out, out
+    assert status == 75 and "WAIT EXPIRED: " in out, out
+
+
 @pytest.mark.parametrize("caller", ["suite", "gate"])
 def test_a_suite_lock_alone_starts_by_the_check_of_the_line(line, caller):
     command = [*HEAVY, "--", "touch", "a.ran"] if caller == "suite" else [sys.executable, "gate_child.py", "a", ""]
