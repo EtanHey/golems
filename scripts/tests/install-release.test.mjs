@@ -855,6 +855,17 @@ function outageFixture() {
     import os from 'node:os';
     import { syncBuiltinESMExports } from 'node:module';
     const spawn = child.spawnSync;
+    if (process.argv[1]?.endsWith('/install-hooks.mjs') || process.argv[1]?.endsWith('/firecrawl-services.mjs')) {
+      const wait = Atomics.wait;
+      let offset = 0;
+      const now = Date.now;
+      Date.now = () => now() + offset;
+      Atomics.wait = (...args) => {
+        if (args[3] !== 2000) return wait(...args);
+        offset += 2000;
+        return 'timed-out';
+      };
+    }
     if (process.env.STALE_MARKER && process.argv[1]?.endsWith('/install-hooks.mjs')) {
       const { writeFileSync } = await import('node:fs');
       writeFileSync(process.env.STALE_MARKER, '');

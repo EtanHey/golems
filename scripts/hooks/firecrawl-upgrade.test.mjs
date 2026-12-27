@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { firecrawlLayout, prepareFirecrawlConfig } from './firecrawl-services.mjs';
+import { firecrawlDown, firecrawlLayout, prepareFirecrawlConfig } from './firecrawl-services.mjs';
 
 function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {}) {
   const scratch = fileURLToPath(new URL('../../docs.local/firecrawl-upgrade/', import.meta.url));
@@ -82,6 +82,16 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     { home, node, tailscaleCommand: () => ({ status: 1 }) });
   return fixture;
 }
+
+test('final readiness retries a busy listener within one shared deadline', t => {
+  const f = upgrade(t);
+  f.ready = (_, now) => now >= 12000;
+  assert.equal(firecrawlDown(dirname(dirname(f.layout.root))), false);
+  const start = Date.now();
+  f.ready = () => false;
+  assert.equal(firecrawlDown(dirname(dirname(f.layout.root))), true);
+  assert.ok(Date.now() - start >= 12000 && Date.now() - start <= 15000);
+});
 
 test('front waits for departure before loading the replacement', t => {
   const f = upgrade(t);

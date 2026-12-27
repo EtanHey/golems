@@ -224,11 +224,12 @@ function ready(url) {
 
 // Check both local listeners after hook publication, independent of Serve or config drift.
 export function firecrawlDown(home) {
-  try {
-    if (!actualHome(home)) return false;
-    return [API_URL + '/health', MCP_URL + '/ready'].some(url => !ready(url));
-  } catch {
-    return true;
+  if (!actualHome(home)) return false;
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    if (ready(API_URL + '/health') && ready(MCP_URL + '/ready')) return false;
+    if (Date.now() + 2000 >= deadline) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
   }
 }
 
