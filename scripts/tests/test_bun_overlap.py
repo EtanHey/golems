@@ -1,4 +1,4 @@
-"""Run the actual workflow block with a recording Bun and two rendezvous files."""
+"""Run the two longest workflow units with a recording Bun and two rendezvous files."""
 import fcntl
 import json
 import os
@@ -10,13 +10,15 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/golem-powers-skill-tests.yml"
-HOOKS = "./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs"
+HOOKS = "./scripts/tests/install-hooks.test.mjs"
+REST = "./scripts/tests/release-hooks.test.mjs"
 
 BUN = """#!/bin/bash
 set -eu
 case "$*" in
   "test $HOOKS") side=hooks ;;
-  *) side=rest ;;
+  "test $REST") side=rest ;;
+  *) exit 98 ;;
 esac
 echo "$*" >> "$side.calls"
 echo "$HOME|$TMPDIR" >> "$side.paths"
@@ -32,8 +34,16 @@ def bun_step(tmp_path):
 
     steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["script-tests"]["steps"]
     run, = [s["run"] for s in steps if s.get("name") == "bun suites"]
-    if not shutil.which("timeout") and shutil.which("gtimeout"):
-        (tmp_path / "timeout").symlink_to(shutil.which("gtimeout"))
+    _, runner, manifest = run.split()
+    data = json.loads((ROOT / manifest).read_text())
+    assert data["ownHome"] is True and data["timeoutSeconds"] == 900
+    data["units"] = sorted(data["units"], key=lambda u: -u["seconds"])[:2]
+    for path in (runner, manifest, HOOKS, REST):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / runner, tmp_path / runner)
+    for path in (HOOKS, REST):
+        (tmp_path / path).touch()
+    (tmp_path / manifest).write_text(json.dumps(data))
     bun = tmp_path / "bun"
     bun.write_text(BUN)
     bun.chmod(0o755)
@@ -43,10 +53,6 @@ def bun_step(tmp_path):
 @pytest.mark.parametrize("failure", ["none", "hooks", "rest", "both"])
 def test_bun_overlap(tmp_path, failure, bun_step):
     run = bun_step
-    assert f"bun test {HOOKS}\n" in run
-    # An extra path on the existing list must follow the same route.
-    extra = "./scripts/tests/new.test.ts"
-    run = run.replace("bun test ./scripts/tests/pr-sentinel", f"bun test {extra} ./scripts/tests/pr-sentinel")
     for side, peer in (("hooks", "rest"), ("rest", "hooks")):
         (tmp_path / f"{side}.sh").write_text(f"""
 echo {side}-begin
@@ -59,26 +65,20 @@ echo {side}-end >&2
 if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
 """)
     result = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, text=True, capture_output=True,
-                            env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path),
+                            env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path), "REST": REST,
                                  "HOOKS": HOOKS, "FAILURE": failure}, timeout=60)
     assert result.returncode == int(failure != "none"), result
     paths = []
     for side in ("hooks", "rest"):
-        rc = 17 if failure in (side, "both") else 0
-        assert f"{side} exited {rc}\n{side}-begin\n{side}-end\n" in result.stdout
+        unit = "install-hooks" if side == "hooks" else "release-hooks"
+        assert f"=== {unit} ===\n{side}-begin\n{side}-end\n" in result.stdout
+        assert (f"FAIL {unit}: exit 17" in result.stderr) == (failure in (side, "both"))
         locations = set((tmp_path / f"{side}.paths").read_text().splitlines())
         pair, = locations
         paths.extend(pair.split("|"))
     assert len(set(paths)) == 4 and all(Path(p).is_dir() and tmp_path in Path(p).parents for p in paths)
-    if failure in ("rest", "both"):
-        return
-    inventory = json.loads((ROOT / "scripts/tests/fixtures/ci-split/command-inventory.json").read_text())
-    expected = [arg for cmd in inventory["rows"]["script-tests/bun"] for arg in cmd.split() if arg.startswith("./")]
     assert (tmp_path / "hooks.calls").read_text().splitlines() == ["test " + HOOKS]
-    calls = (tmp_path / "rest.calls").read_text().splitlines()
-    actual = HOOKS.split() + [arg for cmd in calls for arg in cmd.split() if arg.startswith("./")]
-    assert sorted(actual) == sorted(expected + [extra])
-    assert len(actual) == len(set(actual))
+    assert (tmp_path / "rest.calls").read_text().splitlines() == ["test " + REST]
 
 
 @pytest.mark.parametrize("hung,peer", [("hooks", "rest"), ("rest", "hooks")])
@@ -94,13 +94,19 @@ with open("child.lock", "w") as lock:
 """)
     (tmp_path / f"{hung}.sh").write_text("echo starting >&2\npython3 hang.py\n")
     (tmp_path / f"{peer}.sh").write_text(f"touch {peer}.started\necho finished\n")
+    manifest = tmp_path / bun_step.split()[-1]
+    data = json.loads(manifest.read_text())
+    data["timeoutSeconds"] = 12
+    manifest.write_text(json.dumps(data))
     result = subprocess.run(
-        ["bash", "-e", "-c", bun_step.replace("15m", "12s")], cwd=tmp_path,
-        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), "HOOKS": HOOKS},
+        ["bash", "-e", "-c", bun_step], cwd=tmp_path,
+        env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "TMPDIR": str(tmp_path), "REST": REST, "HOOKS": HOOKS},
         text=True, capture_output=True, timeout=60,
     )
     assert result.returncode == 1, result
-    assert f"{hung} exited 137\nstarting\nchild waiting\n" in result.stdout
-    assert f"{peer} exited 0\nfinished\n" in result.stdout
+    units = {"hooks": "install-hooks", "rest": "release-hooks"}
+    assert f"FAIL {units[hung]}: timed out after 12s" in result.stderr
+    assert f"=== {units[hung]} ===\nstarting\nchild waiting\n" in result.stdout
+    assert f"=== {units[peer]} ===\nfinished\n" in result.stdout
     with (tmp_path / "child.lock").open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

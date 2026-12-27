@@ -109,7 +109,7 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   assert.ok(validate(five, schema()).some(e => e.includes('use_only')), 'Neon without the throwaway proof is refused');
   const proof = config().roles['gemini.judgment'];
   assert.match(proof.never_for, /build \(the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over\)/);
-  assert.match(proof.use_for, /branch never pushed or opened as a PR; claude\.judgment or the Codex builder then builds the real thing/);
+  assert.match(proof.use_for, /branch never pushed or opened as a PR; claude\.build or the Codex builder then builds the real thing/);
   for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate lets only this use name a build command', 'still refuses an install command', 'reruns the measurement once',
     // Codex r1 on #1720: Neon is the only Gemini candidate for a proof, the normal builders stay eligible; invented
     // data only and no secret from any source.
@@ -203,6 +203,22 @@ test('resolver known, unknown, candidate and optional fields', () => {
   assert.match(rejected.stderr, /usage:.*model\|alias\|launcher_tier/);
   assert.equal(run('gemini.gather.visual', '--field', 'launcher_tier').stdout, 'flash-high\n');
   assert.equal(run('claude.judgment', '--field', 'missing').status, 2);
+});
+test('the Claude builder and the Claude reviewer are separate roles with their own options', () => {
+  // Owner ruling, 27 Dec 2026: Opus 5.6 at medium builds; Opus 5.5 reviews Codex-built work until a paired review test.
+  const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });
+  const build = run('claude.build', '--field', 'model');
+  assert.equal(build.status, 0, build.stderr);
+  assert.equal(build.stdout, 'claude-opus-5-6\n');
+  const { 'claude.build': builder, 'claude.judgment': judge } = config().roles;
+  // T3 refuses the builder when fastMode is passed, so its options are exactly the effort.
+  assert.deepEqual(builder.t3_delegate.options, { effort: 'medium' });
+  assert.deepEqual(judge.t3_delegate.options, { fastMode: false });
+  assert.match(builder.never_for, /review of Codex-built work, deletion or test-edit decisions/);
+  // The short name opus can mean another Opus, so the builder has no alias to resolve.
+  const alias = run('claude.build', '--field', 'alias');
+  assert.equal(alias.status, 2);
+  assert.equal(alias.stdout, '');
 });
 test('Claude mechanical checks and waits resolve their own role, apart from the cheap tier', () => {
   // Etan 2026-10-19 21:07, via orc: mechanical checks and waits go to the mechanical tier.
