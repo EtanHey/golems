@@ -31,13 +31,14 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
   if (!missing) put((api ? layout.local : layout.front).replace(current, old), 'original');
 
   const events = [], errors = [];
-  let now = 0, loaded = previous;
+  let now = 0, loaded = previous, leaving;
   t.mock.method(Date, 'now', () => now);
   t.mock.method(Atomics, 'wait', (_, index, value, ms) => { now += ms; });
   t.mock.method(console, 'error', message => errors.push(message));
   t.mock.method(os, 'userInfo', () => ({ homedir: home }));
   const ok = { status: 0, stdout: '' };
-  const fixture = { layout, old, previous, job, events, errors, put, ready: () => true };
+  const fixture = { layout, old, previous, job, events, errors, put, ready: () => true,
+    delay: 400, failures: [], attempts: 0, gone: false };
   t.mock.method(child, 'spawnSync', (file, args) => {
     if (file === node) {
       let status = 0;
@@ -46,13 +47,27 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     }
     if (file === layout.local) return { status: 0, stdout: 'firecrawl-local 0.1.0' };
     if (file === 'launchctl') {
+      if (now >= leaving) { loaded = null; leaving = undefined; }
       if (args[0] === 'print') {
         if (args[1].endsWith(job.label) && !loaded) return { status: 1, stderr: 'Could not find service' };
         return { status: 0, stdout: 'state = running' };
       }
       assert.ok(args.at(-1).endsWith(job.label) || args.at(-1) === job.path);
-      loaded = args[0] === 'bootstrap' ? readFileSync(job.path, 'utf8') : null;
-      events.push(loaded ? loaded === previous ? 'old' : 'new' : 'stop');
+      if (args[0] === 'bootout') {
+        if (!leaving) { leaving = now + fixture.delay; events.push('stop'); }
+        else return { status: 3, stderr: 'Boot-out failed: 3: No such process' };
+        if (fixture.gone) {
+          loaded = null;
+          leaving = undefined;
+          return { status: 3, stderr: 'Boot-out failed: 3: No such process' };
+        }
+        return ok;
+      }
+      fixture.attempts++;
+      const status = leaving ? 5 : fixture.failures.shift();
+      if (status) return { status, stderr: status === 5 ? 'Bootstrap failed: 5: Input/output error' : 'Permission denied' };
+      loaded = readFileSync(job.path, 'utf8');
+      events.push(loaded === previous ? 'old' : 'new');
       return ok;
     }
     if (file === '/usr/bin/curl') {
@@ -67,6 +82,53 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     { home, node, tailscaleCommand: () => ({ status: 1 }) });
   return fixture;
 }
+
+test('front waits for departure before loading the replacement', t => {
+  const f = upgrade(t);
+  assert.equal(f.install().firecrawl, true, f.errors.join('\n'));
+  assert.equal(f.attempts, 1);
+});
+
+test('front retries transient bootstrap errors after departure', t => {
+  const f = upgrade(t);
+  f.delay = 0;
+  f.failures.push(5, 5);
+  assert.equal(f.install().firecrawl, true);
+  assert.equal(f.attempts, 3);
+});
+
+test('front tolerates a concurrent departure', t => {
+  const f = upgrade(t);
+  f.gone = true;
+  assert.equal(f.install().firecrawl, true);
+});
+
+test('front stops at a bounded departure and a bounded bootstrap deadline', t => {
+  const f = upgrade(t);
+  f.delay = 10000;
+  f.install();
+  assert.match(f.errors[0], /still loaded/);
+  assert.equal(f.attempts, 0);
+  assert.equal(readFileSync(f.job.path, 'utf8'), f.previous);
+});
+
+test('front gives up on persistent error five and tries the installed plist once more', t => {
+  const f = upgrade(t);
+  f.failures = Array(100).fill(5);
+  f.install();
+  assert.match(f.errors[0], /could not restore.*final load/);
+  assert.ok(f.attempts > 3 && f.attempts < 100);
+});
+
+test('front makes one last load after two permanent errors without retrying either', t => {
+  const f = upgrade(t);
+  f.delay = 0;
+  f.failures.push(1, 1);
+  f.install();
+  assert.match(f.errors[0], /could not restore/);
+  assert.deepEqual(f.events, ['stop', 'old']);
+  assert.equal(f.attempts, 3);
+});
 
 test('front rejects Node below the locked minimum before stopping a job', t => {
   const lock = JSON.parse(readFileSync(new URL('./firecrawl-mcp/package-lock.json', import.meta.url)));

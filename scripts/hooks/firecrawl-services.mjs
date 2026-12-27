@@ -5,7 +5,7 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { launchctl, xml } from './fleet-jobs.mjs';
+import { launchctl, loadJob, unloadJob, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
 
 // Legacy releases and standalone hook fixtures can omit boundary tooling.
@@ -357,21 +357,27 @@ function switchJob(layout, job) {
   const oldEntry = old && old + entry.slice(current.length);
   const changed = old && old !== current && previous.includes('<string>' + xml(oldEntry) + '</string>');
 
-  if (loaded !== 'missing') launchctl(['bootout', service]);
+  if (loaded !== 'missing') unloadJob(launchctl, service);
   try {
     writeJob(job.path, job.text);
-    launchctl(['bootstrap', domain, job.path]);
+    loadJob(launchctl, domain, job.path);
     waitForJob(service, job);
   } catch (error) {
     if (!changed) throw error;
     const failure = `Firecrawl: ${prefix}${front ? FRONT_VERSION : LOCAL_VERSION} failed (${error.message})`;
     try {
       if (!existsSync(oldEntry)) throw new Error('previous executable missing');
-      if (loadedState(launchctl, service) !== 'missing') launchctl(['bootout', service]);
+      if (loadedState(launchctl, service) !== 'missing') unloadJob(launchctl, service);
       writeJob(job.path, previous);
-      launchctl(['bootstrap', domain, job.path]);
+      loadJob(launchctl, domain, job.path);
       waitForJob(service, job);
     } catch (rollback) {
+      // Keep both failures visible even if a final load of the installed plist works.
+      try {
+        if (loadedState(launchctl, service) === 'missing') launchctl(['bootstrap', domain, job.path]);
+      } catch (last) {
+        throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}; final load: ${last.message}`);
+      }
       throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}`);
     }
     throw new Error(`${failure}; restored ${prefix}${version}`);
