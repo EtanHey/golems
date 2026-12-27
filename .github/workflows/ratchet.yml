@@ -142,22 +142,27 @@ jobs:
 
       - env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYTHON_BIN=$PYTHON_PATH" >> "$GITHUB_ENV"
-
-      - name: Ensure FFmpeg for QA video ratchets
         run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo bash scripts/ci/apt-install.sh ffmpeg
-          fi
+          echo "PYTHON_BIN=$PYTHON_PATH" >> "$GITHUB_ENV"
+          echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
 
-      - name: Ensure tools for the worktree-close ratchet
+      - name: Cache ratchet apt downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-ratchet-ffmpeg-bats-lsof-sqlite3-v1
+
+      - name: Ensure FFmpeg and worktree-close tools
         run: |
           missing=()
+          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+            missing+=(ffmpeg)
+          fi
           for tool in bats lsof sqlite3; do
             command -v "$tool" >/dev/null || missing+=("$tool")
           done
           if (( ${#missing[@]} )); then
-            sudo bash scripts/ci/apt-install.sh "${missing[@]}"
+            sudo CI_APT_ARCHIVES_DIR="$RUNNER_TEMP/apt-archives" bash scripts/ci/apt-install.sh "${missing[@]}"
           fi
 
       - run: bun install --frozen-lockfile --ignore-scripts
@@ -222,7 +227,15 @@ jobs:
 
       - env:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
-        run: echo "PYTHON_BIN=$PYTHON_PATH" >> "$GITHUB_ENV"
+        run: |
+          echo "PYTHON_BIN=$PYTHON_PATH" >> "$GITHUB_ENV"
+          echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
+
+      - name: Cache ratchet apt downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-ratchet-bats-lsof-sqlite3-v1
 
       - name: Ensure tools for the worktree-close ratchet
         run: |
@@ -231,7 +244,7 @@ jobs:
             command -v "$tool" >/dev/null || missing+=("$tool")
           done
           if (( ${#missing[@]} )); then
-            sudo bash scripts/ci/apt-install.sh "${missing[@]}"
+            sudo CI_APT_ARCHIVES_DIR="$RUNNER_TEMP/apt-archives" bash scripts/ci/apt-install.sh "${missing[@]}"
           fi
 
       - run: bun install --frozen-lockfile --ignore-scripts

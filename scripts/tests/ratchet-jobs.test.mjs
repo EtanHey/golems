@@ -14,6 +14,31 @@ const check = step(gate, 'Require successful measurements');
 const run = (script, env, cwd) => spawnSync('bash', ['-ec', script], { cwd, encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
 const expr = key => '${{ ' + key + ' }}';
 
+test('ratchet apt cache restores only packages and installs missing tools once', () => {
+  for (const job of [head, base]) {
+    const caches = job.steps.filter(s => s.uses?.startsWith('actions/cache@'));
+    const installs = job.steps.filter(s => s.run?.includes('apt-install.sh'));
+    assert.equal(caches.length, 1);
+    assert.equal(installs.length, 1);
+    const [cache] = caches;
+    const [install] = installs;
+    assert.ok(job.steps.indexOf(cache) < job.steps.indexOf(install));
+    assert.ok(job.steps.slice(0, job.steps.indexOf(cache)).some(s => s.run?.includes('APT_IMAGE=$ImageOS-$ImageVersion')));
+    assert.equal(cache.with.path, expr('runner.temp') + '/apt-archives/*.deb');
+    const packages = job === head ? 'ffmpeg bats lsof sqlite3' : 'bats lsof sqlite3';
+    assert.equal(cache.with.key, ['runner.os', 'runner.arch', 'env.APT_IMAGE'].map(expr).join('-') +
+      '-apt-ratchet-' + packages.replaceAll(' ', '-') + '-v1');
+    for (const [missing, expected] of [['', ''], ['ffprobe sqlite3', job === head ? 'ffmpeg sqlite3' : 'sqlite3'],
+      ['ffmpeg ffprobe bats lsof sqlite3', packages]]) {
+      const result = run(`command() { [[ " $MISSING " != *" $2 "* ]]; }
+        sudo() { echo "$*"; }
+        ${install.run}`, { MISSING: missing, RUNNER_TEMP: '/tmp' });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stdout, expected ? 'CI_APT_ARCHIVES_DIR=/tmp/apt-archives bash scripts/ci/apt-install.sh ' + expected + '\n' : '');
+    }
+  }
+});
+
 test('independent read-only measurements and an unconditional decision unless the run was cancelled', () => {
   assert.equal(gate.name, 'ratchet');
   assert.deepEqual(gate.needs, ['ratchet-head', 'ratchet-base']);
