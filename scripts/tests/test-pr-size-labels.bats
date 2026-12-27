@@ -274,6 +274,24 @@ TSV
   [ "$(cat "$PR_LABELS")" = 'size:M' ]
 }
 
+@test "check removes retired labels alongside a current size without shrinking it" {
+  for size in M L; do
+    make_gh_stub '' "size:$size"$'\nsize/XS\nbug'
+    export STUB_FILES=$'src/a.ts\t200\t0\n'
+    run "$SCRIPT" check 42 --repo golems
+    [ "$status" -eq 0 ]
+    [ "$(cat "$PR_LABELS")" = "size:$size"$'\nbug' ]
+  done
+}
+
+@test "check refuses mixed sizes on a fork without writing" {
+  make_gh_stub '' $'size:M\nsize/XS\nbug'
+  export STUB_FILES=$'src/a.ts\t200\t0\n' STUB_FORK=true
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 1 ]
+  ! grep -q 'pr edit' "$GH_LOG"
+}
+
 @test "check replaces a retired slash label" {
   make_gh_stub '' $'size/XS\nbug'
   export STUB_FILES=$'src/a.ts\t200\t0\n'

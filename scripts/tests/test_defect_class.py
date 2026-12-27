@@ -329,11 +329,21 @@ class DefectClass(unittest.TestCase):
         self.assertEqual(status, 1, lines)
         self.assertIn('NOT READY: defect-class: no "## Defect class" section', lines)
 
+    def test_named_node_subtests_on_added_lines(self):
+        patch = ("@@ -1 +1,3 @@\n test('parent', async (t) => {\n"
+                 "+  await t.test('test_second_caller', async () => {});\n"
+                 '+  t.test("test_empty_input", () => {});')
+        self.assertReady(body=SECTION, branch='fix/thing',
+                         files=[dict(filename='src/a.test.mjs', status='modified', patch=patch)])
+
     def test_names_count_only_where_a_test_is_declared(self):
         missing = 'Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR'
         for filename, added in (('src/a.test.js', "+test('test_second_caller test_empty_input', () => {});"),
                                 ('src/a.test.js', "+// test('test_empty_input', () => {});"),
                                 ('src/a.test.js', "+test.skip('test_empty_input', () => {});"),
+                                ('src/a.test.js', "+// await t.test('test_empty_input', () => {});"),
+                                ('src/a.test.js', "+await t.test.skip('test_empty_input', () => {});"),
+                                ('src/a.test.js', "+await other.test('test_empty_input', () => {});"),
                                 ('src/a.test.js', '+expect(test_empty_input()).toBe(1);'),
                                 ('scripts/tests/test_a.py', '+# def test_empty_input():'),
                                 ('scripts/tests/test_a.py', '+    self.test_empty_input()'),

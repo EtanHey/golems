@@ -7,7 +7,7 @@
 import { batchDeclaration } from './live-freshness.mjs';
 import { firstGuardedChange } from './guarded-set.mjs';
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { baseRowsAt, findSticky, parseRows, readVerdict, validDiskMeasurement, validRunsMeasurement, expectedReporting, PARITY_UNTIL, PARITY_HISTORY } from "./table.mjs";
@@ -107,4 +107,4 @@ export function main(argv) {
   return result.ok ? 0 : 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));

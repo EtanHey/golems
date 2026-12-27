@@ -30,7 +30,7 @@ beforeAll(() => {
   command('git', ['-C', candidate, 'add', '.']);
   command('git', ['-C', candidate, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'release fixture']);
   sharedRelease = buildRelease({ repo: candidate, out: path.join(buildRoot, 'assets') });
-});
+}, 60_000);
 afterAll(() => {
   if (buildRoot) rmSync(buildRoot, { recursive: true, force: true });
 });
@@ -394,8 +394,15 @@ test('dry-run writes nothing; re-applying preserves configuration bytes and crea
   expect(run(f, '--status').status).toBe(0);
 });
 test('tampered bytes and symlinked source files refuse before configuration writes', () => {
+  let previous;
   for (const link of [false, true]) {
     const f = fixture(), at = path.join(f.source, 'scripts/hooks/codex-policy-hook.py');
+    if (previous) {
+      expect(f.release.tarball).toBe(previous.release.tarball);
+      expect(f.source).not.toBe(previous.source);
+      expect(readFileSync(at)).toEqual(previous.bytes);
+    }
+    previous = { ...f, bytes: readFileSync(at) };
     if (link) { rmSync(at); symlinkSync('/etc/passwd', at); } else writeFileSync(at, '# tampered');
     const result = run(f, '--apply'); expect(result.status).not.toBe(0); expect(result.out).toContain('release integrity');
     expect(readdirSync(f.home)).toEqual([]);

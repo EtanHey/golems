@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { baseRowsAt, parseRows } from './table.mjs';
@@ -47,7 +47,7 @@ export function joinResults({ rows, head, fixed, live, base, baseRows, baseline 
   return { head_sha: head, runner: 'ci', results };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const { RUNNER_TEMP: dir, HEAD_SHA: head, BASE_SHA: base, NO_ROWS, GITHUB_EVENT_NAME } = process.env;
   const read = path => parseMeasurement(readFileSync(join(dir, path), 'utf8'));
   const path = 'scripts/ratchet/rows.json';

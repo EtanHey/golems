@@ -227,24 +227,34 @@ time.sleep(10)
             live.communicate(b'x', timeout=10)
 
     def test_refused_fallbacks_share_one_time_budget(self):
+        self.check_fallback_budget(pause=0, expected=[2, 1.1, .2])
+
+    def test_pause_after_two_readings_leaves_no_time_for_another_fallback(self):
+        self.check_fallback_budget(pause=.25, expected=[2, 1.1])
+
+    def check_fallback_budget(self, pause, expected):
         from unittest.mock import patch
-        # Six refused PIDs and a slow but SUCCESSFUL ps (0.9 s): the reading stays inside its 2 s budget, and the
-        # rows it did read still count, so a first row over the limit can stop the job.
+        # Six refused PIDs share two seconds. A pause after the second success can
+        # consume the last 0.2 s before the next PID gets a turn.
+        now = 0
         calls = []
         def slow_ps(argv, timeout, **kwargs):
+            nonlocal now
             calls.append(timeout)
+            now += min(.9, timeout)
             if timeout < .9:
-                time.sleep(timeout); raise subprocess.TimeoutExpired(argv, timeout)
-            time.sleep(.9)
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if len(calls) == 2:
+                now += pause
             return subprocess.CompletedProcess(argv, 0, stdout='9999999\n', stderr='')
         with refuse_native_read(PermissionError(errno.EPERM, 'refused')), \
+             patch.object(watchdog.time, 'monotonic', side_effect=lambda: now), \
              patch.object(subprocess, 'run', side_effect=slow_ps):
-            started = time.monotonic()
             with self.assertRaises(watchdog.ReadingFailed) as failed:
                 watchdog.measure(FakeTree(range(1001, 1007)))
-            elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 2.5)
-        self.assertEqual(len(calls), 3)  # 0.9 s, 0.9 s, then the 0.2 s left; the other three start no ps.
+        self.assertEqual(len(calls), len(expected))
+        for actual, remaining in zip(calls, expected):
+            self.assertAlmostEqual(actual, remaining)
         self.assertEqual(failed.exception.total, 2 * 9999999 * 1024)
         self.assertGreater(failed.exception.total, 8 * 1024**3)
 

@@ -328,7 +328,7 @@ test('guarded-remove selects the release manifest test even outside workflow inv
 });
 test('unlisted script path references are bounded and changed tests survive the cap', t => {
   const files = Object.fromEntries(Array.from({ length: 15 }, (_, i) =>
-    ['scripts/tests/ref-' + i + '.test.mjs', '// scripts/example.sh']));
+    ['scripts/tests/ref-' + i + '.test.mjs', (i % 2 ? "import { test } from 'bun:test';\n" : '') + '// scripts/example.sh']));
   const edited = 'scripts/tests/zz.test.mjs';
   const r = fixture(t, ['scripts/example.sh', edited], { files: { ...files, [edited]: '// scripts/example.sh' }, args: ['--list', 'base..head'] });
   assert.equal(r.status, 0, r.stderr);
@@ -336,6 +336,12 @@ test('unlisted script path references are bounded and changed tests survive the 
   assert.ok(paths.includes(edited));
   assert.equal(paths.filter(p => p.includes('/ref-')).length, 10);
   assert.match(r.stderr, /cap 10/);
+  assert.doesNotMatch(r.stderr, /remainder on GitHub/);
+  const omitted = Object.keys(files).filter(path => !paths.includes(path));
+  const commands = r.stderr.split('\n').filter(line => line.includes('unmeasured')).map(line => line.split('run locally: ')[1]);
+  assert.equal(omitted.length, 5);
+  assert.deepEqual(commands.sort(), omitted.map(path => files[path].startsWith('import')
+    ? 'bun test --no-env-file ./' + path : 'node --test ' + path).sort());
 });
 test('real hook runs ratchet then touched suites without the full package command', t => {
   const root = mkdtempSync(join(source, 'docs.local/n4b/hook-'));

@@ -220,7 +220,14 @@ def held_line(slot, held, command):
 
 @contextmanager
 def open_fd(path, flags, *, dir_fd=None):
-    fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=dir_fd)
+    flags |= os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
+    except FileNotFoundError:
+        if dir_fd is None or not flags & os.O_CREAT:
+            raise
+        # macOS says "no such file" when two processes create one name in a folder at the same moment.
+        fd = os.open(path, flags, 0o600, dir_fd=dir_fd)
     try:
         yield fd
     finally:
@@ -236,6 +243,15 @@ def budget(value):
     except (TypeError, ValueError, OverflowError):
         pass
     return DEFAULT_TIMEOUT_SECONDS + DEFAULT_KILL_GRACE_SECONDS
+
+
+def blocking_hold(directory, name):
+    """A held slot has no known finish time. Only admission may clear its note."""
+    try:
+        held = read_held(directory, name)
+    except UnreadableHold:
+        return True
+    return held is not None and bool(still_running(held, ""))
 
 
 def ticket_budget(directory, name):
@@ -258,25 +274,29 @@ class WaitPlan:
     def snapshot(self, queue):
         # Each holder already has a slot. Assign subsequent jobs in FIFO order
         # to the first slot that would finish, up to our own turn.
-        slots = self.holders()
+        slots = [value for value in self.holders() if value is not None]
         count = sum(value > 0 for value in slots)
         for name, _, pid, start in queue.tickets():
             if name == queue.ticket:
                 break
             if identity_status(pid, start) != "stale":
                 count += 1
+                if not slots:
+                    continue
                 first = slots.index(min(slots))
                 slots[first] = min(sys.float_info.max, slots[first] + ticket_budget(queue.directory, name))
-        return count, min(slots)
+        return count, min(slots, default=None)
 
     def joined(self, queue, deadline, label=""):
         count, seconds = self.initial
-        recommended = self.floor + seconds
+        recommended = DEFAULT_WAIT_CAP_SECONDS if seconds is None else self.floor + seconds
         wait = min(recommended, DEFAULT_WAIT_CAP_SECONDS) if self.explicit is None else self.explicit
         self.notice(f"QUEUED pid={queue.pid}{label} max_wait={wait:.12g} ahead={count}")
         if self.explicit is None and wait > 7200:
             self.notice("WARNING default wait exceeds two hours. Agent background commands end after two hours.")
-        if wait < seconds:
+        if seconds is None:
+            self.notice("WARNING all slots held, release time unknown")
+        elif wait < seconds:
             self.notice(f"WARNING ahead={count} could take up to {seconds:.12g}s, try --max-wait {math.ceil(recommended)}")
         return deadline + (wait - self.floor) if self.explicit is None else deadline
 
@@ -286,6 +306,8 @@ class WaitPlan:
         context = f"last={reason} ahead_start={count} ahead_end={end}"
         if reason == "load":
             return context
+        if seconds is None:
+            return f"{context} all slots held at registration, release time unknown"
         return f"{context} queue budget --max-wait {math.ceil(self.floor + seconds)} (gates may take longer)"
 
 
@@ -342,8 +364,8 @@ class Queue:
             raise ValueError(f"FIFO tickets unavailable; refusing START: {error}") from error
         for name in sorted(names):
             # Older wrappers can reap a ticket without knowing about its budget.
-            if sweep and name.endswith(".budget"):
-                ticket = name.removesuffix(".budget") + ".ticket"
+            if sweep and name.endswith((".budget", ".lane")):
+                ticket = name.rsplit(".", 1)[0] + ".ticket"
                 if TICKET.fullmatch(ticket) and ticket not in names:
                     with suppress(OSError):
                         os.unlink(name, dir_fd=self.directory)
@@ -366,6 +388,10 @@ class Queue:
                             with open_fd(Path(self.ticket).with_suffix(".budget"), os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                                          dir_fd=self.directory) as fd:
                                 os.write(fd, f"{plan.run}\n".encode())
+                        if getattr(plan, "lane", None):
+                            with suppress(OSError), open_fd(Path(self.ticket).with_suffix(".lane"),
+                                    os.O_CREAT | os.O_EXCL | os.O_WRONLY, dir_fd=self.directory) as fd:
+                                os.write(fd, f"{plan.lane}\n".encode())
                         plan.initial = plan.snapshot(self)
                     return
             remaining = deadline - time.monotonic()
@@ -391,8 +417,9 @@ class Queue:
             pass  # A cancelled waiter may already have removed its own ticket.
         except OSError as error:
             raise ValueError(f"FIFO ticket removal failed: {error}") from error
-        with suppress(OSError):
-            os.unlink(Path(name).with_suffix(".budget"), dir_fd=self.directory)
+        for suffix in (".budget", ".lane"):
+            with suppress(OSError):
+                os.unlink(Path(name).with_suffix(suffix), dir_fd=self.directory)
 
     def leave(self):
         if self.ticket is not None:

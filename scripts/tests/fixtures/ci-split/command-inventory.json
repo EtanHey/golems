@@ -92,13 +92,13 @@
       "python scripts/ci/pristine-harness.py mutation-proof --shard \"4/4\""
     ],
     "python-skill-tests/skills_1": [
-      "RUN_SKILL_TESTS_SHARD=1/3 scripts/ci/run-skill-tests.sh"
+      "RUN_SKILL_TESTS_PR=${{ github.event_name == 'pull_request' }} RUN_SKILL_TESTS_SHARD=1/3 scripts/ci/run-skill-tests.sh"
     ],
     "python-skill-tests/skills_2": [
-      "RUN_SKILL_TESTS_SHARD=2/3 scripts/ci/run-skill-tests.sh"
+      "RUN_SKILL_TESTS_PR=${{ github.event_name == 'pull_request' }} RUN_SKILL_TESTS_SHARD=2/3 scripts/ci/run-skill-tests.sh"
     ],
     "python-skill-tests/skills_3": [
-      "RUN_SKILL_TESTS_SHARD=3/3 scripts/ci/run-skill-tests.sh"
+      "RUN_SKILL_TESTS_PR=${{ github.event_name == 'pull_request' }} RUN_SKILL_TESTS_SHARD=3/3 scripts/ci/run-skill-tests.sh"
     ],
     "python-skill-tests/pristine": [
       "python -m pytest packages/shared/src/__tests__/test_jev.py -q",
@@ -121,6 +121,16 @@
       "node scripts/ci/run-bats-suites.mjs --run"
     ]
   },
+  "pr_script_only": [
+    "scripts/tests/test_codex_policy_hook.py",
+    "scripts/tests/test_guarded_remove.py",
+    "scripts/tests/test_guarded_remove_work_copy.py",
+    "scripts/tests/test_installed_skill_parity.py",
+    "scripts/tests/test_merge_gate.py",
+    "scripts/tests/test_merge_required.py",
+    "scripts/tests/test_pr_watch.py",
+    "scripts/tests/test_scheduled_task_gates.py"
+  ],
   "overlaps": {
     "run_by_more_than_one_command": [
       "scripts/tests/boundary-prepush.test.mjs",
