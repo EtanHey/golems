@@ -932,13 +932,14 @@ os.read(control, 1)
         ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace, pending[0] if pending else None)
         settle(ok)
         if not ok:
-            notice(f"CLEANUP FAILED; suite process tree remains or is unverifiable (suite_id={suite_id})")
+            unverified = sorted(tree.incomplete)
+            reasons = ','.join(unverified[:5]) + (',...' if len(unverified) > 5 else '')
+            notice(f"CLEANUP FAILED; suite process tree remains or is unverifiable (suite_id={suite_id}) incomplete={reasons}")
             if result == 0:
                 result = 70
                 if limit_gb is not None:
-                    unverified = sorted(tree.incomplete)
                     watchdog.write_event(lane, f"CLEANUP_FAILED exit=70 survivors={len(survivors)} "
-                        f"incomplete={','.join(unverified[:5])}{',...' if len(unverified) > 5 else ''}", log_file)
+                        f"incomplete={reasons}", log_file)
         if pending and reason != "timeout": result, reason = 128 + pending[0], "cancelled"
         if nested and not ok: save_inner_failure(record, tree, reason, survivors)
         if path:
