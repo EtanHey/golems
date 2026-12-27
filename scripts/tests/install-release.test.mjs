@@ -855,6 +855,9 @@ function outageFixture() {
     import os from 'node:os';
     import { syncBuiltinESMExports } from 'node:module';
     const spawn = child.spawnSync;
+    if (process.env.UNFINISHED && process.argv[1]?.endsWith('/install-hooks.mjs')) {
+      process.on('exit', code => { if (code === 78) process.exitCode = 79; });
+    }
     if (process.argv[1]?.endsWith('/install-hooks.mjs') || process.argv[1]?.endsWith('/firecrawl-services.mjs')) {
       const wait = Atomics.wait;
       let offset = 0;
@@ -907,6 +910,14 @@ for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the
   expect(readFileSync(history, 'utf8').split('\n')[0]).toBe(next.version);
   expect(retry.stdout).toContain('skills-sync receipt:');
 }, 120_000);
+test('Firecrawl unfinished departure leaves committed hooks and a distinct error', () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  const result = update(dir, { ...env, UNFINISHED: '1' }, next);
+  expect(result.status).toBe(79);
+  expect(result.stderr.trim().split('\n').at(-1)).toContain('no replacement confirmed');
+  expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+});
 test('Firecrawl outage fails updates and retries after committing client hooks', () => {
   const { dir, env } = outageFixture();
   const next = upgrade();

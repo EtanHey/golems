@@ -132,10 +132,24 @@ test('front tolerates a concurrent departure', t => {
   assert.equal(f.install().firecrawl, true);
 });
 
-test('front stops at a bounded departure and a bounded bootstrap deadline', t => {
+test('a slow departure still loads the replacement', t => {
   const f = upgrade(t);
   f.delay = 10000;
-  f.install();
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.events, ['stop', 'new']);
+});
+
+test('an unfinished rollback departure cannot pass on a still answering listener', t => {
+  const f = upgrade(t);
+  f.ready = () => { f.delay = 60000; return false; };
+  assert.equal(f.install().departureUnconfirmed, true);
+  assert.match(f.errors[0], /no replacement confirmed/);
+});
+
+test('front stops at a bounded departure and a bounded bootstrap deadline', t => {
+  const f = upgrade(t);
+  f.delay = 60000;
+  assert.equal(f.install().departureUnconfirmed, true);
   assert.match(f.errors[0], /still loaded/);
   assert.equal(f.attempts, 0);
   assert.equal(readFileSync(f.job.path, 'utf8'), f.previous);

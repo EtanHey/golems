@@ -344,7 +344,12 @@ already=false
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
 firecrawl_down=false
+firecrawl_unconfirmed=false
 check_firecrawl_result() {
+  if [ "$firecrawl_unconfirmed" = true ]; then
+    printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
+    exit 79
+  fi
   if [ "$firecrawl_down" = true ]; then
     printf '%s\n' 'installed, but Firecrawl is down' >&2
     exit 78
@@ -370,10 +375,12 @@ if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ];
   fi
   if GOLEMS_FIRECRAWL_EXIT=1 node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
     :
-  elif [ "$?" = 78 ]; then
-    firecrawl_down=true
   else
-    fail 'client hook reinstallation failed; restoring previous release and hooks'
+    case $? in
+      78) firecrawl_down=true ;;
+      79) firecrawl_unconfirmed=true ;;
+      *) fail 'client hook reinstallation failed; restoring previous release and hooks' ;;
+    esac
   fi
   hooks_pending=false
 fi
@@ -553,6 +560,11 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   prefix=$1 work=$2 replace=$3
   select_atomic_move
   reconcile_skills
+  if [ -f "$prefix/.install-lock/firecrawl-unconfirmed" ]; then
+    rm -f "$prefix/.install-lock/firecrawl-unconfirmed"
+    printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
+    exit 79
+  fi
   if [ -f "$prefix/.install-lock/firecrawl-down" ]; then
     rm -f "$prefix/.install-lock/firecrawl-down"
     printf '%s\n' 'installed, but Firecrawl is down' >&2

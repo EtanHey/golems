@@ -286,7 +286,9 @@ export function prepareFirecrawlConfig(plan, source, { home = homedir(), node = 
     if (plan.firecrawl === 'conflict') throw new Error('cannot safely migrate the Codex entry');
     if (activate) installFirecrawlServices(source, home, node, tailnet.hostname);
   } catch (error) {
-    return skipMigration(`firecrawl drift: ${error.message}`);
+    const skipped = skipMigration(`firecrawl drift: ${error.message}`);
+    if (error.departureUnconfirmed) skipped.departureUnconfirmed = true;
+    return skipped;
   }
   if (activate) {
     try {
@@ -414,9 +416,11 @@ function switchJob(layout, job) {
     } catch (rollback) {
       // Keep both failures visible even if a final load of the installed plist works.
       try {
-        if (loadedState(launchctl, service) === 'missing') launchctl(['bootstrap', domain, job.path]);
+        if (loadedState(launchctl, service) === 'missing') loadJob(launchctl, domain, job.path, service);
+        else if (rollback.departureUnconfirmed) throw rollback;
       } catch (last) {
-        throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}; final load: ${last.message}`);
+        throw Object.assign(new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}; final load: ${last.message}`),
+          { departureUnconfirmed: rollback.departureUnconfirmed });
       }
       throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}`);
     }

@@ -49,16 +49,16 @@ export function unloadJob(command, service) {
   catch (error) {
     if (error.code !== 'ETIMEDOUT' && !/No such process/i.test(error.message)) throw error;
   }
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 20_000;
   do {
     try { command(['print', service]); }
     catch (error) {
       if (error.code === 'LAUNCHD_NOT_LOADED') return;
-      throw error;
+      throw Object.assign(error, { departureUnconfirmed: true });
     }
     pause();
   } while (Date.now() < deadline);
-  throw Error(service + ' still loaded after bootout');
+  throw Object.assign(Error(service + ' still loaded after bootout; no replacement confirmed'), { departureUnconfirmed: true });
 }
 
 export function loadJob(command, domain, path, service) {

@@ -181,17 +181,18 @@ export function runReleaseHooks(o, helpers) {
     migration?.commit();
     migration = undefined;
     console.log(`applied release ${ctx.release.version}; ${CODEX_TRUST_HINT}`);
-    if (ctx.firecrawl && firecrawlDown(ctx.home)) {
-      console.error('Hooks installed, but Firecrawl is down');
+    if (ctx.firecrawl && (ctx.codex.departureUnconfirmed || firecrawlDown(ctx.home))) {
+      const uncertain = ctx.codex.departureUnconfirmed;
+      console.error(uncertain ? 'Hooks installed, but Firecrawl departure unfinished; no replacement confirmed' : 'Hooks installed, but Firecrawl is down');
       // Older update wrappers roll back on every nonzero exit. Their next
       // step runs the candidate link phase after disarming rollback.
       const lock = path.join(ctx.home, '.golems/.install-lock');
       if (!process.env.GOLEMS_FIRECRAWL_EXIT && existsSync(lock)) {
-        try { writeFileSync(path.join(lock, 'firecrawl-down'), '', { flag: 'wx' }); }
+        try { writeFileSync(path.join(lock, uncertain ? 'firecrawl-unconfirmed' : 'firecrawl-down'), '', { flag: 'wx' }); }
         catch (error) { if (error.code !== 'EEXIST') throw error; }
         return 0;
       }
-      return 78;
+      return uncertain ? 79 : 78;
     }
     return 0;
   } catch (error) {
