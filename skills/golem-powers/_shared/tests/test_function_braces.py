@@ -25,14 +25,14 @@ def definitions(unit):
     )
 
 
-def steps(function, *args):
+def steps(function, *args, include=()):
     # Count line events in the scan and its brace index, excluding other
     # parsing work such as recovering the original spelling of a body.
     count = 0
 
     def trace(frame, event, arg):
         nonlocal count
-        if frame.f_code != function.__code__ and frame.f_code.co_name != "_brace_ends":
+        if frame.f_code != function.__code__ and frame.f_code.co_name not in ("_brace_ends", *include):
             return None
         if event == "line":
             count += 1
@@ -57,6 +57,43 @@ def fingerprint(render):
 
 
 class FunctionBraces(unittest.TestCase):
+    def test_incomplete_substitution_search_is_linear(self):
+        for scan in (shell_parse._executable_subcommands, shell_parse._structure.mask_quoted_braces):
+            small, large = (
+                steps(scan, "$(" * n, include=("_dollar_substitution",))
+                for n in (100, 200)
+            )
+            self.assertTrue(small > 0 and large <= 2.2 * small, (scan, small, large))
+
+    def test_closed_child_of_incomplete_substitution_is_preserved(self):
+        text = "$(echo $(echo {})"
+        self.assertEqual(shell_parse._structure.mask_quoted_braces(text), "$(echo $(echo __)")
+        self.assertEqual(shell_parse._executable_subcommands(text), [("echo {}", 0, 0, True)])
+
+    def test_unclosed_position_search_is_linear(self):
+        small, large = (
+            steps(shell_parse._command_position_flags, ["f", "(", ")", "{", ";"] * n)
+            for n in (100, 200)
+        )
+        self.assertTrue(small > 0 and large <= 2.2 * small, (small, large))
+
+    def test_nested_function_check_is_linear(self):
+        small, large = (
+            steps(shell_parse._structure.has_unclosed_function_definition,
+                  "f() { ; " * n + "} " * n)
+            for n in (100, 200)
+        )
+        self.assertTrue(small > 0 and large <= 2.2 * small, (small, large))
+
+    def test_raw_body_search_is_linear(self):
+        for closed in (False, True):
+            small, large = (
+                steps(shell_parse._units.raw_function_definitions,
+                      "f() { ; " * n + "} " * (n if closed else 0))
+                for n in (100, 200)
+            )
+            self.assertTrue(small > 0 and large <= 2.2 * small, (small, large))
+
     def test_nested_bodies_are_blanked_once(self):
         small, large = (
             steps(masks._mask_function_definition_bodies, "f() { ; " * n + "} " * n)
