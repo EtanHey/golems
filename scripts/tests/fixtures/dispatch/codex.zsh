@@ -226,8 +226,7 @@ _golem_launch_codex() {
     return 0
   fi
   _golem_parse_unified_flags "${_codex_extra_args[@]}" || return $?
-  _extra_args+=("${_codex_passthrough_args[@]}")
-  local codex_args=("${_extra_args[@]}")
+  local codex_args=("${_extra_args[@]}" "${_codex_passthrough_args[@]}")
   local explicit_resume=false
   local resume_selector=""
   local resume_prefix_flag=""
@@ -280,7 +279,32 @@ _golem_launch_codex() {
     [[ "$arg" == -* ]] && has_raw_option=true
   done
   local positional_prompt=""
-  if [[ "$explicit_resume" == false && "$has_raw_option" == false && ${#codex_args[@]} -gt 0 ]]; then
+  if [[ "$explicit_resume" == false && ( "$_flag_headless" == true || "$_flag_continue" == true ) ]]; then
+    # Keep raw option values intact. The ordered task covers launcher words
+    # only, so a plain tail after the launcher's -- still belongs to the task.
+    local -i first_option=${_extra_args[(i)-*]}
+    if (( first_option <= ${#_extra_args[@]} )); then
+      positional_prompt="$_flag_headless_prompt"
+      # Words before the first inline option cannot be option values.
+      if (( first_option > 1 )); then
+        local -a raw_tail=("${(@)_extra_args[first_option,-1]}")
+        local suffix=" ${(j: :)raw_tail}"
+        if [[ "$_flag_print_task" == *"$suffix" ]]; then
+          positional_prompt="${_flag_print_task%"$suffix"}"
+        else
+          positional_prompt="${(j: :)_extra_args[1,first_option-1]}${positional_prompt:+ $positional_prompt}"
+        fi
+        codex_args=("${raw_tail[@]}" "${_codex_passthrough_args[@]}")
+      fi
+    else
+      positional_prompt="$_flag_print_task"
+      codex_args=("${_codex_passthrough_args[@]}")
+      if [[ "$has_raw_option" == false && ${#codex_args[@]} -gt 0 ]]; then
+        positional_prompt+="${positional_prompt:+ }${(j: :)codex_args}"
+        codex_args=()
+      fi
+    fi
+  elif [[ "$explicit_resume" == false && "$has_raw_option" == false && ${#codex_args[@]} -gt 0 ]]; then
     positional_prompt="${(j: :)codex_args}"
     codex_args=()
   fi
@@ -734,23 +758,33 @@ _golem_launch_codex() {
   local codex_exit=0
   if [[ "$explicit_resume" == true ]]; then
     local -a explicit_resume_args=("${codex_args[@]}")
+    # Keep the selector separate from a multiword follow-up.
+    if [[ "${codex_args[1]}" == resume && ${#codex_args[@]} -gt 3 && -z "${(@M)codex_args[3,-1]:#-*}" ]]; then
+      explicit_resume_args=(resume "$resume_selector" "${(j: :)codex_args[3,-1]}")
+    fi
     [[ -n "$resume_prefix_flag" ]] && explicit_resume_args+=("$resume_prefix_flag")
     explicit_resume_args+=("${codex_config_args[@]}")
     [[ -n "$model" ]] && explicit_resume_args+=("--model" "$model")
     "${_golem_agent_prefix[@]}" codex "${explicit_resume_args[@]}"
     codex_exit=$?
   elif $_flag_headless; then
-    # The parser takes only the word immediately after -p. Keep the rest
-    # in the same argument, with the explicit print text first.
-    local exec_prompt="${_flag_headless_prompt:-$positional_prompt}"
-    if [[ -n "$_flag_headless_prompt" && -n "$positional_prompt" ]]; then
-      exec_prompt+=" $positional_prompt"
-    fi
+    local exec_prompt="$positional_prompt"
     if [[ -n "$exec_prompt" && "$worker_mode" == true ]]; then
       exec_prompt=$(_golem_build_worker_prompt "$project_name" "$project_path" "$exec_prompt")
     elif [[ -n "$exec_prompt" && -n "$agent_prompt" ]]; then
       exec_prompt=$(_golem_build_agent_prompt "$agent_context_file" "$exec_prompt")
     fi
+    # Only exec's image option accepts multiple files. A later option
+    # already ends its list, as does a caller-supplied end of options.
+    local image_open=false
+    for arg in "${codex_args[@]}"; do
+      case "$arg" in
+        --) image_open=false; break ;;
+        --image|--image=*|-i|-i?*) image_open=true ;;
+        -*) image_open=false ;;
+      esac
+    done
+    [[ "$image_open" == true && -n "$exec_prompt" ]] && codex_args+=(--)
     "${_golem_agent_prefix[@]}" codex exec "${codex_config_args[@]}" "${codex_args[@]}" ${exec_prompt:+"$exec_prompt"}
     codex_exit=$?
   elif $_flag_continue; then
