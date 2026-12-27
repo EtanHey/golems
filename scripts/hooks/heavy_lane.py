@@ -97,7 +97,7 @@ def holder_status(path):
         if status != 'live' and held is not None:
             running = heavy_queue.still_running(held, command)
             return f"held, its last job is not fully gone: {running or 'clearing now'}"
-        return f'pid={pid}' if status == 'live' else f'{status} owner'
+        return f'pid={pid} lane={label(record.get("lane", ""))}' if status == 'live' else f'{status} owner'
     except (OSError, ValueError):
         return 'unverified owner'
 
@@ -116,6 +116,31 @@ def slot_budget(path):
         return 0
     except OSError:
         return heavy_queue.budget(None)
+
+
+GATE = '.local/bin/m4-heavy-gate'
+
+
+def has_line():
+    """Whether this Mac has a line. The M4's check is a script of its own. The M1's is m1_ok below, so there the installed
+    heavy-run decides: a hosted Mac also calls itself an Apple M1, and must stay without a line."""
+    if sys.platform != 'darwin': return False
+    try: host = watchdog.lane_host()
+    except ValueError: return False  # Neither of the two Macs.
+    except subprocess.SubprocessError as error: raise OSError(f'cannot read which Mac this is: {error}') from error
+    return (Path.home() / (GATE if host == 'm4' else 'Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-run')).exists()
+
+
+def wait_for_gate(notice, poll, deadline):
+    """Until the line's own check and its pause let a job start. Returns what still holds it back at the deadline."""
+    slot, next_notice = LaneSlot('heavy-suite', [], notice), 0
+    while not slot.pressure_ok(Path.home() / GATE, deadline):
+        now = time.monotonic()
+        if now >= deadline: return slot.pressure_detail
+        if now >= next_notice:
+            notice(f'WAIT check of the heavy line: {slot.pressure_detail}')
+            next_notice = now + 30
+        time.sleep(min(poll, deadline - now))
 
 
 def slot_paths(home, host):
@@ -659,6 +684,10 @@ def show_line(as_json):
         print(report['reason'])
 
 
+LINE_WAIT = ('Waited for the heavy line of this machine; heavy-run --line shows who is in it. '
+             'What waited did not start, so no test of it failed: start it again later.')
+
+
 class LaneSlot:
     def __init__(self, lane, command, notice):
         self.lane, self.command, self.notice = lane, command, notice
@@ -701,7 +730,7 @@ class LaneSlot:
         if self.plan:
             self.plan.lane = label(self.lane)
             self.plan.holders = lambda: [slot_budget(path) for path in paths]
-        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan) as queue:
+        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan, LINE_WAIT) as queue:
             self.queued_at = time.time()
             self.pid_start = queue.pid_start
             if self.plan:
@@ -765,7 +794,7 @@ class LaneSlot:
                 if now >= deadline:
                     context = self.plan.expiry(queue, reason) if self.plan else ''
                     self.wait_expired = True
-                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context}')
+                    raise heavy_queue.WaitExpired(f'lane slot/pressure wait timed out; refusing START ({detail}) {context} {LINE_WAIT}')
                 delay = min(poll, deadline-now)
                 if now < self.retry_at:
                     delay = min(delay, self.retry_at-now)
@@ -1042,7 +1071,7 @@ def run(lane, command, poll, deadline, execute, notice, plan=None, job=None):
                 job['reason'] = 'supervision-unavailable'
                 result = 70
             else:
-                notice(f'lane admission failed: {error}')
+                notice(f'lane admission failed: {"WAIT EXPIRED: " if isinstance(error, heavy_queue.WaitExpired) else ""}{error}')
                 result = 75
         finally:
             leaving = True

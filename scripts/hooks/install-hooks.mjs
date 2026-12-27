@@ -613,6 +613,7 @@ async function install(o) {
     const result = spawnSync(python, gateArgs, { env, stdio: "inherit", timeout });
     assertLiveClean(ctx.live, importDirs(ctx));
     purgeBytecode(ctx.live, importDirs(ctx));
+    if (result.status === 75) die("NOT RUN: the private regression gate never got a heavy slot (its WAIT EXPIRED line names the place and the holder); hooks-live and host configuration untouched; run this again later", 75);
     if (result.status !== 0) die("private regression gate refused; hooks-live and host configuration untouched");
     checkSettings(ctx, settings);
   }

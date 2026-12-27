@@ -8,6 +8,16 @@ Use `heavy-run --lane my-proof -- bun test`, `heavy-run -- bun run check`, or
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
 until `--max-wait` expires on M1.
 
+A golems push, the Mac ratchet table (`local-run.sh`), the live receipt
+(`post-merge-live.sh`, `live-rows.sh`) and `prepush-touched.sh` take one slot of
+this line by themselves, for their whole run, and honour the pause below. The
+limits only warn there: such a job is never stopped by the line. Start them
+plainly. Inside a `heavy-run` job they use its slot, and that job's limits hold.
+Exit 75 means that a stage did not start: its wait ran out or its slot was refused.
+Stages before it may have run. A push can finish its CI rows and touched suites
+before the private suites of its Mac table wait. A command's own 75 is reported as 1.
+See [Inside the line](../scripts/hooks/heavy-suite.md#inside-the-line---in-line).
+
 Run cheap checks such as the publication check and lint before joining the queue.
 
 ## How much work fits on this machine?
@@ -58,6 +68,8 @@ After a quiet window, sampling starts fresh. Failed readings retry
 once a minute. After ten minutes of continuous failures a warning allows
 slot admission. A busy Mac keeps the first waiter at the front, so jobs
 behind it wait too. WAIT and timeout messages explain the hold.
+A suite that takes only the suite lock asks the same check, unless
+`GOLEMS_HEAVY_MAX_LOAD` or `--max-load` sets a load number for it.
 
 On either Mac, pause new starts for a measurement with
 `heavy-run --quiet-until 15 --why "timing run" --lane benchmark` (15 minutes)
