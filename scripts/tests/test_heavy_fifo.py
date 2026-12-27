@@ -830,12 +830,14 @@ def push(line):
     return run
 
 
-@pytest.mark.parametrize("outer", [False, True])
-def test_push_and_its_table_share_one_line_slot(line, push, outer):
-    status, out = push(outer=[*HEAVY, "--in-line", "--lane", "outer", "--"] if outer else ())
+@pytest.mark.parametrize("place,took", [("alone", ["push"]), ("in-line-job", ["outer"]), ("heavy-run-job", ["outer"]), ("no-line", [])])
+def test_push_and_its_table_share_one_line_slot(line, push, place, took):
+    if place == "no-line": (line.home / ".local/bin/m4-heavy-gate").unlink()
+    outer = {"in-line-job": [*HEAVY, "--in-line"], "heavy-run-job": [sys.executable, "-B", HOOKS / "heavy-run"]}.get(place)
+    status, out = push(outer=[*outer, "--lane", "outer", "--"] if outer else ())
     assert status == 0, out
     assert (line.home / "ran").read_text().splitlines() == ["--ci", "touched ref 1 ref 2", "--mac"]
-    assert "unknown argument --bogus" in out and line.took() == ["outer" if outer else "push"], out
+    assert "unknown argument --bogus" in out and line.took() == took, out
     assert (line.home / "mac.ran").exists(), out
 
 
@@ -935,7 +937,7 @@ def test_two_line_jobs_share_one_suite_slot_without_a_deadlock(line):
     jobs = [line.start([*HEAVY, "--in-line", "--lane", mine, "--", sys.executable, "gate_child.py", mine, other])
             for mine, other in (("table", "receipt"), ("receipt", "table"))]
     outs = [job.communicate(timeout=90)[0] for job in jobs]
-    assert [job.returncode for job in jobs] == [0, 0], outs
+    assert [job.returncode for job in jobs] == [0, 0], "\n".join(outs)
     assert (line.home / "table.ran").exists() and (line.home / "receipt.ran").exists()
     assert sorted(line.took()) == ["receipt", "table"]
 
