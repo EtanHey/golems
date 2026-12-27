@@ -98,6 +98,16 @@ def test_alias_decisions(check, command, expected, tmp_path):
         assert recorded_rule(tmp_path) == rule
 
 
+@pytest.mark.parametrize("body, invocation, expected", [
+    ("git status", "GIT_DIR=.git readit", "the shell alias with these Git settings."),
+    ("eval echo", "readit", "the shell alias."),
+])
+def test_shell_alias_refusal(check, tmp_path, body, invocation, expected):
+    reason = check(f"shopt -s expand_aliases\nalias readit='{body}'\n{invocation}")
+    assert reason == f"Blocked: the guard cannot inspect {expected} Ask the lead."
+    assert recorded_rule(tmp_path) == "gg.unparseable"
+
+
 @pytest.mark.parametrize("command, slow, expected", [
     ("git branch -f other", "worktree", "checked-out branches in time"),
     ("git branch -f other", "--", "symbolic reference in time"),
