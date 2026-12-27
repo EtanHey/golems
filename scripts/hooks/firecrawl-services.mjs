@@ -40,9 +40,11 @@ export function firecrawlLayout(home, node, tailnetName) {
       args: ['HTTP_STREAMABLE_SERVER=true', `HOST=${HOST}`, `PORT=${MCP_PORT}`, `FIRECRAWL_API_URL=${API_URL}`,
         ...(tailnetName ? [`FIRECRAWL_MCP_ALLOWED_HOSTS=${tailnetName}`] : []),
         'FIRECRAWL_NO_SEARCH_FEEDBACK=true', 'FIRECRAWL_NO_ENDPOINT_FEEDBACK=true', 'FIRECRAWL_MCP_LIBRARY_SKILLS=false', stableNodePath(node), front] },
+    { name: 'firecrawl-watch', interval: 300,
+      args: ['/usr/bin/python3', '-I', '-B', join(home, '.golems/current/scripts/fleet/firecrawl-watch.py')] },
   ].map(job => {
     const label = 'com.golems.' + job.name;
-    const args = ['/usr/bin/env', '-i', `HOME=${runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
+    const args = ['/usr/bin/env', '-i', `HOME=${job.interval ? home : runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
     const log = join(logs, job.name + '.log');
     const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -54,8 +56,8 @@ export function firecrawlLayout(home, node, tailnetName) {
     ${args.map(arg => `<string>${xml(arg)}</string>`).join('\n    ')}
   </array>
   <key>WorkingDirectory</key><string>${xml(runtimeHome)}</string>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  ${job.interval ? `<key>StartInterval</key><integer>${job.interval}</integer>` : `<key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>`}
   <key>StandardOutPath</key><string>${xml(log)}</string>
   <key>StandardErrorPath</key><string>${xml(log)}</string>
 </dict>
@@ -241,7 +243,7 @@ export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), c
   activate = actualHome(home), tailscaleCommand = tailscale } = {}) {
   const tailnet = activate ? inspectFirecrawlServe(tailscaleCommand) : { state: 'unavailable', problem: 'synthetic home' };
   const layout = firecrawlLayout(home, node, tailnet.hostname);
-  const installed = [localInstalled(layout), frontInstalled(layout)];
+  const installed = [localInstalled(layout), frontInstalled(layout), existsSync(layout.jobs[2].args.at(-1))];
   let drift = 0;
   for (const [index, job] of layout.jobs.entries()) {
     let reason;
@@ -249,7 +251,8 @@ export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), c
     else if (!installed[index]) reason = 'pinned package missing or changed';
     else {
       try {
-        if (!activate || loadedState(command, launchDomain() + '/' + job.label) !== 'running' || !probe(job.readiness)) {
+        const state = activate ? loadedState(command, launchDomain() + '/' + job.label) : 'missing';
+        if (job.interval ? state === 'missing' : state !== 'running' || !probe(job.readiness)) {
           reason = 'service down';
         }
       } catch {
@@ -301,7 +304,21 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   mkdirSync(layout.runtimeHome, { mode: 0o700, recursive: true });
   mkdirSync(layout.logs, { mode: 0o700, recursive: true });
   mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
-  const replacements = layout.jobs.map(job => switchJob(layout, job));
+  // A SQLite write reservation is shared with the Python watcher. No rows
+  // are needed and process exit releases the lock, even after a crash.
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const lock = new DatabaseSync(join(layout.root, 'switch.db'));
+  try {
+    lock.exec('PRAGMA busy_timeout=60000; BEGIN IMMEDIATE');
+    switchServices(layout);
+  } finally {
+    lock.close();
+  }
+}
+
+function switchServices(layout) {
+  switchJob(layout, layout.jobs[2]);
+  const replacements = layout.jobs.filter(job => job.readiness).map(job => switchJob(layout, job));
   // The API may have stopped while the front was starting.
   const [api] = layout.jobs;
   if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
@@ -350,6 +367,10 @@ function writeJob(path, text) {
 }
 
 function waitForJob(service, job) {
+  if (job.interval) {
+    if (loadedState(launchctl, service) === 'missing') throw new Error(job.name + ' not loaded');
+    return;
+  }
   const deadline = Date.now() + 10_000;
   do {
     if (loadedState(launchctl, service) === 'running' && ready(job.readiness)) return;
