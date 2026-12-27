@@ -3,6 +3,7 @@ import fcntl
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -615,3 +616,240 @@ def test_ticket_cleanup_failure_preserves_interruption(monkeypatch, tmp_path, in
         with heavy_queue.waiting(tmp_path / "queue", .01, time.monotonic() + 1):
             raise error
     assert raised.value is error
+
+
+# One heavy line: the real scripts, in a home whose Mac has a line. The file `go` opens its check, `busy` is the load.
+SCRIPTS = HOOKS.parent
+HEAVY = [sys.executable, "-B", str(HOOKS / "heavy-suite.py")]
+LINE_SITE = """
+import os, sys, types
+from pathlib import Path
+home = Path(HOME)
+if sys.argv[0].endswith('.py'):
+    sys.path.insert(0, HOOKS)
+    import heavy_lane, heavy_watchdog
+    class Mac(types.ModuleType):
+        platform = 'darwin'
+        def __getattr__(self, name): return getattr(sys, name)
+    heavy_lane.sys = Mac('sys')
+    heavy_watchdog.lane_host = lambda: 'm4'
+    heavy_lane.primary_withhold_reason = lambda *_: None
+    os.getloadavg = lambda: (50.,) * 3 if (home / 'busy').exists() else (0.,) * 3
+"""
+GATE_CHILD = """
+import importlib.util, sys, time
+from pathlib import Path
+home = Path(HOME)
+spec = importlib.util.spec_from_file_location('gate', HOOKS + '/private-regression-gate.py')
+gate = importlib.util.module_from_spec(spec); spec.loader.exec_module(gate)
+gate.heavy_suite.DEFAULT_MAX_WAIT_SECONDS = 30
+name, other = sys.argv[1:3]
+(home / (name + '.in')).touch()
+while other and not (home / (other + '.in')).exists(): time.sleep(.01)
+with gate.slot(): (home / (name + '.ran')).touch()
+(home / 'busy').unlink(missing_ok=True)
+"""
+
+
+def observe_long(check):
+    deadline = time.monotonic() + 60
+    while not check():
+        assert time.monotonic() < deadline, "timed out waiting for fixture state"
+        time.sleep(.01)
+
+
+class Line:
+    def __init__(self, home):
+        self.home, self.children = home, []
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(home), "LANG": "C",
+                    "PYTHONDONTWRITEBYTECODE": "1", "GOLEMS_HEAVY_MIN_FREE_GB": "0", "GOLEMS_HEAVY_POLL_SECONDS": ".02",
+                    "GOLEMS_HEAVY_MAX_WAIT_SECONDS": "60", "GOLEMS_HEAVY_SUITE_SLOTS": "1"}
+
+    def start(self, command, stdin=subprocess.DEVNULL, **extra):
+        child = subprocess.Popen([str(part) for part in command], cwd=self.home, env={**self.env, **extra},
+                                 stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.children.append(child)
+        return child
+
+    def run(self, command, text=None, **extra):
+        child = self.start(command, stdin=subprocess.DEVNULL if text is None else subprocess.PIPE, **extra)
+        out, _ = child.communicate(text, timeout=90)
+        return child.returncode, out
+
+    def took(self):
+        log = self.home / ".m4-heavy.log"
+        return [row.split()[0] for row in log.read_text().splitlines() if " took " in row] if log.exists() else []
+
+
+@pytest.fixture
+def line(tmp_path):
+    constants = f"HOME, HOOKS = {str(tmp_path)!r}, {str(HOOKS)!r}\n"
+    (tmp_path / "sitecustomize.py").write_text(constants + LINE_SITE)
+    (tmp_path / "gate_child.py").write_text(constants + GATE_CHILD)
+    check = tmp_path / ".local/bin/m4-heavy-gate"
+    check.parent.mkdir(parents=True)
+    check.write_text(f'#!/bin/sh\n[ -e "{tmp_path}/go" ]\n')
+    check.chmod(0o700)
+    (tmp_path / "go").touch()
+    made = Line(tmp_path)
+    yield made
+    for child in made.children:
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=60)
+        child.stdout.close()
+
+
+CALLERS = [("mac-table", "ratchet/local-run.sh", ["--bogus"], 2), ("live-rows", "ratchet/live-rows.sh", ["--bogus"], 2),
+           ("live-receipt", "ratchet/post-merge-live.sh", ["--bogus"], 1),
+           ("touched-suites", "ci/prepush-touched.sh", ["--list", "--bogus"], 1)]
+
+
+@pytest.mark.parametrize("lane,script,args,code", CALLERS)
+def test_each_heavy_script_holds_one_line_slot(line, lane, script, args, code):
+    command = ["bash", SCRIPTS / script, *args]
+    status, out = line.run(command)
+    assert status == code and line.took() == [lane], out
+    assert not any((line.home / name).exists() for name in (".m4-heavy.lock", ".m4-heavy-2.lock"))
+    # A closed check or a pause holds it back like any other job. The refusal names the place and says nothing ran.
+    (line.home / "go").unlink()
+    status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    assert status == 75 and line.took() == [lane], out
+    assert "Waited for the heavy line" in out and "Nothing was run or tested" in out
+
+
+@pytest.mark.parametrize("lane,script,args,code", CALLERS)
+def test_scripts_take_no_slot_without_a_line(line, lane, script, args, code):
+    (line.home / ".local/bin/m4-heavy-gate").unlink()
+    status, out = line.run(["bash", SCRIPTS / script, *args])
+    assert status == code and line.took() == [] and "SUITE START" not in out, out
+
+
+def test_table_with_a_scratch_home_reuses_the_slot_of_its_line_job(line):
+    scratch = line.home / "scratch"
+    scratch.mkdir()
+    inner = f'HOME="{scratch}" bash "{SCRIPTS}/ratchet/local-run.sh" --bogus; test $? = 2'
+    status, out = line.run([sys.executable, "-B", HOOKS / "heavy-run", "--lane", "outer", "--", "bash", "-c", inner])
+    assert status == 0 and "unknown argument --bogus" in out and line.took() == ["outer"], out
+    status, out = line.run([sys.executable, "-B", HOOKS / "heavy-run", "--lane", "outer", "--", "env", f"HOME={scratch}",
+                            sys.executable, "gate_child.py", "scratch", ""],
+                           GOLEMS_HEAVY_LOCK=str(line.home / "suite.lock"))
+    assert status == 0 and (line.home / "scratch.ran").exists(), out
+
+
+def test_the_slot_of_a_stranger_is_no_proof(line):
+    holder = line.start([*HEAVY, "--in-line", "--lane", "holder", "--", "bash", "-c",
+                         'env > env.new; mv env.new holder.env; while [ ! -e done ]; do sleep .05; done'])
+    observe_long((line.home / "holder.env").exists)
+    claimed = dict(row.split("=", 1) for row in (line.home / "holder.env").read_text().splitlines()
+                   if row.startswith("GOLEMS_HEAVY_"))
+    assert claimed["GOLEMS_HEAVY_HOME"] == str(line.home) and claimed["GOLEMS_HEAVY_SUITE_HELD"] == str(holder.pid)
+    status, out = line.run(["bash", SCRIPTS / "ratchet/local-run.sh", "--bogus"], **claimed)
+    assert status == 75 and "unverified nested admission; refusing START" in out, out
+    status, out = line.run([sys.executable, "gate_child.py", "claim", ""], **claimed)
+    assert status == 1 and "run installer outside an existing heavy suite" in out, out
+    (line.home / "done").touch()
+    assert holder.wait(timeout=60) == 0
+
+
+@pytest.fixture
+def push(line):
+    """The real hook, table script and helpers. The CI rows and the touched suites are markers."""
+    tree = line.home / "tree"
+    for folder in (".githooks", "scripts/ci", "scripts/ratchet", "scripts/hooks"):
+        (tree / folder).mkdir(parents=True)
+    shutil.copy(SCRIPTS.parent / ".githooks/pre-push", tree / ".githooks")
+    shutil.copy(SCRIPTS / "ratchet/local-run.sh", tree / "scripts/ratchet")
+    for file in [*HOOKS.glob("*.py"), *HOOKS.glob("in-line.sh")]:
+        shutil.copy(file, tree / "scripts/hooks")
+    (tree / "scripts/ci/prepush-packages.mjs").touch()
+    (tree / "scripts/ci/prepush-touched.sh").write_text('echo "touched $(cat)" >> "$HOME/ran"\n')
+    (tree / "scripts/ratchet/pre-push.mjs").write_text(
+        "import { spawnSync } from 'node:child_process';\nimport { appendFileSync } from 'node:fs';\n"
+        "appendFileSync(process.env.HOME + '/ran', process.argv[2] + '\\n');\n"
+        "if (process.argv[2] === '--mac') {\n"
+        "  const r = spawnSync('bash', ['scripts/ratchet/local-run.sh', '--bogus'], { stdio: 'inherit' });\n"
+        "  if (r.status !== 2) process.exit(9);\n}\n")
+
+    def run(updates="ref 1 ref 2", outer=(), **extra):
+        return line.run([*outer, "bash", "-c", 'cd "$HOME/tree" && bash .githooks/pre-push'], updates + "\n", **extra)
+    return run
+
+
+@pytest.mark.parametrize("outer", [False, True])
+def test_push_and_its_table_share_one_line_slot(line, push, outer):
+    status, out = push(outer=[*HEAVY, "--in-line", "--lane", "outer", "--"] if outer else ())
+    assert status == 0, out
+    assert (line.home / "ran").read_text().splitlines() == ["--ci", "touched ref 1 ref 2", "--mac"]
+    assert "unknown argument --bogus" in out and line.took() == ["outer" if outer else "push"], out
+
+
+def test_push_without_a_slot_does_not_go_through_or_look_tested(line, push):
+    (line.home / "go").unlink()
+    status, out = push(GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    assert status == 75 and not (line.home / "ran").exists() and line.took() == [], out
+    assert "Waited for the heavy line" in out and "Nothing was run or tested" in out
+    # A push that only deletes a branch has nothing to test, so it does not wait.
+    status, out = push(f"(delete) {'0' * 40} refs/heads/gone {'1' * 40}")
+    assert status == 0 and not (line.home / "ran").exists() and line.took() == [], out
+
+
+def test_line_job_does_not_stand_behind_a_suite_that_waits_for_its_load(line):
+    # The crossing: the first in the suite queue waits for the load to end, and the load ends with the line job.
+    (line.home / "busy").touch()
+    head = line.start(["bash", "-c", 'exec "$@" 2> head.log', "_", *HEAVY, "--max-load", "10", "--", "true"])
+    log = line.home / "head.log"
+    observe_long(lambda: log.exists() and "WAIT load" in log.read_text())
+    status, out = line.run([*HEAVY, "--in-line", "--lane", "table", "--", sys.executable, "gate_child.py", "a", ""])
+    assert status == 0 and (line.home / "a.ran").exists(), out
+    assert head.wait(timeout=60) == 0, log.read_text()
+
+
+def test_two_line_jobs_share_one_suite_slot_without_a_deadlock(line):
+    # Both hold their line slot before either asks for the only suite slot.
+    jobs = [line.start([*HEAVY, "--in-line", "--lane", mine, "--", sys.executable, "gate_child.py", mine, other])
+            for mine, other in (("table", "receipt"), ("receipt", "table"))]
+    outs = [job.communicate(timeout=90)[0] for job in jobs]
+    assert [job.returncode for job in jobs] == [0, 0], outs
+    assert (line.home / "table.ran").exists() and (line.home / "receipt.ran").exists()
+    assert sorted(line.took()) == ["receipt", "table"]
+
+
+def test_private_gate_still_refuses_inside_a_suite_slot(line):
+    status, out = line.run([*HEAVY, "--", sys.executable, "gate_child.py", "a", ""])
+    assert status == 1 and "run installer outside an existing heavy suite" in out, out
+
+
+def test_worktree_cleanup_stays_out_while_a_line_job_runs(line):
+    lock = line.home / ".local/state/golems/heavy-suite.lock"
+    lock.parent.mkdir(parents=True)
+    command = [*HEAVY, "--in-line", "--lane", "push", "--", "bash", "-c",
+               "touch started; while [ ! -e done ]; do sleep .05; done"]
+    with lock.open("a+") as cleanup:
+        fcntl.flock(cleanup, fcntl.LOCK_EX)
+        status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+        assert status == 75 and "Waited for the suite lock" in out and not (line.home / "started").exists(), out
+        fcntl.flock(cleanup, fcntl.LOCK_UN)
+        job = line.start(command)
+        observe_long((line.home / "started").exists)
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(cleanup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        (line.home / "done").touch()
+        assert job.wait(timeout=60) == 0
+        fcntl.flock(cleanup, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+@pytest.mark.parametrize("host,marker", [("m4", ".local/bin/m4-heavy-gate"),
+                                         ("m1", "Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-run")])
+def test_only_an_installed_line_counts(monkeypatch, tmp_path, host, marker):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    import heavy_lane
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(heavy_lane.watchdog, "lane_host", lambda: host)
+    assert heavy_lane.has_line() is False  # A hosted Mac calls itself an M1 too.
+    (tmp_path / marker).parent.mkdir(parents=True)
+    (tmp_path / marker).touch()
+    assert heavy_lane.has_line() is True
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert heavy_lane.has_line() is False

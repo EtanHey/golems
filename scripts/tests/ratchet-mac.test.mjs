@@ -178,7 +178,8 @@ describe("local-run.sh PR body forwarding", () => {
         --version) echo 'v22.0.0-fixture' ;;
         */install-hooks.mjs)
           sh -c 'command -v node' > "$FIXTURE/install-node"
-          echo 'fixture installer' ;;
+          printf '%s\\n' "\${GOLEMS_HEAVY_SUITE_HELD-unset}" > "$FIXTURE/install-held"
+          echo "\${FIXTURE_INSTALL:-fixture installer}" ;;
         */run-rows.mjs)
           printf '%s\\n' "$RATCHET_PR_HEAD" > "$FIXTURE/lease-head"
           sh -c 'command -v node' > "$FIXTURE/rows-node"
@@ -310,6 +311,23 @@ exec "$FIXTURE/native node/node" "$@"
       expect(readFileSync(join(f.path, "gh-calls"), "utf8")).not.toContain("api repos/");
     });
   }
+
+  test("an expired wait for a suite slot stops the table before a row, and is no failed row", () => {
+    const f = fixture();
+    const expired = "private regression gate: WAIT EXPIRED: slot wait timed out (slot=0: pid=7)";
+    const out = f.invoke(["--no-post"], { FIXTURE_INSTALL: expired });
+    expect({ status: out.status, stderr: out.stderr }).toEqual({ status: 75, stderr: expect.stringContaining("NOT MEASURED, no row ran") });
+    expect(out.stderr).toContain(expired);
+    expect(existsSync(join(f.path, "rows-path"))).toBe(false);
+  });
+
+  test("an old commit whose private gate refuses every held slot is replayed without the marker", () => {
+    // The stubbed python3 answers the question "is a slot needed here?" with no; the clone has no gate that knows the line.
+    const f = fixture();
+    const out = f.invoke(["--no-post"], { GOLEMS_HEAVY_SUITE_HELD: "123" });
+    expect(out.status, out.stderr).toBe(0);
+    expect(readFileSync(join(f.path, "install-held"), "utf8")).toBe("\n");
+  });
 
   test("--no-post still accepts runs without a PR body file", () => {
     const f = fixture();

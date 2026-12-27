@@ -141,6 +141,22 @@ def test_queue_and_load_timeout_never_execute_unqueued(tmp_path, monkeypatch, bl
                 pytest.fail("timed-out gate executed")
 
 
+def test_expired_wait_is_not_reported_as_a_refused_suite(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GOLEMS_HEAVY_SUITE_HELD", raising=False)
+    lock = tmp_path / "fixture.lock"
+    monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock))
+    monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "99999")
+    monkeypatch.setattr(gate.heavy_suite, "DEFAULT_MAX_WAIT_SECONDS", 0)
+    monkeypatch.setattr(gate, "load_manifest", lambda *args: None)
+    monkeypatch.setattr(gate.sys, "argv", ["gate", str(tmp_path), SHA])
+    with lock.open("w") as holder:
+        gate.heavy_suite.fcntl.flock(holder, gate.heavy_suite.fcntl.LOCK_EX)
+        assert gate.main() == 75
+    err = capsys.readouterr().err
+    assert err.startswith("private regression gate: WAIT EXPIRED: slot wait timed out")
+    assert "Waited for the suite lock" in err and "REFUSED" not in err
+
+
 def test_startup_environment_is_removed(monkeypatch):
     monkeypatch.setenv("PYTHONSTARTUP", "synthetic")
     assert "PYTHONSTARTUP" not in gate.clean_env()

@@ -8,6 +8,12 @@ Use `heavy-run --lane my-proof -- bun test`, `heavy-run -- bun run check`, or
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
 until `--max-wait` expires on M1.
 
+A golems push, the Mac ratchet table (`local-run.sh`), the live receipt
+(`post-merge-live.sh`, `live-rows.sh`) and `prepush-touched.sh` take one slot of
+this line by themselves, for their whole run of at most 7200 seconds, and honour
+the pause below. Start them plainly. Inside a `heavy-run` job they use its slot.
+See [Inside the line](../scripts/hooks/heavy-suite.md#inside-the-line---in-line).
+
 Run cheap checks such as the publication check and lint before joining the queue.
 
 ## How much work fits on this machine?

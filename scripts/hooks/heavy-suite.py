@@ -6,7 +6,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
-from contextlib import contextmanager, ExitStack, suppress
+from contextlib import contextmanager, ExitStack, nullcontext, suppress
 import errno
 import fcntl
 import hashlib
@@ -77,6 +77,29 @@ def short_cause(error, prefix=""):
         return ""
 
 
+class WaitExpired(ValueError):
+    """The wait for a slot ran out: nothing was started, so nothing failed."""
+
+
+SUITE_WAIT = ("Waited for the suite lock of this machine (heavy-suite.py). "
+              "Nothing was run or tested: start it again later.")
+
+
+@contextmanager
+def cleanup_kept_out(poll_seconds, deadline):
+    """The shared side of the suite lock's old file, for a whole job in the line. Worktree cleanup takes the other side."""
+    base = lock_base()
+    base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with heavy_queue.open_fd(base, os.O_CREAT | os.O_RDWR) as fd:
+        while True:
+            try: fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB); break
+            except BlockingIOError as error:
+                if time.monotonic() >= deadline:
+                    raise WaitExpired(f"suite lock wait timed out; refusing START (legacy: {holder_status(fd)}) {SUITE_WAIT}") from error
+            time.sleep(poll_seconds)
+        yield
+
+
 def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True, initial=None):
     next_notice = 0
     while True:
@@ -86,7 +109,7 @@ def wait_for_load(max_load, poll_seconds, deadline=float("inf"), strict=True, in
             return
         now = time.monotonic()
         if now >= deadline:
-            raise ValueError(f"load gate timed out (load={load:g} limit={max_load:g}); refusing execution")
+            raise WaitExpired(f"load gate timed out (load={load:g} limit={max_load:g}); refusing execution")
         if now >= next_notice:
             notice(f"WAIT load={load:.2f} max={max_load:g}")
             next_notice = now + 30
@@ -130,7 +153,7 @@ def wait_for_memory(min_free_gb, poll_seconds, deadline):
             return
         now = time.monotonic()
         if now >= deadline:
-            raise ValueError(f"memory={free_gb:.2f}GiB floor={min_free_gb:g}GiB; max wait reached; refusing START")
+            raise WaitExpired(f"memory={free_gb:.2f}GiB floor={min_free_gb:g}GiB; max wait reached; refusing START")
         if now >= next_notice:
             notice(f"WAIT memory={free_gb:.2f}GiB floor={min_free_gb:g}GiB")
             next_notice = now + 30
@@ -210,8 +233,12 @@ def try_slot(base, lease):
 
 @contextmanager
 def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executable,
-                 strict_load=True, strict_slot=True, plan=None):
+                 strict_load=True, strict_slot=True, plan=None, in_line=False):
     # Retain the call signature for existing helpers; neither flag relaxes admission.
+    # AIDEV-NOTE: the lock order is: line slot (heavy_lane), the shared side of the old suite lock, suite slot. Nothing
+    # that holds a suite slot may start to wait for the line. `in_line` (the caller proved that it runs in a line
+    # slot) must not wait for its turn here: the first in this queue may wait for the load that very line job makes,
+    # and each would wait for the other. A waiter holds no slot and a holder waits for nothing, so any free slot will do.
     base = lock_base()
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     next_notice = 0
@@ -245,16 +272,15 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                         wait_for_memory(min_free_gb, poll_seconds, deadline)
                 except OSError as error:
                     raise ValueError(f"load unavailable; refusing START: {error}") from error
-                except ValueError as error:
-                    if plan and time.monotonic() >= deadline:
-                        raise ValueError(f"{error} {plan.expiry(queue, reason)}") from error
-                    raise
+                except WaitExpired as error:
+                    context = plan.expiry(queue, reason) + " " if plan else ""
+                    raise WaitExpired(f"{error} {context}{SUITE_WAIT}") from error
 
                 summary = "waiting for the FIFO guard"
                 with queue.locked(deadline=deadline) as locked:
                     if locked:
                         blocker = queue.blocking_ticket()
-                        if blocker is not None:
+                        if blocker is not None and not in_line:
                             summary = str(blocker)
                         else:
                             fd, index, holders = try_slot(base, lease)
@@ -273,7 +299,7 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
                 now = time.monotonic()
                 if now >= deadline:
                     context = plan.expiry(queue, "slot") if plan else ""
-                    raise ValueError(f"slot wait timed out; refusing START ({summary}) {context}")
+                    raise WaitExpired(f"slot wait timed out; refusing START ({summary}) {context} {SUITE_WAIT}")
                 if now >= next_notice:
                     notice(f"WAIT {summary}")
                     next_notice = now + 30
@@ -620,13 +646,18 @@ def private_pipe():
 
 
 def verified_nested_admission():
-    """A marker alone grants nothing: require the live outer receipt and ancestry."""
+    """A marker alone grants nothing: require the live outer receipt and ancestry.
+
+    Returns the place whose slot is held, "line" or "suite", or False. GOLEMS_HEAVY_HOME only says where to look, for
+    a caller with a HOME of its own, as HOME does without it. What is found there must still name a live holder that
+    is an ancestor of this process."""
     try:
+        home = Path(os.environ.get("GOLEMS_HEAVY_HOME") or Path.home())
         holder = int(os.environ["GOLEMS_HEAVY_SUITE_HELD"])
         suite_id = os.environ.get("GOLEMS_HEAVY_SUITE_ID", "")
         if holder <= 1 or re.fullmatch(r"[0-9a-f]{32}", suite_id) is None:
             return False
-        path = Path.home() / ".local/state/golems/runs" / (suite_id + ".json")
+        path = home / ".local/state/golems/runs" / (suite_id + ".json")
         with heavy_queue.open_fd(path, os.O_RDONLY | os.O_NONBLOCK) as fd:
             record = json.loads(os.pread(fd, 65536, 0))
         if (record.get("suite_id") != suite_id or record.get("wrapper_pid") != holder
@@ -649,7 +680,7 @@ def verified_nested_admission():
                     fcntl.flock(fd, fcntl.LOCK_UN)
                     return False
         elif isinstance(slot, str) and re.fullmatch(r"\.m[14]-heavy(?:-2)?\.lock", slot):
-            with heavy_queue.open_fd(Path.home() / slot, os.O_RDONLY | os.O_DIRECTORY) as directory:
+            with heavy_queue.open_fd(home / slot, os.O_RDONLY | os.O_DIRECTORY) as directory:
                 with heavy_queue.open_fd("owner", os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
                     owner = dict(line.split("=", 1) for line in os.pread(fd, 4096, 0).decode().splitlines())
             if owner.get("pid") != str(holder) or heavy_queue.identity_status(holder, owner.get("pid_start")) != "live":
@@ -667,7 +698,8 @@ def verified_nested_admission():
             if pid == holder:
                 birth = json.loads(json.dumps(row.start, default=lambda value: value.hex()))
                 return (record.get("wrapper_birth") == birth
-                        and all(proc.same_process(ancestor) for ancestor in chain))
+                        and all(proc.same_process(ancestor) for ancestor in chain)
+                        and ("suite" if type(slot) is int else "line"))
             if row.ppid <= 1 or row.ppid in {ancestor.pid for ancestor in chain}:
                 return False
             pid = row.ppid
@@ -772,6 +804,7 @@ os.read(control, 1)
             previous_sigchld = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         child = subprocess.Popen([sys.executable, "-c", bootstrap, str(gate_read), str(status_write), *command],
             pass_fds=(gate_read, status_write), start_new_session=True, close_fds=True, env={**os.environ,
+            **({} if nested else {"GOLEMS_HEAVY_HOME": str(Path.home())}),
             "GOLEMS_HEAVY_SUITE_HELD": os.environ.get("GOLEMS_HEAVY_SUITE_HELD", str(os.getpid())) if nested else str(os.getpid()),
             "GOLEMS_HEAVY_SUITE_ID": suite_id, "GOLEMS_HEAVY_RUN_ID": suite_id})
         # A failed close may already have freed the descriptor. Never retry it in finally.
@@ -928,6 +961,8 @@ def main(argv=None):
     for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
     parser.add_argument("--lane-slots", action="store_true", help="use one lane mkdir slot instead of flock admission")
+    parser.add_argument("--in-line", action="store_true", help="hold one heavy-run slot for the command where this machine has "
+                        "the line; without a command: exit 0 if none is needed here (no line, or already inside a slot)")
     parser.add_argument("--release-dead", metavar="SLOT", help="release a verified dead lane slot (heavy-run) or a held slot number (heavy-suite.py)")
     parser.add_argument("--ignore-pids", metavar="PID,PID", help="with --release-dead: give a held slot up although these processes still run")
     parser.add_argument("--limit-gb", type=float)
@@ -984,6 +1019,16 @@ def main(argv=None):
         if not args.lane_slots: return release_held(int(args.release_dead), ignore)
         import heavy_lane
         return heavy_lane.release_dead(args.release_dead, notice, ignore)
+    if args.in_line:
+        import heavy_lane
+        inside = bool(os.environ.get("GOLEMS_HEAVY_SUITE_HELD"))
+        if inside and not verified_nested_admission():
+            if command: notice("unverified nested admission; refusing START")
+            return 75
+        go_on = inside or not heavy_lane.has_line()
+        if not command: return 0 if go_on else 1
+        if go_on: os.execvp(command[0], command)
+        args.lane_slots, args.limit_gb = True, args.limit_gb or 8
     if not command:
         parser.error("provide a command after --")
     for flag, positive in (("timeout_seconds", True), ("kill_grace_seconds", False)):
@@ -1000,8 +1045,10 @@ def main(argv=None):
                reason="admission-failed") if args.lane_slots else None
     def run(slot=None, keep=None):
         if job is not None: job["slot"] = slot
-        return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
-                           record_required=args.lane_slots, job=job)
+        with (cleanup_kept_out(args.poll_seconds, time.monotonic() + args.max_wait_seconds) if args.in_line
+              else nullcontext()):
+            return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
+                               record_required=args.lane_slots, job=job)
     if (os.environ.get("GOLEMS_HEAVY_PRE_PUSH") == "1"
             and sys.stdin is not None and not sys.stdin.isatty()):
         updates = [line.split() for line in sys.stdin.buffer]

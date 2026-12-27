@@ -197,7 +197,7 @@ try {
       expectedReportOnly: batchTools.expectedReporting(rows, 'mac'), authors: ['EtanHey'], baseHasRows: true });
     if (body) batchTools.upsertComment({ repo: 'EtanHey/golems', pr: batch.tip.number,
       marker: 'golems-ratchet-mac', author: 'EtanHey', body });
-    if (mac.status !== 0 || !verdict.ok) throw new Error(`batch Mac rows failed (${outcome(mac)}): ${verdict.reason}; ${evidence}/mac.log`);
+    if (mac.status !== 0 || !verdict.ok) throw new Error(`batch Mac rows ${mac.status === 75 ? 'NOT RUN, the wait for a heavy slot ran out' : 'failed'} (${outcome(mac)}): ${verdict.reason}; ${evidence}/mac.log`);
     if (JSON.stringify(readBatch().coverage) !== JSON.stringify(batch.coverage)) throw new Error('batch moved during Mac rows');
     console.log(`post-merge-live: batch Mac rows PASS at ${batch.tip.merge_commit_sha}; ${evidence}/mac.log`);
   }

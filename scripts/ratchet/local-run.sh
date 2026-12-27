@@ -25,6 +25,13 @@ set -euo pipefail
 
 die() { echo "local-run: $*" >&2; exit 2; }
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The whole table runs in one slot of the heavy line: the push's own, or one taken here.
+if [ -f "$HERE/../hooks/in-line.sh" ]; then
+  source "$HERE/../hooks/in-line.sh"
+  take_line mac-table "$HERE/local-run.sh" "$@"
+fi
+
 BATCH_TIP="" PR="" PUSH_HEAD="" INSTALL="" PRIVATE_MANIFEST="" PR_BODY_FILE="" POST=1 KEEP=0
 declare -a PRIVATE_FILES=() WITH=()
 while [ $# -gt 0 ]; do
@@ -44,7 +51,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$PR" ] || die "--pr <number> is required (the lease probe is scoped to a real open PR)"
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAIN="$(cd "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
 REPO_SLUG="EtanHey/golems"
 REAL_HOME="$HOME"
@@ -177,12 +183,19 @@ PY
 
 export GOLEMS_HEAVY_LOCK="$REAL_HOME/.local/state/golems/heavy-suite.lock"
 export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"
+# A replayed commit from before the line has a private gate that refuses any held slot: it queues by its own old rules.
+held="${GOLEMS_HEAVY_SUITE_HELD:-}"
+grep -qs verified_nested_admission "$CLONE/scripts/hooks/private-regression-gate.py" || held=""
 set +e
-(cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" "$NODE" scripts/hooks/install-hooks.mjs \
+(cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" GOLEMS_HEAVY_SUITE_HELD="$held" "$NODE" scripts/hooks/install-hooks.mjs \
   --host mbp --repo "$CLONE" --update "$INSTALLED" --apply) > "$RUN/install.log" 2>&1
 echo "$?" > "$RUN/install.rc"
 set -e
 echo "local-run: install exit $(cat "$RUN/install.rc") (log: $RUN/install.log)"
+if expired="$(grep '^private regression gate: WAIT EXPIRED' "$RUN/install.log")"; then
+  echo "local-run: NOT MEASURED, no row ran and no table was made. $expired" >&2
+  exit 75
+fi
 cp -R "$CLONE/docs.local/hooks-private-gate-runs" "$RUN/" 2>/dev/null || true
 
 # The checkout the lease payloads name: on the PR branch, push URL github.com, HEAD = PR head.

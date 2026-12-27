@@ -51,11 +51,33 @@ The private regression installer gate uses this same semaphore; the ratchet's
 `GOLEMS_HEAVY_LOCK` override continues to select the real user's namespace.
 
 Never wrap `install-hooks`, `post-merge-live` or `local-run` in an outer heavy-suite
-lock or wrapper: they queue their own slots, so an outer lock can make them wait
-on their own parent. Run them plainly (detached if needed).
-`GOLEMS_HEAVY_SUITE_HELD` is only for `heavy-suite.py`'s own children; exporting
-it is not a workaround, and the installer rejects it with
-`run installer outside an existing heavy suite`.
+lock or wrapper: their installer takes a suite slot itself, and rejects running in
+one with `run installer outside an existing heavy suite`. Run them plainly
+(detached if needed), or inside `heavy-run`. `GOLEMS_HEAVY_SUITE_HELD` is only
+for `heavy-suite.py`'s own children; exporting it is not a workaround.
+
+### Inside the line (`--in-line`)
+
+On a Mac with the heavy-run line, a push, `local-run.sh`, `post-merge-live.sh`,
+`live-rows.sh` and `prepush-touched.sh` each hold one line slot for their whole
+run, through `scripts/hooks/in-line.sh` and `heavy-suite.py --in-line -- <command>`.
+Started inside a line slot, they run in that slot. `--in-line` without a command
+exits 0 when no slot is needed: the machine has no line, or the caller proved a
+held slot. The M4 has a line when its gate script exists, the M1 when `heavy-run`
+is installed in hooks-live. Other machines run the command as it is.
+
+The lock order is line slot, shared side of `heavy-suite.lock` (held for the whole
+`--in-line` job, so worktree GC stays out), then a suite slot. A job that holds a
+suite slot never waits for the line. The private gate inside a line slot takes a
+suite slot without the load check and without waiting for its turn in the suite
+queue: the first waiter there may be waiting for the load of that very line job.
+
+`GOLEMS_HEAVY_HOME` tells such children where the outer receipt is, because the
+Mac table gives its installer a scratch HOME. It proves nothing by itself.
+
+A wait that runs out exits 75 and names the place, its holder and what to do.
+The private gate prints `WAIT EXPIRED` for it, and `local-run.sh` then stops with
+75 before it measures a row.
 
 Before acquiring a slot, the wrapper waits until free + inactive RAM reaches
 6 GiB. `GOLEMS_HEAVY_MIN_FREE_GB` / `--min-free-gb` changes this floor (0 disables
@@ -305,15 +327,16 @@ Like the lanes' mkdir protocol, this assumes cooperating same-user writers;
 concurrent malicious renaming between ownership verification and rmdir is not
 an atomic filesystem fencing guarantee.
 
-There is never a nested lane/flock acquisition. Heavy-run refuses inherited
+Only `--in-line` jobs and the private gate hold both kinds, in the order
+[above](#inside-the-line---in-line). Heavy-run refuses inherited
 `GOLEMS_HEAVY_SUITE_HELD` ownership, and refuses FORCE. Ordinary heavy-suite
 children under heavy-run inherit the existing HELD marker and reuse admission
 only after the outer receipt, live lane owner and PID/birth ancestry checks above.
 Direct heavy-suite callers (even with `--limit-gb`) retain flock admission.
-GC retains its exclusive heavy-suite lock and never takes a lane slot; heavy-run
-never takes heavy-suite.lock, so these paths cannot deadlock. Consequently this
-change does **not** exclude GC from lane workloads; GC still excludes the
-ordinary heavy-suite participants. Keep installer/GC coordination separate.
+GC retains its exclusive heavy-suite lock and never takes a lane slot, so these
+paths cannot deadlock. Plain heavy-run never takes heavy-suite.lock, so GC is
+**not** excluded from its workloads. GC excludes ordinary heavy-suite participants
+and `--in-line` jobs. Keep installer/GC coordination separate.
 
 The trampoline starts a new session. It handles TERM/INT/HUP until the wrapper
 finishes TERM, up to a five-second grace (ending early when only the leader

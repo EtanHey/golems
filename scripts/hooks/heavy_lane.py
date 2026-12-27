@@ -97,7 +97,7 @@ def holder_status(path):
         if status != 'live' and held is not None:
             running = heavy_queue.still_running(held, command)
             return f"held, its last job is not fully gone: {running or 'clearing now'}"
-        return f'pid={pid}' if status == 'live' else f'{status} owner'
+        return f'pid={pid} lane={label(record.get("lane", ""))}' if status == 'live' else f'{status} owner'
     except (OSError, ValueError):
         return 'unverified owner'
 
@@ -116,6 +116,18 @@ def slot_budget(path):
         return 0
     except OSError:
         return heavy_queue.budget(None)
+
+
+GATE = '.local/bin/m4-heavy-gate'
+
+
+def has_line():
+    """Whether this Mac has a line. The M4's check is a script of its own. The M1's is m1_ok below, so there the installed
+    heavy-run decides: a hosted Mac also calls itself an Apple M1, and must stay without a line."""
+    if sys.platform != 'darwin': return False
+    try: host = watchdog.lane_host()
+    except ValueError: return False  # Neither of the two Macs. A failed reading still raises: it is no answer.
+    return (Path.home() / (GATE if host == 'm4' else 'Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-run')).exists()
 
 
 def slot_paths(home, host):
@@ -765,7 +777,9 @@ class LaneSlot:
                 if now >= deadline:
                     context = self.plan.expiry(queue, reason) if self.plan else ''
                     self.wait_expired = True
-                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context}')
+                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context} '
+                                     'Waited for the heavy line of this machine; heavy-run --line shows who is in it. '
+                                     'Nothing was run or tested: start it again later.')
                 delay = min(poll, deadline-now)
                 if now < self.retry_at:
                     delay = min(delay, self.retry_at-now)
