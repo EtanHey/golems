@@ -842,6 +842,105 @@ test('client hooks survive four release installs: verified pins, drift zero and 
     }
   }
 });
+function outageFixture() {
+  const dir = home(), runtimeEnv = runtime(dir);
+  const { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER } = runtimeEnv;
+  const env = { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER,
+    NODE_OPTIONS: '--import=' + pathToFileURL(join(PATH, 'fixture-hostname.mjs')).href };
+  ok(update(dir, env, release));
+  ok(hooks(dir, env, '--apply'));
+  const preload = join(dir, 'outage.mjs');
+  writeFileSync(preload, `
+    import child from 'node:child_process';
+    import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = child.spawnSync;
+    if (process.env.CHECK_EXIT && process.argv[1]?.endsWith('/firecrawl-services.mjs')) process.exit(37);
+    if (process.env.UNFINISHED && process.argv[1]?.endsWith('/install-hooks.mjs')) {
+      process.on('exit', code => { if (code === 78) process.exitCode = 79; });
+    }
+    if (process.argv[1]?.endsWith('/install-hooks.mjs') || process.argv[1]?.endsWith('/firecrawl-services.mjs')) {
+      const wait = Atomics.wait;
+      let offset = 0;
+      const now = Date.now;
+      Date.now = () => now() + offset;
+      Atomics.wait = (...args) => {
+        if (args[3] !== 2000) return wait(...args);
+        offset += 2000;
+        return 'timed-out';
+      };
+    }
+    if (process.env.STALE_MARKER && process.argv[1]?.endsWith('/install-hooks.mjs')) {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(process.env.STALE_MARKER, '');
+    }
+    os.userInfo = () => ({ homedir: process.env.HOME });
+    child.spawnSync = (file, args, ...rest) => {
+      if (file === 'scutil') return { status: 0, stdout: process.env.OTHER_HOST ? 'fixture' : 'Locals-MacBook-Pro' };
+      if (file === '/usr/bin/curl') return { status: args.at(-1).endsWith('/ready') ? 1 : 0 };
+      if (file.toLowerCase().includes('tailscale') || file.endsWith('launchctl') ||
+          file === 'cargo' || file === 'npm') return { status: 1 };
+      return spawn(file, args, ...rest);
+    };
+    syncBuiltinESMExports();
+  `);
+  env.NODE_OPTIONS += ' --import=' + pathToFileURL(preload).href;
+  return { dir, env };
+}
+// The historical installer is a Git object absent from depth-one CI.
+const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'],
+  { cwd: repo, env: { PATH: process.env.PATH, HOME: root }, encoding: 'utf8' }).trim() === 'true';
+for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the first update keeps hooks and resumes publication (stale marker: ${stale})`, () => {
+  const { dir, env } = outageFixture();
+  const legacy = join(dir, 'legacy.sh');
+  writeFileSync(legacy, execFileSync('git', ['show', 'fce109c5ee116e67b7198db660362e94b53bf89a:scripts/release/install.sh'],
+    { cwd: repo, env: { PATH: process.env.PATH, HOME: dir } }));
+  const next = upgrade();
+  const lock = join(dir, '.golems/.install-lock');
+  const result = spawnSync('/bin/sh', [legacy, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
+    { encoding: 'utf8', env: stale ? { ...env, STALE_MARKER: join(lock, 'firecrawl-down') } : env });
+  expect(result.stderr.trim().split('\n').at(-1)).toContain('installed, but Firecrawl is down');
+  expect(result.status).toBe(78);
+  expect(existsSync(lock)).toBe(false);
+  expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+  expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+  const history = join(dir, '.golems/release-history');
+  expect(readFileSync(history, 'utf8')).not.toContain(next.version);
+  const retry = update(dir, { ...env, NODE_OPTIONS: env.NODE_OPTIONS.split(' ')[0] }, next);
+  expect(retry.status).toBe(0);
+  expect(readFileSync(history, 'utf8').split('\n')[0]).toBe(next.version);
+  expect(retry.stdout).toContain('skills-sync receipt:');
+}, 120_000);
+test('Firecrawl retry distinguishes a failed check and skips unmanaged hosts', () => {
+  const { dir, env } = outageFixture();
+  const failed = update(dir, { ...env, CHECK_EXIT: '1' }, release);
+  expect(failed.status).toBe(37);
+  expect(failed.stderr).toContain('readiness check failed (exit 37)');
+  expect(failed.stderr).not.toContain('Firecrawl is down');
+  ok(update(dir, { ...env, OTHER_HOST: '1' }, release));
+});
+test('Firecrawl unfinished departure leaves committed hooks and a distinct error', () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  const result = update(dir, { ...env, UNFINISHED: '1' }, next);
+  expect(result.status).toBe(79);
+  expect(result.stderr.trim().split('\n').at(-1)).toContain('no replacement confirmed');
+  expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+});
+test('Firecrawl outage fails updates and retries after committing client hooks', () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  for (let i = 0; i < 2; i++) {
+    const result = update(dir, env, next);
+    expect(result.stderr.trim().split('\n').at(-1)).toContain('installed, but Firecrawl is down');
+    expect(result.status).toBe(78);
+    expect(result.stdout).not.toContain('skills-sync receipt: LIVE');
+    expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+    expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+    expect(readFileSync(join(dir, '.golems/release-history'), 'utf8').split('\n')[0]).toBe(next.version);
+  }
+}, 120_000);
+
 test('failed client reinstallation restores previous current, receipts and partially rewritten hooks', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
   writeFileSync(join(dir, '.codex/config.toml'), 'model = "synthetic-pre-scrub"\n');

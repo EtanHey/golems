@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -42,6 +43,33 @@ class RunCost(unittest.TestCase):
         self.assertEqual(self.invoke()["per_distinct"]["recorded_usd"], "0.0006")
         self.run_data["checkers"] = []
         self.invoke(2)
+
+    def test_tiny_costs_are_fixed_point(self):
+        reader = self.run_data["readers"][0]
+        reader["retries"] = []
+        reader["micro_usd"] = self.run_data["checkers"][0]["micro_usd"] = 1
+        self.run_data["held_spans"] = [[[1, 1], [2, 2], [3, 3]]]
+        recorded = Decimal("0.000002")
+        allowance = Decimal("0.0000001")
+
+        def assert_money(value, expected):
+            self.assertRegex(value, r"^[0-9]+\.[0-9]+$")
+            self.assertEqual(Decimal(value), expected)
+
+        complete = self.invoke()
+        self.assertEqual(complete["status"], "ok")
+        self.assertIsNone(complete["allowance_usd"])
+        self.run_data["missing_attempts"] = True
+        bounded = self.invoke(bound="0.0000001")
+        self.assertEqual(bounded["status"], "bounded_incomplete")
+        assert_money(complete["recorded_usd"], recorded)
+        for rate in ("per_distinct", "per_held"):
+            with self.subTest(rate=rate):
+                self.assertIsNone(complete[rate]["conditional_upper_usd"])
+                assert_money(complete[rate]["recorded_usd"], recorded / 3)
+                assert_money(bounded[rate]["recorded_usd"], recorded / 3)
+                assert_money(bounded[rate]["conditional_upper_usd"], (recorded + allowance) / 3)
+        assert_money(bounded["allowance_usd"], allowance)
 
     def test_order_and_original_chunks(self):
         # A repeated look on the first chunk cannot erase a hit on the second.

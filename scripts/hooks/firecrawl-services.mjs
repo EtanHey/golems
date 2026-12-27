@@ -5,7 +5,8 @@ import { homedir, userInfo } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { lstatSync, readdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
-import { launchctl, xml } from './fleet-jobs.mjs';
+import { pathToFileURL } from 'node:url';
+import { launchctl, loadJob, unloadJob, xml } from './fleet-jobs.mjs';
 import { machineHost } from './machine-host.mjs';
 
 // Legacy releases and standalone hook fixtures can omit boundary tooling.
@@ -39,9 +40,12 @@ export function firecrawlLayout(home, node, tailnetName) {
       args: ['HTTP_STREAMABLE_SERVER=true', `HOST=${HOST}`, `PORT=${MCP_PORT}`, `FIRECRAWL_API_URL=${API_URL}`,
         ...(tailnetName ? [`FIRECRAWL_MCP_ALLOWED_HOSTS=${tailnetName}`] : []),
         'FIRECRAWL_NO_SEARCH_FEEDBACK=true', 'FIRECRAWL_NO_ENDPOINT_FEEDBACK=true', 'FIRECRAWL_MCP_LIBRARY_SKILLS=false', stableNodePath(node), front] },
+    { name: 'firecrawl-watch', interval: 300,
+      args: ['/usr/bin/python3', '-I', '-B', join(home, '.golems/current/scripts/fleet/firecrawl-watch.py')] },
   ].map(job => {
     const label = 'com.golems.' + job.name;
-    const args = ['/usr/bin/env', '-i', `HOME=${runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
+    // Keep launchd's SSH agent socket for the watcher's inbox relay.
+    const args = ['/usr/bin/env', ...(job.interval ? [] : ['-i']), `HOME=${job.interval ? home : runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
     const log = join(logs, job.name + '.log');
     const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -53,8 +57,11 @@ export function firecrawlLayout(home, node, tailnetName) {
     ${args.map(arg => `<string>${xml(arg)}</string>`).join('\n    ')}
   </array>
   <key>WorkingDirectory</key><string>${xml(runtimeHome)}</string>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><true/>
+  ${job.interval ? `<key>StartInterval</key><integer>${job.interval}</integer>
+  <key>Nice</key><integer>10</integer>
+  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key><string>Background</string>` : `<key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>`}
   <key>StandardOutPath</key><string>${xml(log)}</string>
   <key>StandardErrorPath</key><string>${xml(log)}</string>
 </dict>
@@ -219,11 +226,29 @@ function ready(url) {
   return result.status === 0;
 }
 
+// Check both local listeners after hook publication, independent of Serve or config drift.
+export function firecrawlDown(home) {
+  if (!actualHome(home)) return false;
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    if (ready(API_URL + '/health') && ready(MCP_URL + '/ready')) return false;
+    if (Date.now() + 2000 >= deadline) return true;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2000);
+  }
+}
+
+// An already-current install only reconciles links. Check readiness without
+// reapplying hooks or changing a service.
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const manifest = JSON.parse(readFileSync(new URL('./manifest.json', import.meta.url)));
+  if (managesFirecrawl(manifest, 'client') && firecrawlDown(homedir())) process.exitCode = 78;
+}
+
 export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), command = launchctl, probe = ready,
   activate = actualHome(home), tailscaleCommand = tailscale } = {}) {
   const tailnet = activate ? inspectFirecrawlServe(tailscaleCommand) : { state: 'unavailable', problem: 'synthetic home' };
   const layout = firecrawlLayout(home, node, tailnet.hostname);
-  const installed = [localInstalled(layout), frontInstalled(layout)];
+  const installed = [localInstalled(layout), frontInstalled(layout), existsSync(layout.jobs[2].args.at(-1))];
   let drift = 0;
   for (const [index, job] of layout.jobs.entries()) {
     let reason;
@@ -231,7 +256,8 @@ export function reportFirecrawlStatus({ home = homedir(), node = stableNode(), c
     else if (!installed[index]) reason = 'pinned package missing or changed';
     else {
       try {
-        if (!activate || loadedState(command, launchDomain() + '/' + job.label) !== 'running' || !probe(job.readiness)) {
+        const state = activate ? loadedState(command, launchDomain() + '/' + job.label) : 'missing';
+        if (job.interval ? state === 'missing' : state !== 'running' || !probe(job.readiness)) {
           reason = 'service down';
         }
       } catch {
@@ -264,7 +290,9 @@ export function prepareFirecrawlConfig(plan, source, { home = homedir(), node = 
     if (plan.firecrawl === 'conflict') throw new Error('cannot safely migrate the Codex entry');
     if (activate) installFirecrawlServices(source, home, node, tailnet.hostname);
   } catch (error) {
-    return skipMigration(`firecrawl drift: ${error.message}`);
+    const skipped = skipMigration(`firecrawl drift: ${error.message}`);
+    if (error.departureUnconfirmed) skipped.departureUnconfirmed = true;
+    return skipped;
   }
   if (activate) {
     try {
@@ -283,7 +311,20 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   mkdirSync(layout.runtimeHome, { mode: 0o700, recursive: true });
   mkdirSync(layout.logs, { mode: 0o700, recursive: true });
   mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
-  const replacements = layout.jobs.map(job => switchJob(layout, job));
+  // A SQLite write reservation is shared with the Python watcher. No rows
+  // are needed and process exit releases the lock, even after a crash.
+  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+  const lock = new DatabaseSync(join(layout.root, 'switch.db'));
+  try {
+    lock.exec('PRAGMA busy_timeout=150000; BEGIN IMMEDIATE');
+    switchServices(layout);
+  } finally {
+    lock.close();
+  }
+}
+
+function switchServices(layout) {
+  const replacements = layout.jobs.filter(job => job.readiness).map(job => switchJob(layout, job));
   // The API may have stopped while the front was starting.
   const [api] = layout.jobs;
   if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
@@ -292,6 +333,8 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   for (const replacement of replacements) {
     if (replacement) pruneVersions(layout.root, replacement);
   }
+  try { switchJob(layout, layout.jobs[2]); }
+  catch (error) { console.error(`firecrawl-watch drift: ${error.message}`); }
 }
 
 function removePackage(directory) {
@@ -332,6 +375,10 @@ function writeJob(path, text) {
 }
 
 function waitForJob(service, job) {
+  if (job.interval) {
+    if (loadedState(launchctl, service) === 'missing') throw new Error(job.name + ' not loaded');
+    return;
+  }
   const deadline = Date.now() + 10_000;
   do {
     if (loadedState(launchctl, service) === 'running' && ready(job.readiness)) return;
@@ -357,21 +404,29 @@ function switchJob(layout, job) {
   const oldEntry = old && old + entry.slice(current.length);
   const changed = old && old !== current && previous.includes('<string>' + xml(oldEntry) + '</string>');
 
-  if (loaded !== 'missing') launchctl(['bootout', service]);
+  if (loaded !== 'missing') unloadJob(launchctl, service);
   try {
     writeJob(job.path, job.text);
-    launchctl(['bootstrap', domain, job.path]);
+    loadJob(launchctl, domain, job.path, service);
     waitForJob(service, job);
   } catch (error) {
     if (!changed) throw error;
     const failure = `Firecrawl: ${prefix}${front ? FRONT_VERSION : LOCAL_VERSION} failed (${error.message})`;
     try {
       if (!existsSync(oldEntry)) throw new Error('previous executable missing');
-      if (loadedState(launchctl, service) !== 'missing') launchctl(['bootout', service]);
+      if (loadedState(launchctl, service) !== 'missing') unloadJob(launchctl, service);
       writeJob(job.path, previous);
-      launchctl(['bootstrap', domain, job.path]);
+      loadJob(launchctl, domain, job.path, service);
       waitForJob(service, job);
     } catch (rollback) {
+      // Keep both failures visible even if a final load of the installed plist works.
+      try {
+        if (loadedState(launchctl, service) === 'missing') loadJob(launchctl, domain, job.path, service);
+        else if (rollback.departureUnconfirmed) throw rollback;
+      } catch (last) {
+        throw Object.assign(new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}; final load: ${last.message}`),
+          { departureUnconfirmed: rollback.departureUnconfirmed });
+      }
       throw new Error(`${failure}; could not restore ${prefix}${version}: ${rollback.message}`);
     }
     throw new Error(`${failure}; restored ${prefix}${version}`);
