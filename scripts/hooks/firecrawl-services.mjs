@@ -44,7 +44,8 @@ export function firecrawlLayout(home, node, tailnetName) {
       args: ['/usr/bin/python3', '-I', '-B', join(home, '.golems/current/scripts/fleet/firecrawl-watch.py')] },
   ].map(job => {
     const label = 'com.golems.' + job.name;
-    const args = ['/usr/bin/env', '-i', `HOME=${job.interval ? home : runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
+    // Keep launchd's SSH agent socket for the watcher's inbox relay.
+    const args = ['/usr/bin/env', ...(job.interval ? [] : ['-i']), `HOME=${job.interval ? home : runtimeHome}`, 'PATH=/usr/bin:/bin', ...job.args];
     const log = join(logs, job.name + '.log');
     const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -56,7 +57,10 @@ export function firecrawlLayout(home, node, tailnetName) {
     ${args.map(arg => `<string>${xml(arg)}</string>`).join('\n    ')}
   </array>
   <key>WorkingDirectory</key><string>${xml(runtimeHome)}</string>
-  ${job.interval ? `<key>StartInterval</key><integer>${job.interval}</integer>` : `<key>RunAtLoad</key><true/>
+  ${job.interval ? `<key>StartInterval</key><integer>${job.interval}</integer>
+  <key>Nice</key><integer>10</integer>
+  <key>LowPriorityIO</key><true/>
+  <key>ProcessType</key><string>Background</string>` : `<key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>`}
   <key>StandardOutPath</key><string>${xml(log)}</string>
   <key>StandardErrorPath</key><string>${xml(log)}</string>
@@ -312,7 +316,7 @@ function installFirecrawlServices(source, home, node, tailnetName) {
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
   const lock = new DatabaseSync(join(layout.root, 'switch.db'));
   try {
-    lock.exec('PRAGMA busy_timeout=60000; BEGIN IMMEDIATE');
+    lock.exec('PRAGMA busy_timeout=150000; BEGIN IMMEDIATE');
     switchServices(layout);
   } finally {
     lock.close();

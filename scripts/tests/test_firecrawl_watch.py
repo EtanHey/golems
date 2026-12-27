@@ -1,4 +1,5 @@
 import contextlib
+import io
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import runpy
@@ -61,6 +62,26 @@ class WatchTest(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.root / 'switch.db')) as lock:
             lock.execute('BEGIN IMMEDIATE')
             self.tick(lambda *_: self.fail('probed during install'))
+
+    def test_bad_state_and_missing_relay_do_not_stop_recovery(self):
+        for bad in ('{', '{"down":false,"pending":3}'):
+            (self.root / 'watch.json').write_text(bad)
+            self.calls.clear()
+            with contextlib.redirect_stderr(io.StringIO()) as log:
+                for _ in range(2):
+                    watch(self.home, lambda _, path: path == '/health', self.command, self.waits.append)
+            self.assertEqual(log.getvalue().count('no relay configured'), 1)
+            self.assertEqual([args[0] for args in self.calls], ['print', 'bootstrap'] * 2)
+            self.posts.clear()
+            self.tick(lambda *_: True)
+            self.assertEqual(len(self.posts), 2)
+
+    def test_watch_deadline_precedes_installer_timeout(self):
+        import re
+        scripts = Path(__file__).resolve().parents[1]
+        alarm = re.search(r'signal\.alarm\((\d+)\)', (scripts / 'fleet/firecrawl-watch.py').read_text())
+        wait = re.search(r'busy_timeout=(\d+)', (scripts / 'hooks/firecrawl-services.mjs').read_text())
+        self.assertLess(int(alarm[1]) * 1000, int(wait[1]))
 
     def test_failed_delivery_replays_through_disk_keeper(self):
         def unavailable(*_):

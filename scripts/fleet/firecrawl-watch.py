@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -26,7 +27,7 @@ def ready(port, path):
 
 def control(*args):
     return subprocess.run(['/bin/launchctl', *args], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                          text=True, timeout=5, env={})
+                          text=True, timeout=15, env={})
 
 
 def recover(home, name, command):
@@ -42,7 +43,11 @@ def recover(home, name, command):
 
 def post(home, text):
     keeper = runpy.run_path(str(Path(__file__).with_name('disk-keeper.py')))
-    keeper['deliver'](text, keeper['config'](home))
+    settings = keeper['config'](home)
+    if not settings.get('escalate') and not (settings.get('sshHost') and settings.get('remoteInbox')):
+        return False
+    keeper['deliver'](text, settings)
+    return True
 
 
 def watch(home, probe=ready, command=control, sleep=time.sleep, send=post):
@@ -64,7 +69,13 @@ def watch(home, probe=ready, command=control, sleep=time.sleep, send=post):
             if 'locked' in str(error):
                 return
             raise
-        record = json.loads(state.read_text()) if state.exists() else {'down': False, 'pending': []}
+        try:
+            record = json.loads(state.read_text())
+            if not (isinstance(record, dict) and isinstance(record.get('down'), bool)
+                    and isinstance(record.get('pending'), list) and all(isinstance(line, str) for line in record['pending'])):
+                raise ValueError('invalid watch state')
+        except (OSError, ValueError):
+            record = {'down': False, 'pending': []}
 
         def transition(down):
             if record['down'] != down:
@@ -97,10 +108,19 @@ def watch(home, probe=ready, command=control, sleep=time.sleep, send=post):
 
     # launchd serializes runs. Never hold the install lock during relay I/O.
     while record['pending']:
-        send(home, record['pending'][0])
+        if send(home, record['pending'][0]) is False:
+            if not record.get('warned'):
+                print('Firecrawl: no relay configured; alerts queued', file=sys.stderr)
+                record['warned'] = True
+                save()
+            return
+        record.pop('warned', None)
         record['pending'].pop(0)
         save()
 
 
 if __name__ == '__main__':
+    # Bound even a stalled HTTP response or relay backlog. A killed run
+    # releases SQLite automatically. The installer allows 150 seconds.
+    signal.alarm(130)
     watch(Path.home())

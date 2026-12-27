@@ -70,7 +70,14 @@ missing. It uses the installed plist unchanged. A shared SQLite write lock
 on `switch.db` excludes the watcher during switches and releases on exit.
 Down and recovery messages go through the disk keeper's inbox route.
 Undelivered messages stay queued for the next run. The watcher is normally
-idle between checks.
+idle between checks. Without a relay it logs one warning on the first
+queued alarm and continues recovery. It inherits the launch agent's SSH
+socket and runs at background priority. A 130-second limit bounds the
+whole run, below the installer's 150-second lock wait.
+
+To remove the watcher, boot out `gui/$(id -u)/com.golems.firecrawl-watch`
+with launchctl and remove just `~/Library/LaunchAgents/com.golems.firecrawl-watch.plist`.
+A later managed hook install will add it again.
 
 Status reports each job and the Serve mapping independently and labels the Codex entry
 `ok`, `stdio`, `missing`, or `conflict`. The M1 sync config guard uses

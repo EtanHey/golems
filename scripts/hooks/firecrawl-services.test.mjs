@@ -109,6 +109,13 @@ test('Firecrawl watcher runs every five minutes without KeepAlive', () => {
   assert.match(watch.text, /<key>StartInterval<\/key><integer>300<\/integer>/);
   assert.doesNotMatch(watch.text, /KeepAlive|RunAtLoad/);
   assert.ok(watch.text.includes('/current/scripts/fleet/firecrawl-watch.py'));
+  assert.doesNotMatch(watch.text, /<string>-i<\/string>/);
+  assert.ok(watch.text.includes('<key>Nice</key><integer>10</integer>'));
+  assert.ok(watch.text.includes('<key>LowPriorityIO</key><true/>'));
+  assert.ok(watch.text.includes('<key>ProcessType</key><string>Background</string>'));
+  for (const job of firecrawlLayout('/synthetic/home', process.execPath).jobs.slice(0, 2)) {
+    assert.ok(job.text.includes('<string>-i</string>'));
+  }
 });
 
 test('status detects each stopped Firecrawl service independently', t => {
