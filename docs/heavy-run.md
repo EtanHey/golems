@@ -10,6 +10,37 @@ until `--max-wait` expires on M1.
 
 Run cheap checks such as the publication check and lint before joining the queue.
 
+## How much work fits on this machine?
+
+Use `heavy-run --line` (or `--line --json`) for a read-only snapshot of
+slots, run limits including stop grace, and tickets in order. Places include
+stale tickets until admission clears them. Older tickets show “lane not known”.
+The last line explains a quiet window, pressure check or slot availability.
+
+Use `heavy-run --records --since 24` for jobs that ended in the last day.
+Each lane shows jobs, jobs per hour over that window, median and longest run
+in seconds, median wait in seconds and largest known peak in bytes. Without
+`--since`, the window starts at the earliest retained queue entry, with a
+minimum of one hour. Both windows stop at 90 days. A waiter that never starts
+contributes its full wait and no run time. Missing measurements show as a dash.
+Broken lines are counted by line number on stderr.
+
+After slot cleanup a separate writer updates `~/.m1-heavy.jsonl` or
+`~/.m4-heavy.jsonl`. The newest 5,000 jobs within 90 days survive each
+atomic replacement. The final line may appear just after the wrapper exits.
+A write failure warns without changing the result. An uncatchable kill or
+power loss can leave no record. Each line stores the lane, slot basename,
+queue, start and end times in Unix seconds, exit code or signal, stop reason
+and sampled peak. Use short non-sensitive lane labels with letters, digits,
+dots, colons, underscores or hyphens. Other labels are grouped as `other`.
+The history excludes commands, working directories and environment values.
+
+Peak bytes are the largest sum across owned processes in any one watchdog
+reading, at most once every two seconds. Samples miss short peaks and shared
+pages can count more than once. Any incomplete reading makes the peak null.
+
+## Admission
+
 The watchdog takes exactly one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
 M4 tries `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Each host has one FIFO
 queue for all its lane slots. The oldest waiter can take any available slot,

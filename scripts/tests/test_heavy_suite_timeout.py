@@ -507,7 +507,7 @@ def test_signal_between_the_gate_check_and_the_write_is_held_then_cancels(monkey
 
 @pytest.mark.parametrize('moment', ['child made', 'before the hold', 'held'])
 @pytest.mark.parametrize('limit_gb', [None, 8])
-def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, limit_gb, moment):
+def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, capfd, limit_gb, moment):
     m = load_module(); native_popen, native_write, gate = subprocess.Popen, os.write, []
     trace = tmp_path / 'trace'
     native_mask, holds = signal.pthread_sigmask, []
@@ -537,6 +537,7 @@ def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch,
     command = [sys.executable, '-c', f'open({str(trace)!r}, "w").close()']
     assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 128 + signal.SIGTERM
     assert not trace.exists() and not gate
+    assert 'SUITE START' not in capfd.readouterr().err
     assert len(children) == 1 and children[0].returncode is not None
     receipts = _receipts(tmp_path)
     assert set(receipts) == {'cleanup.json'}, 'a clean cancel leaves only its cleanup receipt'

@@ -70,7 +70,7 @@ if(name==='git') {
   else if(a[0]==='rev-parse') console.log(a.some(x=>x.includes('origin/master'))?'${base}':'${head}');
   else if(a[0]==='merge-base') console.log('${base}');
   else if(a[0]==='check-ignore') {} // the fixture ignores docs.local, as the repository does
-  else if(a[0]==='status') {}
+  else if(a[0]==='status') { if(e.DIRTY) console.log(' M tracked'); }
   else if(a[0]!=='cat-file') process.exit(8);
 }
 `;
@@ -80,7 +80,7 @@ if(name==='git') {
       writeFileSync(log, '');
       const result = spawnSync('bash', ['.githooks/pre-push'], { cwd: dir, input, encoding: 'utf8',
         // Model a fresh push; the fake coordinator supplies the fixture's lease.
-        env: { ...process.env, GOLEMS_HEAVY_SUITE_HELD: '', HOME: dir, PATH: join(dir, 'bin') + ':' + process.env.PATH,
+        env: { GOLEMS_HEAVY_SUITE_HELD: '', HOME: dir, PATH: join(dir, 'bin') + ':' + process.env.PATH,
           CALL_LOG: log, ROW_CALLS: join(dir, 'row-calls'), ROW_PASS_CALLS: join(dir, 'pass-calls'), ROWS_FILE: join(dir, 'scripts/ratchet/rows.json'), SCRIPTS_ROOT: join(dir, 'scripts'), ...extra } });
       return { ...result, output: result.stdout + result.stderr, calls: readFileSync(log, 'utf8') };
     };
@@ -164,6 +164,17 @@ test('multiple live refs measure each candidate, isolating another SHA from the 
   const failed = run({ ROW_FAIL: '1', CLEANUP_FAIL: '1' }, `refs/heads/other ${other} refs/heads/other ${old}\n`);
   expect(failed.status).toBe(1); expect(failed.output).toContain('CI ratchet failed before push');
   expect(failed.output).toContain('cleanup failed; retained');
+}));
+
+test('a dirty checkout reports the candidate and row command after cleanup', () => fixture((run, dir) => {
+  const r = run({ DIRTY: '1', ROW_FAIL: '1' });
+  expect(r.status).toBe(1);
+  expect(r.calls).toContain('worktree remove');
+  expect(readdirSync(join(dir, 'docs.local/prepush-ratchet'))).toEqual([]);
+  const row = JSON.parse(readFileSync(join(dir, 'scripts/ratchet/rows.json'))).rows[0];
+  const reason = r.output.split('\n').find(line => line.includes('BLOCKED fixture-ci FAIL'));
+  expect(reason).toContain(`from a clean checkout of ${head} run: ${row.command}`);
+  expect(reason).not.toContain('prepush-ratchet/');
 }));
 
 test('CI rows retry only failures once and record recovered rows in the FLK-L ledger', () => fixture((run, dir) => {

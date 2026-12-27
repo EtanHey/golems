@@ -3561,7 +3561,7 @@ def read_info_plist(bound):
         raise Refused('bundle has no regular Contents/Info.plist') from None
     try:
         try:
-            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=contents)
+            fd = os.open('Info.plist', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=contents)
         except OSError:
             raise Refused('bundle has no regular Contents/Info.plist') from None
         with os.fdopen(fd, 'rb') as handle:
@@ -4607,9 +4607,9 @@ def work_copy_git(target):
     copy_require(top.returncode == 0 and top.stdout and not top.stderr, 'cannot establish the Git repository root')
     root = Path(os.fsdecode(top.stdout.removesuffix(b'\n')))
     copy_require(target.parent.is_relative_to(root), 'target is not inside the Git checkout at its parent')
-    listed = git(root, 'ls-files', '-z')
-    copy_require(listed.returncode == 0 and not listed.stderr, 'git ls-files failed')
-    copy_require(not tracked_under(listed.stdout, target.relative_to(root)), 'Git tracks the target or a file in it')
+    nearest, tracked = tracked_inside(target)
+    copy_require(nearest == root, 'Git repository root changed during the check')
+    copy_require(not tracked, 'Git tracks the target or a file in it')
     ignored = git(target.parent, 'check-ignore', '-q', '--', './' + target.name)
     copy_require(ignored.returncode == 0 and not ignored.stderr, 'target is not ignored by its repository')
 
@@ -5311,6 +5311,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
                 result['compiled'] = name_out.get('compiled')  # in memory only: the removal asks Git again
                 if name_out.get('cleared') and entry['kind'] == 'cache':  # a build folder holds no tracked file at all
                     untracked_cleared(target, name_out['cleared'])
+                    result['cleared'] = name_out['cleared']
                 if name_out.get('digest'):
                     # The proofs stay in memory only, like unlink_keys; the digest of the bytes and link targets read
                     # goes into the preview, and apply's repeat scan must reach the same one (a rewrite that keeps
@@ -5455,14 +5456,15 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
-                 compiled=None, plain_swift=False):
+                 compiled=None, plain_swift=False, cleared=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
     the store) first, then the tree identity walk, then the owner record and the process list as
     the last reads before the removal, so neither can change unseen behind a slow check.
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
-    file only while it still matches unlink_keys, the stat its content proof read during this apply."""
+    file only while it still matches unlink_keys, the stat its content proof read during this apply.
+    Return a note and final byte count when the last check can keep part of the planned removal."""
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
@@ -5547,6 +5549,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             top = decide_build_output(target)
             if plain_swift:
                 ignored_output(top, target, target.name)
+        if cleared:
+            untracked_cleared(target, cleared)
         if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
             if unlink_keys is None or entry_keys(bound) != unlink_keys:
                 raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
@@ -6234,25 +6238,30 @@ def remove_hub_model(entry, home, plan, hub):
         hub_info = os.fstat(bound.parent_fd)
         if (hub_info.st_dev, hub_info.st_ino) != hub['hub_id']:
             raise Refused('hub-model: the hub folder is not the one checked; nothing removed')
+        owned = dict.fromkeys(hub['owned_ids'], hub['folder'])
+        into = hub_scan(bound.parent_fd, {}, owned, os.path.realpath(target.parent))
+        if links := into.get(hub['folder']):
+            raise Refused(f'hub-model: {listing(sorted(links), 3)} links into this model\'s folder and would dangle')
         digest, ids = tree_identity(bound)
         if digest != plan['tree_sha256']:
             raise Refused('tree changed right before deletion')
         keys = hub['unlink_keys']  # a regular file the proof did not read gets None, which no stat matches
         ids = {rel: ident + (keys.get(rel),) if ident[2] == stat.S_IFREG else ident for rel, ident in ids.items()}
         remove_bound(bound, ids)
-        return remove_hub_shared(bound.parent_fd, hub)
+        note, shared_bytes = remove_hub_shared(bound.parent_fd, hub)
+        return note, hub['bytes'] + shared_bytes
 
 
 def remove_hub_shared(hub_fd, hub):
     """Unlink each shared file planned to go (and its .lock and .refs) through held descriptors, after one more
     scan for users: a folder that started to link it, a new hard link or a rewrite since the proof keeps it.
-    Returns a note for the receipt."""
+    Returns a note for the receipt and allocated bytes of just the names unlinked."""
     go = hub.get('go') or {}
     if not go:
-        return ''
+        return '', 0
     users = {proof['id']: set() for proof in go.values()}
     hub_scan(hub_fd, users)
-    kept, removed = [], 0
+    kept, removed, removed_bytes = [], 0, 0
     blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=hub_fd)
     try:
         for shared, proof in sorted(go.items()):
@@ -6271,6 +6280,7 @@ def remove_hub_shared(hub_fd, hub):
                     continue
                 os.unlink(shared, dir_fd=bucket)
                 removed += 1
+                removed_bytes += now.st_blocks * 512
                 for suffix, (key, _) in proof['sidecars'].items():
                     try:
                         side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
@@ -6278,12 +6288,15 @@ def remove_hub_shared(hub_fd, hub):
                         continue
                     if unlink_key(side) == key:
                         os.unlink(shared + suffix, dir_fd=bucket)
+                        removed_bytes += side.st_blocks * 512
             finally:
                 os.close(bucket)
     finally:
         os.close(blobs_fd)
     note = f'; {count_of(removed, "shared file", "shared files")} removed'
-    return note + (f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}' if kept else '')
+    if kept:
+        note += f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}'
+    return note, removed_bytes
 
 
 # ---------------------------------------------------------------- receipts
@@ -6499,11 +6512,12 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 status = 1
                 continue
             try:
-                note = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
-                                    hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
-                                    drive_host=drive_host, compiled=result.get('compiled'),
-                                    plain_swift=result.get('plain_swift', False))
-                result = dict(result, verdict='REMOVED', why='removed after preview and repeat checks' + (note or ''))
+                outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
+                                       hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
+                                       drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),
+                                       plain_swift=result.get('plain_swift', False))
+                note, size = outcome or ('', result['bytes'])
+                result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
                 Receipts.write(log, row('apply', entry, result, preview_id))

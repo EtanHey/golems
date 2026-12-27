@@ -72,6 +72,8 @@ and identity status, a busy guard, a slot holder, or a resource gate.
 `GOLEMS_HEAVY_MAX_WAIT_SECONDS` / `--max-wait-seconds` sets one budget for slot,
 memory and load waits. By default the wrapper adds 3900 seconds to the time until its turn,
 assigning jobs ahead in FIFO order to the next available slot at their run limit plus stop grace.
+The estimate excludes slots blocked by holds. If all slots are held, the release time is unknown
+and the default wait uses the cap.
 The default wait tops out at 14400 seconds. Above two hours it warns at registration
 that agent background commands end after two hours. Explicit waits keep their exact value.
 The optional `.budget` file beside each ticket and `run_seconds` in owner records carry that sum.
@@ -171,9 +173,10 @@ signalled safely, even if it retains the marker. Wrapper SIGKILL, owner-exit sup
 root deadlines need A2; this change does not install a guardian or update hooks-live.
 
 Nested cleanup failures additionally write private
-`<suite_id>.inner-<wrapper_pid>-<birth_hash>.json` records in the same directory;
-successful nested cleanup writes no record. The outer `SUITE DONE` notice adds
-`inner_failures=<count> (see <directory>/<suite_id>.inner-*.json)` when present,
+`<suite_id>.inner-<wrapper_pid>-<birth_hash>.json` records under `runs/<suite_id>/`.
+Successful nested cleanup writes no record. The outer `SUITE DONE` notice checks
+only that suite's directory and adds
+`inner_failures=<count> (see <directory>/<suite_id>/<suite_id>.inner-*.json)` when present,
 even if outer cleanup succeeds. All outer record operations (directory creation, START and terminal writes, and
 successful-cleanup unlink), inner diagnostics writes and pointer discovery are
 best-effort: exceptions preserve the command result. Outer record failures emit
@@ -285,6 +288,8 @@ exactly `owner`. Its fields are `lane=`, `worker=`, `start=` (ISO 8601 UTC),
 process birth token), and `run_seconds=` (including stop grace).
 `GOLEMS_HEAVY_WORKER` supplies the worker identity, defaulting to `heavy-run:<pid>`.
 Backslashes and CR/LF inside values are escaped, keeping one field per line.
+If the escaped record exceeds 4096 bytes, long lane, worker and command labels
+are shortened to 1024 bytes each. Process identities and budgets stay intact.
 A directory without `owner` stays foreign; no timestamp or PID permits reclaim. Took/released entries append to
 `~/.m1-heavy.log` or `~/.m4-heavy.log` in the existing `<lane> took HH:MM` /
 `<lane> released HH:MM` format. Wait diagnostics validate the holder's PID

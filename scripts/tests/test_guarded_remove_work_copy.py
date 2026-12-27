@@ -704,6 +704,43 @@ class WorkCopyTests(unittest.TestCase):
         self.refuse('pack', tracked, 'Git tracks the target or a file in it')
         self.refuse('stage', lambda _: (self.lab / '.gitignore').write_text(''), 'target is not ignored')
 
+    def test_archive_checks_again_just_before_removing(self):
+        self.fixture()
+        target = self.stage / 'notes/a.txt'
+        run = dict(check=True, env=self.module.git_env(), capture_output=True, text=True)
+        subprocess.run(['git', 'init', '-q', str(self.work)], **run)
+        (self.work / '.gitignore').write_text('/stage/\n')
+        outer = ['git', '-C', str(self.lab)]
+        blob = subprocess.run([*outer, 'hash-object', '-w', str(target)], **run).stdout.strip()
+
+        def track():
+            subprocess.run([*outer, 'update-index', '--add', '--cacheinfo',
+                            f'100644,{blob},{target.relative_to(self.lab)}'], **run)
+
+        row = self.row(self.stage)
+        result = self.apply(row, patches=[self.last_time('check_drive_copy', track)])
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertIn('Git tracks the target or a file in it', result.stderr)
+        self.assertEqual(target.read_bytes(), FILES['notes/a.txt'])
+        preview = self.run_tool([row])
+        self.assertEqual(self.verdicts(preview), ['REFUSED'], preview.text)
+        self.assertIn('Git tracks the target or a file in it', preview.stdout)
+
+    def test_archive_checks_the_same_checkout(self):
+        self.fixture()
+        tracked_inside = self.module.tracked_inside
+
+        def check(target):
+            if not (self.work / '.git').exists():
+                subprocess.run(['git', 'init', '-q', str(self.work)], check=True, env=self.module.git_env())
+                (self.work / '.gitignore').write_text('/stage/\n')
+            return tracked_inside(target)
+
+        with mock.patch.object(self.module, 'tracked_inside', check):
+            result = self.run_tool([self.row(self.stage)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.text)
+        self.assertIn('Git repository root changed', result.stdout)
+
     def test_git_index_with_another_spelling_of_the_target(self):
         """The volume finds these names as the target's. Git is told them directly, and lists them as they are. A
         volume that tells a spelling apart skips that case; on a Mac only one that says it is case-sensitive may."""

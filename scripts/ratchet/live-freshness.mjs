@@ -4,6 +4,7 @@
 // exemption and no implicit grace (explicit declared batches are bounded below), so no PR merges while the latest guarded master merge lacks its receipt (golems #1348/#1357,
 // docs/architecture/merge-gate.md). Grace stays only for master pushes and the hourly alert.
 import { spawnSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { checkVerdict } from './check-comment.mjs';
 import { parseRows, findSticky, readVerdict, expectedReporting } from './table.mjs';
@@ -193,4 +194,4 @@ export function main() {
     return 1;
   }
 }
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main();

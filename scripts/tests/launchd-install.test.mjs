@@ -13,7 +13,17 @@ const activeLabels = ["com.golems.worktree-gc", "com.golems.marketplace-gc", "co
 const labels = [...retiredLabels, ...activeLabels];
 const domain = `gui/${process.getuid()}`;
 
-function runInstaller({ loaded = false, failBootstrap = "", failBootout = false, uninstall = false, unloadDelay = 0, prefixOnly = false, keeper } = {}, check) {
+function stageKeeper(home, release = "complete") {
+  if (release === "missing") return;
+  for (const name of ["fleet/disk-keeper.py", "lib/trim-build-output-names.txt"]) {
+    if (release === "incomplete" && name.startsWith("lib/")) continue;
+    const file = join(home, ".golems/current/scripts", name);
+    mkdirSync(resolve(file, ".."), { recursive: true });
+    writeFileSync(file, readFileSync(join(repoRoot, "scripts", name)));
+  }
+}
+
+function runInstaller({ loaded = false, failBootstrap = "", failBootout = false, uninstall = false, unloadDelay = 0, prefixOnly = false, keeper, release, single = false } = {}, check) {
   const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-install-"));
   const bin = join(scratch, "bin");
   const home = join(scratch, "home");
@@ -66,10 +76,13 @@ fi
   }
 
   try {
-    const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install.sh"), ...(uninstall ? ["--uninstall"] : [])], {
+    if (!uninstall) stageKeeper(home, release);
+    const command = single ? [join(repoRoot, "launchd/install-job.sh"), "com.golems.disk-keeper"]
+      : [join(repoRoot, "launchd/install.sh"), ...(uninstall ? ["--uninstall"] : [])];
+    const result = Bun.spawnSync(["bash", ...command], {
       cwd: repoRoot,
       env: {
-        ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`,
+        HOME: home, PATH: `${bin}:${process.env.PATH}`,
         REAL_NODE: Bun.which("node"), LAUNCHCTL_LOG: log, NODE_LOG: join(scratch, "node.log"), PLUTIL_LOG: join(scratch, "plutil.log"),
         LOADED: loaded ? "1" : "0", PREFIX_ONLY: prefixOnly ? "1" : "0", FAIL_BOOTSTRAP: failBootstrap || "no-such-label",
         FAIL_BOOTOUT: failBootout ? "1" : "0", UNLOAD_DELAY: String(unloadDelay),
@@ -83,8 +96,8 @@ fi
     expect(existsSync(join(scratch, "native.log")) ? readFileSync(join(scratch, "native.log"), "utf8") : "", "no native plist call on the wrapper route").toBe("");
     check({
       result, agents,
-      calls: readFileSync(log, "utf8").trim().split("\n"),
-      helperAction: readFileSync(join(scratch, "node.log"), "utf8").trim(),
+      calls: existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
+      helperAction: existsSync(join(scratch, "node.log")) ? readFileSync(join(scratch, "node.log"), "utf8").trim() : "",
       lintCalls: existsSync(join(scratch, "plutil.log")) ? readFileSync(join(scratch, "plutil.log"), "utf8").trim().split("\n") : [],
     });
   } finally {
@@ -93,6 +106,29 @@ fi
 }
 
 describe("launchd installer lifecycle (stubbed launchctl)", () => {
+  for (const single of [false, true]) {
+    test(`keeper preflight preserves loaded jobs for a missing or incomplete release (single=${single})`, () => {
+      for (const release of ["missing", "incomplete"]) {
+        runInstaller({ loaded: true, single, release }, ({ result, agents, calls, helperAction }) => {
+          expect(result.exitCode).not.toBe(0);
+          expect(result.stderr.toString()).toContain("install a release with a working disk keeper");
+          expect(calls).toEqual([]);
+          expect(helperAction).toBe("");
+          expect(readFileSync(join(agents, "com.golems.disk-guard.plist"), "utf8")).toBe("old definition");
+        });
+      }
+    }, 30000);
+  }
+
+  test("failed keeper bootstrap leaves the old monitor loaded", () => {
+    runInstaller({ loaded: true, failBootstrap: "com.golems.disk-keeper" }, ({ result, agents, calls }) => {
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain("Failed to bootstrap com.golems.disk-keeper");
+      expect(calls).not.toContain(`bootout ${domain}/com.golems.disk-guard`);
+      expect(readFileSync(join(agents, "com.golems.disk-guard.plist"), "utf8")).toBe("old definition");
+    });
+  }, 30000);
+
   test("install removes the stale briefing agent and never bootstraps it", () => {
     runInstaller({ loaded: true }, ({ result, agents, calls }) => {
       const label = "com.golemszikaron.briefing";
@@ -153,7 +189,8 @@ case "$1" in
 esac
 `, { mode: 0o755 });
       writeFileSync(join(bin, "plutil"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, NODE_BIN: Bun.which("node") };
+      stageKeeper(home);
+      const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, NODE_BIN: Bun.which("node") };
       const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install-job.sh"), "com.golems.disk-keeper"], { env, stdout: "pipe", stderr: "pipe" });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(readFileSync(loaded, "utf8")).toBe("com.golems.disk-keeper\n");
@@ -171,6 +208,10 @@ esac
 
   const plist = (body) => `<?xml version="1.0"?>\n<!DOCTYPE plist PUBLIC "x" "y">\n<plist version="1.0">\n<dict>\n<key>Label</key>\n${body}\n</dict>\n</plist>\n`;
   const label = "<string>a &amp; b</string>";
+  test("a plist must end after exactly one complete root", () => {
+    expect(() => readPlist(plist(label).replace("</plist>", ""))).toThrow("missing closing plist tag");
+    expect(() => readPlist(plist(label) + "<dict/>")).toThrow("unexpected content after plist");
+  });
   for (const comment of ["<!-- plain -->", "<!-- <key>Nice</key><integer>1</integer> -->", "<!-- <string>other</string> -->",
     "<!-- </dict></plist> -->", "<!--\n<dict>\n-->", "<!-- a > b -- <!-- c -->", "<!-- <?xml ?> <!DOCTYPE x> -->"]) {
     test(`a plist reads the same with the comment ${JSON.stringify(comment)}`, () => {
@@ -196,7 +237,7 @@ esac
       const log = join(scratch, "launchctl.log"), loaded = join(scratch, "loaded");
       // print answers for the labels in `loaded`; list is launchd's table of pid, last exit status and label.
       writeFileSync(join(bin, "launchctl"), `#!/bin/sh\necho "$1" >> '${log}'\ntouch '${loaded}'\nif [ "$1" = list ]; then sed 's/^/-\t3\t/' '${loaded}'; exit 0; fi\n[ "$1" = print ] && grep -qx "$(basename "$2")" '${loaded}'\n`, { mode: 0o755 });
-      const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+      const env = { HOME: home, PATH: `${bin}:${process.env.PATH}` };
       const status = () => {
         const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install.sh"), "--status"], { env, stdout: "pipe", stderr: "pipe" });
         return { code: result.exitCode, jobs: Object.fromEntries(result.stdout.toString().trim().split("\n").map((line) => line.split(/: (.*)/s))) };
@@ -233,6 +274,8 @@ esac
 
       // A comment in the installed plist changes nothing; one that never ends is not "ok".
       const written = readFileSync(file, "utf8");
+      writeFileSync(file, written.replace("</plist>", ""));
+      expect(status()).toMatchObject({ code: 1, jobs: { "com.golems.disk-keeper": expect.stringContaining("unreadable plist: ") } });
       writeFileSync(file, written.replace("<key>Label</key>", "<!-- <key>Nice</key><integer>1</integer> -->$&"));
       expect(status().jobs["com.golems.disk-keeper"]).toStartWith("ok (");
       writeFileSync(file, written.replace("<key>Label</key>", "<!-- $&"));
@@ -265,8 +308,8 @@ esac
       expect(helperAction).toBe("install");
       expect(lintCalls).toEqual(activeLabels.map(label => `-lint ${join(agents, `${label}.plist.candidate`)}`));
       expect(calls.filter((call) => !call.startsWith("print ") && call !== "list")).toEqual([
-        ...retiredLabels.flatMap((label) => [`bootout ${domain}/${label}`, `rm ${join(agents, `${label}.plist`)}`]),
         ...activeLabels.flatMap((label) => [`bootout ${domain}/${label}`, `bootstrap ${domain} ${join(agents, `${label}.plist`)}`]),
+        ...retiredLabels.flatMap((label) => [`bootout ${domain}/${label}`, `rm ${join(agents, `${label}.plist`)}`]),
       ]);
       for (const label of activeLabels) {
         expect(readFileSync(join(agents, `${label}.plist`), "utf8")).toContain(resolve(agents, "../.."));
@@ -288,8 +331,8 @@ esac
     runInstaller({}, ({ result, agents, calls }) => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(calls.filter((call) => !call.startsWith("print ") && call !== "list")).toEqual([
-        ...retiredLabels.map((label) => `rm ${join(agents, `${label}.plist`)}`),
         ...activeLabels.map((label) => `bootstrap ${domain} ${join(agents, `${label}.plist`)}`),
+        ...retiredLabels.map((label) => `rm ${join(agents, `${label}.plist`)}`),
       ]);
     });
   });
