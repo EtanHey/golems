@@ -19,9 +19,9 @@ parse_silence_timestamps() {
 # error when the file doesn't exist (silently emitting 0 from `|| echo 0`
 # does not work because the failure is at the redirect, before wc runs).
 count_chat_lines() {
-    local file="$1"
-    if [ -n "$file" ] && [ -f "$file" ]; then
-        wc -l < "$file" | tr -d ' '
+    local file="$1" count
+    if [ -f "$file" ] && count=$(wc -l 2>/dev/null < "$file"); then
+        echo "${count// /}"
     else
         echo 0
     fi

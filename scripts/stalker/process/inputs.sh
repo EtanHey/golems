@@ -129,6 +129,10 @@ PY
 }
 
 prepare_stream_inputs() {
+if [ -f "$CHAT_LOG" ] && [ ! -r "$CHAT_LOG" ]; then
+    log "Chat log unreadable, continuing without chat"
+    CHAT_LOG=""
+fi
 # --- Convert JSON chat to text format if needed ---
 if [ -n "$CHAT_LOG" ] && [ "$CHAT_IS_JSON" = true ] && [ -f "$CHAT_LOG" ]; then
     CHAT_TEXT="$OUT_DIR/chat-converted.txt"
