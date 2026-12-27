@@ -344,6 +344,12 @@ already=false
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
 firecrawl_down=false
+check_firecrawl_result() {
+  if [ "$firecrawl_down" = true ]; then
+    printf '%s\n' 'installed, but Firecrawl is down' >&2
+    exit 78
+  fi
+}
 hook_source='' hook_receipt=$HOME/.claude/hooks/golems-hooks-release.json
 if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ]; }; then
   [ ! -L "$HOME/.claude/hooks" ] && [ ! -L "$hook_receipt" ] && [ -f "$hook_receipt" ] || fail 'client hook receipt must be a regular file in a regular hooks directory'
@@ -384,7 +390,7 @@ if [ "$already" = true ] && [ -f "$hook_receipt" ] && command -v node >/dev/null
 fi
 if [ "$already" = true ] && [ "$replace" = false ]; then
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
-  [ "$firecrawl_down" = false ] || fail 'installed, but Firecrawl is down'
+  check_firecrawl_result
   exit 0
 fi
 for cli in pr-watch golems-cli; do
@@ -430,7 +436,7 @@ fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
 printf 'golems %s installed (%s)\ncommit: %s\ntarball sha256: %s\n' "$version" "$channel" "$commit" "$tarball_sha256"
-[ "$firecrawl_down" = false ] || fail 'installed, but Firecrawl is down'
+check_firecrawl_result
 receipt_writer=$prefix/current/scripts/skills-sync-receipt.mjs
 if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
   if ! node "$receipt_writer" emit release-channel auto "$prefix/current" "$prefix"; then

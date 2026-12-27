@@ -127,6 +127,20 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
             self.assertNotIn('copy', self.events())
             self.assertIn('parity', self.events())
 
+    def test_firecrawl_outage_finishes_repoint_without_success(self):
+        result = self.invoke(INSTALL_FAIL='78')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('install\ndry-run\napply\n', self.events())
+        self.assertIn('installed, but Firecrawl is down', result.stderr)
+        self.assertFalse(list(self.remote.glob('.golems/m1-sync/*/success.json')))
+
+    def test_firecrawl_other_install_error_stops_before_repoint(self):
+        result = self.invoke(INSTALL_FAIL='77')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('install\n', self.events())
+        self.assertNotIn('dry-run', self.events())
+        self.assertNotIn('Firecrawl is down', result.stderr)
+
     def test_flag_runs_full_sync_before_parity(self):
         r = self.invoke_live('--sync-m1')
         self.assertEqual(r.returncode, 0, r.stderr + r.stdout)

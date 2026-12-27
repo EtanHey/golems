@@ -870,7 +870,7 @@ test('Firecrawl outage fails updates and retries after committing client hooks',
   for (let i = 0; i < 2; i++) {
     const result = update(dir, env, next);
     expect(result.stderr.trim().split('\n').at(-1)).toContain('installed, but Firecrawl is down');
-    expect(result.status).toBe(1);
+    expect(result.status).toBe(78);
     expect(result.stdout).not.toContain('skills-sync receipt: LIVE');
     expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
     expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
