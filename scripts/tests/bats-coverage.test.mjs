@@ -65,7 +65,7 @@ test('requested Bats suites run once; unknown or skipped selections fail', t => 
 
 const manifest = JSON.parse(readFileSync(new URL('../ci/bats-suites.json', import.meta.url)));
 
-function schedule(t, scenario = '', fail = '') {
+function schedule(t, scenario = '', fail = '', config = manifest) {
   const root = mkdtempSync(join(tmpdir(), 'bats-schedule-'));
   t.after(() => {
     for (const dir of ['scripts/tests', 'scripts/ci', 'scripts', '']) {
@@ -82,11 +82,20 @@ function schedule(t, scenario = '', fail = '') {
   // Exercise a four-core runner even on smaller development hosts.
   writeFileSync(join(root, 'cores.mjs'), `
     import os from 'node:os';
+    import cp from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
     os.availableParallelism = () => 4;
+    const spawn = cp.spawn;
+    let active = 0;
+    cp.spawn = (...args) => {
+      const child = spawn(...args);
+      console.log('lanes', args[1].at(-1).split('/').pop(), ++active);
+      child.on('close', () => active--);
+      return child;
+    };
     syncBuiltinESMExports();
   `);
-  writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ ...manifest, run }));
+  writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ ...config, run }));
   for (const name of [...run, ...Object.keys(manifest.skip)]) writeFileSync(join(root, 'scripts/tests', name), '');
   // Fire only the first worker's actual deadline callback, once its peer
   // has advanced to another file. No wall-clock race against a short timer.
@@ -162,8 +171,33 @@ exit 0
   return { ...result, run, events: readFileSync(join(root, 'events'), 'utf8').trim().split('\n') };
 }
 
+test('Bats schedule rejects malformed or misplaced pair restrictions', t => {
+  for (const pairOnly of ['a.bats', ['a.bats'], [['a.bats']]]) {
+    const result = fixture(t, { run: ['a.bats'], skip: {}, parallel: ['a.bats'], pairOnly })();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, typeof pairOnly === 'string' ? /Expected pairOnly array/ : /Invalid pairOnly suite/);
+  }
+});
+
+test('Bats schedule fills three quiet lanes then caps sensitive suites at two', t => {
+  const { run, stdout, status, stderr } = schedule(t);
+  assert.equal(status, 0, stderr);
+  const starts = [...stdout.matchAll(/^lanes (\S+) (\d+)$/gm)];
+  assert.deepEqual(starts.map(m => m[1]).sort(), run.sort());
+  const pairs = ['test-apt-install.bats', 'test-process-stream-agy-cli.bats',
+    'test-stalker-durable-failures.bats', 'test-stream-helpers.bats'];
+  const quiet = starts.filter(m => Object.hasOwn(manifest.quiet, m[1]));
+  assert.equal(quiet.length, 8);
+  assert.deepEqual(quiet.slice(-4).map(m => m[1]).sort(), pairs);
+  assert.equal(Math.max(...quiet.map(m => Number(m[2]))), 3);
+  assert.ok(quiet.slice(-4).every(m => Number(m[2]) <= 2));
+  assert.equal(quiet[1][1], 'test-worktree-gc-lock.bats');
+  assert.ok(starts.slice(-2).every(m => m[2] === '1'));
+});
+
 test('scheduler runs every file once, overlaps reviewed files and isolates all others', t => {
-  const { run, events, status, stdout, stderr } = schedule(t);
+  // Exercise the default two-lane contract independently of the reviewed schedule.
+  const { run, events, status, stdout, stderr } = schedule(t, '', '', { ...manifest, quietLanes: undefined });
   assert.equal(status, 0, stderr);
   const active = new Set();
   const starts = [];
