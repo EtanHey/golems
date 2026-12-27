@@ -723,12 +723,15 @@ def review_head_gate(repo, pr, before, deadline):
     return True
 
 
-def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False, result=None):
+def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False, result=None,
+              reviewed_unstarted=None):
     result = {} if result is None else result  # filled for the receipt: base, base_commit, verdict
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
     fields = 'headRefOid,baseRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
+    if reviewed_unstarted:
+        fields += ',mergeable'
     if repo.lower() == 'etanhey/golems':
         fields += ',author,url,title,headRefName'
     def read_pr():
@@ -755,7 +758,13 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
             ok = False
         else:
             ok = require(checks, [row for row in classic if row not in required], required_ids) and ok
-    if red and not required:
+    reviewed, confirm_review = set(), None
+    if reviewed_unstarted:
+        review = runpy.run_path(str(Path(__file__).with_name('reviewed_unstarted.py')))['review']
+        reviewed, confirm_review = review(args, before, checks, required_ids, reviewed_unstarted, watch, deadline)
+        if any(id(row) in reviewed and security_check(row) for row in checks):
+            raise ValueError('security checks must pass independently')
+    if not required and any(id(row) not in reviewed for row in red):
         # With no required checks, nothing marks a red check as optional.
         print('NOT-OK no required checks configured, red checks block')
         ok = False
@@ -763,13 +772,13 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     pair = swift_pair(repo, latest)
     evidence = swift_exception(repo, pr, before, latest, required_ids, pair, files, deadline) if pair else None
     accepted = {id(row) for row in pair} if evidence else set()
-    checks_ok, advisory = classify_checks(repo, latest, required_ids, accepted)
+    checks_ok, advisory = classify_checks(repo, latest, required_ids, accepted | reviewed)
     ok = ok and checks_ok
     if advisory:
         names = ', '.join(sorted(set(advisory)))
         print(f'NOTE non-required red: {names}')
-        if ok:
-            ok = advisory_gate(repo, pr, deadline)
+    if ok and (advisory or reviewed):
+        ok = advisory_gate(repo, pr, deadline)
     ok = ui_skills_gate(repo, pr, before, deadline, files) and ok
     ok = defect_class_gate(repo, pr, before, deadline, files) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
@@ -798,7 +807,14 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
             defect_class_applies(repo, pr, view, deadline) for view in (before, after)):
         print('NOT READY: PR title changed during reads; rerun preflight')
         ok = False
-    if not strict:
+    if reviewed:
+        if after.get('mergeable') != 'MERGEABLE' or after.get('mergeStateStatus') not in ('CLEAN', 'UNSTABLE'):
+            print('NOT READY: GitHub merge protection or mergeability unresolved')
+            ok = False
+        if ok:
+            print(confirm_review())
+        print('admin not allowed')
+    elif not strict:
         print('admin not allowed: up-to-date not required')
     elif ok and not advisory and after.get('mergeStateStatus') == 'BEHIND':
         print(admin_bypass_line(repo, before['baseRefName'], deadline))
@@ -811,6 +827,8 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
         return 0
     ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'
              else 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+    if reviewed:
+        ready = 'MERGE-READY (reviewed hand-run; routed review and authority still required)'
     print(ready if ok else 'NOT READY')
     result['verdict'] = 'MERGE-READY' if ok else 'NOT READY'
     return 0 if ok else 1
@@ -891,6 +909,9 @@ def main():
     parser.add_argument('pr', type=int)
     parser.add_argument('--head', required=True)
     parser.add_argument('--advisory-ruling', help='URL or short reference for the disposition of advisory failures')
+    parser.add_argument('--reviewed-unstarted', action='append', nargs=3,
+                        metavar=('CHECK', 'EVIDENCE_ID', 'APPROVAL_ID'),
+                        help='verify a private Actions billing refusal against two PR comment IDs')
     parser.add_argument('--codex-hooks-owner-present', action='store_true',
                         help='acknowledge Etan is present for /hooks approval on each Mac after install')
     args = parser.parse_args()
@@ -905,7 +926,10 @@ def main():
     claimed = claim_receipt(receipt, dict(stamp, base=None, base_commit=None, verdict='RUNNING', time=time.time()))
     result = {}
     try:
-        code = preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present, result)
+        if args.reviewed_unstarted and len(args.reviewed_unstarted) != 1:
+            raise ValueError('specify only one reviewed unstarted check')
+        code = preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present,
+                         result, args.reviewed_unstarted[0] if args.reviewed_unstarted else None)
     except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: {error}', file=sys.stderr)
         code = 2

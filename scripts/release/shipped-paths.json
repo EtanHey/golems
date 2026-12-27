@@ -20,6 +20,7 @@
     "release-gate.json",
     "scripts/pr-watch",
     "scripts/merge-preflight",
+    "scripts/reviewed_unstarted.py",
     "scripts/ci/ui-skills-check.mjs",
     "scripts/ci/review-head.mjs",
     "scripts/ci/pr-loop-record.mjs",
