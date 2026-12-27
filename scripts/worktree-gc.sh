@@ -154,7 +154,8 @@ read_worktree_status() {
 # an explicit refspec, ls-files -v hidden flags, submodule refusal, fail closed)
 # and the runtime guards below also fail closed: a check that cannot run KEEPs.
 
-# One look with lsof between two process lists. Fills live_cwds and live_reason.
+# One look with lsof between two process lists. Adds to live_cwds, so that a later
+# look never forgets a process an earlier one saw, and fills live_reason.
 # Returns 1 when lsof really saw too little, 2 when another look may settle it:
 # processes came and went, or it missed at most a tenth of those that stayed.
 look_at_live_cwds() {
@@ -171,8 +172,8 @@ look_at_live_cwds() {
   local steady_count=0
   local steady_seen=0
   local line
+  local look_cwds=""
 
-  live_cwds=""
   if ! ps_before="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
@@ -189,9 +190,10 @@ look_at_live_cwds() {
   while IFS= read -r line; do
     case "$line" in
       p*) lsof_count=$((lsof_count + 1)); seen_pids+="${line#p} " ;;
-      n*) live_cwds+="${line#n}"$'\n' ;;
+      n*) look_cwds+="${line#n}"$'\n' ;;
     esac
   done <<< "$out"
+  live_cwds+="$look_cwds"
   while read -r pid; do
     if [[ -n "$pid" ]]; then before_count=$((before_count + 1)); fi
   done <<< "$ps_before"
@@ -205,7 +207,7 @@ look_at_live_cwds() {
     fi
     if [[ "$seen_pids" == *" $pid "* ]]; then after_seen=$((after_seen + 1)); fi
   done <<< "$ps_after"
-  if [[ -z "$live_cwds" ]]; then
+  if [[ -z "$look_cwds" ]]; then
     live_reason="lsof listed no process cwd; refusing to treat that as idle"
     return 1
   fi

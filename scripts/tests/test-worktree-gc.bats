@@ -914,6 +914,7 @@ STUB
 
 # $1 and $2: process lists before and after lsof looks; $3: the ones lsof shows.
 # $4, if given: all three from the second look on. $5: one at work in the worktree.
+# $6: the ones lsof shows from the second look on. $7: --apply instead of the plan.
 plan_with_process_lists() {
   repo="$(make_fixture_repo process-lists)"
   worktree="$(add_branch_worktree "$repo" process-lists-branch)"
@@ -924,13 +925,14 @@ plan_with_process_lists() {
   echo "$3" > "$lists/seen"
   echo "${4:-}" > "$lists/later"
   printf '%s\n%s\n' "${5:-none}" "$worktree" > "$lists/inside"
+  echo "${6:-${4:-}}" > "$lists/later-seen"
   cat > "$lists/ps" <<'SHIM'
 #!/bin/sh
 cd "${0%/*}" || exit 1
 if [ -e looked ]; then
   rm looked
   cat after
-  if [ -s later ] && [ "$(cat later)" ]; then cp later before; cp later after; cp later seen; fi
+  if [ -s later ] && [ "$(cat later)" ]; then cp later before; cp later after; cp later-seen seen; fi
 else
   cat before
 fi
@@ -947,7 +949,7 @@ while read -r pid; do
 done < "$list"
 SHIM
   chmod +x "$lists/ps" "$lists/lsof"
-  run env PATH="$lists:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  run env PATH="$lists:$PATH" "$WORKTREE_GC" "${7:---prune-plan}" --idle-hours 0 --repo "$repo"
 }
 
 @test "M3: processes that end while lsof looks are not held against its view" {
@@ -982,6 +984,17 @@ SHIM
 
 @test "M3: a missed process at work in the worktree is found by the next look" {
   plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10
+  [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
+}
+
+@test "M3: a later look does not forget a process that an earlier one saw in the worktree" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)"
+  [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
+}
+
+@test "M3: apply keeps a worktree whose process only the first look saw" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  [ -d "$worktree" ]
   [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }
 
