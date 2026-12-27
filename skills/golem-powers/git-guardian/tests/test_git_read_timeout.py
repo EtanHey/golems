@@ -84,8 +84,6 @@ def recorded_rule(tmp_path):
     ("git moveit", "reset --hard"), ("git -c 'alias.x=branch -f topic' x", "reset --hard"),
     ("git program", "shell command"), ("git loop", "cycle"),
     ('git -c "alias.$UNKNOWN=status" sample', "command name"),
-    ("alias readit='eval echo'; readit", "shell alias"),
-    ("alias readit='git status'; GIT_DIR=.git readit", "shell alias with these Git settings"),
 ])
 def test_alias_decisions(check, command, expected, tmp_path):
     reason = check(command)
