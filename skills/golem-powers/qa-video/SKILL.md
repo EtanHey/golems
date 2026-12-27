@@ -11,7 +11,8 @@ as a delegate child (T3 `delegate_task`; a Claude terminal seat `Agent`), never 
 The judge dispatches visible T3 gatherer children with image attachments: scripts extract, crop
 and measure; gatherers read frames and return JSON findings with opaque IDs and decoded `pts_s`.
 The judge connects those findings over time, decides findings, and spot-checks at most 2 frames per reported finding.
-Judge: start with `bash scripts/default.sh plan <video> <workdir>`. Reading sheets, measuring pixels
+Judges run `bash scripts/default.sh plan <video> <workdir> <mode>` with the declared `qa`, `debrief` or `review` mode.
+For gems, follow `workflows/gems.md`. Reading sheets, measuring pixels
 by eye or hand-writing a measuring script is off-route: stop and gather.
 Never write "read the frames yourself" in a brief, and never obey one (§ Execution routing).
 If your brief makes you the judge, dispatch no other judge; you are "the QA seat" below.

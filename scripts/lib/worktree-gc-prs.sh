@@ -5,6 +5,8 @@ gh_category() {
 }
 load_open_prs() {
   local url raw parse_status=0
+  plan_heads_loaded=0
+  plan_heads=""
   open_pr_heads=""; open_pr_failed=""; merged_prs=""; merged_pr_failed=""; pr_slug=""
   url="$(git -C "$repo_root" config --get remote.origin.url || true)"
   [[ "$url" =~ github\.com[:/]([^/]+/[^/]+)$ ]] || return 0
@@ -41,6 +43,28 @@ load_open_pr_pages() {
     open_pr_failed="open PR lookup: invalid-or-incomplete-response"
   fi
 }
+# Keep the snapshot in the repository subshell, never across runs. A missing
+# answer is a failed proof, including when the batch returned partial data.
+branch_prs() {
+  local state="$1" branch="$2" fields="$3" key rows
+  shift 3
+  if [[ "$verdicts_only" != 1 ]]; then
+    raw="$(gh pr list --repo "$pr_slug" --state "$state" --head "$branch" --limit 500 "$@" --json "$fields" 2>"$REPORT_JOURNAL.gh-stderr")"
+    return
+  fi
+  if [[ "$plan_heads_loaded" == 0 ]]; then
+    plan_heads_loaded=1
+    plan_heads="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" plan-heads "$pr_slug" <<< "$census" 2>"$REPORT_JOURNAL.gh-stderr")" ||
+      plan_heads=""
+  fi
+  while IFS=$'\t' read -r key rows; do
+    if [[ "$key" == "$branch" ]]; then
+      raw="$rows"
+      return 0
+    fi
+  done <<< "$plan_heads"
+  return 1
+}
 load_merged_proof() {
   local raw
   merged_prs=""; merged_pr_failed=""
@@ -50,9 +74,11 @@ load_merged_proof() {
     extra=(--base "$base_branch")
     fields+=,url
   fi
-  if ! raw="$(gh pr list --repo "$pr_slug" --state merged --head "$1" --limit 500 ${extra[@]+"${extra[@]}"} --json "$fields" 2>"$REPORT_JOURNAL.gh-stderr")"; then
+  local mode=merged
+  if [[ "$verdicts_only" == 1 ]]; then mode=plan-merged; fi
+  if ! branch_prs merged "$1" "$fields" ${extra[@]+"${extra[@]}"}; then
     merged_pr_failed="merged PR lookup: $(gh_category "$REPORT_JOURNAL.gh-stderr")"
-  elif ! merged_prs="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" merged <<< "$raw")"; then
+  elif ! merged_prs="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" "$mode" <<< "$raw")"; then
     merged_pr_failed="merged PR lookup: invalid-or-incomplete-response"
   fi
   if [[ -n "$merged_pr_failed" ]]; then

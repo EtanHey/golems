@@ -786,13 +786,18 @@ class LaneTests(unittest.TestCase):
         finally:
             if child.poll() is None: child.terminate(); self.finish(child)
 
+    def assert_slots_released(self):
+        # History writers keep a stable file lock across log replacements.
+        self.assertFalse([p for p in self.home.glob('.*heavy*.lock')
+                          if not (p.name in ('.m1-heavy.jsonl.lock', '.m4-heavy.jsonl.lock') and p.is_file())])
+
     def test_no_bypass_or_nested_lock(self):
         for key in ('GOLEMS_HEAVY_FORCE','GOLEMS_HEAVY_SUITE_HELD'):
             self.env[key]='1'
             result,_,err=self.finish(self.launch(entry=True))
             self.assertEqual(result,75,err)
             del self.env[key]
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
     def test_ownership_changes_refuse_release(self):
         from unittest.mock import patch
@@ -1067,7 +1072,7 @@ class LaneTests(unittest.TestCase):
         self.assertIn('SUITE START', err)
         self.assertIn('reason=child-exit cleanup=ok', err)
         self.assertFalse(started.exists(), 'a memory reading started ps on macOS')
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
     def test_broken_stderr_keeps_exit_code(self):
         # The reader of heavy-run's stderr is gone, so every notice fails with EPIPE. Reporting can never change
@@ -1077,7 +1082,7 @@ class LaneTests(unittest.TestCase):
         child.stdout.read()
         self.assertEqual(child.wait(timeout=30), 7)
         child.stdout.close()
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
     def test_entry_point(self):
         result,_,err=self.finish(self.launch(entry=True))
@@ -1085,7 +1090,7 @@ class LaneTests(unittest.TestCase):
         missing = sys.platform != 'darwin' or (self.home/'.m4-heavy.log').exists()
         self.assertEqual('gate missing' in err, missing)
         self.assertEqual(any('gate missing' in log.read_text() for log in self.home.glob('.*heavy.log')), missing)
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
 class PressureTests(unittest.TestCase):
     def setUp(self):
@@ -1194,6 +1199,13 @@ class PressureTests(unittest.TestCase):
     def test_short_deadline(self):
         self.assertFalse(self.slot.pressure_ok(self.gate, self.now+1))
         self.assertIn('expired', self.slot.pressure_detail)
+
+    def test_expired_sample_interval_does_not_start_another_probe(self):
+        self.read.side_effect = ['Swapouts: 100.', subprocess.TimeoutExpired('vm_stat', .001)]
+        self.assertFalse(self.slot.pressure_ok(self.gate, self.now+.3))
+        self.assertEqual(self.slot.pressure_detail, 'wait expired during pressure reading')
+        self.assertEqual(self.read.call_count, 1)
+        self.assertIsNone(self.slot.failed_since)
 
     def test_recovery(self):
         self.read.side_effect = lambda *a, **kw: 'unparseable'

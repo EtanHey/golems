@@ -485,7 +485,7 @@ def main():
         dest = Path(dest).absolute()
         workspace = check_workspace(dest)
         info = view_check.decode(checked(Path(pin), expected))
-        need(re.fullmatch(r"U[0-9]{4}", info["unit"]) and Path(info["cwd"]).is_absolute(), "scope")
+        need(re.fullmatch(r"U[0-9]{4}", info["unit"]) and folder(info.get("cwd")) is not None, "scope")
         verify_installation(info)
         with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
             work = Path(tmp)
