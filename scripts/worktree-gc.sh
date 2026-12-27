@@ -155,8 +155,8 @@ read_worktree_status() {
 # and the runtime guards below also fail closed: a check that cannot run KEEPs.
 
 # One look with lsof between two process lists. Fills live_cwds and live_reason.
-# Returns 1 when lsof really saw too little, 2 when only processes that came and
-# went stand between it and a full view.
+# Returns 1 when lsof really saw too little, 2 when another look may settle it:
+# processes came and went, or it missed at most a tenth of those that stayed.
 look_at_live_cwds() {
   local out
   local rc=0
@@ -215,7 +215,7 @@ look_at_live_cwds() {
   if (( lsof_count * 10 >= before_count * 9 )); then return 0; fi
   # Processes ended meanwhile: go on only if every one that stayed was seen, and
   # nearly all of those there now. An unseen new one could be at work in the tree.
-  if (( steady_seen < steady_count )); then return 1; fi
+  if (( steady_seen < steady_count )); then return 2; fi
   if (( after_seen * 10 < after_count * 9 )); then return 2; fi
 }
 

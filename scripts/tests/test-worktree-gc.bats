@@ -970,6 +970,11 @@ SHIM
   [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"10 of the 10 that stayed, 10 of the 20 there afterwards"* ]]
 }
 
+@test "M3: a look that misses one steady process is taken again" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
 @test "M3: a look disturbed by processes coming and going is taken again" {
   plan_with_process_lists "$(seq 1 20)" "$(seq 1 10; seq 21 30)" "$(seq 1 10)" "$(seq 1 10; seq 21 30)"
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
