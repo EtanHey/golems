@@ -36,8 +36,10 @@ def main(python, shard, collection_seconds, count, *paths):
     with tempfile.TemporaryFile() as output:
         try:
             if files:
+                # Idle workers can take queued cases from a busy worker
+                # while its current case continues running.
                 tests = subprocess.Popen(
-                    [python, "-m", "pytest", *files, "-q", "-n", "4",
+                    [python, "-m", "pytest", *files, "-q", "-n", "4", "--dist=worksteal",
                      "--durations=25", "--durations-min=3"], start_new_session=True)
             while tests or pending or suite:
                 if stopped:

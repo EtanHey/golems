@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+from statistics import median
 import subprocess
 import sys
 import unicodedata
@@ -28,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 CORPUS = ROOT / "scripts/tests/fixtures/pristine-harness/corpus.json"
 GOLDENS = ROOT / "scripts/tests/fixtures/pristine-harness/goldens.json"
 SEMANTIC_MUTANTS = ROOT / "scripts/tests/fixtures/pristine-harness/semantic-mutants.json"
+MUTANT_SECONDS = SEMANTIC_MUTANTS.with_name("mutant-seconds.json")
 DELTA_PATH = Path("scripts/tests/fixtures/pristine-harness/deltas.json")
 # The fixture is disposable, but its spelling must not depend on a checkout.
 # A shared lock serializes clones on one host; cleanup happens in main().
@@ -771,17 +773,29 @@ def validate_baseline(cases, results):
 
 
 def shard_mutants(mutants, spec):
-    """Mutants of shard K of N (1-based): those at positions i with i % N == K - 1.
-
-    Taken over the full checked list, so every mutant falls in exactly one shard.
-    """
+    """Deal the full list longest first, breaking ties by input order and shard index."""
     match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", spec or "")
     if not match:
         raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {spec!r}")
     index, count = int(match.group(1)), int(match.group(2))
     if index > count:
         raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {spec!r}")
-    selected = [row for position, row in enumerate(mutants) if position % count == index - 1]
+    # Run 52063073937: seconds between CAUGHT lines, starting at step entry.
+    # A first interval includes the baseline for that target and tree.
+    timings = json.loads(MUTANT_SECONDS.read_text())
+    known = [timings[row["id"]] for row in mutants if row["id"] in timings]
+    fallback = median(known) if known else 1
+
+    def seconds(row):
+        return timings.get(row["id"], fallback)
+
+    loads = [0] * min(count, len(mutants))
+    selected = []
+    for row in sorted(mutants, key=seconds, reverse=True):
+        slot = min(range(len(loads)), key=loads.__getitem__)
+        loads[slot] += seconds(row)
+        if slot == index - 1:
+            selected.append(row)
     if not selected:
         raise ValueError(f"shard {spec} has no mutants ({len(mutants)} in the set)")
     return selected
