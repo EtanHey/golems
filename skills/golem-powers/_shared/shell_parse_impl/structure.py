@@ -342,6 +342,7 @@ def normalize_function_signature_braces(source):
 
 def mask_quoted_braces(source):
     masked = list(source)
+    ends = {}
     quote = None
     i = 0
     while i < len(source):
@@ -354,7 +355,7 @@ def mask_quoted_braces(source):
             i = end
             continue
         if quote != "'" and source.startswith("$(", i):
-            found = _dollar_substitution(source, i)
+            found = _dollar_substitution(source, i, ends)
             if found is not None:
                 _body, end = found
                 for nested_index in range(i, end):
