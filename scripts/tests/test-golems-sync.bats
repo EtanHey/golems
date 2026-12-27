@@ -13,6 +13,12 @@ setup() {
     printf '# Beta\n' > "$SKILLS_SOURCE/beta/SKILL.md"
 }
 
+teardown() {
+    if [[ -z "${BATS_TEST_COMPLETED:-}" && -n "${output:-}" ]]; then
+        printf '%s\n' "$output" >&2
+    fi
+}
+
 run_sync() {
     run env \
         HOST_SHELL=local \
@@ -72,6 +78,19 @@ make_tracked_worktree_skills() {
     if [[ -s "$worktree_patch" ]]; then
         git -C "$TRACKED_SKILLS_ROOT" apply "$worktree_patch"
     fi
+}
+
+@test "sync failure shows the command output" {
+    fixture="$BATS_TEST_TMPDIR/diagnostics/scripts"
+    mkdir -p "$fixture/tests" "$fixture/sync" "$fixture/lib"
+    cp "$BATS_TEST_FILENAME" "$fixture/tests/sync.bats"
+    cp "$REPO_ROOT/scripts/lib/portable-stat.sh" "$fixture/lib/"
+    printf '%s\n' '#!/bin/sh' 'echo diagnostic-from-sync >&2' 'exit 9' > "$fixture/sync/golems-sync.sh"
+    chmod +x "$fixture/sync/golems-sync.sh"
+    run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" TMPDIR="$BATS_TEST_TMPDIR" \
+        "$BATS_ROOT/bin/bats" --tap --filter '^dry-run prints the plan' "$fixture/tests/sync.bats"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"diagnostic-from-sync"* ]] || return 1
 }
 
 @test "dry-run prints the plan and does not touch the host root" {
