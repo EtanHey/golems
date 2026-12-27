@@ -1,6 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -9,11 +10,24 @@ const checker = resolve(process.env.BOUNDARY_PREPUSH_CHECKER ?? 'scripts/ci/boun
 const ip = (...parts) => parts.join('.');
 const version = '0.4.0+sdk-' + ip(1, 4, 341, 0);
 const cases = [
+  ['named server version', 'note.txt', `Database server version ${ip(26, 3, 1, 896)}`, null],
+  ['named program version in prose', 'note.txt', `Tool Version ${ip(1, 256, 3, 4)}.`, null],
+  ['named version valid address', 'note.txt', `Tool version ${ip(8, 8, 8, 8)}`, 'push-ipv4'],
+  ['named version bare number', 'note.txt', ip(26, 3, 1, 896), 'push-ipv4'],
+  ['named version missing program', 'note.txt', `version ${ip(26, 3, 1, 896)}`, 'push-ipv4'],
+  ['named version different line', 'note.txt', `Tool version\n${ip(26, 3, 1, 896)}`, 'push-ipv4'],
+  ['named version fifth part', 'note.txt', `Tool version ${ip(26, 3, 1, 896, 5)}`, 'push-ipv4'],
+  ['named version with following address', 'note.txt', `Tool version ${ip(26, 3, 1, 896)} at ${ip(8, 8, 8, 8)}`, 'push-ipv4'],
+  ['named version with preceding address', 'note.txt', `${ip(8, 8, 8, 8)} Tool version ${ip(26, 3, 1, 896)}`, 'push-ipv4'],
   ['JDK five-part log version', 'formal/run.log', `Running on Homebrew ${ip(27, 0, 1, 0, 3)} (Mac OS X 26.1 aarch64)`, 'push-ipv4'],
   ['five-part numeric version', 'note.txt', ip(1, 2, 3, 4, 5), 'push-ipv4'],
   ['five-part private-looking version', 'note.txt', `version ${ip(10, 0, 0, 1, 2)}`, 'push-ipv4'],
   ['product word does not exempt address', 'note.txt', `Homebrew ${ip(10, 20, 30, 40)}`, 'push-ipv4'],
   ['sentence-final dot', 'note.txt', `host ${ip(192, 168, 1, 5)}.`, 'push-ipv4'],
+  ['full stop after loopback', 'note.txt', `Use ${ip(127, 0, 0, 1)}.`, null],
+  ['full stop after documentation address', 'note.txt', `Use ${ip(192, 0, 2, 9)}. Next sentence.`, null],
+  ['full stop after public address', 'note.txt', `Use ${ip(8, 8, 8, 8)}.`, 'push-ipv4'],
+  ['full stop before another digit', 'note.txt', ip(203, 0, 113, 9, 4), 'push-ipv4'],
   ['address with port', 'note.txt', `${ip(10, 0, 0, 1)}:8080`, 'push-ipv4'],
   ['parenthesized address', 'note.txt', `(${ip(10, 0, 0, 1)})`, 'push-ipv4'],
   ['address with assignment and comma', 'note.txt', `ip=${ip(172, 16, 0, 1)},`, 'push-ipv4'],
@@ -126,10 +140,52 @@ for (const vendor of ['Homebrew', 'Oracle Corporation', 'Eclipse Adoptium', 'Azu
   }
 }
 for (const [name, file, content, violation] of cases) {
-  test(name, () => {
+  test(name, () => checkCase(file, content, violation));
+}
+test('hyphenated token scan grows below quadratic time', () => {
+  const policy = readFileSync(join(dirname(checker), '../publish-boundary-policy.yaml'), 'utf8');
+  const pattern = policy.split('\n').find(line => line.includes('[A-Za-z0-9_-]*') && line.includes('version'));
+  assert.ok(pattern);
+  const re = new RegExp(pattern.split("'")[1], 'gi');
+  function cost(size) {
+    const token = 'a-'.repeat(size);
+    assert.equal(token.replace(re, ''), token);
+    const samples = [];
+    for (let i = 0; i < 5; i++) {
+      const start = process.cpuUsage();
+      let elapsed, count = 0;
+      do {
+        token.replace(re, '');
+        count++;
+        elapsed = process.cpuUsage(start).user;
+      } while (elapsed < 5000);
+      samples.push(elapsed / count);
+    }
+    return samples.sort((a, b) => a - b)[2];
+  }
+  const short = cost(4096), long = cost(8192);
+  assert.ok(long < 3.5 * short, 'doubling token length took ' + long / short + 'x CPU time');
+});
+test('location on later added line', () => {
+  checkCase('docs/example file.txt', `first\nsecond\nhost ${ip(8, 8, 8, 8)}`, 'push-ipv4', 3);
+});
+test('location on first line', () => {
+  checkCase('example.txt', `host ${ip(8, 8, 8, 8)}\nend`, 'push-ipv4', 1);
+});
+test('exact allowlist path with a space', () => {
+  checkCase('docs/example file.txt', ip(8, 8, 8, 8), null, undefined, { allow: true });
+});
+test('location withholds a path matching a policy rule', () => {
+  checkCase(ip(8, 8, 8, 8) + '.txt', 'first\n' + ip(9, 9, 9, 9), 'push-ipv4', 2, { display: '<path withheld>' });
+});
+test('location counts lines from both merge parents', () => {
+  checkCase('merged.txt', 'left\nright\n' + ip(8, 8, 8, 8), 'push-ipv4', 3, { merge: true });
+});
+function checkCase(file, content, violation, lineNumber, { allow = false, display = file, merge = false } = {}) {
     const root = mkdtempSync(join(tmpdir(), 'boundary-ipv4-'));
+    const env = { PATH: process.env.PATH, HOME: root, GIT_CONFIG_NOSYSTEM: '1' };
     const git = (...args) => {
-      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+      const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env });
       assert.equal(result.status, 0, result.stderr);
       return result.stdout.trim();
     };
@@ -139,16 +195,38 @@ for (const [name, file, content, violation] of cases) {
       git('commit', '--allow-empty', '-qm', 'base');
       const base = git('rev-parse', 'HEAD');
       mkdirSync(dirname(join(root, file)), { recursive: true });
+      const parents = [];
+      if (merge) {
+        for (const side of ['left', 'right']) {
+          writeFileSync(join(root, file), side + '\n');
+          git('add', file);
+          parents.push('-p', git('commit-tree', git('write-tree'), '-p', base, '-m', side));
+        }
+      }
       writeFileSync(join(root, file), content + '\n');
-      git('add', file); git('commit', '-qm', 'candidate');
-      const head = git('rev-parse', 'HEAD');
-      const result = spawnSync(process.execPath, [checker], {
-        cwd: root, encoding: 'utf8',
+      git('add', file);
+      const head = git('commit-tree', git('write-tree'), ...(merge ? parents : ['-p', base]), '-m', 'candidate');
+      let script = checker;
+      if (allow) {
+        const ci = join(root, 'scripts', 'ci');
+        mkdirSync(ci, { recursive: true });
+        script = join(ci, 'boundary-prepush.mjs');
+        copyFileSync(checker, script);
+        for (const path of ['actions-minutes-lint.mjs', '../publish-boundary-policy.yaml']) {
+          copyFileSync(join(dirname(checker), path), join(ci, path));
+        }
+        writeFileSync(join(root, '.publish-boundary-allow'), file + '\n');
+      }
+      const result = spawnSync(process.execPath, [script], {
+        cwd: root, encoding: 'utf8', env,
         input: `refs/heads/x ${head} refs/heads/x ${base}\n`,
       });
       assert.equal(result.status, violation ? 1 : 0, result.stderr);
       assert.ok(result.stderr.includes(violation ? `publication violation (${violation}); content withheld` : 'PASS'), result.stderr);
       assert.ok(!result.stderr.includes(content), 'diagnostic must withhold content');
+      if (lineNumber) {
+        assert.ok(result.stderr.includes(`at ${display}:${lineNumber}`), result.stderr);
+        assert.ok(!result.stderr.includes(ip(8, 8, 8, 8)), 'diagnostic must withhold the match');
+      }
     } finally { rmSync(root, { recursive: true, force: true }); }
-  });
 }

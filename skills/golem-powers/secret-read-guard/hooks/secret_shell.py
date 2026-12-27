@@ -191,7 +191,11 @@ JQ_KEY_ONLY = re.compile(
 # attribute, do shell script), Tcl ($env(K), env(K), array get env, parray env),
 # Swift (ProcessInfo...environment), Scala (sys.env), R/Kotlin (getenv), Julia (ENV).
 ENV_ANY = re.compile(
-    r"\b(os\.environ|environ|getenv|process\.env|ENV|ENVIRON|Deno\.env|Bun\.env|ProcessInfo|sys\.env)\b"
+    r"\b(os\.environ|environ|getenv|process\.env|ENV|ENVIRON|Deno\.env|Bun\.env|sys\.env)\b"
+    # Exempt only a direct metric access. Keep scanning for other references.
+    r"|\bProcessInfo\b(?!\.processInfo\.(?:processIdentifier|systemUptime|physicalMemory|"
+    r"activeProcessorCount|processorCount|operatingSystemVersion|operatingSystemVersionString|"
+    r"isLowPowerModeEnabled|thermalState)\b)"
     r"|%ENV\b|\.environment\b"
     r"|\bsystem\s+attribute\b|\bdo\s+shell\s+script\b"
     r"|\$env\(|\benv\(|\barray\s+(get|names)\s+env\b|\bparray\s+env\b")
@@ -350,13 +354,51 @@ class Context:
         self.flow = None
 
 
-def _brace_expand(word, limit=64):
+_BRACE_LIMIT = 64
+_BRACE_PART = re.compile(
+    r"\{(?:(-?[0-9]+)\.\.(-?[0-9]+)|([a-zA-Z])\.\.([a-zA-Z]))(?:\.\.(-?[0-9]+))?\}|[{},]"
+)
+
+
+def _too_many_expansions(word):
+    """Count alternatives by addition and adjacent groups by multiplication.
+
+    Only shell tokens come here. Count ranges without constructing their values.
+    """
+    stack = []
+    total, product = 0, 1
+    for part in _BRACE_PART.finditer(word):
+        if part[0] == "{":
+            stack.append((total, product))
+            total, product = 0, 1
+        elif part[0] == ",":
+            if stack:
+                total += product
+                product = 1
+        elif part[0] == "}":
+            if stack:
+                width = total + product
+                total, product = stack.pop()
+                product *= width
+        else:
+            distance = abs(int(part[1]) - int(part[2])) if part[1] else abs(ord(part[3]) - ord(part[4]))
+            step = abs(int(part[5] or 1)) or 1
+            product *= 1 + distance // step
+        if product > _BRACE_LIMIT:
+            return True
+    return False
+
+
+def _brace_expand(word, limit=_BRACE_LIMIT):
     match = re.search(r"\{([^{}]*,[^{}]*)\}", word)
     if not match:
         return [word]
     out = []
     for part in match.group(1).split(","):
-        out.extend(_brace_expand(word[:match.start()] + part + word[match.end():], limit))
+        expanded = _brace_expand(word[:match.start()] + part + word[match.end():], limit)
+        if expanded is None:
+            return None
+        out.extend(expanded)
         if len(out) > limit:
             return None
     return out
@@ -1423,6 +1465,7 @@ def _awk_only_prints(program):
     if re.search(r"\b(?:system|getline|FILENAME|ARGV|PROCINFO)\b", program):
         return False
     code = re.sub(r'"(?:\\.|[^"\\])*"', '""', program)
+    if "@" in code: return False
     if "|" in code:
         return False
     printing, depth = False, 0
@@ -1568,9 +1611,10 @@ def _only_reads(ctx, body, depth=0, flow=False):
             continue
         cmd = os.path.basename(str(words[0]))
         if cmd not in _CONTENT_READERS and cmd[1:] in _CONTENT_READERS and cmd[:1] in "gnm":
-            cmd = cmd[1:]  # gsed, gawk, nawk, mawk
+            cmd = cmd[1:]  # gsed and other prefixed readers
         program, operands = None, []
-        if cmd == "awk":
+        if cmd in AWK_FAMILY:
+            cmd = "awk"
             program, at = _awk_program([str(w) for w in words])
             if program is None or not _awk_only_prints(program):
                 return False
@@ -2415,11 +2459,18 @@ def judge(ctx, command, cwds, depth=0):
 
 def _judge_command(ctx, command, cwds, depth):
     parser = ctx.parser
+    if depth:
+        # The inner shell applies its own quotes to the decoded command.
+        command = _unmark_braces(ctx, command)
     docs = []
     active = parser._strip_heredoc_bodies(command, documents=docs)
     for delimiter, _, text in docs:
         ctx.heredocs[delimiter].append(text)
-    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True)
+    tokens = parser._shell_tokens(active, _operator_origin=True, _quote_origin=True, _mark_escaped_braces=True)
+    if "{" in active:
+        for word in tokens:
+            if "{" in word and _too_many_expansions(word):
+                return REASON_DYNAMIC.format(word=word)
     if depth == 0:  # another program or shell may change the text of a nested command
         ctx.plain_python = plain_python(active, tokens, docs, ctx.operator, parser._tokens._SingleQuotedWord)
     reason, cwds = _judge_tokens(ctx, tokens, cwds, depth)
@@ -2594,8 +2645,17 @@ def _judge_tokens(ctx, tokens, cwds, depth):
         ctx.flow = states[index] if states else None
         piped = op == "|" or (index > 0 and pairs[index - 1][1] == "|")
         ctx.skill_piped = op in ("|", "|&")
+        # After a successful literal cd, only the new directory can contribute
+        # output. Keep both candidates for every protected-path check.
+        dump_cwds = cwds
+        if (index == 1 and len(cwds) == 2 and tokens[2:4] == ["&", "&"]
+                and all(isinstance(t, ctx.operator) for t in tokens[2:4])):
+            first = pairs[0][0]
+            if (len(first) == 2 and first[0] == "cd" and isinstance(first[1], str)
+                    and re.fullmatch(r"[\w./][\w ./-]*", first[1]) and cwds[1] and os.path.isdir(cwds[1])):
+                dump_cwds = cwds[1:]
         reason, cwds, inline = _judge_segment(ctx, segment, cwds, depth,
-                                              captured_documents=documents, piped=piped)
+                                              captured_documents=documents, piped=piped, dump_cwds=dump_cwds)
         if inline:
             codes.extend(inline)
         if reason:
@@ -2911,7 +2971,8 @@ def _judge_generated(ctx, words, cmd, cwds, depth):
     return None
 
 
-def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False, captured_documents=None, piped=False):
+def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False, captured_documents=None, piped=False,
+                   dump_cwds=None):
     parser = ctx.parser
     words, redirects = [], []
     i = 0
@@ -2957,12 +3018,12 @@ def _judge_segment(ctx, segment, cwds, depth, runtime_operand=False, captured_do
     ctx.runtime_marks = tuple(outer_marks) + tuple(marks)
     try:
         return _judge_command_words(ctx, words, redirects, positions, ci, dynamic or runtime_operand,
-                                    cwds, depth, documents, piped)
+                                    cwds, depth, documents, piped, dump_cwds)
     finally:
         ctx.runtime_marks = outer_marks
 
 
-def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth, documents, piped):
+def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, depth, documents, piped, dump_cwds):
     parser = ctx.parser
     for body, *_ in parser._shell_command_payloads(words, positions, [0] * len(words)):
         reason = judge(ctx, body, cwds, depth + 1)
@@ -3113,7 +3174,7 @@ def _judge_command_words(ctx, words, redirects, positions, ci, dynamic, cwds, de
                             depth == 0 and cmd == "rg" and _PLAIN_RG_SEARCH.fullmatch(ctx.raw)
                             and _plain_search_is_clear(ctx, path)):
                         return REASON_SEARCH.format(path=path), cwds, False
-        skill_bulk.note(ctx, cmd, args, files, lambda word: resolve(ctx, word, cwds), redirects, depth)
+        skill_bulk.note(ctx, cmd, args, files, lambda word: resolve(ctx, word, dump_cwds or cwds), redirects, depth)
         return None, cwds, False
     # Unknown command or interpreter: refuse only a resolved secret operand.
     for word in args:

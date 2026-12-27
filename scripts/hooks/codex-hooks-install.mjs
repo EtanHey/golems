@@ -88,6 +88,7 @@ export function assertCodexConfig(plan, { checkFirecrawl = true } = {}) {
 }
 
 export function logCodexPlan(plan) {
+  console.log(plan.model === "drifted" ? "codex config.toml: would set model to " + plan.modelTarget : "codex model=" + plan.model);
   console.log(`codex hooks.json: ${plan.old === plan.next ? "unchanged" : "would change"}; trust requires /hooks review`);
   console.log(`codex config.toml: ${plan.envScrub === "missing" ? "would enable env-scrub" : "env-scrub already enabled"}`);
   if (plan.firecrawl) console.log(`codex firecrawl=${plan.firecrawl}`);
@@ -155,12 +156,26 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
   if (!metadata) throw new Error("Cannot validate Codex config; refusing registration");
   const { enabled, states, envScrub } = metadata;
   if (envScrub === "invalid") throw new Error("Invalid Codex shell_environment_policy.ignore_default_excludes; refusing registration");
-  const configWithoutFirecrawl = envScrub === "missing" ? addEnvScrub(configOld ?? "", text => readConfig(text)?.envScrub) : configOld;
+  const guard = fileURLToPath(new URL("../ratchet/sync-m1.py", import.meta.url));
+  let model = "no file", modelTarget, updated = configOld ?? "";
+  if (configOld !== null) {
+    const bytes = Buffer.from(configOld);
+    const result = spawnSync(python, ["-I", "-B", guard, "--plan-model-config"], {
+      input: bytes, encoding: "utf8", env: { PATH: process.env.PATH },
+    });
+    const { state, edit } = result.status === 0 ? JSON.parse(result.stdout) : { state: "unsafe" };
+    model = state;
+    if (edit) {
+      const [start, end, target] = edit;
+      modelTarget = target;
+      updated = Buffer.concat([bytes.subarray(0, start), Buffer.from(target), bytes.subarray(end)]).toString("utf8");
+    }
+  }
+  const configWithoutFirecrawl = envScrub === "missing" ? addEnvScrub(updated, text => readConfig(text)?.envScrub) : updated;
   let configNext = configWithoutFirecrawl;
   let firecrawlState;
   if (firecrawl) {
     const configBytes = Buffer.from(configNext ?? "");
-    const guard = fileURLToPath(new URL("../ratchet/sync-m1.py", import.meta.url));
     const result = spawnSync(python, ["-I", "-B", guard, "--plan-firecrawl-config"], { input: configBytes, encoding: "utf8" });
     const { state, edit } = result.status === 0 ? JSON.parse(result.stdout) : { state: "conflict" };
     firecrawlState = state;
@@ -245,7 +260,7 @@ export function planCodexHooks({ manifest, host, live, source: releaseSource, co
     if (existsSync(backup) && readFileSync(backup, "utf8") !== old) throw new Error("Codex hook backup collision");
   }
   return { at, old, next, enabled, registered, source, trust, outdated, moved, gateTrust, refused: listed.filter(e => refused.includes(e.gate)).map(e => e.gate),
-    backup, config, configOld, configNext, configWithoutFirecrawl, envScrub, firecrawl: firecrawlState,
+    backup, config, configOld, configNext, configWithoutFirecrawl, envScrub, model, modelTarget, firecrawl: firecrawlState,
     mode: old ? lstatSync(at).mode & 0o777 : 0o600 };
 }
 
@@ -292,9 +307,10 @@ export function codexStatus(plan) {
   if (!plan) { console.log("codex wiring=absent (selected pin has no Codex manifest)"); return false; }
   const ok = plan.enabled && plan.registered && plan.source;
   console.log(`codex env-scrub=${plan.envScrub}`);
+  console.log(`codex model=${plan.model}`);
   if (plan.firecrawl) console.log(`codex firecrawl=${plan.firecrawl}`);
   console.log(`codex wiring=${ok ? "ok" : "drifted"} enabled=${plan.enabled} registered=${plan.registered} source=${plan.source} trust=${plan.trust} (verify definitions from plain codex with no --profile via /hooks)`);
   for (const [gate, state] of Object.entries(plan.gateTrust ?? {})) console.log(`codex ${gate} trust=${state}`);
   if (plan.outdated?.length) console.log(outdatedHint(plan));
-  return !ok || plan.trust !== "present-unverified" || plan.envScrub !== "ok" || Boolean(plan.firecrawl && plan.firecrawl !== "ok");
+  return !ok || plan.trust !== "present-unverified" || plan.envScrub !== "ok" || plan.model === "drifted" || Boolean(plan.firecrawl && plan.firecrawl !== "ok");
 }

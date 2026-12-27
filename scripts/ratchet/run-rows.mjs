@@ -18,6 +18,11 @@ import { CANNOT_RUN, median, parseRows, perfRepeats, validDiskMeasurement, valid
 
 const DEFAULT_TIMEOUT_S = 900;
 
+// Only this exact pair shares results. A retry, a failed full run or a changed
+// command must run the subset normally. Collection still fails for no matches.
+const writes = "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py";
+const subset = writes + ' -k "test_temporary_home_path or test_executed_reads_stay_refused"';
+
 function runCommand(row, cwd, log, env) {
   const started = Date.now();
   const run = spawnSync("bash", ["-c", row.command], {
@@ -26,6 +31,38 @@ function runCommand(row, cwd, log, env) {
   const code = run.status ?? (run.signal ? `killed by ${run.signal}` : "spawn error");
   log(`ratchet row ${row.id}: exit ${code} in ${((Date.now() - started) / 1000).toFixed(1)}s`, run);
   return { run, code };
+}
+
+// Batch adjacent simple size commands only. Shell expressions, custom timeouts
+// and other measurements still run separately in their original order.
+function sizeRequest(row) {
+  if (row?.kind !== "unit" || row.direction !== "max" || row.timeout_s !== undefined) return;
+  const match = /^python3 scripts\/ratchet\/measure-code\.py --(bytes|lines) ([a-zA-Z0-9_][a-zA-Z0-9_./-]*)$/.exec(row.command);
+  if (match) return match[1] + ":" + match[2];
+}
+
+function measureSizes(rows, index, cwd, env, log, results) {
+  const requests = [];
+  for (let next = index; sizeRequest(rows[next]); next++) requests.push(sizeRequest(rows[next]));
+  if (requests.length < 2) return 0;
+  const batch = spawnSync("python3", ["scripts/ratchet/measure-code.py", "--sizes", ...requests], {
+    cwd, env, encoding: "utf8", timeout: DEFAULT_TIMEOUT_S * 1000,
+  });
+  // Fall back to the individual commands on a broken or older worker.
+  if (batch.status !== 0 || batch.stderr) return 0;
+  let values;
+  try { values = JSON.parse(batch.stdout); } catch { return 0; }
+  if (!Array.isArray(values) || values.length !== requests.length ||
+      !values.every(v => typeof v === "string" || (Number.isSafeInteger(v) && v >= 0))) return 0;
+  values.forEach((value, i) => {
+    const { id } = rows[index + i];
+    const ok = typeof value === "number";
+    if (ok) results[id] = { value, detail: undefined };
+    log(`ratchet row ${id}: exit ${ok ? 0 : 1} (size batch)`, {
+      status: ok ? 0 : 1, stdout: ok ? value + "\n" : "", stderr: ok ? "" : `ratchet measure-code: ${value}\n`,
+    });
+  });
+  return values.length;
 }
 
 export function runPerfRow(row, cwd, log = () => {}, env = undefined) {
@@ -62,19 +99,36 @@ export function runRows({ rows, head, cwd = process.cwd(), runner = null, log = 
   const selected = selection({ rows, runner, only, exclude });
   const resolved = python ?? (selected.some(isPythonRow) ? resolvePython() : undefined);
   const env = resolved?.python ? pythonRowEnv(resolved) : undefined;
-  for (const row of selected) {
+  let passedWrites;
+  for (let index = 0; index < selected.length; index++) {
+    const row = selected[index];
     if (isPythonRow(row) && !resolved.python) {
       results[row.id] = { cannot_run: resolved.cannot_run, detail: resolved.detail };
       // One log line per row, like a run: pre-push pairs log lines with rows in order.
       log(`ratchet row ${row.id}: ${CANNOT_RUN} ${resolved.cannot_run}: ${resolved.detail}`, { status: null, stdout: "", stderr: "" });
       continue;
     }
+    if (sizeRequest(row)) {
+      const count = measureSizes(selected, index, cwd, env, log, results);
+      if (count) { index += count - 1; continue; }
+    }
     if (row.kind === "perf") {
       const measured = runPerfRow(row, cwd, log, env);
       if (measured) results[row.id] = measured;
       continue;
     }
-    const { run, code } = runCommand(row, cwd, log, env);
+    const full = row.id === "secret-read-literal-data" && row.direction === "pass" && row.command === writes;
+    if (passedWrites && row.id === "secret-read-temp-home" && row.direction === "pass" && row.command === subset) {
+      const probe = runCommand({ ...row, command: subset + " --collect-only" }, cwd, () => {}, env);
+      const ids = String(probe.run.stdout).split("\n").filter(line => line.includes("test_data_writes.py::"));
+      if (probe.run.status === 0 && ids.length && ids.every(id => passedWrites.has("PASSED " + id))) {
+        log(`ratchet row ${row.id}: ${ids.length} cases passed in secret-read-literal-data`, probe.run);
+        results[row.id] = { value: true, detail: "exit 0" };
+        continue;
+      }
+    }
+    const { run, code } = runCommand(full ? { ...row, command: writes + " -rp" } : row, cwd, log, env);
+    if (full && run.status === 0) passedWrites = new Set(run.stdout.split("\n"));
     if (["disk-free-floor", "ratchet-runs-size"].includes(row.id) && row.report_only) {
       try {
         const measurement = JSON.parse(String(run.stdout ?? "").trim().split("\n").pop());
@@ -111,7 +165,16 @@ async function measure(options, log) {
   const eligible = selected.filter(row => row.overlap);
   let pending;
   const results = {};
-  for (const row of selected) {
+  for (let i = 0; i < selected.length; i++) {
+    const row = selected[i];
+    // Keep consecutive solo rows together for size batches and write-test reuse.
+    if (!row.overlap) {
+      const start = i;
+      while (i + 1 < selected.length && !selected[i + 1].overlap) i++;
+      const rows = { schema: 1, rows: selected.slice(start, i + 1) };
+      Object.assign(results, runRows({ ...single(row), rows, log }).results);
+      continue;
+    }
     // A partner can be several rows ahead. Wait for both before starting any
     // other row, then replay the partner only at its original position.
     if (pending?.id === row.id) {

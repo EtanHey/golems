@@ -67,6 +67,19 @@ test("MCP result warnings register PostToolUse and PostToolUseFailure, fail open
   }
 });
 
+test("command guard replaces its old file matcher and keeps shell and SQL", () => {
+  const entry = realManifest.hosts.mbp.find(e => e.id === "block-dangerous-commands");
+  const managed = { ...entry, cmd: entry.command };
+  const old = desiredHooks({}, [{ ...managed, matcher: "Bash|Write|Edit|mcp__supabase__execute_sql" }]);
+  const plan = desiredHooks(old, [managed]);
+  expect(plan.PreToolUse).toHaveLength(1);
+  for (const tool of ["Bash", "mcp__supabase__execute_sql", "Edit", "Write"]) {
+    const calls = plan.PreToolUse.filter(group => new RegExp(group.matcher).test(tool)).flatMap(group => group.hooks);
+    expect(calls).toHaveLength(["Edit", "Write"].includes(tool) ? 0 : 1);
+  }
+  expect(desiredHooks(plan, [managed])).toEqual(plan);
+});
+
 function manifestFor() {
   return {
     hosts: {

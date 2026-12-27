@@ -182,7 +182,8 @@ test('client installer adds env-scrub to an existing policy and refuses an expli
   const installed = run(f, '--apply');
   expect(installed.status, installed.out).toBe(0);
   const parsed = Bun.TOML.parse(readFileSync(config, 'utf8'));
-  expect(parsed).toEqual({ model: 'synthetic', shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
+  const target = JSON.parse(readFileSync(path.join(f.source, 'standards/model-roles.json'))).roles['codex.implement'].model;
+  expect(parsed).toEqual({ model: target, shell_environment_policy: { inherit: 'core', ignore_default_excludes: false } });
   const overridden = original + 'ignore_default_excludes = true\n';
   writeFileSync(config, overridden);
   const status = run(f, '--status');
@@ -340,7 +341,9 @@ test('R1: client Claude and Codex shell fallbacks give release repair instructio
     const result = spawnSync('/bin/sh', ['-c', hook], { env: f.env, input: '{}', encoding: 'utf8' });
     expect(result.status).toBe(2);
     const output = result.stdout + result.stderr;
-    expect(output).toContain("Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
+    expect(output).toContain(hook === codex
+      ? "Blocked: a golems safety check could not start. Ask the lead to reinstall the hooks."
+      : "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks.");
     expect(output).not.toContain('~/Gits');
   }
 });

@@ -77,7 +77,7 @@ DEV_SERVER = [re.compile(p, re.MULTILINE) for p in (
     r"\b(?:npm|pnpm|bun|yarn)\s+run\s+dev\b",
     r"\b(?:pnpm|bun|yarn)\s+dev\b",
     COMMAND_START + r"next\s+dev\b",
-    RUNNER + VITE,
+    RUNNER + VITE + r"(?![ \t]+build(?=$|[\s`;|&]))",
     r"\bvite\s+(?:dev|serve|preview)\b",
     # `vite` run on its own, in command position.
     COMMAND_START + VITE + VITE_ARGS,

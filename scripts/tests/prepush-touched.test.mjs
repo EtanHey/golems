@@ -114,6 +114,7 @@ test('skill text with a byte ceiling selects both direct checks', t => {
 test('skill changes scope pytest and cheap gates without unrelated pristine work', t => {
   const r = fixture(t, ['skills/golem-powers/example/SKILL.md']);
   assert.equal(r.status, 0, r.stderr);
+  assert.match(r.log, /"bash","scripts\/ci\/run-skill-tests.sh","example"/);
   assert.match(r.log, /"python","-m","pytest","skills\/golem-powers\/example\/tests","-q"/);
   assert.doesNotMatch(r.log, /pristine-harness.py.*check/);
   assert.match(r.log, /check-publish-boundary.sh/);
