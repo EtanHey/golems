@@ -5,7 +5,8 @@ import { checkManifest, runLanes } from './run-lanes.mjs';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const { run, skip, parallel = [], quiet = {}, alone = {}, seconds = {} } = JSON.parse(readFileSync(new URL('./bats-suites.json', import.meta.url)));
+const { run, skip, parallel = [], quiet = {}, quietLanes, pairOnly = [], alone = {}, seconds = {} } =
+  JSON.parse(readFileSync(new URL('./bats-suites.json', import.meta.url)));
 const suites = readdirSync(`${root}/scripts/tests`).filter(name => name.endsWith('.bats')).sort();
 const errors = [];
 if (!Array.isArray(run) || !skip || typeof skip !== 'object' || Array.isArray(skip)) {
@@ -13,6 +14,10 @@ if (!Array.isArray(run) || !skip || typeof skip !== 'object' || Array.isArray(sk
 }
 const listed = [...run, ...Object.keys(skip)];
 if (!Array.isArray(parallel)) throw new Error('Expected parallel array');
+if (!Array.isArray(pairOnly)) throw new Error('Expected pairOnly array');
+for (const name of pairOnly) {
+  if (typeof name !== 'string' || !Object.hasOwn(quiet, name)) errors.push('Invalid pairOnly suite: ' + name);
+}
 for (const name of parallel) {
   if (!run.includes(name) || Object.hasOwn(quiet, name) || Object.hasOwn(alone, name)) errors.push('Invalid parallel suite: ' + name);
 }
@@ -39,11 +44,13 @@ console.log(`Bats coverage: ${run.length} run, ${Object.keys(skip).length} expli
 for (const [name, reason] of Object.entries(skip)) console.log(`SKIP ${name}: ${reason}`);
 // Until a new suite is reviewed, keep it out of the parallel pool.
 const manifest = {
+  quietLanes,
   timeoutSeconds: 180,
   ownHome: false,
   units: run.map(name => {
     const isolation = {};
     if (Object.hasOwn(quiet, name)) isolation.quiet = quiet[name];
+    if (pairOnly.includes(name)) isolation.pairOnly = true;
     if (Object.hasOwn(alone, name)) isolation.alone = alone[name];
     if (!parallel.includes(name) && !Object.hasOwn(quiet, name) && !Object.hasOwn(alone, name))
       isolation.alone = 'Awaiting isolation review';

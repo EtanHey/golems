@@ -10,10 +10,10 @@ const runner = fileURLToPath(new URL('../ci/run-lanes.mjs', import.meta.url));
 const lanes = Math.min(4, availableParallelism());
 const unit = (name, script) => ({ name, seconds: 2, command: ['sh', '-c', script, name] });
 
-function run(units, args = [], preload = '') {
+function run(units, args = [], preload = '', quietLanes) {
   const dir = mkdtempSync(join(tmpdir(), 'lane-test-'));
   const path = join(dir, 'manifest.json');
-  writeFileSync(path, JSON.stringify({ units, ownHome: true, timeoutSeconds: 30 }));
+  writeFileSync(path, JSON.stringify({ units, ownHome: true, timeoutSeconds: 30, quietLanes }));
   const flags = [];
   if (preload) {
     writeFileSync(join(dir, 'clock.mjs'), preload);
@@ -67,6 +67,15 @@ test('longest units meet at a barrier, output stays whole and exclusive work run
   assert.match(r.stdout.trim(), new RegExp('checks: units=' + units.length + ' lanes=' + lanes + ' sum=[0-9]+s elapsed=[0-9]+s$'));
 });
 
+test('unit seconds appear on one line sorted by measured duration', () => {
+  const result = run(['short', 'long'].map(name => ({ ...unit(name, 'true'), alone: 'serial' })), [], `
+    const times = [0, 0, 1250, 1250, 4750, 4750];
+    Object.defineProperty(performance, 'now', { value: () => times.shift() });
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^unit seconds: long=3\.50 short=1\.25$/m);
+});
+
 test('quiet units join the last pool unit then overlap in pairs before exclusive work', () => {
   const meet = `
     cd "$DIR" || exit 1
@@ -114,6 +123,42 @@ test('quiet units join the last pool unit then overlap in pairs before exclusive
   }
   assert.deepEqual(events.slice(-2), ['+exclusive', '-exclusive']);
   assert.equal(active.size, 0);
+});
+
+test('quiet limits reject invalid counts and misplaced pair restrictions', () => {
+  const task = unit('sample', 'true');
+  for (const n of [null, '3', 2.5, 0, 4])
+    assert.match(run([task], ['--check'], '', n).stderr, /Invalid quietLanes/);
+  for (const extra of [{ pairOnly: true }, { quiet: 'deadline', pairOnly: 1 }])
+    assert.match(run([{ ...task, ...extra }], ['--check']).stderr, /Invalid pairOnly/);
+});
+
+test('quiet limits cap actual simultaneous children and protect pairs through close', () => {
+  const tasks = Array.from({ length: 7 }, (_, i) => ({
+    ...unit(String(i), 'true'), quiet: 'deadline', ...(i < 3 ? { pairOnly: true } : {}),
+  }));
+  for (const [cores, count, expected] of [[4, undefined, 2], [4, 3, 3], [3, 3, 2], [2, 3, 1], [1, 3, 1]]) {
+    const result = run(tasks, [], `
+      import os from 'node:os';
+      import cp from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      os.availableParallelism = () => ${cores};
+      const spawn = cp.spawn;
+      let active = 0;
+      cp.spawn = (...args) => {
+        const child = spawn(...args);
+        console.log('start', args[1].at(-1), ++active);
+        child.on('close', () => active--);
+        return child;
+      };
+      syncBuiltinESMExports();
+    `, count);
+    assert.equal(result.status, 0, result.stderr);
+    const starts = [...result.stdout.matchAll(/^start (\d+) (\d+)$/gm)];
+    assert.deepEqual(starts.map(m => Number(m[1])), [3, 4, 5, 6, 0, 1, 2]);
+    assert.equal(Math.max(...starts.map(m => Number(m[2]))), expected);
+    assert.ok(starts.slice(-3).every(m => Number(m[2]) <= 2));
+  }
 });
 
 test('all failures reach the summary including a hanging process group', () => {
