@@ -14,7 +14,7 @@ function run(binary, args, options = {}) {
   return (r.stdout ?? '').trim();
 }
 const lastLine = text => (text ?? '').trim().split('\n').at(-1) ?? '';
-// The one failure that keeps its exit code, 75: a wait for a heavy slot ran out, so nothing was tested.
+// The one failure that keeps its exit code, 75: a wait for a heavy slot ran out, so that stage did not start.
 const notRun = message => Object.assign(new Error(message), { exitCode: 75 });
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const POLL_MS = 30_000;
@@ -207,7 +207,7 @@ try {
     console.log(`post-merge-live: batch Mac rows PASS at ${batch.tip.merge_commit_sha}; ${evidence}/mac.log`);
   }
   const install = spawnSync('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--update', '--apply'], { cwd: root, stdio: 'inherit' });
-  if (install.status === 75) throw notRun('hooks NOT INSTALLED and no receipt posted: the wait for a heavy slot ran out (its place and holder are named above); run this again later');
+  if (install.status === 75) throw notRun('hooks NOT INSTALLED and no live receipt posted (the Mac table of a batch is posted before this): the wait for a heavy slot ran out (its place and holder are named above); run this again later');
   if (install.status !== 0) throw new Error(`bash failed (${outcome(install)})`);
   const hookStatus = spawnSync('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--status'],
     { encoding: 'utf8', cwd: root });

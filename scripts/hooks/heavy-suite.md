@@ -82,8 +82,11 @@ warning line each and goes on. Inside `heavy-run` that outer job's limits hold.
 
 A wait that runs out prints `WAIT EXPIRED` with the place, what held it up and what
 to do, and exits 75. The private gate, the installer, `local-run.sh`,
-`post-merge-live.sh` and the push hook keep that code; the table stops before it
-measures a row and posts nothing. Other refusals of a slot also exit 75, without
+`post-merge-live.sh` and the push hook keep that code. It speaks of the stage that
+waited: a push may have finished its other checks, and a batch may have posted its
+Mac table before its live install waits. A table that waited in vain measures no
+row and posts nothing. A push or batch whose table script is older than the line
+stops with `NOT RUN` and exit 1 before any row. Other refusals of a slot also exit 75, without
 those words. A command that itself exits 75 is a failure: `heavy-suite.py` and
 `heavy-run` log it and return 1.
 

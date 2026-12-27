@@ -93,7 +93,7 @@ finish() {
   i=0
   while [ $((n - i)) -gt 9 ]; do rm -f "${kept[i]}" 2>/dev/null; i=$((i + 1)); done
   if [ "$status" -eq 75 ]; then
-    if grep -q 'WAIT EXPIRED: ' "$final" 2>/dev/null; then echo "pre-push: never got a heavy slot, which is not a failed test; push again later" >&2
+    if grep -q 'WAIT EXPIRED: ' "$final" 2>/dev/null; then echo "pre-push: a stage of this push waited too long for a heavy slot and did not start (WAIT EXPIRED above names the wait); no test failed, push again later" >&2
     else echo "pre-push: a heavy slot was refused, which is not a failed test; the reason is above" >&2; fi
   fi
   echo "pre-push: FAILED (exit $status); full output in $final" >&2

@@ -13,7 +13,9 @@ A golems push, the Mac ratchet table (`local-run.sh`), the live receipt
 this line by themselves, for their whole run, and honour the pause below. The
 limits only warn there: such a job is never stopped by the line. Start them
 plainly. Inside a `heavy-run` job they use its slot, and that job's limits hold.
-Exit 75 means that a job never got a slot: a command's own 75 is reported as 1.
+Exit 75 means that a stage did not start: its wait ran out or its slot was refused.
+Stages before it may have run. A push can finish its CI rows and touched suites
+before the private suites of its Mac table wait. A command's own 75 is reported as 1.
 See [Inside the line](../scripts/hooks/heavy-suite.md#inside-the-line---in-line).
 
 Run cheap checks such as the publication check and lint before joining the queue.

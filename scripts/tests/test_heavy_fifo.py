@@ -845,7 +845,7 @@ def test_push_without_a_slot_does_not_go_through_or_look_tested(line, push):
     (line.home / "go").unlink()
     status, out = push(GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
     assert status == 75 and not (line.home / "ran").exists() and line.took() == [], out
-    assert "Waited for the heavy line" in out and "pre-push: never got a heavy slot" in out, out
+    assert "Waited for the heavy line" in out and "pre-push: a stage of this push waited too long" in out, out
     # A push that only deletes a branch has nothing to test, so it does not wait.
     status, out = push(f"(delete) {'0' * 40} refs/heads/gone {'1' * 40}")
     assert status == 0 and not (line.home / "ran").exists() and line.took() == [], out
@@ -860,7 +860,7 @@ def test_a_suite_that_exits_75_is_a_failed_push_and_no_wait(line, push):
 def test_a_push_with_an_unproven_marker_says_refused_and_not_waited(line, push):
     status, out = push(GOLEMS_HEAVY_SUITE_HELD="1", GOLEMS_HEAVY_SUITE_ID="0" * 32)
     assert status == 75 and "unverified nested admission; refusing START" in out, out
-    assert "pre-push: a heavy slot was refused" in out and "never got a heavy slot" not in out, out
+    assert "pre-push: a heavy slot was refused" in out and "waited too long" not in out, out
 
 
 def test_a_job_in_a_suite_slot_is_refused_at_once_on_a_mac_with_the_line(line, push):

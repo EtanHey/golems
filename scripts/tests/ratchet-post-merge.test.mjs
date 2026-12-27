@@ -166,7 +166,7 @@ test('an install that never got a heavy slot ends the receipt with 75, before an
   const { dir, run } = sandbox('post-merge-waited-');
   try {
     const waited = run({ INSTALL_EXIT: '75' });
-    expect(waited.status).toBe(75); expect(waited.stderr).toContain('hooks NOT INSTALLED and no receipt posted');
+    expect(waited.status).toBe(75); expect(waited.stderr).toContain('hooks NOT INSTALLED and no live receipt posted');
     const refused = run({ INSTALL_EXIT: '1' });
     expect(refused.status).toBe(1); expect(refused.stderr).toContain('bash failed (exit 1)');
     for (const r of [waited, refused]) { expect(r.calls).not.toContain('--status'); expect(r.calls).not.toContain('live-rows.sh'); }
