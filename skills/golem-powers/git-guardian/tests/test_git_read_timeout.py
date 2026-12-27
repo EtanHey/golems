@@ -71,6 +71,11 @@ def test_unknown_command_timeout(check, tmp_path, slow):
     assert recorded_rule(tmp_path) == "gg.git-read-timeout"
 
 
+def test_non_ascii_command_timeout(check):
+    reason = check("git café", "--list-cmds=builtins")
+    assert "what this Git command does." in reason and "café" not in reason
+
+
 def recorded_rule(tmp_path):
     ledger = tmp_path / "ledger"
     deadline = time.monotonic() + 10

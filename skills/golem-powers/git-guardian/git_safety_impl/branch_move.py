@@ -340,7 +340,7 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
                 any(word.startswith('--config-env') for word in words[position + 1:])
                 or any(key.startswith('GIT_CONFIG') and value for key, value in git_environment.items())))
         except subprocess.TimeoutExpired:
-            name = f"git {family}" if re.fullmatch(r"[\w.-]{1,64}", family) else "this Git command"
+            name = f"git {family}" if re.fullmatch(r"[\w.-]{1,64}", family, re.ASCII) else "this Git command"
             return READ_TIMEOUT + f"settings in time, so it cannot tell what {name} does."
         except AliasUnknown as error:
             detail = str(error) or "the command name or its settings could not be resolved"
