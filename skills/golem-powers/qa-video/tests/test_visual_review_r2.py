@@ -128,10 +128,11 @@ def test_setup_stops_at_batch_deadline_before_probe_cap(tmp_path):
 @pytest.mark.parametrize('stream', ['stdout', 'stderr'])
 def test_stream_limit_stops_live_writer(tmp_path, stream):
     helper = tmp_path/'writer.py'
-    helper.write_text("import sys, time\nsys." + stream + ".write('x' * (2 * 1024 * 1024))\nsys." + stream + ".flush()\ntime.sleep(3)\n")
+    helper.write_text("import sys, time\nsys." + stream + ".write('x' * (2 * 1024 * 1024))\nsys." + stream + ".flush()\ntime.sleep(20)\n")
     start = time.monotonic()
-    item = batch.read_sheet(helper, 'facts', 2, 'sheet.png')
-    assert time.monotonic() - start < 1
+    item = batch.read_sheet(helper, 'facts', 30, 'sheet.png')
+    # Allow 10s for cleanup. Waiting for the writer to exit takes at least 20s.
+    assert time.monotonic() - start < 10
     assert not item['ok'] and item['cause'] == 'output byte limit exceeded'
 
 
