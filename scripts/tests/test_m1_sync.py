@@ -67,7 +67,7 @@ for p in sys.argv[7:-1]: shutil.copy(p, dest / Path(p).name)
     def record(self, sha):
         (self.remote / '.golems/release.json').write_text(json.dumps({'commit': sha}))
 
-    def payload(self):
+    def payload(self, installed_head=HEAD):
         installer = '''#!/bin/sh
 printf 'install\\n' >> "$EVENTS"
 [ -z "${BAD_CONFIG:-}" ] || echo changed >> "$HOME/.codex/config.toml"
@@ -79,7 +79,7 @@ for link in "$HOME/.codex/skills/"checkout*; do
   [ ! -L "$link" ] || ln -sfn "$HOME/.golems/current/skills/golem-powers/$(basename "$link")" "$link"
 done
 [ -z "${DELETE_CHECKOUT:-}" ] || rm "$HOME/.codex/skills/checkout"
-printf '{"commit":"%s"}' "''' + HEAD + '''" > "$HOME/.golems/release.json"
+printf '{"commit":"%s"}' "''' + installed_head + '''" > "$HOME/.golems/release.json"
 exit "${INSTALL_FAIL:-0}"
 '''
         files = {'scripts/release/install.sh': installer.encode(), 'skills/catalog.json': b'{"roots":{"claude":[],"agents":[]}}'}
@@ -133,6 +133,22 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         self.assertIn('install\ndry-run\napply\n', self.events())
         self.assertIn('installed, but Firecrawl is down', result.stderr)
         self.assertFalse(list(self.remote.glob('.golems/m1-sync/*/success.json')))
+
+    def test_firecrawl_departure_checks_release_before_failing(self):
+        for commit, message in (
+            (HEAD, 'installed, but Firecrawl departure unfinished; no replacement confirmed'),
+            ('c' * 40, 'M1 release.json does not report target'),
+        ):
+            with self.subTest(commit=commit):
+                case = SyncTest()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                case.payload(installed_head=commit)
+                result = case.invoke(INSTALL_FAIL='79')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('install\ndry-run\napply\n', case.events())
+                self.assertIn(message, result.stderr)
+                self.assertFalse(list(case.remote.glob('.golems/m1-sync/*/success.json')))
 
     def test_firecrawl_other_install_error_stops_before_repoint(self):
         result = self.invoke(INSTALL_FAIL='77')

@@ -280,7 +280,7 @@ def remote(mode, head, version, stage):
                     '--sums', str(work / 'SHA256SUMS'), '--preserve-releases'], capture_output=True, text=True)
         (work / 'install.log').write_text(result.stdout + result.stderr)
         print(result.stdout + result.stderr, end='')
-        if result.returncode != 78:
+        if result.returncode not in (78, 79):
             result.check_returncode()
         for path in state['keep']:
             require('Keeping existing path ' + path in result.stdout.splitlines(),
@@ -291,6 +291,7 @@ def remote(mode, head, version, stage):
         subprocess.run(args + ['--apply'], check=True)
         require(installed().get('commit') == head, 'M1 release.json does not report target')
         require(result.returncode != 78, 'installed, but Firecrawl is down')
+        require(result.returncode != 79, 'installed, but Firecrawl departure unfinished; no replacement confirmed')
     finally:
         after_config = read_bytes_or_missing(config)
         after = digest_bytes(after_config)
