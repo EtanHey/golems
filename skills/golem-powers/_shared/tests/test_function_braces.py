@@ -57,6 +57,13 @@ def fingerprint(render):
 
 
 class FunctionBraces(unittest.TestCase):
+    def test_unclosed_position_search_is_linear(self):
+        small, large = (
+            steps(shell_parse._command_position_flags, ["f", "(", ")", "{", ";"] * n)
+            for n in (100, 200)
+        )
+        self.assertTrue(small > 0 and large <= 2.2 * small, (small, large))
+
     def test_nested_function_check_is_linear(self):
         small, large = (
             steps(shell_parse._structure.has_unclosed_function_definition,
