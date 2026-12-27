@@ -514,13 +514,19 @@ def test_python_lane_private_directories_can_overlap():
 
 def test_python_lane_deadlines_run_in_pairs():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
-    assert quiet == {"deepsource-issues", "guard-refusal-ledgers", "codex-policy-hook",
+    assert quiet == {"guard-refusal-ledgers", "codex-policy-hook",
                      "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
                      "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
 
 
 def test_python_lane_balance():
     first = {u["name"]: u for u in python_units(1)}
+    second = {u["name"]: u for u in python_units(2)}
+    # The request uses an ephemeral port and checks only its own process tree.
+    assert not (second["deepsource-issues"].get("quiet") or second["deepsource-issues"].get("alone"))
+    assert first["guard-refusal-ledgers"]["quiet"] and "disk-keeper" in second
+    assert first["codex-policy-hook"]["seconds"] > first["heavy-suite-timeout"]["seconds"]
+    assert second["heavy-survivors"]["seconds"] > second["merge-gate-history"]["seconds"]
     assert first["heavy-suite-timeout"]["quiet"]
     assert not (first["codex-policy-parity"].get("quiet") or first["codex-policy-parity"].get("alone"))
 
