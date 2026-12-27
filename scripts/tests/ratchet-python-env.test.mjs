@@ -336,9 +336,10 @@ describe("review r1 guards", () => {
     expect(rows.rows).toHaveLength(1);
     expect(pythonFor(rows)).toBeDefined();
     const failed = { cannot_run: "uv", detail: "fixture: no uv" };
-    const started = Date.now();
-    expect(runRows({ rows, head: HEAD, cwd: dir(), python: failed }).results).toEqual({ "stalker-completion": failed });
-    expect(Date.now() - started).toBeLessThan(2000);
+    const cwd = dir();
+    rows.rows[0].command = "touch ran; " + rows.rows[0].command;
+    expect(runRows({ rows, head: HEAD, cwd, python: failed }).results).toEqual({ "stalker-completion": failed });
+    expect(existsSync(join(cwd, "ran"))).toBe(false);
   });
 
   test("B3: an indirect Python row alone triggers resolution, and a failed one makes it CANNOT RUN HERE", () => {
