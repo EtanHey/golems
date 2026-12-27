@@ -472,6 +472,22 @@ test('early skill check blocks every sync input before budget deferral', t => {
   assert.doesNotMatch(fixture(t, ['other.py']).log, /check-skill-coupling/);
 });
 
+test('early Python row check runs once for ratchet changes regardless of budget', t => {
+  const path = 'scripts/tests/ratchet-python-env.test.mjs';
+  const command = 'bun test --timeout 60000 ./' + path;
+  const blocked = fixture(t, ['scripts/ratchet/nested/new.py'], {
+    GOLEMS_PREPUSH_BUDGET_SECONDS: '1', FAIL_COMMAND: command,
+  });
+  assert.equal(blocked.status, 7, blocked.stderr);
+  const r = fixture(t, ['scripts/ratchet/rows.json'], { GOLEMS_PREPUSH_BUDGET_SECONDS: '0', files: {
+    '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: bun test ./' + path + '\n',
+    [path]: '// scripts/ratchet/rows.json',
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.log.split('\n').filter(line => line.includes(path)).length, 1);
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /ratchet-python-env/);
+});
+
 const suite = 'node --test scripts/tests/example.test.mjs';
 const suiteRuns = r => r.log.split('\n').filter(line => line === JSON.stringify(suite.split(' '))).length;
 test('suite failures retry once and both failures block', t => {
