@@ -152,6 +152,14 @@ test('cancellation kills every active group and starts no more units', () => {
   assert.doesNotMatch(r.stdout, /unexpected/);
 });
 
+test('check resolves unittest patterns in the discovery directory', () => {
+  const check = file => run([{ name: 'sync', seconds: 1,
+    command: ['python', '-B', '-m', 'unittest', 'discover', '-s', 'scripts/tests', '-p', file] }],
+    ['--check']).status;
+  assert.equal(check('test_m1_sync.py'), 0);
+  assert.equal(check('missing.py'), 1);
+});
+
 test('check validates metadata and file references without executing', () => {
   const good = unit('good', 'exit 9');
   assert.equal(run([good], ['--check']).status, 0);

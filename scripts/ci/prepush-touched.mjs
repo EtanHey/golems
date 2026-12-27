@@ -240,6 +240,14 @@ async function main() {
   for (const step of steps) {
     for (const line of (step.run || '').replace(/\\\n\s*/g, ' ').split('\n')) {
       const tokens = line.trim().split(/\s+/);
+      if (/^node scripts\/ci\/run-lanes\.mjs scripts\/ci\/python-suites-[12]\.json$/.test(line.trim())) {
+        for (const { command } of JSON.parse(readFileSync(tokens[2], 'utf8')).units) {
+          const path = command.includes('unittest') ? `scripts/tests/${command.at(-1)}`
+            : command.find(arg => arg.endsWith('.py'));
+          inventory.push({ command, path });
+        }
+        continue;
+      }
       if (!/^(bun|node|bash|python|python3\.9)$/.test(tokens[0])) continue;
       if (!(tokens.includes('test') || tokens.includes('--test') || tokens.includes('pytest') ||
             tokens.includes('unittest') || tokens.some(t => t.endsWith('.test.sh')))) continue;
