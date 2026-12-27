@@ -1314,7 +1314,6 @@ def block(reason, rule=None):
                                   'Dangerous command: cannot list worktrees')):
         rule = 'gg.worktree-remove-nested'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')
-    branch = _git_safety._pkg.branch_move
     if (reason or '').startswith(branch.READ_TIMEOUT):
         rule = 'gg.git-read-timeout'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Run the command again, or ask the lead.'
