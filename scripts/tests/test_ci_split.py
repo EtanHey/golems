@@ -685,7 +685,14 @@ def test_python_lane_private_directories_can_overlap():
     } <= pool
 
 
-def test_python_lane_deadlines_run_in_pairs():
+def test_python_lane_quiet_limits():
+    first, second = [json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())
+                     for part in (1, 2)]
+    assert "quietLanes" not in first and second["quietLanes"] == 3
+    assert [u["name"] for u in second["units"] if u.get("pairOnly")] == ["scheduled-task-gates"]
+
+
+def test_python_lane_deadlines_stay_quiet():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
     assert quiet == {"heavy-records", "guard-refusal-ledgers", "codex-policy-hook",
                      "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",

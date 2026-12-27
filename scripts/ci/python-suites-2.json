@@ -1,6 +1,7 @@
 {
   "timeoutSeconds": 420,
   "ownHome": true,
+  "quietLanes": 3,
   "units": [
     {"name":"heavy-line","command":["python","-m","pytest","scripts/tests/test_heavy_line.py","-q"],"seconds":3},
     {"name":"heavy-watch-cost","command":["python","-m","pytest","scripts/tests/test_heavy_watch_cost.py","-q"],"seconds":5},
@@ -31,7 +32,7 @@
     {"name":"writer-locks","command":["python","-m","pytest","scripts/tests/test_writer_locks.py","-q"],"seconds":1},
     {"name":"pyyaml-runtime","command":["python","-m","pytest","scripts/tests/test_pyyaml_runtime.py","-q"],"seconds":2},
     {"name":"run-skill-tests","command":["python","-m","pytest","scripts/tests/test_run_skill_tests.py","-q"],"seconds":1},
-    {"name":"scheduled-task-gates","command":["python","-m","pytest","scripts/tests/test_scheduled_task_gates.py","-q"],"seconds":38,"quiet":"Measures task gate elapsed budgets."},
+    {"name":"scheduled-task-gates","command":["python","-m","pytest","scripts/tests/test_scheduled_task_gates.py","-q"],"seconds":38,"quiet":"A stalled transfer spends 10 of the allowed 15 seconds.","pairOnly":true},
     {"name":"stalker-admission","command":["python","-m","pytest","scripts/tests/test_stalker_admission.py","-q"],"seconds":1},
     {"name":"stalker-runtime-context","command":["python","-m","pytest","scripts/tests/test_stalker_runtime_context.py","-q"],"seconds":1},
     {"name":"status-collab-settle-guidance","command":["python","-m","pytest","scripts/tests/test_status_collab_settle_guidance.py","-q"],"seconds":2},

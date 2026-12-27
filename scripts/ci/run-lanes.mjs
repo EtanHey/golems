@@ -8,12 +8,16 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const oneLine = s => typeof s === 'string' && s.trim() && !/[\r\n]/.test(s);
 
-export function checkManifest({ units, timeoutSeconds, ownHome }) {
+export function checkManifest({ units, timeoutSeconds, ownHome, quietLanes = 2 }) {
+  if (!Number.isInteger(quietLanes) || quietLanes < 1 || quietLanes > 3)
+    throw new Error('Invalid quietLanes');
   if (!Array.isArray(units) || typeof ownHome !== 'boolean' ||
       !Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0 || timeoutSeconds * 1000 > 2147483647)
     throw new Error('Invalid units, ownHome or timeoutSeconds');
   const names = new Set();
-  for (const { name, command, seconds, quiet, alone } of units) {
+  for (const { name, command, seconds, quiet, alone, pairOnly } of units) {
+    if (pairOnly !== undefined && (!quiet || pairOnly !== true))
+      throw new Error('Invalid pairOnly: ' + name);
     if (!oneLine(name) || names.has(name)) throw new Error('Invalid or duplicate name: ' + name);
     names.add(name);
     if (quiet !== undefined && alone !== undefined) throw new Error('Conflicting isolation: ' + name);
@@ -93,6 +97,8 @@ export async function runLanes(manifest, requested = []) {
   const units = manifest.units.filter(u => !requested.length || requested.includes(u.name))
     .sort((a, b) => b.seconds - a.seconds);
   const lanes = Math.min(4, availableParallelism(), units.length);
+  const quietLimit = manifest.quietLanes === undefined ? 2
+    : Math.max(1, Math.min(manifest.quietLanes, lanes - 1));
   const start = performance.now();
   const active = new Set();
   const missing = new Set(units.map(u => u.name));
@@ -109,7 +115,8 @@ export async function runLanes(manifest, requested = []) {
   let running = 0;
   async function worker(queue, quiet = []) {
     while (!interrupted) {
-      const unit = queue.shift() ?? (running < 2 ? quiet.shift() : undefined);
+      const limit = quiet[0]?.pairOnly ? Math.min(2, quietLimit) : quietLimit;
+      const unit = queue.shift() ?? (running < limit ? quiet.shift() : undefined);
       if (!unit) return;
       running++;
       const before = performance.now();
@@ -135,7 +142,8 @@ export async function runLanes(manifest, requested = []) {
   }
   process.once('beforeExit', report);
   const pool = units.filter(u => !u.alone && !u.quiet);
-  const quiet = units.filter(u => u.quiet);
+  // Keep the stricter units last so a later start cannot raise their concurrency.
+  const quiet = units.filter(u => u.quiet && !u.pairOnly).concat(units.filter(u => u.pairOnly));
   await Promise.all(Array.from({ length: lanes }, () => worker(pool, quiet)));
   await worker(units.filter(u => u.alone));
   process.off('beforeExit', report);
