@@ -22,7 +22,10 @@ capture_launch() {
             _golem_setup_env() { :; }
             _golem_codex_mcp_block_args() { :; }
             _golem_filter_mcp_file() { :; }
-            codex() { printf "%s\0" "$@" > "$RECORD"; }
+            codex() {
+                printf "%s\0" "$@" > "$RECORD"
+                if [[ -f "$HOME/input" ]]; then cat > "$HOME/received"; fi
+            }
             _golem_launch_codex sample "$HOME/project" -E medium -m fixture "$@"
         ' _ "$source_dir" "$@"
     [ -s "$record" ]
@@ -141,12 +144,78 @@ check_print() {
     check_print task --worker -p -s task
 }
 
+@test "codex print preserves words around the flag" {
+    check_print 'x y' x -p y
+    check_print 'x y z' x -p y -- z
+    check_print 'x y z' x --print 'y' -s z
+}
+
+@test "codex print wraps the ordered task once" {
+    use_persona
+    check_print 'x y  z *' x --print 'y  z' '*'
+    capture_launch "$modules" "$home/actual" --worker x -p y
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture 'x y'
+}
+
+@test "codex print ends an image list before the task" {
+    local common=(-c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture)
+    capture_launch "$modules" "$home/actual" -p task --image a.png
+    expect_args exec "${common[@]}" --image a.png -- task
+    capture_launch "$modules" "$home/actual" x -p y --image a.png
+    expect_args exec "${common[@]}" --image a.png -- 'x y'
+    capture_launch "$modules" "$home/actual" x --image a.png -p y
+    expect_args exec "${common[@]}" --image a.png -- 'x y'
+    capture_launch "$modules" "$home/actual" --worker x -p y -- -i a.png b.png
+    expect_args exec "${common[@]}" -i a.png b.png -- 'x y'
+    use_persona
+    capture_launch "$modules" "$home/actual" --image a.png -p task
+    expect_args exec "${common[@]}" --image a.png -- "${persona}task"
+}
+
+@test "codex print keeps ordered words separate from raw options" {
+    local common=(-c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture)
+    capture_launch "$modules" "$home/actual" x -p y -- --json
+    expect_args exec "${common[@]}" --json 'x y'
+    capture_launch "$modules" "$home/actual" -p task -- --image a.png --json
+    expect_args exec "${common[@]}" --image a.png --json task
+    capture_launch "$modules" "$home/actual" -p task -- -i a.png --
+    expect_args exec "${common[@]}" -i a.png -- task
+}
+
+@test "codex resume keeps the selector outside the ordered task" {
+    local common=(-c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture)
+    capture_launch "$modules" "$home/actual" resume --last x y
+    expect_args resume --last 'x y' "${common[@]}"
+    capture_launch "$modules" "$home/actual" --worker resume sample x y
+    expect_args resume sample 'x y' "${common[@]}"
+    capture_launch "$modules" "$home/actual" resume sample --image a.png 'x y'
+    expect_args resume sample --image a.png 'x y' "${common[@]}"
+}
+
+@test "codex continue keeps the task together before raw passthrough" {
+    local common=(-c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture)
+    capture_launch "$modules" "$home/actual" x -c y -- --image a.png
+    expect_args resume --last "${common[@]}" --image a.png 'x y'
+    use_persona
+    capture_launch "$modules" "$home/actual" x -c y
+    expect_args resume --last "${common[@]}" "${persona}x y"
+    capture_launch "$modules" "$home/actual" --worker x -c y
+    expect_args resume --last "${common[@]}" 'x y'
+    capture_launch "$modules" "$home/actual" resume --last 'x y'
+    expect_args resume --last 'x y' "${common[@]}"
+}
+
 @test "print without a prompt selects exec and leaves stdin as the task" {
     printf '%s\n' 'piped task' > "$home/input"
     capture_launch "$modules" "$home/actual" -p < "$home/input"
     expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
     capture_launch "$modules" "$home/actual" --worker --print < "$home/input"
     expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
+    cmp "$home/input" "$home/received"
+    printf '%s\n' 'image task' > "$home/input"
+    capture_launch "$modules" "$home/actual" -p -- --image a.png < "$home/input"
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture --image a.png
+    cmp "$home/input" "$home/received"
 }
 
 capture_claude() {
