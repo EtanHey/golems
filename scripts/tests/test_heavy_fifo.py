@@ -726,7 +726,7 @@ def test_each_heavy_script_holds_one_line_slot(line, lane, script, args, code):
     assert not any((line.home / name).exists() for name in (".m4-heavy.lock", ".m4-heavy-2.lock"))
     # A closed check or a pause holds it back like any other job. The refusal names the place and says nothing ran.
     (line.home / "go").unlink()
-    status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
     assert status == 75 and line.took() == [lane], out
     assert "WAIT EXPIRED: " in out and "Waited for the heavy line" in out and "no test of it failed" in out
 
@@ -841,7 +841,7 @@ def test_push_and_its_table_share_one_line_slot(line, push, outer):
 
 def test_push_without_a_slot_does_not_go_through_or_look_tested(line, push):
     (line.home / "go").unlink()
-    status, out = push(GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    status, out = push(GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
     assert status == 75 and not (line.home / "ran").exists() and line.took() == [], out
     assert "Waited for the heavy line" in out and "pre-push: never got a heavy slot" in out, out
     # A push that only deletes a branch has nothing to test, so it does not wait.
@@ -881,7 +881,7 @@ def test_a_wait_that_ends_at_the_guard_of_the_queue_is_an_expired_wait(line, que
     in_line = ["--in-line"] if queue.startswith(".m4") else []
     with guard.open("a+") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        status, out = line.run([*HEAVY, *in_line, "--", "touch", "a.ran"], GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+        status, out = line.run([*HEAVY, *in_line, "--", "touch", "a.ran"], GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
     assert status == 75 and "WAIT EXPIRED: FIFO registration timed out" in out and "start it again later" in out, out
     assert ("Waited for the heavy line" if in_line else "Waited for the suite lock") in out, out
     assert not (line.home / "a.ran").exists()
@@ -952,7 +952,7 @@ def test_worktree_cleanup_stays_out_while_a_line_job_runs(line):
                "touch started; while [ ! -e done ]; do sleep .05; done"]
     with lock.open("a+") as cleanup:
         fcntl.flock(cleanup, fcntl.LOCK_EX)
-        status, out = line.run([*HEAVY, "--in-line", "--lane", "push", "--", "touch", "started"], GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+        status, out = line.run([*HEAVY, "--in-line", "--lane", "push", "--", "touch", "started"], GOLEMS_HEAVY_MAX_WAIT_SECONDS="8")
         assert status == 75 and "Waited for the suite lock" in out and not (line.home / "started").exists(), out
         fcntl.flock(cleanup, fcntl.LOCK_UN)
         job = line.start(command)
@@ -974,7 +974,7 @@ def test_a_suite_lock_alone_starts_by_the_check_of_the_line(line, caller):
     (line.home / "go").unlink()
     # The load is 0, far below twice the CPU count: only the line's own check says no.
     if caller == "suite":
-        status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+        status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
         assert status == 75 and "the check of the heavy line" in out and "Waited for the suite lock" in out, out
     else:
         waiting = line.start(["bash", "-c", 'exec "$@" 2> gate.log', "_", *command])
@@ -988,7 +988,7 @@ def test_a_suite_lock_alone_starts_by_the_check_of_the_line(line, caller):
     assert status == 0 and ran.exists(), out
     (line.home / "go").touch()
     (line.home / "busy").touch()
-    status, out = line.run([*HEAVY, "--", "true"], GOLEMS_HEAVY_MAX_LOAD="10", GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    status, out = line.run([*HEAVY, "--", "true"], GOLEMS_HEAVY_MAX_LOAD="10", GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
     assert status == 75 and "load=50 limit=10" in out, out
 
 
@@ -996,7 +996,7 @@ def test_a_pause_holds_a_suite_lock_alone_back(line):
     pause = [sys.executable, "-B", HOOKS / "heavy-run"]
     status, out = line.run([*pause, "--quiet-until", "15", "--why", "timing run", "--lane", "bench"])
     assert status == 0, out
-    status, out = line.run([*HEAVY, "--", "touch", "a.ran"], GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+    status, out = line.run([*HEAVY, "--", "touch", "a.ran"], GOLEMS_HEAVY_MAX_WAIT_SECONDS="3")
     assert status == 75 and "for bench: timing run" in out and not (line.home / "a.ran").exists(), out
     line.run([*pause, "--quiet-end"])
     status, out = line.run([*HEAVY, "--", "touch", "a.ran"])

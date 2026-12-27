@@ -364,8 +364,8 @@ def test_slot_waits_for_a_process_that_cannot_be_stopped(tool, cancels):
 
 
 def printed_command(text, start):
-    """The release command in the one line that contains `start`, exactly as printed."""
-    line, = (line for line in text.splitlines() if start in line)
+    """The release command in the one line that matches `start`, exactly as printed."""
+    line, = (line for line in text.splitlines() if re.search(start, line))
     return re.search(r"give the slot up: (.+? --ignore-pids [0-9,]+)", line)[1]
 
 
@@ -379,7 +379,7 @@ def test_the_printed_release_command_works_as_pasted(tool):
     status, waited = tool.finish(tool.start(NEXT, wait=tool.refused_wait()))
     assert status == 75, waited
     command = printed_command(error, 'HELD')
-    assert [printed_command(waited, start) for start in ('WAIT', 'timed out')] == [command] * 2, waited
+    assert [printed_command(waited, start) for start in (r'WAIT (?!EXPIRED: )', 'WAIT EXPIRED: .* timed out')] == [command] * 2, waited
     fresh_shell = {'HOME': str(tool.home), 'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1'}
     released = subprocess.run(command, shell=True, cwd='/', env=fresh_shell, capture_output=True, text=True, timeout=20)
     assert released.returncode == 0, released.stderr
