@@ -1483,44 +1483,38 @@ for (const removed of ["absent", "renamed"]) {
   });
 }
 
-test("apply preserves a settings mode change just before backup", () => {
+function applyWhileGateChangesSettings(action) {
   const fx = fixture();
   chmodSync(fx.settingsPath, 0o644);
-  const before = readFileSync(fx.settingsPath);
-  const preload = path.join(fx.root, "mode.cjs");
-  writeFileSync(preload, `const fs = require("node:fs"), write = fs.writeFileSync;
-fs.writeFileSync = (file, ...args) => {
-  if (String(file).endsWith("/golems-hooks-live.sha")) fs.chmodSync(${JSON.stringify(fx.settingsPath)}, 0o600);
-  return write(file, ...args);
-};
-require("node:module").syncBuiltinESMExports();`);
-  fx.env = { NODE_OPTIONS: "--require=" + preload };
-  const result = run(fx, "--apply");
-  expect(result.status).toBe(1);
-  expect(result.out).toContain("run the installer again");
-  expect(statSync(fx.settingsPath).mode & 0o777).toBe(0o600);
-  expect(readFileSync(fx.settingsPath)).toEqual(before);
-  expect(bakFiles(fx)).toEqual([]);
-});
-
-test("apply preserves a settings edit made during the gate", () => {
-  const fx = fixture();
   const manifest = path.join(fx.repo, "docs.local/private-guard-suites/manifest.json");
   const suite = JSON.parse(readFileSync(manifest));
   const file = suite.fixtures[0].path;
-  const edited = JSON.stringify({ theme: "new" }, null, 2) + "\n";
   const source = readFileSync(file, "utf8") +
-    `    if i == 0:\n        from pathlib import Path\n        Path(${JSON.stringify(fx.settingsPath)}).write_text(${JSON.stringify(edited)})\n`;
+    `    if i == 0:\n        from pathlib import Path\n        Path(${JSON.stringify(fx.settingsPath)}).${action}\n`;
   writeFileSync(file, source);
   suite.fixtures[0].sha256 = createHash("sha256").update(source).digest("hex");
   writeFileSync(manifest, JSON.stringify(suite));
+  const before = readFileSync(fx.settingsPath, "utf8");
   const result = run(fx, "--apply");
   expect(result.out).toContain("PASS 96 private cases");
   expect(result.status).toBe(1);
   expect(result.out).toContain("run the installer again");
-  expect(readFileSync(fx.settingsPath, "utf8")).toBe(edited);
   expect(bakFiles(fx)).toEqual([]);
   expect(existsSync(live(fx))).toBe(false);
+  return { before, after: readFileSync(fx.settingsPath, "utf8"), mode: statSync(fx.settingsPath).mode & 0o777 };
+}
+
+test("apply preserves a settings mode change made during the gate", () => {
+  const { before, after, mode } = applyWhileGateChangesSettings("chmod(0o600)");
+  expect(after).toBe(before);
+  expect(mode).toBe(0o600);
+});
+
+test("apply preserves a settings edit made during the gate", () => {
+  const edited = JSON.stringify({ theme: "new" }, null, 2) + "\n";
+  const { after, mode } = applyWhileGateChangesSettings(`write_text(${JSON.stringify(edited)})`);
+  expect(after).toBe(edited);
+  expect(mode).toBe(0o644);
 });
 
 for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {

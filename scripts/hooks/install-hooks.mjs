@@ -671,7 +671,6 @@ async function install(o) {
     symlinkSync(e.to, e.at);
   }
   if (changed) {
-    checkSettings(ctx, settings);
     if (settings.text) {
       let bak = `${ctx.settingsPath}.bak-${new Date().toISOString().slice(0, 10)}-hooks`;
       if (existsSync(bak)) bak = `${ctx.settingsPath}.bak-${stamp()}-hooks`;
