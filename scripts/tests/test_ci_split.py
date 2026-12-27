@@ -169,6 +169,31 @@ def test_closing_rule_refuses_bad_arguments():
 
 # --- mutant shards --------------------------------------------------------------
 
+def test_measured_mutant_deal_uses_current_median_and_stable_ties(tmp_path, monkeypatch):
+    path = tmp_path / "seconds.json"
+    monkeypatch.setattr(harness, "MUTANT_SECONDS", path, raising=False)
+    rows = [{"id": name} for name in "abcdefg"]
+    path.write_text(json.dumps(dict(a=1, b=8, c=7, d=4, e=2, retired=100)))
+
+    def deal():
+        return ["".join(row["id"] for row in harness.shard_mutants(rows, f"{i}/4"))
+                for i in range(1, 5)]
+
+    assert deal() == ["b", "c", "dg", "fea"]
+    path.write_text("{}")
+    assert deal() == ["ae", "bf", "cg", "d"]
+
+
+def test_measured_mutant_deal_balances_recorded_seconds():
+    rows = json.loads(MUTANTS.read_text())
+    timings = json.loads(MUTANTS.with_name("mutant-seconds.json").read_text())
+    assert timings and all(value > 0 for value in timings.values())
+    measured = [row for row in rows if row["id"] in timings]
+    loads = [sum(timings[row["id"]] for row in harness.shard_mutants(measured, f"{i}/4"))
+             for i in range(1, 5)]
+    assert max(loads) - min(loads) <= max(timings.values())
+
+
 def test_mutant_shards_cover_the_real_list_once():
     mutants = json.loads(MUTANTS.read_text())
     for shards in (1, 2, 3, 4, 5, len(mutants)):
