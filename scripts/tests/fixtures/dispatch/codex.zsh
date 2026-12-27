@@ -739,14 +739,19 @@ _golem_launch_codex() {
     [[ -n "$model" ]] && explicit_resume_args+=("--model" "$model")
     "${_golem_agent_prefix[@]}" codex "${explicit_resume_args[@]}"
     codex_exit=$?
-  elif $_flag_headless && [[ -n "$_flag_headless_prompt" ]]; then
-    local exec_prompt="$_flag_headless_prompt"
-    if [[ "$worker_mode" == true ]]; then
-      exec_prompt=$(_golem_build_worker_prompt "$project_name" "$project_path" "$_flag_headless_prompt")
-    elif [[ -n "$agent_prompt" ]]; then
-      exec_prompt=$(_golem_build_agent_prompt "$agent_context_file" "$_flag_headless_prompt")
+  elif $_flag_headless; then
+    # The parser takes only the word immediately after -p. Keep the rest
+    # in the same argument, with the explicit print text first.
+    local exec_prompt="${_flag_headless_prompt:-$positional_prompt}"
+    if [[ -n "$_flag_headless_prompt" && -n "$positional_prompt" ]]; then
+      exec_prompt+=" $positional_prompt"
     fi
-    "${_golem_agent_prefix[@]}" codex exec "${codex_config_args[@]}" "${codex_args[@]}" "$exec_prompt"
+    if [[ -n "$exec_prompt" && "$worker_mode" == true ]]; then
+      exec_prompt=$(_golem_build_worker_prompt "$project_name" "$project_path" "$exec_prompt")
+    elif [[ -n "$exec_prompt" && -n "$agent_prompt" ]]; then
+      exec_prompt=$(_golem_build_agent_prompt "$agent_context_file" "$exec_prompt")
+    fi
+    "${_golem_agent_prefix[@]}" codex exec "${codex_config_args[@]}" "${codex_args[@]}" ${exec_prompt:+"$exec_prompt"}
     codex_exit=$?
   elif $_flag_continue; then
     local continue_prompt="${_flag_headless_prompt:-$positional_prompt}"
@@ -773,7 +778,7 @@ _golem_launch_codex() {
       fi
       "${_golem_agent_prefix[@]}" codex "${codex_config_args[@]}" "${codex_args[@]}" "$launch_prompt"
     else
-      "${_golem_agent_prefix[@]}" codex "${codex_config_args[@]}" "${codex_args[@]}"
+      "${_golem_agent_prefix[@]}" codex "${codex_config_args[@]}" "${codex_args[@]}" ${positional_prompt:+"$positional_prompt"}
     fi
     codex_exit=$?
   fi
