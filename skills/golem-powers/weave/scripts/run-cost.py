@@ -92,13 +92,13 @@ def measure(run, allowance):
     def rates(n):
         if status not in ("ok", "bounded_incomplete"):
             return None
-        return dict(observed_tokens=tokens / n, recorded_usd=str(dollars / n),
-                    conditional_upper_usd=None if allowance is None else str((dollars + allowance) / n))
+        return dict(observed_tokens=tokens / n, recorded_usd=format(dollars / n, "f"),
+                    conditional_upper_usd=None if allowance is None else format((dollars + allowance) / n, "f"))
 
     return dict(status=status, chunks=chunks, reader=read, checker=check,
                 checked=checked, held=held, distinct=distinct, missing_attempts=missing,
-                observed_tokens=tokens, recorded_usd=str(dollars),
-                allowance_usd=None if allowance is None else str(allowance),
+                observed_tokens=tokens, recorded_usd=format(dollars, "f"),
+                allowance_usd=None if allowance is None else format(allowance, "f"),
                 per_distinct=rates(distinct), per_held=rates(held))
 
 
