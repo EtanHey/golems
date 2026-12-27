@@ -32,10 +32,13 @@ describe("runRows", () => {
     const file = join(tests, "test_data_writes.py");
     const cases = ["test_literal", "test_temporary_home_path", "test_executed_reads_stay_refused"];
     const record = name => `def ${name}():\n    with open("calls", "a") as log: print("${name}", file=log)\n`;
+    const logged = [];
     const measure = selected => runRows({ rows: { schema: 1, rows: selected }, head: HEAD, cwd,
-      python: { python: "python3", shim: cwd } }).results;
+      python: { python: "python3", shim: cwd }, log: (line, _, id) => logged.push([line, id]) }).results;
     writeFileSync(file, cases.map(record).join(""));
     const results = measure(pair);
+    expect(logged.map(([, id]) => id)).toEqual(pair.map(r => r.id));
+    expect(logged[1][0]).toContain("cases passed in secret-read-literal-data");
     expect(Object.values(results).map(r => r.value)).toEqual([true, true]);
     expect(readFileSync(join(cwd, "calls"), "utf8").trim().split("\n").sort()).toEqual([...cases].sort());
     writeFileSync(join(cwd, "calls"), "");
