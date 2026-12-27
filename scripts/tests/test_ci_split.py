@@ -656,6 +656,22 @@ def test_only_new_pr_heads_cancel_superseded_runs():
         assert result.stdout.strip() == expected
 
 
+def test_python_script_cache_matches_skill_downloads():
+    jobs = workflow()["jobs"]
+    def pair(job):
+        steps = jobs[job]["steps"]
+        index, = [i for i, step in enumerate(steps)
+                  if step.get("run", "").endswith("apt-install.sh zsh jq lsof ffmpeg ripgrep")]
+        return steps[index - 1], steps[index]
+
+    cache, install = pair("script-tests")
+    reference, _ = pair("python-skill-tests")
+    assert cache["if"] == install["if"] == "matrix.part == 'python-1' || matrix.part == 'python-2'"
+    assert cache["uses"] == reference["uses"]
+    assert cache["with"] == reference["with"]
+    assert cache["with"]["path"] == "${{ runner.temp }}/apt-archives/*.deb"
+
+
 def python_units(part):
     return json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())["units"]
 

@@ -173,6 +173,14 @@ jobs:
           python -I scripts/ci/compile-guard-hooks.py
           python3.9 -I scripts/ci/compile-guard-hooks.py
 
+      - name: Cache apt downloads (zsh jq lsof ffmpeg ripgrep)
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # Exclude root-owned locks and incomplete downloads.
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
+
       - name: Install launcher harness tools and ffmpeg
         if: matrix.part == 'python-1' || matrix.part == 'python-2'
         timeout-minutes: 10
