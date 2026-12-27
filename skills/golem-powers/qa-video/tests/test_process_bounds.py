@@ -105,7 +105,7 @@ def test_bounded_drain_and_finally_summary(tmp_path, monkeypatch):
     batch = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(batch)
     release = threading.Event()
-    batch.read_sheet = lambda *a: (release.wait(3), batch.failed('sheet', 'blocked'))[1]
+    batch.read_sheet = lambda *a: (release.wait(20), batch.failed('sheet', 'blocked'))[1]
     admission = batch.visual.policy.admit(tmp_path, ['sheet', 'unstarted'])
     args = Namespace(workdir=tmp_path, budget_seconds=.03, drain_seconds=.03,
                      concurrency=1, timeout=1, helper=Path('fixture'), question='facts',
@@ -113,7 +113,8 @@ def test_bounded_drain_and_finally_summary(tmp_path, monkeypatch):
     started = time.monotonic()
     try:
         assert batch.run(args, ['sheet', 'unstarted']) == 2
-        assert time.monotonic() - started < .5
+        # Allow 10s for summary publication. Joining the blocked worker takes 20s.
+        assert time.monotonic() - started < 10
         summary = json.loads((tmp_path / 'visual/summary.json').read_text())
         assert summary['counts']['FAILED'] == 1
         assert summary['counts']['NOT_READ'] == 1

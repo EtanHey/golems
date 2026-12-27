@@ -336,9 +336,10 @@ describe("review r1 guards", () => {
     expect(rows.rows).toHaveLength(1);
     expect(pythonFor(rows)).toBeDefined();
     const failed = { cannot_run: "uv", detail: "fixture: no uv" };
-    const started = Date.now();
-    expect(runRows({ rows, head: HEAD, cwd: dir(), python: failed }).results).toEqual({ "stalker-completion": failed });
-    expect(Date.now() - started).toBeLessThan(2000);
+    const cwd = dir();
+    rows.rows[0].command = "touch ran; " + rows.rows[0].command;
+    expect(runRows({ rows, head: HEAD, cwd, python: failed }).results).toEqual({ "stalker-completion": failed });
+    expect(existsSync(join(cwd, "ran"))).toBe(false);
   });
 
   test("B3: an indirect Python row alone triggers resolution, and a failed one makes it CANNOT RUN HERE", () => {
@@ -480,11 +481,12 @@ console.log(JSON.stringify(resolvePython({ env: JSON.parse(env), pinsDir, lockWa
     unlinkSync(a.python);
     mkdirSync(join(lock, "owner"), { recursive: true }); // reading the record fails with EISDIR
     const started = Date.now();
-    const out = resolvePython({ env, pinsDir, lockWaitMs: 5_000 });
-    expect(Date.now() - started).toBeLessThan(2_000);
+    // Allow 10s for setup and reporting. Retrying until lock expiry takes 25s.
+    const out = resolvePython({ env, pinsDir, lockWaitMs: 25_000 });
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(out.cannot_run).toBe("python");
     expect(out.detail).toContain("EISDIR");
-  });
+  }, 35_000);
 
   test("B5: a lock is released only while it is still this run's", () => {
     const root = dir();

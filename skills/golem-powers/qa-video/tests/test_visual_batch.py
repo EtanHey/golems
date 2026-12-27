@@ -66,9 +66,8 @@ def finish(process):
     return process.returncode, json.loads(out), err
 
 
-def test_concurrent_incremental_progress_and_cap(setup):
+def test_four_overlapping_reads_and_incremental_progress_at_cap(setup):
     work, launch = setup
-    started = time.monotonic()
     process = launch('--concurrency', '99')
     samples, counts = [], []
     while process.poll() is None:
@@ -81,7 +80,6 @@ def test_concurrent_incremental_progress_and_cap(setup):
     code, result, err = finish(process)
     assert code == 0 and result['status'] == 'COMPLETE'
     assert result['concurrency'] == 4 and 'cap' in err
-    assert time.monotonic() - started < 1.8  # serial stub calls take >2.1s
     assert any(0 < s['completed'] < 8 for s in samples)
     assert any(0 < c < 8 for c in counts)
     events = [row.split() for row in (work / 'starts').read_text().splitlines()]
@@ -89,7 +87,7 @@ def test_concurrent_incremental_progress_and_cap(setup):
     for kind, _ in sorted(events, key=lambda row: float(row[1])):
         active += 1 if kind == 'start' else -1
         peak = max(peak, active)
-    assert peak == 4
+    assert peak == 4  # A serial reader peaks at one, regardless of process startup cost.
     eta = [s['eta_seconds'] for s in samples if s['eta_seconds'] is not None]
     assert all(e >= 0 for e in eta)
     assert json.loads((work / 'progress.json').read_text())['eta_seconds'] == 0
