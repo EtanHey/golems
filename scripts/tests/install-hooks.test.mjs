@@ -253,7 +253,7 @@ function guardedFixture({ privateSuite = "absent", candidate = "pass" } = {}) {
   for (const name of ["skills/golem-powers/_shared/tests/test_public.py",
     "skills/golem-powers/tmp-block/tests/test_public.py", "skills/golem-powers/tmp-block/hooks/tests/test_public.py",
     "skills/golem-powers/git-guardian/tests/test_public.py", "skills/golem-powers/git-guardian/hooks/tests/test_public.py",
-    "scripts/tests/test_codex_policy_hook.py"]) {
+    "scripts/tests/test_codex_policy_hook.py", "scripts/tests/test_codex_policy_parity.py"]) {
     const file = path.join(fx.repo, name); mkdirSync(path.dirname(file), { recursive: true });
     const unique = file.endsWith("test_public.py") ? file.replace("test_public.py", "test_public_" + name.split("/").slice(2, -1).join("_") + ".py") : file;
     writeFileSync(unique, "import os\nfrom pathlib import Path\ndef test_public(tmp_path):\n" +
@@ -2157,6 +2157,7 @@ function policyFixture() {
   }
   mkdirSync(path.join(fx.repo, "scripts/tests"), { recursive: true });
   writeFileSync(path.join(fx.repo, "scripts/tests/test_codex_policy_hook.py"), "def test_public():\n    pass\n");
+  writeFileSync(path.join(fx.repo, "scripts/tests/test_codex_policy_parity.py"), "def test_public():\n    pass\n");
   const manifest = { hosts: { mbp: realManifest.hosts.mbp.filter((e) => ["tmp-block", "pre_tool_use"].includes(e.id)) } };
   writeFileSync(fx.manifest, JSON.stringify(manifest));
   writeFileSync(path.join(fx.repo, "scripts/hooks/manifest.json"), JSON.stringify(manifest));

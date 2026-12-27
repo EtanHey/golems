@@ -168,6 +168,21 @@ test('local unittest discovery leaves workflow redirection to the shell', t => {
   const suite = JSON.parse(r.stdout).suites.find(s => s.path === 'scripts/tests/test_sync.py');
   assert.deepEqual(suite.command, 'python -B -m unittest discover -s scripts/tests -p test_sync.py'.split(' '));
 });
+test('Python lane discovery keeps the legacy interpreter and explicit pytest command', t => {
+  const commands = [
+    'python3.9 -B -m unittest discover -s scripts/tests -p test_sync.py',
+    'python -m pytest -q scripts/tests/test_explicit.py',
+  ].map(line => line.split(' '));
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      'jobs:\n  script-tests:\n    steps:\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json\n',
+    'scripts/ci/python-suites-1.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of commands) assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')));
+});
+
 test('unknown script mappings fall back to CI script suites', t => {
   const r = fixture(t, ['scripts/unknown.sh']);
   assert.equal(r.status, 0, r.stderr);
