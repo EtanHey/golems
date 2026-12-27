@@ -462,6 +462,16 @@ test('early split check blocks every ledger input even on a tiny budget', t => {
   assert.doesNotMatch(fixture(t, ['other.py']).log, /check-split-comments/);
 });
 
+test('early skill check blocks every sync input before budget deferral', t => {
+  for (const path of ['skills/golem-powers/example/example.py', 'scripts/sync/check-skill-coupling.py',
+    'scripts/sync/golems-sync.sh', 'scripts/sync/golems-sync-coupling-allowlist.tsv']) {
+    const r = fixture(t, [path], { GOLEMS_PREPUSH_BUDGET_SECONDS: '1',
+      FAIL_COMMAND: 'python scripts/sync/check-skill-coupling.py fixture-head' });
+    assert.equal(r.status, 7, path + r.stderr);
+  }
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /check-skill-coupling/);
+});
+
 const suite = 'node --test scripts/tests/example.test.mjs';
 const suiteRuns = r => r.log.split('\n').filter(line => line === JSON.stringify(suite.split(' '))).length;
 test('suite failures retry once and both failures block', t => {

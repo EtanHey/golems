@@ -214,6 +214,11 @@ async function main() {
         transitions.some(s => changed.has(s.original_path) || s.parts.some(p => changed.has(p)))) {
       run([python, checker]);
     }
+    const coupling = 'scripts/sync/check-skill-coupling.py';
+    if ([...changed].some(p => p.startsWith('skills/golem-powers/')) || changed.has(coupling) ||
+        changed.has('scripts/sync/golems-sync.sh') || changed.has('scripts/sync/golems-sync-coupling-allowlist.tsv')) {
+      run([python, coupling, git('rev-parse', ranges[0][1])]);
+    }
     const scans = git('ls-files', '-z', 'skills/**/*.md').split('\0').filter(Boolean);
     run(['node', 'scripts/ci/canon-drift-lint.mjs', '--check', '--routing-allowlist',
       'scripts/ci/routing-restatement-allowlist.json', ...scans.flatMap(p => ['--routing-scan', p])]);

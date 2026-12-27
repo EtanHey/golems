@@ -28,6 +28,7 @@ make_fixture_repo() {
         "$FIXTURE_REPO/skills/golem-powers/alpha" \
         "$FIXTURE_REPO/skills/golem-powers/beta"
     cp "$SYNC_SCRIPT" "$FIXTURE_REPO/scripts/sync/golems-sync.sh"
+    cp "$REPO_ROOT/scripts/sync/check-skill-coupling.py" "$FIXTURE_REPO/scripts/sync/"
     cp "$REPO_ROOT/scripts/repogolem/golems-sync-install.sh" \
         "$REPO_ROOT/scripts/repogolem/golem-dispatch.zsh" \
         "$REPO_ROOT/scripts/repogolem/install-golem-dispatch.sh" \
@@ -164,6 +165,28 @@ make_tracked_worktree_skills() {
     [[ "$output" == *"machine-coupled payload refused"* ]] || false
     [[ "$output" == *"alpha/SKILL.md:1"* ]] || false
     [ ! -e "$HOST_ROOT/.golems" ]
+}
+
+@test "push scans committed skills and exceptions only" {
+    make_fixture_repo
+    cd "$FIXTURE_REPO"
+    checker="$REPO_ROOT/scripts/sync/check-skill-coupling.py"
+    token="/opt/homebrew/bin/example"
+    printf '%s\n' "$token" > skills/golem-powers/alpha/cache.pyc
+    printf '%s\n' "$token" > skills/golem-powers/alpha/SKILL.md
+    run python3 "$checker" HEAD
+    [ "$status" -eq 0 ]
+    git add skills/golem-powers/alpha/SKILL.md
+    git commit --quiet -m payload
+    printf 'alpha/SKILL.md\t%s\tfixture\n' "$token" >> scripts/sync/golems-sync-coupling-allowlist.tsv
+    run python3 "$checker" HEAD
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"machine-coupled payload refused: 1 occurrence(s) across 1 file(s)"* ]] || return 1
+    [[ "$output" == *"alpha/SKILL.md:1:$token"* ]] || return 1
+    git add scripts/sync/golems-sync-coupling-allowlist.tsv
+    git commit --quiet -m exception
+    run python3 "$checker" HEAD
+    [ "$status" -eq 0 ]
 }
 
 @test "tracked runtime skill payload passes the coupling guard" {
