@@ -233,6 +233,7 @@ def test_a_slow_write_never_changes_the_answer(guard, home):
         release.touch()
         assert got == want
     assert len(wait_lines(ledger, runs, timeout=8)) == runs
+    assert not list(home.glob("release-*.waited"))
 
 
 def hung_tree(home, mode, seconds=30):
