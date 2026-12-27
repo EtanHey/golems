@@ -450,6 +450,25 @@ def test_ordinary_work_is_allowed(world, command, where):
     assert json.loads(proc.stdout) == {}
 
 
+@pytest.mark.parametrize("options", ["", "--sdk iphonesimulator ", "-toolchain Example "],
+                         ids=["plain", "sdk", "toolchain"])
+def test_xcrun_refuses_xctest_help(world, options):
+    proc = run(bash(f"xcrun {options}xctest -help", world["repo"]))
+    assert proc.returncode == 2 and decision(proc) == "deny"
+    assert "print environment variables" in reason(proc)
+
+
+@pytest.mark.parametrize("command", [
+    "xcrun xctest Example.xctest",
+    "xcrun swift xctest -help",
+    "xcrun --sdk xctest swift -help",
+    "xcrun -help xctest Example.xctest",
+], ids=["bundle", "other-tool", "option-value", "launcher-help"])
+def test_xcrun_allows_xctest_bundle_and_data(world, command):
+    proc = run(bash(command, world["repo"]))
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {}
+
+
 def test_masked_reader_is_the_sanctioned_path(world):
     for command in (f"python3 {READER} ~/.codex/auth.json", f"python3 {READER} .env ~/.claude/settings.json",
                     f"timeout 30 python3 {READER} .env"):
