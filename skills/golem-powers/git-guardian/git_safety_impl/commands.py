@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 
-from . import shell_scope
+from . import git, shell_scope
 
 # ── pkill/killall argument-order folding ────────────────────────────────────────
 # BSD getopt stops at the first non-option operand, so `pkill -f 'x' -P 1` folds `-P`
@@ -333,6 +333,8 @@ def _dangerous_non_rm_in_words(
     subcommand, arguments = parsed
     if subcommand == "branch" and api['_pkg'].branch_cleanup.forced_local_delete(arguments):
         return "Dangerous command: local branch deletion requires verified cleanup or confirmation"
+    if git.skips_verification(subcommand, arguments, api=api):
+        return "Dangerous command: Git verification hooks must run. Remove the verification skip flag."
     if subcommand == "push" and _push_deletes_remote_refs(arguments):
         return ("Dangerous command: remote reference deletion requires explicit confirmation. "
                 "To delete a fleet branch: run scripts/fleet/archive-and-delete-branch.sh, then the command it prints.")
