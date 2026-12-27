@@ -664,13 +664,13 @@ def test_skill_shard_fails_when_collection_fails(tmp_path):
 
 # --- workflow wiring ------------------------------------------------------------------
 
-def workflow():
+def workflow(path=WORKFLOW):
     # The repo's vendored workflow parser, through node: no PyYAML in the ratchet's Python.
     script = ("import(process.argv[1]).then(m => process.stdout.write(JSON.stringify("
               "m.parseDocument(require('fs').readFileSync(process.argv[2], 'utf8'), "
               "{ uniqueKeys: true }).toJS())))")
     parser = ROOT / "scripts" / "lib" / "vendor" / "actions-yaml.generated.mjs"
-    result = subprocess.run(["node", "-e", script, parser.as_uri(), str(WORKFLOW)], env=small_env(),
+    result = subprocess.run(["node", "-e", script, parser.as_uri(), str(path)], env=small_env(),
                             text=True, capture_output=True, check=True)
     return json.loads(result.stdout)
 
@@ -731,6 +731,47 @@ def test_only_new_pr_heads_cancel_superseded_runs():
                                               GITHUB_RUN_NUMBER="3", RUNS=json.dumps({"workflow_runs": runs})),
                                 text=True, capture_output=True, check=True)
         assert result.stdout.strip() == expected
+
+
+def image_errors(job):
+    available = set(job.get("env", {})) & {"ImageOS", "ImageVersion"}
+    writer = 'echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"'
+    metadata = {k: v for k, v in job.items() if k != "steps"}
+    for index, step in enumerate([metadata, *job.get("steps", [])]):
+        key = step.get("with", {}).get("key", "")
+        where = f"step {index} {step.get('name', key)}"
+        required = set(re.findall(r"\benv\.(ImageOS|ImageVersion|APT_IMAGE)\b", json.dumps(step)))
+        if "-apt-" in key and not re.search(r"\$\{\{\s*env\.APT_IMAGE\s*\}\}-apt-", key):
+            yield f"{where}: missing runner image"
+        elif required - available:
+            yield f"{where}: {', '.join(sorted(required - available))} unavailable"
+        if "if" not in step:
+            for line in step.get("run", "").splitlines():
+                if line.strip() == writer:
+                    available.add("APT_IMAGE")
+                for name in ("ImageOS", "ImageVersion"):
+                    if line.strip() == f'echo "{name}=${name}" >> "$GITHUB_ENV"':
+                        available.add(name)
+
+
+def test_workflow_cache_image_is_written_before_use():
+    errors = []
+    for path in sorted(WORKFLOW.parent.iterdir()):
+        if path.suffix in {".yml", ".yaml"}:
+            document = workflow(path)
+            jobs = document.pop("jobs")
+            errors.extend(f"{path.name} {error}" for error in image_errors(document))
+            for ident, job in jobs.items():
+                errors.extend(f"{path.name}/{ident} {error}" for error in image_errors(job))
+    assert not errors, "\n".join(errors)
+
+
+def test_cache_rejects_late_image_writer():
+    cache = {"with": {"key": "${{ env.APT_IMAGE }}-apt-tools-v1"}}
+    writer = {"run": 'echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"'}
+    assert not list(image_errors({"steps": [writer, cache]}))
+    assert list(image_errors({"steps": [cache, writer]})) == [
+        "step 1 ${{ env.APT_IMAGE }}-apt-tools-v1: APT_IMAGE unavailable"]
 
 
 def test_python_script_cache_matches_skill_downloads():
