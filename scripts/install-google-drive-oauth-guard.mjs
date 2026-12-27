@@ -269,7 +269,7 @@ async function install(options, paths) {
     await step("restore legacy runtime", () => putBack(paths.legacyRuntimePath, saved.legacy));
     if (wasLoaded && saved.plist) {
       await step("reload previous job", async () => {
-        if (!(await loadedState(paths.service))) loadJob(control, paths.domain, paths.plistPath);
+        if (!(await loadedState(paths.service))) loadJob(control, paths.domain, paths.plistPath, paths.service);
       });
     }
     const note = problems.length ? `; recovery problems: ${problems.join("; ")}` : "; previous files restored";
@@ -296,7 +296,7 @@ async function install(options, paths) {
   try {
     if (wasLoaded) unloadJob(control, paths.service);
     await requireLaunchctl(["enable", paths.service]);
-    loadJob(control, paths.domain, paths.plistPath);
+    loadJob(control, paths.domain, paths.plistPath, paths.service);
   } catch (error) {
     throw await restore(error);
   }

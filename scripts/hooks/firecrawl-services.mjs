@@ -400,7 +400,7 @@ function switchJob(layout, job) {
   if (loaded !== 'missing') unloadJob(launchctl, service);
   try {
     writeJob(job.path, job.text);
-    loadJob(launchctl, domain, job.path);
+    loadJob(launchctl, domain, job.path, service);
     waitForJob(service, job);
   } catch (error) {
     if (!changed) throw error;
@@ -409,7 +409,7 @@ function switchJob(layout, job) {
       if (!existsSync(oldEntry)) throw new Error('previous executable missing');
       if (loadedState(launchctl, service) !== 'missing') unloadJob(launchctl, service);
       writeJob(job.path, previous);
-      loadJob(launchctl, domain, job.path);
+      loadJob(launchctl, domain, job.path, service);
       waitForJob(service, job);
     } catch (rollback) {
       // Keep both failures visible even if a final load of the installed plist works.

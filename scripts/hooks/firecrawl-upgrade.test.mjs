@@ -39,7 +39,7 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
   const ok = { status: 0, stdout: '' };
   const fixture = { layout, old, previous, job, events, errors, put, ready: () => true,
     delay: 400, failures: [], attempts: 0, gone: false };
-  t.mock.method(child, 'spawnSync', (file, args) => {
+  t.mock.method(child, 'spawnSync', (file, args, options) => {
     if (file === node) {
       let status = 0;
       runInNewContext(args[1], { process: { versions: { node: nodeVersion }, exit: code => { status = code; } } });
@@ -47,6 +47,8 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     }
     if (file === layout.local) return { status: 0, stdout: 'firecrawl-local 0.1.0' };
     if (file === 'launchctl') {
+      fixture.timeout = options.timeout;
+      const timedOut = { status: null, error: Object.assign(Error('timed out'), { code: 'ETIMEDOUT' }) };
       if (now >= leaving) { loaded = null; leaving = undefined; }
       if (args[0] === 'print') {
         if (args[1].endsWith(job.label) && !loaded) return { status: 1, stderr: 'Could not find service' };
@@ -61,14 +63,15 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
           leaving = undefined;
           return { status: 3, stderr: 'Boot-out failed: 3: No such process' };
         }
-        return ok;
+        return fixture.stopTimeout ? timedOut : ok;
       }
       fixture.attempts++;
+      if (fixture.notApplied && fixture.attempts === 1) return timedOut;
       const status = leaving ? 5 : fixture.failures.shift();
       if (status) return { status, stderr: status === 5 ? 'Bootstrap failed: 5: Input/output error' : 'Permission denied' };
       loaded = readFileSync(job.path, 'utf8');
       events.push(loaded === previous ? 'old' : 'new');
-      return ok;
+      return fixture.startTimeout ? timedOut : ok;
     }
     if (file === '/usr/bin/curl') {
       if (args.at(-1) !== job.readiness) return ok;
@@ -97,6 +100,22 @@ test('front waits for departure before loading the replacement', t => {
   const f = upgrade(t);
   assert.equal(f.install().firecrawl, true, f.errors.join('\n'));
   assert.equal(f.attempts, 1);
+});
+
+test('timed out launch requests are checked against the label', t => {
+  const f = upgrade(t);
+  f.stopTimeout = f.startTimeout = true;
+  assert.equal(f.install().firecrawl, true, f.errors.join('\n'));
+  assert.equal(f.timeout, 15000);
+  assert.deepEqual(f.events, ['stop', 'new']);
+});
+
+test('a timed out bootstrap with no label still restores the previous job', t => {
+  const f = upgrade(t);
+  f.notApplied = true;
+  f.install();
+  assert.match(f.errors[0], /timed out.*restored/);
+  assert.deepEqual(f.events, ['stop', 'old']);
 });
 
 test('front retries transient bootstrap errors after departure', t => {

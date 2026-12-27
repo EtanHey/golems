@@ -30,10 +30,11 @@ export function reportFleetJobsStatus(ctx, current, options = {}) {
   return problems.length > 0;
 }
 export function launchctl(args, binary = 'launchctl') {
-  const r = spawnSync(binary, args, { encoding: 'utf8', timeout: 5000 });
+  const r = spawnSync(binary, args, { encoding: 'utf8', timeout: 15_000 });
   if (r.status !== 0) {
     const error = Error('launchctl ' + args[0] + ' failed: ' + (r.error?.message || r.stderr?.trim() || `exit ${r.status}`));
     error.status = r.status;
+    error.code = r.error?.code;
     // Only launchd's explicit service-absence diagnostic permits bootstrap.
     if (!r.error && args[0] === 'print' && /Could not find service/.test(r.stderr)) error.code = 'LAUNCHD_NOT_LOADED';
     throw error;
@@ -46,7 +47,7 @@ const pause = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0,
 export function unloadJob(command, service) {
   try { command(['bootout', service]); }
   catch (error) {
-    if (!/No such process/i.test(error.message)) throw error;
+    if (error.code !== 'ETIMEDOUT' && !/No such process/i.test(error.message)) throw error;
   }
   const deadline = Date.now() + 5000;
   do {
@@ -60,11 +61,18 @@ export function unloadJob(command, service) {
   throw Error(service + ' still loaded after bootout');
 }
 
-export function loadJob(command, domain, path) {
+export function loadJob(command, domain, path, service) {
   const deadline = Date.now() + 5000;
   for (;;) {
     try { return command(['bootstrap', domain, path]); }
     catch (error) {
+      if (error.code === 'ETIMEDOUT') {
+        try { return command(['print', service]); }
+        catch (state) {
+          if (state.code !== 'LAUNCHD_NOT_LOADED') throw state;
+          throw error;
+        }
+      }
       if (error.status !== 5 && !/Bootstrap failed: 5\b/.test(error.message)) throw error;
       if (Date.now() + 200 >= deadline) throw error;
       pause();
@@ -95,6 +103,6 @@ export function installFleetJobs(live, { home = homedir(), accountHome = userInf
     mkdirSync(join(home, 'Library/LaunchAgents'), { recursive: true });
     writeFileSync(f.path + '.new', f.text, { mode: 0o600 });
     renameSync(f.path + '.new', f.path);
-    if (activate) loadJob(command, domain, f.path);
+    if (activate) loadJob(command, domain, f.path, service);
   }
 }
