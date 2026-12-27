@@ -250,7 +250,10 @@ def hung_tree(home, mode, seconds=30):
             f"    open({str(home / 'pids')!r} + '/' + str(_os.getpid()), 'w').close()\n"
             f"    _time.sleep({seconds})\n")
     text = helper.read_text()
-    if mode == "load":
+    if mode == "until-answer":
+        hang += (f"    while not _os.path.exists({str(home / 'answered')!r}):\n"
+                 "        _time.sleep(0.01)\n")
+    if mode in ("load", "until-answer"):
         text = hang + "_hang()\n" + text
     else:
         assert "        os.write(fd, line)\n" in text
@@ -316,16 +319,16 @@ def test_a_codex_record_outlives_the_adapters_group_kill(guard, home):
     # The adapter kills the gate's process group as soon as the gate answers. A recorder whose helper
     # takes 1 s to load is still working then; it must be outside that group to write its line.
     command, rule = CODEX_DENY[guard]
-    tree = hung_tree(home, "load", seconds=1)
+    tree = hung_tree(home, "until-answer", seconds=1)
     ledger = home / "ledger.jsonl"
     got = run_codex(CODEX_GATES[guard], home, {"tool_name": "Bash", "tool_input": {"command": command}},
                     environment(home, **{GUARDS[guard]["env"]: str(ledger)}),
                     adapter=tree / "scripts/hooks/codex-policy-hook.py")
-    answered = time.time()
+    # Hold the load through the group kill even if the adapter takes over 1s.
+    (home / "answered").touch()
     assert json.loads(got[0])["hookSpecificOutput"]["permissionDecision"] == "deny" and got[2] == 0
-    [child] = list((home / "pids").iterdir())
-    assert answered < child.stat().st_mtime + 1.0  # the refusal came back while the recorder slept
     assert [json.loads(line)["rule"] for line in wait_lines(ledger, 1)] == [rule]
+    assert len(pids(home)) == 1
 
 
 def load_ledger_module():
