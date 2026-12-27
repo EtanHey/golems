@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from .masks import _brace_ends
 from .structure import (
     function_name_pattern, function_open_re, structural_source,
     has_unclosed_function_definition, has_unclosed_compound_command,
@@ -14,6 +15,7 @@ def raw_function_definitions(source):
     """Return function names and body slices without discarding shell quoting."""
     structural = structural_source(source)
     definitions = []
+    ends = None
     for match in function_open_re.finditer(structural):
         signature = source[match.start("signature"):match.end("signature")]
         names = re.findall(function_name_pattern, signature)
@@ -21,15 +23,10 @@ def raw_function_definitions(source):
             continue
         name = names[-1]
         body_start = match.end("brace")
-        depth = 1
-        body_end = body_start
-        while body_end < len(structural) and depth:
-            if structural[body_end] == "{":
-                depth += 1
-            elif structural[body_end] == "}":
-                depth -= 1
-            body_end += 1
-        if depth == 0:
+        if ends is None:
+            ends = _brace_ends(structural)
+        body_end = ends.get(body_start - 1)
+        if body_end is not None:
             definitions.append((name, source[body_start:body_end - 1]))
     return definitions
 

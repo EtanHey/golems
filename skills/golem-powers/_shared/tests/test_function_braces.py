@@ -57,6 +57,15 @@ def fingerprint(render):
 
 
 class FunctionBraces(unittest.TestCase):
+    def test_raw_body_search_is_linear(self):
+        for closed in (False, True):
+            small, large = (
+                steps(shell_parse._units.raw_function_definitions,
+                      "f() { ; " * n + "} " * (n if closed else 0))
+                for n in (100, 200)
+            )
+            self.assertTrue(small > 0 and large <= 2.2 * small, (small, large))
+
     def test_nested_bodies_are_blanked_once(self):
         small, large = (
             steps(masks._mask_function_definition_bodies, "f() { ; " * n + "} " * n)
