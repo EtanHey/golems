@@ -11,6 +11,8 @@ import unittest
 MONITOR = Path(__file__).resolve().parents[1] / 'scripts/collab-monitor.sh'
 PARENT = MONITOR.parents[4] / 'docs.local/owner-exit'
 PARENT.mkdir(parents=True, exist_ok=True)
+# Allow for scheduling delays beyond the monitor's 30-second readiness window.
+PROCESS_TIMEOUT = 35
 
 
 def alive(pid):
@@ -18,7 +20,7 @@ def alive(pid):
     return result.returncode == 0 and not result.stdout.strip().startswith('Z')
 
 
-def eventually(predicate, seconds=4):
+def eventually(predicate, seconds=20):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if predicate():
@@ -27,13 +29,14 @@ def eventually(predicate, seconds=4):
     return False
 
 
-class OwnerExit(unittest.TestCase):
+class MonitorCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=PARENT)
         self.root = Path(self.temp.name)
         self.file = self.root / 'collab.md'
         self.file.touch()
-        self.env = dict(os.environ, MONITOR_STATE_DIR=str(self.root / 'state'), POLL_SECONDS='60')
+        self.env = dict(PATH=os.environ['PATH'], HOME=str(self.root),
+                        MONITOR_STATE_DIR=str(self.root / 'state'), POLL_SECONDS='60')
         self.procs = []
         self.pids = []
         self.logs = []
@@ -45,7 +48,7 @@ class OwnerExit(unittest.TestCase):
         for proc in reversed(self.procs):
             if proc.poll() is None:
                 proc.terminate()
-            proc.wait(timeout=5)
+            proc.wait(timeout=PROCESS_TIMEOUT)
         for pid in self.pids:
             eventually(lambda: not alive(pid))
         for log in self.logs:
@@ -82,6 +85,15 @@ class OwnerExit(unittest.TestCase):
         self.assertTrue(eventually(lambda: not alive(pid)), f'monitor {pid} survived owner loss')
         self.assertTrue(eventually(lambda: all(not alive(child) for child in children)), 'child tail/sleep survived')
 
+    def start(self):
+        proc = self.spawn(self.cmd('start', '--owner-pid', str(os.getpid())))
+        self.assertEqual(proc.wait(timeout=PROCESS_TIMEOUT), 0)
+        pid = self.ready_run()
+        self.assertTrue(alive(pid))
+        return pid
+
+
+class OwnerExit(MonitorCase):
     def test_run_explicit_owner_loss_during_long_sleep(self):
         owner = self.spawn(['sleep', '60'])
         proc = self.spawn(self.cmd('run', '--owner-pid', str(owner.pid)))
@@ -120,13 +132,6 @@ class OwnerExit(unittest.TestCase):
         owner.wait()
         self.assert_exit(pid)
 
-    def start(self):
-        proc = self.spawn(self.cmd('start', '--owner-pid', str(os.getpid())))
-        self.assertEqual(proc.wait(timeout=5), 0)
-        pid = self.ready_run()
-        self.assertTrue(alive(pid))
-        return pid
-
     def test_follow_owner_loss_reaps_tailer(self):
         producer = self.start()
         owner = self.spawn(['sleep', '60'])
@@ -160,7 +165,7 @@ class OwnerExit(unittest.TestCase):
         launcher = self.spawn(['perl', '-MPOSIX=setsid', '-e',
                               'fork() and exit; setsid() >= 0 or die $!; exec @ARGV or die $!',
                               '/bin/bash', '-c', script])
-        self.assertEqual(launcher.wait(timeout=5), 0)
+        self.assertEqual(launcher.wait(timeout=PROCESS_TIMEOUT), 0)
         self.assertTrue(eventually(ownerfile.exists))
         owner = int(ownerfile.read_text())
         self.pids.append(owner)
@@ -174,7 +179,7 @@ class OwnerExit(unittest.TestCase):
     def test_detached_explicit_owner_loss_cleans_state(self):
         owner = self.spawn(['sleep', '60'])
         proc = self.spawn(self.cmd('start', '--owner-pid', str(owner.pid)))
-        self.assertEqual(proc.wait(timeout=5), 0)
+        self.assertEqual(proc.wait(timeout=PROCESS_TIMEOUT), 0)
         pid = self.ready_run()
         time.sleep(1.2)
         self.assertTrue(alive(pid))
@@ -190,7 +195,7 @@ class OwnerExit(unittest.TestCase):
             for owner in ('0', '-1', '1;echo', 'abc'):
                 with self.subTest(mode=mode, owner=owner):
                     proc = self.spawn(self.cmd(mode, '--owner-pid', owner))
-                    self.assertEqual(proc.wait(timeout=5), 2)
+                    self.assertEqual(proc.wait(timeout=PROCESS_TIMEOUT), 2)
 
     def test_detached_start_survives_shell_but_dies_with_agent_ancestor(self):
         # argv[0] models an agent CLI; the intervening launcher shell exits.

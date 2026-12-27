@@ -10,7 +10,7 @@
 stalker_file_mtime() {
     local file="$1"
     [ -f "$file" ] || { echo 0; return 0; }
-    portable_stat mtime "$file" || echo 0
+    portable_stat mtime "$file"
 }
 
 stalker_terminate_process_tree() {
@@ -43,29 +43,35 @@ stalker_watch_file_growth() {
     [[ "$interval" =~ ^[0-9]+$ ]] || return 2
     [[ "$kill_after" =~ ^[0-9]+$ ]] || return 2
 
-    local last_mtime now last_growth current_mtime
-    last_mtime=$(stalker_file_mtime "$file")
-    last_growth=$(date +%s)
-
-    while kill -0 "$recorder_pid" 2>/dev/null; do
-        sleep "$interval"
+    local last_mtime="" now last_growth current_mtime warned=0
+    # Cache in the polling shell before the timestamp subshells inherit it.
+    portable_stat_dialect >/dev/null
+    while :; do
         now=$(date +%s)
-        current_mtime=$(stalker_file_mtime "$file")
-
-        if [ "$current_mtime" -gt "$last_mtime" ]; then
+        # Replace stat's per-poll diagnostics with one warning until recovery.
+        if ! current_mtime=$(stalker_file_mtime "$file" 2>/dev/null); then
+            if [ "$warned" -eq 0 ]; then
+                printf '[watchdog %s] Cannot read timestamp for %s; skipping check\n' \
+                    "$(date '+%H:%M:%S')" "$file" >> "${log_file:-/dev/stderr}" || true
+                warned=1
+            fi
+        elif [ -z "$last_mtime" ] || [ "$current_mtime" -gt "$last_mtime" ]; then
+            warned=0
             last_mtime="$current_mtime"
             last_growth="$now"
-            continue
-        fi
-
-        if [ $((now - last_growth)) -ge "$hang_timeout" ]; then
+        elif [ $((now - last_growth)) -ge "$hang_timeout" ]; then
             if [ -n "$log_file" ]; then
                 printf '[watchdog %s] No file growth for %ss; terminating recorder pid %s for %s\n' \
                     "$(date '+%H:%M:%S')" "$hang_timeout" "$recorder_pid" "$file" >> "$log_file"
             fi
             stalker_terminate_process_tree "$recorder_pid" "$kill_after"
             return 0
+        else
+            warned=0
         fi
+
+        kill -0 "$recorder_pid" 2>/dev/null || break
+        sleep "$interval"
     done
 
     return 0

@@ -912,6 +912,69 @@ STUB
     [ -d "$worktree" ]
 }
 
+# $1 and $2: process lists before and after lsof looks; $3: the ones lsof shows.
+# $4, if given: all three from the second look on.
+plan_with_process_lists() {
+  repo="$(make_fixture_repo process-lists)"
+  worktree="$(add_branch_worktree "$repo" process-lists-branch)"
+  lists="$TEST_ROOT/lists"
+  mkdir -p "$lists"
+  echo "$1" > "$lists/before"
+  echo "$2" > "$lists/after"
+  echo "$3" > "$lists/seen"
+  echo "${4:-}" > "$lists/later"
+  cat > "$lists/ps" <<'SHIM'
+#!/bin/sh
+cd "${0%/*}" || exit 1
+if [ -e looked ]; then
+  rm looked
+  cat after
+  if [ -s later ] && [ "$(cat later)" ]; then cp later before; cp later after; cp later seen; fi
+else
+  cat before
+fi
+SHIM
+  cat > "$lists/lsof" <<'SHIM'
+#!/bin/sh
+cd "${0%/*}" || exit 1
+list=before
+case "$*" in *"-d cwd"*) : > looked; list=seen ;; esac # not the look for open files
+while read -r pid; do printf 'p%s\nfcwd\nn/outside\n' "$pid"; done < "$list"
+SHIM
+  chmod +x "$lists/ps" "$lists/lsof"
+  run env PATH="$lists:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+}
+
+@test "M3: processes that end while lsof looks are not held against its view" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 9; echo '  10')" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
+@test "M3: one steady process missing from a changing list fails closed" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 9 of 11 processes, 9 of the 10 that stayed"* ]]
+}
+
+@test "M3: processes that stay and that lsof never lists still fail closed" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 20)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 10 of 20"* ]]
+}
+
+@test "M3: new processes do not make up for steady ones that lsof misses" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 20)" "$(seq 1 8; seq 11 20)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"8 of the 10 that stayed"* ]]
+}
+
+@test "M3: new processes that lsof never lists fail closed" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 10; seq 21 30)" "$(seq 1 10)"
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"10 of the 10 that stayed, 10 of the 20 there afterwards"* ]]
+}
+
+@test "M3: a look disturbed by processes coming and going is taken again" {
+  plan_with_process_lists "$(seq 1 20)" "$(seq 1 10; seq 21 30)" "$(seq 1 10)" "$(seq 1 10; seq 21 30)"
+  [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
 @test "nightly wrapper: the prune's children never inherit the heavy-suite lock fd" {
   command -v lsof >/dev/null || skip "lsof unavailable"
   repo="$(make_fixture_repo nightly-fd-repo)"

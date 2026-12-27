@@ -10,9 +10,11 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 
 import pytest
@@ -238,6 +240,10 @@ def skill_tree(tmp_path: Path, n_files: int, n_evals: int) -> tuple[Path, list[s
     runner = tmp_path / "scripts" / "ci" / RUNNER.name
     runner.parent.mkdir(parents=True)
     shutil.copy2(RUNNER, runner)
+    for name in ("run-skill-shard.py", "skill-test-seconds.json"):
+        source = RUNNER.with_name(name)
+        if source.exists():
+            shutil.copy2(source, runner.parent)
     suite = tmp_path / "skills" / "golem-powers" / "example" / "tests"
     suite.mkdir(parents=True)
     files = []
@@ -272,8 +278,10 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
         result, lines = run_shard(tmp_path, runner, files, f"{index}/3")
         assert result.returncode == 0, result.stderr
         pytest_calls = [l for l in lines if l.startswith("-m pytest")]
-        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4")
-        seen_files.extend(pytest_calls[0].split()[2:-3])
+        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4 --durations=25 --durations-min=3")
+        assert pytest_calls[0].split()[2:-5] == files[index - 1::3]
+        assert [l for l in lines if not l.startswith("-m pytest")] == evals[index - 1::3]
+        seen_files.extend(pytest_calls[0].split()[2:-5])
         seen_evals.extend(l for l in lines if not l.startswith("-m pytest"))
     assert sorted(seen_files) == files and len(seen_files) == len(set(seen_files))
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
@@ -321,7 +329,7 @@ def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, chang
     for index in range(1, 4):
         result, calls = run_shard(tmp_path, runner, files, f"{index}/3", **env)
         assert result.returncode == 0, result.stderr
-        seen.append(calls[0].split()[2:-3])
+        seen.append(calls[0].split()[2:-5])
     dedicated = set()
     if change in ("pr", "removed", "selector", "node", "other-python"):
         dedicated.update(files[-2:])
@@ -363,7 +371,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
                               GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
     assert result.returncode == 0, result.stderr
-    assert sorted(calls[0].split()[2:-3]) == sorted(files if change == "aligned" else files + owned)
+    assert sorted(calls[0].split()[2:-5]) == sorted(files if change == "aligned" else files + owned)
 
 
 def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
@@ -375,8 +383,155 @@ def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
         result, calls = run_shard(tmp_path, runner, collected, f"{index}/2",
                                   GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
         assert result.returncode == 0, result.stderr
-        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-3]))
+        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-5]))
     assert loads == [4, 4]
+
+
+def test_monitor_evals_collect_distinct_cases():
+    folder = ROOT / "skills/golem-powers/collab-monitor/evals"
+    names = unittest.defaultTestLoader.getTestCaseNames
+    owners = names(runpy.run_path(str(folder / "owner-exit.py"))["OwnerExit"])
+    hygiene = names(runpy.run_path(str(folder / "state-hygiene.py"))["StateHygiene"])
+    assert owners and hygiene
+    assert set(owners).isdisjoint(hygiene)
+
+
+def test_skill_seconds_inventory():
+    data = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())
+    assert data["perCase"] > 0
+    assert data["files"]
+    for path, seconds in data["files"].items():
+        assert (ROOT / path).is_file(), path
+        assert seconds >= 3, path
+
+
+@pytest.mark.parametrize("parts", [3, 4])
+def test_skill_seconds_membership_and_load(tmp_path, parts):
+    runner, files, _ = pr_tree(tmp_path, 10)
+    evals = []
+    for i in range(5):
+        path = f"skills/golem-powers/gate{i}/evals/run_suite.py"
+        (tmp_path / path).parent.mkdir(parents=True)
+        (tmp_path / path).touch()
+        evals.append(path)
+    # Two short collections dominate by time. A stale row cannot enter the run.
+    weights = {files[-1]: 101, evals[-1]: 100, "removed.py": 200}
+    runner.with_name("skill-test-seconds.json").write_text(json.dumps(
+        {"files": weights, "perCase": 1}))
+    seen = []
+    for index in range(1, parts + 1):
+        result, calls = run_shard(tmp_path, runner, files + [files[0]] * 4, f"{index}/{parts}",
+                                  GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+        assert result.returncode == 0, result.stderr
+        paths = []
+        for call in calls:
+            paths.extend(call.split()[2:call.split().index("-q")] if call.startswith("-m pytest") else [call])
+        if index == 1:
+            assert paths == [files[-1]]
+        if index == 2:
+            assert paths == [evals[-1]]
+        seen.extend(paths)
+    assert sorted(seen) == sorted(files + evals)
+
+
+@pytest.mark.parametrize("test_exit,eval_exit", [(0, 1), (1, 0), (1, 1), (0, 0)])
+def test_skill_seconds_parallel_failures(tmp_path, test_exit, eval_exit):
+    runner, files, _ = skill_tree(tmp_path, 1, 1)
+    safe = tmp_path / "skills/golem-powers/coach/evals/run_suite.py"
+    safe.parent.mkdir(parents=True)
+    safe.touch()
+    fake = tmp_path / "python"
+    fake.write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a" ;;
+  *" -m pytest "*)
+    echo pytest-start
+    case " $* " in *" --durations=25 --durations-min=3 "*) ;; *) exit 41 ;; esac
+    for i in $(seq 1 300); do [ ! -f evaluated ] || break; sleep .1; done
+    [ -f evaluated ] || exit 42
+    echo pytest-end
+    touch done
+    exit "$TEST_EXIT" ;;
+  *"/coach/"*)
+    echo eval-output
+    touch evaluated
+    exit "$EVAL_EXIT" ;;
+  *) [ -f done ] || exit 43; echo serial-output ;;
+esac
+''')
+    result, _ = run_shard(tmp_path, runner, files, "1/1", TEST_EXIT=str(test_exit), EVAL_EXIT=str(eval_exit))
+    assert result.returncode == int(bool(test_exit or eval_exit))
+    log = result.stdout
+    assert log.index("pytest-end") < log.index("eval-output") < log.index("serial-output")
+    assert ("Failed: pytest (1)" in log) == bool(test_exit)
+    assert ("Failed: skills/golem-powers/coach/evals/run_suite.py (1)" in log) == bool(eval_exit)
+    assert re.fullmatch(r"skill tests: shard=1/1 files=1 pytest=\d+s evals=\d+s elapsed=\d+s",
+                        log.splitlines()[-1])
+
+
+def test_monitor_evals_overlap_pytest_and_report_failure(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 1, 0)
+    folder = Path("skills/golem-powers/collab-monitor/evals")
+    (tmp_path / folder).mkdir(parents=True)
+    for name in ("owner-exit.py", "state-hygiene.py"):
+        (tmp_path / folder / name).touch()
+    (tmp_path / "python").write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a" ;;
+  *" -m pytest "*)
+    for i in $(seq 1 150); do
+      if [ -f owner ] && [ -f hygiene ]; then echo pytest-end; exit 0; fi
+      sleep .1
+    done
+    exit 42 ;;
+  *"/owner-exit.py "*) echo owner-out; echo owner-error >&2; touch owner; exit 7 ;;
+  *"/state-hygiene.py "*) echo hygiene-out; echo hygiene-error >&2; touch hygiene ;;
+esac
+''')
+    result, _ = run_shard(tmp_path, runner, files, "1/1")
+    assert result.returncode == 1
+    assert "pytest-end" in result.stdout
+    assert f"== {folder}/owner-exit.py\nowner-out\nowner-error\n" in result.stdout
+    assert f"== {folder}/state-hygiene.py\nhygiene-out\nhygiene-error\n" in result.stdout
+    assert f"Failed: {folder}/owner-exit.py (7)" in result.stdout
+
+
+def test_skill_seconds_signal_stops_both_groups(tmp_path):
+    import time
+
+    runner, files, _ = skill_tree(tmp_path, 1, 0)
+    safe = tmp_path / "skills/golem-powers/coach/evals/run_suite.py"
+    safe.parent.mkdir(parents=True)
+    safe.touch()
+    (tmp_path / "python").write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a"; exit ;;
+  *" -m pytest "*" --durations=25 "*) echo $$ > tests.pid ;;
+  *" -m pytest "*) exit 41 ;;
+  *) echo $$ > eval.pid ;;
+esac
+exec sleep 45
+''')
+    pids = [tmp_path / name for name in ("tests.pid", "eval.pid")]
+    proc = subprocess.Popen(["bash", str(runner)], cwd=tmp_path,
+                            env=small_env(PYTHON_BIN=str(tmp_path / "python"), FILES=files[0],
+                                          RUN_SKILL_TESTS_SHARD="1/1"))
+    try:
+        deadline = time.monotonic() + 30
+        while proc.poll() is None and time.monotonic() < deadline:
+            if all(path.exists() and path.read_text().strip() for path in pids):
+                break
+            time.sleep(.05)
+        assert all(path.exists() for path in pids)
+        proc.terminate()
+        assert proc.wait(timeout=15) == 1
+        for path in pids:
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(path.read_text()), 0)
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=15)
 
 
 def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path):
@@ -392,7 +547,7 @@ def test_skill_shard_without_env_runs_the_whole_list(tmp_path):
     runner, files, _ = skill_tree(tmp_path, 3, 1)
     result, lines = run_shard(tmp_path, runner, files, "")
     assert result.returncode == 0, result.stderr
-    assert lines[0] == "-m pytest skills/golem-powers/example/tests -q -n 4"
+    assert lines[0] == "-m pytest skills/golem-powers/example/tests -q -n 4 --durations=25 --durations-min=3"
 
 
 @pytest.mark.parametrize("bad", ["0/3", "4/3", "3/0", "1", "x/3", "1/3/1", "01/3"])

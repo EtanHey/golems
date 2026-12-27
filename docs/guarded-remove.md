@@ -390,6 +390,7 @@ and no other kind changes.
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
   `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.
+  An ignored `.build` that passes the [SwiftPM layout checks](#build-output-inside-buildnoindex) gets the same build database, index and compiler product rules, including a full scan of native token-named products matched to tracked Swift sources.
 - **A folder** with such a name is cleared when it is a package folder: a package slot (`node_modules/<pkg>`,
   `node_modules/@scope/<pkg>`) or a bun cache package holding a `package.json`; a package with its own
   `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a

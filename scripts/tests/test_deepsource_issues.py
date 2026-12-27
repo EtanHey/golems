@@ -90,7 +90,7 @@ def fake():
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     state.url = f"http://127.0.0.1:{server.server_address[1]}/graphql/"
     yield state
     server.shutdown()
@@ -427,7 +427,7 @@ def test_redirect_is_refused_and_never_reaches_the_other_host(fake):
             pass
 
     other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
-    threading.Thread(target=other.serve_forever, daemon=True).start()
+    threading.Thread(target=other.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     target = f"http://localhost:{other.server_address[1]}/elsewhere"
 
     class Redirect(BaseHTTPRequestHandler):
@@ -442,7 +442,7 @@ def test_redirect_is_refused_and_never_reaches_the_other_host(fake):
             pass
 
     redirect = ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
-    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    threading.Thread(target=redirect.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
     try:
         fake.url = f"http://127.0.0.1:{redirect.server_address[1]}/graphql/"
         r = run(fake, "EtanHey/app", "7")

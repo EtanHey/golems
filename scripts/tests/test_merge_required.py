@@ -10,6 +10,48 @@ WATCH = runpy.run_path(str(Path(os.environ.get('MERGE_RULE_ROOT', ROOT)) / 'scri
 NO_FILES = {'api_list': lambda *a, **kw: []}
 
 
+def load_preflight(case):
+    """Keep runpy isolation and reuse only the Node launcher within this test."""
+    import json
+    import select
+    import subprocess
+    from types import SimpleNamespace
+
+    def run(args, *, input, timeout, capture_output, text):
+        case.assertTrue(capture_output and text)
+        case.assertEqual(args[0], 'node')
+        case.assertIn(args[1], [str(ROOT / 'scripts/ci' / name)
+                                for name in ('ui-skills-check.mjs', 'defect-class.mjs')])
+        if not hasattr(case, 'launcher'):
+            fixture = Path(__file__).parent / 'fixtures/merge-required/checkers.mjs'
+            case.launcher = subprocess.Popen(
+                ['node', str(fixture)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                text=True, encoding='utf-8', env={'PATH': os.environ['PATH']})
+            case.addCleanup(stop, case.launcher)
+        child = case.launcher
+        print(json.dumps([args[1], args[2:], input]), file=child.stdin, flush=True)
+        if not select.select([child.stdout], [], [], timeout)[0]:
+            child.kill()
+            case.fail(f'checker timed out: {args}')
+        return subprocess.CompletedProcess(args, *json.loads(child.stdout.readline()))
+
+    def stop(child):
+        child.stdin.close()
+        try:
+            child.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            child.wait()
+            raise
+        finally:
+            child.stdout.close()
+        case.assertEqual(child.returncode, 0)
+
+    ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+    ns['preflight'].__globals__['subprocess'] = SimpleNamespace(run=run, TimeoutExpired=subprocess.TimeoutExpired)
+    return ns
+
+
 class RequiredCheckTests(unittest.TestCase):
     def verdict(self, rows):
         return WATCH['checks_verdict'](dict(requiredChecks=[('suite', None)], statusCheckRollup=rows))
@@ -50,7 +92,7 @@ class PreflightTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+        ns = load_preflight(self)
         preflight = ns['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
@@ -75,6 +117,17 @@ class PreflightTests(unittest.TestCase):
                 'read_checks': lambda *a: [dict(id=1, name='suite', status='completed', conclusion='success')]}), redirect_stdout(StringIO()):
             self.assertEqual(preflight('owner/repo', 1, head), 1)
 
+        with self.subTest(isolation='independent cases'):
+            import time
+            other = unittest.TestCase()
+            self.addCleanup(other.doCleanups)
+            with patch.dict(watch, {'case_marker': True}):
+                fresh = load_preflight(other)
+                self.assertNotIn('case_marker', fresh['preflight'].__globals__['watch'])
+                result = fresh['run_checker']({'files': []}, time.monotonic() + 30, '--needs-content')
+                self.assertEqual((result.returncode, result.stdout.strip()), (0, '[]'))
+                self.assertIsNot(self.launcher, other.launcher)
+
 
 # Distinct source identities deliberately use colliding names and unrelated IDs.
 def collision_cases():
@@ -98,7 +151,7 @@ class CollisionTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
         pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
@@ -118,7 +171,7 @@ class CollisionTests(unittest.TestCase):
         rows.append(dict(rows[0], id=3, conclusion='success'))
         data = dict(requiredChecks=[('suite', None)], statusCheckRollup=rows)
         self.assertEqual(WATCH['checks_verdict'](data), 'green')
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         head = 'a' * 40
         pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='CLEAN')
@@ -142,7 +195,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
         from io import StringIO
         from unittest.mock import patch
 
-        ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+        ns = load_preflight(self)
         head = 'a' * 40
         pr = dict(headRefOid=head, changedFiles=0, baseRefName='master', state='OPEN',
                   isDraft=False, mergeStateStatus='BEHIND')
@@ -484,7 +537,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
         """merge-preflight's receipt functions, with HOME pointing at this test's folder."""
         from unittest.mock import patch
         with patch.dict(os.environ, {'HOME': str(self.home)}):
-            ns = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))
+            ns = load_preflight(self)
             path = ns['receipt_path']('owner/repo', 1)
         return ns, path
 
@@ -549,7 +602,7 @@ class AdminReceiptTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         watch = preflight.__globals__['watch']
         head = 'a' * 40
         for state in ['BEHIND', 'BLOCKED', 'CLEAN', 'UNKNOWN']:
@@ -614,7 +667,7 @@ class AdminBypassTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         watch = preflight.__globals__['watch']
         pr = dict(headRefOid='a' * 40, changedFiles=0, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus=state)
@@ -708,7 +761,7 @@ class PolicyAndWorkflowTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         fake, _ = bypass_watch(preflight.__globals__['watch'], [before, after])
         out = StringIO()
         with patch.dict(preflight.__globals__['watch'], {**fake,
@@ -859,7 +912,7 @@ class UiSkillsGateTests(unittest.TestCase):
         from contextlib import redirect_stdout
         from io import StringIO
         from unittest.mock import patch
-        preflight = runpy.run_path(str(ROOT / 'scripts/merge-preflight'))['preflight']
+        preflight = load_preflight(self)['preflight']
         head = 'a' * 40
         pr = dict(headRefOid=head, baseRefOid='b' * 40, changedFiles=len(files) if changed is None else changed,
                   baseRefName='master', state='OPEN', isDraft=False, mergeStateStatus='CLEAN', body=body)

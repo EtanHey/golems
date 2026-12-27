@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+SECONDS=0
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
@@ -59,7 +60,7 @@ printf 'Running %d golem-powers Python skill test suite(s):\n' "${#PYTEST_SUITES
 printf '  %s\n' "${PYTEST_SUITES[@]}"
 
 # RUN_SKILL_TESTS_SHARD=K/N runs shard K of N (1-based), for CI jobs side by side.
-# Always collect the full list. PRs balance the remaining files by case count.
+# Always collect the full list. PRs balance files and evals by estimated time.
 if [[ -n "${SHARD}" ]]; then
   if [[ ! "$SHARD" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] ||
      (( BASH_REMATCH[1] > BASH_REMATCH[2] )); then
@@ -82,20 +83,24 @@ if [[ -n "${SHARD}" ]]; then
     exit 1
   fi
   SHARD_FILES=()
+  SHARD_EVALS=()
   if [[ "${GITHUB_ACTIONS:-}" == true && "${GITHUB_EVENT_NAME:-}" == pull_request ]]; then
-    selected="$(printf '%s\n' "$collected" | node scripts/ci/pr-pytest-shard.mjs "$shard_index" "$shard_count")"
+    selected="$(printf '%s\n' "$collected" | node scripts/ci/pr-pytest-shard.mjs "$shard_index" "$shard_count" \
+      ${EVAL_SUITES[@]+"${EVAL_SUITES[@]}"})"
     while IFS= read -r file; do
-      if [[ -n "$file" ]]; then SHARD_FILES+=("$file"); fi
+      case "$file" in
+        eval:*) SHARD_EVALS+=("${file#eval:}") ;;
+        ?*) SHARD_FILES+=("$file") ;;
+      esac
     done <<< "$selected"
   else
     for i in "${!ALL_FILES[@]}"; do
       if (( i % shard_count == shard_index )); then SHARD_FILES+=("${ALL_FILES[$i]}"); fi
     done
+    for i in "${!EVAL_SUITES[@]}"; do
+      if (( i % shard_count == shard_index )); then SHARD_EVALS+=("${EVAL_SUITES[$i]}"); fi
+    done
   fi
-  SHARD_EVALS=()
-  for i in "${!EVAL_SUITES[@]}"; do
-    if (( i % shard_count == shard_index )); then SHARD_EVALS+=("${EVAL_SUITES[$i]}"); fi
-  done
   if [[ "${#SHARD_FILES[@]}" -eq 0 && "${#SHARD_EVALS[@]}" -eq 0 ]]; then
     echo "shard $SHARD has no test files and no eval suites" >&2
     exit 2
@@ -103,13 +108,11 @@ if [[ -n "${SHARD}" ]]; then
   printf 'Shard %s: %d of %d test files, %d of %d eval suites\n' "$SHARD" \
     "${#SHARD_FILES[@]}" "${#ALL_FILES[@]}" "${#SHARD_EVALS[@]}" "${#EVAL_SUITES[@]}"
   printf '  %s\n' ${SHARD_FILES[@]+"${SHARD_FILES[@]}"}
-  if [[ "${#SHARD_FILES[@]}" -gt 0 ]]; then
-    "$PYTHON_BIN" -m pytest "${SHARD_FILES[@]}" -q -n 4
-  fi
-  EVAL_SUITES=(${SHARD_EVALS[@]+"${SHARD_EVALS[@]}"})
-else
-  "$PYTHON_BIN" -m pytest "${PYTEST_SUITES[@]}" -q -n 4
+  exec python3 scripts/ci/run-skill-shard.py "$PYTHON_BIN" "$SHARD" "$SECONDS" "${#SHARD_FILES[@]}" \
+    ${SHARD_FILES[@]+"${SHARD_FILES[@]}"} ${SHARD_EVALS[@]+"${SHARD_EVALS[@]}"}
 fi
+
+"$PYTHON_BIN" -m pytest "${PYTEST_SUITES[@]}" -q -n 4 --durations=25 --durations-min=3
 
 eval_failures=0
 for suite in ${EVAL_SUITES[@]+"${EVAL_SUITES[@]}"}; do
