@@ -286,52 +286,30 @@ def test_unrelated_later_marker_is_reported_without_signalling(tree, expires):
         if stranger is not None: stranger.wait(timeout=5)
 
 
-class _Reaped:
-    returncode = 130
-    def poll(self): return self.returncode
-
-
-@pytest.mark.parametrize('last', ['gone', 'live', 'unknown', 'reused'])
-def test_marker_after_leader_exit_needs_proof_of_exit(monkeypatch, last):
+def test_cleanup_notice_names_gone_marker_without_lineage(monkeypatch, capfd):
     m = load_module()
-    tree = m.SuiteTree(None, 'a' * 32, False)
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items()
+                                       if k in ('HOME', 'PATH') or k.startswith('GOLEMS_HEAVY_')})
+    cleanup = m.cleanup_tree
     pid = 2000000000
-    first = proc.ChildrenSnapshot()
-    first[pid] = (1, pid, (1, 0), os.geteuid(), os.getuid())
-    snapshots = iter([first, proc.ChildrenSnapshot()])
-    monkeypatch.setattr(proc, 'children_snapshot', lambda: next(snapshots))
-    monkeypatch.setattr(proc, 'owned', lambda *_: True)
-    monkeypatch.setattr(proc, 'same_process', lambda _: True)
-    def final_identity(p):
-        assert p == pid
-        if last == 'unknown': raise proc.ProcIdentityUnavailable('unreadable')
-        if last == 'gone': return None
-        return proc.ProcIdentity(p, 1, p, os.geteuid(), os.getuid(), (2 if last == 'reused' else 1, 0))
-    monkeypatch.setattr(proc, 'identity', final_identity)
-    monkeypatch.setattr(tree, 'strays', lambda markers: {})
-    monkeypatch.setattr(m, 'runtime_wait', lambda _: None)
-    ok, _ = m.cleanup_tree(tree, _Reaped(), 10)
-    assert tree.unattributed and not tree.signalled
-    assert ok == (last == 'gone')
-    assert tree.incomplete == (set() if ok else {f'unattributed marker process (not signalled):{pid}'})
-
-
-def test_failed_pin_then_exit_still_checks_the_session(monkeypatch):
-    m = load_module()
-    member = proc.ProcIdentity(2000000000, 1, 2, os.geteuid(), os.getuid(), (1, 0))
-    tree = m.SuiteTree(member, 'b' * 32, False)
-    def failed_pin(_): raise proc.ProcIdentityUnavailable('pin failed')
-    monkeypatch.setattr(proc, 'pinned_process', failed_pin)
-    monkeypatch.setattr(proc, 'identity', lambda _: member)
-    tree.send({member.pid: member}, signal.SIGINT)
-    assert tree.incomplete == {f'signal-unverified:{member.pid}'}
-    monkeypatch.setattr(proc, 'identity', lambda _: None)
-    monkeypatch.setattr(proc, 'children_snapshot', proc.ChildrenSnapshot)
-    monkeypatch.setattr(m, 'runtime_wait', lambda _: None)
-    checks = []
-    monkeypatch.setattr(tree, 'strays', lambda markers: checks.append(markers) or {})
-    ok, _ = m.cleanup_tree(tree, _Reaped(), 10)
-    assert ok and not tree.incomplete and checks == [False]
+    def with_marker(tree, child, *args):
+        assert cleanup(tree, child, *args) == (True, [])
+        # After the leader is reaped, only the first empty membership scan
+        # sees the marker. Its disappearance cannot establish lineage.
+        first = proc.ChildrenSnapshot()
+        first[pid] = (1, pid, (1, 0), os.geteuid(), os.getuid())
+        snapshots = iter([first, proc.ChildrenSnapshot()])
+        with monkeypatch.context() as patch:
+            patch.setattr(proc, 'children_snapshot', lambda: next(snapshots))
+            patch.setattr(proc, 'owned', lambda *_: True)
+            patch.setattr(proc, 'same_process', lambda _: True)
+            patch.setattr(proc, 'identity', lambda _: None)
+            patch.setattr(m, 'runtime_wait', lambda _: None)
+            return cleanup(tree, child, *args)
+    monkeypatch.setattr(m, 'cleanup_tree', with_marker)
+    assert m.main(['--', sys.executable, '-c', 'pass']) == 70
+    line, = (s for s in capfd.readouterr().err.splitlines() if 'CLEANUP FAILED;' in s)
+    assert line.endswith(f'incomplete=unattributed marker process (not signalled):{pid}')
 
 
 def test_cleanup_notice_limits_reasons(monkeypatch, capfd):

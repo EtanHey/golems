@@ -438,7 +438,6 @@ class SuiteTree:
         self.leader, self.suite_id, self.nested = leader, suite_id.encode(), nested
         self.known = {} if leader is None else {(leader.pid, leader.start): leader}
         self.incomplete, self.signalled, self.unattributed = set(), [], {}
-        self.exit_checks = {}
         self.identity_reasons = {}
         self.uid_filtered = set()
 
@@ -514,23 +513,8 @@ class SuiteTree:
                 if key in self.known or row.uid != os.geteuid(): continue
                 if proc.owned(pid, b"GOLEMS_HEAVY_SUITE_ID", self.suite_id) is True and proc.same_process(row):
                     self.unattributed[key] = {**vars(row), "status": "unattributed marker process (not signalled)"}
-                    self.require_exit(pid, "unattributed marker process (not signalled)")
+                    self.incomplete.add(f"unattributed marker process (not signalled):{pid}")
         return found
-
-    def require_exit(self, pid, reason):
-        failure = f"{reason}:{pid}"
-        self.incomplete.add(failure)
-        self.exit_checks[failure] = pid
-
-    def confirm_exits(self):
-        # Only marker sightings and failed signals can be resolved by exit.
-        # A gap in lineage can still hide a detached child after its parent dies.
-        for failure, pid in self.exit_checks.items():
-            try:
-                if proc.identity(pid) is None:
-                    self.incomplete.discard(failure)
-            except proc.ProcIdentityUnavailable:
-                pass
 
     def strays(self, markers=True):
         """Processes of the job that no scan ever linked to it; None when that cannot be told now."""
@@ -550,8 +534,8 @@ class SuiteTree:
             except (OSError, proc.ProcIdentityUnavailable):
                 try:
                     current = proc.identity(row.pid)
-                    if current is not None and current.start == row.start: self.require_exit(row.pid, "signal-unverified")
-                except proc.ProcIdentityUnavailable: self.require_exit(row.pid, "signal-unverified")
+                    if current is not None and current.start == row.start: self.incomplete.add(f"signal-unverified:{row.pid}")
+                except proc.ProcIdentityUnavailable: self.incomplete.add(f"signal-unverified:{row.pid}")
 
 
 def cleanup_tree(tree, child, grace, signum=None):
@@ -578,9 +562,8 @@ def cleanup_tree(tree, child, grace, signum=None):
             empty = empty + 1 if not rows and child.returncode is not None else 0
             if empty >= 2:
                 # The scan looked for the marker. A child that left the group unseen, without one, still has the session.
-                strays = {} if tree.incomplete.difference(tree.exit_checks) else tree.strays(markers=False)
+                strays = {} if tree.incomplete else tree.strays(markers=False)
                 if strays is None or strays: runtime_wait(.02); continue
-                tree.confirm_exits()
                 if group_error:
                     # A delivered TERM can leave only an unreaped zombie (Darwin EPERM).
                     # After reaping, signal zero only observes existence; never kill a reused group.
