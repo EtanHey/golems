@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -35,9 +36,7 @@ def assert_move_blocked(result):
 
 
 def hook(command, cwd, home):
-    env = {k: v for k, v in os.environ.items()
-           if k not in {'GIT_GUARDIAN_LIB', 'AUTONOMOUS', 'CLAUDE_WORKER'} and not k.startswith('GIT_')}
-    env['HOME'] = str(home)
+    env = {'PATH': os.environ['PATH'], 'HOME': str(home)}
     result = subprocess.run([sys.executable, str(SKILL / 'hooks/pre_tool_use.py')], cwd=cwd,
                             env=env, text=True, capture_output=True,
                             input=json.dumps({'tool_name': 'Bash', 'cwd': str(cwd),
@@ -47,7 +46,7 @@ def hook(command, cwd, home):
 
 
 def git(cwd, *args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env = {'PATH': os.environ['PATH']}
     env.update(GIT_AUTHOR_NAME='t', GIT_AUTHOR_EMAIL='t@example.invalid',
                GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.invalid',
                GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
@@ -136,19 +135,45 @@ def test_loop_wrapper(wrapper, tmp_path):
 
 # ── 2. moving the checked-out branch ────────────────────────────────────────
 
-@pytest.fixture
-def repo(tmp_path):
-    home = tmp_path / 'owner'
-    root = home / 'Gits' / 'scratch'
-    root.mkdir(parents=True)
+@pytest.fixture(scope='module')
+def repo_seed(tmp_path_factory):
+    root = tmp_path_factory.mktemp('history')
     git(root, 'init', '-q', '-b', 'main')
     for message in ('one', 'two'):
         (root / 'f').write_text(message)
         git(root, 'add', 'f')
         git(root, 'commit', '-q', '-m', message)
     git(root, 'branch', 'other', 'HEAD~1')
+    return root
+
+
+def make_repo(tmp_path, repo_seed):
+    home = tmp_path / 'owner'
+    root = home / 'Gits' / 'scratch'
+    shutil.copytree(repo_seed, root)
+    # Git records absolute paths in both directions when linking a worktree.
     git(root, 'worktree', 'add', '-q', str(home / 'Gits' / 'scratch-wt'), '-b', 'feat')
     return home, root
+
+
+@pytest.fixture
+def repo(tmp_path, repo_seed):
+    return make_repo(tmp_path, repo_seed)
+
+
+def test_repo_copies_keep_local_changes_private(tmp_path, repo_seed):
+    _, first = make_repo(tmp_path / 'first', repo_seed)
+    git(first, 'branch', 'local-only')
+    git(first, 'config', 'test.marker', 'first')
+    git(first, 'worktree', 'add', '-q', '--detach', str(first.parent / 'extra'))
+
+    home, second = make_repo(tmp_path / 'second', repo_seed)
+    assert git(second, 'branch', '--list', 'local-only') == ''
+    assert 'test.marker=' not in git(second, 'config', '--local', '--list')
+    paths = [line for line in git(second, 'worktree', 'list', '--porcelain').splitlines()
+             if line.startswith('worktree ')]
+    assert paths == [f'worktree {second.resolve()}', f'worktree {(second.parent / "scratch-wt").resolve()}']
+    assert_move_blocked(hook('git update-ref refs/heads/feat HEAD~1', second, home))
 
 
 CHECKED_OUT_MOVES = [
