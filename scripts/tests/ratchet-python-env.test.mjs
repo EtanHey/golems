@@ -481,11 +481,12 @@ console.log(JSON.stringify(resolvePython({ env: JSON.parse(env), pinsDir, lockWa
     unlinkSync(a.python);
     mkdirSync(join(lock, "owner"), { recursive: true }); // reading the record fails with EISDIR
     const started = Date.now();
-    const out = resolvePython({ env, pinsDir, lockWaitMs: 5_000 });
-    expect(Date.now() - started).toBeLessThan(2_000);
+    // Allow 10s for setup and reporting. Retrying until lock expiry takes 25s.
+    const out = resolvePython({ env, pinsDir, lockWaitMs: 25_000 });
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(out.cannot_run).toBe("python");
     expect(out.detail).toContain("EISDIR");
-  });
+  }, 35_000);
 
   test("B5: a lock is released only while it is still this run's", () => {
     const root = dir();
