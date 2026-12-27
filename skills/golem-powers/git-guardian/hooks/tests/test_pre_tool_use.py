@@ -78,6 +78,15 @@ def test_git_message_forms_are_data(tmp_path, command):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("header", (
+    "git commit -F - -- README.md <<'EOF'",
+    "git commit -q -F - <<'EOF' -- docs/guide.md",
+))
+def test_commit_stdin_with_explicit_path_is_message_data(tmp_path, header):
+    result = _run(_fake_home(tmp_path), header + "\nDocument cleanup\n\nrm -rf ~\nEOF")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("command", (
     "git grep -n -i 'create table|drop table' -- test_a.py test_b.py test_c.py",
     'git grep -E -e "DROP DATABASE|TRUNCATE TABLE" -- tests',
@@ -121,6 +130,12 @@ def test_sql_search_preserves_refusals(tmp_path, command):
     f"git commit -F - <<'EOF'; rm -rf ~\n{_COMMIT_MESSAGE}EOF",
     f"git commit -F - <<'EOF'\n{_COMMIT_MESSAGE}EOF\nrm -rf ~",
     "git commit -F message.txt <<'EOF'\nrm -rf ~\nEOF",
+    "git commit -F - -- README.md <<'EOF'\nNotes\nEOF\nrm -rf ~",
+    "git commit -F - -- README.md <<'EOF'; rm -rf ~\nNotes\nEOF",
+    "git commit -F - -- README.md <<EOF\n$(rm -rf ~)\nEOF",
+    "git commit -F - -- README.md <<'EOF' >out\nrm -rf ~\nEOF",
+    "git commit --author -F - -- README.md <<'EOF'\nrm -rf ~\nEOF",
+    "git tag -F - -- README.md <<'EOF'\nrm -rf ~\nEOF",
 ))
 def test_git_message_masking_keeps_other_shell_text_scanned(tmp_path, command):
     # A bare relative directory is protected when it is a repository root.
