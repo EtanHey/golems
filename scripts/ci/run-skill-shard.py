@@ -36,10 +36,10 @@ def main(python, shard, collection_seconds, count, *paths):
     with tempfile.TemporaryFile() as output:
         try:
             if files:
-                # Heavy files come first on PRs. Keep their cases available
-                # to other workers instead of queuing hundreds on one worker.
+                # Idle workers can take queued cases from a busy worker
+                # while its current case continues running.
                 tests = subprocess.Popen(
-                    [python, "-m", "pytest", *files, "-q", "-n", "4", "--maxschedchunk=8",
+                    [python, "-m", "pytest", *files, "-q", "-n", "4", "--dist=worksteal",
                      "--durations=25", "--durations-min=3"], start_new_session=True)
             while tests or pending or suite:
                 if stopped:

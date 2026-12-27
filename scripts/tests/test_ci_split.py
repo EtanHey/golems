@@ -305,13 +305,52 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
         assert result.returncode == 0, result.stderr
         pytest_calls = [l for l in lines if l.startswith("-m pytest")]
         assert len(pytest_calls) == 1 and pytest_calls[0].endswith(
-            " -q -n 4 --maxschedchunk=8 --durations=25 --durations-min=3")
+            " -q -n 4 --dist=worksteal --durations=25 --durations-min=3")
         assert pytest_calls[0].split()[2:-6] == files[index - 1::3]
         assert [l for l in lines if not l.startswith("-m pytest")] == evals[index - 1::3]
         seen_files.extend(pytest_calls[0].split()[2:-6])
         seen_evals.extend(l for l in lines if not l.startswith("-m pytest"))
     assert sorted(seen_files) == files and len(seen_files) == len(set(seen_files))
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
+
+
+def test_skill_shard_steals_queued_cases(tmp_path):
+    # Hold case zero until the first idle worker shuts down. With 128 items
+    # both schedulers initially queue cases 0..7 together (load sends eight,
+    # worksteal sends 32). Only worksteal can move cases 2..7 afterwards.
+    (tmp_path / "conftest.py").write_text("""
+import fcntl
+
+def pytest_xdist_setupnodes(config, specs):
+    global gate
+    gate = open("gate", "w")
+    fcntl.flock(gate, fcntl.LOCK_EX)
+
+def pytest_testnodedown(node, error):
+    gate.close()
+""")
+    (tmp_path / "test_queue.py").write_text("""
+import fcntl
+from pathlib import Path
+import pytest
+
+@pytest.mark.parametrize("case", range(128))
+def test_queue(case, worker_id):
+    if case == 0:
+        with open("gate") as gate:
+            fcntl.flock(gate, fcntl.LOCK_SH)
+    Path(f"case-{case}").write_text(worker_id)
+""")
+    result = subprocess.run(
+        [sys.executable, str(RUNNER.with_name("run-skill-shard.py")), sys.executable,
+         "1/1", "0", "1", "test_queue.py"],
+        cwd=tmp_path, env=small_env(HOME=str(tmp_path)), capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    workers = [(tmp_path / f"case-{i}").read_text() for i in range(128)]
+    print("First eight cases:", workers[:8])
+    assert len(set(workers)) == 4
+    assert workers[1] == workers[0]
+    assert workers[0] not in workers[2:8], workers[:8]
 
 
 def pr_tree(tmp_path, count, n_evals=0):
@@ -435,7 +474,7 @@ def test_monitor_evals_collect_distinct_cases():
     ("m1-window-gate/tests/test_display_power.py", (57.57, 49.19)),
     ("human-confirm-gate/tests/test_false_positives.py", (38.32, 36.44)),
 ])
-def test_skill_seconds_cover_slowest_call(path, samples):
+def test_skill_seconds_cover_measured_mean_over_four_workers(path, samples):
     # Each sample is one call on one of the four workers in a CI run.
     weights = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())["files"]
     assert weights[f"skills/golem-powers/{path}"] >= round(sum(samples) / len(samples) / 4)
@@ -983,7 +1022,7 @@ def test_only_pr_shards_leave_eight_files_to_the_script_jobs(tmp_path, pr):
         assert result.returncode == 0, result.stderr
         expected = files[index::3] if pr == "false" else lines[0].split()[2:-6]
         seen.extend(expected)
-        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --maxschedchunk=8 --durations=25 --durations-min=3"
+        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --dist=worksteal --durations=25 --durations-min=3"
         if pr == "false":
             assert lines[1:] == evals[index::3]
         seen_evals.extend(lines[1:])
