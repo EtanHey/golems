@@ -28,15 +28,17 @@ def lead_message(name, ti):
 REMOTE = {'ssh', 'scp', 'rsync', 'sftp', 'mosh'}
 
 
-def read_file(path, private=False):
+def read_with_info(path):
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     with os.fdopen(fd) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise ValueError('not a regular file')
-        if private and (info.st_uid != os.getuid() or info.st_mode & 0o077):
-            raise ValueError('config must be owner-only')
-        return stream.read()
+        return stream.read(), info
+
+
+def read_file(path):
+    return read_with_info(path)[0]
 
 
 def strings(value):
@@ -49,11 +51,12 @@ def configuration():
         return None, None
     raw, config, error = '', {}, None
     try:
-        raw = read_file(path)
+        raw, info = read_with_info(path)
         config = json.loads(raw)
         if not isinstance(config, dict):
             config = {}
-        read_file(path, private=True)
+        if info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError('config must be owner-only')
         if (config.get('schema') != 1 or not isinstance(config.get('registry'), str)
                 or not os.path.isabs(config['registry']) or any(
                     not isinstance(config.get(k), list) or strings(config[k]) != config[k]
@@ -149,6 +152,8 @@ def power_action(base, args, depth, stdin):
             return bool(re.search(
                 r"""Application\(\s*(['"])(?:System Events|Finder)\1\s*\)\s*\.\s*(?:sleep|restart|shutDown)\s*\(""",
                 script))
+        if re.fullmatch(r'\s*return[ \t]+"(?:[^"\\]|\\.)*"\s*', script, re.I):
+            return False
         for body in re.findall(r'(?i)do shell script\s+"([^"]+)"', script):
             if bash_matches(body, depth=depth + 1):
                 return True

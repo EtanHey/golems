@@ -24,9 +24,14 @@ function_pending_re = re.compile(
 )
 
 def structural_source_with_status(source):
+    structural, quote, _, _ = _scan_structure(source)
+    return structural, quote is None
+
+
+def _scan_structure(source, quote=None, comment=False):
+    """Return the mask and state needed to continue on the next source line."""
     structural = list(source)
-    quote = None
-    comment = False
+    unfinished = ""
     i = 0
     while i < len(source):
         char = source[i]
@@ -40,6 +45,8 @@ def structural_source_with_status(source):
             continue
         if quote not in {"'", "ansi-c"} and source.startswith("$(", i):
             found = _dollar_substitution(source, i)
+            if found is None:
+                unfinished = source[i:]
             end = found[1] if found is not None else len(source)
             for nested_index in range(i, end):
                 if source[nested_index] not in "\r\n":
@@ -48,6 +55,8 @@ def structural_source_with_status(source):
             continue
         if quote not in {"'", "ansi-c"} and char == "`":
             found = _backtick_substitution(source, i)
+            if found is None:
+                unfinished = source[i:]
             end = found[1] if found is not None else len(source)
             for nested_index in range(i, end):
                 if source[nested_index] not in "\r\n":
@@ -95,7 +104,7 @@ def structural_source_with_status(source):
             else:
                 structural[i] = "_"
         i += 1
-    return "".join(structural), quote is None
+    return "".join(structural), quote, comment, unfinished
 
 
 def structural_source(source):
