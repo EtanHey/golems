@@ -44,24 +44,101 @@ expect_args() {
     expect_args -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture 'keep this'
 }
 
-compare_launch() {
-    capture_launch "$PROMPT_BASE" "$home/before" "$@"
-    capture_launch "$modules" "$home/actual" "$@"
-    cmp "$home/before" "$home/actual"
+use_persona() {
+    printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
+    printf '%s\n' 'Example context' > "$home/.claude/agents/active.md"
+    persona='Adopt the following launcher agent context for this session. Treat it as the active agent protocol for this non-Claude CLI.
+
+<agent_context>
+Example context
+</agent_context>
+
+## BrainLayer-first ambiguity gate
+
+For ambiguous proper nouns, named people, private voices, repo-local entities, projects, and artifacts:
+1. Search or use BrainLayer/user/project context before public web or popularity inference.
+2. If the task depends on a named person, voice, or private entity and BrainLayer is unavailable, stop with BLOCKED_BRAINLAYER_UNAVAILABLE instead of guessing.
+3. If the prompt names a person only by first name in a private voice/person task, resolve them from BrainLayer context and existing voice artifacts unless verified context says otherwise.
+
+User prompt:
+'
 }
 
 @test "worker resume persona and prompted print keep their full argument lists" {
-    [ -n "${PROMPT_BASE:-}" ] || skip "requires base dispatch modules"
-    compare_launch
-    compare_launch -- --verbose
-    compare_launch --worker 'worker task'
-    compare_launch resume --last
-    compare_launch -c 'continue task'
-    compare_launch -p 'print task'
-    printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
-    printf '%s\n' 'Example context' > "$home/.claude/agents/active.md"
-    compare_launch 'persona task'
-    compare_launch -p 'persona print task'
+    local common=(-c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture)
+    capture_launch "$modules" "$home/actual"
+    expect_args "${common[@]}"
+    capture_launch "$modules" "$home/actual" -- --verbose
+    expect_args "${common[@]}" --verbose
+    capture_launch "$modules" "$home/actual" --worker 'worker task'
+    expect_args "${common[@]}" 'worker task'
+    capture_launch "$modules" "$home/actual" resume --last
+    expect_args resume --last "${common[@]}"
+    capture_launch "$modules" "$home/actual" -c 'continue task'
+    expect_args resume --last "${common[@]}" 'continue task'
+    capture_launch "$modules" "$home/actual" -p 'print task'
+    expect_args exec "${common[@]}" 'print task'
+    use_persona
+    capture_launch "$modules" "$home/actual" 'persona task'
+    expect_args "${common[@]}" "${persona}persona task"
+    capture_launch "$modules" "$home/actual" -p 'persona print task'
+    expect_args exec "${common[@]}" "${persona}persona print task"
+}
+
+check_print() {
+    local expected="$1"
+    shift
+    capture_launch "$modules" "$home/actual" "$@"
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture "${persona:-}$expected"
+}
+
+@test "print before skip without a persona" {
+    check_print task -p -s 'task'
+}
+
+@test "print before skip with a persona" {
+    use_persona
+    check_print task -p -s 'task'
+}
+
+@test "print after the task without a persona" {
+    check_print task 'task' -p
+}
+
+@test "print after the task with a persona" {
+    use_persona
+    check_print task 'task' -p
+}
+
+@test "print before model without a persona" {
+    check_print task -p -m fixture 'task'
+}
+
+@test "print before model with a persona" {
+    use_persona
+    check_print task -p -m fixture 'task'
+}
+
+@test "print directly before the task without a persona" {
+    check_print task -p 'task'
+}
+
+@test "print directly before the task with a persona" {
+    use_persona
+    check_print task -p 'task'
+}
+
+@test "print with two words without a persona" {
+    check_print 'a b' -p 'a' 'b'
+}
+
+@test "print with two words with a persona" {
+    use_persona
+    check_print 'a b' -p 'a' 'b'
+}
+
+@test "worker print before skip keeps the task" {
+    check_print task --worker -p -s task
 }
 
 @test "print without a prompt selects exec and leaves stdin as the task" {
@@ -76,6 +153,8 @@ compare_launch() {
     printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
     printf '%s\n' 'Example context' > "$home/.claude/agents/active.md"
     printf '%s\n' 'piped task' > "$home/input"
+    capture_launch "$modules" "$home/actual" -p < "$home/input"
+    expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
     capture_launch "$modules" "$home/actual" --print < "$home/input"
     expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
 }
