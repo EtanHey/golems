@@ -225,7 +225,7 @@ and disclose unknown identity before using a run in a model comparison.
   - Daybreak Blue's return to `codex.security` is not on this list. It needs Etan's ruling against the list before the swap (open question, 2026-10-18).
 - Effort is per `/large-plan` phase; declare effort + why and pass it explicitly at dispatch. Codex effort caps: § Codex seats, rule D.
 - **The Claude builder and the Claude reviewer are two roles (owner ruling, 27 Dec 2026).** `claude.build` builds, designs and writes text: pass `effort:"medium"` and no `fastMode`. `claude.judgment` reviews Codex-built work, decides deletions and test edits, and holds the council seat and the red-team taste review: pass the phase's effort and `fastMode:false`. Its model changes only after one paired review test. Lead seats keep their pin.
-  - Pin the full model id (`--field model`) wherever a tool takes one, such as `delegate_task`. A short name is not a pin: an in-process sub-agent started with the `claude.judgment` alias runs on its parent's own version of that model family ([Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents)), and the Agent tool's `model` takes only short names. So dispatch a builder, or a review or decision that must run on `claude.judgment`, as a `delegate_task` child. `claude.build` has no alias, so `--field alias` fails for it.
+  - Pin the full model id (`--field model`) wherever a tool takes one, such as `delegate_task`. A short name is not a pin: an in-process sub-agent started with the `claude.judgment` alias runs on its parent's own version when the parent is itself in that model family ([Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents)), and the Agent tool's `model` takes only short names. So dispatch a builder, or a review or decision that must run on `claude.judgment`, as a `delegate_task` child. `claude.build` has no alias, so `--field alias` fails for it.
 - Claude concurrency (lead/worker caps): fleet canon #5 owns the numbers. Until Mon 4 Jan 2027 02:00 Jerusalem time a dated override lifts its Claude Opus worker caps (§ Lead Topology #5).
 - Usage is managed by default-pinning and dispatch-counting, not by usage-blocking buckets.
 
@@ -318,7 +318,7 @@ Gather selection below is superseded by § Gathering (2026-11-27 21:09): Terra l
 No easy work or verifier goes to Antigravity (owner ruling 2026-12-01, § Antigravity (Neon/Gemini)).
 This section covers one-shot read-only verifiers and the packaged agents below whose own tools
 (BrainLayer MCP, cmux MCP, deploy steps) a `delegate_task` child may not carry. In those cases every
-`claude.judgment` or `claude.build` seat (leads and workers) delegates parity tasks to
+`claude.judgment` seat (leads and workers) and every `claude.build` worker delegates parity tasks to
 `claude.subagent.cheap`; pass its resolved alias as the Agent tool's `model`:
 `node scripts/model-roles.mjs claude.subagent.cheap --field alias`.
 
