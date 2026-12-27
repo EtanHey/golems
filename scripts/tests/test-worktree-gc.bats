@@ -913,7 +913,7 @@ STUB
 }
 
 # $1 and $2: process lists before and after lsof looks; $3: the ones lsof shows.
-# $4, if given: all three from the second look on.
+# $4, if given: all three from the second look on. $5: one at work in the worktree.
 plan_with_process_lists() {
   repo="$(make_fixture_repo process-lists)"
   worktree="$(add_branch_worktree "$repo" process-lists-branch)"
@@ -923,6 +923,7 @@ plan_with_process_lists() {
   echo "$2" > "$lists/after"
   echo "$3" > "$lists/seen"
   echo "${4:-}" > "$lists/later"
+  printf '%s\n%s\n' "${5:-none}" "$worktree" > "$lists/inside"
   cat > "$lists/ps" <<'SHIM'
 #!/bin/sh
 cd "${0%/*}" || exit 1
@@ -939,7 +940,11 @@ SHIM
 cd "${0%/*}" || exit 1
 list=before
 case "$*" in *"-d cwd"*) : > looked; list=seen ;; esac # not the look for open files
-while read -r pid; do printf 'p%s\nfcwd\nn/outside\n' "$pid"; done < "$list"
+{ read -r worker; read -r tree; } < inside
+while read -r pid; do
+  if [ "$pid" = "$worker" ]; then dir=$tree; else dir=/outside; fi
+  printf 'p%s\nfcwd\nn%s\n' "$pid" "$dir"
+done < "$list"
 SHIM
   chmod +x "$lists/ps" "$lists/lsof"
   run env PATH="$lists:$PATH" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
@@ -973,6 +978,11 @@ SHIM
 @test "M3: a look that misses one steady process is taken again" {
   plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)"
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
+}
+
+@test "M3: a missed process at work in the worktree is found by the next look" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10
+  [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }
 
 @test "M3: a look disturbed by processes coming and going is taken again" {
