@@ -148,6 +148,60 @@ finally:
         p.send_signal(signal.SIGTERM)
         p.communicate(timeout=15)
 PY
+  if [ "$status" -ne 0 ]; then printf '%s\n' "$output" >&2; fi
   [ "$status" -eq 0 ]
   [ -f "$HOME/Gits/a/.worktrees/candidate-a-worktree/fixture.txt" ]
+}
+
+# Signal the real wrapper from inside the target group. After KILL, stand in
+# for the kernel snapshot so a member stays live until the next inspection.
+late_member() {
+  mkdir -p "$TEST_ROOT/bin"
+  cat > "$TEST_ROOT/member" <<'SH'
+#!/bin/bash
+exec python3 -c 'import os, signal
+with open(os.environ["HOME"] + "/group", "w") as f: print(os.getpgrp(), file=f)
+os.kill(int(os.environ["NIGHTLY_PID"]), signal.SIGTERM)
+signal.pause()'
+SH
+  cat > "$TEST_ROOT/bin/ps" <<'PY'
+#!/usr/bin/env python3
+import fcntl, os, pathlib
+home = pathlib.Path.home()
+group = (home / "group").read_text().strip()
+seen = home / "seen"
+state = "S"
+if os.environ["MODE"] == "nightly":
+    with open(os.environ["GOLEMS_WORKTREE_GC_LOCK"], "a") as lock:
+        try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError: pass
+        else: raise AssertionError("nightly unlocked with a live member")
+    if seen.exists(): state = "Z+"
+with seen.open("a") as log: print(state, file=log)
+print(group, state)
+print(1, "S")
+PY
+  chmod +x "$TEST_ROOT/member" "$TEST_ROOT/bin/ps"
+  make_nightly_pin "$TEST_ROOT/member"
+  run env -i HOME="$HOME" PATH="$TEST_ROOT/bin:$PATH" MODE="$1" \
+    GOLEMS_WORKTREE_GC_LOCK="$GOLEMS_WORKTREE_GC_LOCK" WORKTREE_GC_MARKETPLACE_LSOF="$TEST_ROOT/member" \
+    bash -c 'export NIGHTLY_PID=$$; exec "$1" "${@:2}"' _ "$NIGHTLY_PIN/scripts/worktree-gc-nightly.sh" "${@:2}"
+  printf '%s\n' "$output"
+  [ "$status" -eq 143 ]
+}
+
+@test "nightly holds its lock through a late member and stops at a zombie" {
+  late_member nightly
+  [ "$(cat "$HOME/seen")" = $'S\nZ+' ]
+}
+
+@test "marketplace reports a live member at the shutdown deadline" {
+  for n in 1 2 3 4; do
+    dir="$HOME/.codex/.tmp/marketplaces/marketplace-backup-$n"
+    mkdir -p "$dir"
+    touch -t 200001010000 "$dir"
+  done
+  late_member marketplace --marketplace-only
+  grep -q '^S$' "$HOME/seen"
+  [ "$(grep -c 'marketplace-backups: .*after KILL' "$HOME"/.local/state/golems/worktree-gc/*.log)" -eq 1 ]
 }
