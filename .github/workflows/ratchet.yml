@@ -2,7 +2,7 @@ name: ratchet
 
 # The golems ratchet table (standards/ratchet.md). The `ratchet` job has no path filter:
 # a required check that is path-filtered never reports on PRs outside its paths and hangs them.
-# It runs the `ci` rows of scripts/ratchet/rows.json on this PR and on its base, posts ONE sticky
+# It runs the `ci` rows of scripts/ratchet/rows.json on this PR and the base's numeric rows, posts ONE sticky
 # table comment, and fails on a FAIL/MISSING row or an unruled loosening. The rows' commands run
 # here; the stalker completion contract moved in from stalker-completion.yml and now runs on
 # every PR.
@@ -18,6 +18,12 @@ on:
 
 permissions:
   contents: read
+
+env:
+  # On a PR, ratchet-base measures these head rows and ratchet-head measures every other one (so a
+  # new row needs no edit here). The producer and the join both read this list. An ID that rows.json
+  # no longer has stops both jobs.
+  RATCHET_BASE_JOB_ROWS: mac-display-power,git-guardian-secret-write-targets,worktree-close-scope-and-owner,whole-command-binding,positional-forwarding,xargs-identity,opaque-execution,dynamic-command-word,secret-write-in-repo
 
 concurrency:
   # A single scheduled state writer, independent of push/PR cancellation on the same SHA.
@@ -167,7 +173,12 @@ jobs:
           RATCHET_PR_BASE: ${{ github.event.pull_request.base.sha }}
           RATCHET_PR_HEAD: ${{ github.event.pull_request.head.sha }}
           RATCHET_LEASE_PR: ${{ github.event.pull_request.number }}
-        run: node scripts/ratchet/run-rows.mjs --rows scripts/ratchet/rows.json --runner ci --exclude live-tier-freshness,ruleset-strict --head "$HEAD_SHA" --out "$RUNNER_TEMP/results.json"
+        run: |
+          set -euo pipefail
+          exclude=live-tier-freshness,ruleset-strict
+          # Only a PR has the second machine. Every other event measures all fixed rows here.
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then exclude+=",$RATCHET_BASE_JOB_ROWS"; fi
+          node scripts/ratchet/run-rows.mjs --rows scripts/ratchet/rows.json --runner ci --exclude "$exclude" --head "$HEAD_SHA" --out "$RUNNER_TEMP/results.json"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: upload
@@ -182,11 +193,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read
-      issues: read
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
       no_rows: ${{ steps.measure.outputs.no_rows }}
+      second: ${{ steps.upload-second.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -214,12 +224,6 @@ jobs:
           PYTHON_PATH: ${{ steps.python.outputs.python-path }}
         run: echo "PYTHON_BIN=$PYTHON_PATH" >> "$GITHUB_ENV"
 
-      - name: Ensure FFmpeg for QA video ratchets
-        run: |
-          if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
-            sudo bash scripts/ci/apt-install.sh ffmpeg
-          fi
-
       - name: Ensure tools for the worktree-close ratchet
         run: |
           missing=()
@@ -232,17 +236,13 @@ jobs:
 
       - run: bun install --frozen-lockfile --ignore-scripts
 
-      # The baseline is the base commit's own rows, run in its own tree. A base without a row file
+      # The baseline is the base commit's own numeric rows, run in its own tree. A pass/fail row's
+      # base value never decides a verdict, so it is not measured. A base without a row file
       # (the PR that adds it) has no baseline; table.mjs sees that at --base-ref and says "bootstrap".
       - name: Measure the base
         id: measure
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          GH_TOKEN: ${{ github.token }}
-          # PR scope decides guarded-path applicability; --head/--cwd still measure BASE.
-          RATCHET_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          RATCHET_PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          RATCHET_LEASE_PR: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
           entry=$(git ls-tree "$BASE_SHA" -- scripts/ratchet/rows.json)
@@ -251,11 +251,10 @@ jobs:
             echo "base has no scripts/ratchet/rows.json: no baseline"
             exit 0
           fi
-          git show "$BASE_SHA:scripts/ratchet/rows.json" > "$RUNNER_TEMP/base-rows.json"
+          git show "$BASE_SHA:scripts/ratchet/rows.json" |
+            jq '.rows |= map(select(.direction != "pass"))' > "$RUNNER_TEMP/base-rows.json"
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE_SHA"
           (cd "$RUNNER_TEMP/base" && bun install --frozen-lockfile --ignore-scripts)
-          # The base may predate this helper. Compile only the tree measured below.
-          (cd "$RUNNER_TEMP/base" && "$PYTHON_BIN" -I "$GITHUB_WORKSPACE/scripts/ci/compile-guard-hooks.py")
           node "$RUNNER_TEMP/base/scripts/ratchet/run-rows.mjs" --rows "$RUNNER_TEMP/base-rows.json" --runner ci \
             --head "$BASE_SHA" --cwd "$RUNNER_TEMP/base" --out "$RUNNER_TEMP/baseline.json"
 
@@ -265,6 +264,29 @@ jobs:
         with:
           name: ratchet-base-${{ github.run_attempt }}
           path: ${{ runner.temp }}/baseline.json
+          if-no-files-found: error
+
+      # From here on this machine runs the PR's own rows. The base's numbers are already uploaded.
+      - name: Remove the base tree
+        if: steps.measure.outputs.no_rows != 'true'
+        run: git worktree remove --force "$RUNNER_TEMP/base"
+
+      - name: Compile guard hooks
+        run: '"$PYTHON_BIN" -I scripts/ci/compile-guard-hooks.py'
+
+      - name: Measure the rest of this head
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          RATCHET_PR_BASE: ${{ github.event.pull_request.base.sha }}
+          RATCHET_PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          RATCHET_LEASE_PR: ${{ github.event.pull_request.number }}
+        run: node scripts/ratchet/run-rows.mjs --rows scripts/ratchet/rows.json --runner ci --only "$RATCHET_BASE_JOB_ROWS" --head "$HEAD_SHA" --out "$RUNNER_TEMP/second.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload-second
+        with:
+          name: ratchet-second-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/second.json
           if-no-files-found: error
 
   ratchet:
@@ -287,13 +309,14 @@ jobs:
           BASE_RESULT: ${{ needs.ratchet-base.result }}
           HEAD_ID: ${{ needs.ratchet-head.outputs.artifact }}
           BASE_ID: ${{ needs.ratchet-base.outputs.artifact }}
+          SECOND_ID: ${{ needs.ratchet-base.outputs.second }}
           NO_ROWS: ${{ needs.ratchet-base.outputs.no_rows }}
         run: |
           set -eo pipefail
           echo "head=$HEAD_RESULT base=$BASE_RESULT"
           [[ "$HEAD_RESULT" == success && "$HEAD_ID" =~ ^[0-9]+$ ]] || exit 1
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            [[ "$BASE_RESULT" == success ]] || exit 1
+            [[ "$BASE_RESULT" == success && "$SECOND_ID" =~ ^[0-9]+$ ]] || exit 1
             if [[ "$NO_ROWS" == true ]]; then
               [[ -z "$BASE_ID" ]] || exit 1
             else
@@ -321,6 +344,12 @@ jobs:
         with:
           artifact-ids: ${{ needs.ratchet-base.outputs.artifact }}
           path: ${{ runner.temp }}/base
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          artifact-ids: ${{ needs.ratchet-base.outputs.second }}
+          path: ${{ runner.temp }}/second
 
       - name: Measure live rows
         env:
@@ -354,12 +383,15 @@ jobs:
         run: |
           set -euo pipefail
           printf '%s' "${PR_BODY:-}" > "$RUNNER_TEMP/pr-body.md"
+          title="Ratchet table (CI rows)"
           args=(--rows scripts/ratchet/rows.json --results "$RUNNER_TEMP/results.json" --head "$HEAD_SHA"
-                --runner ci --event "$GITHUB_EVENT_NAME" --marker golems-ratchet-ci --title "Ratchet table (CI rows)"
+                --runner ci --event "$GITHUB_EVENT_NAME" --marker golems-ratchet-ci
                 --pr-body-file "$RUNNER_TEMP/pr-body.md" --out "$RUNNER_TEMP/table.md")
           if [[ "$GITHUB_EVENT_NAME" == pull_request && "$NO_ROWS" != true ]]; then
+            title="Ratchet table (CI rows; baseline measures numbers only)"
             args+=(--baseline "$RUNNER_TEMP/base/baseline.json")
           fi
+          args+=(--title "$title")
           # table.mjs reads the base row file itself (git show) and bootstraps only if the base lacks it.
           args+=(--base-ref "$BASE_SHA")
           [ -n "${PR_NUMBER:-}" ] && [ "$SAME_REPO" = "true" ] && args+=(--repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --author "github-actions[bot]")
