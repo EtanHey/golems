@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Schedule-only alert policy. The raw table and all merge-gating events keep their verdict.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, appendFileSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { CANNOT_RUN, baseRowsAt, evaluate, parseRows } from './table.mjs';
 import { guardedPrefixes, manifestsAt } from './guarded-set.mjs';
@@ -103,4 +103,4 @@ export function main(argv, env = process.env) {
   }
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));
