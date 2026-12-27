@@ -117,7 +117,7 @@ def test_runner_uses_four_workers_and_keeps_evals_serial(tmp_path):
                             env={**os.environ, "PYTHON_BIN": str(fake),
                                  "CALLS": str(calls), "PROBE": "env-preserved"})
     assert calls.read_text().splitlines() == [
-        "-m pytest skills/golem-powers/example/tests -q -n 4",
+        "-m pytest skills/golem-powers/example/tests -q -n 4 --durations=25 --durations-min=3",
         "skills/golem-powers/example/evals/run_suite.py",
     ]
     assert "env-preserved" in result.stdout

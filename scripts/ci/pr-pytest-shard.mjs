@@ -86,10 +86,15 @@ for (const line of read(0).split("\n")) {
   const file = line.match(/^([^:]+\.py)::/)?.[1];
   if (file && !covered.has(file)) counts.set(file, (counts.get(file) ?? 0) + 1);
 }
-const [index, total] = process.argv.slice(2).map(Number);
+const [index, total] = process.argv.slice(2, 4).map(Number);
+const { files, perCase } = JSON.parse(read("scripts/ci/skill-test-seconds.json"));
+// Discovery owns membership. Stale timing rows cannot add files to a shard.
+const units = [...counts].map(([file, count]) => [file, files[file] ?? count * perCase]);
+const evals = new Set(process.argv.slice(4));
+for (const suite of evals) units.push([suite, files[suite] ?? perCase]);
 const loads = Array(total).fill(0);
-for (const [file, count] of [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
+for (const [file, seconds] of units.sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))) {
   const shard = loads.indexOf(Math.min(...loads));
-  loads[shard] += count;
-  if (shard === index) console.log(file);
+  loads[shard] += seconds;
+  if (shard === index) console.log(evals.has(file) ? "eval:" + file : file);
 }
