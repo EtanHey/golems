@@ -75,10 +75,14 @@ _golem_launch_gemini() {
   $_flag_continue && agy_args=("--continue" "${agy_args[@]}")
 
   local agy_exit=0
-  if $_flag_headless && [[ -n "$_flag_headless_prompt" ]]; then
-    local exec_prompt="$_flag_headless_prompt"
-    [[ -n "$agent_prompt" ]] && exec_prompt=$(_golem_build_agent_prompt "$agent_context_file" "$_flag_headless_prompt")
-    "${_golem_agent_prefix[@]}" "$agy_bin" "${agy_args[@]}" --print "$exec_prompt"
+  if $_flag_headless; then
+    local exec_prompt="$_flag_print_task"
+    # Raw options and their values are already in agy_args.
+    [[ "$has_raw_option" == true ]] && exec_prompt="$_flag_headless_prompt"
+    if [[ -n "$exec_prompt" && -n "$agent_context_file" ]]; then
+      exec_prompt=$(_golem_build_agent_prompt "$agent_context_file" "$exec_prompt")
+    fi
+    "${_golem_agent_prefix[@]}" "$agy_bin" "${agy_args[@]}" --print ${exec_prompt:+"$exec_prompt"}
     agy_exit=$?
   elif $_flag_continue; then
     if [[ -n "$positional_prompt" ]]; then

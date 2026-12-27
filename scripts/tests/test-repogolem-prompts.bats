@@ -149,6 +149,177 @@ check_print() {
     expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
 }
 
+capture_claude() {
+    env -i HOME="$home" PATH="$PATH" RALPH_REGISTRY_FILE="$home/registry.json" \
+        zsh -f -c '
+            for part in flags environment context mcp-deny claude; do
+                source "$1/$part.zsh" || exit 1
+            done
+            shift
+            _golem_setup_title() { :; }
+            _golem_reset_title() { :; }
+            _golem_setup_env() { :; }
+            _golem_staging_dir() { return 1; }
+            claude() {
+                printf "%s\0" "$@" > "$HOME/actual"
+                if [[ -n "$inherit_mcp_config" ]]; then
+                    printf "%s\n" "$inherit_mcp_config" > "$HOME/config-path"
+                    cat "$inherit_mcp_config" > "$HOME/config-copy"
+                fi
+                if [[ -f "$HOME/input" ]]; then cat > "$HOME/received"; fi
+            }
+            _golem_launch_claude sample "$HOME/project" -E medium -m fixture "$@"
+        ' _ "$modules" "$@"
+}
+
+@test "claude print joins two words in order" {
+    capture_claude -p a b
+    expect_args --print 'a b' --effort medium --model fixture
+}
+
+@test "claude print between words keeps their order" {
+    capture_claude a --print b
+    expect_args --print 'a b' --effort medium --model fixture
+}
+
+@test "claude print across skip keeps both words" {
+    capture_claude -p -s a b
+    expect_args --print 'a b' --dangerously-skip-permissions --effort medium --model fixture
+}
+
+@test "claude print keeps the task before raw and registry options" {
+    printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
+    capture_claude --resume x -p 'a b' --output-format json
+    expect_args --print 'a b' --effort medium --model fixture --resume x --output-format json --agent active
+}
+
+@test "claude print keeps the task before inherited MCP config" {
+    mkdir -p "$home/shared"
+    printf '%s\n' '{"projects":{"sample":{"mcpInheritFrom":"shared"},"shared":{"path":"~/shared"}}}' > "$home/registry.json"
+    printf '%s\n' '{"mcpServers":{"sample":{"command":"sample-server"}}}' > "$home/shared/.mcp.json"
+    capture_claude -p 'a b'
+    cmp "$home/shared/.mcp.json" "$home/config-copy"
+    expect_args --print 'a b' --effort medium --model fixture --mcp-config "$(cat "$home/config-path")"
+}
+
+@test "claude print keeps the task before raw allowed tools" {
+    capture_claude -p 'a b' --allowedTools Read Grep
+    expect_args --print 'a b' --effort medium --model fixture --allowedTools Read Grep
+}
+
+@test "claude print leaves piped stdin intact without a prompt argument" {
+    printf '%s\n' 'piped task' > "$home/input"
+    printf '%s\n' 'piped task' | capture_claude -p
+    expect_args --print --effort medium --model fixture
+    cmp "$home/input" "$home/received"
+}
+
+@test "claude interactive keeps two separate words" {
+    capture_claude a b
+    expect_args --effort medium --model fixture a b
+}
+
+capture_agy() {
+    mkdir -p "$home/.gemini/antigravity-cli/agents"
+    : > "$home/.gemini/antigravity-cli/agents/shell-worker.md"
+    env -i HOME="$home" PATH="$PATH" RALPH_REGISTRY_FILE="$home/registry.json" \
+        zsh -f -c '
+            for part in flags environment context agy gemini; do
+                source "$1/$part.zsh" || exit 1
+            done
+            shift
+            _golem_setup_title() { :; }
+            _golem_reset_title() { :; }
+            _golem_setup_env() { :; }
+            _golem_sync_agy_workspace() { :; }
+            agy() {
+                printf "%s\0" "$@" > "$HOME/actual"
+                if [[ "$argv[-1]" == --print ]]; then cat > "$HOME/received"; fi
+            }
+            _golem_launch_gemini sample "$HOME/project" -m fixture "$@"
+        ' _ "$modules" "$@"
+}
+
+@test "agy print joins words in their original order" {
+    capture_agy -p a b
+    expect_args --model fixture --print 'a b'
+    capture_agy a --print 'b  c' '*'
+    expect_args --model fixture --print 'a b  c *'
+}
+
+@test "agy print keeps a task across flags" {
+    capture_agy -p -s task
+    expect_args --dangerously-skip-permissions --model fixture --print task
+    capture_agy task -p
+    expect_args --model fixture --print task
+    capture_agy -p -m other task
+    expect_args --model other --print task
+}
+
+@test "agy persona wraps the complete print task once" {
+    use_persona
+    capture_agy -p a b
+    expect_args --model fixture --print "${persona}a b"
+    capture_agy -p -s task
+    expect_args --dangerously-skip-permissions --model fixture --print "${persona}task"
+    capture_agy task -p
+    expect_args --model fixture --print "${persona}task"
+    capture_agy -p -m other task
+    expect_args --model other --print "${persona}task"
+}
+
+@test "agy worker print keeps the whole task without a persona" {
+    use_persona
+    capture_agy --worker -p a b
+    expect_args --agent shell-worker --model fixture --print 'a b'
+    capture_agy --worker -p -s task
+    expect_args --dangerously-skip-permissions --agent shell-worker --model fixture --print task
+    capture_agy --worker task -p
+    expect_args --agent shell-worker --model fixture --print task
+}
+
+@test "agy print without text passes stdin through with no prompt argument" {
+    printf '%s\n' 'piped task' > "$home/input"
+    capture_agy -p < "$home/input"
+    expect_args --model fixture --print
+    cmp "$home/input" "$home/received"
+    use_persona
+    printf '%s\n' 'another task' > "$home/input"
+    capture_agy --print < "$home/input"
+    expect_args --model fixture --print
+    cmp "$home/input" "$home/received"
+    printf '%s\n' 'worker task' > "$home/input"
+    capture_agy --worker -p < "$home/input"
+    expect_args --agent shell-worker --model fixture --print
+    cmp "$home/input" "$home/received"
+}
+
+@test "agy keeps existing interactive and direct print arguments" {
+    capture_agy
+    expect_args --model fixture
+    capture_agy --verbose
+    expect_args --model fixture --verbose
+    capture_agy a b
+    expect_args --model fixture --prompt-interactive 'a b'
+    capture_agy -c task
+    expect_args --continue --model fixture --prompt-interactive task
+    capture_agy -p 'a b'
+    expect_args --model fixture --print 'a b'
+    capture_agy --verbose -p task
+    expect_args --model fixture --verbose --print task
+    use_persona
+    capture_agy --worker task
+    expect_args --agent shell-worker --model fixture --prompt-interactive task
+    capture_agy --worker -p task
+    expect_args --agent shell-worker --model fixture --print task
+    capture_agy task
+    expect_args --model fixture --prompt-interactive "${persona}task"
+    capture_agy -p task
+    expect_args --model fixture --print "${persona}task"
+    capture_agy -c -p task
+    expect_args --continue --model fixture --print "${persona}task"
+}
+
 @test "print from stdin omits the persona argument" {
     printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
     printf '%s\n' 'Example context' > "$home/.claude/agents/active.md"
