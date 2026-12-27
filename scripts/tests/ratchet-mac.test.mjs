@@ -32,6 +32,9 @@ test("ratchet commands run through symbolic links", () => {
     });
     expect([name, result.status]).toEqual([name, code]);
     expect(result.stderr).toContain(diagnostic);
+    // local-run.sh imports table.mjs from an inline script whose first argument is a commit, not a file.
+    const imported = spawnSync("node", ["--input-type=module", "-e", `await import("${join(here, name + ".mjs")}")`, "a".repeat(40)], { cwd, encoding: "utf8", env: { PATH: process.env.PATH } });
+    expect([name, imported.status, imported.stderr]).toEqual([name, 0, ""]);
   }
 }, 30000);
 
