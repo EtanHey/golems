@@ -16,7 +16,7 @@ alive = owner_exit.alive
 eventually = owner_exit.eventually
 
 
-class StateHygiene(owner_exit.OwnerExit):
+class StateHygiene(owner_exit.MonitorCase):
     def command(self, mode, name='@fixture', script=MONITOR):
         args = ['/bin/bash', str(script), mode]
         if mode == 'start':

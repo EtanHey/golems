@@ -10,9 +10,11 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 
 import pytest
@@ -383,6 +385,15 @@ def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
         assert result.returncode == 0, result.stderr
         loads.append(sum(collected.count(f) for f in calls[0].split()[2:-5]))
     assert loads == [4, 4]
+
+
+def test_monitor_evals_collect_distinct_cases():
+    folder = ROOT / "skills/golem-powers/collab-monitor/evals"
+    names = unittest.defaultTestLoader.getTestCaseNames
+    owners = names(runpy.run_path(str(folder / "owner-exit.py"))["OwnerExit"])
+    hygiene = names(runpy.run_path(str(folder / "state-hygiene.py"))["StateHygiene"])
+    assert owners and hygiene
+    assert set(owners).isdisjoint(hygiene)
 
 
 def test_skill_seconds_inventory():

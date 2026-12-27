@@ -27,13 +27,14 @@ def eventually(predicate, seconds=4):
     return False
 
 
-class OwnerExit(unittest.TestCase):
+class MonitorCase(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir=PARENT)
         self.root = Path(self.temp.name)
         self.file = self.root / 'collab.md'
         self.file.touch()
-        self.env = dict(os.environ, MONITOR_STATE_DIR=str(self.root / 'state'), POLL_SECONDS='60')
+        self.env = dict(PATH=os.environ['PATH'], HOME=str(self.root),
+                        MONITOR_STATE_DIR=str(self.root / 'state'), POLL_SECONDS='60')
         self.procs = []
         self.pids = []
         self.logs = []
@@ -82,6 +83,15 @@ class OwnerExit(unittest.TestCase):
         self.assertTrue(eventually(lambda: not alive(pid)), f'monitor {pid} survived owner loss')
         self.assertTrue(eventually(lambda: all(not alive(child) for child in children)), 'child tail/sleep survived')
 
+    def start(self):
+        proc = self.spawn(self.cmd('start', '--owner-pid', str(os.getpid())))
+        self.assertEqual(proc.wait(timeout=5), 0)
+        pid = self.ready_run()
+        self.assertTrue(alive(pid))
+        return pid
+
+
+class OwnerExit(MonitorCase):
     def test_run_explicit_owner_loss_during_long_sleep(self):
         owner = self.spawn(['sleep', '60'])
         proc = self.spawn(self.cmd('run', '--owner-pid', str(owner.pid)))
@@ -119,13 +129,6 @@ class OwnerExit(unittest.TestCase):
         owner.terminate()
         owner.wait()
         self.assert_exit(pid)
-
-    def start(self):
-        proc = self.spawn(self.cmd('start', '--owner-pid', str(os.getpid())))
-        self.assertEqual(proc.wait(timeout=5), 0)
-        pid = self.ready_run()
-        self.assertTrue(alive(pid))
-        return pid
 
     def test_follow_owner_loss_reaps_tailer(self):
         producer = self.start()
