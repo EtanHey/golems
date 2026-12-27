@@ -10,6 +10,7 @@ CEILING="${MERGED_WORKTREE_CEILING:-25}"
 GITS="${RATCHET_GITS_ROOT:-$HOME/Gits}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "$HERE/../../lib/worktree-git-env.sh"
+source "$HERE/../../lib/worktree-gc-t3.sh"
 GC="$HERE/../../worktree-gc.sh"
 IDLE="${WORKTREE_GC_IDLE_HOURS:-6}"
 
@@ -39,7 +40,7 @@ trap 'for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" || true; done; rm -rf "
 
 collect_plan() {
   local repo="$1" index="$2" rc=0 plan
-  plan="$("$GC" --prune-plan --idle-hours "$IDLE" --repo "$repo")" || rc=$?
+  plan="$(WORKTREE_GC_DISK_RUN="$scratch/run" "$GC" --prune-plan --verdicts-only --idle-hours "$IDLE" --repo "$repo")" || rc=$?
   if [[ "$rc" -ne 0 && "$rc" -ne 3 ]]; then
     echo "cannot produce prune plan for $repo (exit $rc): $plan" >&2
     return "$rc"
@@ -76,6 +77,9 @@ for repo in "$GITS"/*; do
   printf '%s %s\n' "$count" "$index" >> "$scratch/order"
   index=$((index + 1))
 done
+if (( index )); then
+  plan_snapshot "$HERE/../../lib" "$scratch/run" 1 > "$scratch/probes.log" 2>&1
+fi
 # Put the largest plans together instead of serializing them across batches.
 sort -nr "$scratch/order" > "$scratch/sorted"
 # A token is returned even on a failed plan, so the producer cannot deadlock.

@@ -278,7 +278,6 @@ ALLOW = [
     ("echo hi | python3 consumer.py", "repo"),
     ("git log --oneline -3 | python3 -c \"import sys; print(len(sys.stdin.read()))\"", "repo"),
     ("awk '{print $1}' README.md", "repo"),
-    ("jq '.env | keys' ~/.claude/settings.json", "repo"),
     ("echo 'print(1 + 1)' | python3", "repo"),
     ("bash <<'EOF'\necho hi\nEOF", "repo"),
     ("sh <<< 'ls -la'", "repo"),

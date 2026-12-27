@@ -86,8 +86,7 @@ def snapshot_database(destination):
     os.replace(stage, destination)
 
 
-def t3_threads(path):
-    db = os.environ.get("WORKTREE_GC_T3_SNAPSHOT") or os.environ.get("WORKTREE_GC_T3_DB", os.path.expanduser("~/.t3/userdata/statev2.sqlite"))
+def thread_rows(db):
     active = "('running','starting','queued','waiting','preparing')"
     query = f"""
       WITH bound AS (SELECT thread_id,payload_json,deleted_at FROM orchestration_v2_projection_threads
@@ -104,7 +103,6 @@ def t3_threads(path):
     result = subprocess.run(["sqlite3", "file:" + quote(os.path.abspath(db), safe="/") + "?mode=ro",
                              ".timeout 3000", query], check=True, capture_output=True, text=True, timeout=10)
     rows = [json.loads(row) for row in result.stdout.splitlines()]
-    bound = []
     for row in rows:
         candidate = row['payload']['worktreePath']
         if not isinstance(candidate, str) or not candidate or not os.path.isabs(candidate) or '\0' in candidate:
@@ -115,9 +113,27 @@ def t3_threads(path):
         except (OSError, ValueError):
             print('worktree-path-invalid: skipped row ' + str(row['id']), file=sys.stderr)
             continue
-        if real == os.path.realpath(path):
-            bound.append(row)
-    return bound
+        yield real, row
+
+
+def index_threads(db):
+    # The disk row reads the same immutable projection for every worktree.
+    # Resolve bindings once, retaining every matching thread, including aliases.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE plan_threads(path TEXT, row_json TEXT)")
+        conn.executemany("INSERT INTO plan_threads VALUES (?,?)",
+                         ((path, json.dumps(row)) for path, row in thread_rows(db)))
+        conn.execute("CREATE INDEX plan_paths ON plan_threads(path)")
+
+
+def t3_threads(path):
+    db = os.environ.get("WORKTREE_GC_T3_SNAPSHOT") or os.environ.get("WORKTREE_GC_T3_DB", os.path.expanduser("~/.t3/userdata/statev2.sqlite"))
+    real = os.path.realpath(path)
+    if os.environ.get("WORKTREE_GC_PLAN_INDEX") == "1":
+        with closing(sqlite3.connect("file:" + quote(os.path.abspath(db), safe="/") + "?mode=ro", uri=True)) as conn:
+            return [json.loads(row) for row, in conn.execute(
+                "SELECT row_json FROM plan_threads WHERE path=?", (real,))]
+    return [row for candidate, row in thread_rows(db) if candidate == real]
 
 
 def t3_roots():
@@ -259,6 +275,8 @@ if __name__ == "__main__":
             sys.exit(code)
         elif command == "snapshot":
             snapshot_database(args[0])
+        elif command == "plan-index":
+            index_threads(args[0])
         elif command == "symlinks":
             Path(args[0]).write_text(json.dumps(list(symlink_targets())))
         elif command == "roots":

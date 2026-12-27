@@ -485,18 +485,41 @@ def defect_class_gate(repo, pr, before, deadline, cache):
     return ok
 
 
+# Keep this in sync with the local planner's imports, including conditional ones.
+# The import test observes module loading only. List call-time imports here too.
+CODEX_MANIFEST = 'scripts/hooks/manifest.json'
+CODEX_PLANNER = 'scripts/hooks/codex-hooks-install.mjs'
+CODEX_MODULES = (
+    CODEX_PLANNER,
+    'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs',
+    'scripts/hooks/firecrawl-services.mjs',
+    'scripts/hooks/fleet-jobs.mjs',
+    'scripts/hooks/machine-host.mjs',
+    'launchd/named-program.mjs',
+    'scripts/ci/boundary-clones.mjs',
+)
+LOCAL_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_PLANNER = (LOCAL_ROOT / CODEX_PLANNER).as_uri()
+
 CODEX_PLAN = r'''
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [source, home, python] = process.argv.slice(1);
-const manifest = JSON.parse(readFileSync(path.join(source, 'scripts/hooks/manifest.json'), 'utf8'));
-const { planCodexHooks } = await import(pathToFileURL(path.join(source, 'scripts/hooks/codex-hooks-install.mjs')));
-const hosts = manifest.codex_hosts ?? {};
+const [planner, home, python] = process.argv.slice(1);
+const manifest = JSON.parse(readFileSync(0, 'utf8'));
+if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw Error('invalid manifest');
+const planCodexHooks = planner ? (await import(planner)).planCodexHooks : null;
+const hosts = manifest.codex_hosts === undefined ? {} : manifest.codex_hosts;
 if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) throw Error('invalid codex_hosts');
-const result = {};
+const result = Object.create(null);
 for (const host of Object.keys(hosts).sort()) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(host)) throw Error('invalid Codex host');
+  if (!/^[a-zA-Z0-9_-]+$/.test(host) || !Array.isArray(hosts[host])) throw Error('invalid Codex host');
+  if (!planner) {
+    // Review the new policy manually, but the manifest still has to describe hooks.
+    if (hosts[host].some(entry => !entry || typeof entry.gate !== 'string' ||
+        typeof entry.matcher !== 'string' || typeof entry.source !== 'string' ||
+        !Number.isInteger(entry.timeout))) throw Error('invalid Codex entry');
+    continue;
+  }
   const plan = planCodexHooks({ manifest, host, live: '/planned-live', python,
     codexHome: path.join(home, host), refused: [] });
   if (!plan || typeof plan.next !== 'string') throw Error('missing Codex plan');
@@ -516,24 +539,41 @@ def revision_archive(repo, ref, deadline):
     return proc.stdout
 
 
-def planned_codex_definitions(archive, directory, deadline):
-    """Run the revision's own planner, with no installed config or inherited secrets."""
-    source, home = directory / 'source', directory / 'home'
-    source.mkdir(parents=True)
-    home.mkdir()
+def codex_inputs(archive):
+    """Read only the manifest and planner bytes. Nothing is unpacked to disk."""
+    files = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as snapshot:
         for member in snapshot:
-            # GitHub's tarball has one root component. Never extract links/devices.
             relative = Path(*Path(member.name).parts[1:])
             if relative.is_absolute() or '..' in relative.parts:
                 raise ValueError('unsafe revision archive path')
-            if member.isfile() and relative.parts:
-                target = source / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(snapshot.extractfile(member).read())
+            name = str(relative)
+            if name == CODEX_MANIFEST or name in CODEX_MODULES:
+                if not member.isfile() or name in files:
+                    raise ValueError(f'invalid archive entry for {name}')
+                files[name] = snapshot.extractfile(member).read()
+    if CODEX_MANIFEST not in files:
+        raise ValueError(f'missing {CODEX_MANIFEST}')
+    return files
+
+
+def planned_codex_definitions(files, home, deadline, changed):
+    """Use only the installed planner. A changed planner needs manual comparison."""
+    home.mkdir()
+    env = {'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'}
+    manifest = files[CODEX_MANIFEST].decode('utf8')
+    # The installed planner may reject a new policy. Still reject malformed
+    # modules without evaluating either revision, even with the owner present.
+    for name in changed:
+        if name not in files:
+            continue  # Added or removed modules have only one side to check.
+        check = subprocess.run(['node', '--input-type=module', '--check'], input=files[name],
+                               env=env, capture_output=True, timeout=max(.001, deadline - time.monotonic()))
+        if check.returncode:
+            raise ValueError(f'invalid module syntax in {name}')
     proc = subprocess.run(['node', '--input-type=module', '-e', CODEX_PLAN,
-                           str(source), str(home), sys.executable], capture_output=True, text=True,
-                          env={'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
+                           '' if changed else LOCAL_PLANNER, str(home), sys.executable], input=manifest,
+                          capture_output=True, text=True, env=env,
                           timeout=max(.001, deadline - time.monotonic()))
     if proc.returncode:
         raise ValueError('revision planner failed')
@@ -552,23 +592,43 @@ def codex_hooks_gate(repo, before, owner_present, deadline):
         scratch = Path.cwd() / 'docs.local' / 'codex-hook-preflight'
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as temporary:
-            plans = {}
-            for side, field in (('base', 'baseRefOid'), ('head', 'headRefOid')):
-                try:
-                    archive = revision_archive(repo, before.get(field), deadline)
-                    plans[side] = planned_codex_definitions(archive, Path(temporary) / side, deadline)
-                except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
-                        subprocess.TimeoutExpired) as error:
-                    print(f'NOT READY: OWNER-STEP cannot compute {side} Codex hook definitions ({error})')
-                    return False
+            inputs, plans = {}, {}
+            try:
+                for side, field in (('base', 'baseRefOid'), ('head', 'headRefOid')):
+                    inputs[side] = codex_inputs(revision_archive(repo, before.get(field), deadline))
+                if CODEX_PLANNER not in inputs['base'] and CODEX_PLANNER not in inputs['head']:
+                    side = 'base'
+                    raise ValueError(f'missing {CODEX_PLANNER}')
+                modules = [name for name in CODEX_MODULES if inputs['base'].get(name) != inputs['head'].get(name)]
+                reason = 'Codex planner changed'
+                if not modules:
+                    reason = 'Installed Codex planner differs from base'
+                    side = 'installed'
+                    for name in CODEX_MODULES:
+                        local = LOCAL_ROOT / name
+                        installed = local.read_bytes() if local.is_file() else None
+                        if installed != inputs['base'].get(name):
+                            modules.append(name)
+                for side, files in inputs.items():
+                    plans[side] = planned_codex_definitions(files, Path(temporary) / side, deadline, modules)
+            except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
+                    subprocess.TimeoutExpired) as error:
+                print(f'NOT READY: OWNER-STEP cannot compute {side} Codex hook definitions ({error})')
+                return False
+        prefix = 'OWNER-STEP acknowledged' if owner_present else 'NOT READY: OWNER-STEP'
+        if modules:
+            step = '' if owner_present else ' Rerun with --codex-hooks-owner-present when the owner is there.'
+            print(f'{prefix}: {reason} ({", ".join(modules)}). '
+                  'The owner must review whether codex hook definitions change on either Mac '
+                  f'and approve them with /hooks in plain codex on each Mac after install.{step}')
+            return owner_present
         changed = sorted(host for host in plans['base'].keys() | plans['head'].keys()
                          if plans['base'].get(host) != plans['head'].get(host))
         if not changed:
             return True
-        prefix = 'OWNER-STEP acknowledged' if owner_present else 'NOT READY: OWNER-STEP'
         print(f'{prefix}: codex hook definitions change on {", ".join(changed)}; '
-              'Etan approves them with /hooks in plain codex on each Mac after install, '
-              'so merge only when he is there')
+              'the owner approves them with /hooks in plain codex on each Mac after install, '
+              'so merge only when the owner is there')
         return owner_present
     except OSError:
         print('NOT READY: OWNER-STEP cannot create isolated Codex planning directory')

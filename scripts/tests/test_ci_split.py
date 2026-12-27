@@ -224,6 +224,7 @@ def test_cli_refusal_messages():
 
 FAKE_PYTHON = r"""#!/bin/sh
 printf '%s\n' "${RUN_SKILL_TESTS_SHARD-unset}" >> "$CALLS.env"
+printf '%s\n' "${RUN_SKILL_TESTS_PR-unset}" >> "$CALLS.env"
 case " $* " in
   *" --collect-only "*)
     for f in $FILES; do printf '%s::test_a\n%s::test_b[x::y]\n' "$f" "$f"; done
@@ -287,8 +288,8 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
 
 
-def pr_tree(tmp_path, count):
-    runner, files, _ = skill_tree(tmp_path, count, 0)
+def pr_tree(tmp_path, count, n_evals=0):
+    runner, files, _ = skill_tree(tmp_path, count, n_evals)
     for relative in ("scripts/ci/python-suites-1.json", "scripts/ci/python-suites-2.json",
                      "scripts/ci/pr-pytest-shard.mjs", "scripts/lib/vendor/actions-yaml.generated.mjs",
                      "scripts/ratchet/python/.python-version", WORKFLOW.relative_to(ROOT)):
@@ -374,7 +375,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     owned = sorted({arg for commands in rows
                     for command in commands if command.startswith("python -m pytest ")
                     for arg in command.split() if arg.endswith(".py")})
-    assert len(owned) == 64
+    assert len(owned) == 70
     assert "scripts/tests/test_guarded_remove_model_graph.py" in owned
     result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
                               GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
@@ -542,10 +543,11 @@ exec sleep 45
             proc.wait(timeout=15)
 
 
-def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path):
+@pytest.mark.parametrize("settings", [{}, {"RUN_SKILL_TESTS_PR": "true"}])
+def test_shard_setting_never_reaches_pytest_or_eval_children(tmp_path, settings):
     runner, files, _ = skill_tree(tmp_path, 4, 2)
     for shard in ("1/2", "2/2", ""):
-        result, lines = run_shard(tmp_path, runner, files, shard)
+        result, lines = run_shard(tmp_path, runner, files, shard, **settings)
         assert result.returncode == 0, result.stderr
         seen = (tmp_path / f"calls-{shard.replace('/', '-')}.env").read_text().splitlines()
         assert seen and set(seen) == {"unset"}, (shard, seen)
@@ -669,7 +671,7 @@ def test_python_lane_private_directories_can_overlap():
 
 def test_python_lane_deadlines_run_in_pairs():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
-    assert quiet == {"guard-refusal-ledgers", "codex-policy-hook",
+    assert quiet == {"heavy-records", "guard-refusal-ledgers", "codex-policy-hook",
                      "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
                      "heavy-suite-timeout", "heavy-survivors", "merge-gate", "merge-gate-history", "scheduled-task-gates"}
 
@@ -823,7 +825,8 @@ def test_skill_shards_in_the_matrix_are_complete():
     assert job["strategy"]["fail-fast"] is False
     step = next(s for s in job["steps"] if s.get("run") == "scripts/ci/run-skill-tests.sh")
     assert step["if"] == "matrix.part == 'skills'"
-    assert step["env"] == {"RUN_SKILL_TESTS_SHARD": "${{ matrix.shard }}"}
+    assert step["env"] == {"RUN_SKILL_TESTS_SHARD": "${{ matrix.shard }}",
+                           "RUN_SKILL_TESTS_PR": "${{ github.event_name == 'pull_request' }}"}
 
 
 def test_every_step_of_a_part_job_runs_in_some_part():
@@ -873,7 +876,7 @@ def command_inventory(document):
                 if condition is not None and not match:
                     prefix = f"[if {condition}] "
                 prefix += "".join(f"{name}={render(value)} " for name, value in sorted((step.get("env") or {}).items())
-                                 if name == "RUN_SKILL_TESTS_SHARD")
+                                 if name in ("RUN_SKILL_TESTS_SHARD", "RUN_SKILL_TESTS_PR"))
                 text = render(step.get("run") or "").replace("\\\n", " ")
                 for line in text.splitlines():
                     line = " ".join(line.split())
@@ -931,6 +934,36 @@ def file_overlaps(inventory):
     collected = sorted(path for path in counts
                        if re.fullmatch(r"scripts/tests/(test_[^/]*|[^/]*_test)\.py", path))
     return {"run_by_more_than_one_command": repeated, "named_and_collected_by_run_skill_tests": collected}
+
+
+@pytest.mark.parametrize("pr", ["true", "false"])
+def test_only_pr_shards_leave_eight_files_to_the_script_jobs(tmp_path, pr):
+    dedicated = json.loads(INVENTORY.read_text())["pr_script_only"]
+    assert len(set(dedicated)) == len(dedicated) == 8
+    commands = [" ".join(u["command"]) for part in (1, 2) for u in python_units(part)]
+    for path in dedicated:
+        assert commands.count(f"python -m pytest {path} -q") == 1, path
+
+    runner, files, _ = pr_tree(tmp_path, 6, 5)
+    evals = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.glob("skills/*/*/evals/run_suite.py"))
+    files += sorted(str(p.relative_to(ROOT)) for p in (ROOT / "scripts/tests").glob("test_*.py"))
+    assert set(dedicated) <= set(files)
+    owned = {p for command in commands if command.startswith("python -m pytest ")
+             for p in command.split() if p.endswith(".py")}
+    assert set(dedicated) <= owned
+    seen, seen_evals = [], []
+    for index in range(3):
+        result, lines = run_shard(tmp_path, runner, files, f"{index + 1}/3", RUN_SKILL_TESTS_PR=pr,
+                                  GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
+        assert result.returncode == 0, result.stderr
+        expected = files[index::3] if pr == "false" else lines[0].split()[2:-5]
+        seen.extend(expected)
+        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --durations=25 --durations-min=3"
+        if pr == "false":
+            assert lines[1:] == evals[index::3]
+        seen_evals.extend(lines[1:])
+    assert sorted(seen_evals) == evals
+    assert sorted(seen) == sorted(set(files) - (owned if pr == "true" else set()))
 
 
 def test_command_inventory_matches_the_written_down_list():

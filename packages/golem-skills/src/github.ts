@@ -101,8 +101,16 @@ export async function getSkillFiles(skill: string): Promise<GithubFile[]> {
   return collectFiles(`${BASE}/${SKILLS_PATH}/${encodeURIComponent(skill)}`);
 }
 
-export async function downloadFile(url: string): Promise<string> {
+async function fetchFile(url: string): Promise<Response> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to download file: ${res.status}`);
-  return res.text();
+  return res;
+}
+
+export async function downloadFile(url: string): Promise<string> {
+  return (await fetchFile(url)).text();
+}
+
+export async function downloadBytes(url: string): Promise<Uint8Array> {
+  return new Uint8Array(await (await fetchFile(url)).arrayBuffer());
 }

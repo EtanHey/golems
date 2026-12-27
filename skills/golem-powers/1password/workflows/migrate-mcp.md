@@ -194,10 +194,10 @@ op item list --vault "Private" | grep "^_global/"
 
 Run:
 ```bash
-op inject -i <(echo 'TEST=op://Private/_global/figma/PERSONAL_ACCESS_TOKEN/password') | head -1
+op read 'op://Private/_global/figma/PERSONAL_ACCESS_TOKEN/password' >/dev/null 2>&1
 ```
 
-Verify: Shows actual token value.
+Check the exit status. Zero means the reference resolved.
 
 ### Step 3: Test MCP startup
 

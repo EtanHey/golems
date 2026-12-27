@@ -5,7 +5,7 @@
 // hook-loaded dirs outside the old hand-written list: a merge there skipped the live receipt and freshness stayed
 // green on a stale hook. Never add a second hand-written list.
 import { execFileSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { hookDriftPaths } from '../hooks/hook-paths.mjs';
 
@@ -44,7 +44,7 @@ export function firstGuardedChange(base, head, cwd = process.cwd()) {
   return changed.find(path => prefixes.some(prefix => path.startsWith(prefix))) ?? null;
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const args = process.argv.slice(2);
   try {
     if (args[0] === '--check') {

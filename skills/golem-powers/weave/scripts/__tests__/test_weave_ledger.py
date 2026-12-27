@@ -67,7 +67,7 @@ class LedgerCLI(unittest.TestCase):
             command = [sys.executable, str(LEDGER), "--findings-dir", str(findings),
                        "--out-dir", str(root / "out"), "--tokens", "1000"]
             result = subprocess.run(command + (["--strict"] if strict else []),
-                                    text=True, capture_output=True)
+                                    text=True, capture_output=True, env={})
             self.assertEqual(result.returncode, 2 if strict else 0,
                              result.stdout + result.stderr)
             self.stdout = result.stdout
@@ -265,7 +265,7 @@ class RescoreCLI(unittest.TestCase):
                    "--rows", str(paths[1]), "--landings", str(paths[2]), "--out", str(self.root / "out")]
         result = subprocess.run(command + (["--offline"] if offline else []), text=True,
                                 capture_output=True,
-                                env=RedactedEnv({**os.environ, "PATH": str(self.bin)}))
+                                env=RedactedEnv({"PATH": str(self.bin)}))
         self.assertEqual([p.read_bytes() for p in paths], before)
         if not ok:
             self.assertNotEqual(result.returncode, 0)
@@ -291,6 +291,25 @@ class RescoreCLI(unittest.TestCase):
                 self.assertIn(word, built["held_open"])
                 self.assertEqual(scored["reason"], built["held_open"])
                 self.assertIn(f"- {built['id']}: {built['held_open']}", self.report)
+
+    def test_final_confirmation_controls_guard_totals_in_both_directions(self):
+        for first, final, expected in [("SKILL-EDIT", "KEEP", 0), ("KEEP", "SKILL-EDIT", 1)]:
+            rows = [row("one", first, fable_final_disposition=final, applied_receipt=dict(receipt(), guard=GUARD))]
+            built = LedgerCLI.ledger(self, rows)
+            scored = self.score(rows)
+            self.assertEqual(built["findings"][0]["disposition"], first)
+            self.assertEqual(built["metrics"]["actionable"], expected)
+            self.assertEqual(built["metrics"]["converged"], expected)
+            for report in (built, scored):
+                self.assertEqual(report["metrics"]["closed_with_guard"], expected)
+
+    def test_invalid_or_unreasoned_final_labels_still_fail_strict(self):
+        rows = [row("invalid", fable_final_disposition=["KEEP"], applied_receipt=receipt()),
+                row("drop", fable_final_disposition="PARKED"),
+                row("original", "REJECTED", fable_final_disposition="KEEP")]
+        metrics = LedgerCLI.ledger(self, rows, strict=True)["metrics"]
+        self.assertEqual(metrics["disposition_violations"], 3)
+        self.assertEqual((metrics["open"], metrics["dropped"], metrics["confirmations"]), (1, 1, 1))
 
     def test_build_and_rescore_agree_on_the_same_rows(self):
         def applied(**extra):

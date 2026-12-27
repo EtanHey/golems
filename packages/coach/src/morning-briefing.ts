@@ -9,7 +9,7 @@ import type { CalendarEvent } from "./calendar-client";
 import type { EcosystemStatus } from "./status-aggregator";
 import { getPendingWork } from "./status-aggregator";
 import type { Email } from "@golems/shared/email/types";
-import { getGreeting } from "./schedule-engine";
+import { getGreeting, getIsraelTimeStr } from "./schedule-engine";
 
 // --- Types ---
 
@@ -40,16 +40,6 @@ export interface MorningBriefing {
   priorities: string[];
 }
 
-// --- Helpers ---
-
-function formatEventTime(date: Date): string {
-  return date.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: "Asia/Jerusalem",
-  });
-}
-
 // --- Core Functions ---
 
 /**
@@ -67,8 +57,8 @@ export function synthesizeBriefing(data: MorningBriefingData): MorningBriefing {
     eventCount: timedEvents.length,
     events: timedEvents.map((e) => ({
       summary: e.summary,
-      start: formatEventTime(e.start),
-      end: formatEventTime(e.end),
+      start: getIsraelTimeStr(e.start),
+      end: getIsraelTimeStr(e.end),
     })),
     allDayEvents,
     summary:

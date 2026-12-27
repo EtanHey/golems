@@ -8297,6 +8297,23 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.eligible(self.entry(self.put_tree(self.js_checkout('trk-ok', 'dist'), {
             'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})))
 
+    def test_cache_checks_again_just_before_removing(self):
+        for name in ('index.js', 'current'):
+            with self.subTest(name=name):
+                self.new_home(f'cache-{name}')
+                cache = self.put_tree(self.js_checkout('.npm', '_cacache'), {
+                    'node_modules/js-tokens/package.json': '{}', 'node_modules/js-tokens/index.js': 'x'})
+                package = cache / 'node_modules/js-tokens'
+                (package / 'current').symlink_to('index.js')
+
+                def track():
+                    self.fixture_git('-C', cache.parent, 'add', '-f', package / name)
+
+                result = self.apply_with([self.entry(cache, 'cache')], patches=[self.unused_hook(2, track)])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f'Git tracks node_modules/js-tokens/{name}', result.stderr)
+                self.assertEqual((package / 'current').read_text(), 'x')
+
     def test_names_hard_links_in_the_tree_are_bound_together(self):
         # Two names of one inode, one cleared and scanned, one plain: apply must finish, in either order.
         for label, plain, cleared in (('plain name first', 'a/index.js', 'b/lib/token.js'),
