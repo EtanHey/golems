@@ -78,6 +78,15 @@ def test_git_message_forms_are_data(tmp_path, command):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.parametrize("header", (
+    "git commit -F - -- README.md <<'EOF'",
+    "git commit -q -F - <<'EOF' -- docs/guide.md",
+))
+def test_commit_stdin_with_explicit_path_is_message_data(tmp_path, header):
+    result = _run(_fake_home(tmp_path), header + "\nDocument cleanup\n\nrm -rf ~\nEOF")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("command", (
     "git grep -n -i 'create table|drop table' -- test_a.py test_b.py test_c.py",
     'git grep -E -e "DROP DATABASE|TRUNCATE TABLE" -- tests',
@@ -121,6 +130,12 @@ def test_sql_search_preserves_refusals(tmp_path, command):
     f"git commit -F - <<'EOF'; rm -rf ~\n{_COMMIT_MESSAGE}EOF",
     f"git commit -F - <<'EOF'\n{_COMMIT_MESSAGE}EOF\nrm -rf ~",
     "git commit -F message.txt <<'EOF'\nrm -rf ~\nEOF",
+    "git commit -F - -- README.md <<'EOF'\nNotes\nEOF\nrm -rf ~",
+    "git commit -F - -- README.md <<'EOF'; rm -rf ~\nNotes\nEOF",
+    "git commit -F - -- README.md <<EOF\n$(rm -rf ~)\nEOF",
+    "git commit -F - -- README.md <<'EOF' >out\nrm -rf ~\nEOF",
+    "git commit --author -F - -- README.md <<'EOF'\nrm -rf ~\nEOF",
+    "git tag -F - -- README.md <<'EOF'\nrm -rf ~\nEOF",
 ))
 def test_git_message_masking_keeps_other_shell_text_scanned(tmp_path, command):
     # A bare relative directory is protected when it is a repository root.
@@ -129,10 +144,50 @@ def test_git_message_masking_keeps_other_shell_text_scanned(tmp_path, command):
     assert result.returncode == 2, result.stdout + result.stderr
 
 
-def test_commit_stdin_message_preserves_master_no_verify_verdict(tmp_path):
+def test_commit_stdin_message_preserves_verification_check(tmp_path):
     command = "git commit --no-verify -F - <<'EOF'\nWrite release notes\nEOF"
     result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("operation", ("push", "commit"))
+@pytest.mark.parametrize("options", (
+    "--no-verify", "--dry-run --no-verify", "--no-verify --dry-run",
+))
+def test_git_verification_required(tmp_path, operation, options):
+    result = _run(_fake_home(tmp_path), f"git {operation} {options}", cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("operation", ("push", "commit"))
+@pytest.mark.parametrize("length", range(7, len("--no-verify")))
+def test_git_verification_prefix(tmp_path, operation, length):
+    option = "--no-verify"[:length]
+    result = _run(_fake_home(tmp_path), f"git {operation} {option}", cwd=tmp_path)
+    assert result.returncode == 2, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("command,expected", (
+    ("git commit -m '--no-ve'", 0),
+    ("git push -o --no-ve", 0),
+    ("git commit -- --no-ve", 0),
+    ("git commit --no-v", 0),
+    ("git push --no-verbose", 0),
+    ("git push -n origin main", 0),
+    ("git commit --dry-run", 0),
+    ("git commit -m '--no-verify'", 0),
+    ("git commit -mnotes", 0),
+    ("git commit -- --no-verify", 0),
+    ("git push -o --no-verify origin main", 0),
+    ("echo 'git push --no-verify'", 0),
+    ("git -C . commit -anm notes", 2),
+    ("git-push --no-verify", 2),
+    ("/usr/bin/git -c user.name=test push origin main --no-verify", 2),
+    ("git commit -m notes --no-verify", 2),
+))
+def test_git_verification_arguments(tmp_path, command, expected):
+    result = _run(_fake_home(tmp_path), command, cwd=tmp_path)
+    assert result.returncode == expected, result.stdout + result.stderr
 
 
 @pytest.mark.parametrize("reader,spacing", (

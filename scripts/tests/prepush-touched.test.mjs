@@ -195,6 +195,22 @@ test('local unittest discovery leaves workflow redirection to the shell', t => {
   const suite = JSON.parse(r.stdout).suites.find(s => s.path === 'scripts/tests/test_sync.py');
   assert.deepEqual(suite.command, 'python -B -m unittest discover -s scripts/tests -p test_sync.py'.split(' '));
 });
+test('Bun lane discovery keeps individual paths and offline flags', t => {
+  const commands = [
+    ['bun', '--no-install', 'test', './scripts/tests/offline.test.ts'],
+    ['bun', 'test', './scripts/tests/example.test.mjs', './scripts/tests/other.test.mjs'],
+  ];
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      'jobs:\n  script-tests:\n    steps:\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json\n',
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of [commands[0], ...commands[1].slice(2).map(path => ['bun', 'test', path])])
+    assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
+});
+
 test('Python lane discovery keeps the legacy interpreter and explicit pytest command', t => {
   const commands = [
     'python3.9 -B -m unittest discover -s scripts/tests -p test_sync.py',
