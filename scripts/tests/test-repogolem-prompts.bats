@@ -149,6 +149,58 @@ check_print() {
     expect_args exec -c 'model_reasoning_effort="medium"' -c features.apps=false --model fixture
 }
 
+capture_claude() {
+    env -i HOME="$home" PATH="$PATH" RALPH_REGISTRY_FILE="$home/registry.json" \
+        zsh -f -c '
+            for part in flags environment context claude; do
+                source "$1/$part.zsh" || exit 1
+            done
+            shift
+            _golem_setup_title() { :; }
+            _golem_reset_title() { :; }
+            _golem_setup_env() { :; }
+            _golem_staging_dir() { return 1; }
+            claude() {
+                printf "%s\0" "$@" > "$HOME/actual"
+                if [[ -f "$HOME/input" ]]; then cat > "$HOME/received"; fi
+            }
+            _golem_launch_claude sample "$HOME/project" -E medium -m fixture "$@"
+        ' _ "$modules" "$@"
+}
+
+@test "claude print joins two words in order" {
+    capture_claude -p a b
+    expect_args --print --effort medium --model fixture 'a b'
+}
+
+@test "claude print between words keeps their order" {
+    capture_claude a --print b
+    expect_args --print --effort medium --model fixture 'a b'
+}
+
+@test "claude print across skip keeps both words" {
+    capture_claude -p -s a b
+    expect_args --print --dangerously-skip-permissions --effort medium --model fixture 'a b'
+}
+
+@test "claude print keeps raw option values and puts the task after registry options" {
+    printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
+    capture_claude --resume x -p 'a b' --output-format json
+    expect_args --print --effort medium --model fixture --resume x --output-format json --agent active 'a b'
+}
+
+@test "claude print leaves piped stdin intact without a prompt argument" {
+    printf '%s\n' 'piped task' > "$home/input"
+    printf '%s\n' 'piped task' | capture_claude -p
+    expect_args --print --effort medium --model fixture
+    cmp "$home/input" "$home/received"
+}
+
+@test "claude interactive keeps two separate words" {
+    capture_claude a b
+    expect_args --effort medium --model fixture a b
+}
+
 capture_agy() {
     mkdir -p "$home/.gemini/antigravity-cli/agents"
     : > "$home/.gemini/antigravity-cli/agents/shell-worker.md"
