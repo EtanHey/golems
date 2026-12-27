@@ -10,9 +10,11 @@ import importlib.util
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
+import unittest
 from pathlib import Path
 
 import pytest
@@ -385,6 +387,15 @@ def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
     assert loads == [4, 4]
 
 
+def test_monitor_evals_collect_distinct_cases():
+    folder = ROOT / "skills/golem-powers/collab-monitor/evals"
+    names = unittest.defaultTestLoader.getTestCaseNames
+    owners = names(runpy.run_path(str(folder / "owner-exit.py"))["OwnerExit"])
+    hygiene = names(runpy.run_path(str(folder / "state-hygiene.py"))["StateHygiene"])
+    assert owners and hygiene
+    assert set(owners).isdisjoint(hygiene)
+
+
 def test_skill_seconds_inventory():
     data = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())
     assert data["perCase"] > 0
@@ -456,6 +467,33 @@ esac
     assert ("Failed: skills/golem-powers/coach/evals/run_suite.py (1)" in log) == bool(eval_exit)
     assert re.fullmatch(r"skill tests: shard=1/1 files=1 pytest=\d+s evals=\d+s elapsed=\d+s",
                         log.splitlines()[-1])
+
+
+def test_monitor_evals_overlap_pytest_and_report_failure(tmp_path):
+    runner, files, _ = skill_tree(tmp_path, 1, 0)
+    folder = Path("skills/golem-powers/collab-monitor/evals")
+    (tmp_path / folder).mkdir(parents=True)
+    for name in ("owner-exit.py", "state-hygiene.py"):
+        (tmp_path / folder / name).touch()
+    (tmp_path / "python").write_text(r'''#!/bin/sh
+case " $* " in
+  *" --collect-only "*) echo "$FILES::test_a" ;;
+  *" -m pytest "*)
+    for i in $(seq 1 150); do
+      if [ -f owner ] && [ -f hygiene ]; then echo pytest-end; exit 0; fi
+      sleep .1
+    done
+    exit 42 ;;
+  *"/owner-exit.py "*) echo owner-out; echo owner-error >&2; touch owner; exit 7 ;;
+  *"/state-hygiene.py "*) echo hygiene-out; echo hygiene-error >&2; touch hygiene ;;
+esac
+''')
+    result, _ = run_shard(tmp_path, runner, files, "1/1")
+    assert result.returncode == 1
+    assert "pytest-end" in result.stdout
+    assert f"== {folder}/owner-exit.py\nowner-out\nowner-error\n" in result.stdout
+    assert f"== {folder}/state-hygiene.py\nhygiene-out\nhygiene-error\n" in result.stdout
+    assert f"Failed: {folder}/owner-exit.py (7)" in result.stdout
 
 
 def test_skill_seconds_signal_stops_both_groups(tmp_path):

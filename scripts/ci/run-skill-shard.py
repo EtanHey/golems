@@ -10,6 +10,8 @@ from time import monotonic
 
 PARALLEL = {
     "skills/golem-powers/coach/evals/run_suite.py",
+    "skills/golem-powers/collab-monitor/evals/owner-exit.py",
+    "skills/golem-powers/collab-monitor/evals/state-hygiene.py",
     "skills/golem-powers/pr-loop/evals/run_suite.py",
     "skills/golem-powers/qa-video/evals/run_suite.py",
 }
