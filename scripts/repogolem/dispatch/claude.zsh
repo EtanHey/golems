@@ -113,7 +113,8 @@ _golem_launch_claude() {
   $_flag_skip && claude_args=("--dangerously-skip-permissions" "${claude_args[@]}")
   $_flag_continue && claude_args=("--continue" "${claude_args[@]}")
   if $_flag_headless; then
-    claude_args=("--print" "${claude_args[@]}")
+    # A trailing task can be consumed as another --mcp-config or --allowedTools value.
+    claude_args=("--print" ${print_task:+"$print_task"} "${claude_args[@]}")
   fi
 
   # Load contexts from registry
@@ -168,7 +169,6 @@ _golem_launch_claude() {
     fi
   fi
 
-  [[ -n "$print_task" ]] && claude_args+=("$print_task")
   local claude_exit=0
   if $_flag_web; then
     local _ttyd_port

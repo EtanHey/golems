@@ -152,7 +152,7 @@ check_print() {
 capture_claude() {
     env -i HOME="$home" PATH="$PATH" RALPH_REGISTRY_FILE="$home/registry.json" \
         zsh -f -c '
-            for part in flags environment context claude; do
+            for part in flags environment context mcp-deny claude; do
                 source "$1/$part.zsh" || exit 1
             done
             shift
@@ -162,6 +162,10 @@ capture_claude() {
             _golem_staging_dir() { return 1; }
             claude() {
                 printf "%s\0" "$@" > "$HOME/actual"
+                if [[ -n "$inherit_mcp_config" ]]; then
+                    printf "%s\n" "$inherit_mcp_config" > "$HOME/config-path"
+                    cat "$inherit_mcp_config" > "$HOME/config-copy"
+                fi
                 if [[ -f "$HOME/input" ]]; then cat > "$HOME/received"; fi
             }
             _golem_launch_claude sample "$HOME/project" -E medium -m fixture "$@"
@@ -170,23 +174,37 @@ capture_claude() {
 
 @test "claude print joins two words in order" {
     capture_claude -p a b
-    expect_args --print --effort medium --model fixture 'a b'
+    expect_args --print 'a b' --effort medium --model fixture
 }
 
 @test "claude print between words keeps their order" {
     capture_claude a --print b
-    expect_args --print --effort medium --model fixture 'a b'
+    expect_args --print 'a b' --effort medium --model fixture
 }
 
 @test "claude print across skip keeps both words" {
     capture_claude -p -s a b
-    expect_args --print --dangerously-skip-permissions --effort medium --model fixture 'a b'
+    expect_args --print 'a b' --dangerously-skip-permissions --effort medium --model fixture
 }
 
-@test "claude print keeps raw option values and puts the task after registry options" {
+@test "claude print keeps the task before raw and registry options" {
     printf '%s\n' '{"projects":{"sample":{"agent":"active"}}}' > "$home/registry.json"
     capture_claude --resume x -p 'a b' --output-format json
-    expect_args --print --effort medium --model fixture --resume x --output-format json --agent active 'a b'
+    expect_args --print 'a b' --effort medium --model fixture --resume x --output-format json --agent active
+}
+
+@test "claude print keeps the task before inherited MCP config" {
+    mkdir -p "$home/shared"
+    printf '%s\n' '{"projects":{"sample":{"mcpInheritFrom":"shared"},"shared":{"path":"~/shared"}}}' > "$home/registry.json"
+    printf '%s\n' '{"mcpServers":{"sample":{"command":"sample-server"}}}' > "$home/shared/.mcp.json"
+    capture_claude -p 'a b'
+    cmp "$home/shared/.mcp.json" "$home/config-copy"
+    expect_args --print 'a b' --effort medium --model fixture --mcp-config "$(cat "$home/config-path")"
+}
+
+@test "claude print keeps the task before raw allowed tools" {
+    capture_claude -p 'a b' --allowedTools Read Grep
+    expect_args --print 'a b' --effort medium --model fixture --allowedTools Read Grep
 }
 
 @test "claude print leaves piped stdin intact without a prompt argument" {
