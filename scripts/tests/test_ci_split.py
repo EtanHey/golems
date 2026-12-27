@@ -12,6 +12,7 @@ import os
 import re
 import runpy
 import shutil
+import site
 import subprocess
 import sys
 import unittest
@@ -344,7 +345,8 @@ def test_queue(case, worker_id):
     result = subprocess.run(
         [sys.executable, str(RUNNER.with_name("run-skill-shard.py")), sys.executable,
          "1/1", "0", "1", "test_queue.py"],
-        cwd=tmp_path, env=small_env(HOME=str(tmp_path)), capture_output=True, text=True, timeout=30)
+        cwd=tmp_path, env=small_env(HOME=str(tmp_path), PYTHONUSERBASE=site.getuserbase()),
+        capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
     workers = [(tmp_path / f"case-{i}").read_text() for i in range(128)]
     print("First eight cases:", workers[:8])
