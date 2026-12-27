@@ -88,12 +88,14 @@ def cleanup_kept_out(poll_seconds, deadline):
     base = lock_base()
     base.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with heavy_queue.open_fd(base, os.O_CREAT | os.O_RDWR) as fd:
+        busy = None
         while True:
+            # After a refusal the deadline comes first: a lock let go too late must not start a job that was given up.
+            if busy and time.monotonic() >= deadline:
+                raise WaitExpired(f"suite lock wait timed out; refusing START (legacy: {holder_status(fd)}) {SUITE_WAIT}") from busy
             try: fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB); break
-            except BlockingIOError as error:
-                if time.monotonic() >= deadline:
-                    raise WaitExpired(f"suite lock wait timed out; refusing START (legacy: {holder_status(fd)}) {SUITE_WAIT}") from error
-            time.sleep(poll_seconds)
+            except BlockingIOError as error: busy = error
+            time.sleep(max(0, min(poll_seconds, deadline - time.monotonic())))
         yield
 
 

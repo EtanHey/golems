@@ -964,6 +964,31 @@ def test_worktree_cleanup_stays_out_while_a_line_job_runs(line):
         fcntl.flock(cleanup, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
+def patched(line, body):
+    """The real heavy-suite.py as a script of its own, after `body` changed something in its globals `g`."""
+    path = str(HOOKS / "heavy-suite.py")
+    (line.home / "patched.py").write_text(
+        f"import fcntl, os, runpy, subprocess, sys, time\nsys.path.insert(0, {str(HOOKS)!r})\n"
+        f"main = runpy.run_path({path!r})['main']\ng = main.__globals__\n{body}\nraise SystemExit(main())\n")
+    return [sys.executable, "patched.py"]
+
+
+def test_a_lock_let_go_after_the_deadline_starts_nothing(line):
+    # The lock is let go at the end of the very sleep in which the wait runs out, before the next look at it.
+    (line.home / "suite.lock").touch()
+    command = patched(line, "held, limit, sleep, keep = open('suite.lock'), [], time.sleep, g['cleanup_kept_out']\n"
+                            "fcntl.flock(held, fcntl.LOCK_EX)\n"
+                            "g['cleanup_kept_out'] = lambda poll, deadline: (limit.append(deadline), keep(poll, deadline))[1]\n"
+                            "def slept(seconds):\n"
+                            "    sleep(seconds)\n"
+                            "    if limit and time.monotonic() >= limit[0]: fcntl.flock(held, fcntl.LOCK_UN); open('let-go', 'w')\n"
+                            "time.sleep = slept")
+    status, out = line.run([*command, "--in-line", "--lane", "push", "--", "touch", "a.ran"], GOLEMS_HEAVY_POLL_SECONDS="1",
+                           GOLEMS_HEAVY_MAX_WAIT_SECONDS="4", GOLEMS_HEAVY_LOCK=str(line.home / "suite.lock"))
+    assert (line.home / "let-go").exists() and not (line.home / "a.ran").exists(), out
+    assert status == 75 and "WAIT EXPIRED: suite lock wait timed out" in out, out
+
+
 @pytest.mark.parametrize("caller", ["suite", "gate"])
 def test_a_suite_lock_alone_starts_by_the_check_of_the_line(line, caller):
     command = [*HEAVY, "--", "touch", "a.ran"] if caller == "suite" else [sys.executable, "gate_child.py", "a", ""]
