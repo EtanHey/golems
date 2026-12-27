@@ -206,7 +206,7 @@ function compareTrees(base, head, checked, reviewed, openGit = checkoutGit) {
     const landed = git('merge-tree', '--write-tree', base, head);
     if (landed === baseTree)
       return 'The PR change is empty, so add the intended change before review.';
-    const expected = git('merge-tree', '--write-tree', base, checked);
+    const expected = checked === head ? landed : git('merge-tree', '--write-tree', base, checked);
     return landed === expected ? null : 'The PR diff changed after verification, so request review of the current head.';
   } catch (error) {
     if (error.status === 1) return 'The checked commit or PR head conflicts with the base, so resolve it and obtain a fresh verdict.';
