@@ -3455,6 +3455,21 @@ def _gh_show_token(words):
     return None
 
 
+def _xcrun_xctest_help(args):
+    """Stop parsing launcher options at the tool, preserving its own flags."""
+    i = 0
+    while i < len(args):
+        word = args[i]
+        if not isinstance(word, str) or not word.startswith("-") or word == "-":
+            break
+        i += 1
+        if word == "--":
+            break
+        if word in ("-sdk", "--sdk", "-toolchain", "--toolchain"):
+            i += 1
+    return i < len(args) and args[i] == "xctest" and "-help" in args[i + 1:]
+
+
 def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
     s = ctx.secrets
     if s.is_helper(cmd):
@@ -3509,6 +3524,8 @@ def _refused_command_reason(ctx, cmd, raw, args, cwds, interpreter):
             return REASON_ENV.format(what="launchctl " + free[0])
         if free and free[0] == "getenv" and any(isinstance(n, str) and s.secret_var_re.search(n) for n in free[1:]):
             return REASON_ENV.format(what="launchctl getenv " + " ".join(map(str, free[1:])))
+    if (cmd == "xctest" and "-help" in args) or (cmd == "xcrun" and _xcrun_xctest_help(args)):
+        return REASON_ENV.format(what="xctest -help")
     if cmd == "env":
         if not [w for w in _free_words(args, WRAPPERS["env"])
                 if not (isinstance(w, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", w))]:

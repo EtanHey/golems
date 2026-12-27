@@ -159,10 +159,11 @@ _GIT_DATA_SUBCOMMANDS = {"commit", "tag", "notes"}
 # Match literal message readers. Keeping the option grammar closed ensures
 # that a file flag used as another option's value cannot qualify the header.
 _GIT_STDIN_MESSAGE_HEADER = re.compile(
-    r"[ \t]*git[ \t]+(?:commit|tag|notes[ \t]+add)"
+    r"[ \t]*git[ \t]+(?:(?P<commit>commit)|tag|notes[ \t]+add)"
     r"(?:[ \t]+(?:-q|--quiet|--no-verify))*"
     r"[ \t]+(?:(?:-F|--file)[ \t]+-|--file=-)"
-    r"(?:[ \t]+[A-Za-z0-9_][\w./-]*)?[ \t]*"
+    # Only commit accepts the explicit separator before its literal path here.
+    r"(?:[ \t]+(?(commit)(?:--[ \t]+)?)[A-Za-z0-9_][\w./-]*)?[ \t]*"
 )
 
 

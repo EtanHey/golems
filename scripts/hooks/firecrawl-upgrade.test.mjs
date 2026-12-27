@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { firecrawlLayout, prepareFirecrawlConfig } from './firecrawl-services.mjs';
+import { firecrawlDown, firecrawlLayout, prepareFirecrawlConfig } from './firecrawl-services.mjs';
 
 function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {}) {
   const scratch = fileURLToPath(new URL('../../docs.local/firecrawl-upgrade/', import.meta.url));
@@ -31,14 +31,15 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
   if (!missing) put((api ? layout.local : layout.front).replace(current, old), 'original');
 
   const events = [], errors = [];
-  let now = 0, loaded = previous;
+  let now = 0, loaded = previous, leaving;
   t.mock.method(Date, 'now', () => now);
   t.mock.method(Atomics, 'wait', (_, index, value, ms) => { now += ms; });
   t.mock.method(console, 'error', message => errors.push(message));
   t.mock.method(os, 'userInfo', () => ({ homedir: home }));
   const ok = { status: 0, stdout: '' };
-  const fixture = { layout, old, previous, job, events, errors, put, ready: () => true };
-  t.mock.method(child, 'spawnSync', (file, args) => {
+  const fixture = { layout, old, previous, job, events, errors, put, ready: () => true,
+    delay: 400, failures: [], attempts: 0, gone: false };
+  t.mock.method(child, 'spawnSync', (file, args, options) => {
     if (file === node) {
       let status = 0;
       runInNewContext(args[1], { process: { versions: { node: nodeVersion }, exit: code => { status = code; } } });
@@ -46,14 +47,36 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     }
     if (file === layout.local) return { status: 0, stdout: 'firecrawl-local 0.1.0' };
     if (file === 'launchctl') {
+      if (fixture.watchFailure && args.at(-1).includes('firecrawl-watch')) {
+        if (args[0] === 'print') return { status: 1, stderr: 'Could not find service' };
+        events.push(args[0]);
+        return { status: 1, stderr: 'watch unavailable' };
+      }
+      fixture.timeout = options.timeout;
+      const timedOut = { status: null, error: Object.assign(Error('timed out'), { code: 'ETIMEDOUT' }) };
+      if (now >= leaving) { loaded = null; leaving = undefined; }
       if (args[0] === 'print') {
         if (args[1].endsWith(job.label) && !loaded) return { status: 1, stderr: 'Could not find service' };
         return { status: 0, stdout: 'state = running' };
       }
       assert.ok(args.at(-1).endsWith(job.label) || args.at(-1) === job.path);
-      loaded = args[0] === 'bootstrap' ? readFileSync(job.path, 'utf8') : null;
-      events.push(loaded ? loaded === previous ? 'old' : 'new' : 'stop');
-      return ok;
+      if (args[0] === 'bootout') {
+        if (!leaving) { leaving = now + fixture.delay; events.push('stop'); }
+        else return { status: 3, stderr: 'Boot-out failed: 3: No such process' };
+        if (fixture.gone) {
+          loaded = null;
+          leaving = undefined;
+          return { status: 3, stderr: 'Boot-out failed: 3: No such process' };
+        }
+        return fixture.stopTimeout ? timedOut : ok;
+      }
+      fixture.attempts++;
+      if (fixture.notApplied && fixture.attempts === 1) return timedOut;
+      const status = leaving ? 5 : fixture.failures.shift();
+      if (status) return { status, stderr: status === 5 ? 'Bootstrap failed: 5: Input/output error' : 'Permission denied' };
+      loaded = readFileSync(job.path, 'utf8');
+      events.push(loaded === previous ? 'old' : 'new');
+      return fixture.startTimeout ? timedOut : ok;
     }
     if (file === '/usr/bin/curl') {
       if (args.at(-1) !== job.readiness) return ok;
@@ -67,6 +90,101 @@ function upgrade(t, { api = false, missing = false, nodeVersion = '24.0.0' } = {
     { home, node, tailscaleCommand: () => ({ status: 1 }) });
   return fixture;
 }
+
+test('final readiness retries a busy listener within one shared deadline', t => {
+  const f = upgrade(t);
+  f.ready = (_, now) => now >= 12000;
+  assert.equal(firecrawlDown(dirname(dirname(f.layout.root))), false);
+  const start = Date.now();
+  f.ready = () => false;
+  assert.equal(firecrawlDown(dirname(dirname(f.layout.root))), true);
+  assert.ok(Date.now() - start >= 12000 && Date.now() - start <= 15000);
+});
+
+test('watch bootstrap failure comes after service startup and leaves migration enabled', t => {
+  const f = upgrade(t);
+  f.watchFailure = true;
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.events, ['stop', 'new', 'bootstrap']);
+  assert.match(f.errors[0], /firecrawl-watch drift: .*watch unavailable/);
+});
+
+test('front waits for departure before loading the replacement', t => {
+  const f = upgrade(t);
+  assert.equal(f.install().firecrawl, true, f.errors.join('\n'));
+  assert.equal(f.attempts, 1);
+});
+
+test('timed out launch requests are checked against the label', t => {
+  const f = upgrade(t);
+  f.stopTimeout = f.startTimeout = true;
+  assert.equal(f.install().firecrawl, true, f.errors.join('\n'));
+  assert.equal(f.timeout, 15000);
+  assert.deepEqual(f.events, ['stop', 'new']);
+});
+
+test('a timed out bootstrap with no label still restores the previous job', t => {
+  const f = upgrade(t);
+  f.notApplied = true;
+  f.install();
+  assert.match(f.errors[0], /timed out.*restored/);
+  assert.deepEqual(f.events, ['stop', 'old']);
+});
+
+test('front retries transient bootstrap errors after departure', t => {
+  const f = upgrade(t);
+  f.delay = 0;
+  f.failures.push(5, 5);
+  assert.equal(f.install().firecrawl, true);
+  assert.equal(f.attempts, 3);
+});
+
+test('front tolerates a concurrent departure', t => {
+  const f = upgrade(t);
+  f.gone = true;
+  assert.equal(f.install().firecrawl, true);
+});
+
+test('a slow departure still loads the replacement', t => {
+  const f = upgrade(t);
+  f.delay = 10000;
+  assert.equal(f.install().firecrawl, true);
+  assert.deepEqual(f.events, ['stop', 'new']);
+});
+
+test('an unfinished rollback departure cannot pass on a still answering listener', t => {
+  const f = upgrade(t);
+  f.ready = () => { f.delay = 60000; return false; };
+  assert.equal(f.install().departureUnconfirmed, true);
+  assert.match(f.errors[0], /no replacement confirmed/);
+});
+
+test('front stops at a bounded departure and a bounded bootstrap deadline', t => {
+  const f = upgrade(t);
+  f.delay = 60000;
+  assert.equal(f.install().departureUnconfirmed, true);
+  assert.match(f.errors[0], /still loaded/);
+  assert.equal(f.attempts, 0);
+  assert.equal(readFileSync(f.job.path, 'utf8'), f.previous);
+});
+
+test('front gives up on persistent error five and tries the installed plist once more', t => {
+  const f = upgrade(t);
+  f.failures = Array(100).fill(5);
+  f.install();
+  assert.match(f.errors[0], /could not restore.*final load/);
+  assert.ok(f.attempts > 3 && f.attempts < 100);
+});
+
+test('front makes one last load after two permanent errors without retrying either', t => {
+  const f = upgrade(t);
+  f.delay = 0;
+  f.failures.push(1, 1);
+  f.install();
+  assert.match(f.errors[0], /could not restore/);
+  assert.deepEqual(f.events, ['stop', 'old']);
+  assert.equal(f.attempts, 3);
+});
 
 test('front rejects Node below the locked minimum before stopping a job', t => {
   const lock = JSON.parse(readFileSync(new URL('./firecrawl-mcp/package-lock.json', import.meta.url)));
