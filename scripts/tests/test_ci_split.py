@@ -304,10 +304,11 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
         result, lines = run_shard(tmp_path, runner, files, f"{index}/3")
         assert result.returncode == 0, result.stderr
         pytest_calls = [l for l in lines if l.startswith("-m pytest")]
-        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4 --durations=25 --durations-min=3")
-        assert pytest_calls[0].split()[2:-5] == files[index - 1::3]
+        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(
+            " -q -n 4 --maxschedchunk=8 --durations=25 --durations-min=3")
+        assert pytest_calls[0].split()[2:-6] == files[index - 1::3]
         assert [l for l in lines if not l.startswith("-m pytest")] == evals[index - 1::3]
-        seen_files.extend(pytest_calls[0].split()[2:-5])
+        seen_files.extend(pytest_calls[0].split()[2:-6])
         seen_evals.extend(l for l in lines if not l.startswith("-m pytest"))
     assert sorted(seen_files) == files and len(seen_files) == len(set(seen_files))
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
@@ -363,7 +364,7 @@ def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, chang
     for index in range(1, 4):
         result, calls = run_shard(tmp_path, runner, files, f"{index}/3", **env)
         assert result.returncode == 0, result.stderr
-        seen.append(calls[0].split()[2:-5])
+        seen.append(calls[0].split()[2:-6])
     dedicated = set()
     if change in ("pr", "removed", "selector", "node", "other-python"):
         dedicated.update(files[-2:])
@@ -405,7 +406,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
                               GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
     assert result.returncode == 0, result.stderr
-    assert sorted(calls[0].split()[2:-5]) == sorted(files if change == "aligned" else files + owned)
+    assert sorted(calls[0].split()[2:-6]) == sorted(files if change == "aligned" else files + owned)
 
 
 def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
@@ -417,7 +418,7 @@ def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
         result, calls = run_shard(tmp_path, runner, collected, f"{index}/2",
                                   GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
         assert result.returncode == 0, result.stderr
-        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-5]))
+        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-6]))
     assert loads == [4, 4]
 
 
@@ -970,9 +971,9 @@ def test_only_pr_shards_leave_eight_files_to_the_script_jobs(tmp_path, pr):
         result, lines = run_shard(tmp_path, runner, files, f"{index + 1}/3", RUN_SKILL_TESTS_PR=pr,
                                   GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
         assert result.returncode == 0, result.stderr
-        expected = files[index::3] if pr == "false" else lines[0].split()[2:-5]
+        expected = files[index::3] if pr == "false" else lines[0].split()[2:-6]
         seen.extend(expected)
-        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --durations=25 --durations-min=3"
+        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --maxschedchunk=8 --durations=25 --durations-min=3"
         if pr == "false":
             assert lines[1:] == evals[index::3]
         seen_evals.extend(lines[1:])
