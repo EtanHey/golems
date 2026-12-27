@@ -69,7 +69,7 @@ const r=require('child_process').spawnSync(${JSON.stringify(realGit)},a,{stdio:'
 const fs=require('fs'),a=process.argv.slice(2),e=process.env;
 fs.appendFileSync(e.LOG,'bash '+a.join(' ')+'\\n');
 if(a.includes('--status')) console.log('codex wiring=ok trust=ok');
-if(a[0].endsWith('local-run.sh')) { if(!a[0].includes('/.worktrees/') || process.cwd()!==require('path').resolve(a[0],'../../..') || a.includes('--no-post') || !a.includes('--batch-tip'))process.exit(9); console.log('local-run: fixture only'); console.log('<!-- ratchet-table: golems-ratchet-mac -->'+ '\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:!e.MAC_FAIL,real_pass:e.MAC_FAIL?0:1,real_total:1,bootstrap:false})+' -->'); console.log('<!-- ratchet-table-end: golems-ratchet-mac -->'); console.log('fixture trailer must never post'); if(e.MAC_FAIL)process.exit(1); }
+if(a[0].endsWith('local-run.sh')) { if(!a[0].includes('/.worktrees/') || process.cwd()!==require('path').resolve(a[0],'../../..') || a.includes('--no-post') || !a.includes('--batch-tip'))process.exit(9); console.log('local-run: fixture only'); console.log('<!-- ratchet-table: golems-ratchet-mac -->'+ '\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:!e.MAC_FAIL,real_pass:e.MAC_FAIL?0:1,real_total:1,bootstrap:false})+' -->'); console.log('<!-- ratchet-table-end: golems-ratchet-mac -->'); console.log('fixture trailer must never post'); if(e.MAC_FAIL)process.exit(Number(e.MAC_FAIL)); }
 if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:123,updated_at:'new',html_url:'https://example.invalid/receipt',user:{login:'EtanHey'},body:${JSON.stringify(marker)}+'\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:true,real_pass:1,real_total:1,bootstrap:false})+' -->'}));
 `, { mode: 0o755 });
     const run = (file, args = [], more = {}) => spawnSync('node', [join(dir, 'scripts/ratchet', file), ...args], { cwd: dir, encoding: 'utf8', timeout: 60000,
@@ -100,7 +100,11 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
     writeFileSync(state, 'null'); writeFileSync(macState, 'null');
     const complete = { TIP: heads[2], TIP_PR: '3' };
     const failedMac = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], { ...complete, MAC_FAIL: '1' });
-    expect(failedMac.status).toBe(1);
+    expect(failedMac.status).toBe(1); expect(failedMac.stderr).toContain('batch Mac rows failed');
+    expect(readFileSync(state,'utf8')).toBe('null');
+    // Exit 75: the table never got a heavy slot. The receipt stops just the same, but calls no row failed.
+    const waited = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], { ...complete, MAC_FAIL: '75' });
+    expect(waited.status).toBe(1); expect(waited.stderr).toContain('batch Mac rows NOT RUN'); expect(waited.stderr).not.toContain('rows failed');
     expect(readFileSync(state,'utf8')).toBe('null');
     const result = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], complete);
     expect(result.stderr).toBe(''); expect(result.status).toBe(0);

@@ -16,7 +16,7 @@ def scheduling_defaults(monkeypatch):
     monkeypatch.setenv("GOLEMS_HEAVY_SUITE_SLOTS", "1")
     # Nor on whether this Mac has the heavy line, whose own check would then replace the load limit.
     import heavy_lane
-    monkeypatch.setattr(heavy_lane, "has_line", lambda: False)
+    monkeypatch.setattr(heavy_lane, "has_line", lambda: False, raising=False)
 
 
 fixture = pytest.fixture

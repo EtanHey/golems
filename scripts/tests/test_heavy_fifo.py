@@ -800,7 +800,9 @@ def test_line_job_does_not_stand_behind_a_suite_that_waits_for_its_load(line):
     head = line.start(["bash", "-c", 'exec "$@" 2> head.log', "_", *HEAVY, "--max-load", "10", "--", "true"])
     log = line.home / "head.log"
     observe_long(lambda: log.exists() and "WAIT load" in log.read_text())
-    status, out = line.run([*HEAVY, "--in-line", "--lane", "table", "--", sys.executable, "gate_child.py", "a", ""])
+    # Its own load closes the line's check too, and the suite inside it must not wait for that either.
+    status, out = line.run([*HEAVY, "--in-line", "--lane", "table", "--", "bash", "-c",
+                            'rm go; exec "$@"', "_", sys.executable, "gate_child.py", "a", ""])
     assert status == 0 and (line.home / "a.ran").exists(), out
     assert head.wait(timeout=60) == 0, log.read_text()
 
@@ -827,7 +829,7 @@ def test_worktree_cleanup_stays_out_while_a_line_job_runs(line):
                "touch started; while [ ! -e done ]; do sleep .05; done"]
     with lock.open("a+") as cleanup:
         fcntl.flock(cleanup, fcntl.LOCK_EX)
-        status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3")
+        status, out = line.run(command, GOLEMS_HEAVY_MAX_WAIT_SECONDS=".3", GOLEMS_HEAVY_TIMEOUT_SECONDS="10")
         assert status == 75 and "Waited for the suite lock" in out and not (line.home / "started").exists(), out
         fcntl.flock(cleanup, fcntl.LOCK_UN)
         job = line.start(command)
