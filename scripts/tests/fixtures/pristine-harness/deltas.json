@@ -45,6 +45,15 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
+    "authority": "golems#1863",
+    "candidate_sha256": {
+      "darwin": "60da9515ef01eb9aa1977b0dc30dfd6621e4b2cc4f7829326e79b17539107471",
+      "linux": "60da9515ef01eb9aa1977b0dc30dfd6621e4b2cc4f7829326e79b17539107471"
+    },
+    "case": "git-guardian-015",
+    "reason": "A commit that skips the verification hooks is refused, like a push that does."
+  },
+  {
     "authority": "golems#1048",
     "candidate_sha256": {
       "darwin": "f9f86e381ea6c105c24cc4c8c508f5bb42056365ef8b75937d5be8aa9693447d",
