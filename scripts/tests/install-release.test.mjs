@@ -855,6 +855,7 @@ function outageFixture() {
     import os from 'node:os';
     import { syncBuiltinESMExports } from 'node:module';
     const spawn = child.spawnSync;
+    if (process.env.CHECK_EXIT && process.argv[1]?.endsWith('/firecrawl-services.mjs')) process.exit(37);
     if (process.env.UNFINISHED && process.argv[1]?.endsWith('/install-hooks.mjs')) {
       process.on('exit', code => { if (code === 78) process.exitCode = 79; });
     }
@@ -875,7 +876,7 @@ function outageFixture() {
     }
     os.userInfo = () => ({ homedir: process.env.HOME });
     child.spawnSync = (file, args, ...rest) => {
-      if (file === 'scutil') return { status: 0, stdout: 'Locals-MacBook-Pro' };
+      if (file === 'scutil') return { status: 0, stdout: process.env.OTHER_HOST ? 'fixture' : 'Locals-MacBook-Pro' };
       if (file === '/usr/bin/curl') return { status: args.at(-1).endsWith('/ready') ? 1 : 0 };
       if (file.toLowerCase().includes('tailscale') || file.endsWith('launchctl') ||
           file === 'cargo' || file === 'npm') return { status: 1 };
@@ -910,6 +911,14 @@ for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the
   expect(readFileSync(history, 'utf8').split('\n')[0]).toBe(next.version);
   expect(retry.stdout).toContain('skills-sync receipt:');
 }, 120_000);
+test('Firecrawl retry distinguishes a failed check and skips unmanaged hosts', () => {
+  const { dir, env } = outageFixture();
+  const failed = update(dir, { ...env, CHECK_EXIT: '1' }, release);
+  expect(failed.status).toBe(37);
+  expect(failed.stderr).toContain('readiness check failed (exit 37)');
+  expect(failed.stderr).not.toContain('Firecrawl is down');
+  ok(update(dir, { ...env, OTHER_HOST: '1' }, release));
+});
 test('Firecrawl unfinished departure leaves committed hooks and a distinct error', () => {
   const { dir, env } = outageFixture();
   const next = upgrade();

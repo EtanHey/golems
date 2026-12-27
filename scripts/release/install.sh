@@ -393,7 +393,15 @@ else
 fi
 if [ "$already" = true ] && [ -f "$hook_receipt" ] && command -v node >/dev/null 2>&1 &&
     [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
-  node "$destination/scripts/hooks/firecrawl-services.mjs" || firecrawl_down=true
+  node "$destination/scripts/hooks/firecrawl-services.mjs" || {
+    status=$?
+    if [ "$status" = 78 ]; then
+      firecrawl_down=true
+    else
+      printf 'installed, but readiness check failed (exit %s)\n' "$status" >&2
+      exit "$status"
+    fi
+  }
 fi
 # An older wrapper can stop after link reconciliation, before recording history.
 finish_update=false
