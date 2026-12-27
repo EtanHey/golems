@@ -8,8 +8,59 @@ import { spawnSync } from 'node:child_process';
 
 const checker = resolve(process.env.BOUNDARY_PREPUSH_CHECKER ?? 'scripts/ci/boundary-prepush.mjs');
 const ip = (...parts) => parts.join('.');
+const dated = ip(2026, 9, 21, 13);
+const pin = `trove-classifiers==${dated}`;
+const requirements = 'requirements.txt';
+// In two parts: the check that is installed today refuses these lines as they stand.
+const call = 'exampleMeaning' + 'Change(';
+test('projected before a validation call', () => checkCase('source.ts', 'projected, validationReason: ' + call, null));
+test('projecting before a validation call', () => checkCase('source.ts', 'projecting, validationReason: ' + call, null));
+test('projection before a validation call', () => checkCase('source.ts', 'projection, validationReason: ' + call, null));
+test('projections before a validation call', () => checkCase('source.ts', 'projections, validationReason: ' + call, null));
+test('projector before a validation call', () => checkCase('source.ts', 'Projector, validationReason: ' + call, null));
+const ref = 'abcdefghij' + '0123456789';
+test('project colon', () => checkCase('config.txt', 'project: ' + ref, 'real-identifiers'));
+test('project underscore id', () => checkCase('config.txt', 'project_id=' + ref, 'real-identifiers'));
+test('project hyphen ref', () => checkCase('config.txt', 'project-ref = ' + ref, 'real-identifiers'));
+test('project ref key', () => checkCase('config.txt', 'projectRef: ' + ref, 'real-identifiers'));
+test('project url key', () => checkCase('config.txt', 'projectUrl: ' + ref, 'real-identifiers'));
+test('project id key', () => checkCase('config.txt', 'projectId: ' + ref, 'real-identifiers'));
+test('projects key', () => checkCase('config.txt', 'projects: ' + ref, 'real-identifiers'));
+test('hosted database ref', () => checkCase('config.txt', 'supabase database ' + ref, 'real-identifiers'));
+test('projected beside a real key', () => checkCase('config.txt', 'projected, projectId: ' + ref, 'real-identifiers'));
+test('projected after a real key', () => checkCase('config.txt', 'project: ' + ref + ', projected', 'real-identifiers'));
+test('projected inside a longer key', () => checkCase('config.txt', 'projectedId: ' + ref, 'real-identifiers'));
+test('dated package pin with SHA256 hash', () => {
+  checkCase(requirements, `${pin} --hash=sha256:${'aF09'.repeat(16)}`, null);
+});
+test('dated package pin with address in comment', () => {
+  checkCase(requirements, `${pin} # host ${ip(10, 2, 3, 4)}`, 'push-ipv4');
+});
 const version = '0.4.0+sdk-' + ip(1, 4, 341, 0);
 const cases = [
+  ['dated pin lower bounds', requirements, `x==${ip(2000, 1, 1, 0)}`, null],
+  ['dated pin upper bounds', requirements, `\tmy.pkg_2==${ip(2099, 12, 31, 23)}  `, null],
+  ['dated pin continuation', requirements, `${pin} \\`, null],
+  ['dated pin marker', requirements, `${pin} ; python_version >= "3"`, null],
+  ['dated pin comment', requirements, `${pin} # release`, null],
+  ['dated pin missing name', requirements, `==${dated}`, 'push-ipv4'],
+  ['dated pin address', requirements, `pkg==${ip(10, 2, 3, 4)}`, 'push-ipv4'],
+  ['dated pin short year', requirements, `pkg==${ip(999, 2, 3, 4)}`, 'push-ipv4'],
+  ['dated pin wrong century', requirements, `pkg==${ip(2100, 1, 1, 0)}`, 'push-ipv4'],
+  ['dated pin month zero', requirements, `pkg==${ip(2026, 0, 1, 0)}`, 'push-ipv4'],
+  ['dated pin month overflow', requirements, `pkg==${ip(2026, 13, 1, 0)}`, 'push-ipv4'],
+  ['dated pin day zero', requirements, `pkg==${ip(2026, 1, 0, 0)}`, 'push-ipv4'],
+  ['dated pin day overflow', requirements, `pkg==${ip(2026, 1, 32, 0)}`, 'push-ipv4'],
+  ['dated pin hour overflow', requirements, `pkg==${ip(2026, 1, 1, 24)}`, 'push-ipv4'],
+  ['dated pin fifth number', requirements, `${pin}.1`, 'push-ipv4'],
+  ['dated pin glued suffix', requirements, `${pin}rc`, 'push-ipv4'],
+  ['dated pin in prose', requirements, `use ${pin}`, 'push-ipv4'],
+  ['dated pin URL', requirements, `https://example.org/${pin}`, 'push-ipv4'],
+  ['dated pin short hash', requirements, `${pin} --hash=sha256:${'a'.repeat(63)}`, 'push-ipv4'],
+  ['dated pin invalid hash', requirements, `${pin} --hash=sha256:${'z'.repeat(64)}`, 'push-ipv4'],
+  ['dated pin address in name', requirements, `pkg.${ip(10, 1, 2, 3)}==${dated}`, 'push-ipv4'],
+  ['dated pin address in marker', requirements, `${pin} ; host == "${ip(10, 1, 2, 3)}"`, 'push-ipv4'],
+  ['dated pin credential', requirements, `${pin} # ${'ghp_' + 'z'.repeat(32)}`, 'push-credentials'],
   ['named server version', 'note.txt', `Database server version ${ip(26, 3, 1, 896)}`, null],
   ['named program version in prose', 'note.txt', `Tool Version ${ip(1, 256, 3, 4)}.`, null],
   ['named version valid address', 'note.txt', `Tool version ${ip(8, 8, 8, 8)}`, 'push-ipv4'],

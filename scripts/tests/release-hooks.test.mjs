@@ -30,7 +30,7 @@ beforeAll(() => {
   command('git', ['-C', candidate, 'add', '.']);
   command('git', ['-C', candidate, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@localhost', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'release fixture']);
   sharedRelease = buildRelease({ repo: candidate, out: path.join(buildRoot, 'assets') });
-});
+}, 60_000);
 afterAll(() => {
   if (buildRoot) rmSync(buildRoot, { recursive: true, force: true });
 });
@@ -73,7 +73,12 @@ const exists = fs.existsSync, spawn = child.spawnSync;
 const binary = '/usr/local/bin/tailscale';
 os.userInfo = () => ({ homedir: process.env.HOME });
 fs.existsSync = file => file === binary || exists(file);
-child.spawnSync = (file, ...args) => file === 'tailscale' || file === binary
+// No listener answers here, whatever runs on this machine, and waiting for one takes no real time.
+let waited = 0;
+const now = Date.now;
+Date.now = () => now() + waited;
+Atomics.wait = (array, index, value, timeout) => { waited += timeout; return 'timed-out'; };
+child.spawnSync = (file, ...args) => file === '/usr/bin/curl' ? { status: 7 } : file === 'tailscale' || file === binary
   ? fixture ? spawn(fixture, ...args) : { status: null }
   : spawn(file, ...args);
 require('node:module').syncBuiltinESMExports();
@@ -228,7 +233,9 @@ test('M1 installs hooks and env-scrub when Cargo fails, leaving Firecrawl stdio 
   writeFileSync(cargo, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const applied = run(f, '--apply');
   expect(applied.out).toContain('firecrawl drift: Firecrawl: cargo install firecrawl-local@0.1.0 failed (1); Codex config migration skipped');
-  expect(applied.status, applied.out).toBe(0);
+  // The hooks stay installed; 78 says that no Firecrawl listener answers.
+  expect(applied.status, applied.out).toBe(78);
+  expect(applied.out).toContain('Hooks installed, but Firecrawl is down');
   expect(readFileSync(config, 'utf8')).toBe(legacy + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
   expect(existsSync(path.join(f.home, '.claude/hooks/golems-hooks-release.json'))).toBe(true);
   expect(existsSync(path.join(f.home, '.codex/hooks.json'))).toBe(true);
@@ -255,7 +262,8 @@ case "$*" in
 esac
 `, { mode: 0o755 });
   const installed = run(f, '--apply');
-  expect(installed.status, installed.out).toBe(0);
+  expect(installed.status, installed.out).toBe(78);
+  expect(installed.out).toContain('Hooks installed, but Firecrawl is down');
   expect(installed.out).toContain('firecrawl-tailnet drift: port 3913 already has a different Serve mapping');
   expect(readFileSync(config, 'utf8')).toBe(legacy + '\n[shell_environment_policy]\nignore_default_excludes = false\n');
   expect(existsSync(path.join(f.home, '.claude/hooks/golems-hooks-release.json'))).toBe(true);
@@ -394,8 +402,15 @@ test('dry-run writes nothing; re-applying preserves configuration bytes and crea
   expect(run(f, '--status').status).toBe(0);
 });
 test('tampered bytes and symlinked source files refuse before configuration writes', () => {
+  let previous;
   for (const link of [false, true]) {
     const f = fixture(), at = path.join(f.source, 'scripts/hooks/codex-policy-hook.py');
+    if (previous) {
+      expect(f.release.tarball).toBe(previous.release.tarball);
+      expect(f.source).not.toBe(previous.source);
+      expect(readFileSync(at)).toEqual(previous.bytes);
+    }
+    previous = { ...f, bytes: readFileSync(at) };
     if (link) { rmSync(at); symlinkSync('/etc/passwd', at); } else writeFileSync(at, '# tampered');
     const result = run(f, '--apply'); expect(result.status).not.toBe(0); expect(result.out).toContain('release integrity');
     expect(readdirSync(f.home)).toEqual([]);
@@ -465,10 +480,11 @@ test('P5: explicit former-owner migration archives pin/links, installs both clie
   expect(readlinkSync(path.join(archive, 'hooks/nested/old'))).toContain('hooks-live');
   const status = run(f, '--status');
   expect(status.status, status.out).toBe(1);
-  expect(status.out).toMatch(/release=.* drift=3\nsettings-drift=0/);
+  expect(status.out).toMatch(/release=.* drift=4\nsettings-drift=0/);
   expect(status.out).toContain('codex firecrawl=ok');
   expect(status.out).toContain('firecrawl-serve drift: launch agent missing or changed');
   expect(status.out).toContain('firecrawl-mcp drift: launch agent missing or changed');
+  expect(status.out).toContain('firecrawl-watch drift: launch agent missing or changed');
   expect(status.out).toContain('firecrawl-tailnet drift: synthetic home');
   for (const client of ['.claude/settings.json', '.codex/hooks.json']) {
     const groups = JSON.parse(readFileSync(path.join(f.home, client))).hooks.PreToolUse;

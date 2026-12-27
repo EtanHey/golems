@@ -15,7 +15,7 @@ import "@golems/shared/lib/load-env";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "fs";
 import { join } from "path";
 import { homedir } from "os";
-import { getEvents } from "../src/calendar-client";
+import { getDayEvents } from "../src/calendar-client";
 import { loadProtocol } from "../src/protocol";
 import { getTimeContext, getIsraelDateStr } from "../src/schedule-engine";
 import { generateCoaching } from "../src/coaching-engine";
@@ -53,13 +53,7 @@ async function fetchDailyData(targetDate: Date): Promise<DailyData> {
   const protocol = loadProtocol();
   const timeCtx = getTimeContext(protocol, targetDate);
 
-  // Fetch calendar events for target date
-  const dayStart = new Date(targetDate);
-  dayStart.setHours(0, 0, 0, 0);
-  const dayEnd = new Date(targetDate);
-  dayEnd.setHours(23, 59, 59, 999);
-
-  const events = await getEvents(dayStart, dayEnd).catch(
+  const events = await getDayEvents(targetDate).catch(
     () => [] as CalendarEvent[],
   );
 

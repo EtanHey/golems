@@ -8,7 +8,7 @@ import {
 } from "node:fs/promises";
 import { basename, join, dirname, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
-import { getSkillFiles, downloadFile, validateSkillName } from "./github";
+import { getSkillFiles, downloadBytes, validateSkillName } from "./github";
 
 export interface InstallOptions {
   commandsDir?: string;
@@ -115,8 +115,8 @@ export async function installSkill(
     const destPath = join(skillDir, relPath);
     await assertWriteContained(resolvedSkillsDir, destPath);
     await mkdir(dirname(destPath), { recursive: true });
-    const content = await downloadFile(file.download_url);
-    await writeFile(destPath, content, "utf8");
+    const content = await downloadBytes(file.download_url);
+    await writeFile(destPath, content);
 
     // Make shell scripts executable
     if (relPath.endsWith(".sh")) {

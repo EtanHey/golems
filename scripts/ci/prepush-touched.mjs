@@ -62,7 +62,8 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
   }
   if (r.error || r.status !== 0) {
     console.error(`prepush-touched: FAIL ${command.join(' ')} (${r.error?.message || r.status})`);
-    throw Object.assign(new Error(`suite command failed: ${display}`), { exitCode: r.status > 0 ? r.status : 1 });
+    // 75 would tell the hook that a stage of this push waited in vain for a heavy slot. The suite's own code is in the line above.
+    throw Object.assign(new Error(`suite command failed: ${display}`), { exitCode: r.status > 0 && r.status !== 75 ? r.status : 1 });
   }
   return r.stdout || '';
 }
@@ -249,7 +250,11 @@ async function main() {
   const security = parse(readFileSync('.github/workflows/security.yml', 'utf8'));
   const steps = [...workflow.jobs['script-tests'].steps, ...Object.values(security.jobs).flatMap(job => job.steps || [])];
   for (const step of steps) {
-    for (const line of (step.run || '').replace(/\\\n\s*/g, ' ').split('\n')) {
+    const lines = (step.run || '').replace(/\\\n\s*/g, ' ').split('\n');
+    for (const line of lines.flatMap(line => {
+      if (line.trim() !== 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json') return [line];
+      return JSON.parse(readFileSync('scripts/ci/bun-suites.json', 'utf8')).units.map(u => u.command.join(' '));
+    })) {
       const tokens = line.trim().split(/\s+/);
       if (/^node scripts\/ci\/run-lanes\.mjs scripts\/ci\/python-suites-[12]\.json$/.test(line.trim())) {
         for (const { command } of JSON.parse(readFileSync(tokens[2], 'utf8')).units) {
@@ -373,15 +378,17 @@ async function main() {
   const cap = 10;
   const named = candidates.filter(p => !extra.has(p) && relevant.some(file => text(p).includes(file)));
   if (named.length) console.error('prepush-touched: additional script references (cap ' + cap + '): ' +
-    Math.min(cap, named.length) + ' of ' + named.length + ' local' + (named.length > cap ? ', remainder on GitHub' : ''));
+    Math.min(cap, named.length) + ' of ' + named.length + ' selected locally');
   for (const path of named.slice(0, cap)) extra.add(path);
-  for (const path of extra) {
-    if (path.endsWith('.py')) {
-      suite([python, '-m', 'pytest', path, '-q']);
-      continue;
-    }
+  const extraCommand = path => {
+    if (path.endsWith('.py')) return [python, '-m', 'pytest', path, '-q'];
     const bun = path.startsWith('packages/') || /\bfrom\s*(['"])bun:test\1/.test(text(path));
-    suite(bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path]);
+    return bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path];
+  };
+  for (const path of extra) suite(extraCommand(path));
+  const quote = arg => /^[\w./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
+  for (const path of named.slice(cap)) {
+    console.error('prepush-touched: unmeasured (reference cap), run locally: ' + extraCommand(path).map(quote).join(' '));
   }
   // Follow local consumers too: a helper's direct test must not hide regressions
   // in suites exercising its callers. Unknown mappings still fall back below.

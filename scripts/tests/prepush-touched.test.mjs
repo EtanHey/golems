@@ -78,7 +78,7 @@ if os.environ.get('FAIL_ONCE') == ' '.join([name] + args):
 command = ' '.join([name] + args)
 if command == os.environ.get('FAIL_COMMAND') or (os.environ.get('FAIL_PREFIX') and command.startswith(os.environ['FAIL_PREFIX'])):
     print('persistent failure output')
-    sys.exit(7)
+    sys.exit(int(os.environ.get('FAIL_EXIT', '7')))
 sys.exit(0)
 `;
   for (const name of ['git', 'bash', 'python', 'node', 'bun', ...(options.noBats ? [] : ['bats'])]) {
@@ -180,6 +180,11 @@ test('failures block and print the failing command', t => {
   assert.equal(r.status, 7);
   assert.match(r.stderr, /FAIL.*node --test scripts\/tests\/example.test.mjs/);
 });
+test('a suite that exits 75 itself fails with 1, because 75 means a wait for a heavy slot', t => {
+  const r = fixture(t, ['scripts/example.sh'], { FAIL_COMMAND: 'node --test scripts/tests/example.test.mjs', FAIL_EXIT: '75' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /FAIL node --test scripts\/tests\/example.test.mjs \(75\)/);
+});
 test('stdin refs handle new branches, multiple refs, and delete-only pushes', t => {
   const r = fixture(t, ['README.md'], { args: [], input: `refs/heads/a tip refs/heads/a old\nrefs/heads/b next refs/heads/b ${'0'.repeat(40)}\n` });
   assert.equal(r.status, 0, r.stderr);
@@ -195,6 +200,22 @@ test('local unittest discovery leaves workflow redirection to the shell', t => {
   const suite = JSON.parse(r.stdout).suites.find(s => s.path === 'scripts/tests/test_sync.py');
   assert.deepEqual(suite.command, 'python -B -m unittest discover -s scripts/tests -p test_sync.py'.split(' '));
 });
+test('Bun lane discovery keeps individual paths and offline flags', t => {
+  const commands = [
+    ['bun', '--no-install', 'test', './scripts/tests/offline.test.ts'],
+    ['bun', 'test', './scripts/tests/example.test.mjs', './scripts/tests/other.test.mjs'],
+  ];
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      'jobs:\n  script-tests:\n    steps:\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json\n',
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of [commands[0], ...commands[1].slice(2).map(path => ['bun', 'test', path])])
+    assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
+});
+
 test('Python lane discovery keeps the legacy interpreter and explicit pytest command', t => {
   const commands = [
     'python3.9 -B -m unittest discover -s scripts/tests -p test_sync.py',
@@ -328,7 +349,7 @@ test('guarded-remove selects the release manifest test even outside workflow inv
 });
 test('unlisted script path references are bounded and changed tests survive the cap', t => {
   const files = Object.fromEntries(Array.from({ length: 15 }, (_, i) =>
-    ['scripts/tests/ref-' + i + '.test.mjs', '// scripts/example.sh']));
+    ['scripts/tests/ref-' + i + '.test.mjs', (i % 2 ? "import { test } from 'bun:test';\n" : '') + '// scripts/example.sh']));
   const edited = 'scripts/tests/zz.test.mjs';
   const r = fixture(t, ['scripts/example.sh', edited], { files: { ...files, [edited]: '// scripts/example.sh' }, args: ['--list', 'base..head'] });
   assert.equal(r.status, 0, r.stderr);
@@ -336,6 +357,12 @@ test('unlisted script path references are bounded and changed tests survive the 
   assert.ok(paths.includes(edited));
   assert.equal(paths.filter(p => p.includes('/ref-')).length, 10);
   assert.match(r.stderr, /cap 10/);
+  assert.doesNotMatch(r.stderr, /remainder on GitHub/);
+  const omitted = Object.keys(files).filter(path => !paths.includes(path));
+  const commands = r.stderr.split('\n').filter(line => line.includes('unmeasured')).map(line => line.split('run locally: ')[1]);
+  assert.equal(omitted.length, 5);
+  assert.deepEqual(commands.sort(), omitted.map(path => files[path].startsWith('import')
+    ? 'bun test --no-env-file ./' + path : 'node --test ' + path).sort());
 });
 test('real hook runs ratchet then touched suites without the full package command', t => {
   const root = mkdtempSync(join(source, 'docs.local/n4b/hook-'));

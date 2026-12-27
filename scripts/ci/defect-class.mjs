@@ -36,7 +36,7 @@ export function skipReason({ repo, number, title, branch, author }) {
 const QUOTED = '([\'"`])((?:\\\\.|(?!\\1).)*)\\1';
 const DECLARATIONS = [
   [/\.py$/, /^\s*(?:async\s+)?def\s+(test\w*)\s*\(/],
-  [/\.[cm]?[jt]sx?$/, new RegExp(`^\\s*(?:test|it|describe)(?:\\.(?:only|concurrent))?\\s*\\(\\s*${QUOTED}\\s*[,)]`)],
+  [/\.[cm]?[jt]sx?$/, new RegExp(`^\\s*(?:(?:test|it|describe)(?:\\.(?:only|concurrent))?|(?:await\\s+)?t\\.test)\\s*\\(\\s*${QUOTED}\\s*[,)]`)],
   [/\.bats$/, /^\s*@test\s+"((?:\\.|[^"\\])*)"\s*\{/],
 ];
 

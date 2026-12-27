@@ -300,19 +300,21 @@ def prune_runs(repo, keep=20):
 
 @contextmanager
 def slot():
-    # The install gate cannot nest inside a full suite that already owns this lock.
-    if os.environ.get("GOLEMS_HEAVY_SUITE_HELD"):
+    # The install gate cannot nest inside a full suite that already owns this lock. A proven slot of the line is another
+    # place: the gate takes a suite slot as ever, but does not wait for the load of the job it runs in.
+    in_line = bool(os.environ.get("GOLEMS_HEAVY_SUITE_HELD"))
+    if in_line and heavy_suite.verified_nested_admission() != "line":
         raise ValueError("run installer outside an existing heavy suite")
-    max_load = float(os.environ.get("GOLEMS_HEAVY_MAX_LOAD", 2 * (os.cpu_count() or 1)))
-    if not math.isfinite(max_load) or max_load < 0:
+    max_load = heavy_suite.load_limit(os.environ.get("GOLEMS_HEAVY_MAX_LOAD"))
+    if max_load is not heavy_suite.LINE_CHECK and (not math.isfinite(max_load) or max_load < 0):
         raise ValueError("invalid heavy-suite max load")
     floor = float(os.environ.get("GOLEMS_HEAVY_MIN_FREE_GB", "6"))
     if not math.isfinite(floor) or floor < 0:
         raise ValueError("invalid heavy-suite memory floor")
     deadline = time.monotonic() + heavy_suite.DEFAULT_MAX_WAIT_SECONDS
     print(f"private regression gate: QUEUED pid={os.getpid()} max_wait={heavy_suite.DEFAULT_MAX_WAIT_SECONDS}", flush=True)
-    with heavy_suite.acquire_slot(1, deadline, floor, max_load, executable="private-regression-gate",
-                                  strict_load=True, strict_slot=True) as (fd, index, record):
+    with heavy_suite.acquire_slot(1, deadline, floor, None if in_line else max_load, executable="private-regression-gate",
+                                  strict_load=True, strict_slot=True, in_line=in_line) as (fd, index, record):
         print(f"private regression gate: SUITE START pid={os.getpid()} slot={index}", flush=True)
         try:
             yield
@@ -449,6 +451,9 @@ def main():
     try:
         run(args.repo.resolve(), args.sha, args.require_private)
         return 0
+    except heavy_suite.WaitExpired as error:  # local-run.sh reads this line: a wait is not a failed suite.
+        print(f"private regression gate: WAIT EXPIRED: {error}", file=sys.stderr)
+        return 75
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError,
             subprocess.SubprocessError) as error:
         print(f"private regression gate: REFUSED: {error}", file=sys.stderr)

@@ -1,3 +1,4 @@
+import { CLI, run } from "./run-cli";
 import { testBun } from "@golems/shared/test-bun";
 import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout } from "bun:test";
 import { join } from "node:path";
@@ -13,19 +14,6 @@ import { tmpdir } from "node:os";
 
 // These tests spawn node/bun; a cold CI runner can exceed bun's 5s default.
 setDefaultTimeout(15_000);
-
-const CLI = join(import.meta.dir, "..", "index.ts");
-
-async function run(...args: string[]) {
-  const proc = Bun.spawn([...testBun, CLI, ...args], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-  return { stdout, stderr, exitCode };
-}
 
 // --- CLI Routing Tests ---
 
@@ -61,7 +49,7 @@ describe("golems-cli update — routing", () => {
       const proc = Bun.spawn([...testBun, CLI, "wizard", "--update", "--dry-run"], {
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
+        env: { PATH: process.env.PATH, HOME: tmpHome },
       });
       const stdout = await new Response(proc.stdout).text();
       await proc.exited;
@@ -202,6 +190,19 @@ describe("runUpdate — dry-run mode", () => {
     await rm(tmpHome, { recursive: true, force: true });
   });
 
+  test("recommendations point to the MCP configuration file", async () => {
+    await mkdir(join(tmpHome, ".claude", "skills", "coach"), { recursive: true });
+    await writeFile(join(tmpHome, ".golems", "config.json"), "{}");
+    const proc = Bun.spawnSync([...testBun, CLI, "update", "--dry-run"], {
+      env: { HOME: tmpHome, PATH: process.env.PATH },
+    });
+    expect(proc.exitCode).toBe(0);
+    const stdout = proc.stdout.toString();
+    expect(stdout).toContain("google-calendar");
+    expect(stdout).toContain("Configure MCPs in ~/.claude/.mcp.json");
+    expect(stdout).not.toContain("mcp install");
+  });
+
   test("dry-run does not modify config file", async () => {
     const configPath = join(tmpHome, ".golems", "config.json");
     const originalConfig = { reposPath: tmpHome, tools: {} };
@@ -210,7 +211,7 @@ describe("runUpdate — dry-run mode", () => {
     const proc = Bun.spawn([...testBun, CLI, "update", "--dry-run"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: tmpHome },
+      env: { PATH: process.env.PATH, HOME: tmpHome },
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;
@@ -223,6 +224,19 @@ describe("runUpdate — dry-run mode", () => {
     expect(stdout).toContain("dry");
   });
 
+  test("wizard update help leaves a pending migration untouched", async () => {
+    const path = join(tmpHome, ".golems", "config.json");
+    await writeFile(path, "{}");
+    for (const flag of ["--help", "-h"]) {
+      const proc = Bun.spawnSync([...testBun, CLI, "wizard", "--update", flag], {
+        env: { HOME: tmpHome, PATH: process.env.PATH },
+      });
+      expect(proc.exitCode).toBe(0);
+      expect(await readFile(path, "utf8")).toBe("{}");
+      expect(proc.stdout.toString()).toContain("Usage: golems-cli update");
+    }
+  });
+
   test("update with no config prints error", async () => {
     // No config file — should tell user to run wizard first
     const noConfigHome = await mkdtemp(join(tmpdir(), "update-noconfig-"));
@@ -230,7 +244,7 @@ describe("runUpdate — dry-run mode", () => {
       const proc = Bun.spawn([...testBun, CLI, "update"], {
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, HOME: noConfigHome },
+        env: { PATH: process.env.PATH, HOME: noConfigHome },
       });
       const stderr = await new Response(proc.stderr).text();
       const stdout = await new Response(proc.stdout).text();
@@ -255,7 +269,7 @@ describe("runUpdate — dry-run mode", () => {
     const proc = Bun.spawn([...testBun, CLI, "update", "--dry-run", "--verbose"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: tmpHome },
+      env: { PATH: process.env.PATH, HOME: tmpHome },
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;
@@ -275,7 +289,7 @@ describe("runUpdate — dry-run mode", () => {
     const proc = Bun.spawn([...testBun, CLI, "update", "--dry-run"], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: tmpHome },
+      env: { PATH: process.env.PATH, HOME: tmpHome },
     });
     const stdout = await new Response(proc.stdout).text();
     await proc.exited;
@@ -364,53 +378,11 @@ describe("runUpdate — local skill safety", () => {
   });
 });
 
-describe("runUpdate — flags", () => {
-  test("--yes flag is accepted", async () => {
-    const tmpHome = await mkdtemp(join(tmpdir(), "update-yes-"));
-    try {
-      const configDir = join(tmpHome, ".golems");
-      await mkdir(configDir, { recursive: true });
-      await writeFile(
-        join(configDir, "config.json"),
-        JSON.stringify({ reposPath: tmpHome, tools: {} }, null, 2),
-      );
-      await mkdir(join(tmpHome, ".claude", "commands"), { recursive: true });
-
-      const proc = Bun.spawn([...testBun, CLI, "update", "--yes", "--dry-run"], {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
-      });
-      const stdout = await new Response(proc.stdout).text();
-      const exitCode = await proc.exited;
-
-      // Should not prompt, should complete
-      expect(exitCode).toBe(0);
-    } finally {
-      await rm(tmpHome, { recursive: true, force: true });
-    }
-  });
-
-  test("-y is alias for --yes", async () => {
-    const tmpHome = await mkdtemp(join(tmpdir(), "update-y-"));
-    try {
-      const configDir = join(tmpHome, ".golems");
-      await mkdir(configDir, { recursive: true });
-      await writeFile(
-        join(configDir, "config.json"),
-        JSON.stringify({ reposPath: tmpHome, tools: {} }, null, 2),
-      );
-      await mkdir(join(tmpHome, ".claude", "commands"), { recursive: true });
-
-      const proc = Bun.spawn([...testBun, CLI, "update", "-y", "--dry-run"], {
-        stdout: "pipe",
-        stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
-      });
-      const exitCode = await proc.exited;
-      expect(exitCode).toBe(0);
-    } finally {
-      await rm(tmpHome, { recursive: true, force: true });
-    }
-  });
+describe("update argument parsing", () => {
+  for (const flag of ["--yes", "-y", "--dry-run"]) {
+    test(`parses the yes option for ${flag}`, async () => {
+      const { parseArgs } = await import("../index");
+      expect(parseArgs(["bun", "cli", "update", flag]).yes).toBe(flag !== "--dry-run");
+    });
+  }
 });

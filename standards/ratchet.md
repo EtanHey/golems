@@ -17,7 +17,10 @@
 3. **Required check.** The ratchet job is in the branch ruleset's required checks. A missing
    result, socket or binary is FAIL, never SKIP. So is a run that selects no rows.
 4. **PR-comment table** on every PR: baseline | this PR | Δ | ceiling | status, as ONE sticky
-   comment refreshed in place, so implementer and reviewer self-correct.
+   comment refreshed in place, so implementer and reviewer self-correct. The baseline cell of a
+   pass/fail row may be `—`: its base value never decides a verdict, so a producer may skip it.
+   To see whether a red pass/fail row is already red on master, look at the hourly `ratchet` run
+   there. Numeric rows keep a measured baseline.
 5. **Ratchet direction only.** Any PR may add a row or tighten a ceiling. These need a lead ruling
    in the PR body, one line per row, `ratchet-loosen: <row-id> <ruling>`:
    - loosening a ceiling;
@@ -149,12 +152,16 @@ node scripts/ratchet/table.mjs --rows <rows.json> --results <results.json> --hea
 ## Rerunning the required check
 
 On a PR, `ratchet-head` and `ratchet-base` measure in parallel with read-only tokens.
-The base uses its own checkout, producer and rows. The required job `ratchet` reads the
-latest receipts and ruleset (`live-tier-freshness` and `ruleset-strict`), checks the two
-commit IDs and row membership, then posts the table and checks the Mac receipt.
+`ratchet-base` first measures the base's numeric rows with the base's own checkout, producer
+and rows, and uploads them. Only then does it measure the head rows listed in
+`RATCHET_BASE_JOB_ROWS` (`.github/workflows/ratchet.yml`). `ratchet-head` measures every other
+head row, so a new row needs no edit there. Rename or remove a listed row in the list too.
+The required job `ratchet` reads the latest receipts and ruleset (`live-tier-freshness` and
+`ruleset-strict`), checks the commit IDs and that each file holds only its own rows, then posts
+the table and checks the Mac receipt.
 Only this job can write comments. A failed, skipped or cancelled measurement fails
 the decision unless the whole run was cancelled. Outside PRs the base job is skipped
-by design. Only a verified absence of the row file at the PR base allows bootstrap.
+by design and `ratchet-head` measures all its rows. Only a verified absence of the row file at the PR base allows bootstrap.
 
 After posting a receipt, open the workflow run, choose the **ratchet** job and re-run
 that job alone if both measurements succeeded. Or use the numeric job ID from the
@@ -172,7 +179,7 @@ A full rerun produces new IDs. Missing IDs or files fail the check.
 
 ## Companion scripts (golems)
 
-The opt-in `.githooks/pre-push` checks packages (below), runs CI ratchet rows, then `scripts/ci/prepush-touched.sh` under one heavy-suite lease, forwarding the captured ref updates to the touched-suite runner on stdin; any failure blocks. It releases that lease before starting Mac rows. The Mac installer's existing private gate acquires the same queue itself; its refusal of nested leases remains enforced. It reads every pushed ref and uses `guarded-paths.sh origin/master <sha>` to select guarded pushes; their CI rows use the existing runner and table evaluator against `origin/master` and block on FAIL/MISSING or unruled loosening, with the row and reproduction command printed. `live-tier-freshness` is printed but informational locally (it measures master). On the M4 receipt host, a guarded branch with an open PR also runs `local-run.sh --pr <N> --head <sha>` before pushing: this measures the clean local branch tip, retains the current remote head for the real lease probe, refuses posting if that PR head or candidate checkout changes during measurement, and posts the pending head's Mac table before CI starts. Other hosts, missing tools and branches without an open PR print the M4 receipt command and continue; the first PR still needs a manual Mac receipt. `GOLEMS_PREPUSH_RATCHET=0` skips only Mac rows, prints a warning, and records the bypass in the existing `~/.claude/logs/tmp-block-ledger.jsonl` hook ledger (`TMP_BLOCK_LEDGER` override); an unwritable ledger blocks the bypass. CI rows have no new bypass.
+The opt-in `.githooks/pre-push` checks packages (below), runs CI ratchet rows, then `scripts/ci/prepush-touched.sh` under one heavy-suite lease, forwarding the captured ref updates to the touched-suite runner on stdin; any failure blocks. It releases that lease before starting Mac rows. The Mac installer's existing private gate acquires the same queue itself; its refusal of nested leases remains enforced. On a Mac with the heavy-run line the whole hook, Mac rows included, runs in one line slot (`scripts/hooks/heavy-suite.md`, "Inside the line"); a wait for it that runs out exits 75 and blocks the push as not run. It reads every pushed ref and uses `guarded-paths.sh origin/master <sha>` to select guarded pushes; their CI rows use the existing runner and table evaluator against `origin/master` and block on FAIL/MISSING or unruled loosening, with the row and reproduction command printed. `live-tier-freshness` is printed but informational locally (it measures master). On the M4 receipt host, a guarded branch with an open PR also runs `local-run.sh --pr <N> --head <sha>` before pushing: this measures the clean local branch tip, retains the current remote head for the real lease probe, refuses posting if that PR head or candidate checkout changes during measurement, and posts the pending head's Mac table before CI starts. Other hosts, missing tools and branches without an open PR print the M4 receipt command and continue; the first PR still needs a manual Mac receipt. `GOLEMS_PREPUSH_RATCHET=0` skips only Mac rows, prints a warning, and records the bypass in the existing `~/.claude/logs/tmp-block-ledger.jsonl` hook ledger (`TMP_BLOCK_LEDGER` override); an unwritable ledger blocks the bypass. CI rows have no new bypass.
 
 **Packages check** (`scripts/ci/prepush-packages.mjs`): before any queue wait, the hook stops a guarded push from a checkout where none of the root's direct dependencies is installed, and prints `run: bun install --frozen-lockfile`. It never installs. A partial install only warns. An unguarded push without packages goes through: its touched suites are left to GitHub, and the hook says so at the start.
 

@@ -166,12 +166,21 @@ jobs:
         run: |
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+          echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
 
       - name: Compile guard hooks for both test interpreters
         if: matrix.part == 'python-1' || matrix.part == 'python-2'
         run: |
           python -I scripts/ci/compile-guard-hooks.py
           python3.9 -I scripts/ci/compile-guard-hooks.py
+
+      - name: Cache apt downloads (zsh jq lsof ffmpeg ripgrep)
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          # Exclude root-owned locks and incomplete downloads.
+          path: ${{ runner.temp }}/apt-archives/*.deb
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
 
       - name: Install launcher harness tools and ffmpeg
         if: matrix.part == 'python-1' || matrix.part == 'python-2'
@@ -188,7 +197,7 @@ jobs:
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-script-zsh-v1
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-script-zsh-v1
 
       - name: reconcile-to-mac prerequisites
         if: matrix.part == 'bun' || matrix.part == 'node'
@@ -207,90 +216,7 @@ jobs:
 
       - name: bun suites
         if: matrix.part == 'bun'
-        run: |
-          scratch=$(mktemp -d "$RUNNER_TEMP/bun.XXXXXXXX")
-          mkdir -p "$scratch"/{hooks,rest}/{home,tmp}
-          # Each timeout owns a process group, including Bun's children.
-          export scratch
-          timeout -s KILL 15m bash -ec '
-            export HOME="$scratch/hooks/home" TMPDIR="$scratch/hooks/tmp"
-            bun test ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs
-          ' >"$scratch/hooks.log" 2>&1 &
-          hooks=$!
-          timeout -s KILL 15m bash -ec '
-          export HOME="$scratch/rest/home" TMPDIR="$scratch/rest/tmp"
-          bun test ./scripts/tests/ratchet-codex-native.test.mjs
-          bun test ./scripts/tests/refusal-count.test.mjs
-          bun test ./scripts/tests/skill-recipes.test.mjs
-          bun test ./scripts/tests/ratchet-parity-expiry.test.mjs
-          bun test ./scripts/tests/stalker-launchd-adoption.test.mjs
-          bun test ./scripts/tests/t3-project-parity.test.mjs
-          bun test ./scripts/tests/t3-provider-parity.test.mjs
-          bun --no-install test ./scripts/tests/repogolem-mcp-deny.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-core.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-lexical.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-esrch.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-jcs.test.ts
-          bun --no-install test ./scripts/tests/worktree-census-shape.test.ts
-          bun test ./scripts/tests/pr-sentinel.test.mjs \
-                   ./scripts/tests/claude-rules-frontmatter.test.mjs \
-                   ./scripts/tests/canon-drift-lint.test.mjs \
-                   ./scripts/tests/design-skill-updates.test.mjs \
-                   ./scripts/tests/deploy-drift-check.test.mjs \
-                   ./scripts/tests/launchd-portability.test.mjs \
-                   ./scripts/tests/launchd-install.test.mjs \
-                   ./scripts/tests/reconcile-to-mac.test.mjs \
-                   ./scripts/tests/release-gate.test.mjs \
-                   ./scripts/tests/ratchet-table.test.mjs \
-                   ./scripts/tests/ratchet-run-rows.test.mjs \
-                   ./scripts/tests/ratchet-python-env.test.mjs \
-                   ./scripts/tests/ratchet-check-comment.test.mjs \
-                   ./scripts/tests/ratchet-mac.test.mjs \
-                   ./scripts/tests/hc-probe.test.mjs \
-                   ./scripts/tests/ratchet-pre-push.test.mjs \
-                   ./scripts/tests/ratchet-debt.test.mjs \
-                   ./scripts/tests/ratchet-live-freshness.test.mjs \
-                   ./scripts/tests/ruleset-tight.test.mjs \
-                   ./scripts/tests/ratchet-post-merge.test.mjs \
-                   ./scripts/tests/ratchet-perf.test.mjs \
-                   ./scripts/tests/repogolem-agents.test.ts \
-                   ./scripts/tests/repogolem-managed-agents.test.ts \
-                   ./scripts/tests/repogolem-values.test.ts \
-                   ./scripts/tests/repogolem-varlock.test.ts \
-                   ./scripts/tests/repogolem-config.test.ts \
-                   ./scripts/tests/repogolem-mcp-argv.test.ts \
-                   ./scripts/tests/repogolem-machines.test.ts \
-                   ./scripts/tests/repogolem-secrets.test.ts \
-                   ./scripts/tests/repogolem-selfsignin.test.ts \
-                   ./scripts/tests/repogolem-runtime.test.ts \
-                   ./scripts/tests/repogolem-install.test.ts \
-                   ./scripts/tests/repogolem-sync.test.ts \
-                   ./scripts/tests/repogolem-env-classifier.test.ts \
-                   ./scripts/tests/skill-description-cap.test.mjs \
-                   ./scripts/tests/skill-kickoff-contract.test.mjs \
-                   ./scripts/tests/cross-machine-skills.test.mjs \
-                   ./scripts/tests/lead-skill-etan-rules-contract.test.mjs \
-                   ./scripts/tests/pr-loop-root-ff.test.mjs \
-                   ./scripts/tests/hooks-fail-open.test.mjs \
-                   ./scripts/tests/hooks-planted-module.test.mjs \
-                   ./scripts/tests/hooks-interpreter-parity.test.mjs \
-                   ./scripts/tests/codex-hooks-install.test.mjs \
-                   ./scripts/tests/codex-planted-module.test.mjs \
-                   ./scripts/cc/cc-statusline.test.ts \
-                   ./scripts/cc/cc-axiom-reporter.test.ts \
-                   ./skills/golem-powers/never-fabricate/scripts/__tests__ \
-                   ./skills/golem-powers/drive-filing/scripts \
-                   ./skills/golem-powers/skill-creator/evals/eval-provenance.test.mjs
-          ' >"$scratch/rest.log" 2>&1 &
-          rest=$!
-          hooks_rc=0 rest_rc=0
-          wait "$hooks" || hooks_rc=$?
-          wait "$rest" || rest_rc=$?
-          echo "hooks exited $hooks_rc"
-          cat "$scratch/hooks.log"
-          echo "rest exited $rest_rc"
-          cat "$scratch/rest.log"
-          (( hooks_rc == 0 && rest_rc == 0 ))
+        run: node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json
 
       # On a pull request the debt list is also held to the base: no new entry, no lower count.
       - name: Check every skill ships evals
@@ -438,8 +364,8 @@ jobs:
           fi
           echo "needed=$NEEDED" | tee -a "$GITHUB_OUTPUT"
 
-  # The mutants split over shards side by side: mutant i runs in the shard with
-  # i % N == K - 1 (pristine-harness.py --shard K/N), so each runs exactly once.
+  # The mutants split over shards side by side, the longest first by measured seconds
+  # (pristine-harness.py --shard K/N); each runs exactly once.
   mutants:
     needs: [mutant-inputs]
     if: needs.mutant-inputs.outputs.needed == 'true'
@@ -472,12 +398,13 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.11"
+      - run: echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
       - name: Cache apt downloads (zsh jq lsof ripgrep)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-mutants-zsh-jq-lsof-ripgrep-v1
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-mutants-zsh-jq-lsof-ripgrep-v1
       # The launcher cases run golem-dispatch.zsh; ffmpeg and the pytest stack are not used here.
       - name: Install launcher harness tools
         timeout-minutes: 10
@@ -542,13 +469,14 @@ jobs:
         run: |
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
+          echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
 
       - name: Cache apt downloads (zsh jq lsof ffmpeg)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-python-zsh-jq-lsof-ffmpeg-ripgrep-v2
 
       # qa-video Python safety tests need ffmpeg/ffprobe to render synthetic media.
       - name: Install launcher harness tools and ffmpeg
@@ -563,6 +491,7 @@ jobs:
         if: matrix.part == 'skills'
         env:
           RUN_SKILL_TESTS_SHARD: ${{ matrix.shard }}
+          RUN_SKILL_TESTS_PR: ${{ github.event_name == 'pull_request' }}
         run: scripts/ci/run-skill-tests.sh
 
       - name: Install JEV test certificate dependency
@@ -641,12 +570,13 @@ jobs:
       # ffmpeg: the qa-video dense-windows suite renders synthetic video.
       # Keep its required libraries (including libpocketsphinx), but omit
       # recommended packages such as the unused pocketsphinx-en-us model.
+      - run: echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"
       - name: Cache apt downloads (bats zsh ripgrep ffmpeg)
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           # Exclude root-owned locks and incomplete downloads.
           path: ${{ runner.temp }}/apt-archives/*.deb
-          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-apt-bats-bats-zsh-ripgrep-ffmpeg-v1
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-bats-bats-zsh-ripgrep-ffmpeg-v1
 
       - name: Install bats, zsh, ripgrep and ffmpeg
         # Three stalled updates can take 450s, plus the install. Keep a hard

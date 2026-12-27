@@ -28,6 +28,8 @@ export const NOT_EXECUTED_EDGES = new Map([
     "writes a fixture clone's own .githooks/pre-push and checks it ran; never this repo's"],
   ["scripts/tests/boundary-prepush.test.mjs -> scripts/tests/check-publish-boundary.test.sh",
     "names a file it writes inside its fixture repo (an allowed path for the guard), never runs it"],
+  ["scripts/ratchet/table.mjs -> scripts/ratchet/local-run.sh",
+    "olderThanLine() reads the text of a checkout's local-run.sh to see whether it takes a line slot; never runs it"],
 ]);
 const STRING = /(["'`])((?:(?!\1)[^\n\\])+)\1/g;
 const WORD = /[^\s"'`;|&()<>=]+/g;

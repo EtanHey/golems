@@ -7,7 +7,7 @@
 // base that verifiably has no row file skips the direction check (bootstrap).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -406,6 +406,13 @@ export function upsertComment({ repo, pr, marker, author, body, gh = runGh }) {
   else gh(["api", "--method", "POST", `repos/${repo}/issues/${pr}/comments`, "--input", "-"], payload);
 }
 
+// Why the Mac table script of a checkout must not run, or null. pre-push.mjs and post-merge-live.mjs run the script of
+// another commit inside their slot of the heavy line. One that does not take a place in the line itself has an installer
+// that refuses to start in any slot, and would show that as a failed row.
+export const olderThanLine = (checkout) =>
+  readFileSync(resolve(checkout, "scripts/ratchet/local-run.sh"), "utf8").includes("take_line mac-table") ? null
+    : "NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.";
+
 // The row file as committed at the base, read by the script itself (never a caller-supplied copy).
 // null means the base commit verifiably has no row file: bootstrap. A bad ref throws.
 export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
@@ -521,4 +528,4 @@ export function main(argv) {
   return evaluation.ok ? 0 : 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));

@@ -9,10 +9,8 @@ if command -v git >/dev/null; then unset $(git rev-parse --local-env-vars); fi
 GOLEMS_PREPUSH_UPDATES="$(cat)"
 export GOLEMS_PREPUSH_UPDATES
 
-steps() {
+queued() {
   set -euo pipefail
-  # Before any wait: a guarded push from a checkout without packages stops here and names the fix.
-  node scripts/ci/prepush-packages.mjs >&2
   HS="$HOME/Gits/golems/.worktrees/hooks-live/scripts/hooks/heavy-suite.py"
   suite=(bash -c 'node scripts/ratchet/pre-push.mjs --ci && bash scripts/ci/prepush-touched.sh <<< "$GOLEMS_PREPUSH_UPDATES"')
   if [ -f "$HS" ] && command -v python3 >/dev/null; then
@@ -21,8 +19,21 @@ steps() {
     echo "heavy-suite: helper missing; running unqueued" >&2
     "${suite[@]}"
   fi
-  # The installer acquires this same queue itself and refuses a nested lease.
+  # Not inside the suite's slot: the installer takes one of its own and refuses to run in another's.
   node scripts/ratchet/pre-push.mjs --mac
+}
+
+steps() {
+  set -euo pipefail
+  # Before any wait: a guarded push from a checkout without packages stops here and names the fix.
+  node scripts/ci/prepush-packages.mjs >&2
+  # On a Mac with the heavy line the push holds one slot of it for all of this, its Mac table included.
+  if [ -f scripts/hooks/in-line.sh ] && source scripts/hooks/in-line.sh && ! no_slot_needed; then
+    printf '%s\n' "$GOLEMS_PREPUSH_UPDATES" | GOLEMS_HEAVY_PRE_PUSH=1 python3 -B "$heavy_suite" --in-line --lane push \
+      --timeout-seconds 7200 -- bash -c "$(declare -f queued); unset GOLEMS_HEAVY_PRE_PUSH; queued"
+  else
+    queued
+  fi
   echo "pre-push: skipped full suites locally. The full suites run on GitHub once the PR is ready." >&2
 }
 
@@ -81,6 +92,10 @@ finish() {
   done
   i=0
   while [ $((n - i)) -gt 9 ]; do rm -f "${kept[i]}" 2>/dev/null; i=$((i + 1)); done
+  if [ "$status" -eq 75 ]; then
+    if grep -q 'WAIT EXPIRED: ' "$final" 2>/dev/null; then echo "pre-push: a stage of this push waited too long for a heavy slot and did not start (WAIT EXPIRED above names the wait); no test failed, push again later" >&2
+    else echo "pre-push: a heavy slot was refused, which is not a failed test; the reason is above" >&2; fi
+  fi
   echo "pre-push: FAILED (exit $status); full output in $final" >&2
   exit "$status"
 }

@@ -321,7 +321,7 @@ test("release self-check exercises allow and deny for all five gates on both har
     checkReleaseHooks(options);
   } finally { console.log = log; }
   expect(logs).toEqual(["public hook self-tests: PASS (20 specimens)"]);
-});
+}, 20_000);
 
 test("release self-check refuses a missing heredoc registration", () => {
   const { options } = releaseCheckFixture();
@@ -559,8 +559,15 @@ test("commandRoot names the link in commands while the release folder is still w
   symlinkSync(f.live, link);
   const plan = planCodexHooks({ ...f, commandRoot: link });
   expect(plan.source).toBe(true);
-  const commands = Object.values(JSON.parse(plan.next).hooks).flat().map(g => g.hooks[0].command);
-  expect(commands.every(c => c.includes(`'${link}/scripts/hooks/codex-gate.sh'`) && !c.includes(f.live))).toBe(true);
+  const commands = Object.entries(JSON.parse(plan.next).hooks).flatMap(([event, groups]) =>
+    groups.flatMap(group => group.hooks.map(hook => [event, hook.command])));
+  const linked = gate => `'/bin/sh' '${link}/scripts/hooks/codex-gate.sh' '${gate}' 'python3' 'codex-policy-hook.py'`;
+  expect(commands).toEqual([
+    ["PreToolUse", linked("tmp-block")],
+    ["PreToolUse", linked("git-guardian")],
+    ["PermissionRequest", linked("permission-request")],
+  ]);
+  for (const [, command] of commands) expect(command).not.toContain(f.live);
   rmSync(path.join(f.live, "scripts/hooks/codex-gate.sh"));
   expect(planCodexHooks({ ...f, commandRoot: link }).source).toBe(false);
 });

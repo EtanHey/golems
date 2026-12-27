@@ -10,7 +10,7 @@ import { applyCodexHooks, assertCodexConfig, CLIENT_REPAIR, CODEX_TRUST_HINT, ou
 import { beginOwnerMigration, ownerInstallPaths } from './owner-install-migration.mjs';
 import { beginClientInstall } from './client-install-transaction.mjs';
 import { checkReleaseHooks } from './release-self-check.mjs';
-import { managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
+import { firecrawlDown, managesFirecrawl, prepareFirecrawlConfig, reportFirecrawlStatus } from './firecrawl-services.mjs';
 
 // Older release payloads predate publication hooks. A missing declared file
 // still fails releaseContext's integrity check; only legacy payloads may skip.
@@ -179,7 +179,21 @@ export function runReleaseHooks(o, helpers) {
     applyCodexHooks(ctx.codex);
     if (syncBoundary(true)) throw new Error('boundary-prepush: clone hook drift remains after apply');
     migration?.commit();
+    migration = undefined;
     console.log(`applied release ${ctx.release.version}; ${CODEX_TRUST_HINT}`);
+    if (ctx.firecrawl && (ctx.codex.departureUnconfirmed || firecrawlDown(ctx.home))) {
+      const uncertain = ctx.codex.departureUnconfirmed;
+      console.error(uncertain ? 'Hooks installed, but Firecrawl departure unfinished; no replacement confirmed' : 'Hooks installed, but Firecrawl is down');
+      // Older update wrappers roll back on every nonzero exit. Their next
+      // step runs the candidate link phase after disarming rollback.
+      const lock = path.join(ctx.home, '.golems/.install-lock');
+      if (!process.env.GOLEMS_FIRECRAWL_EXIT && existsSync(lock)) {
+        try { writeFileSync(path.join(lock, uncertain ? 'firecrawl-unconfirmed' : 'firecrawl-down'), '', { flag: 'wx' }); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+        return 0;
+      }
+      return uncertain ? 79 : 78;
+    }
     return 0;
   } catch (error) {
     try { migration?.rollback(); } catch (rollbackError) { console.error(`install-hooks: rollback failed: ${rollbackError.message}`); }

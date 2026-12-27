@@ -16,9 +16,11 @@ const which = name => process.env.PATH.split(':').map(dir => join(dir, name)).fi
 const HELPER = 'Gits/golems/.worktrees/hooks-live/scripts/hooks';
 const DELETE_ONLY = `(delete) ${'0'.repeat(40)} refs/heads/gone ${'c'.repeat(40)}\n`;
 const REAL_PUSH = `refs/heads/x ${'a'.repeat(40)} refs/heads/x ${'c'.repeat(40)}\n`;
-// Logs one line per start, then waits for $HANG to exist (if set) and exits with $EXIT.
+// For Ctrl-C, keep the logged PID. On Linux a sleep forked between scans can
+// outlive its shell and correctly be reported as a process without lineage.
 const FAKE_BUN = `#!/bin/sh
 printf '%s|%s|%s|%s\\n' "$$" "\${GOLEMS_HEAVY_SUITE_HELD:-}" "$*" "$( (ps -o pgid= -p $$ | tr -d ' ') 2>/dev/null)" >> "$RAN"
+if [ "\${HANG:-}" = forever ]; then exec sleep 300; fi
 if [ -n "\${HANG:-}" ]; then while [ ! -f "$HANG" ]; do sleep 0.05; done; fi
 exit "\${EXIT:-0}"
 `;
@@ -171,7 +173,7 @@ test('the suite\'s exit code and extra arguments come back unchanged on every pa
 
 test('Ctrl-C stops a running suite and frees the slot; Ctrl-C while waiting starts nothing', async () => {
   const f = fixture();
-  const running = f.start(TEST(), { HANG: join(f.root, 'never') });
+  const running = f.start(TEST(), { HANG: 'forever' });
   await until(() => f.ran().length || running.done, 'suite start');
   const [{ pid }] = f.ran();
   const waiterLog = join(f.root, 'waiter-ran');
