@@ -114,26 +114,42 @@ def is_unauthorized_no_verify(command: str, authorized: bool = False, *, split_g
     split = (split_git_fn or split_git)(command)
     if split is None:
         return False
-    sub, args = split
+    return skips_verification(*split, api=api)
+
+
+def skips_verification(sub, args, *, api):
+    """Check the parsed Git argv, keeping option values and pathspecs opaque."""
     if sub not in ("commit", "push"):
         return False
+    if sub == "commit":
+        values = api["_MESSAGE_FLAGS_WITH_VALUE"] | {
+            "-C", "-c", "-t", "--author", "--date", "--cleanup", "--trailer", "--template",
+            "--reuse-message", "--reedit-message", "--fixup", "--squash", "--pathspec-from-file",
+        }
+    else:
+        values = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
     skip_next = False
     for token in args:
         if skip_next:
             skip_next = False
             continue
-        if token in api["_MESSAGE_FLAGS_WITH_VALUE"]:
+        if token == "--":
+            break
+        if token in values:
             skip_next = True
-            continue
-        if token.startswith("--message=") or token.startswith("--file="):
             continue
         if token == "--no-verify":
             return True
-        # commit's `-n` (incl. bundled clusters `-nm`, `-an`) == --no-verify; push -n is
-        # --dry-run, so short-flag detection is commit-only. A short cluster is a single
-        # dash + letters (never a long `--…` flag).
-        if sub == "commit" and re.fullmatch(r"-[A-Za-z]*n[A-Za-z]*", token):
-            return True
+        if token.startswith("-") and not token.startswith("--"):
+            for index, flag in enumerate(token[1:], 2):
+                if "-" + flag in values:
+                    skip_next = index == len(token)
+                    break
+                if sub == "commit":
+                    if flag in "Su":  # optional attached value
+                        break
+                    if flag == "n":
+                        return True
     return False
 
 
