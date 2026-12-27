@@ -14,6 +14,8 @@ function run(binary, args, options = {}) {
   return (r.stdout ?? '').trim();
 }
 const lastLine = text => (text ?? '').trim().split('\n').at(-1) ?? '';
+// The one failure that keeps its exit code, 75: a wait for a heavy slot ran out, so nothing was tested.
+const notRun = message => Object.assign(new Error(message), { exitCode: 75 });
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const POLL_MS = 30_000;
 // AIDEV-NOTE: the release sync-m1.py will download for hooks-live HEAD (the commit the rows measure): tag
@@ -188,6 +190,7 @@ try {
       rmdirSync(slot);
       console.log(`post-merge-live: removed Mac instrument worktree ${checkout}`);
     }
+    if (mac.status === 75) throw notRun(`batch Mac rows NOT RUN and nothing posted: ${lastLine(mac.stderr)}; ${evidence}/mac.log`);
     const marker = '<!-- ratchet-table: golems-ratchet-mac -->';
     const start = (mac.stdout ?? '').indexOf(marker);
     const end = (mac.stdout ?? '').indexOf('<!-- ratchet-table-end: golems-ratchet-mac -->', start);
@@ -197,11 +200,13 @@ try {
       expectedReportOnly: batchTools.expectedReporting(rows, 'mac'), authors: ['EtanHey'], baseHasRows: true });
     if (body) batchTools.upsertComment({ repo: 'EtanHey/golems', pr: batch.tip.number,
       marker: 'golems-ratchet-mac', author: 'EtanHey', body });
-    if (mac.status !== 0 || !verdict.ok) throw new Error(`batch Mac rows ${mac.status === 75 ? 'NOT RUN, the wait for a heavy slot ran out' : 'failed'} (${outcome(mac)}): ${verdict.reason}; ${evidence}/mac.log`);
+    if (mac.status !== 0 || !verdict.ok) throw new Error(`batch Mac rows failed (${outcome(mac)}): ${verdict.reason}; ${evidence}/mac.log`);
     if (JSON.stringify(readBatch().coverage) !== JSON.stringify(batch.coverage)) throw new Error('batch moved during Mac rows');
     console.log(`post-merge-live: batch Mac rows PASS at ${batch.tip.merge_commit_sha}; ${evidence}/mac.log`);
   }
-  run('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--update', '--apply'], { stdio: 'inherit' });
+  const install = spawnSync('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--update', '--apply'], { cwd: root, stdio: 'inherit' });
+  if (install.status === 75) throw notRun('hooks NOT INSTALLED and no receipt posted: the wait for a heavy slot ran out (its place and holder are named above); run this again later');
+  if (install.status !== 0) throw new Error(`bash failed (${outcome(install)})`);
   const hookStatus = spawnSync('bash', [root + 'scripts/hooks/install-hooks.sh', '--host', 'mbp', '--status'],
     { encoding: 'utf8', cwd: root });
   if ((hookStatus.stdout ?? '').split('\n').some(line => line.includes('codex wiring=') && /\btrust=missing\b/.test(line))) {
@@ -287,4 +292,4 @@ try {
   }
   if (rowsFailed) throw new Error(`live rows FAILED (${outcome(rows)}); ${receipt}; freshness: ${freshLine}`);
   if (freshness.status !== 0) throw new Error(`freshness failed (${outcome(freshness)}): ${(freshness.stderr ?? '').trim() || freshLine}`);
-} catch (error) { console.error(`post-merge-live: ${error.message}`); process.exitCode = 1; }
+} catch (error) { console.error(`post-merge-live: ${error.message}`); process.exitCode = error.exitCode ?? 1; }

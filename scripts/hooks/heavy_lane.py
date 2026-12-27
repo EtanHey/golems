@@ -684,6 +684,10 @@ def show_line(as_json):
         print(report['reason'])
 
 
+LINE_WAIT = ('Waited for the heavy line of this machine; heavy-run --line shows who is in it. '
+             'What waited did not start, so no test of it failed: start it again later.')
+
+
 class LaneSlot:
     def __init__(self, lane, command, notice):
         self.lane, self.command, self.notice = lane, command, notice
@@ -726,7 +730,7 @@ class LaneSlot:
         if self.plan:
             self.plan.lane = label(self.lane)
             self.plan.holders = lambda: [slot_budget(path) for path in paths]
-        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan) as queue:
+        with heavy_queue.waiting(paths[0].with_suffix('.queue'), poll, deadline, self.plan, LINE_WAIT) as queue:
             self.queued_at = time.time()
             self.pid_start = queue.pid_start
             if self.plan:
@@ -790,9 +794,7 @@ class LaneSlot:
                 if now >= deadline:
                     context = self.plan.expiry(queue, reason) if self.plan else ''
                     self.wait_expired = True
-                    raise ValueError(f'lane slot/pressure wait timed out; refusing START ({detail}) {context} '
-                                     'Waited for the heavy line of this machine; heavy-run --line shows who is in it. '
-                                     'Nothing was run or tested: start it again later.')
+                    raise heavy_queue.WaitExpired(f'lane slot/pressure wait timed out; refusing START ({detail}) {context} {LINE_WAIT}')
                 delay = min(poll, deadline-now)
                 if now < self.retry_at:
                     delay = min(delay, self.retry_at-now)
@@ -1069,7 +1071,7 @@ def run(lane, command, poll, deadline, execute, notice, plan=None, job=None):
                 job['reason'] = 'supervision-unavailable'
                 result = 70
             else:
-                notice(f'lane admission failed: {error}')
+                notice(f'lane admission failed: {"WAIT EXPIRED: " if isinstance(error, heavy_queue.WaitExpired) else ""}{error}')
                 result = 75
         finally:
             leaving = True

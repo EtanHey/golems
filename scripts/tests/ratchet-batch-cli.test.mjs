@@ -102,10 +102,11 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
     const failedMac = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], { ...complete, MAC_FAIL: '1' });
     expect(failedMac.status).toBe(1); expect(failedMac.stderr).toContain('batch Mac rows failed');
     expect(readFileSync(state,'utf8')).toBe('null');
-    // Exit 75: the table never got a heavy slot. The receipt stops just the same, but calls no row failed.
+    // Exit 75: the table never got a heavy slot. The receipt stops with the same code, posts nothing and calls no row failed.
+    writeFileSync(macState, 'null');
     const waited = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], { ...complete, MAC_FAIL: '75' });
-    expect(waited.status).toBe(1); expect(waited.stderr).toContain('batch Mac rows NOT RUN'); expect(waited.stderr).not.toContain('rows failed');
-    expect(readFileSync(state,'utf8')).toBe('null');
+    expect(waited.status).toBe(75); expect(waited.stderr).toContain('batch Mac rows NOT RUN'); expect(waited.stderr).not.toContain('rows failed');
+    expect(readFileSync(state,'utf8')).toBe('null'); expect(readFileSync(macState,'utf8')).toBe('null');
     const result = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], complete);
     expect(result.stderr).toBe(''); expect(result.status).toBe(0);
     expect(result.stdout).toContain('https://example.invalid/receipt');

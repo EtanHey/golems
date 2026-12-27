@@ -62,7 +62,8 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
   }
   if (r.error || r.status !== 0) {
     console.error(`prepush-touched: FAIL ${command.join(' ')} (${r.error?.message || r.status})`);
-    throw Object.assign(new Error(`suite command failed: ${display}`), { exitCode: r.status > 0 ? r.status : 1 });
+    // 75 would tell the hook that this push never got a heavy slot. The suite's own code is in the line above.
+    throw Object.assign(new Error(`suite command failed: ${display}`), { exitCode: r.status > 0 && r.status !== 75 ? r.status : 1 });
   }
   return r.stdout || '';
 }

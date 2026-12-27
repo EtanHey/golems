@@ -183,6 +183,8 @@ PY
 
 export GOLEMS_HEAVY_LOCK="$REAL_HOME/.local/state/golems/heavy-suite.lock"
 export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"
+# The scratch HOME below hides the receipt of our slot. A heavy-run from before the line does not name its place.
+export GOLEMS_HEAVY_HOME="${GOLEMS_HEAVY_HOME:-$REAL_HOME}"
 # A replayed commit from before the line has a private gate that refuses any held slot: it queues by its own old rules.
 held="${GOLEMS_HEAVY_SUITE_HELD:-}"
 grep -qs verified_nested_admission "$CLONE/scripts/hooks/private-regression-gate.py" || held=""
@@ -192,8 +194,10 @@ set +e
 echo "$?" > "$RUN/install.rc"
 set -e
 echo "local-run: install exit $(cat "$RUN/install.rc") (log: $RUN/install.log)"
-if expired="$(grep '^private regression gate: WAIT EXPIRED' "$RUN/install.log")"; then
-  echo "local-run: NOT MEASURED, no row ran and no table was made. $expired" >&2
+# The second form is what a gate from before the line says; its installer then exits 1.
+if expired="$(grep -E '^private regression gate: (WAIT EXPIRED|REFUSED: .*((load gate|slot wait|FIFO registration) timed out|max wait reached))' "$RUN/install.log")" \
+  || [ "$(cat "$RUN/install.rc")" = 75 ]; then
+  echo "local-run: WAIT EXPIRED: NOT MEASURED, no row ran and no table was made. The private suites waited for the suite lock of this machine; run this again later. ${expired:-See $RUN/install.log}" >&2
   exit 75
 fi
 cp -R "$CLONE/docs.local/hooks-private-gate-runs" "$RUN/" 2>/dev/null || true

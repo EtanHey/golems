@@ -300,7 +300,7 @@ test('a missing tool is named on the last lines of a refusal', () => fixture((ru
 }, { pythonRow: true }));
 test('Mac rows that never got a slot block the push as not run, not as failed', () => fixture(run => {
   const r = run({ HOST_NAME: 'MacBook-Pro', MAC_FAIL: '75' });
-  expect(r.status).toBe(1); expect(r.output).toContain(`Mac rows NOT RUN for ${head}`);
+  expect(r.status).toBe(75); expect(r.output).toContain(`Mac rows NOT RUN for ${head}`);
   expect(r.output).toContain('BLOCKED mac-rows NOT RUN'); expect(r.output).not.toContain('mac-rows FAIL');
 }));
 test('each failing step keeps its exit code and its log; a pass leaves none', () => fixture((run, dir) => {

@@ -61,9 +61,10 @@ for `heavy-suite.py`'s own children; exporting it is not a workaround.
 On a Mac with the heavy-run line, a push, `local-run.sh`, `post-merge-live.sh`,
 `live-rows.sh` and `prepush-touched.sh` each hold one line slot for their whole
 run, through `scripts/hooks/in-line.sh` and `heavy-suite.py --in-line -- <command>`.
-Started inside a line slot, they run in that slot. `--in-line` without a command
-exits 0 when no slot is needed: the machine has no line, or the caller proved a
-held slot. The M4 has a line when its gate script exists, the M1 when `heavy-run`
+Started inside a line slot, they run in that slot. Started inside a suite slot on
+such a Mac, they are refused at once: nothing in a suite slot may wait for the
+line. `--in-line` without a command exits 0 when no slot is needed: the machine
+has no line, or the caller proved a held line slot. The M4 has a line when its gate script exists, the M1 when `heavy-run`
 is installed in hooks-live. Other machines run the command as it is.
 
 The lock order is line slot, shared side of `heavy-suite.lock` (held for the whole
@@ -75,9 +76,16 @@ queue: the first waiter there may be waiting for the load of that very line job.
 `GOLEMS_HEAVY_HOME` tells such children where the outer receipt is, because the
 Mac table gives its installer a scratch HOME. It proves nothing by itself.
 
-A wait that runs out exits 75 and names the place, its holder and what to do.
-The private gate prints `WAIT EXPIRED` for it, and `local-run.sh` then stops with
-75 before it measures a row.
+An `--in-line` job is never stopped by a limit, because it may be in the middle of
+an install. Over 8 GiB (`--limit-gb`) or its `--timeout-seconds` it gets one
+warning line each and goes on. Inside `heavy-run` that outer job's limits hold.
+
+A wait that runs out prints `WAIT EXPIRED` with the place, what held it up and what
+to do, and exits 75. The private gate, the installer, `local-run.sh`,
+`post-merge-live.sh` and the push hook keep that code; the table stops before it
+measures a row and posts nothing. Other refusals of a slot also exit 75, without
+those words. A command that itself exits 75 is a failure: `heavy-suite.py` and
+`heavy-run` log it and return 1.
 
 Before acquiring a slot, the wrapper waits until free + inactive RAM reaches
 6 GiB. `GOLEMS_HEAVY_MIN_FREE_GB` / `--min-free-gb` changes this floor (0 disables
@@ -147,7 +155,7 @@ Every launched command has an absolute execution budget: `--timeout-seconds` /
 `--kill-grace-seconds` / `GOLEMS_HEAVY_KILL_GRACE_SECONDS` (10 by default,
 finite and >= 0). CLI overrides environment. Invalid values return 2 before
 launch, including FORCE and HELD paths. Timeout returns 124; caught
-INT/TERM/HUP return 130/143/129. Child errors retain their status. Cleanup failure
+INT/TERM/HUP return 130/143/129. Child errors retain their status, except 75, which becomes 1. Cleanup failure
 changes a successful command to 70; other failures remain primary.
 
 The wrapper captures the leader's native birth identity before releasing its

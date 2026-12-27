@@ -105,7 +105,7 @@ if (name === 'bash') {
     console.log('codex wiring=ok enabled=true registered=true source=true trust=' + (e.HOOK_TRUST || 'ok'));
     process.exit(1);
   }
-  if (a[0].endsWith('install-hooks.sh')) process.exit(0);
+  if (a[0].endsWith('install-hooks.sh')) process.exit(Number(e.INSTALL_EXIT || 0));
   if (a[0].endsWith('live-rows.sh')) { if (e.STICKY_AFTER) require('fs').writeFileSync(e.CALL_LOG + '.posted', ''); process.exit(Number(e.LIVE_ROWS_EXIT || 0)); }
   process.exit(8);
 }
@@ -159,6 +159,17 @@ test('post-merge wrapper changes nothing on the machine without a valid lease', 
       expect(r.calls).not.toContain('install-hooks.sh');
       expect(r.calls).not.toContain('live-rows.sh');
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an install that never got a heavy slot ends the receipt with 75, before any row; a refused one stays 1', () => {
+  const { dir, run } = sandbox('post-merge-waited-');
+  try {
+    const waited = run({ INSTALL_EXIT: '75' });
+    expect(waited.status).toBe(75); expect(waited.stderr).toContain('hooks NOT INSTALLED and no receipt posted');
+    const refused = run({ INSTALL_EXIT: '1' });
+    expect(refused.status).toBe(1); expect(refused.stderr).toContain('bash failed (exit 1)');
+    for (const r of [waited, refused]) { expect(r.calls).not.toContain('--status'); expect(r.calls).not.toContain('live-rows.sh'); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

@@ -77,12 +77,9 @@ def short_cause(error, prefix=""):
         return ""
 
 
-class WaitExpired(ValueError):
-    """The wait for a slot ran out: nothing was started, so nothing failed."""
-
-
+WaitExpired = heavy_queue.WaitExpired
 SUITE_WAIT = ("Waited for the suite lock of this machine (heavy-suite.py). "
-              "Nothing was run or tested: start it again later.")
+              "What waited did not start, so no test of it failed: start it again later.")
 
 
 @contextmanager
@@ -263,7 +260,7 @@ def acquire_slot(poll_seconds, deadline, min_free_gb, max_load=None, *, executab
     with ExitStack() as lease:
         if plan:
             plan.holders = lambda: [slot_budget(base, i) for i in range(slot_count())]
-        with heavy_queue.waiting(base.with_name(base.name + ".queue"), poll_seconds, deadline, plan) as queue:
+        with heavy_queue.waiting(base.with_name(base.name + ".queue"), poll_seconds, deadline, plan, SUITE_WAIT) as queue:
             initial = None
             if plan:
                 deadline = plan.joined(queue, deadline)
@@ -725,7 +722,9 @@ def verified_nested_admission():
 
 
 def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None,
-                record_required=False, job=None):
+                record_required=False, job=None, only_watch=False):
+    # AIDEV-NOTE: `only_watch` (--in-line): the job may be in the middle of an install, and it had no limits before it
+    # took a slot. So a limit, or a look at its processes that fails, is one warning line and never stops it.
     # AIDEV-NOTE: `record_required` (heavy-run): once a job has left a lane slot dead, only this run record lets
     # `--release-dead` free it, so the job does not start without one. The save that counts is the one with the
     # leader's group, made while the gate is still shut; the save before it may fail.
@@ -772,6 +771,25 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
             outer_record(lambda: path.unlink(missing_ok=True))
             return True
         return False
+
+    warned = set()
+    def watch():
+        nonlocal next_memory, peak, incomplete_memory
+        def warn(kind, text):
+            if kind not in warned: notice(f"WARNING {text}; the job goes on (suite_id={suite_id})")
+            warned.add(kind)
+        if time.monotonic() >= deadline: warn("time", f"the job runs longer than {timeout:g}s")
+        try:
+            tree.scan(markers=False, watching=True)
+            if time.monotonic() < next_memory: return
+            next_memory = time.monotonic() + 2
+            try: total = watchdog.measure(tree)[0]
+            except watchdog.ReadingFailed as error: total, incomplete_memory = error.total, True
+            peak = max(peak or 0, total)
+            if total > limit_gb * 1024**3: warn("memory", f"the job uses {total / 1024**3:.2f}GiB, more than {limit_gb:g}GiB")
+        except Exception as error:
+            incomplete_memory = True
+            warn("look", f"cannot look at the processes of the job{short_cause(error, ': ')}")
 
     settled = False
     child, pending, tree, path = None, [], None, None
@@ -857,7 +875,8 @@ os.read(control, 1)
         next_memory = 0
         readings = watchdog.ReadingGuard(lane, log_file=log_file) if limit_gb is not None else None
         while True:
-            if limit_gb is not None and time.monotonic() >= next_memory:
+            if only_watch: watch()
+            elif limit_gb is not None and time.monotonic() >= next_memory:
                 # AIDEV-NOTE: a failed memory reading is tolerated by ReadingGuard's rule. A failed tree.scan (raised
                 # by measure or below) still stops the job: scan is the only lineage capture, so a gap can lose a
                 # child that detaches while its parent exits, and cleanup could then report ok with an escapee alive.
@@ -881,7 +900,7 @@ os.read(control, 1)
                 elif readings.failed(failure):
                     result, reason = 70, "memory-unreadable"
                     break
-            tree.scan(markers=False, watching=True)  # Keep the 20 ms beat even after a long quiet spell.
+            if not only_watch: tree.scan(markers=False, watching=True)  # Keep the 20 ms beat even after a long quiet spell.
             try: message = os.read(status_read, 64)
             except BlockingIOError: message = None
             status = int(message) if message else None
@@ -889,14 +908,18 @@ os.read(control, 1)
             if status is not None:
                 if job is not None and status < 0: job["signal"] = -status
                 result, reason = status if status >= 0 else 128 - status, "child-exit"
+                # 75 from here means "never got a slot". The scripts behind --in-line keep to that; another command does not.
+                if result == 75 and not only_watch:
+                    notice(f"the command itself exited 75; reported as 1, a failure (suite_id={suite_id})")
+                    result = 1
                 break
             if message == b"" or (limit_gb is None and child.poll() is not None):
                 raise proc.ProcIdentityUnavailable("suite leader exited without command status")
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= deadline and not only_watch:
                 result, reason = 124, "timeout"
                 if not nested: notice(f"TIMEOUT after {timeout:g}s; terminating suite process tree (suite_id={suite_id})")
                 break
-            runtime_wait(min(.02, max(0, deadline - time.monotonic())))
+            runtime_wait(.02 if only_watch else min(.02, max(0, deadline - time.monotonic())))
         ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace, pending[0] if pending else None)
         settle(ok)
         if not ok:
@@ -1037,11 +1060,15 @@ def main(argv=None):
         return heavy_lane.release_dead(args.release_dead, notice, ignore)
     if args.in_line:
         import heavy_lane
-        inside = bool(os.environ.get("GOLEMS_HEAVY_SUITE_HELD"))
-        if inside and not verified_nested_admission():
-            if command: notice("unverified nested admission; refusing START")
-            return 75
-        go_on = inside or not heavy_lane.has_line()
+        go_on = not heavy_lane.has_line()  # First: without a line, nesting is what it was before there was one.
+        if not go_on and os.environ.get("GOLEMS_HEAVY_SUITE_HELD"):
+            place = verified_nested_admission()
+            if place != "line":
+                if command: notice("this runs in a suite slot, and nothing in one may wait for the heavy line; refusing "
+                                   "START: start it outside of heavy-suite.py" if place else
+                                   "unverified nested admission; refusing START")
+                return 75
+            go_on = True
         if not command: return 0 if go_on else 1
         if go_on: os.execvp(command[0], command)
         args.lane_slots, args.limit_gb = True, args.limit_gb or 8
@@ -1064,7 +1091,7 @@ def main(argv=None):
         with (cleanup_kept_out(args.poll_seconds, time.monotonic() + args.max_wait_seconds) if args.in_line
               else nullcontext()):
             return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
-                               record_required=args.lane_slots, job=job)
+                               record_required=args.lane_slots, job=job, only_watch=args.in_line)
     if (os.environ.get("GOLEMS_HEAVY_PRE_PUSH") == "1"
             and sys.stdin is not None and not sys.stdin.isatty()):
         updates = [line.split() for line in sys.stdin.buffer]
@@ -1114,7 +1141,7 @@ def main(argv=None):
                 write_record(fd, {**record, "state": "done", "exit_code": result})
             return result
     except ValueError as error:
-        notice(str(error))
+        notice(f"WAIT EXPIRED: {error}" if isinstance(error, WaitExpired) else str(error))
         return 75
 
 

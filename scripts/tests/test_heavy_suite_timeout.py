@@ -170,14 +170,17 @@ def test_invalid_controls_never_launch(tmp_path, flag, value, mode):
 
 
 @pytest.mark.parametrize('status', [0, 7, 75, 124])
-def test_completed_status_beats_late_bookkeeping(monkeypatch, tmp_path, status):
+def test_completed_status_beats_late_bookkeeping(monkeypatch, tmp_path, capsys, status):
     m = load_module(); monkeypatch.setenv('HOME', str(tmp_path))
     old = m.save_run
     def slow(path, record):
         old(path, record)
         if record.get('leader_pid'): time.sleep(.15)
     monkeypatch.setattr(m, 'save_run', slow)
-    assert m.main(['--timeout-seconds', '.1', '--', sys.executable, '-c', f'raise SystemExit({status})']) == status
+    # A command's own 75 is a failure: from here 75 means that it never started.
+    expected = 1 if status == 75 else status
+    assert m.main(['--timeout-seconds', '.1', '--', sys.executable, '-c', f'raise SystemExit({status})']) == expected
+    assert ('the command itself exited 75; reported as 1' in capsys.readouterr().err) == (status == 75)
 
 
 @pytest.mark.parametrize('signum', [signal.SIGINT, signal.SIGTERM])

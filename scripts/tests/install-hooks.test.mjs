@@ -1314,6 +1314,20 @@ require("node:module").syncBuiltinESMExports();`);
   }
 });
 
+test("a private gate that never got a heavy slot ends the installer with 75 and changes nothing", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  // The real gate, without patience, below a memory floor that no machine reaches.
+  const queue = path.join(path.dirname(fx.defaultInstaller), "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS = -300\n");
+  fx.env = { GOLEMS_HEAVY_MIN_FREE_GB: "999999" };
+  const before = readFileSync(fx.settingsPath, "utf8"), result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(75);
+  expect(result.out).toContain("private regression gate: WAIT EXPIRED: memory=");
+  expect(result.out).toContain("install-hooks: NOT RUN"); expect(result.out).not.toContain("gate refused");
+  expect(existsSync(live(fx))).toBe(false); expect(readFileSync(fx.settingsPath, "utf8")).toBe(before);
+});
+
 test("tdd-guard retirement: selected manifest removes stale PreToolUse wiring on update and reapply", () => {
   const fx = pinnedManifestFixture();
   const manifest = manifestFor();

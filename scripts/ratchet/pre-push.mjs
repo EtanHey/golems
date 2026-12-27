@@ -103,8 +103,8 @@ function mac(cwd, head, pr) {
   const missing = tools.filter(t => run('sh', ['-c', `command -v ${t}`]).status !== 0);
   if (missing.length) { hint(`missing tools: ${missing.join(', ')}`); return; }
   const r = spawnSync('bash', [join(cwd, 'scripts/ratchet/local-run.sh'), '--pr', String(pr.number), '--head', head], { cwd, stdio: 'inherit' });
-  if (r.status === 75) throw Object.assign(new Error(`Mac rows NOT RUN for ${head}`),
-    { blocked: ['ratchet: BLOCKED mac-rows NOT RUN: the wait for a heavy slot ran out (its place and holder are named above). No row failed; push again later'] });
+  if (r.status === 75) throw Object.assign(new Error(`Mac rows NOT RUN for ${head}`), { exitCode: 75,
+    blocked: ['ratchet: BLOCKED mac-rows NOT RUN: the wait for a heavy slot ran out (its place and holder are named above). No row failed; push again later'] });
   if (r.status !== 0) throw Object.assign(new Error(`Mac rows failed for ${head}`),
     { blocked: [`ratchet: BLOCKED mac-rows FAIL (exit ${r.status}); run scripts/ratchet/local-run.sh --pr ${pr.number} --head ${head}`] });
 }
@@ -157,5 +157,5 @@ try {
   // The causes come last, one line each, so a long table cannot bury them.
   if (error.blocked) console.error([`ratchet: ${error.message}`, ...error.blocked].join('\n'));
   else console.error(`ratchet: BLOCKED push: ${error.message}`);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 }

@@ -179,7 +179,8 @@ describe("local-run.sh PR body forwarding", () => {
         */install-hooks.mjs)
           sh -c 'command -v node' > "$FIXTURE/install-node"
           printf '%s\\n' "\${GOLEMS_HEAVY_SUITE_HELD-unset}" > "$FIXTURE/install-held"
-          echo "\${FIXTURE_INSTALL:-fixture installer}" ;;
+          printf '%s\\n' "\${GOLEMS_HEAVY_HOME-unset}" > "$FIXTURE/install-heavy-home"
+          echo "\${FIXTURE_INSTALL:-fixture installer}"; exit "\${FIXTURE_INSTALL_RC:-0}" ;;
         */run-rows.mjs)
           printf '%s\\n' "$RATCHET_PR_HEAD" > "$FIXTURE/lease-head"
           sh -c 'command -v node' > "$FIXTURE/rows-node"
@@ -313,12 +314,33 @@ exec "$FIXTURE/native node/node" "$@"
   }
 
   test("an expired wait for a suite slot stops the table before a row, and is no failed row", () => {
+    for (const [said, code] of [
+      ["private regression gate: WAIT EXPIRED: slot wait timed out (slot=0: pid=7)", "75"],
+      ["install-hooks: NOT RUN", "75"],
+      // The words and the code of a gate from before the line.
+      ["private regression gate: REFUSED: slot wait timed out; refusing START (behind ticket 7)", "1"],
+      ["private regression gate: REFUSED: load gate timed out (load=50 limit=28); refusing execution", "1"],
+    ]) {
+      const f = fixture();
+      const out = f.invoke(["--no-post"], { FIXTURE_INSTALL: said, FIXTURE_INSTALL_RC: code });
+      expect({ status: out.status, stderr: out.stderr }).toEqual({ status: 75, stderr: expect.stringContaining("WAIT EXPIRED: NOT MEASURED, no row ran") });
+      if (said.startsWith("private")) expect(out.stderr).toContain(said);
+      expect(existsSync(join(f.path, "rows-path"))).toBe(false);
+    }
+    // A suite that failed is no wait: the rows still run and show the refused install.
     const f = fixture();
-    const expired = "private regression gate: WAIT EXPIRED: slot wait timed out (slot=0: pid=7)";
-    const out = f.invoke(["--no-post"], { FIXTURE_INSTALL: expired });
-    expect({ status: out.status, stderr: out.stderr }).toEqual({ status: 75, stderr: expect.stringContaining("NOT MEASURED, no row ran") });
-    expect(out.stderr).toContain(expired);
-    expect(existsSync(join(f.path, "rows-path"))).toBe(false);
+    const failed = f.invoke(["--no-post"], { FIXTURE_INSTALL: "private regression gate: REFUSED: private regression suite failed", FIXTURE_INSTALL_RC: "1" });
+    expect(failed.stderr).not.toContain("NOT MEASURED"); expect(existsSync(join(f.path, "rows-path"))).toBe(true);
+  });
+
+  test("the installer in its scratch HOME is told where the receipt of the outer slot is", () => {
+    // An older heavy-run parent does not name the place; a newer one does, and its word stays.
+    for (const [given, told] of [[{}, null], [{ GOLEMS_HEAVY_HOME: "/fixture/elsewhere" }, "/fixture/elsewhere"]]) {
+      const f = fixture();
+      const out = f.invoke(["--no-post"], given);
+      expect(out.status, out.stderr).toBe(0);
+      expect(readFileSync(join(f.path, "install-heavy-home"), "utf8").trim()).toBe(told ?? join(f.path, "home"));
+    }
   });
 
   test("an old commit whose private gate refuses every held slot is replayed without the marker", () => {

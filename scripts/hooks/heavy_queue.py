@@ -25,6 +25,10 @@ START_TOKEN = r"v2:(?:darwin:[0-9]+\.[0-9]{6}|linux:[a-f0-9]+:[0-9]+)"
 TICKET = re.compile(rf"([0-9]{{20}})-([0-9]{{1,10}})-({START_TOKEN})-[a-f0-9]{{32}}\.ticket")
 
 
+class WaitExpired(ValueError):
+    """The wait for a slot ran out, wherever in the wait that was: nothing was started, so nothing failed."""
+
+
 class BlockingTicket(NamedTuple):
     name: str
     pid: int
@@ -376,7 +380,7 @@ class Queue:
                 raise ValueError("malformed FIFO ticket; refusing START")
             yield name, int(match[1]), int(match[2]), match[3]
 
-    def register(self, poll, deadline, plan=None):
+    def register(self, poll, deadline, plan=None, place=""):
         while True:
             with self.locked() as locked:
                 if locked:
@@ -396,7 +400,7 @@ class Queue:
                     return
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise ValueError("FIFO registration timed out; refusing START")
+                raise WaitExpired(f"FIFO registration timed out; refusing START (another waiter holds the queue's guard) {place}")
             time.sleep(min(poll, .05, remaining))
 
     def blocking_ticket(self):
@@ -428,7 +432,7 @@ class Queue:
 
 
 @contextmanager
-def waiting(path, poll, deadline, plan=None):
+def waiting(path, poll, deadline, plan=None, place=""):
     with ExitStack() as stack:
         try:
             path.mkdir(mode=0o700, exist_ok=True)
@@ -442,7 +446,7 @@ def waiting(path, poll, deadline, plan=None):
             raise ValueError(f"FIFO setup unavailable; refusing START: {error}") from error
         try:
             try:
-                queue.register(poll, deadline, plan)
+                queue.register(poll, deadline, plan, place)
             except OSError as error:
                 raise ValueError(f"FIFO registration unavailable; refusing START: {error}") from error
             yield queue
