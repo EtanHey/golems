@@ -67,6 +67,15 @@ test('longest units meet at a barrier, output stays whole and exclusive work run
   assert.match(r.stdout.trim(), new RegExp('checks: units=' + units.length + ' lanes=' + lanes + ' sum=[0-9]+s elapsed=[0-9]+s$'));
 });
 
+test('unit seconds appear on one line sorted by measured duration', () => {
+  const result = run(['short', 'long'].map(name => ({ ...unit(name, 'true'), alone: 'serial' })), [], `
+    const times = [0, 0, 1250, 1250, 4750, 4750];
+    Object.defineProperty(performance, 'now', { value: () => times.shift() });
+  `);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^unit seconds: long=3\.50 short=1\.25$/m);
+});
+
 test('quiet units join the last pool unit then overlap in pairs before exclusive work', () => {
   const meet = `
     cd "$DIR" || exit 1

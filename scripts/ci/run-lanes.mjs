@@ -105,6 +105,7 @@ export async function runLanes(manifest, requested = []) {
   const failures = [];
   let interrupted = false;
   let sum = 0;
+  const timings = [];
   function stop() {
     interrupted = true;
     for (const pid of active) stopGroup(pid);
@@ -122,7 +123,9 @@ export async function runLanes(manifest, requested = []) {
       const before = performance.now();
       const problem = await execute(unit, manifest, active).catch(error => error.message);
       running--;
-      sum += performance.now() - before;
+      const elapsed = performance.now() - before;
+      sum += elapsed;
+      timings.push({ name: unit.name, elapsed });
       if (problem === undefined) continue;
       missing.delete(unit.name);
       if (problem !== null) {
@@ -138,6 +141,8 @@ export async function runLanes(manifest, requested = []) {
     if (failed.length) console.error('Failed suites: ' + failed.join(', '));
     if (interrupted || failed.length) process.exitCode = 1;
     const seconds = ms => Math.round(ms / 1000);
+    console.log('unit seconds: ' + timings.sort((a, b) => b.elapsed - a.elapsed)
+      .map(({ name, elapsed }) => name + '=' + (elapsed / 1000).toFixed(2)).join(' '));
     console.log(`checks: units=${units.length} lanes=${lanes} sum=${seconds(sum)}s elapsed=${seconds(performance.now() - start)}s`);
   }
   process.once('beforeExit', report);
