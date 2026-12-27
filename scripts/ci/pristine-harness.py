@@ -910,6 +910,10 @@ def run_locked(args, parser, cases, scratch):
                 candidate = execute(subset, mutation_tree, scratch)
             finally:
                 source.write_text(original)
+            for phase, results in (("baseline", baseline[baseline_key]), ("mutant", candidate)):
+                for ident, result in results.items():
+                    if result["exit"] < 0:
+                        parser.error(f"{phase} probe {ident} terminated by signal {-result['exit']}")
             changed = [ident for ident in baseline[baseline_key]
                        if baseline[baseline_key][ident] != candidate[ident]]
             if not changed:
