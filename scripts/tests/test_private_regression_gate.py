@@ -14,6 +14,9 @@ def scheduling_defaults(monkeypatch):
     monkeypatch.setenv("GOLEMS_WORKTREE_MIN_FREE_GB", "0")
     monkeypatch.setenv("GOLEMS_HEAVY_MIN_FREE_GB", "0")
     monkeypatch.setenv("GOLEMS_HEAVY_SUITE_SLOTS", "1")
+    # Nor on whether this Mac has the heavy line, whose own check would then replace the load limit.
+    import heavy_lane
+    monkeypatch.setattr(heavy_lane, "has_line", lambda: False, raising=False)
 
 
 fixture = pytest.fixture
@@ -139,6 +142,24 @@ def test_queue_and_load_timeout_never_execute_unqueued(tmp_path, monkeypatch, bl
         with pytest.raises(ValueError, match="timed out"):
             with gate.slot():
                 pytest.fail("timed-out gate executed")
+
+
+@parametrize("busy,why", [("fixture.lock", "slot wait timed out"), ("fixture.lock.queue/guard", "FIFO registration timed out")])
+def test_expired_wait_is_not_reported_as_a_refused_suite(tmp_path, monkeypatch, capsys, busy, why):
+    monkeypatch.delenv("GOLEMS_HEAVY_SUITE_HELD", raising=False)
+    lock = tmp_path / "fixture.lock"
+    monkeypatch.setenv("GOLEMS_HEAVY_LOCK", str(lock))
+    monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "99999")
+    monkeypatch.setattr(gate.heavy_suite, "DEFAULT_MAX_WAIT_SECONDS", 0)
+    monkeypatch.setattr(gate, "load_manifest", lambda *args: None)
+    monkeypatch.setattr(gate.sys, "argv", ["gate", str(tmp_path), SHA])
+    (tmp_path / busy).parent.mkdir(exist_ok=True)
+    with (tmp_path / busy).open("w") as holder:
+        gate.heavy_suite.fcntl.flock(holder, gate.heavy_suite.fcntl.LOCK_EX)
+        assert gate.main() == 75
+    err = capsys.readouterr().err
+    assert f"private regression gate: WAIT EXPIRED: {why}" in err
+    assert "Waited for the suite lock" in err and "REFUSED" not in err
 
 
 def test_startup_environment_is_removed(monkeypatch):

@@ -12,6 +12,7 @@ import os
 import re
 import runpy
 import shutil
+import site
 import subprocess
 import sys
 import unittest
@@ -169,6 +170,31 @@ def test_closing_rule_refuses_bad_arguments():
 
 # --- mutant shards --------------------------------------------------------------
 
+def test_measured_mutant_deal_uses_current_median_and_stable_ties(tmp_path, monkeypatch):
+    path = tmp_path / "seconds.json"
+    monkeypatch.setattr(harness, "MUTANT_SECONDS", path, raising=False)
+    rows = [{"id": name} for name in "abcdefg"]
+    path.write_text(json.dumps(dict(a=1, b=8, c=7, d=4, e=2, retired=100)))
+
+    def deal():
+        return ["".join(row["id"] for row in harness.shard_mutants(rows, f"{i}/4"))
+                for i in range(1, 5)]
+
+    assert deal() == ["b", "c", "dg", "fea"]
+    path.write_text("{}")
+    assert deal() == ["ae", "bf", "cg", "d"]
+
+
+def test_measured_mutant_deal_balances_recorded_seconds():
+    rows = json.loads(MUTANTS.read_text())
+    timings = json.loads(MUTANTS.with_name("mutant-seconds.json").read_text())
+    assert timings and all(value > 0 for value in timings.values())
+    measured = [row for row in rows if row["id"] in timings]
+    loads = [sum(timings[row["id"]] for row in harness.shard_mutants(measured, f"{i}/4"))
+             for i in range(1, 5)]
+    assert max(loads) - min(loads) <= max(timings.values())
+
+
 def test_mutant_shards_cover_the_real_list_once():
     mutants = json.loads(MUTANTS.read_text())
     for shards in (1, 2, 3, 4, 5, len(mutants)):
@@ -279,13 +305,54 @@ def test_skill_shards_run_every_file_and_eval_once(tmp_path):
         result, lines = run_shard(tmp_path, runner, files, f"{index}/3")
         assert result.returncode == 0, result.stderr
         pytest_calls = [l for l in lines if l.startswith("-m pytest")]
-        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(" -q -n 4 --durations=25 --durations-min=3")
-        assert pytest_calls[0].split()[2:-5] == files[index - 1::3]
+        assert len(pytest_calls) == 1 and pytest_calls[0].endswith(
+            " -q -n 4 --dist=worksteal --durations=25 --durations-min=3")
+        assert pytest_calls[0].split()[2:-6] == files[index - 1::3]
         assert [l for l in lines if not l.startswith("-m pytest")] == evals[index - 1::3]
-        seen_files.extend(pytest_calls[0].split()[2:-5])
+        seen_files.extend(pytest_calls[0].split()[2:-6])
         seen_evals.extend(l for l in lines if not l.startswith("-m pytest"))
     assert sorted(seen_files) == files and len(seen_files) == len(set(seen_files))
     assert sorted(seen_evals) == evals and len(seen_evals) == len(set(seen_evals))
+
+
+def test_skill_shard_steals_queued_cases(tmp_path):
+    # Hold case zero until the first idle worker shuts down. With 128 items
+    # both schedulers initially queue cases 0..7 together (load sends eight,
+    # worksteal sends 32). Only worksteal can move cases 2..7 afterwards.
+    (tmp_path / "conftest.py").write_text("""
+import fcntl
+
+def pytest_xdist_setupnodes(config, specs):
+    global gate
+    gate = open("gate", "w")
+    fcntl.flock(gate, fcntl.LOCK_EX)
+
+def pytest_testnodedown(node, error):
+    gate.close()
+""")
+    (tmp_path / "test_queue.py").write_text("""
+import fcntl
+from pathlib import Path
+import pytest
+
+@pytest.mark.parametrize("case", range(128))
+def test_queue(case, worker_id):
+    if case == 0:
+        with open("gate") as gate:
+            fcntl.flock(gate, fcntl.LOCK_SH)
+    Path(f"case-{case}").write_text(worker_id)
+""")
+    result = subprocess.run(
+        [sys.executable, str(RUNNER.with_name("run-skill-shard.py")), sys.executable,
+         "1/1", "0", "1", "test_queue.py"],
+        cwd=tmp_path, env=small_env(HOME=str(tmp_path), PYTHONUSERBASE=site.getuserbase()),
+        capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stdout + result.stderr
+    workers = [(tmp_path / f"case-{i}").read_text() for i in range(128)]
+    print("First eight cases:", workers[:8])
+    assert len(set(workers)) == 4
+    assert workers[1] == workers[0]
+    assert workers[0] not in workers[2:8], workers[:8]
 
 
 def pr_tree(tmp_path, count, n_evals=0):
@@ -338,7 +405,7 @@ def test_pr_shards_keep_every_case_without_repeating_whole_files(tmp_path, chang
     for index in range(1, 4):
         result, calls = run_shard(tmp_path, runner, files, f"{index}/3", **env)
         assert result.returncode == 0, result.stderr
-        seen.append(calls[0].split()[2:-5])
+        seen.append(calls[0].split()[2:-6])
     dedicated = set()
     if change in ("pr", "removed", "selector", "node", "other-python"):
         dedicated.update(files[-2:])
@@ -358,7 +425,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     before, script = WORKFLOW.read_text().split("  script-tests:\n", 1)
     script, after = script.split("  script-tests-green:\n", 1)
     edits = {
-        "lsof": ("zsh jq lsof ffmpeg", "zsh jq ffmpeg"),
+        "lsof": ("apt-install.sh zsh jq lsof ffmpeg", "apt-install.sh zsh jq ffmpeg"),
         "image": ("runs-on: ubuntu-24.04", "runs-on: ubuntu-latest"),
         "depth": ("fetch-depth: ${{ matrix.depth }}", "fetch-depth: 1"),
         "exclude": ("      matrix:\n", "      matrix:\n        exclude: [{part: python-2}]\n"),
@@ -380,7 +447,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
                               GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
     assert result.returncode == 0, result.stderr
-    assert sorted(calls[0].split()[2:-5]) == sorted(files if change == "aligned" else files + owned)
+    assert sorted(calls[0].split()[2:-6]) == sorted(files if change == "aligned" else files + owned)
 
 
 def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
@@ -392,7 +459,7 @@ def test_pr_shards_balance_collected_cases_after_exclusions(tmp_path):
         result, calls = run_shard(tmp_path, runner, collected, f"{index}/2",
                                   GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
         assert result.returncode == 0, result.stderr
-        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-5]))
+        loads.append(sum(collected.count(f) for f in calls[0].split()[2:-6]))
     assert loads == [4, 4]
 
 
@@ -403,6 +470,16 @@ def test_monitor_evals_collect_distinct_cases():
     hygiene = names(runpy.run_path(str(folder / "state-hygiene.py"))["StateHygiene"])
     assert owners and hygiene
     assert set(owners).isdisjoint(hygiene)
+
+
+@pytest.mark.parametrize("path, samples", [
+    ("m1-window-gate/tests/test_display_power.py", (57.57, 49.19)),
+    ("human-confirm-gate/tests/test_false_positives.py", (38.32, 36.44)),
+])
+def test_skill_seconds_cover_measured_mean_over_four_workers(path, samples):
+    # Each sample is one call on one of the four workers in a CI run.
+    weights = json.loads(RUNNER.with_name("skill-test-seconds.json").read_text())["files"]
+    assert weights[f"skills/golem-powers/{path}"] >= round(sum(samples) / len(samples) / 4)
 
 
 def test_skill_seconds_inventory():
@@ -587,13 +664,13 @@ def test_skill_shard_fails_when_collection_fails(tmp_path):
 
 # --- workflow wiring ------------------------------------------------------------------
 
-def workflow():
+def workflow(path=WORKFLOW):
     # The repo's vendored workflow parser, through node: no PyYAML in the ratchet's Python.
     script = ("import(process.argv[1]).then(m => process.stdout.write(JSON.stringify("
               "m.parseDocument(require('fs').readFileSync(process.argv[2], 'utf8'), "
               "{ uniqueKeys: true }).toJS())))")
     parser = ROOT / "scripts" / "lib" / "vendor" / "actions-yaml.generated.mjs"
-    result = subprocess.run(["node", "-e", script, parser.as_uri(), str(WORKFLOW)], env=small_env(),
+    result = subprocess.run(["node", "-e", script, parser.as_uri(), str(path)], env=small_env(),
                             text=True, capture_output=True, check=True)
     return json.loads(result.stdout)
 
@@ -656,6 +733,63 @@ def test_only_new_pr_heads_cancel_superseded_runs():
         assert result.stdout.strip() == expected
 
 
+def image_errors(job):
+    available = set(job.get("env", {})) & {"ImageOS", "ImageVersion"}
+    writer = 'echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"'
+    metadata = {k: v for k, v in job.items() if k != "steps"}
+    for index, step in enumerate([metadata, *job.get("steps", [])]):
+        key = step.get("with", {}).get("key", "")
+        where = f"step {index} {step.get('name', key)}"
+        required = set(re.findall(r"\benv\.(ImageOS|ImageVersion|APT_IMAGE)\b", json.dumps(step)))
+        if "-apt-" in key and not re.search(r"\$\{\{\s*env\.APT_IMAGE\s*\}\}-apt-", key):
+            yield f"{where}: missing runner image"
+        elif required - available:
+            yield f"{where}: {', '.join(sorted(required - available))} unavailable"
+        if "if" not in step:
+            for line in step.get("run", "").splitlines():
+                if line.strip() == writer:
+                    available.add("APT_IMAGE")
+                for name in ("ImageOS", "ImageVersion"):
+                    if line.strip() == f'echo "{name}=${name}" >> "$GITHUB_ENV"':
+                        available.add(name)
+
+
+def test_workflow_cache_image_is_written_before_use():
+    errors = []
+    for path in sorted(WORKFLOW.parent.iterdir()):
+        if path.suffix in {".yml", ".yaml"}:
+            document = workflow(path)
+            jobs = document.pop("jobs")
+            errors.extend(f"{path.name} {error}" for error in image_errors(document))
+            for ident, job in jobs.items():
+                errors.extend(f"{path.name}/{ident} {error}" for error in image_errors(job))
+    assert not errors, "\n".join(errors)
+
+
+def test_cache_rejects_late_image_writer():
+    cache = {"with": {"key": "${{ env.APT_IMAGE }}-apt-tools-v1"}}
+    writer = {"run": 'echo "APT_IMAGE=$ImageOS-$ImageVersion" >> "$GITHUB_ENV"'}
+    assert not list(image_errors({"steps": [writer, cache]}))
+    assert list(image_errors({"steps": [cache, writer]})) == [
+        "step 1 ${{ env.APT_IMAGE }}-apt-tools-v1: APT_IMAGE unavailable"]
+
+
+def test_python_script_cache_matches_skill_downloads():
+    jobs = workflow()["jobs"]
+    def pair(job):
+        steps = jobs[job]["steps"]
+        index, = [i for i, step in enumerate(steps)
+                  if step.get("run", "").endswith("apt-install.sh zsh jq lsof ffmpeg ripgrep")]
+        return steps[index - 1], steps[index]
+
+    cache, install = pair("script-tests")
+    reference, _ = pair("python-skill-tests")
+    assert cache["if"] == install["if"] == "matrix.part == 'python-1' || matrix.part == 'python-2'"
+    assert cache["uses"] == reference["uses"]
+    assert cache["with"] == reference["with"]
+    assert cache["with"]["path"] == "${{ runner.temp }}/apt-archives/*.deb"
+
+
 def python_units(part):
     return json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())["units"]
 
@@ -669,7 +803,14 @@ def test_python_lane_private_directories_can_overlap():
     } <= pool
 
 
-def test_python_lane_deadlines_run_in_pairs():
+def test_python_lane_quiet_limits():
+    first, second = [json.loads((ROOT / f"scripts/ci/python-suites-{part}.json").read_text())
+                     for part in (1, 2)]
+    assert "quietLanes" not in first and second["quietLanes"] == 3
+    assert [u["name"] for u in second["units"] if u.get("pairOnly")] == ["scheduled-task-gates"]
+
+
+def test_python_lane_deadlines_stay_quiet():
     quiet = {u["name"] for part in (1, 2) for u in python_units(part) if u.get("quiet")}
     assert quiet == {"heavy-records", "guard-refusal-ledgers", "codex-policy-hook",
                      "block-dangerous-commands", "guarded-remove", "heavy-suite-lock", "heavy-suite-setuid",
@@ -956,9 +1097,9 @@ def test_only_pr_shards_leave_eight_files_to_the_script_jobs(tmp_path, pr):
         result, lines = run_shard(tmp_path, runner, files, f"{index + 1}/3", RUN_SKILL_TESTS_PR=pr,
                                   GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
         assert result.returncode == 0, result.stderr
-        expected = files[index::3] if pr == "false" else lines[0].split()[2:-5]
+        expected = files[index::3] if pr == "false" else lines[0].split()[2:-6]
         seen.extend(expected)
-        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --durations=25 --durations-min=3"
+        assert lines[0] == f"-m pytest {' '.join(expected)} -q -n 4 --dist=worksteal --durations=25 --durations-min=3"
         if pr == "false":
             assert lines[1:] == evals[index::3]
         seen_evals.extend(lines[1:])

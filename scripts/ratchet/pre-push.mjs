@@ -5,7 +5,7 @@ import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { machineHost } from '../hooks/machine-host.mjs';
 import { pythonFor, runRows } from './run-rows.mjs';
-import { baseRowsAt, evaluate, parseRows, renderTable } from './table.mjs';
+import { baseRowsAt, evaluate, olderThanLine, parseRows, renderTable } from './table.mjs';
 
 const root = process.cwd();
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`;
@@ -103,6 +103,8 @@ function mac(cwd, head, pr) {
   const missing = tools.filter(t => run('sh', ['-c', `command -v ${t}`]).status !== 0);
   if (missing.length) { hint(`missing tools: ${missing.join(', ')}`); return; }
   const r = spawnSync('bash', [join(cwd, 'scripts/ratchet/local-run.sh'), '--pr', String(pr.number), '--head', head], { cwd, stdio: 'inherit' });
+  if (r.status === 75) throw Object.assign(new Error(`Mac rows NOT RUN for ${head}`), { exitCode: 75,
+    blocked: ['ratchet: BLOCKED mac-rows NOT RUN: the wait for a heavy slot ran out (its place and holder are named above). No row failed; push again later'] });
   if (r.status !== 0) throw Object.assign(new Error(`Mac rows failed for ${head}`),
     { blocked: [`ratchet: BLOCKED mac-rows FAIL (exit ${r.status}); run scripts/ratchet/local-run.sh --pr ${pr.number} --head ${head}`] });
 }
@@ -141,6 +143,9 @@ try {
         const installed = run('bun', ['install', '--frozen-lockfile', '--ignore-scripts'], cwd);
         if (installed.status !== 0) throw new Error(`candidate dependencies: ${installed.stderr}`);
       }
+      // Asked in both phases, so that the CI rows are not measured for a push that cannot pass.
+      const older = pr && process.env.GOLEMS_PREPUSH_RATCHET !== '0' && machineHost() === 'mbp' && olderThanLine(cwd);
+      if (older) throw Object.assign(new Error(`Mac rows cannot run for ${head}`), { blocked: [`ratchet: BLOCKED mac-rows ${older}`] });
       if (phase === '--ci') measure(cwd, head, base, pr);
       else mac(cwd, head, pr);
     } finally {
@@ -155,5 +160,5 @@ try {
   // The causes come last, one line each, so a long table cannot bury them.
   if (error.blocked) console.error([`ratchet: ${error.message}`, ...error.blocked].join('\n'));
   else console.error(`ratchet: BLOCKED push: ${error.message}`);
-  process.exitCode = 1;
+  process.exitCode = error.exitCode ?? 1;
 }

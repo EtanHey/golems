@@ -170,14 +170,17 @@ def test_invalid_controls_never_launch(tmp_path, flag, value, mode):
 
 
 @pytest.mark.parametrize('status', [0, 7, 75, 124])
-def test_completed_status_beats_late_bookkeeping(monkeypatch, tmp_path, status):
+def test_completed_status_beats_late_bookkeeping(monkeypatch, tmp_path, capsys, status):
     m = load_module(); monkeypatch.setenv('HOME', str(tmp_path))
     old = m.save_run
     def slow(path, record):
         old(path, record)
         if record.get('leader_pid'): time.sleep(.15)
     monkeypatch.setattr(m, 'save_run', slow)
-    assert m.main(['--timeout-seconds', '.1', '--', sys.executable, '-c', f'raise SystemExit({status})']) == status
+    # A command's own 75 is a failure: from here 75 means that it never started.
+    expected = 1 if status == 75 else status
+    assert m.main(['--timeout-seconds', '.1', '--', sys.executable, '-c', f'raise SystemExit({status})']) == expected
+    assert ('the command itself exited 75; reported as 1' in capsys.readouterr().err) == (status == 75)
 
 
 @pytest.mark.parametrize('signum', [signal.SIGINT, signal.SIGTERM])
@@ -284,6 +287,47 @@ def test_unrelated_later_marker_is_reported_without_signalling(tree, expires):
                 if fd is None: os.kill(snapshot.pid, signal.SIGKILL)
                 else: signal.pidfd_send_signal(fd, signal.SIGKILL)
         if stranger is not None: stranger.wait(timeout=5)
+
+
+def test_cleanup_notice_names_gone_marker_without_lineage(monkeypatch, capfd):
+    m = load_module()
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items()
+                                       if k in ('HOME', 'PATH') or k.startswith('GOLEMS_HEAVY_')})
+    cleanup = m.cleanup_tree
+    pid = 2000000000
+    def with_marker(tree, child, *args):
+        assert cleanup(tree, child, *args) == (True, [])
+        # After the leader is reaped, only the first empty membership scan
+        # sees the marker. Its disappearance cannot establish lineage.
+        first = proc.ChildrenSnapshot()
+        first[pid] = (1, pid, (1, 0), os.geteuid(), os.getuid())
+        snapshots = iter([first, proc.ChildrenSnapshot()])
+        with monkeypatch.context() as patch:
+            patch.setattr(proc, 'children_snapshot', lambda: next(snapshots))
+            patch.setattr(proc, 'owned', lambda *_: True)
+            patch.setattr(proc, 'same_process', lambda _: True)
+            patch.setattr(proc, 'identity', lambda _: None)
+            patch.setattr(m, 'runtime_wait', lambda _: None)
+            return cleanup(tree, child, *args)
+    monkeypatch.setattr(m, 'cleanup_tree', with_marker)
+    assert m.main(['--', sys.executable, '-c', 'pass']) == 70
+    line, = (s for s in capfd.readouterr().err.splitlines() if 'CLEANUP FAILED;' in s)
+    assert line.endswith(f'incomplete=unattributed marker process (not signalled):{pid}')
+
+
+def test_cleanup_notice_limits_reasons(monkeypatch, capfd):
+    m = load_module()
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items()
+                                       if k in ('HOME', 'PATH') or k.startswith('GOLEMS_HEAVY_')})
+    cleanup = m.cleanup_tree
+    def failed(tree, *args):
+        assert cleanup(tree, *args) == (True, [])
+        tree.incomplete.update(f'identity-unavailable:{pid}' for pid in range(6))
+        return False, []
+    monkeypatch.setattr(m, 'cleanup_tree', failed)
+    assert m.main(['--', sys.executable, '-c', 'pass']) == 70
+    line, = (s for s in capfd.readouterr().err.splitlines() if 'CLEANUP FAILED;' in s)
+    assert line.endswith('incomplete=' + ','.join(f'identity-unavailable:{pid}' for pid in range(5)) + ',...')
 
 
 def test_finished_command_retains_live_group_leader_until_cleanup(monkeypatch):

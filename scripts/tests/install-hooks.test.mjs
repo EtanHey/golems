@@ -1256,7 +1256,9 @@ function pinnedManifestFixture() {
   cpSync(wrapper, path.join(directory, 'fail-open.py'));
   cpSync(path.join(here, '../hooks/private-regression-gate.py'), path.join(directory, 'private-regression-gate.py'));
   cpSync(path.join(here, '../hooks/heavy-suite.py'), path.join(directory, 'heavy-suite.py'));
-  cpSync(path.join(here, '../hooks/heavy_queue.py'), path.join(directory, 'heavy_queue.py'));
+  for (const name of ['heavy_queue.py', 'heavy_lane.py', 'heavy_records.py', 'heavy_watchdog.py']) {
+    cpSync(path.join(here, '../hooks', name), path.join(directory, name));
+  }
   cpSync(path.join(here, '../hooks/proc_identity.py'), path.join(directory, 'proc_identity.py'));
   writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(manifestFor()));
   fx.defaultInstaller = path.join(directory, 'install-hooks.mjs');
@@ -1310,6 +1312,20 @@ require("node:module").syncBuiltinESMExports();`);
     expect(invalid.out).toContain("cannot determine private regression gate timeout");
     expect(invalid.out).not.toContain("gate-ms=");
   }
+});
+
+test("a private gate that never got a heavy slot ends the installer with 75 and changes nothing", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  // The real gate, without patience, below a memory floor that no machine reaches.
+  const queue = path.join(path.dirname(fx.defaultInstaller), "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS = -300\n");
+  fx.env = { GOLEMS_HEAVY_MIN_FREE_GB: "999999" };
+  const before = readFileSync(fx.settingsPath, "utf8"), result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(75);
+  expect(result.out).toContain("private regression gate: WAIT EXPIRED: memory=");
+  expect(result.out).toContain("install-hooks: NOT RUN"); expect(result.out).not.toContain("gate refused");
+  expect(existsSync(live(fx))).toBe(false); expect(readFileSync(fx.settingsPath, "utf8")).toBe(before);
 });
 
 test("tdd-guard retirement: selected manifest removes stale PreToolUse wiring on update and reapply", () => {
@@ -2262,7 +2278,7 @@ function policyFixture() {
       filter: (s) => !/\/(tests|evals|__pycache__)(\/|$)|\.pyc$/.test(s.slice(sourceRepo.length)) });
   }
   for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "install-hooks.sh", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs", "fail-open.py",
-    "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
+    "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "heavy_lane.py", "heavy_records.py", "heavy_watchdog.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
     cpSync(path.join(sourceRepo, "scripts/hooks", name), path.join(fx.repo, "scripts/hooks", name));
   }
   mkdirSync(path.join(fx.repo, "scripts/repogolem"), { recursive: true });

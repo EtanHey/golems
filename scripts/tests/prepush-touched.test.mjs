@@ -78,7 +78,7 @@ if os.environ.get('FAIL_ONCE') == ' '.join([name] + args):
 command = ' '.join([name] + args)
 if command == os.environ.get('FAIL_COMMAND') or (os.environ.get('FAIL_PREFIX') and command.startswith(os.environ['FAIL_PREFIX'])):
     print('persistent failure output')
-    sys.exit(7)
+    sys.exit(int(os.environ.get('FAIL_EXIT', '7')))
 sys.exit(0)
 `;
   for (const name of ['git', 'bash', 'python', 'node', 'bun', ...(options.noBats ? [] : ['bats'])]) {
@@ -179,6 +179,11 @@ test('failures block and print the failing command', t => {
   const r = fixture(t, ['scripts/example.sh'], { FAIL_COMMAND: 'node --test scripts/tests/example.test.mjs' });
   assert.equal(r.status, 7);
   assert.match(r.stderr, /FAIL.*node --test scripts\/tests\/example.test.mjs/);
+});
+test('a suite that exits 75 itself fails with 1, because 75 means a wait for a heavy slot', t => {
+  const r = fixture(t, ['scripts/example.sh'], { FAIL_COMMAND: 'node --test scripts/tests/example.test.mjs', FAIL_EXIT: '75' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /FAIL node --test scripts\/tests\/example.test.mjs \(75\)/);
 });
 test('stdin refs handle new branches, multiple refs, and delete-only pushes', t => {
   const r = fixture(t, ['README.md'], { args: [], input: `refs/heads/a tip refs/heads/a old\nrefs/heads/b next refs/heads/b ${'0'.repeat(40)}\n` });

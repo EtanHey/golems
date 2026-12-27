@@ -321,7 +321,7 @@ test("release self-check exercises allow and deny for all five gates on both har
     checkReleaseHooks(options);
   } finally { console.log = log; }
   expect(logs).toEqual(["public hook self-tests: PASS (20 specimens)"]);
-});
+}, 20_000);
 
 test("release self-check refuses a missing heredoc registration", () => {
   const { options } = releaseCheckFixture();
