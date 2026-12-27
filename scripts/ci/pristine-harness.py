@@ -8,8 +8,10 @@ process so its bypass ledger is deterministic on every host.
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -569,9 +571,9 @@ def materialize(value, scratch):
     return value
 
 
-def capture(case, tree, scratch):
+def capture(case, tree, scratch, slot=None):
     target = case["target"]
-    ledger = scratch / "ledger.jsonl"
+    ledger = scratch / ("ledger.jsonl" if slot is None else f"ledger-{slot}.jsonl")
     if ledger.exists():
         ledger.unlink()
     env = {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
@@ -689,7 +691,27 @@ def capture(case, tree, scratch):
 
 
 def execute(cases, tree, scratch):
-    return {case["id"]: capture(case, tree, scratch) for case in cases}
+    def exclusive(case):
+        # These recreate fixed paths (including the launcher's captured home).
+        return case["target"] == "launcher" or bool(case.get("request", {}).get("seam"))
+
+    def probe(item):
+        slot, case = item
+        ident = case["id"]
+        try:
+            result = capture(case, tree, scratch, slot)
+        except Exception as exc:
+            raise RuntimeError(f"probe {ident} failed: {exc}") from exc
+        if result["exit"] < 0:
+            raise RuntimeError(f"probe {ident} killed by signal {-result['exit']}")
+        return ident, result
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        for alone, group in groupby(cases, exclusive):
+            # Drain each ordered group before reusing ledgers or changing fixtures.
+            results.update(map(probe, enumerate(group)) if alone else pool.map(probe, enumerate(group)))
+    return results
 
 
 def validate_baseline(cases, results):
