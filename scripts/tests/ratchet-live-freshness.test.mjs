@@ -161,6 +161,10 @@ test('BASE workflow authenticates its consumer, preserves BASE identity and PR s
       copyFileSync(resolve(import.meta.dir, '../ratchet', file), join(baselineDir, 'scripts/ratchet', file));
     }
     mkdirSync(join(baselineDir, 'scripts/hooks'), { recursive: true });
+    // Only the workspace has the helper. The older base supplies the source.
+    mkdirSync(join(cwd, 'scripts/ci'), { recursive: true });
+    copyFileSync(resolve(import.meta.dir, '../ci/compile-guard-hooks.py'), join(cwd, 'scripts/ci/compile-guard-hooks.py'));
+    writeFileSync(join(baselineDir, 'scripts/hooks/example.py'), 'answer = 1\n');
     copyFileSync(resolve(import.meta.dir, '../hooks/hook-paths.mjs'), join(baselineDir, 'scripts/hooks/hook-paths.mjs'));
     writeFileSync(join(cwd, 'fixture-rows.json'), JSON.stringify(rows));
     // Only external setup/GitHub data are stubbed; execute the workflow shell, producer,
@@ -203,13 +207,14 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
       return [key, values[expression]];
     }));
     // Exclude inherited real credentials/scope: this test never invokes gh auth or live APIs.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GIT_|GITHUB_|GH_|RATCHET_|FIXTURE_)/.test(key)));
+    const env = { PATH: process.env.PATH, HOME: cwd, GITHUB_WORKSPACE: cwd, PYTHON_BIN: 'python3' };
     const run = (receipt, extra = {}) => {
       rmSync(join(cwd, 'baseline.json'), { force: true });
       const shell = spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', timeout: 20000, env: { ...env, ...stepEnv,
         PATH: `${bin}:${env.PATH}`, RUNNER_TEMP: cwd, FIXTURE_BASE: base, FIXTURE_HEAD: head,
         FIXTURE_GUARDED: guarded, FIXTURE_RECEIPT: receipt, ...extra } });
       expect(shell.status).toBe(0);
+      expect(shell.stdout).toContain('Guard cache: 1 files compiled, 0 skipped');
       const results = JSON.parse(readFileSync(join(cwd, 'baseline.json'), 'utf8'));
       expect(results.head_sha).toBe(base); expect(results.runner).toBe('ci');
       expect(results.results['base-environment'].value).toBe(extra.GH_TOKEN === '' ? false : true);
