@@ -179,9 +179,7 @@ function failSecretValue(skillName, location, reason, expected) {
   );
 }
 
-function descriptionFromFrontmatter(skillMdPath) {
-  const text = readFileSync(skillMdPath, "utf8");
-  const lines = text.split(/\r?\n/);
+function descriptionFromFrontmatter(lines) {
   if (lines[0] !== "---") return null;
 
   for (let i = 1; i < lines.length; i += 1) {
@@ -207,9 +205,7 @@ function descriptionFromFrontmatter(skillMdPath) {
   return null;
 }
 
-function requiresFromFrontmatter(skillMdPath) {
-  const text = readFileSync(skillMdPath, "utf8");
-  const lines = text.split(/\r?\n/);
+function requiresFromFrontmatter(lines) {
   if (lines[0] !== "---") return null;
 
   for (let i = 1; i < lines.length; i += 1) {
@@ -218,7 +214,7 @@ function requiresFromFrontmatter(skillMdPath) {
     const match = line.match(/^requires:\s*(.*)$/);
     if (!match) continue;
 
-    const value = stripTrailingComment(match[1].trim());
+    const value = /^requires:\s+#/.test(line) ? "" : stripTrailingComment(match[1].trim());
     if (!value) {
       const values = [];
       for (let j = i + 1; j < lines.length; j += 1) {
@@ -231,7 +227,7 @@ function requiresFromFrontmatter(skillMdPath) {
           values.push(unquote(candidate));
           continue;
         }
-        values.push(unquote(item[1]));
+        values.push(unquote(stripTrailingComment(item[1])));
       }
       return { values, offending: values.length ? null : "<empty list>" };
     }
@@ -269,8 +265,9 @@ let maxSeen = { name: "", chars: 0 };
 
 for (const { name, dir } of skillEntries) {
   const skillMd = join(dir, "SKILL.md");
-  const description = descriptionFromFrontmatter(skillMd);
-  const requires = requiresFromFrontmatter(skillMd);
+  const lines = readFileSync(skillMd, "utf8").split(/\r?\n/);
+  const description = descriptionFromFrontmatter(lines);
+  const requires = requiresFromFrontmatter(lines);
 
   if (!description) {
     fail(`ERROR ${name}: missing frontmatter description`);
