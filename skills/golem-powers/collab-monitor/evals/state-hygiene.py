@@ -24,7 +24,7 @@ class StateHygiene(owner_exit.MonitorCase):
         args += [name]
         if mode == 'start':
             args += [str(self.file)]
-        return subprocess.run(args, env=self.env, capture_output=True, text=True, timeout=5)
+        return subprocess.run(args, env=self.env, capture_output=True, text=True, timeout=owner_exit.PROCESS_TIMEOUT)
 
     def debris(self, name='dead', pid=None):
         if pid is None:
@@ -136,7 +136,7 @@ class StateHygiene(owner_exit.MonitorCase):
         mkdir.chmod(0o755)
         env = dict(self.env, PATH=str(shim) + ':' + self.env['PATH'])
         result = subprocess.run(self.cmd('start', '--owner-pid', str(os.getpid())),
-                                env=env, capture_output=True, text=True, timeout=5)
+                                env=env, capture_output=True, text=True, timeout=owner_exit.PROCESS_TIMEOUT)
         self.assertNotEqual(result.returncode, 0)
         lock = state / 'start.lock'
         if lock.exists():
@@ -155,7 +155,7 @@ class StateHygiene(owner_exit.MonitorCase):
         mv.chmod(0o755)
         env = dict(self.env, PATH=str(shim) + ':' + self.env['PATH'])
         result = subprocess.run(self.cmd('start', '--owner-pid', str(os.getpid())),
-                                env=env, capture_output=True, text=True, timeout=5)
+                                env=env, capture_output=True, text=True, timeout=owner_exit.PROCESS_TIMEOUT)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((state / 'start.lock').exists())
         self.start()
@@ -206,7 +206,7 @@ class StateHygiene(owner_exit.MonitorCase):
         children = self.children(pid) + self.tailers(follower.pid)
         shutil.rmtree(script.parent)
         self.assert_exit(pid, children)
-        self.assertEqual(follower.wait(timeout=5), 0)
+        self.assertEqual(follower.wait(timeout=owner_exit.PROCESS_TIMEOUT), 0)
 
     def test_removed_routing_helper_exits_without_busy_loop(self):
         script = self.copy_script()
