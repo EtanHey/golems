@@ -207,6 +207,13 @@ async function main() {
       suite(['node', '--test', 'scripts/tests/check-bats-dead-asserts.test.mjs']);
     }
     run(['node', 'scripts/ci/check-model-role-drift.mjs']);
+    const ledger = 'scripts/tests/fixtures/split-comments.json';
+    const checker = 'scripts/ci/check-split-comments.py';
+    const { files, transitions } = JSON.parse(readFileSync(ledger, 'utf8'));
+    if (changed.has(ledger) || changed.has(checker) || Object.keys(files).some(p => changed.has(p)) ||
+        transitions.some(s => changed.has(s.original_path) || s.parts.some(p => changed.has(p)))) {
+      run([python, checker]);
+    }
     const scans = git('ls-files', '-z', 'skills/**/*.md').split('\0').filter(Boolean);
     run(['node', 'scripts/ci/canon-drift-lint.mjs', '--check', '--routing-allowlist',
       'scripts/ci/routing-restatement-allowlist.json', ...scans.flatMap(p => ['--routing-scan', p])]);

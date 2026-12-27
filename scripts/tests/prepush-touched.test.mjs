@@ -47,6 +47,12 @@ function fixture(t, paths, options = {}) {
     mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
   }
+  if (!options.args?.includes('--list')) {
+    mkdirSync(join(root, 'scripts/tests/fixtures'), { recursive: true });
+    writeFileSync(join(root, 'scripts/tests/fixtures/split-comments.json'), JSON.stringify({
+      files: { 'live.py': {} }, transitions: [{ original_path: 'original.py', parts: ['part.py'] }],
+    }));
+  }
   const log = join(root, 'commands');
   writeFileSync(log, '');
   const fake = `#!${fixturePython}
@@ -445,6 +451,15 @@ test('shell entry point defers to CI when node is missing', t => {
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /node not installed here;.*CI/);
+});
+
+test('early split check blocks every ledger input even on a tiny budget', t => {
+  for (const path of ['live.py', 'original.py', 'part.py', 'scripts/tests/fixtures/split-comments.json',
+    'scripts/ci/check-split-comments.py']) {
+    const r = fixture(t, [path], { GOLEMS_PREPUSH_BUDGET_SECONDS: '1', FAIL_COMMAND: 'python scripts/ci/check-split-comments.py' });
+    assert.equal(r.status, 7, path + r.stderr);
+  }
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /check-split-comments/);
 });
 
 const suite = 'node --test scripts/tests/example.test.mjs';
