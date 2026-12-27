@@ -120,7 +120,7 @@ STUB
   run bash "$HELPER" ffmpeg bats sqlite3
   [ "$status" -eq 0 ]
   [ "$((SECONDS - start))" -lt 15 ]
-  [ "$(cat "$APT_TEST_LOG.limits")" = "$(printf '%s\n' 25 40 150 150)" ]
+  [ "$(cat "$APT_TEST_LOG.limits")" = "$(printf '%s\n' 25 60 150 150)" ]
   [[ $output == *'attempt 1 failed (124)'* ]] || false
   [[ $output == *'attempt=2/3 source=direct-archive'* ]] || false
   grep -q 'URIs: http://archive.ubuntu.com/ubuntu' "$APT_SOURCES_DIR/sources.list.d/ubuntu.sources"

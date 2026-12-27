@@ -153,6 +153,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-ratchet-ffmpeg-bats-lsof-sqlite3-v1
 
       - name: Ensure FFmpeg and worktree-close tools
+        timeout-minutes: 10
         run: |
           missing=()
           if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
@@ -238,6 +239,7 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-${{ env.APT_IMAGE }}-apt-ratchet-bats-lsof-sqlite3-v1
 
       - name: Ensure tools for the worktree-close ratchet
+        timeout-minutes: 10
         run: |
           missing=()
           for tool in bats lsof sqlite3; do

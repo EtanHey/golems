@@ -4,7 +4,7 @@ set -euo pipefail
 [[ $# -gt 0 ]] || { echo 'usage: apt-install.sh <packages...>' >&2; exit 2; }
 sources_dir=${APT_SOURCES_DIR:-/etc/apt}
 update_timeout=${CI_APT_COMMAND_TIMEOUT:-25}
-fetch_timeout=${CI_APT_COMMAND_TIMEOUT:-40}
+fetch_timeout=${CI_APT_COMMAND_TIMEOUT:-60}
 apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
              -o APT::Keep-Downloaded-Packages=true)
 # CI caches only *.deb files here; apt's lock and partial files stay job-local.

@@ -22,6 +22,7 @@ test('ratchet apt cache restores only packages and installs missing tools once',
     assert.equal(installs.length, 1);
     const [cache] = caches;
     const [install] = installs;
+    assert.equal(install['timeout-minutes'], 10);
     assert.ok(job.steps.indexOf(cache) < job.steps.indexOf(install));
     assert.ok(job.steps.slice(0, job.steps.indexOf(cache)).some(s => s.run?.includes('APT_IMAGE=$ImageOS-$ImageVersion')));
     assert.equal(cache.with.path, expr('runner.temp') + '/apt-archives/*.deb');
