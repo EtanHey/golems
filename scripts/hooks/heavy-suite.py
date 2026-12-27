@@ -438,6 +438,7 @@ class SuiteTree:
         self.leader, self.suite_id, self.nested = leader, suite_id.encode(), nested
         self.known = {} if leader is None else {(leader.pid, leader.start): leader}
         self.incomplete, self.signalled, self.unattributed = set(), [], {}
+        self.exit_checks = {}
         self.identity_reasons = {}
         self.uid_filtered = set()
 
@@ -513,8 +514,23 @@ class SuiteTree:
                 if key in self.known or row.uid != os.geteuid(): continue
                 if proc.owned(pid, b"GOLEMS_HEAVY_SUITE_ID", self.suite_id) is True and proc.same_process(row):
                     self.unattributed[key] = {**vars(row), "status": "unattributed marker process (not signalled)"}
-                    self.incomplete.add(f"unattributed marker process (not signalled):{pid}")
+                    self.require_exit(pid, "unattributed marker process (not signalled)")
         return found
+
+    def require_exit(self, pid, reason):
+        failure = f"{reason}:{pid}"
+        self.incomplete.add(failure)
+        self.exit_checks[failure] = pid
+
+    def confirm_exits(self):
+        # Only marker sightings and failed signals can be resolved by exit.
+        # A gap in lineage can still hide a detached child after its parent dies.
+        for failure, pid in self.exit_checks.items():
+            try:
+                if proc.identity(pid) is None:
+                    self.incomplete.discard(failure)
+            except proc.ProcIdentityUnavailable:
+                pass
 
     def strays(self, markers=True):
         """Processes of the job that no scan ever linked to it; None when that cannot be told now."""
@@ -534,8 +550,8 @@ class SuiteTree:
             except (OSError, proc.ProcIdentityUnavailable):
                 try:
                     current = proc.identity(row.pid)
-                    if current is not None and current.start == row.start: self.incomplete.add(f"signal-unverified:{row.pid}")
-                except proc.ProcIdentityUnavailable: self.incomplete.add(f"signal-unverified:{row.pid}")
+                    if current is not None and current.start == row.start: self.require_exit(row.pid, "signal-unverified")
+                except proc.ProcIdentityUnavailable: self.require_exit(row.pid, "signal-unverified")
 
 
 def cleanup_tree(tree, child, grace, signum=None):
@@ -562,8 +578,9 @@ def cleanup_tree(tree, child, grace, signum=None):
             empty = empty + 1 if not rows and child.returncode is not None else 0
             if empty >= 2:
                 # The scan looked for the marker. A child that left the group unseen, without one, still has the session.
-                strays = {} if tree.incomplete else tree.strays(markers=False)
+                strays = {} if tree.incomplete.difference(tree.exit_checks) else tree.strays(markers=False)
                 if strays is None or strays: runtime_wait(.02); continue
+                tree.confirm_exits()
                 if group_error:
                     # A delivered TERM can leave only an unreaped zombie (Darwin EPERM).
                     # After reaping, signal zero only observes existence; never kill a reused group.
@@ -851,13 +868,14 @@ os.read(control, 1)
         ok, survivors = (watchdog.cleanup_group if limit_gb is not None else cleanup_tree)(tree, child, grace, pending[0] if pending else None)
         settle(ok)
         if not ok:
-            notice(f"CLEANUP FAILED; suite process tree remains or is unverifiable (suite_id={suite_id})")
+            unverified = sorted(tree.incomplete)
+            reasons = ','.join(unverified[:5]) + (',...' if len(unverified) > 5 else '')
+            notice(f"CLEANUP FAILED; suite process tree remains or is unverifiable (suite_id={suite_id}) incomplete={reasons}")
             if result == 0:
                 result = 70
                 if limit_gb is not None:
-                    unverified = sorted(tree.incomplete)
                     watchdog.write_event(lane, f"CLEANUP_FAILED exit=70 survivors={len(survivors)} "
-                        f"incomplete={','.join(unverified[:5])}{',...' if len(unverified) > 5 else ''}", log_file)
+                        f"incomplete={reasons}", log_file)
         if pending and reason != "timeout": result, reason = 128 + pending[0], "cancelled"
         if nested and not ok: save_inner_failure(record, tree, reason, survivors)
         if path:

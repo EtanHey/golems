@@ -147,6 +147,8 @@ The environment marker may only narrow candidates; it never authorizes a
 signal, even for a process born after suite start. A matching marker without
 either authority is listed in `unattributed_marker_processes` as
 "unattributed marker process (not signalled)" and makes cleanup incomplete.
+In plain suite cleanup, this finding or an unverified signal clears only if
+a final identity read confirms exit. Missing lineage evidence stays unresolved.
 It is never included among proven members or signal targets. Every recipient
 is checked again immediately before TERM/KILL (Linux retains a pidfd). A reused
 PGID, UID exclusions and unresolved identity evidence cannot establish cleanup.
