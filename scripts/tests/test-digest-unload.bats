@@ -25,7 +25,7 @@ digest_job() {
 @test "uninstall keeps the plist while the digest job remains loaded" {
     run digest_job --uninstall
     [ "$status" -ne 0 ]
-    [[ "$output" == *"still loaded"* ]]
+    [[ "$output" == *"still loaded"* ]] || false
     [ "$(cat "$plist")" = previous ]
     grep -qx bootout calls
 }
@@ -41,7 +41,7 @@ digest_job() {
 @test "install leaves the original plist when the digest job cannot depart" {
     run digest_job
     [ "$status" -ne 0 ]
-    [[ "$output" == *"still loaded"* ]]
+    [[ "$output" == *"still loaded"* ]] || false
     [ "$(cat "$plist")" = previous ]
     ! grep -qx bootstrap calls
 }
