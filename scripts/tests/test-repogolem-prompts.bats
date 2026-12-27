@@ -13,7 +13,7 @@ capture_launch() {
     : > "$record"
     env -i HOME="$home" PATH="$PATH" RECORD="$record" RALPH_REGISTRY_FILE="$home/registry.json" \
         zsh -f -c '
-            for part in flags context codex-resume codex; do
+            for part in flags environment context codex-resume codex; do
                 source "$1/$part.zsh" || exit 1
             done
             shift
