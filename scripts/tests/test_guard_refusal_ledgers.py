@@ -226,10 +226,12 @@ def test_a_slow_write_never_changes_the_answer(guard, home):
     want = run_hook(guard, home, g["deny"](home), environment(home, GOLEMS_GUARD_LEDGER_OFF="1",
                                                                 **{g["env"]: str(ledger)}))
     runs = 8
-    for delay in ("0.98", "1.0", "1.02", "1.05") * (runs // 4):
-        started = time.monotonic()
-        got = run_hook(guard, home, g["deny"](home), environment(home, **{g["env"]: str(ledger)}), f"slow:{delay}")
-        assert got == want and time.monotonic() - started < 0.9
+    for index, delay in enumerate(("0.98", "1.0", "1.02", "1.05") * (runs // 4)):
+        release = home / f"release-{index}"
+        env = environment(home, WRITE_RELEASE=str(release), **{g["env"]: str(ledger)})
+        got = run_hook(guard, home, g["deny"](home), env, f"slow:{delay}")
+        release.touch()
+        assert got == want
     assert len(wait_lines(ledger, runs, timeout=8)) == runs
 
 

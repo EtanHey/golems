@@ -19,6 +19,10 @@ def write(fd, data):
     if mode == "short":
         return _write(fd, data[: max(1, len(data) // 2)])
     time.sleep(float(mode.split(":", 1)[1]))
+    # Only the caller can release this write after receiving the refusal.
+    # A hook that joins the recorder loses the line at the child's 5s alarm.
+    while "WRITE_RELEASE" in os.environ and not os.path.exists(os.environ["WRITE_RELEASE"]):
+        time.sleep(0.01)
     return _write(fd, data)
 
 
