@@ -3,13 +3,15 @@
 set -euo pipefail
 [[ $# -gt 0 ]] || { echo 'usage: apt-install.sh <packages...>' >&2; exit 2; }
 sources_dir=${APT_SOURCES_DIR:-/etc/apt}
-command_timeout=${CI_APT_COMMAND_TIMEOUT:-150}
-apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20)
+update_timeout=${CI_APT_COMMAND_TIMEOUT:-25}
+fetch_timeout=${CI_APT_COMMAND_TIMEOUT:-40}
+apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20
+             -o APT::Keep-Downloaded-Packages=true)
 # CI caches only *.deb files here; apt's lock and partial files stay job-local.
 if [[ -n ${CI_APT_ARCHIVES_DIR:-} ]]; then
   mkdir -p "$CI_APT_ARCHIVES_DIR/partial"
   chown _apt "$CI_APT_ARCHIVES_DIR/partial" 2>/dev/null || true
-  apt_options+=(-o "Dir::Cache::Archives=$CI_APT_ARCHIVES_DIR" -o APT::Keep-Downloaded-Packages=true)
+  apt_options+=(-o "Dir::Cache::Archives=$CI_APT_ARCHIVES_DIR")
 fi
 
 switch_sources() {
@@ -67,6 +69,8 @@ for attempt in 1 2 3; do
   if [[ $attempt == 2 ]]; then
     switch_sources
     source_label=direct-archive
+    update_timeout=${CI_APT_COMMAND_TIMEOUT:-150}
+    fetch_timeout=$update_timeout
   fi
   echo "apt: attempt=$attempt/3 source=$source_label"
   # Print the runner's actual URI(s), so a successful first attempt is traceable.
@@ -75,9 +79,11 @@ for attempt in 1 2 3; do
       grep -E '^(URIs:|deb(-src)? )' "$file" || true
     fi
   done
-  status=0
-  timeout --kill-after=5 "$command_timeout" apt-get "${apt_options[@]}" update &&
-    timeout --kill-after=5 "$command_timeout" apt-get "${apt_options[@]}" install -y --no-install-recommends "$@" && exit 0
+  # Bound network work only. Never interrupt dpkg when a mirror is slow.
+  install_args=(install -y --no-install-recommends "$@")
+  timeout --kill-after=5 "$update_timeout" apt-get "${apt_options[@]}" update &&
+    timeout --kill-after=5 "$fetch_timeout" apt-get "${apt_options[@]}" --download-only "${install_args[@]}" &&
+    apt-get "${apt_options[@]}" --no-download "${install_args[@]}" && exit 0
   status=$?
   echo "apt: attempt $attempt failed ($status)" >&2
 done

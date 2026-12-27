@@ -7,6 +7,7 @@ setup() {
   export APT_TEST_CHILD_PID="$BATS_TEST_TMPDIR/child.pid"
   mkdir -p "$APT_SOURCES_DIR/sources.list.d" "$BATS_TEST_TMPDIR/bin"
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
+  unset CI_APT_ARCHIVES_DIR
   cat > "$BATS_TEST_TMPDIR/bin/apt-get" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$APT_TEST_LOG"
@@ -30,7 +31,21 @@ case "$*" in
     fi
     [[ $APT_TEST_MODE != fail ]] || exit 42
     ;;
-  *install*) [[ $APT_TEST_MODE != install-fail ]] || exit 43 ;;
+  *--download-only*)
+    if [[ ! -f $APT_TEST_LOG.deb ]]; then
+      echo fetched >> "$APT_TEST_LOG.deb"
+      if [[ $APT_TEST_MODE == slow ]]; then exec sleep 300; fi
+    fi
+    ;;
+  *install*)
+    [[ $APT_TEST_MODE != install-fail ]] || exit 43
+    if [[ $APT_TEST_MODE == retry && ! -e $APT_TEST_LOG.failed ]]; then
+      touch "$APT_TEST_LOG.failed"
+      exit 43
+    fi
+    args="$*"
+    echo "${args##*--no-install-recommends }" >> "$APT_TEST_LOG.installed"
+    ;;
 esac
 STUB
   chmod +x "$BATS_TEST_TMPDIR/bin/apt-get"
@@ -88,17 +103,56 @@ SOURCES
   grep -qx '# preserve comment' "$APT_SOURCES_DIR/sources.list"
 }
 
+@test "slow first fetch switches to direct and installs all packages offline" {
+  deb822_sources
+  unset CI_APT_ARCHIVES_DIR
+  export APT_TEST_MODE=slow
+  start=$SECONDS
+  unset CI_APT_COMMAND_TIMEOUT
+  export REAL_TIMEOUT
+  REAL_TIMEOUT=$(command -v timeout)
+  cat > "$BATS_TEST_TMPDIR/bin/timeout" <<'STUB'
+#!/usr/bin/env bash
+echo "$2" >> "$APT_TEST_LOG.limits"
+exec "$REAL_TIMEOUT" "$1" 1 "${@:3}"
+STUB
+  chmod +x "$BATS_TEST_TMPDIR/bin/timeout"
+  run bash "$HELPER" ffmpeg bats sqlite3
+  [ "$status" -eq 0 ]
+  [ "$((SECONDS - start))" -lt 15 ]
+  [ "$(cat "$APT_TEST_LOG.limits")" = "$(printf '%s\n' 25 40 150 150)" ]
+  [[ $output == *'attempt 1 failed (124)'* ]] || false
+  [[ $output == *'attempt=2/3 source=direct-archive'* ]] || false
+  grep -q 'URIs: http://archive.ubuntu.com/ubuntu' "$APT_SOURCES_DIR/sources.list.d/ubuntu.sources"
+  [ "$(grep -c 'Keep-Downloaded-Packages=true.*--download-only install -y --no-install-recommends ffmpeg bats sqlite3$' "$APT_TEST_LOG")" -eq 2 ]
+  [ "$(grep -c -- '--no-download install' "$APT_TEST_LOG")" -eq 1 ]
+  [ "$(cat "$APT_TEST_LOG.installed")" = 'ffmpeg bats sqlite3' ]
+}
+
+@test "completed fetch survives a failed offline install and retry" {
+  deb822_sources
+  export APT_TEST_MODE=retry CI_APT_ARCHIVES_DIR="$BATS_TEST_TMPDIR/cache"
+  run bash "$HELPER" bats ffmpeg
+  [ "$status" -eq 0 ]
+  [[ $output == *'attempt 1 failed (43)'* ]] || false
+  [ "$(grep -cF "Dir::Cache::Archives=$CI_APT_ARCHIVES_DIR" "$APT_TEST_LOG")" -eq 6 ]
+  [ "$(grep -c -- '--download-only install' "$APT_TEST_LOG")" -eq 2 ]
+  [ "$(grep -c -- '--no-download install' "$APT_TEST_LOG")" -eq 2 ]
+  [ "$(cat "$APT_TEST_LOG.deb")" = fetched ]
+  [ "$(cat "$APT_TEST_LOG.installed")" = 'bats ffmpeg' ]
+}
+
 @test "install failures are bounded too, and first-attempt success keeps original sources" {
   deb822_sources
   run bash "$HELPER" bats
   [ "$status" -eq 0 ]
-  [ "$(wc -l < "$APT_TEST_LOG" | tr -d ' ')" -eq 2 ]
+  [ "$(wc -l < "$APT_TEST_LOG" | tr -d ' ')" -eq 3 ]
   grep -q 'mirror+file:' "$APT_SOURCES_DIR/sources.list.d/ubuntu.sources"
   rm "$APT_TEST_LOG"
   export APT_TEST_MODE=install-fail
   run bash "$HELPER" bats
   [ "$status" -eq 43 ]
-  [ "$(grep -c 'install ' "$APT_TEST_LOG")" -eq 3 ]
+  [ "$(grep -c -- '--no-download install ' "$APT_TEST_LOG")" -eq 3 ]
 }
 
 @test "missing sources files fail clearly before a second apt attempt" {
@@ -109,13 +163,13 @@ SOURCES
   [ "$(grep -c 'update$' "$APT_TEST_LOG")" -eq 1 ]
 }
 
-@test "optional archives directory is created and passed to both apt commands with retention" {
+@test "optional archives directory is created and passed to all apt commands with retention" {
   deb822_sources
   export CI_APT_ARCHIVES_DIR="$BATS_TEST_TMPDIR/downloaded debs"
   run bash "$HELPER" zsh jq
   [ "$status" -eq 0 ]
   [ -d "$CI_APT_ARCHIVES_DIR/partial" ]
-  [ "$(grep -cF "Dir::Cache::Archives=$CI_APT_ARCHIVES_DIR" "$APT_TEST_LOG")" -eq 2 ]
+  [ "$(grep -cF "Dir::Cache::Archives=$CI_APT_ARCHIVES_DIR" "$APT_TEST_LOG")" -eq 3 ]
   grep -q 'APT::Keep-Downloaded-Packages=true.*install -y --no-install-recommends zsh jq' "$APT_TEST_LOG"
 }
 
