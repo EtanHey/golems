@@ -167,6 +167,12 @@ jobs:
           "$RATCHET_PYTHON" -m pip install -r scripts/ratchet/python/requirements.txt
           echo "PYTHON_BIN=$RATCHET_PYTHON" >> "$GITHUB_ENV"
 
+      - name: Compile guard hooks for both test interpreters
+        if: matrix.part == 'python-1' || matrix.part == 'python-2'
+        run: |
+          python -I scripts/ci/compile-guard-hooks.py
+          python3.9 -I scripts/ci/compile-guard-hooks.py
+
       - name: Install launcher harness tools and ffmpeg
         if: matrix.part == 'python-1' || matrix.part == 'python-2'
         timeout-minutes: 10
@@ -548,6 +554,10 @@ jobs:
       - name: Install launcher harness tools and ffmpeg
         timeout-minutes: 10
         run: sudo CI_APT_ARCHIVES_DIR="${{ runner.temp }}/apt-archives" bash scripts/ci/apt-install.sh zsh jq lsof ffmpeg ripgrep
+
+      - name: Compile guard hooks
+        if: matrix.part == 'skills'
+        run: '"$PYTHON_BIN" -I scripts/ci/compile-guard-hooks.py'
 
       - name: Run golem-powers Python skill suites
         if: matrix.part == 'skills'

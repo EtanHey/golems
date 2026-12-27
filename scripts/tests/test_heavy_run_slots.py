@@ -1099,7 +1099,8 @@ class PressureTests(unittest.TestCase):
         self.enterContext(patch.object(lane.watchdog, 'lane_host', return_value='m1'))
         self.lines = []
         self.slot = lane.LaneSlot('fixture', ['true'], self.lines.append)
-        self.now = time.monotonic()
+        # A fraction here makes 30 added seconds round to slightly more or less than 30.
+        self.now = float(int(time.monotonic()))
         clock = self.enterContext(patch.object(lane, 'time', wraps=time))
         clock.monotonic.side_effect = lambda: self.now
         clock.sleep.side_effect = self.advance
