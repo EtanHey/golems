@@ -160,10 +160,11 @@ export function readSettings(settingsPath) {
   return { text, json, canonical: `${JSON.stringify(json, null, 2)}\n` === text, mode };
 }
 
-function checkSettings(ctx, settings) {
+function checkSettings(ctx, settings, pending) {
   let current;
   try { current = readSettings(ctx.settingsPath); } catch { /* An edit may still be in progress. */ }
   if (current?.text !== settings.text || current.mode !== settings.mode) {
+    if (pending) unlinkSync(pending);
     die("settings.json changed or became unreadable during installation. Check the file and run the installer again.");
   }
 }
@@ -683,6 +684,8 @@ async function install(o) {
     const tmp = `${ctx.settingsPath}.install-hooks-tmp`;
     writeFileSync(tmp, nextText, { mode: settings.mode });
     chmodSync(tmp, settings.mode);
+    // Checkout and link installation can take time after the gate's first check.
+    checkSettings(ctx, settings, tmp);
     renameSync(tmp, ctx.settingsPath);
   }
   installContextFleetJobs(ctx);
