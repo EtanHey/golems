@@ -11,6 +11,58 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WatcherTest(unittest.TestCase):
+    def test_stop_interrupts_poll_and_finishes_cleanup_despite_second_stop(self):
+        scratch = ROOT / "docs.local"
+        scratch.mkdir(exist_ok=True)
+        run = Path(tempfile.mkdtemp(dir=scratch, prefix="offline-"))
+        scripts = run / "scripts/stalker"
+        scripts.mkdir(parents=True)
+        watcher = scripts / "stream-watcher.sh"
+        shutil.copyfile(ROOT / "scripts/stalker/stream-watcher.sh", watcher)
+        helpers = run / "scripts/lib"
+        helpers.mkdir()
+        (helpers / "stream-helpers.sh").write_text("""
+            stalker_ensure_lurker_bundle() {
+                log() {
+                    echo "$1"
+                    if [ "$1" = "Cleaning up..." ]; then
+                        kill -TERM "$$"
+                    fi
+                }
+            }
+        """)
+        for name, body in [
+            ("yt-dlp", "exit 1"),
+            ("sleep", 'echo $$ > polling; exec /bin/sleep "$@"'),
+        ]:
+            path = run / name
+            path.write_text("#!/bin/bash\n" + body)
+            path.chmod(0o755)
+        log = run / "watcher.log"
+        with log.open("w") as output:
+            proc = subprocess.Popen(
+                ["/bin/bash", watcher, "fixture"], cwd=run, start_new_session=True,
+                env={"PATH": f"{run}:/usr/bin:/bin", "HOME": str(run)},
+                stdout=output, stderr=subprocess.STDOUT,
+            )
+        try:
+            deadline = time.monotonic() + 12
+            while not (run / "polling").exists():
+                self.assertIsNone(proc.poll(), log.read_text())
+                self.assertLess(time.monotonic(), deadline, log.read_text())
+                time.sleep(0.05)
+            proc.terminate()
+            self.assertEqual(proc.wait(timeout=12), 0)
+            self.assertIn("Cleanup done.", log.read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(proc.pid, 0)
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait(timeout=12)
+
     def test_term_stops_recording_and_normal_end_repolls(self):
         scratch = ROOT / "docs.local"
         scratch.mkdir(exist_ok=True)

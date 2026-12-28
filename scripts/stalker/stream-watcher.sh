@@ -30,6 +30,7 @@ LURKER_SCRIPT="$SCRIPT_DIR/dist/twitch-chat-lurker.js"
 LURKER_PID=""
 YTDLP_PID=""
 WATCHDOG_PID=""
+POLL_PID=""
 VIDEO_HANG_TIMEOUT="${VIDEO_HANG_TIMEOUT:-120}"
 
 mkdir -p "$STREAM_DIR"
@@ -52,7 +53,12 @@ stop_watchdog() {
 }
 
 cleanup() {
+    trap '' TERM INT
     log "Cleaning up..."
+    if [ -n "$POLL_PID" ]; then
+        kill "$POLL_PID" 2>/dev/null || true
+        wait "$POLL_PID" 2>/dev/null || true
+    fi
     stop_watchdog
     [ -n "$YTDLP_PID" ] && stalker_terminate_process_tree "$YTDLP_PID" 2 || true
     [ -n "$LURKER_PID" ] && kill "$LURKER_PID" 2>/dev/null || true
@@ -140,7 +146,10 @@ poll_until_live() {
         else
             log "${CHANNEL} offline. Next check in ${poll_interval}s..."
         fi
-        sleep "$poll_interval"
+        sleep "$poll_interval" &
+        POLL_PID=$!
+        wait "$POLL_PID"
+        POLL_PID=""
     done
 }
 
