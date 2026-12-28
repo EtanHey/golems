@@ -153,7 +153,7 @@ function openState(text) {
       }
       if (c === "(") depth++;
       if (c === ")") depth--;
-      if (/\s|;|&|\|/.test(c)) { flush(); if (c === ";") words.push(";"); continue; }
+      if (/\s|;|&|\|/.test(c)) { flush(); if (/[;&|]/.test(c)) words.push(c); continue; }
       word += c;
     }
     flush();
@@ -168,7 +168,8 @@ function openState(text) {
     if (code.trim()) lastCode = code.trimEnd();
     if (!single && !double && pending.length) body = pending.shift();
   }
-  const trailing = /(\\|\||&&|\(|\bthen|\bdo|\belse)$/.test(lastCode);
+  // The enclosing compound keeps then/do/else open. As arguments they end a command.
+  const trailing = /(\\|\||&&|\()$/.test(lastCode);
   return single || double || body !== null || pending.length > 0 || trailing || depth > 0 || compound > 0;
 }
 

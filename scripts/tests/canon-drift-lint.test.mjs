@@ -462,6 +462,27 @@ test("skill files fail on every role id and model id that standards/model-roles.
   }
 });
 
+test("a checkout below fixtures still scans live skills", () => {
+  for (const parent of ["/work", "/work/fixtures", "/work/evals"]) {
+    const file = parent + "/repo/skills/sample/SKILL.md";
+    expect(skillScan("Pin codex.implement.", file), file).toHaveLength(1);
+  }
+});
+
+test("a checkout below evals still consumes its live routing exemption", () => {
+  const { options, row } = routingFixture();
+  const routingRoot = path.join(options.routingRoot, "evals", "repo");
+  const scanned = path.join(routingRoot, row.file);
+  const data = path.join(routingRoot, "skills/example/fixtures/skills/sample/SKILL.md");
+  mkdirSync(path.dirname(data), { recursive: true });
+  writeFileSync(scanned, row.marker);
+  writeFileSync(data, row.marker);
+  const { routing } = lintCanonDrift({ ...options, routingRoot, routingScan: [scanned, data] });
+  expect(routing.hits).toEqual([]);
+  expect(routing.exemptions).toHaveLength(1);
+  expect(routing.stale).toEqual([]);
+});
+
 test("the exact rule takes whole ids only, and only in skill files outside the SSOT and data paths", () => {
   for (const text of ["Use claude.judgment.extra here.", "Use xclaude.judgment here.", "Use codex.implementer here.",
     "The claude judgment call.", "Run node scripts/model-roles.mjs <role> --field model."]) {
