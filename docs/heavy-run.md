@@ -54,13 +54,28 @@ pages can count more than once. Any incomplete reading makes the peak null.
 
 ## Admission
 
-The watchdog takes exactly one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
+The watchdog normally takes one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
 M4 tries `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Each host has one FIFO
 queue for all its lane slots. The oldest waiter can take any available slot,
 and a returning caller joins at the tail. Before each slot
 sweep on M4 it runs `~/.local/bin/m4-heavy-gate --quiet` if present; only exit 0
 admits. A missing M4 gate is recorded in the heavy log and stderr. Linux uses
 the single-slot queue without a pressure check.
+
+For a timed job that needs every lane slot, run
+`heavy-run --whole-mac --lane timing --timeout-seconds 900 -- your-command`.
+It joins at the tail. At the front it waits for running jobs to finish and for
+all slots to be available together. A backup reservation on the primary also
+keeps it waiting.
+Later tickets wait even if one slot is free. The usual pressure check, quiet
+window, wait limit (exit 75) and watchdog still apply. It never changes the
+quiet window. On a one-slot host it takes the usual slot. Programs outside
+the lane queue can still run.
+
+`--line` marks the ticket and both owners. In JSON look for `whole_mac: true`
+and, on later tickets, `behind_whole_mac` with its place. `--records` counts one
+job. After a killed wrapper, check each dead slot separately with the updated
+`--release-dead` command below.
 
 On M1, heavy-run checks for normal memory pressure (level 1), one-minute
 load below 20 and fewer than 1000 swapped-out pages per 30 seconds. It
