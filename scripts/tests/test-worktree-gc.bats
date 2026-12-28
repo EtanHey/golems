@@ -207,17 +207,24 @@ load lib/worktree-gc-fixtures
     [ -d "$worktree" ]
 }
 
-@test "writes each output row to a durable docs local log" {
+@test "writes each output row to a durable docs local log in any order" {
   repo="$(make_fixture_repo logged-repo)"
   worktree="$(add_branch_worktree "$repo" logged-branch)"
+  other="$(add_branch_worktree "$repo" second-branch)"
+  echo dirty > "$other/local.txt"
 
-  run "$WORKTREE_GC" --repo "$repo"
+  run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    WORKTREE_GC_CMUX_REGISTRY="$WORKTREE_GC_CMUX_REGISTRY" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+    "$WORKTREE_GC" --repo "$repo"
   [ "$status" -eq 0 ]
+  [[ "$output" == *" · $worktree · "* && "$output" == *" · $other · "* ]] || false
 
   log_paths="$(rg -l -F -- "$worktree" "$REPO_ROOT"/docs.local/worktree-gc-*.log)"
 
-  [ "$(printf '%s\n' "$log_paths" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ] &&
-    [ "$(sed -n '1p' "$log_paths")" = "$output" ]
+  [ "$(printf '%s\n' "$log_paths" | wc -l | tr -d ' ')" -eq 1 ]
+  diff -u <(printf '%s\n' "$output" | LC_ALL=C sort) <(LC_ALL=C sort "$log_paths")
 }
 
 @test "prunes deleted remote base refs before deciding a detached worktree is represented" {
