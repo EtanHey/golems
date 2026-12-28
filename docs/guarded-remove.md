@@ -35,7 +35,8 @@ refuses to run on anything older. The shebang is `/usr/bin/env python3`, which i
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
 
 The release ships the lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`,
-`scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt`, `scripts/lib/store-work-copies.txt`
+`scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt`, `scripts/lib/store-work-copies.txt`,
+`scripts/lib/published-package-files.txt`
 and `scripts/lib/kept-models.txt` (`scripts/release/shipped-paths.json`). It finds them
 through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
 release directory `current` points at.
@@ -99,7 +100,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
-| `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout, a clean tree and live proof of its history on origin. |
+| `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `store-work-copy` | One [listed database rehearsal directory](#store-work-copy) with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -432,24 +433,28 @@ and no other kind changes.
     algorithm with an OID. This is a shape check, not a full X.509 parse; a private key opens with an INTEGER and
     fails at once.
 - **The credential scan.** Every file cleared by these rules is read in full, with no size limit, in 1 MiB pieces
-  that overlap by 64 KiB, so a match across a piece edge is found; one read per inode. It refuses on the scratch
+  that overlap by 64 KiB, so a match across a piece edge is found. It refuses on the scratch
   credential forms (a PEM, PGP or PuTTY private key, a JSON `private_key` field, a provider token starting `sk-`,
   `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `sbp_`, `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-`, `AKIA` or
   `ASIA`) and, for these files only, on three more shapes: Stripe live keys `sk_live_` and `rk_live_`, npm tokens
   `npm_` (36 characters) and Hugging Face tokens `hf_`. The other kinds keep their scan as it was. `secret-read-guard`
   also masks `glpat-`, `sb_secret_`, `AIza`, `pk_` keys, JWTs (`eyJ…`) and long random words; those shapes live in
   that skill's script, which the remover does not ship, and JWT and random-word shapes match ordinary minified code
-  and test fixtures, so they are not added. Package files do hold fake keys. On the M4 on 23 Dec 2026 the scan
-  refused, among files the name rules would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token
-  example; one copy per installed `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in
-  code). The scan is not weakened for them.
+  and test fixtures, so they are not added.
+- **Published example.** The remover's `lib/published-package-files.txt` never starts a scan. When the
+  credential scan already finds a hit in a proven ignored `node_modules` of a `build-output` or
+  `released-clone` row, the remover reads to the end and checks the regular file's exact path after the
+  last `node_modules/` and its whole-file SHA-256. Only the published `bun-types` 1.3.11 page at
+  `bun-types/docs/runtime/secrets.mdx` is listed. Preview and unlink checks still apply. A missing or
+  empty list, a malformed line or a duplicate refuses the run.
 - **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
   cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
   cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
   apply before anything goes. Apply then unlinks each
   cleared file only while its stat still matches what its own scan read, ctime included, as in
-  [the pnpm store](#the-pnpm-store-v11-only). Two names of one file (hard links) in the same tree are read once and
-  both bound, so apply counts the names it unlinks and never stops half way; a link into a package manager's store
+  [the pnpm store](#the-pnpm-store-v11-only). Hard links are normally read once. Inside a proven `node_modules`, the
+  credential scan reads two of them separately when their paths after the last `node_modules/` differ.
+  Both names stay bound, so apply counts the names it unlinks. A link into a package manager's store
   outside the tree stays allowed and keeps the store's copy.
 - **Untracked.** A build folder may hold no tracked file at all ([above](#node_modules-and-next-must-be-regenerable)).
   In a cache, Git must track none of the files and links these rules newly clear: the remover asks every checkout
@@ -775,12 +780,32 @@ who wrote it and that it releases this clone.
   `"release_tags": ["trial"]`, or the row refuses. Its commit still needs proof. Local
   lightweight tag names, unreferenced blobs and trees, hooks, config and exclude rules
   go with the clone without separate approval.
-- **Clean and unused.** The index matches HEAD and each tracked file or link matches its Git
-  blob. No staged, hidden, unmerged or untracked files. The only ignored paths allowed are
+- **Clean and unused.** The index must match HEAD. By default each tracked file or link must
+  match its Git blob and any untracked file refuses. The only ignored paths allowed are
   real folders on the build-output list that pass the [build checks](#node_modules-and-next-must-be-regenerable),
-  including the manifest or lockfile beside `node_modules` and `.next`. All descendants keep
-  the common deny lists. Recordings, archives, certificates and session files also refuse by
-  name. An open file or a process running from the clone refuses it.
+  including the manifest or lockfile beside `node_modules` and `.next`. Only inside a proven
+  ignored `node_modules` does the [build-output name rule](#names-judged-by-place-build-output-and-cache)
+  apply. For example, a package's `basic-credentials.d.mts` needs a package manifest and a
+  full credential scan. The common deny lists still apply elsewhere. Archives, certificates and
+  session files refuse even when tracked. Audio and video files must be regular files whose raw
+  bytes match a regular Git blob in the exact HEAD proven on origin. This covers a tracked demo
+  and its copy in an ignored build folder. A staged file, an older commit or a Git LFS pointer
+  cannot prove the recording's bytes. An open file or a process running
+  from the clone refuses it.
+- **Optional saved copies.** To release unstaged edits or untracked files, first save them
+  yourself. Set `saved_to` to the absolute, normalized path of the folder holding those copies.
+  For example, `logs/run.log` in the clone needs `logs/run.log` under that folder. Use a
+  permanent folder outside the entire sibling `-worktrees` directory. No manifest target may
+  contain that folder or sit inside it. Links anywhere in the copy path refuse.
+  Each loose file and its copy must be regular files with one link. The remover opens both
+  without following links, scans their contents for credentials and compares their SHA-512
+  digests. A missing or different copy refuses by name. The preview binds the copies' identities
+  and contents. The receipt records `saved_to` and the relative paths in `saved_files`.
+  The tool never creates copies. Denied names, ignored paths outside approved build output,
+  staged changes, deleted tracked files, mode changes, hidden or unmerged entries and
+  unfinished Git operations still refuse. With `saved_to`, any stash also refuses.
+  The last check of the copies runs just before the removal starts. Leave the copies alone until
+  it ends, and keep them on a normal folder, not on a mount that shows the clone itself.
 
 Except for the borrower walk, preview, apply's first pass and the last check before removal
 each repeat the proof.
@@ -1514,7 +1539,8 @@ build-database and index-store names [inside `.build.noindex`](#build-output-ins
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
 never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
 `manifests/manifest.db`, and the names judged by place),
-`retired-checkout`, `released-clone` and `release-asset-copy`. A `node_modules` tree with
+`retired-checkout`, `released-clone` (except names judged by place inside its proven ignored
+`node_modules`) and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
