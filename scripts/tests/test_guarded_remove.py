@@ -4576,6 +4576,227 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                                   'node_modules/pkg/basic-credentials.d.mts': 'export {}'})
         self.assert_refused(entry, 'nothing beside this node_modules')
 
+    def published_release(self):
+        release = self.base / 'fixture-release'
+        release.mkdir()
+        shutil.copyfile(SCRIPT, release / 'guarded-remove')
+        for relative in self.release_inputs():
+            if relative.name != 'published-package-files.txt':
+                (release / relative).parent.mkdir(exist_ok=True)
+                shutil.copyfile(SCRIPT.parent / relative, release / relative)
+        self.example = b'-----BEGIN ' + b'PRIVATE KEY-----\n' + b'x' * self.module.SCAN_CHUNK
+        self.published = 'chunks/token.js'
+        rows = ['# chunks 1.2.3', f'{hashlib.sha256(self.example).hexdigest()}  {self.published}',
+                f'{hashlib.sha256(self.example + b".").hexdigest()}  chunks/plain.js']
+        for i in range(6):
+            rows.append(f'{hashlib.sha256(bytes([i])).hexdigest()}  chunks/file{i}.js')
+        self.list_file = release / 'lib/published-package-files.txt'
+        self.list_file.write_text('\n'.join(rows) + '\n')
+        self.module = load_module(release / 'guarded-remove')
+        self.module.process_executables = lambda: self.processes
+
+    def published_install(self):
+        self.published_release()
+        modules = self.js_checkout('published')
+        self.put_tree(modules, {'chunks/package.json': '{}', self.published: self.example})
+        entry = self.entry(modules)
+        self.eligible(entry)
+        return entry, modules
+
+    def test_clone_published_build(self):
+        entry, modules = self.published_install()
+        out = {}
+        with self.module.check_path(modules, self.home) as bound:
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+        path = modules / self.published
+        proof = self.module.unlink_key(path.stat()), hashlib.sha512(self.example).hexdigest()
+        self.assertIn(self.published, out['proofs'])
+        self.assertEqual(out['proofs'][self.published], proof)
+        self.assertTrue(out['digest'])
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(modules.exists())
+
+    def test_clone_published_nested(self):
+        self.published_release()
+        entry = self.released_clone()
+        root = self.repo / 'node_modules/.bun/chunks@1.2.3/node_modules'
+        self.put_tree(root, {'chunks/package.json': '{}', self.published: self.example})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+
+    def test_clone_published_changed(self):
+        entry, modules = self.published_install()
+        (modules / self.published).write_bytes(self.example[:-1] + b'y')
+        self.assert_refused(entry, 'PEM private key')
+
+    def test_clone_published_plain(self):
+        self.published_release()
+        modules = self.js_checkout('plain')
+        self.put_tree(modules, {'chunks/package.json': '{}', 'chunks/plain.js': self.example + b'.',
+                                'lib/published-package-files.txt': 'not the release list'})
+        entry = self.entry(modules)
+        result = self.eligible(entry)
+        preview = self.home / f'.golems/guarded-remove/previews/{self.preview_id(result)}.json'
+        self.assertTrue(json.loads(preview.read_text())['entries'][0]['proof_sha256'])
+        (modules / 'chunks/plain.js').write_bytes(self.example + b'!')
+        self.assert_refused(entry, 'PEM private key')
+
+    def test_clone_published_path(self):
+        entry, modules = self.published_install()
+        self.put_tree(modules, {'other/package.json': '{}', 'other/chunks/token.js': self.example})
+        self.assert_refused(entry, 'PEM private key (other/chunks/token.js)')
+        (modules / 'other/chunks/token.js').unlink()
+        os.link(modules / self.published, modules / 'chunks/token2.js')
+        self.assert_refused(entry, 'PEM private key (chunks/token2.js)')
+
+    def test_clone_published_outside(self):
+        self.published_install()
+        target = self.js_checkout('other', name='.next')
+        self.put_tree(target, {self.published: self.example})
+        self.assert_refused(self.entry(target), 'PEM private key')
+        dist = self.build_output('unproven/dist')
+        self.put_tree(dist / 'node_modules', {'chunks/package.json': '{}', self.published: self.example})
+        self.assert_refused(self.entry(dist), 'PEM private key')
+
+    def test_clone_published_cache(self):
+        self.published_install()
+        cache = self.home / '.bun/install/cache'
+        self.put_tree(cache / 'node_modules', {'chunks/package.json': '{}', self.published: self.example})
+        self.assert_refused(self.entry(cache, 'cache'), 'PEM private key')
+
+    def test_clone_published_unproven(self):
+        self.published_release()
+        entry = self.released_clone(manifest=False)
+        self.put_tree(self.repo / 'node_modules', {'chunks/package.json': '{}', self.published: self.example})
+        self.assert_refused(entry, 'nothing beside this node_modules')
+
+    def test_clone_published_drift(self):
+        entry, modules = self.published_install()
+        path = modules / self.published
+        check = self.module.cleared_credential
+
+        def change(data, pos):
+            hit = check(data, pos)
+            if hit:
+                path.chmod(0o600 if path.stat().st_mode & 0o044 else 0o644)
+            return hit
+
+        with mock.patch.object(self.module, 'cleared_credential', change):
+            self.assert_refused(entry, 'file changed while it was read')
+
+    def test_clone_published_invalid(self):
+        self.published_release()
+        rows = self.list_file.read_text().splitlines()
+        entry = self.entry(self.build_output())
+        for bad in (None, [], rows[:-1], rows + ['bad'], rows + [rows[1]], rows[:-1] + [rows[1]], rows[1:],
+                    rows[:-1] + ['bad  chunks/a.js'], rows[:-1] + ['a' * 64 + '  chunks/../a.js']):
+            with self.subTest(last=bad and bad[-1]):
+                if bad is None:
+                    self.list_file.unlink()
+                else:
+                    self.list_file.write_text('\n'.join(bad) + '\n')
+                self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+                result = self.run_tool([entry])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('published-package-files.txt', result.stderr)
+
+    def test_clone_published_list(self):
+        path = SCRIPT.parent / 'lib/published-package-files.txt'
+        self.assertTrue(path.is_file())
+        rows = path.read_text().splitlines()
+        self.assertEqual(sum(row.startswith('# ') for row in rows), 4)
+        for row in rows:
+            self.assertRegex(row, r'^(?:# [a-z0-9-]+ \d+\.\d+\.\d+|[0-9a-f]{64}  [a-z0-9-]+/[\w./-]+)$')
+        self.assertIn('lib/published-package-files.txt', self.module.INPUT_FILES)
+        self.assertEqual(len(self.module.published_files()), 8)
+
+    def publish_media(self, files):
+        self.put_tree(self.repo, files)
+        self.repo_git('add', '--', *files)
+        self.repo_git('commit', '-m', 'demo')
+        self.repo_git('push', str(self.remote), 'main')
+
+    def test_clone_media_demo(self):
+        entry = self.released_clone()
+        self.publish_media({'demo.wav': b'sound\0'})
+        self.put_tree(self.repo, {'dist/renamed.WAV': b'sound\0'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+
+    def test_clone_media_recording(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'dist/screen.mov': 'new recording'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/screen.mov)')
+
+    def test_clone_media_changed(self):
+        entry = self.released_clone()
+        sound = b'x' * (1 << 20)
+        self.publish_media({'demo.wav': sound + b'a'})
+        self.put_tree(self.repo, {'dist/demo.wav': sound + b'b'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/demo.wav)')
+
+    def test_clone_media_index(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'new.wav': 'only staged'})
+        self.repo_git('add', 'new.wav')
+        self.assert_refused(entry, 'staged changes')
+
+    def test_clone_media_drift(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'dist/demo.wav': self.tracked.read_bytes()})
+        copy = self.repo / 'dist/demo.wav'
+        before, fstat = copy.stat(), os.fstat
+
+        def after_read(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, before) and os.lseek(fd, 0, os.SEEK_CUR) == before.st_size:
+                copy.write_bytes(b'later\n')
+            return fstat(fd)
+
+        with mock.patch.object(os, 'fstat', after_read):
+            self.assert_refused(entry, 'tree changed during removal: dist/demo.wav')
+
+    def test_clone_media_history(self):
+        entry = self.released_clone()
+        self.publish_media({'demo.wav': 'old'})
+        self.publish_media({'demo.wav': 'new'})
+        self.put_tree(self.repo, {'dist/demo.wav': 'old'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/demo.wav)')
+
+    def test_clone_media_pointer(self):
+        entry = self.released_clone()
+        data = b'real sound'
+        pointer = f'version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(data).hexdigest()}\nsize 10\n'
+        self.publish_media({'demo.wav': pointer})
+        self.put_tree(self.repo, {'dist/demo.wav': data})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/demo.wav)')
+
+    def test_clone_media_links(self):
+        entry = self.released_clone()
+        (self.repo / 'link').symlink_to('file')
+        self.repo_git('add', 'link')
+        self.repo_git('commit', '-m', 'link')
+        self.repo_git('push', str(self.remote), 'main')
+        self.put_tree(self.repo, {'dist/copy.wav': 'file'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/copy.wav)')
+        (self.repo / 'dist/copy.wav').unlink()
+        (self.repo / 'dist/copy.wav').symlink_to('../file')
+        self.assert_refused(entry, 'recording, archive, certificate or session file (dist/copy.wav)')
+
+    def test_clone_media_protected(self):
+        entry = self.released_clone()
+        self.publish_media({'demo.wav': 'demo'})
+        self.eligible(entry)
+        for name in ('copy.zip', 'copy.crt', 'session.wav'):
+            with self.subTest(name):
+                self.publish_media({name: 'demo'})
+                self.assert_refused(entry, f'({name})')
+                self.repo_git('rm', name)
+                self.repo_git('commit', '-m', 'remove fixture')
+
     def test_clone_manifest(self):
         entry = self.released_clone(manifest=False)
         self.put_tree(self.repo, {'node_modules/pkg/index.js': 'work'})

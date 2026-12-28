@@ -35,7 +35,8 @@ refuses to run on anything older. The shebang is `/usr/bin/env python3`, which i
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
 
 The release ships the lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`,
-`scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt`, `scripts/lib/store-work-copies.txt`
+`scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt`, `scripts/lib/store-work-copies.txt`,
+`scripts/lib/published-package-files.txt`
 and `scripts/lib/kept-models.txt` (`scripts/release/shipped-paths.json`). It finds them
 through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
 release directory `current` points at.
@@ -432,24 +433,26 @@ and no other kind changes.
     algorithm with an OID. This is a shape check, not a full X.509 parse; a private key opens with an INTEGER and
     fails at once.
 - **The credential scan.** Every file cleared by these rules is read in full, with no size limit, in 1 MiB pieces
-  that overlap by 64 KiB, so a match across a piece edge is found; one read per inode. It refuses on the scratch
+  that overlap by 64 KiB, so a match across a piece edge is found. It refuses on the scratch
   credential forms (a PEM, PGP or PuTTY private key, a JSON `private_key` field, a provider token starting `sk-`,
   `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `sbp_`, `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-`, `AKIA` or
   `ASIA`) and, for these files only, on three more shapes: Stripe live keys `sk_live_` and `rk_live_`, npm tokens
   `npm_` (36 characters) and Hugging Face tokens `hf_`. The other kinds keep their scan as it was. `secret-read-guard`
   also masks `glpat-`, `sb_secret_`, `AIza`, `pk_` keys, JWTs (`eyJ…`) and long random words; those shapes live in
   that skill's script, which the remover does not ship, and JWT and random-word shapes match ordinary minified code
-  and test fixtures, so they are not added. Package files do hold fake keys. On the M4 on 23 Dec 2026 the scan
-  refused, among files the name rules would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token
-  example; one copy per installed `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in
-  code). The scan is not weakened for them.
+  and test fixtures, so they are not added.
+- **Published examples.** In a proven ignored `node_modules` of a `build-output` or `released-clone` row,
+  a regular file such as `bun-types/docs/runtime/secrets.mdx` can pass a credential hit only if its exact
+  path after the last `node_modules/` and the SHA-256 of all bytes read during the scan match one of the
+  eight entries in the remover's own `lib/published-package-files.txt`. The scan reads through the end even
+  after a hit. A missing, malformed or duplicate entry refuses the run. The preview and unlink checks still apply.
 - **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
   cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
   cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
   apply before anything goes. Apply then unlinks each
   cleared file only while its stat still matches what its own scan read, ctime included, as in
-  [the pnpm store](#the-pnpm-store-v11-only). Two names of one file (hard links) in the same tree are read once and
-  both bound, so apply counts the names it unlinks and never stops half way; a link into a package manager's store
+  [the pnpm store](#the-pnpm-store-v11-only). Hard links share a scan only when the same package proof applies.
+  Both names stay bound, so apply counts the names it unlinks. A link into a package manager's store
   outside the tree stays allowed and keeps the store's copy.
 - **Untracked.** A build folder may hold no tracked file at all ([above](#node_modules-and-next-must-be-regenerable)).
   In a cache, Git must track none of the files and links these rules newly clear: the remover asks every checkout
@@ -781,8 +784,11 @@ who wrote it and that it releases this clone.
   including the manifest or lockfile beside `node_modules` and `.next`. Only inside a proven
   ignored `node_modules` does the [build-output name rule](#names-judged-by-place-build-output-and-cache)
   apply. For example, a package's `basic-credentials.d.mts` needs a package manifest and a
-  full credential scan. The common deny lists still apply elsewhere. Recordings, archives,
-  certificates and session files also refuse by name. An open file or a process running
+  full credential scan. The common deny lists still apply elsewhere. Archives, certificates and
+  session files refuse even when tracked. Audio and video files must be regular files whose raw
+  bytes match a regular Git blob in the exact HEAD proven on origin. This covers a tracked demo
+  and its copy in an ignored build folder. A staged file, an older commit or a Git LFS pointer
+  cannot prove the recording's bytes. An open file or a process running
   from the clone refuses it.
 - **Optional saved copies.** To release unstaged edits or untracked files, first save them
   yourself. Set `saved_to` to the absolute, normalized path of the folder holding those copies.

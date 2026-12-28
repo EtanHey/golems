@@ -1,0 +1,12 @@
+# convex 1.50.0
+b27df8835a27baafc85611e1d11a655fb79f6ad860674a71a7679cb8a6035d43  convex/dist/cli.bundle.cjs
+54afd8a381a9e3a1b6b79c51bad080ef7c40591bf62ad7dc980bef6801c85c3c  convex/dist/cli.bundle.cjs.map
+# jose 6.2.17
+ab2f57a9db99e8d48451a8d0a8adf75379381f65b0e3e28ba6c02aa5bb3ee5fa  jose/dist/webapi/key/import.js
+# bun-types 1.3.11
+5beb6b7c030620fbc8cb339028593127dd0cf02bdc079fd94baf6d794a83e3d8  bun-types/bun.d.ts
+2d55c182181e491621504ad04f12249e5187783821eb3713301fed2b793082fd  bun-types/docs/runtime/secrets.mdx
+6e215dac8b234548d91b718f9c07d5b09473cd5cabb29053fcd8be0af190acb6  bun-types/globals.d.ts
+# prettier 3.10.1
+6ccb11b5bbf7e5c6957f0eb3c222f3e8a7bc034ac290e3bffa835c85d634e148  prettier/plugins/flow.js
+c8b69d1107dbfc566eb146e49dacdba478d8662a76d3ee782cef5c9b73e8ab95  prettier/plugins/flow.mjs
