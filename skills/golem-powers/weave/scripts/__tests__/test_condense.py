@@ -460,6 +460,28 @@ class CondenseCLI(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "source changed"):
             self.census_with_change(lambda path, prefix, extra: os.utime(path, (1, 1)))
 
+    def test_second_pass_short_read(self):
+        source = self.write(self.claude, "short.jsonl", [claude("user", "first"), claude("user", "last")])
+        spec = importlib.util.spec_from_file_location("condense_under_test", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        scan = module.scan
+
+        def shorten(*args):
+            result = scan(*args)
+            source.write_bytes(source.read_bytes().splitlines(keepends=True)[0])
+            return result
+
+        args = argparse.Namespace(mode="all", mac="fixture", output_dir=self.out,
+            claude_root=[self.claude], codex_root=[], max_record_bytes=32*1024*1024, text_bytes=4000)
+        with patch.object(module, "scan", shorten):
+            self.assertEqual(module.run(args), 1)
+        self.assertFalse(json.loads((self.out / "done.json").read_text())["complete"])
+        self.assertEqual(self.rows("outcomes.jsonl")[-1]["outcome"], "source_shrank")
+        self.assertEqual(len(self.rows("owner.jsonl")), 1)
+        self.assertEqual(module.run(args), 0)
+        self.assertTrue(json.loads((self.out / "done.json").read_text())["complete"])
+
     def test_pass_two_vanished_file_is_not_published(self):
         source=self.write(self.claude, 'vanish.jsonl', [claude('user', 'Synthetic vanishing input')])
         spec=importlib.util.spec_from_file_location('condense_under_test', SCRIPT)
