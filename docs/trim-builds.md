@@ -20,9 +20,17 @@ after exit 4 or any failed `--settle-check`.
    refuses. This catches a detached push or test suite that holds no descriptor
    under `node_modules` at that moment, which the per-candidate `lsof +D` misses
    (the Fri 11 Dec 2026 loss on the M1). The caller's own process chain (this
-   process and its ancestors, from `ps -A -o pid=,ppid=`) is excluded: T3 runs a
+   process and its ancestors, from `ps`) is excluded. T3 runs a
    settle command in a subshell of a terminal shell whose cwd is the worktree being
-   settled. lsof warnings, errors or timeouts refuse. Only processes visible to the
+   settled. When `T3CODE_WORKTREE_PATH` names this tree and **every** other cwd
+   user shares the command's controlling terminal, allow three seconds for
+   prompt helpers to finish. Repeat the full process and cwd scans with up to
+   150 ms between them. Trimming requires a clear scan. A controlling terminal
+   belongs to one session, so this includes background jobs in other process
+   groups, regardless of start time. A different, missing or unknown terminal
+   refuses immediately, as does any other cwd user on a manual run. Refusals
+   pair each PID with its short name (`ps ucomm`, never arguments), or
+   `unknown` if unavailable. lsof warnings, errors or timeouts refuse. Only processes visible to the
    current user are seen (no sudo). A worktree path that is not printable ASCII is
    refused, since lsof escapes such names.
 2. **Another unsettled T3 thread is bound to it.** T3 gives a settle script
@@ -239,13 +247,22 @@ entries. The terminal starts in the worktree, so the command first leaves it:
   "scripts": [
     {
       "name": "File merged worktree and trim build output",
-      "command": "cd \"$T3CODE_PROJECT_ROOT\" && exec \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" \"${T3CODE_WORKTREE_PATH:?worktree required}\"",
+      "command": "cd \"$T3CODE_PROJECT_ROOT\" && \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" \"${T3CODE_WORKTREE_PATH:?worktree required}\" || [ $? -ne 4 ]",
       "runOnSettle": true,
       "stopOnSettle": false
     }
   ]
 }
 ```
+
+Install the command above including `|| [ $? -ne 4 ]`. T3 leaves a failed
+settle terminal open and keeps every worktree with an open terminal. The
+suffix lets T3 close it after ordinary failures while leaving it open for
+exit 4 (KEEP, including binding or state holds during trimming). The scripts
+keep their original statuses. Zero means success, 1 an ordinary refusal or
+failed binding precheck, and 2 a usage, checkout or filing error. Filing
+status 3 means unmerged work, which the wrapper keeps and handles internally.
+Check stderr and the receipt for refusals even when T3 sees success.
 
 The command first refuses both steps while a KEEP marker holds or another T3 thread is bound
 ([above](#settle-refuses-when-another-thread-is-bound)), then runs the build trimmer, then checks the settled
