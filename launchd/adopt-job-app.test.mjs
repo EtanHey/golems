@@ -911,6 +911,19 @@ test('relocate: new app at appsDir with the manifest name, plist re-pointed and 
   assert.ok(t.isLoaded());
 });
 
+test('relocate preserves a replacement program installed during registration', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const old = oldLayout(t);
+  writeFileSync(t.newer, JSON.stringify({ ...t.original, ProgramArguments: [t.other] }));
+  const replacement = readFileSync(t.newer);
+  const result = t.run(['--relocate', '--adhoc-for-test'], { FAKE_REWRITE_ON_REGISTER: t.newer });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /conflict:/);
+  assert.deepEqual(readFileSync(t.plist), replacement);
+  assert.ok(existsSync(old.oldLauncher));
+  assert.ok(!t.log().some(line => line.startsWith('bootout ')));
+});
+
 test('relocate: a failed reload restores the old plist, keeps the old app where it was and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {
   const t = setup();
   const o = oldLayout(t);

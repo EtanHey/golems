@@ -75,6 +75,10 @@ after exit 4 or any failed `--settle-check`.
    timed-out marker checker, stops trimming and filing. An expired marker is
    reported and normal checks resume. Dry runs report the hold without writing
    a receipt. A KEEP hold still exits 4 if its receipt cannot be written.
+   T3 itself ignores `golems-keep.json`. To keep a T3 worktree until you release
+   it, run `git worktree lock --reason "why" <path>` from the main checkout.
+   Release it with `git worktree unlock <path>`. The lock protects the worktree
+   from removal. Keep the marker while you also need to preserve build output.
 
 A settling thread whose own provider process is still alive with its cwd in the
 worktree also refuses; that run trims nothing and T3 does not retry it.

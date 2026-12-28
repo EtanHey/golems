@@ -1,6 +1,7 @@
 """Real release writer, real client status, synthetic HOME and fake SSH only."""
 import hashlib
 import json
+from node_home import node_path
 import os
 from pathlib import Path
 import shutil
@@ -17,7 +18,7 @@ class RealWriterTest(unittest.TestCase):
         self.addCleanup(s.doCleanups)
         s.base, s.assets, s.bin, s.remote = [p.resolve() for p in (s.base, s.assets, s.bin, s.remote)]
         s.env.update(HOME=str(s.base), REMOTE_HOME=str(s.remote), ASSETS=str(s.assets),
-                     EVENTS=str(s.base / 'events'), PATH=str(s.bin) + os.pathsep + os.environ['PATH'])
+                     EVENTS=str(s.base / 'events'), PATH=str(s.bin) + os.pathsep + node_path())
         self.source = s.remote / '.golems/current'
         paths = json.loads(subprocess.check_output(['node', '--input-type=module', '-e',
             "import {shipped} from './scripts/release/build-release.mjs'; import {execFileSync} from 'node:child_process'; console.log(JSON.stringify(execFileSync('git',['ls-files','-z'],{encoding:'utf8'}).split('\\0').filter(shipped)))"], cwd=ROOT, text=True))
@@ -53,7 +54,7 @@ if len(sys.argv)>2 and sys.argv[2].endswith('/installed-skills.py'):
     assert Path.home() == Path(os.environ['REMOTE_HOME'])
     print(json.dumps(dict(measurement='live',host_identity_valid=True,name_content_parity=True,required_readable_valid=True)))
 else: os.execv(""" + repr(os.sys.executable) + ', [' + repr(os.sys.executable) + '] + sys.argv[1:])\n')
-        result = subprocess.run(['node', str(self.source / 'scripts/hooks/install-hooks.mjs'), '--host', 'client',
+        result = subprocess.run(['node', str(self.source / 'scripts/hooks/install-hooks.mjs'), '--host', 'client',  # node-home: s.env keeps the stub bin before node_path()
             '--source', str(self.source), '--apply'], env=dict(s.env, HOME=str(s.remote)), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(shutil.which('ssh', path=s.env['PATH']), str(s.bin / 'ssh'))

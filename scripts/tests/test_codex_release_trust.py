@@ -7,6 +7,7 @@ approvals must still match, so the guard still refuses a force-push.
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
+from node_home import node_path, real_node
 import os
 from pathlib import Path
 import re
@@ -62,7 +63,7 @@ def approve(codex_home):
 def tarball():
     (ROOT / "docs.local").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
-        env = {"PATH": os.environ["PATH"], "HOME": scratch}
+        env = {"PATH": node_path(), "HOME": scratch}
         out = subprocess.run(["node", "--input-type=module", "-e", BUILD, (ROOT / "scripts/release/build-release.mjs").as_uri(),
                               str(ROOT), str(Path(scratch) / "candidate"), str(Path(scratch) / "assets")],
                              capture_output=True, text=True, env=env, check=True)
@@ -77,7 +78,7 @@ class Client:
         for d in (self.prefix / "releases", self.codex_home, self.bin, base / "workspace"):
             d.mkdir(parents=True)
         for name in ("node", "python3", "sh"):
-            (self.bin / name).symlink_to(shutil.which(name))
+            (self.bin / name).symlink_to(real_node() if name == "node" else shutil.which(name))
         git = base / "fake-git" / "git"
         git.parent.mkdir()
         git.write_text("#!/bin/sh\nprintf FAKE_GIT_EXECUTED\n")
@@ -98,7 +99,7 @@ class Client:
     def installer(self, folder, *args):
         env = {"HOME": str(self.home), "CODEX_HOME": str(self.codex_home), "PATH": str(self.bin),
                "TMP_BLOCK_LEDGER": str(self.base / "ledger.jsonl")}
-        r = subprocess.run(["node", str(folder / "scripts/hooks/install-hooks.mjs"), "--host", "client",
+        r = subprocess.run(["node", str(folder / "scripts/hooks/install-hooks.mjs"), "--host", "client",  # node-home: restricted bin links the resolved runtime
                             "--source", str(self.prefix / "current"), *args], capture_output=True, text=True, env=env)
         return r.returncode, r.stdout + r.stderr
 

@@ -207,17 +207,39 @@ load lib/worktree-gc-fixtures
     [ -d "$worktree" ]
 }
 
-@test "writes each output row to a durable docs local log" {
+check_logged_rows() {
+  mkdir "$TEST_ROOT/bin"
+  printf '#!/bin/sh\necho 101\n' > "$TEST_ROOT/bin/ps"
+  printf '#!/bin/sh\necho p%s\necho fcwd\necho n/outside\n' "$1" > "$TEST_ROOT/bin/lsof"
+  chmod +x "$TEST_ROOT/bin/"{ps,lsof}
   repo="$(make_fixture_repo logged-repo)"
   worktree="$(add_branch_worktree "$repo" logged-branch)"
+  other="$(add_branch_worktree "$repo" second-branch)"
+  echo dirty > "$other/local.txt"
 
-  run "$WORKTREE_GC" --repo "$repo"
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    WORKTREE_GC_CMUX_REGISTRY="$WORKTREE_GC_CMUX_REGISTRY" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+    "$WORKTREE_GC" --repo "$repo"
   [ "$status" -eq 0 ]
+  [[ "$output" == *" · $worktree · "* && "$output" == *" · $other · "* ]] || false
 
   log_paths="$(rg -l -F -- "$worktree" "$REPO_ROOT"/docs.local/worktree-gc-*.log)"
 
-  [ "$(printf '%s\n' "$log_paths" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ] &&
-    [ "$(sed -n '1p' "$log_paths")" = "$output" ]
+  [ "$(printf '%s\n' "$log_paths" | wc -l | tr -d ' ')" -eq 1 ]
+  diff -u <(printf '%s\n' "$output" | LC_ALL=C sort) \
+    <(grep -F ' · dirty=' "$log_paths" | LC_ALL=C sort)
+}
+
+@test "writes each output row to a durable docs local log in any order" {
+  check_logged_rows 101
+  if grep -Fx 'partial open-file process coverage' "$log_paths"; then return 1; fi
+}
+
+@test "writes each output row after a partial open-file coverage warning" {
+  check_logged_rows 102
+  grep -Fx 'partial open-file process coverage' "$log_paths"
 }
 
 @test "prunes deleted remote base refs before deciding a detached worktree is represented" {
@@ -517,6 +539,72 @@ load lib/worktree-gc-fixtures
     [ "$(cat "$archive/docs.local/notes.md")" = "notes" ] &&
     grep -q $'^docs.local/notes.md\tfile\t6\t' "$archive/RECEIPT.tsv" &&
     [ ! -e "$worktree" ]
+}
+
+late_save() {
+  local save="$1"
+  repo="$(make_fixture_repo late-save)"
+  printf 'docs.local/\nnotes.txt\n' >> "$repo/.git/info/exclude"
+  mkdir "$TEST_ROOT/bin"
+  printf '%s\n' '#!/bin/bash' \
+    'if [[ "$1" == */worktree-gc-state.py && "$2" == live-symlink && -z "$WORKTREE_GC_SYMLINK_SNAPSHOT" ]]; then' \
+    '  case "$SAVE" in' \
+    '    edit) printf newer > "$3/docs.local/note" ;;' \
+    '    create) printf newer > "$3/notes.txt" ;;' \
+    '    archive) printf newer > "$COPY/docs.local/note" ;;' \
+    '    receipt) printf newer > "$COPY/RECEIPT.tsv" ;;' \
+    '  esac' \
+    'fi' 'exec "$PYTHON" "$@"' > "$TEST_ROOT/bin/python3"
+  chmod +x "$TEST_ROOT/bin/python3"
+  worktree="$(add_branch_worktree "$repo" "$save")"
+  dest="$repo/docs.local/worktree-archive/$save-worktree"
+  if [[ "$save" != create ]]; then
+    mkdir "$worktree/docs.local"
+    printf first > "$worktree/docs.local/note"
+    printf other > "$worktree/notes.txt"
+  fi
+  if [[ "$save" == unchanged ]]; then
+    mkdir -p "$dest"
+    dest="$dest-$(git -C "$worktree" rev-parse --short=12 HEAD)"
+  fi
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    PYTHON="$(command -v python3)" SAVE="$save" COPY="$dest" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+    WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$TEST_ROOT" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" GC_SOURCE="$GC_SOURCE" "$WORKTREE_GC" --apply --idle-hours 0 --path "$worktree"
+  [ "$status" -eq 0 ]
+  if [[ "$save" == unchanged ]]; then
+    [ ! -e "$worktree" ]
+    [ "$(cat "$dest/docs.local/note")" = first ]
+  else
+    [ -d "$worktree" ]
+    [[ "$output" == *KEEP-undetermined* ]] || false
+    case "$save" in
+      edit) [ "$(cat "$worktree/docs.local/note")" = newer ] ;;
+      create) [ "$(cat "$worktree/notes.txt")" = newer ] ;;
+      archive) [ "$(cat "$dest/docs.local/note")" = newer ] ;;
+      receipt) [ "$(cat "$dest/RECEIPT.tsv")" = newer ] ;;
+    esac
+  fi
+}
+
+@test "apply rechecks late saves to an earlier ignored root" {
+  late_save edit
+}
+
+@test "apply rechecks late saves when no archive was needed" {
+  late_save create
+}
+
+@test "apply rechecks late saves to the archived copy" {
+  late_save archive
+}
+
+@test "apply rechecks late saves to the archive receipt" {
+  late_save receipt
+}
+
+@test "apply rechecks late saves against the fallback archive" {
+  late_save unchanged
 }
 
 @test "apply keeps the worktree when both archive destinations already exist" {
@@ -1017,7 +1105,7 @@ SHIM
 
 @test "cwd retry settles new workers seen outside on the second look" {
   plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply
-  [ "$(wc -l < "$lists/looks")" -eq 2 ]
+  [ "$(wc -l < "$lists/looks")" -eq 3 ] # two to settle, one more right before removal
   [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
@@ -1037,14 +1125,14 @@ SHIM
 
 @test "cwd retry at 90 percent removes only after the second look sees all steady processes" {
   plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
-  [ "$(wc -l < "$lists/looks")" -eq 2 ]
+  [ "$(wc -l < "$lists/looks")" -eq 3 ] # two to settle, one more right before removal
   [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
 
 @test "cwd retry allows fresh arrivals during each look of an idle tree" {
   plan_with_process_lists "$(seq 1 10)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply none "$(seq 1 13)"
-  [ "$(wc -l < "$lists/looks")" -eq 2 ]
+  [ "$(wc -l < "$lists/looks")" -eq 3 ] # two to settle, one more right before removal
   [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }

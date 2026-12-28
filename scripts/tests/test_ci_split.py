@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+from node_home import real_node
 import os
 import re
 import runpy
@@ -912,7 +913,7 @@ exit 0
         fake.chmod(0o755)
     manifest = tmp_path / "offline.json"
     manifest.write_text(json.dumps(dict(timeoutSeconds=45, ownHome=False, units=units)))
-    result = subprocess.run(["node", "scripts/ci/run-lanes.mjs", str(manifest)], cwd=ROOT,
+    result = subprocess.run([real_node(), "scripts/ci/run-lanes.mjs", str(manifest)], cwd=ROOT,
                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60,
                             env=small_env(PATH=f"{tmp_path}:{os.environ['PATH']}", FAILURE=failure,
                                           HOME=str(tmp_path), TMPDIR=str(tmp_path)))

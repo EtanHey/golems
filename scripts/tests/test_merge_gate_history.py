@@ -18,6 +18,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from node_home import node_path
+
 REPO = Path(__file__).resolve().parents[2]
 REVIEW_HEAD = REPO / 'scripts/ci/review-head.mjs'
 GIT = shutil.which('git')
@@ -67,7 +70,7 @@ class HistoryTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.home, self.bare, self.seat = self.root / 'home', self.root / 'golems', self.root / 'other-Mac'
-        self.env = {'HOME': str(self.home), 'PATH': f'{self.root / "bin"}:{os.environ["PATH"]}',
+        self.env = {'HOME': str(self.home), 'PATH': f'{self.root / "bin"}:{node_path()}',
                     'FAKE_GH_STATE': str(self.root / 'state.json')}
         (self.root / 'bin').mkdir()
         (self.home / '.golems').mkdir(parents=True)
