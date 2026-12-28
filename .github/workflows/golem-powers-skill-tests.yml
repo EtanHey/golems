@@ -613,6 +613,11 @@ jobs:
       - name: Verify the shared check runner
         run: node --test scripts/tests/run-lanes.test.mjs
 
+      - name: Check Node launches in temporary homes
+        run: |
+          node scripts/ci/check-node-homes.mjs
+          node --test scripts/tests/node-homes.test.mjs
+
       - name: Guard scripts/tests Bats coverage
         run: node scripts/ci/run-bats-suites.mjs --check
 

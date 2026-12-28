@@ -58,7 +58,7 @@ function stopUnit(name, pid) {
   }
 }
 
-function execute({ name, command }, { timeoutSeconds, ownHome }, active) {
+function execute({ name, command }, { timeoutSeconds, ownHome }, active, nodePath) {
   const owned = [];
   function directory(prefix) {
     const path = mkdtempSync(join(tmpdir(), prefix));
@@ -67,7 +67,10 @@ function execute({ name, command }, { timeoutSeconds, ownHome }, active) {
   }
   return new Promise(resolve => {
     const env = { ...process.env, TMPDIR: directory('checks-') };
-    if (ownHome) env.HOME = directory('home-');
+    if (ownHome) {
+      env.PATH = nodePath;
+      env.HOME = directory('home-');
+    }
     const child = spawn(command[0], command.slice(1), {
       cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -116,6 +119,8 @@ function execute({ name, command }, { timeoutSeconds, ownHome }, active) {
 
 export async function runLanes(manifest, requested = []) {
   const names = checkManifest(manifest);
+  // The standalone Bats runner keeps HOME and ships without the fixture helpers.
+  const nodePath = manifest.ownHome ? (await import('../tests/lib/node-home.mjs')).nodePath : undefined;
   for (const name of requested) if (!names.has(name)) throw new Error('Unknown unit: ' + name);
   const units = manifest.units.filter(u => !requested.length || requested.includes(u.name))
     .sort((a, b) => b.seconds - a.seconds);
@@ -144,7 +149,7 @@ export async function runLanes(manifest, requested = []) {
       if (!unit) return;
       running++;
       const before = performance.now();
-      const problem = await execute(unit, manifest, active).catch(error => error.message);
+      const problem = await execute(unit, manifest, active, nodePath).catch(error => error.message);
       running--;
       const elapsed = performance.now() - before;
       sum += elapsed;

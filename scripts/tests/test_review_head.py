@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import io
 from itertools import combinations
 import json
+from node_home import node_path
 import os
 from pathlib import Path
 import runpy
@@ -25,7 +26,7 @@ class ReviewHead(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        self.env = {'HOME': temp.name, 'PATH': os.environ['PATH']}
+        self.env = {'HOME': temp.name, 'PATH': node_path()}
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.org')

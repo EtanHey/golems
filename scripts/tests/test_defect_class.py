@@ -8,6 +8,7 @@ from contextlib import redirect_stdout
 import base64
 import io
 import json
+from node_home import node_path
 import os
 from pathlib import Path
 import runpy
@@ -45,7 +46,7 @@ class DefectClass(unittest.TestCase):
                       '  *"pr view "*) cat pr.json ;;\n'
                       '  "api repos/"*"/pulls/"*"/files?"*) cat files.json ;;\n  *) exit 1 ;;\nesac\n')
         gh.chmod(0o755)
-        self.env = {'HOME': temp.name, 'PATH': f'{self.dir}:{os.environ["PATH"]}'}
+        self.env = {'HOME': temp.name, 'PATH': f'{self.dir}:{node_path()}'}
 
     def run_preflight(self, body='', title='Add a thing', branch='feat/thing', number=1820, repo='EtanHey/golems',
                       author='builder', files=None, changed=None, after_title=None, root=ROOT, sources=None):
