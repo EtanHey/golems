@@ -1,15 +1,17 @@
-import {test,expect} from 'bun:test';
-import {mkdirSync,mkdtempSync,writeFileSync,readFileSync,renameSync,existsSync,statSync} from 'node:fs';
+import {test,expect,beforeEach,afterEach} from 'bun:test';
+import {rmSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,renameSync,existsSync,statSync} from 'node:fs';
 import {join,dirname} from 'node:path';
-import {homedir} from 'node:os';
+import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {classify,verifyReports} from './classify.mjs';
 
-const base=join(homedir(),'.local/state/golems/drive-scan-tests');mkdirSync(base,{recursive:true});
+let base;
+beforeEach(()=>{base=mkdtempSync(join(tmpdir(),'drive-scan-tests-'));});
+afterEach(()=>{rmSync(base,{recursive:true,force:true});});
 const value=['gh','p_','R'.repeat(36)].join('');
 function git(repo,args,input) {
-  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('GIT_')));
+  const env={PATH:process.env.PATH,HOME:base,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'};
   Object.assign(env,{GIT_CEILING_DIRECTORIES:dirname(repo),GIT_AUTHOR_NAME:'Fixture',GIT_AUTHOR_EMAIL:'f@example.invalid',GIT_COMMITTER_NAME:'Fixture',GIT_COMMITTER_EMAIL:'f@example.invalid'});
   const r=spawnSync('git',['-C',repo,'-c','gc.auto=0','-c','maintenance.auto=false',...args],{input,env,encoding:'utf8'});
   expect(r.status).toBe(0);return r.stdout.trim();
