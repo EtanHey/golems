@@ -80,6 +80,8 @@ describe("Email Draft Reply", () => {
       const draft = buildReplyDraft(input);
       expect(draft.intent).toBe("decline");
       expect(draft.body.length).toBeGreaterThan(0);
+      expect(draft.body).toContain("focused on other opportunities");
+      expect(draft.body).not.toContain("time to connect");
     });
 
     it("creates timestamp on draft", () => {

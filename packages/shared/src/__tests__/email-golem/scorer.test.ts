@@ -109,6 +109,15 @@ describe("Email Scorer - Score Thresholds", () => {
   });
 });
 
+function expectScoringPrompt(email: EmailInput) {
+  expect(mockOllamaJSON).toHaveBeenCalledTimes(1);
+  for (const value of [email.subject, email.from, email.snippet, email.receivedAt]) {
+    expect(mockOllamaJSON).toHaveBeenCalledWith(
+      expect.stringContaining(value), expect.anything(), "email-golem",
+    );
+  }
+}
+
 describe("Email Scorer - Interview Detection (Score 10)", () => {
   beforeEach(() => {
     mockOllamaJSON.mockReset();
@@ -131,6 +140,7 @@ describe("Email Scorer - Interview Detection (Score 10)", () => {
       receivedAt: fixture.receivedAt,
     });
 
+    expectScoringPrompt(fixture);
     expect(result.score).toBe(fixture.expectedScore);
     expect(result.category).toBe(fixture.expectedCategory);
   });
@@ -152,6 +162,7 @@ describe("Email Scorer - Interview Detection (Score 10)", () => {
       receivedAt: fixture.receivedAt,
     });
 
+    expectScoringPrompt(fixture);
     expect(result.score).toBe(fixture.expectedScore);
     expect(result.category).toBe(fixture.expectedCategory);
   });
@@ -179,6 +190,7 @@ describe("Email Scorer - Job Updates (Score 7-9)", () => {
       receivedAt: fixture.receivedAt,
     });
 
+    expectScoringPrompt(fixture);
     expect(result.score).toBe(fixture.expectedScore);
     expect(result.category).toBe(fixture.expectedCategory);
   });
@@ -391,16 +403,16 @@ describe("Email Scorer - Auto-Categorize Known Senders", () => {
   it("should auto-categorize GitHub notification emails", async () => {
     const result = await scoreEmail({
       id: "gh-1",
-      subject: "Re: [EtanHey/golems] feat: new feature (#85)",
-      from: "notifications@noreply@github.com",
+      subject: "Re: [fixture/sample] new feature (#85)",
+      from: "noreply@github.com",
       snippet: "merged this pull request",
       receivedAt: new Date().toISOString(),
     });
 
-    // noreply@github.com should match
-    // Note: "notifications@noreply@github.com" has domain "noreply@github.com" which won't match
-    // Only exact domain matches work
     expect(result.score).toBeDefined();
+    expect(result.score).toBe(4);
+    expect(result.category).toBe("tech-update");
+    expect(mockOllamaJSON).not.toHaveBeenCalled();
   });
 
   it("should still use Ollama for unknown senders", async () => {

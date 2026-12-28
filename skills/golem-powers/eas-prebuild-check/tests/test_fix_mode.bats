@@ -10,6 +10,10 @@ load helpers/test-helper.bash
   [[ "$output" == *"✓ PASS"* ]] || false
   [ -f "$PROJECT_DIR/.easignore" ]
   grep -q "node_modules" "$PROJECT_DIR/.easignore"
+  cmp "$SKILL_DIR/templates/.easignore" "$PROJECT_DIR/.easignore"
+  cp -R "$FIXTURE_DIR/missing-easignore" "$TEST_TMPDIR/expected"
+  cp "$SKILL_DIR/templates/.easignore" "$TEST_TMPDIR/expected/.easignore"
+  diff -r "$TEST_TMPDIR/expected" "$PROJECT_DIR"
   assert_file_unchanged "missing-easignore" "app.json"
   assert_file_unchanged "missing-easignore" "package.json"
   assert_file_unchanged "missing-easignore" "App.tsx"

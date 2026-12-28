@@ -245,8 +245,9 @@ Respond with ONLY a JSON object:
  */
 export async function scoreEmail(email: EmailInput): Promise<ScoredEmail> {
   // Auto-categorize known infrastructure senders (bypass LLM for consistency)
-  const fromDomain = email.from.split("@")[1]?.toLowerCase() || "";
-  const autoRule = AUTO_CATEGORIZE[fromDomain];
+  const sender = email.from.toLowerCase();
+  const fromDomain = sender.split("@")[1] || "";
+  const autoRule = AUTO_CATEGORIZE[sender] ?? AUTO_CATEGORIZE[fromDomain];
   if (autoRule) {
     return {
       ...email,

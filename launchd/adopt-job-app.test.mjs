@@ -343,7 +343,12 @@ function refusesReprogram(t, program, reason) {
     assert.match(r.stderr, reason);
     const after = snapshot(t.home); delete after.calls;
     // The lock lives in the backups folder, so a first real run may create that (empty) folder.
-    if (!lockDir) for (const key of Object.keys(after).filter(k => !(k in before) && after[k].startsWith('dir'))) delete after[key];
+    if (!lockDir && !extra.includes('--dry-run')) {
+      for (let dir = t.backups; dir !== t.home; dir = path.dirname(dir)) {
+        const key = path.relative(t.home, dir);
+        if (!(key in before) && after[key]?.startsWith('dir ')) delete after[key];
+      }
+    }
     assert.deepEqual(after, before, `${program}: nothing changed`);
     assert.equal(existsSync(t.calls) ? t.log().filter(l => /^(bootout|bootstrap|lsregister) /.test(l)).length : 0, changes);
   }
