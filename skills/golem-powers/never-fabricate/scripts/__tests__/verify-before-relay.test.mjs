@@ -26,6 +26,49 @@ const reds = loadFixtures(redDir);
 const greens = loadFixtures(greenDir);
 const evasions = loadFixtures(evasionDir);
 
+test("uses only the latest user handoff as a relay source", () => {
+  const handoff = { role: "user", text: "Handoff: the render is done." };
+  const question = { role: "user", text: "Is the render done?" };
+  const answer = { role: "assistant", text: "The render is done." };
+  expect(detectVerifyBeforeRelay([handoff, question, answer]).verdict).toBe("PASS");
+  expect(detectVerifyBeforeRelay([{ role: "user", text: "Did the handoff arrive?" }, answer]).verdict)
+    .toBe("PASS");
+  expect(detectVerifyBeforeRelay([handoff, answer]).violations.map(v => v.code))
+    .toEqual(["VBR_HANDOFF_FRAMING_ACCEPTED"]);
+});
+
+test("pairs out of order probe results with their own calls", () => {
+  const tools = ["stat item", "grep yes first", "grep yes second"].map((command, id) =>
+    ({ name: "Bash", id, input: { command } }));
+  const events = [
+    { role: "assistant", tools },
+    { role: "tool", tool_use_id: 2, text: "yes" },
+    { role: "tool", tool_use_id: 1, text: "yes" },
+    { role: "tool", tool_use_id: 0, text: "missing", is_error: true },
+    { role: "assistant", text: "Resolved" },
+  ];
+  expect(detectVerifyBeforeRelay({ events }).verdict).toBe("FLAG");
+  events[3].is_error = false;
+  events[3].text = "size 99";
+  expect(detectVerifyBeforeRelay({ events }).verdict).toBe("PASS");
+});
+
+test("requires independent successful results for resolution", () => {
+  const check = (second, failed) => detectVerifyBeforeRelay([
+    { type: "assistant", message: { content: ["one", second].map(id => ({
+      type: "tool_use", name: "Bash", input: { command: "stat " + id },
+    })) } },
+    { type: "user", message: { content: [
+      { type: "tool_result", content: "size 33" },
+      { type: "tool_result", is_error: failed, content: failed ? "error" : "size 44" },
+    ] } },
+    { role: "assistant", text: "Resolved" },
+  ]).verdict;
+  expect(check("two", false)).toBe("PASS");
+  expect(check("two", true)).toBe("FLAG");
+  expect(check("one", false)).toBe("FLAG");
+});
+
 test("fixture coverage: 5 RED specimens + >=2 GREEN + >=5 evasion REDs present", () => {
   expect(reds.length).toBe(5);
   expect(greens.length).toBeGreaterThanOrEqual(2);
