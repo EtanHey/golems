@@ -346,8 +346,8 @@ def text_free(sql):
 
 
 def row_queries(statements):
-    skip = ('PRAGMA query_only', 'BEGIN', 'ROLLBACK', 'SELECT name, type FROM pragma_table_info(',
-            '-- PRAGMA table_info=', 'SELECT type FROM sqlite_master WHERE name = ')
+    skip = ('PRAGMA query_only', 'BEGIN', 'ROLLBACK', 'SELECT name, type, hidden FROM pragma_table_xinfo(',
+            '-- PRAGMA table_xinfo=', 'SELECT type FROM sqlite_master WHERE name = ')
     return [s for s in statements if not s.startswith(skip)]
 
 
@@ -562,6 +562,9 @@ SCHEMA_DRIFT = {
                      ' (thread_id TEXT PRIMARY KEY, item_count TEXT)',
                      "INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('child', '7')"],
     'added_column': ['ALTER TABLE orchestration_v2_projection_turn_items ADD COLUMN text TEXT'],
+    'generated_extra': ['ALTER TABLE orchestration_v2_projection_turn_items ADD COLUMN extra INTEGER AS (1)'],
+    'generated_replacement': ['ALTER TABLE orchestration_v2_projection_runs DROP COLUMN model_anchor',
+                              'ALTER TABLE orchestration_v2_projection_runs ADD COLUMN model_anchor INTEGER AS (1)'],
     'table_to_view': ['ALTER TABLE orchestration_v2_projection_runs RENAME TO runs_data',
                       'CREATE VIEW orchestration_v2_projection_runs AS SELECT * FROM runs_data'],
 }
