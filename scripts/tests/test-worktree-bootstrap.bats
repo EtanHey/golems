@@ -22,7 +22,12 @@ setup() {
 tool="$(basename "$0")"
 echo "$tool $* @ $PWD" >> "$CALLS"
 if [ "${STUB_FAIL:-0}" = 1 ]; then echo "$tool: lockfile out of date" >&2; exit 3; fi
-if [ -n "${STUB_SLEEP:-}" ]; then sleep "$STUB_SLEEP"; fi
+if [ -n "${STUB_SLEEP:-}" ]; then
+  sleep "$STUB_SLEEP" &
+  child=$!
+  echo "$child" > "$CALLS.pid"
+  wait "$child"
+fi
 case "$tool" in
   uv) mkdir -p .venv ;;
   *) mkdir -p node_modules && touch node_modules/.installed ;;
@@ -274,8 +279,22 @@ JSON
     [ "$status" -ne 0 ]
     [ $((SECONDS - start)) -lt 10 ]
     # the installer's own children die with it (process-group kill)
-    sleep 1
-    [ -z "$(pgrep -f 'sleep 47' || true)" ]
+    python3 -c '
+import os, sys, time
+from pathlib import Path
+pid = int(Path(sys.argv[1]).read_text())
+if pid <= 0:
+    sys.exit("invalid installer child pid")
+deadline = time.monotonic() + 10
+while True:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        break
+    if time.monotonic() >= deadline:
+        sys.exit(f"installer child {pid} survived timeout")
+    time.sleep(.05)
+' "$CALLS.pid" || return 1
     [[ "$output" == *"FAILED: bun install --frozen-lockfile (timed out after 1s)"* ]] || false
 }
 
