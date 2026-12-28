@@ -137,7 +137,10 @@ def repo_group(db, thread_id, groups):
     if not row or not normalized(row[0]):
         return UNKNOWN
     root = row[0].strip().replace("\\", "/").split("/.worktrees/")[0].rstrip("/")
-    return groups.get(normalized(root.rsplit("/", 1)[-1]))
+    parts = root.rsplit("/", 4)
+    if parts[-4:-2] == [".t3", "worktrees"] and all(p not in ("", ".", "..") for p in parts[-2:]):
+        return groups.get(normalized(parts[-2]))
+    return groups.get(normalized(parts[-1]))
 
 
 def grouping_reason(db, target, group, groups):

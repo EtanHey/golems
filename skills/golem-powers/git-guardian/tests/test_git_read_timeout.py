@@ -131,11 +131,30 @@ def test_common_commands_skip_discovery(check):
 
 @pytest.mark.parametrize("git", ["/usr/bin/git", "/opt/homebrew/bin/git"])
 def test_common_commands_are_builtins(git, tmp_path, monkeypatch):
-    if sys.platform != "darwin" and not Path(git).exists():
-        pytest.skip("Mac Git unavailable")
+    if git == "/opt/homebrew/bin/git" and not Path(git).exists():
+        pytest.skip("Homebrew Git unavailable")
     monkeypatch.syspath_prepend(str(ROOT))
     from git_safety_impl.branch_aliases import COMMON_BUILTINS
 
     result = subprocess.run([git, "-C", "/", "--list-cmds=builtins"], check=True,
                             capture_output=True, text=True, env={"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert COMMON_BUILTINS <= set(result.stdout.splitlines())
+
+
+def test_only_missing_homebrew_git_skips(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with patch.object(Path, "exists", return_value=False) as exists, \
+            patch.object(subprocess, "run", side_effect=FileNotFoundError) as run:
+        with pytest.raises(pytest.skip.Exception):
+            test_common_commands_are_builtins("/opt/homebrew/bin/git", tmp_path, monkeypatch)
+        run.assert_not_called()
+        for git in ("/usr/bin/git", "/opt/homebrew/bin/git"):
+            exists.return_value = git == "/opt/homebrew/bin/git"
+            try:
+                with pytest.raises(FileNotFoundError):
+                    test_common_commands_are_builtins(git, tmp_path, monkeypatch)
+            except pytest.skip.Exception:
+                pytest.fail(f"Expected a builtin check for {git}")
+            assert run.call_args.args[0][0] == git
