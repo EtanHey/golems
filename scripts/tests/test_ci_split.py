@@ -62,6 +62,13 @@ def py_needs(parts="success", inputs="success", needed="true", mutants="success"
 
 # --- closing rule -------------------------------------------------------------
 
+@pytest.mark.parametrize("row", ["extra", "shard_1"])
+def test_skipped_mutants_reject_outputs(row):
+    needs = py_needs(needed="false", mutants="skipped")
+    needs["mutants"]["outputs"] = {row: "success"}
+    assert closing(needs, *PY_ARGS).returncode == 1
+
+
 def test_all_parts_success_is_green():
     result = closing(py_needs(), *PY_ARGS)
     assert result.returncode == 0, result.stderr
