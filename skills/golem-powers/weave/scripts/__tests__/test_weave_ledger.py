@@ -220,6 +220,27 @@ class LedgerCLI(unittest.TestCase):
                     metrics = self.ledger(rows)["metrics"]
                     self.assertEqual((metrics["deduped"], metrics["converged"]), (1, 1))
 
+    def test_final_keep_cannot_close_a_skill_duplicate(self):
+        bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
+        other = row("same", "SKILL-EDIT", importance=5, fable_final_disposition="KEEP",
+                    applied_receipt=dict(receipt(), guard=GUARD))
+        for rows in ([bare, other], [other, bare]):
+            with self.subTest(first=rows[0]["importance"]):
+                metrics = self.ledger(rows)["metrics"]
+                self.assertEqual((metrics["open"], metrics["actionable"], metrics["confirmations"]),
+                                 (1, 1, 0))
+
+    def test_only_convertible_final_labels_can_supply_a_guard(self):
+        bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
+        for final, closes in (("PARKED", 0), ("UNKNOWN", 0), (["KEEP"], 0),
+                              ("FOLLOW-UP", 1), ("PR-FIX", 1)):
+            with self.subTest(final=final):
+                other = row("same", "SKILL-EDIT", importance=5, fable_final_disposition=final,
+                            applied_receipt=dict(receipt(), guard=GUARD))
+                metrics = self.ledger([bare, other])["metrics"]
+                self.assertEqual((metrics["skill_text_held_open"], metrics["converged"]),
+                                 (1 - closes, closes))
+
     def test_title_dedup_does_not_swap_in_another_label(self):
         bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
         for other in (row("same", "PR-FIX", importance=5, applied_receipt=receipt()),
