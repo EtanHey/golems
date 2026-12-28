@@ -5053,7 +5053,7 @@ def clone_history(repo, origin, url, entry):
                           for ref, oid in refs.items() if ref.startswith('refs/heads/')})
 
 
-def clone_files(bound, keys, journal):
+def clone_files(bound, keys, *, removing):
     """Check the index against HEAD and the actual files against the index, including stat-clean files."""
     repo = bound.target
     if retirement_git(repo, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD', '--'):
@@ -5082,52 +5082,41 @@ def clone_files(bound, keys, journal):
             raise Refused(f'{error} ({path})') from None
         output.add(path)
 
-    ids, saved = {}, {}
+    ids = {}
     for rel, info, fd, name in walk_fd(bound.root_fd):
-        ident = ids[rel] = entry_id(info)
+        ids[rel] = entry_id(info)
         if stat.S_ISDIR(info.st_mode):
-            saved[rel] = (info.st_mode, None)
             continue
+        if stat.S_ISREG(info.st_mode):
+            digest = store_digest(fd, name, info) if removing and info.st_nlink > 1 else None
+            ids[rel] += ((keys[rel], digest),)
         expected = tracked.pop(rel, None)
-        if expected is None and not rel.startswith('.git/') and not any(
-                str(parent) in output for parent in Path(rel).parents):
-            raise Refused(f'unaccounted file ({rel})')
+        if expected is None:
+            if not rel.startswith('.git/') and not any(str(p) in output for p in Path(rel).parents):
+                raise Refused(f'unaccounted file ({rel})')
+            continue
         mode = b'100755' if info.st_mode & stat.S_IXUSR else b'100644'
         blob = hashlib.sha1(b'blob %d\0' % info.st_size, usedforsecurity=False)
-        shared = hashlib.sha512() if info.st_nlink > 1 else None
         if stat.S_ISLNK(info.st_mode):
             mode = b'120000'
-            link = os.readlink(name, dir_fd=fd)
-            blob.update(os.fsencode(link))
-            saved[rel] = (info.st_mode, link)
-        elif journal is not None or expected:
-            if journal is not None:
-                saved[rel] = (info.st_mode, (journal.tell(), info.st_size))
+            blob.update(os.fsencode(os.readlink(name, dir_fd=fd)))
+        else:
             with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), 'rb') as src:
                 if unlink_key(os.fstat(src.fileno())) != keys[rel]:
                     raise drift(rel)
                 while chunk := src.read(1 << 20):
-                    if expected:
-                        blob.update(chunk)
-                    if shared:
-                        shared.update(chunk)
-                    if journal is not None:
-                        journal.write(chunk)
+                    blob.update(chunk)
                 if src.tell() != info.st_size:
                     raise drift(rel)
-            ids[rel] = ident + ((keys[rel], shared.hexdigest() if shared else None),)
-        if expected and expected != (mode, blob.hexdigest().encode()):
+        if expected != (mode, blob.hexdigest().encode()):
             raise Refused(f'changed tracked file ({rel})')
     if tracked:
         raise Refused(f'missing tracked file ({min(tracked)})')
-    if journal is not None:
-        journal.flush()
-        os.fsync(journal.fileno())
-    return ids, saved
+    return ids
 
 
 @contextmanager
-def proven_clone(entry, home, *, plan=None, idents=None, index=None, journal=None):
+def proven_clone(entry, home, *, plan=None, idents=None, index=None):
     target = validate_entry(entry, home)
     with check_path(target, home, released=True) as bound:
         if plan is None:
@@ -5139,7 +5128,7 @@ def proven_clone(entry, home, *, plan=None, idents=None, index=None, journal=Non
         origin, url = check_checkout_config(target, origin_only=True)
         standalone_checkout(target)
         check_clone_peer(bound, origin)
-        ids, saved = clone_files(bound, keys, journal)
+        ids = clone_files(bound, keys, removing=plan is not None)
         check_clone_borrowers(bound, home)
         confirm_root(bound)
     unused(target)
@@ -5155,82 +5144,7 @@ def proven_clone(entry, home, *, plan=None, idents=None, index=None, journal=Non
         if entry_keys(bound) != keys:
             raise Refused('clone changed during the origin check')
         confirm_root(bound)
-        yield bound, size, digest, receipt, keys, ids, saved
-
-
-def move_clone(parent, source, destination):
-    """An ordinary rename can silently replace an empty directory, including during recovery."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    if sys.platform == 'darwin':
-        rename, exclusive = libc.renameatx_np, 4  # RENAME_EXCL
-    elif sys.platform.startswith('linux'):
-        rename, exclusive = libc.renameat2, 1  # RENAME_NOREPLACE
-    else:
-        raise Refused('no exclusive rename on this platform')
-    if rename(parent, os.fsencode(source), parent, os.fsencode(destination), exclusive):
-        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
-
-
-def restore_clone_files(bound, journal, saved, ids):
-    """Recreate only missing names after a partial unlink. Never follow or overwrite a replacement."""
-    for rel, (mode, data) in saved.items():
-        fd = os.dup(bound.root_fd)
-        try:
-            parts = rel.split('/')
-            for level, part in enumerate(parts[:-1], 1):
-                child = open_dir(part, fd, rel)
-                os.close(fd)
-                fd = child
-                require_checked(ids, '/'.join(parts[:level]), os.fstat(fd))
-            name = parts[-1]
-            try:
-                os.stat(name, dir_fd=fd, follow_symlinks=False)
-                continue
-            except FileNotFoundError:
-                pass
-            if stat.S_ISDIR(mode):
-                os.mkdir(name, stat.S_IMODE(mode), dir_fd=fd)
-                ids[rel] = entry_id(os.stat(name, dir_fd=fd, follow_symlinks=False))
-            elif stat.S_ISLNK(mode):
-                os.symlink(data, name, dir_fd=fd)
-            else:
-                offset, left = data
-                journal.seek(offset)
-                with os.fdopen(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd), 'wb') as dst:
-                    while left:
-                        chunk = journal.read(min(left, 1 << 20))
-                        if not chunk:
-                            raise Refused(f'incomplete recovery data ({rel})')
-                        dst.write(chunk)
-                        left -= len(chunk)
-                    os.fchmod(dst.fileno(), stat.S_IMODE(mode))
-        finally:
-            os.close(fd)
-
-
-def remove_clone(entry, home, plan, journal):
-    with proven_clone(entry, home, plan=plan, journal=journal) as (bound, _, _, _, keys, ids, saved):
-        aside = '.guarded-remove-' + os.urandom(16).hex()
-        staged = Bound(bound.target.with_name(aside), bound.parent_fd, bound.root_fd, bound.info)
-        move_clone(bound.parent_fd, bound.name, aside)
-        try:
-            confirm_root(staged)
-            # Moving changes only the root's ctime. All children must still match the proof.
-            now = entry_keys(staged)
-            if now.pop('.')[:5] != keys.pop('.')[:5] or now != keys:
-                raise Refused('clone changed while moving aside')
-            try:
-                remove_bound(staged, ids)
-            except BaseException:
-                restore_clone_files(staged, journal, saved, ids)
-                raise
-        except BaseException as error:
-            try:
-                confirm_root(staged)
-                move_clone(bound.parent_fd, aside, bound.name)
-            except Exception as recovery:
-                raise Refused(f'{error}; cannot restore {staged.target}: {recovery}') from error
-            raise
+        yield bound, size, digest, receipt, ids
 
 
 # ---------------------------------------------------------------- evaluation
@@ -5475,7 +5389,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
         entry, target = entries[index], Path(targets[index])
         try:
             if entry['kind'] == 'released-clone':
-                with proven_clone(entry, home, idents=idents, index=index) as (bound, size, digest, receipt, _, _, _):
+                with proven_clone(entry, home, idents=idents, index=index) as (bound, size, digest, receipt, _):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(), clone=receipt,
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
                 continue
@@ -5772,8 +5686,12 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     file only while it still matches unlink_keys, the stat its content proof read during this apply.
     Return a note and final byte count when the last check can keep part of the planned removal."""
     if entry['kind'] == 'released-clone':
-        with tempfile.TemporaryFile(dir=work_root.parent) as journal:
-            remove_clone(entry, home, plan, journal)
+        with proven_clone(entry, home, plan=plan) as (bound, _, _, _, ids):
+            try:
+                remove_bound(bound, ids)
+            except (Exception, KeyboardInterrupt) as error:
+                raise Refused(f'removal stopped in place at {bound.target}. Any remaining files stay there. '
+                              f'{type(error).__name__}: {error}') from error
         return
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):

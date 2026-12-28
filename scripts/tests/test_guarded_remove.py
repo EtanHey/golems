@@ -3287,29 +3287,13 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertIn('changed during verification', result.stderr)
         self.assertEqual(self.tracked.read_text(), 'later')
 
-    def test_clone_changed_after_move(self):
+    def test_clone_partial_stop(self):
         entry = self.released_clone()
-        move = getattr(self.module, 'move_clone', None)
-
-        def changed(parent, source, destination):
-            move(parent, source, destination)
-            if source == self.repo.name:
-                (self.repo.with_name(destination) / 'later').write_text('keep')
-
-        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'move_clone', changed, create=True)])
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('changed while moving aside', result.stderr)
-        self.assertEqual((self.repo / 'later').read_text(), 'keep')
-        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
-
-    def test_clone_restore(self):
-        entry = self.released_clone()
-        before = {p: p.read_bytes() for p in self.repo.rglob('*') if p.is_file()}
         original = self.module.os.unlink
         removed = []
 
         def interrupt(name, **kwargs):
-            if not self.repo.exists() and 'dir_fd' in kwargs:
+            if 'dir_fd' in kwargs:
                 if removed:
                     raise OSError('fixture interruption')
                 removed.append(name)
@@ -3318,12 +3302,15 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         result = self.apply_with([entry], patches=[mock.patch.object(self.module.os, 'unlink', interrupt)])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn('fixture interruption', result.stderr)
-        self.assertTrue(removed)
+        self.assertEqual(len(removed), 1)
+        self.assertFalse((self.repo / '.git' / removed[0]).exists())
         self.assertEqual(list(self.repo.parent.iterdir()), [self.repo])
-        self.assertEqual({p: p.read_bytes() for p in self.repo.rglob('*') if p.is_file()}, before)
-        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
         self.assertEqual(self.tracked.read_text(), 'first\n')
-        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+        row = self.receipts()[-1]
+        self.assertEqual(row['verdict'], 'FAILED')
+        for message in (row['why'], result.stderr):
+            self.assertIn(f'removal stopped in place at {self.repo}', message)
+            self.assertIn('remaining files stay there', message)
 
     def retired(self, *, stash=False, edits=False):
         self.driver_marker = self.base / 'driver-called'

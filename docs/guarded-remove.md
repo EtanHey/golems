@@ -764,13 +764,10 @@ Preview, apply's first pass and the last check before removal each repeat the pr
 The receipt records `origin`, `head`, `branches` (each local branch name and commit),
 `reflog_only` and allocated `bytes`. As for other rows, snapshots can reduce the space recovered.
 
-Apply first saves the file bytes in an anonymous temporary file beside the receipts. It needs
-room for those bytes until the row finishes. It moves the clone to a fresh name in its own
-parent, checks the tree again and uses the same descriptor-bound removal as the other kinds.
-On failure it rebuilds any missing files and moves the folder back. It never replaces a new
-folder at the original path. If it cannot move back, the error names the folder set aside.
-Recovery restores file contents and link text. It cannot preserve every timestamp, extended
-attribute or hard link, or run after a crash or loss of power. Keep writers stopped throughout.
+Apply removes files in place through the same checked directory descriptors as the other
+directory kinds. It needs no space for a second copy. If removal stops partway, the error
+and receipt name the original path. What remains stays there, including any surviving Git
+metadata. Files already removed are gone. Keep writers stopped throughout.
 
 ## `worktree-scratch`
 
