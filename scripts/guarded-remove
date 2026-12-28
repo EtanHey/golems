@@ -55,7 +55,7 @@ except ImportError:
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
-         'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph')
+         'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph', 'released-clone')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
 RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy'}
 RECEIPT_KINDS = {'verified-archive', 'archive-work-copy'}
@@ -66,6 +66,7 @@ UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'author
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
+             'released-clone': {'reflog_only'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
              'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'},
@@ -1152,6 +1153,10 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if key == 'reflog_only':
+            if key in entry and (type(entry[key]) is not int or entry[key] < 0):
+                raise Refused('released-clone: reflog_only must be a non-negative integer')
+            continue
         if key == 'size' and kind == 'drive-verified-raw':
             if type(entry.get(key)) is not int or entry[key] < 1:
                 raise Refused('drive-verified-raw: size must be a positive integer')
@@ -1190,6 +1195,12 @@ def validate_entry(entry, home):
     if kind in RULING_KINDS and not clean_absolute(entry['ruling_file']):
         raise Refused(f'{kind}: ruling_file must be an absolute, normalized path')
     rel_posix = rel.as_posix()
+    if kind == 'released-clone':
+        if (len(rel.parts) != 3 or rel.parts[0] != 'Gits' or not rel.parts[1].endswith('-worktrees')
+                or rel.parts[1].removesuffix('-worktrees') in ('', '.', '..', '.git')):
+            raise Refused('released-clone: expected Gits/<repo>-worktrees/<name>')
+        if not re.search(r'"\s*[^"\s][^"\r\n]*"|“\s*[^”\s][^”\r\n]*”', entry['authority']):
+            raise Refused('released-clone: quote the owner’s written release in authority')
     if kind == 'drive-verified-raw':
         require_listed_path(kind, rel.parts[0], Path(__file__).resolve().parent / 'lib/drive-raw-roots.txt')
         if target.suffix.lower() not in {'.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3'}:
@@ -1420,13 +1431,13 @@ def open_parent(target, *, mount_root=None):
         raise
 
 
-def check_path(target, home, *, archive_file=False, retired=False, scratch=False, ruled=False, raw=False,
+def check_path(target, home, *, archive_file=False, retired=False, released=False, scratch=False, ruled=False, raw=False,
                work_copy=False, moved_aside=False, graph=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds. work_copy judges no name here: every file in it is
     proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
     came from, and its signature says what it is (inspect_moved_aside)."""
-    if archive_file and retired:
+    if archive_file and (retired or released):
         raise Refused('archive_file and retired cannot both be set')
     own_volume = archive_file or scratch or ruled or raw or work_copy or graph
     parent_fd = open_parent(target, mount_root=home if own_volume else None)
@@ -1466,13 +1477,15 @@ def check_path(target, home, *, archive_file=False, retired=False, scratch=False
         else:
             try:
                 metadata = os.stat('.git', dir_fd=root_fd, follow_symlinks=False)
-                if not retired:
+                if not (retired or released):
                     raise Refused('path is a Git repository root')
                 if not stat.S_ISDIR(metadata.st_mode) or '.git' not in os.listdir(root_fd):
-                    raise Refused('retired-checkout: .git must be a directory at the checkout root')
+                    kind = 'released-clone' if released else 'retired-checkout'
+                    raise Refused(f'{kind}: .git must be a directory at the checkout root')
             except FileNotFoundError:
-                if retired:
-                    raise Refused('retired-checkout: missing .git directory') from None
+                if retired or released:
+                    kind = 'released-clone' if released else 'retired-checkout'
+                    raise Refused(f'{kind}: missing .git directory') from None
         if work_copy or moved_aside:
             return bound
         label = deny_class(target.name, target.relative_to(home).parts[:-1], bound.info.st_size, is_file)
@@ -3811,11 +3824,11 @@ def _process_executables_from_kernel():
 process_executables = _process_executables_from_kernel
 
 
-def check_no_process(target):
+def check_no_process(target, place='bundle'):
     prefix = fold(str(target)) + '/'
     for pid, executable in process_executables():
         if any(fold(path).startswith(prefix) for path in (executable, os.path.realpath(executable))):
-            raise Refused(f'process {pid} runs {executable} from inside the bundle')
+            raise Refused(f'process {pid} runs {executable} from inside the {place}')
 
 
 # ---------------------------------------------------------------- moved-aside-app
@@ -4780,20 +4793,26 @@ def checkout_refs(repo):
     return refs
 
 
-def check_checkout_config(repo):
+def check_checkout_config(repo, *, origin_only=False):
     """Parse only the named file from outside the checkout. Reject includes without opening them."""
     config = repo / '.git/config'
     if not stat.S_ISREG(os.lstat(config).st_mode):
         raise Refused('expected a regular .git/config')
     records = retirement_git('/', 'config', '--file', str(config), '--no-includes', '--null', '--list')
-    urls = set()
+    urls, origins = set(), []
     for record in records.split(b'\0'):
         key, _, value = record.partition(b'\n')
+        if key == b'remote.origin.url':
+            origins.append(value)
         key = key.lower()
-        if UNSAFE_GIT_KEY.fullmatch(key):
+        if UNSAFE_GIT_KEY.fullmatch(key) or (origin_only and key == b'core.worktree'):
             raise Refused('unsafe Git config')
         if key.startswith(b'remote.') and key.endswith((b'.url', b'.pushurl')):
             urls.add(value)
+    if origin_only:
+        if len(origins) != 1:
+            raise Refused('expected one origin URL')
+        urls = origins
     remotes = set()
     for url in urls:
         match = re.fullmatch(rb'(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)'
@@ -4802,12 +4821,21 @@ def check_checkout_config(repo):
             raise Refused('invalid raw GitHub remote')
         slug = match[1].decode('ascii')
         remotes.add((slug, f'https://github.com/{slug}.git'))
+    if origin_only:
+        return next(iter(remotes)), origins[0].decode('ascii')
     return remotes
 
 
-def check_checkout_metadata(bound):
+def check_checkout_metadata(bound, *, clone=False):
     """Repeat this walk before each proof, including the final one before removal."""
     for rel, info, fd, name in walk_fd(bound.root_fd):
+        if clone:
+            if fold(rel) == '.git/objects/info/alternates':
+                raise Refused(f'shared object store ({rel})')
+            if rel.startswith('.git/') and stat.S_ISLNK(info.st_mode):
+                raise Refused(f'link in Git metadata ({rel})')
+            if not stat.S_ISDIR(info.st_mode) and (ruled_extra_name(name) or name.casefold().endswith(CLONE_MEDIA)):
+                raise Refused(f'recording, archive, certificate or session file ({rel})')
         if fold(rel) == '.git/info/grafts':
             raise Refused('checkout contains .git/info/grafts')
         if rel.startswith('.git/worktrees/'):
@@ -4828,11 +4856,17 @@ def check_checkout_metadata(bound):
                         raise Refused(f'unsafe Git attributes in {rel}')
 
 
-def remote_commits(repo, remotes):
+def remote_commits(repo, remotes, *, origin_only=False):
     tips = set()
     for _, url in sorted(remotes):
-        for line in retirement_git('/', 'ls-remote', '--refs', url).splitlines():
-            oid, name = line.split(b'\t', 1)
+        flags = ('--heads', '--tags') if origin_only else ()
+        for line in retirement_git('/', 'ls-remote', '--refs', *flags, url).splitlines():
+            oid, separator, name = line.partition(b'\t')
+            if origin_only and (not re.fullmatch(rb'refs/(heads|tags)/[^\s]+', name)
+                                or not re.fullmatch(b'[0-9a-f]{40}', oid)):
+                raise Refused('unknown origin advertisement')
+            if not separator:
+                raise Refused('invalid remote advertisement')
             if name.startswith(b'refs/') and re.fullmatch(b'[0-9a-f]{40}', oid):
                 tips.add(oid)
     # Missing objects are normal: an upstream may have advanced since the last fetch.
@@ -4903,19 +4937,23 @@ def checkout_edits(repo, patches, refs):
             raise Refused(f'{name} does not match any named patch')
 
 
+def standalone_checkout(repo):
+    top = retirement_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir',
+                         '--show-toplevel', '--is-bare-repository')
+    if top != os.fsencode(repo / '.git') + b'\n' + os.fsencode(repo) + b'\nfalse\n':
+        raise Refused('expected a non-bare checkout root')
+    worktrees = retirement_git(repo, 'worktree', 'list', '--porcelain', '-z')
+    if [r for r in worktrees.split(b'\0') if r.startswith(b'worktree ')] != [b'worktree ' + os.fsencode(repo)]:
+        raise Refused('linked worktree or unexpected main worktree')
+
+
 def check_retired(bound, entry, work_root):
     repo = bound.target
     try:
         confirm_root(bound)
         remotes = check_checkout_config(repo)
         check_checkout_metadata(bound)
-        top = retirement_git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir',
-                             '--show-toplevel', '--is-bare-repository')
-        if top != os.fsencode(repo / '.git') + b'\n' + os.fsencode(repo) + b'\nfalse\n':
-            raise Refused('expected a non-bare checkout root')
-        worktrees = retirement_git(repo, 'worktree', 'list', '--porcelain', '-z')
-        if [r for r in worktrees.split(b'\0') if r.startswith(b'worktree ')] != [b'worktree ' + os.fsencode(repo)]:
-            raise Refused('linked worktree or unexpected main worktree')
+        standalone_checkout(repo)
         stamps = {p: archive_stamp(p, bound) for p in entry['bundles'] + entry['patches']}
         refs = checkout_refs(repo)
         checkout_edits(repo, {sha256_file(p) for p in entry['patches']}, refs)
@@ -4934,6 +4972,267 @@ def check_retired(bound, entry, work_root):
         raise Refused(f'retired-checkout: {error}') from None
 
 
+# ---------------------------------------------------------------- released-clone
+
+CLONE_MEDIA = ('.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3', '.webm', '.mkv', '.aac', '.flac', '.ogg',
+               '.zip', '.tar', '.tgz', '.gz', '.xz', '.bz2', '.zst', '.7z', '.rar', '.bundle', '.dmg')
+
+
+def clone_peer(repo):
+    return repo.parent.with_name(repo.parent.name.removesuffix('-worktrees'))
+
+
+def check_clone_peer(bound, origin):
+    peer = clone_peer(bound.target)
+    fd = open_root(peer / '.git')
+    try:
+        if os.path.samestat(os.stat(peer), bound.info) or os.path.samestat(
+                os.fstat(fd), os.stat('.git', dir_fd=bound.root_fd)):
+            raise Refused('expected a separate main checkout')
+        if check_checkout_config(peer, origin_only=True)[0] != origin:
+            raise Refused('main checkout has a different origin')
+        if retirement_git(peer, 'rev-parse', '--show-toplevel') != os.fsencode(peer) + b'\n':
+            raise Refused('expected a main checkout at the sibling path')
+    finally:
+        os.close(fd)
+
+
+def check_clone_borrowers(bound, home):
+    """Look for object directories, including bare stores and submodules. Relative alternates start at objects/."""
+    def fail(error):
+        raise error
+
+    def check_store(path, source):
+        if inside_by_identity(os.path.join(path, 'info'), bound.info):
+            raise Refused(f'another repository borrows this clone’s objects ({source})')
+
+    for root in (home / 'Gits', home / '.t3/worktrees'):
+        if present(root) is None:
+            continue
+        for folder, dirs, _ in os.walk(root, onerror=fail):
+            path = Path(folder)
+            if path == bound.target:
+                dirs.clear()
+                continue
+            if 'objects' not in dirs:
+                continue
+            store = path / 'objects'
+            check_store(store, store)
+            alternate = store / 'info/alternates'
+            try:
+                os.lstat(alternate)
+            except FileNotFoundError:
+                continue
+            for raw in read_bound_file(alternate, stable=True).split(b'\n'):
+                if raw and not raw.startswith(b'#'):
+                    if raw.startswith(b'"'):
+                        raise Refused(f'cannot verify quoted alternate ({alternate})')
+                    check_store(store / os.fsdecode(raw), alternate)
+
+
+def clone_history(repo, origin, url, entry):
+    refs = checkout_refs(repo)
+    for index, oid in enumerate(retirement_git(repo, 'stash', 'list', '--format=%H').splitlines()):
+        refs[f'stash@{{{index}}}'] = oid
+    covered = remote_commits(repo, {origin}, origin_only=True)
+    for name, oid in refs.items():
+        if oid not in covered:
+            raise Refused(f'{name} is not proven on origin')
+    # A reset can leave an entire chain. Include the already covered HEAD so an empty reflog
+    # still gives rev-list a starting point.
+    logged = set(retirement_git(repo, 'rev-list', '--reflog', 'HEAD').splitlines()) - covered
+    objects = retirement_git(repo, 'cat-file', '--batch-all-objects', '--unordered',
+                             '--batch-check=%(objectname) %(objecttype)')
+    if any(row.split()[0] not in covered and row.split()[0] not in logged
+           for row in objects.splitlines() if row.endswith(b' commit')):
+        raise Refused('unpublished commit outside the reflogs')
+    if entry.get('reflog_only', 0) != len(logged):
+        raise Refused(f'{len(logged)} reflog-only commits not on origin; expected reflog_only={len(logged)}')
+    return dict(origin=url, head=refs['HEAD'].decode(), reflog_only=len(logged),
+                branches={ref.removeprefix('refs/heads/'): oid.decode()
+                          for ref, oid in refs.items() if ref.startswith('refs/heads/')})
+
+
+def clone_files(bound, keys, journal):
+    """Check the index against HEAD and the actual files against the index, including stat-clean files."""
+    repo = bound.target
+    if retirement_git(repo, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD', '--'):
+        raise Refused('staged changes')
+    tracked = {}
+    for row in retirement_git(repo, 'ls-files', '-v', '--stage', '-z').split(b'\0')[:-1]:
+        about, raw = row.split(b'\t', 1)
+        flag, mode, oid, stage = about.split()
+        path = os.fsdecode(raw)
+        if flag != b'H' or stage != b'0' or mode not in (b'100644', b'100755', b'120000'):
+            raise Refused(f'hidden, unmerged or submodule path ({path})')
+        tracked[path] = (mode, oid)
+    output = set()
+    status = retirement_git(repo, 'status', '--porcelain=v1', '-z', '--ignored=matching',
+                            '--untracked-files=normal', '--no-renames', '--ignore-submodules=none')
+    for row in status.split(b'\0')[:-1]:
+        path = os.fsdecode(row[3:]).removesuffix('/')
+        if not row.startswith(b'!! '):
+            raise Refused(f'untracked or changed file ({path})')
+        if (Path(path).name not in BUILD_OUTPUT_NAMES or path not in keys or keys[path][2] != _DIR
+                or Path(path).parent.name == NOINDEX):
+            raise Refused(f'unknown ignored path ({path})')
+        try:
+            decide_build_output(repo / path)
+        except Refused as error:
+            raise Refused(f'{error} ({path})') from None
+        output.add(path)
+
+    ids, saved = {}, {}
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        ident = ids[rel] = entry_id(info)
+        if stat.S_ISDIR(info.st_mode):
+            saved[rel] = (info.st_mode, None)
+            continue
+        expected = tracked.pop(rel, None)
+        if expected is None and not rel.startswith('.git/') and not any(
+                str(parent) in output for parent in Path(rel).parents):
+            raise Refused(f'unaccounted file ({rel})')
+        mode = b'100755' if info.st_mode & stat.S_IXUSR else b'100644'
+        blob = hashlib.sha1(b'blob %d\0' % info.st_size, usedforsecurity=False)
+        shared = hashlib.sha512() if info.st_nlink > 1 else None
+        if stat.S_ISLNK(info.st_mode):
+            mode = b'120000'
+            link = os.readlink(name, dir_fd=fd)
+            blob.update(os.fsencode(link))
+            saved[rel] = (info.st_mode, link)
+        elif journal is not None or expected:
+            if journal is not None:
+                saved[rel] = (info.st_mode, (journal.tell(), info.st_size))
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), 'rb') as src:
+                if unlink_key(os.fstat(src.fileno())) != keys[rel]:
+                    raise drift(rel)
+                while chunk := src.read(1 << 20):
+                    if expected:
+                        blob.update(chunk)
+                    if shared:
+                        shared.update(chunk)
+                    if journal is not None:
+                        journal.write(chunk)
+                if src.tell() != info.st_size:
+                    raise drift(rel)
+            ids[rel] = ident + ((keys[rel], shared.hexdigest() if shared else None),)
+        if expected and expected != (mode, blob.hexdigest().encode()):
+            raise Refused(f'changed tracked file ({rel})')
+    if tracked:
+        raise Refused(f'missing tracked file ({min(tracked)})')
+    if journal is not None:
+        journal.flush()
+        os.fsync(journal.fileno())
+    return ids, saved
+
+
+@contextmanager
+def proven_clone(entry, home, *, plan=None, idents=None, index=None, journal=None):
+    target = validate_entry(entry, home)
+    with check_path(target, home, released=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        keys = entry_keys(bound)
+        size, tree = inspect_tree(bound, home, None, retired=True)
+        check_checkout_metadata(bound, clone=True)
+        outside_every_repo(target.parent, role='clone parent')
+        origin, url = check_checkout_config(target, origin_only=True)
+        standalone_checkout(target)
+        check_clone_peer(bound, origin)
+        ids, saved = clone_files(bound, keys, journal)
+        check_clone_borrowers(bound, home)
+        confirm_root(bound)
+    unused(target)
+    with check_path(target, home, released=True) as bound:
+        if entry_keys(bound) != keys:
+            raise Refused('clone changed during verification')
+        receipt = clone_history(target, origin, url, entry)
+        check_clone_peer(bound, origin)
+        check_no_process(target, 'clone')
+        digest = sha256_bytes(canonical_json([tree, keys, receipt]))
+        if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
+            raise Refused('clone changed since preview')
+        if entry_keys(bound) != keys:
+            raise Refused('clone changed during the origin check')
+        confirm_root(bound)
+        yield bound, size, digest, receipt, keys, ids, saved
+
+
+def move_clone(parent, source, destination):
+    """An ordinary rename can silently replace an empty directory, including during recovery."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == 'darwin':
+        rename, exclusive = libc.renameatx_np, 4  # RENAME_EXCL
+    elif sys.platform.startswith('linux'):
+        rename, exclusive = libc.renameat2, 1  # RENAME_NOREPLACE
+    else:
+        raise Refused('no exclusive rename on this platform')
+    if rename(parent, os.fsencode(source), parent, os.fsencode(destination), exclusive):
+        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+
+
+def restore_clone_files(bound, journal, saved, ids):
+    """Recreate only missing names after a partial unlink. Never follow or overwrite a replacement."""
+    for rel, (mode, data) in saved.items():
+        fd = os.dup(bound.root_fd)
+        try:
+            parts = rel.split('/')
+            for level, part in enumerate(parts[:-1], 1):
+                child = open_dir(part, fd, rel)
+                os.close(fd)
+                fd = child
+                require_checked(ids, '/'.join(parts[:level]), os.fstat(fd))
+            name = parts[-1]
+            try:
+                os.stat(name, dir_fd=fd, follow_symlinks=False)
+                continue
+            except FileNotFoundError:
+                pass
+            if stat.S_ISDIR(mode):
+                os.mkdir(name, stat.S_IMODE(mode), dir_fd=fd)
+                ids[rel] = entry_id(os.stat(name, dir_fd=fd, follow_symlinks=False))
+            elif stat.S_ISLNK(mode):
+                os.symlink(data, name, dir_fd=fd)
+            else:
+                offset, left = data
+                journal.seek(offset)
+                with os.fdopen(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd), 'wb') as dst:
+                    while left:
+                        chunk = journal.read(min(left, 1 << 20))
+                        if not chunk:
+                            raise Refused(f'incomplete recovery data ({rel})')
+                        dst.write(chunk)
+                        left -= len(chunk)
+                    os.fchmod(dst.fileno(), stat.S_IMODE(mode))
+        finally:
+            os.close(fd)
+
+
+def remove_clone(entry, home, plan, journal):
+    with proven_clone(entry, home, plan=plan, journal=journal) as (bound, _, _, _, keys, ids, saved):
+        aside = '.guarded-remove-' + os.urandom(16).hex()
+        staged = Bound(bound.target.with_name(aside), bound.parent_fd, bound.root_fd, bound.info)
+        move_clone(bound.parent_fd, bound.name, aside)
+        try:
+            confirm_root(staged)
+            # Moving changes only the root's ctime. All children must still match the proof.
+            now = entry_keys(staged)
+            if now.pop('.')[:5] != keys.pop('.')[:5] or now != keys:
+                raise Refused('clone changed while moving aside')
+            try:
+                remove_bound(staged, ids)
+            except BaseException:
+                restore_clone_files(staged, journal, saved, ids)
+                raise
+        except BaseException as error:
+            try:
+                confirm_root(staged)
+                move_clone(bound.parent_fd, aside, bound.name)
+            except Exception as recovery:
+                raise Refused(f'{error}; cannot restore {staged.target}: {recovery}') from error
+            raise
+
+
 # ---------------------------------------------------------------- evaluation
 
 def manifest_proofs(entries, targets):
@@ -4946,6 +5245,8 @@ def manifest_proofs(entries, targets):
         entry = entries[index]
         if entry['kind'] == 'retired-checkout':
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
+        elif entry['kind'] == 'released-clone':
+            proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
         elif entry['kind'] == 'verified-archive':
             folder = entry['receipt_dir']
             folders.append((index, 'receipt_dir', folder))
@@ -5173,6 +5474,11 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
             continue
         entry, target = entries[index], Path(targets[index])
         try:
+            if entry['kind'] == 'released-clone':
+                with proven_clone(entry, home, idents=idents, index=index) as (bound, size, digest, receipt, _, _, _):
+                    result.update(bytes=size, tree_sha256=digest, root=bound.root_id(), clone=receipt,
+                                  verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
+                continue
             if entry['kind'] == 'drive-verified-raw':
                 with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
@@ -5465,6 +5771,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     The pnpm store runs its dependents scan before the tree identity walk, and unlinks each regular
     file only while it still matches unlink_keys, the stat its content proof read during this apply.
     Return a note and final byte count when the last check can keep part of the planned removal."""
+    if entry['kind'] == 'released-clone':
+        with tempfile.TemporaryFile(dir=work_root.parent) as journal:
+            remove_clone(entry, home, plan, journal)
+        return
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
@@ -6369,6 +6679,8 @@ def row(mode, entry, result, preview_id):
         ruling.update(drive_host=result['drive_host'])
     if result.get('kind') == 'moved-aside-app':
         ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
+    if result.get('kind') == 'released-clone':
+        ruling.update(result.get('clone', {}))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
@@ -6487,7 +6799,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
                     if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
-                                           'model-graph')
+                                           'model-graph', 'released-clone')
                             and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])

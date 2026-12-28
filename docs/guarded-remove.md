@@ -97,6 +97,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
+| `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout, a clean tree and live proof of its history on origin. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
@@ -726,6 +727,51 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
   Unknown remote formats, failed queries, incomplete results and reaching the 1,000-PR
   query limit refuse. Archive and PR checks repeat before removal.
 
+## `released-clone`
+
+One row names one finished clone. Give the absolute path to `Gits/<repo>-worktrees/<name>` under
+the home. In `authority`, quote the owner's written release between double quotation marks.
+The tool checks for a nonempty quotation and keeps it in the receipt. The caller checks who
+wrote it and that it releases this clone.
+
+- **Two checkouts.** The clone and `Gits/<repo>` must be separate real folders with real
+  `.git` directories and the same single GitHub origin. SSH and HTTPS spellings of the same
+  repository agree. The clone must stand outside every other checkout. The metadata and
+  configuration checks for a [retired checkout](#retired-checkout) apply. A linked worktree,
+  a submodule, an unfinished operation, a link inside Git metadata or even an empty
+  `.git/objects/info/alternates` refuses it.
+- **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
+  `objects` directories, including bare repositories. It checks the directory itself and
+  each path in `objects/info/alternates` by folder identity, resolving relative names from
+  the borrowing object directory. A read error or an alternate it cannot resolve refuses.
+  This cannot see every repository on the Mac. It does not descend through symlinked folders,
+  search other roots or inspect object paths supplied to other processes in their environment.
+- **History on origin.** Each check asks origin for its current branch and tag tips over HTTPS.
+  Only tips whose ancestry Git can walk locally count. A failed or unreadable answer refuses.
+  Every ref, including tags and tracking refs, HEAD even when detached, and every stash entry
+  must lead to a commit in that history. A tracking ref alone proves nothing. The preview
+  counts unpublished commits reachable only through reflogs. To release those too, give that
+  exact integer in `reflog_only`. Omit it for zero. An unpublished commit outside even the
+  reflogs always refuses.
+- **Clean and unused.** The index matches HEAD and each tracked file or link matches its Git
+  blob. No staged, hidden, unmerged or untracked files. The only ignored paths allowed are
+  real folders on the build-output list that pass the [build checks](#node_modules-and-next-must-be-regenerable),
+  including the manifest or lockfile beside `node_modules` and `.next`. All descendants keep
+  the common deny lists. Recordings, archives, certificates and session files also refuse by
+  name. An open file or a process running from the clone refuses it.
+
+Preview, apply's first pass and the last check before removal each repeat the proof.
+The receipt records `origin`, `head`, `branches` (each local branch name and commit),
+`reflog_only` and allocated `bytes`. As for other rows, snapshots can reduce the space recovered.
+
+Apply first saves the file bytes in an anonymous temporary file beside the receipts. It needs
+room for those bytes until the row finishes. It moves the clone to a fresh name in its own
+parent, checks the tree again and uses the same descriptor-bound removal as the other kinds.
+On failure it rebuilds any missing files and moves the folder back. It never replaces a new
+folder at the original path. If it cannot move back, the error names the folder set aside.
+Recovery restores file contents and link text. It cannot preserve every timestamp, extended
+attribute or hard link, or run after a crash or loss of power. Keep writers stopped throughout.
+
 ## `worktree-scratch`
 
 Use this for the worker's own scratch after the worker has settled and the owner or lead
@@ -1232,7 +1278,7 @@ refusals below still apply.
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
   The only exception under `~/.t3` is eligible [worktree scratch](#worktree-scratch).
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
-  inside (only `retired-checkout` permits its own root and immediate `.git` directory);
+  inside (only `retired-checkout` and `released-clone` permit their own root and immediate `.git` directory);
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
@@ -1385,7 +1431,7 @@ build-database and index-store names [inside `.build.noindex`](#build-output-ins
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
 never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
 `manifests/manifest.db`, and the names judged by place),
-`retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+`retired-checkout`, `released-clone` and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release

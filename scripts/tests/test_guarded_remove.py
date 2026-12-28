@@ -3025,6 +3025,306 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         return result.stdout
 
+    def released_clone(self, *, manifest=True):
+        self.peer = self.home / 'Gits/sample'
+        self.repo = self.peer
+        self.repo.mkdir(parents=True)
+        self.repo_git('init', '-b', 'main', '--template=')
+        (self.repo / 'file').write_text('first\n')
+        (self.repo / '.gitignore').write_text('dist/\nnode_modules/\nnotes/\n')
+        if manifest:
+            (self.repo / 'package.json').write_text('{}')
+        self.repo_git('add', '.')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'first')
+        self.remote = self.base / 'remote.git'
+        self.repo_git('clone', '--bare', '.', str(self.remote))
+        self.origin = 'https://github.com/Fixture/sample.git'
+        self.repo_git('remote', 'add', 'origin', self.origin)
+        target = self.home / 'Gits/sample-worktrees/finished'
+        self.repo_git('clone', '--no-local', '--template=', str(self.remote), str(target))
+        self.repo = target
+        self.repo_git('remote', 'set-url', 'origin', self.origin)
+        self.repo_git('config', 'user.name', 'Fixture')
+        self.repo_git('config', 'user.email', 'fixture@example.org')
+        self.tracked = self.repo / 'file'
+        self.tip = self.repo_git('rev-parse', 'HEAD').strip().decode()
+        # Only the fixture Git transport changes. Even a wrong URL cannot reach the network.
+        self.stub('git', f'GIT_ALLOW_PROTOCOL=file exec "{shutil.which("git")}" '
+                         f'-c "url.{self.remote}.insteadOf={self.origin}" "$@"')
+        return self.entry(self.repo, 'released-clone', authority='Fixture decision: "Release the finished clone."')
+
+    def test_clone_released(self):
+        entry = self.released_clone()
+        self.repo_git('branch', 'topic/ready')
+        self.repo_git('tag', '-a', 'ready', '-m', 'tag')
+        self.repo_git('checkout', '--detach')
+        self.put_tree(self.repo, {'node_modules/pkg/index.js': 'export {}', 'dist/result': 'ok'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertEqual(list(self.repo.parent.iterdir()), [])
+        self.assertEqual((self.peer / 'file').read_text(), 'first\n')
+        preview, applied = self.receipts()
+        self.assertEqual(applied['verdict'], 'REMOVED')
+        self.assertGreater(applied['bytes'], 0)
+        self.assertEqual(applied['bytes'], preview['bytes'])
+        for row in (preview, applied):
+            self.assertEqual(row['origin'], self.origin)
+            self.assertEqual(row['head'], self.tip)
+            self.assertEqual(row['branches'], {'main': self.tip, 'topic/ready': self.tip})
+            self.assertEqual(row['reflog_only'], 0)
+            self.assertEqual(row['authority'], entry['authority'])
+
+    def test_clone_path_and_release(self):
+        entry = self.released_clone()
+        for target in (self.peer, self.repo / 'deep', self.home / 'other/sample-worktrees/x',
+                       self.home / 'Gits/other/x', self.home / 'Gits/..-worktrees/x'):
+            self.assert_refused(dict(entry, path=str(target)), 'expected Gits/')
+        self.assert_refused(dict(entry, authority='no quoted release'), 'quote the owner')
+        self.assert_refused(dict(entry, reflog_only=True), 'non-negative integer')
+        alias = self.repo.with_name('alias')
+        alias.symlink_to(self.repo)
+        self.assert_refused(dict(entry, path=str(alias)), 'symlink')
+
+    def test_clone_git_directory(self):
+        entry = self.released_clone()
+        gitdir = self.repo / '.git'
+        actual = self.base / 'metadata'
+        gitdir.rename(actual)
+        gitdir.symlink_to(actual)
+        self.assert_refused(entry, '.git must be a directory')
+        gitdir.unlink()
+        gitdir.write_text(f'gitdir: {actual}\n')
+        self.assert_refused(entry, '.git must be a directory')
+
+    def test_clone_peer(self):
+        entry = self.released_clone()
+        self.repo_git('-C', str(self.peer), 'remote', 'set-url', 'origin', 'https://github.com/Fixture/other.git')
+        self.assert_refused(entry, 'different origin')
+
+    def test_clone_peer_missing(self):
+        entry = self.released_clone()
+        self.peer.rename(self.base / 'other')
+        self.assert_refused(entry, 'path does not exist')
+        self.peer.symlink_to(self.repo)
+        self.assert_refused(entry, 'symlink')
+
+    def test_clone_alternates(self):
+        entry = self.released_clone()
+        (self.repo / '.git/objects/info/alternates').write_text('')
+        self.assert_refused(entry, 'shared object store')
+
+    def test_clone_origin_config(self):
+        entry = self.released_clone()
+        self.repo_git('config', '--add', 'remote.origin.url', self.origin)
+        self.assert_refused(entry, 'expected one origin URL')
+        self.repo_git('config', '--unset-all', 'remote.origin.url')
+        self.assert_refused(entry, 'expected one origin URL')
+        self.repo_git('config', 'remote.origin.url', str(self.remote))
+        self.assert_refused(entry, 'invalid raw GitHub remote')
+
+    def test_clone_inside_checkout(self):
+        entry = self.released_clone()
+        self.repo_git('init', '-b', 'main', str(self.repo.parent))
+        self.assert_refused(entry, 'clone parent is inside')
+
+    def test_clone_gitlink(self):
+        entry = self.released_clone()
+        self.repo_git('update-index', '--add', '--cacheinfo', f'160000,{self.tip},module')
+        self.repo_git('commit', '-m', 'gitlink')
+        self.assert_refused(entry, 'submodule path (module)')
+
+    def test_clone_borrower(self):
+        entry = self.released_clone()
+        borrower = self.home / 'Gits/another'
+        self.repo_git('clone', '--shared', '.', str(borrower))
+        self.assert_refused(entry, 'borrows')
+        alternate = borrower / '.git/objects/info/alternates'
+        alternate.write_text(os.path.relpath(self.repo / '.git/objects', alternate.parent.parent) + '\n')
+        self.assert_refused(entry, 'borrows')
+
+    def test_clone_worktree(self):
+        entry = self.released_clone()
+        self.repo_git('worktree', 'add', '--detach', str(self.base / 'linked'))
+        self.assert_refused(entry, 'linked worktree')
+
+    def test_clone_operation(self):
+        entry = self.released_clone()
+        (self.repo / '.git/MERGE_HEAD').write_text(self.tip + '\n')
+        self.assert_refused(entry, 'unproven .git/MERGE_HEAD')
+
+    def test_clone_branch(self):
+        entry = self.released_clone()
+        self.repo_git('checkout', '-b', 'topic')
+        self.new_tip()
+        self.repo_git('checkout', 'main')
+        self.assert_refused(dict(entry, reflog_only=1), 'refs/heads/topic is not proven')
+
+    def test_clone_detached_and_tag(self):
+        entry = self.released_clone()
+        self.repo_git('checkout', '--detach')
+        self.new_tip()
+        self.assert_refused(dict(entry, reflog_only=1), 'HEAD is not proven')
+        self.repo_git('tag', '-a', 'only-here', '-m', 'local')
+        self.repo_git('checkout', 'main')
+        self.assert_refused(dict(entry, reflog_only=1), 'refs/tags/only-here is not proven')
+
+    def test_clone_stash(self):
+        entry = self.released_clone()
+        self.tracked.write_text('older')
+        self.repo_git('stash', 'push')
+        self.assert_refused(entry, 'refs/stash is not proven')
+        self.tracked.write_text('newer')
+        self.repo_git('stash', 'push')
+        self.repo_git('push', str(self.remote), 'refs/stash:refs/heads/saved')
+        self.assert_refused(dict(entry, reflog_only=2), 'stash@{1} is not proven')
+
+    def test_clone_reflog(self):
+        entry = self.released_clone()
+        self.new_tip()
+        self.repo_git('commit', '--allow-empty', '-m', 'third')
+        self.repo_git('reset', '--hard', self.tip)
+        self.assert_refused(entry, '2 reflog-only commits')
+        self.assert_refused(dict(entry, reflog_only=1), 'expected reflog_only=2')
+        result = self.run_tool([dict(entry, reflog_only=2)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('2 reflog-only commits', result.stdout)
+        self.repo_git('reflog', 'expire', '--expire=all', '--all')
+        self.assert_refused(dict(entry, reflog_only=2), 'outside the reflogs')
+
+    def test_clone_offline(self):
+        entry = self.released_clone()
+        self.remote.rename(self.base / 'offline')
+        self.assert_refused(entry, 'git ls-remote')
+
+    def test_clone_unknown_answer(self):
+        entry = self.released_clone()
+        self.stub('git', f'''
+for arg in "$@"; do
+  if [ "$arg" = ls-remote ]; then
+    printf '%s\\trefs/heads/main\\nunreadable\\n' "{self.tip}"
+    exit 0
+  fi
+done
+GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
+''')
+        self.assert_refused(entry, 'unknown origin advertisement')
+
+    def test_clone_remote_change(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'node_modules/pkg/index.js': 'export {}'})
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/heads/main')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('not proven on origin', result.stderr)
+        self.assertEqual(self.repo_git('rev-parse', 'origin/main').strip().decode(), self.tip)
+
+    def test_clone_changes(self):
+        entry = self.released_clone()
+        self.tracked.write_text('edit')
+        self.assert_refused(entry, 'untracked or changed file (file)')
+        self.repo_git('add', 'file')
+        self.assert_refused(entry, 'staged changes')
+        self.repo_git('restore', '--staged', 'file')
+        self.repo_git('update-index', '--assume-unchanged', 'file')
+        self.assert_refused(entry, 'hidden, unmerged or submodule path (file)')
+
+    def test_clone_untracked(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'new.txt': 'work'})
+        self.assert_refused(entry, 'untracked or changed file (new.txt)')
+
+    def test_clone_file_mode(self):
+        entry = self.released_clone()
+        self.repo_git('config', 'core.filemode', 'false')
+        self.tracked.chmod(0o755)
+        self.assert_refused(entry, 'changed tracked file (file)')
+
+    def test_clone_ignored(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'notes/only-copy': 'work'})
+        self.assert_refused(entry, 'unknown ignored path (notes)')
+
+    def test_clone_manifest(self):
+        entry = self.released_clone(manifest=False)
+        self.put_tree(self.repo, {'node_modules/pkg/index.js': 'work'})
+        self.assert_refused(entry, 'nothing beside this node_modules')
+
+    def test_clone_deny(self):
+        entry = self.released_clone()
+        for rel in ('dist/run.key', 'dist/state.db', 'dist/clip.wav', 'dist/pack.tar.gz',
+                    'dist/sessions/log.jsonl', 'dist/saved.zip', 'dist/weights.onnx', 'dist/copy.bak'):
+            with self.subTest(rel):
+                self.put_tree(self.repo, {rel: 'fixture'})
+                self.assert_refused(entry, f'({rel})')
+                (self.repo / rel).unlink()
+
+    def test_clone_in_use(self):
+        entry = self.released_clone()
+        self.processes.append((7, str(self.tracked)))
+        self.assert_refused(entry, 'process 7 runs')
+        self.processes.pop()
+        self.stub('lsof', 'echo busy; exit 0')
+        self.assert_refused(entry, 'busy: a process')
+
+    def test_clone_final_remote(self):
+        entry = self.released_clone()
+
+        def withdraw():
+            self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/heads/main')
+
+        result = self.apply_with([entry], patches=[self.unused_hook(2, withdraw)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('not proven on origin', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_changed_during_proof(self):
+        entry = self.released_clone()
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: self.tracked.write_text('later'))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('changed during verification', result.stderr)
+        self.assertEqual(self.tracked.read_text(), 'later')
+
+    def test_clone_changed_after_move(self):
+        entry = self.released_clone()
+        move = getattr(self.module, 'move_clone', None)
+
+        def changed(parent, source, destination):
+            move(parent, source, destination)
+            if source == self.repo.name:
+                (self.repo.with_name(destination) / 'later').write_text('keep')
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'move_clone', changed, create=True)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('changed while moving aside', result.stderr)
+        self.assertEqual((self.repo / 'later').read_text(), 'keep')
+        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
+
+    def test_clone_restore(self):
+        entry = self.released_clone()
+        before = {p: p.read_bytes() for p in self.repo.rglob('*') if p.is_file()}
+        original = self.module.os.unlink
+        removed = []
+
+        def interrupt(name, **kwargs):
+            if not self.repo.exists() and 'dir_fd' in kwargs:
+                if removed:
+                    raise OSError('fixture interruption')
+                removed.append(name)
+            return original(name, **kwargs)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module.os, 'unlink', interrupt)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('fixture interruption', result.stderr)
+        self.assertTrue(removed)
+        self.assertEqual(list(self.repo.parent.iterdir()), [self.repo])
+        self.assertEqual({p: p.read_bytes() for p in self.repo.rglob('*') if p.is_file()}, before)
+        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
+        self.assertEqual(self.tracked.read_text(), 'first\n')
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+
     def retired(self, *, stash=False, edits=False):
         self.driver_marker = self.base / 'driver-called'
         self.repo = self.home / 'Gits/cmux'
