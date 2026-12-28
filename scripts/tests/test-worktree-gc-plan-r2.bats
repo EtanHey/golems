@@ -21,7 +21,8 @@ stub_short_process_list() {
   mkdir -p "$TEST_ROOT/bin"
   cat > "$TEST_ROOT/bin/ps" <<STUB
 #!/usr/bin/env bash
-case " \$*" in *stat=*) "$(command -v ps)" "\$@" | sed "s/ Z/ \${PS_DEAD_STATE:-Z}/"; exit "\${PS_STATE_EXIT:-0}" ;; esac
+# Linux refuses a process list that ends in a comma; macOS accepts it.
+case " \$*" in *,) exit 1 ;; *stat=*) "$(command -v ps)" "\$@" | sed "s/ Z/ \${PS_DEAD_STATE:-Z}/"; exit "\${PS_STATE_EXIT:-0}" ;; esac
 seq 1 8 | sed 's/\$/ start/'
 echo "\$\$ own-\$\$"
 $1

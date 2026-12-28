@@ -298,7 +298,7 @@ refresh_live_cwds() {
   done
   if [[ "$rc" -ne 0 ]]; then
     if [[ -n "$missed_rows" ]]; then
-      look="$(ps -o pid=,stat=,ucomm= -p "$(awk 'NR <= 3 {printf "%s%s", s, $1; s = ","}' <<< "$missed_rows")" 2>/dev/null | tr -s ' \n' ' ')" || true
+      look="$(ps -o pid=,stat=,ucomm= -p "$(awk 'NF && NR <= 3 {printf "%s%s", s, $1; s = ","}' <<< "$missed_rows")" 2>/dev/null | tr -s ' \n' ' ')" || true
       live_reason+="; not seen: ${look:-gone since}"
     fi
     return 1
