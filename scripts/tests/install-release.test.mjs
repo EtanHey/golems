@@ -486,6 +486,64 @@ done
   expect(existsSync(join(prefix, 'release-prune-plan'))).toBe(false);
   expect(existsSync(join(prefix, 'current/scripts/release/install.sh'))).toBe(true);
 });
+const brokenPins = [
+  ['unreadable folder', 'release-pins directory is unreadable'],
+  ['linked folder', 'release-pins must be a directory'],
+  ['file as folder', 'release-pins must be a directory'],
+  ['unreadable pin', 'invalid release pin client.pin'],
+  ['linked pin', 'invalid release pin client.pin'],
+  ['malformed pin', 'invalid release pin client.pin'],
+];
+for (const phase of ['new plan', 'retry']) for (const [fault, warning] of brokenPins) {
+  test(`incomplete pins defer cleanup on ${phase} with ${fault}`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), releases = join(prefix, 'releases');
+    const pins = join(prefix, 'release-pins'), pin = join(pins, 'client.pin');
+    const plan = join(prefix, 'release-prune-plan'), history = join(prefix, 'release-history');
+    const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc', 'ddddddd'].map(sha => `2026.01.01-${sha}`);
+    const valid = `${old[3]}\tclient\tRequired\n`;
+    for (const version of old) mkdirSync(join(releases, version), { recursive: true });
+    writeFileSync(history, old.join('\n') + '\n');
+    const pending = old.map((v, i) => `${i < 2 ? 'keep' : 'prune'}\t${v}\n`).join('');
+    if (phase === 'retry') writeFileSync(plan, pending);
+    if (fault === 'linked folder') {
+      const other = join(dir, 'pins');
+      mkdirSync(other);
+      symlinkSync(other, pins);
+    } else if (fault === 'file as folder') writeFileSync(pins, valid);
+    else mkdirSync(pins);
+    if (fault === 'linked pin') {
+      writeFileSync(join(dir, 'original'), valid);
+      symlinkSync(join(dir, 'original'), pin);
+    } else if (fault !== 'file as folder') writeFileSync(pin, fault === 'malformed pin' ? old[3] : valid);
+    const run = () => spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+      { env: { HOME: dir, PATH: minimal }, encoding: 'utf8' });
+    if (fault === 'unreadable folder') chmodSync(pins, 0);
+    if (fault === 'unreadable pin') chmodSync(pin, 0);
+    let result;
+    try { result = run(); }
+    finally {
+      if (fault === 'unreadable folder') chmodSync(pins, 0o700);
+      if (fault === 'unreadable pin') chmodSync(pin, 0o600);
+    }
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain(`warning: ${warning}`);
+    expect(readlinkSync(join(prefix, 'current'))).toBe(`releases/${release.version}`);
+    expect(readdirSync(releases).sort()).toEqual([release.version, ...old].sort());
+    expect(result.stderr.split('old releases kept because release pins could not be read')).toHaveLength(2);
+    if (phase === 'retry') expect(readFileSync(plan, 'utf8')).toBe(pending);
+    if (fault === 'linked folder' || fault === 'file as folder') {
+      rmSync(pins);
+      mkdirSync(pins);
+    }
+    if (fault === 'linked pin') rmSync(pin);
+    writeFileSync(pin, valid);
+    ok(run());
+    const retained = [release.version, old[0], old[1], old[3]];
+    expect(readFileSync(history, 'utf8')).toBe(retained.join('\n') + '\n');
+    expect(readdirSync(releases).sort()).toEqual(retained.sort());
+    expect(existsSync(plan)).toBe(false);
+  });
+}
 test('a stale client pin warns without changing normal retention', () => {
   const dir = home(), prefix = join(dir, '.golems');
   const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc'].map(sha => `2026.01.01-${sha}`);
