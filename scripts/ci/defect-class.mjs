@@ -2,7 +2,8 @@
 // A golems fix PR names its defect class, the sibling places it searched and two variant tests,
 // so a fix closes the kind of defect and not only the reported example.
 // Template: skills/golem-powers/pr-loop/references/pr-creation.md § Defect class template.
-// Reads JSON on stdin from merge-preflight. Without `files`, it answers SKIP or NEED-FILES.
+// Reads JSON on stdin from merge-preflight. NEED-FILES asks for the diff, NEED-SOURCES
+// for the files at the pinned head that could contain a named variant.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { visibleText } from './pr-loop-record.mjs';
@@ -55,6 +56,115 @@ function declaredName(path, text) {
   return match && match.at(-1);
 }
 
+// Map GitHub's patch to physical lines at the head. A matching line elsewhere (even
+// an identical declaration) says nothing about the lexical context of the addition.
+function addedAtHead(patch, lines) {
+  const added = new Set();
+  let next = 0, end = 0;
+  for (const row of patch.split('\n')) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(row);
+    if (hunk) {
+      const start = Number(hunk[1]), count = Number(hunk[2] ?? 1);
+      if (next !== end || (count && (!start || start < end || start + count > lines.length + 1))) {
+        throw Error('invalid or incomplete diff hunk');
+      }
+      next = start;
+      end = start + count;
+    } else if (row.startsWith('+') || row.startsWith(' ')) {
+      if (next >= end) throw Error('missing or invalid diff hunk header');
+      if (lines[next - 1] !== row.slice(1).replace(/\r$/, '')) throw Error(`line ${next} does not match the head`);
+      if (row.startsWith('+')) added.add(next);
+      next++;
+    } else if (row && !row.startsWith('-') && row !== '\\ No newline at end of file') {
+      throw Error('unrecognized diff hunk line');
+    }
+  }
+  if (next !== end) throw Error('incomplete diff hunk');
+  return added;
+}
+
+// Declarations are anchored at the start of a physical line. Track what encloses
+// that position, without executing the PR or depending on a parser in the release.
+function codeStarts(path, lines) {
+  const python = path.endsWith('.py'), shell = path.endsWith('.bats');
+  const js = !python && !shell;
+  const code = new Set(), docs = [], interpolation = [];
+  let quote = '', continued = false, block = false, ansi = false;
+  for (const [index, line] of lines.entries()) {
+    if (docs.length && !continued && !quote) {
+      const doc = docs[0];
+      // In an unquoted here-document the shell joins escaped newlines before
+      // comparing the line to the delimiter.
+      const text = doc.prefix + line;
+      if (doc.expand && /(?:^|[^\\])(?:\\\\)*\\$/.test(text)) {
+        doc.prefix = text.slice(0, -1);
+      } else {
+        if ((doc.tabs ? text.replace(/^\t+/, '') : text) === doc.delimiter) docs.shift();
+        doc.prefix = '';
+      }
+      continue;
+    }
+    if (!quote && !block && !continued && !interpolation.length) code.add(index + 1);
+    continued = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i];
+      if (block) {
+        i = line.indexOf('*/', i);
+        if (i < 0) break;
+        i++;
+        block = false;
+      } else if (c === '\\' && !(shell && quote === "'" && !ansi)) {
+        if (++i === line.length) continued = true;
+      } else if (quote) {
+        if (line.startsWith(quote, i)) {
+          i += quote.length - 1;
+          quote = '';
+        } else if (js && quote === '`' && line.startsWith('${', i)) {
+          interpolation.push(1);
+          quote = '';
+          i++;
+        }
+      } else if (js && line.startsWith('/*', i)) {
+        block = true;
+        i++;
+      } else if (js && line.startsWith('//', i)) {
+        break;
+      } else if (!js && c === '#' && (python || !i || /[\s;|&()<>]/.test(line[i - 1]))) {
+        break;
+      } else if (c === '"' || c === "'" || (!python && c === '`')) {
+        ansi = shell && c === "'" && line[i - 1] === '$';
+        quote = python && line.startsWith(c.repeat(3), i) ? c.repeat(3) : c;
+        i += quote.length - 1;
+      } else if (js && interpolation.length && c === '{') {
+        interpolation[interpolation.length - 1]++;
+      } else if (js && interpolation.length && c === '}' && --interpolation[interpolation.length - 1] === 0) {
+        interpolation.pop();
+        quote = '`';
+      } else if (js && c === '/' && /(?:^|[=(:,[!&|?{};>]|\breturn)\s*$/.test(line.slice(0, i))) {
+        // A regex can contain quote and comment markers, including in character classes.
+        const literal = /^\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//.exec(line.slice(i));
+        if (!literal) throw Error(`unclear regular expression on line ${index + 1}`);
+        i += literal[0].length - 1;
+      } else if (shell && line.startsWith('<<<', i)) {
+        i += 2;
+      } else if (shell && line.startsWith('<<', i)) {
+        const doc = /^<<(-?)[ \t]*(?:'([^']*)'|"([^"\\]*)"|\\?([\w.-]+))(?=$|[\s;|&()<>])/.exec(line.slice(i));
+        if (!doc) throw Error(`unclear here-document on line ${index + 1}`);
+        docs.push({ delimiter: doc[2] ?? doc[3] ?? doc[4], tabs: Boolean(doc[1]),
+          expand: doc[4] !== undefined && !doc[0].includes('\\'), prefix: '' });
+        i += doc[0].length - 1;
+      }
+    }
+    if (!shell && quote.length === 1 && quote !== '`' && !continued) {
+      throw Error(`unterminated string on line ${index + 1}`);
+    }
+  }
+  if (quote || block || docs.length || interpolation.length || continued) {
+    throw Error('unterminated comment, string, continuation or here-document');
+  }
+  return code;
+}
+
 const placeholder = text => !text.trim() || /^<.*>$/.test(text.trim());
 
 // The visible section: not in a comment or code fence (visibleText). A quoted line starts with `>`,
@@ -96,7 +206,7 @@ function table(lines) {
   return { header: at ? cellsOf(lines[at - 1]) : [], delimiter: cellsOf(lines[at]), rows };
 }
 
-export function problems({ body, files, changedFiles }) {
+export function problems({ body, files, changedFiles, sources }, needed = []) {
   const found = section(body);
   if (found.count === 0) return ['no "## Defect class" section'];
   if (found.count > 1) return ['keep one "## Defect class" section'];
@@ -149,7 +259,27 @@ export function problems({ body, files, changedFiles }) {
     out.push(`Variant tests: the diff of ${unread.join(', ')} could not be read, so the variant tests cannot be checked`);
     return out;
   }
-  const declared = new Set(tests.flatMap(file => addedLines(file).map(text => declaredName(file.filename, text))));
+  const declared = new Set();
+  for (const file of tests) {
+    const path = file.filename;
+    if (file.status === 'removed' || file.additions === 0
+        || !addedLines(file).some(text => names.includes(declaredName(path, text)))) continue;
+    if (typeof sources?.[path] !== 'string') {
+      needed.push(path);
+      out.push(`Variant tests: could not read ${path} at the head`);
+      continue;
+    }
+    try {
+      const lines = sources[path].split(/\r?\n/);
+      const added = addedAtHead(file.patch, lines);
+      const code = codeStarts(path, lines);
+      for (const number of added) {
+        if (code.has(number)) declared.add(declaredName(path, lines[number - 1]));
+      }
+    } catch (error) {
+      out.push(`Variant tests: cannot verify ${path} (${error.message})`);
+    }
+  }
   for (const name of names) {
     if (!declared.has(name)) {
       out.push(`Variant tests: \`${name}\` is not a test declared on an added line of a test file in this PR`);
@@ -163,7 +293,9 @@ function main(input) {
   if (skip) return console.log(`SKIP defect-class: ${skip}`);
   if (!('files' in input)) return console.log('NEED-FILES');
   const unknown = unreadable(input);
-  const found = unknown ? [unknown] : problems(input);
+  const needed = [];
+  const found = unknown ? [unknown] : problems(input, needed);
+  if (needed.length && !('sources' in input)) return console.log('NEED-SOURCES ' + JSON.stringify(needed));
   if (!found.length) return console.log('OK defect-class');
   for (const problem of found) console.log(`NOT READY: defect-class: ${problem}`);
   console.log(`NOT READY: defect-class: this is a fix PR, so ${TEMPLATE}`);

@@ -5,6 +5,7 @@ checks, check classification, codex-hooks and review-head gates are stubbed. The
 both PR reads (first and second) with their own answers.
 """
 from contextlib import redirect_stdout
+import base64
 import io
 import json
 import os
@@ -18,7 +19,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAD, BASE = 'a' * 40, 'b' * 40
-TEST_PATCH = '@@ -1,2 +1,4 @@\n context\n+def test_second_caller():\n+def test_empty_input():\n-def test_old():'
+TEST_PATCH = '@@ -1,2 +1,3 @@\n context\n+def test_second_caller():\n+def test_empty_input():\n-def test_old():'
 SECTION = '\n'.join([
     '## Defect class',
     'Class: a reader that handles one caller and not the others',
@@ -47,7 +48,7 @@ class DefectClass(unittest.TestCase):
         self.env = {'HOME': temp.name, 'PATH': f'{self.dir}:{os.environ["PATH"]}'}
 
     def run_preflight(self, body='', title='Add a thing', branch='feat/thing', number=1820, repo='EtanHey/golems',
-                      author='builder', files=None, changed=None, after_title=None, root=ROOT):
+                      author='builder', files=None, changed=None, after_title=None, root=ROOT, sources=None):
         files = FILES if files is None else files
         pr = dict(headRefOid=HEAD, baseRefOid=BASE, baseRefName='master', state='OPEN', isDraft=False,
                   mergeStateStatus='CLEAN', body=body, changedFiles=len(files) if changed is None else changed,
@@ -62,10 +63,30 @@ class DefectClass(unittest.TestCase):
                               latest_checks=lambda rows: rows)
         scope.update(classify_checks=lambda *a: (True, []), codex_hooks_gate=lambda *a: True,
                      review_head_gate=lambda *a: True)
-        if after_title is not None:
-            reads = iter([pr, {**pr, 'title': after_title}])
-            real = scope['watch']['gh_json']
-            scope['watch']['gh_json'] = lambda argv, **kw: next(reads) if argv[:2] == ['pr', 'view'] else real(argv, **kw)
+        reads = iter([pr, {**pr, 'title': after_title}])
+        real = scope['watch']['gh_json']
+        # The original fixtures show the entire file in one hunk. Multi-hunk cases supply the head.
+        if sources is None:
+            sources = {f['filename']: '\n'.join(line[1:] for line in f.get('patch', '').split('\n')
+                                                if line.startswith(('+', ' '))) for f in files if 'filename' in f}
+        self.source_reads = []
+
+        def read(argv, **kw):
+            if after_title is not None and argv[:2] == ['pr', 'view']:
+                return next(reads)
+            prefix = f'repos/{repo}/contents/'
+            if argv[0] == 'api' and argv[1].startswith(prefix):
+                self.assertTrue(argv[1].endswith(f'?ref={HEAD}'), argv)
+                path = argv[1][len(prefix):].split('?')[0]
+                self.source_reads.append(path)
+                if path not in sources:
+                    return dict(encoding='none')
+                if isinstance(sources[path], dict):
+                    return sources[path]
+                return dict(encoding='base64', content=base64.b64encode(sources[path].encode()).decode())
+            return real(argv, **kw)
+
+        scope['watch']['gh_json'] = read
         out = io.StringIO()
         previous = Path.cwd()
         try:
@@ -182,6 +203,66 @@ class DefectClass(unittest.TestCase):
             with self.subTest(files=files[1]['patch'][-25:]):
                 self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
                                    body=SECTION, branch='fix/thing', files=files)
+
+    def test_block_comment_is_not_a_variant(self):
+        patch = ("@@ -0,0 +1,4 @@\n+/*\n+test('test_second_caller', () => {});\n"
+                 "+test('test_empty_input', () => {});\n+*/")
+        self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
+                           body=SECTION, branch='fix/thing',
+                           files=[dict(filename='src/a.test.mjs', status='added', patch=patch)])
+
+    def test_head_context_outside_the_hunk(self):
+        js = ["test('test_second_caller', () => {});", "it('test_empty_input', () => {});"]
+        py = ['def test_second_caller(): pass', 'def test_empty_input(): pass']
+        bats = ['@test "test_second_caller" { :; }', '@test "test_empty_input" { :; }']
+        for path, lines, opening, closing in [
+            ('a.test.mjs', js, '/*', '*/'),
+            ('a.spec.ts', js, 'const example = `', '`;'),
+            ('a.test.js', js, 'const example = `${`nested`}', '`;'),
+            ('test_a.py', py, 'example = r"""', '"""'),
+            ('test_a.py', py, "'''", "'''"),
+            ('a.bats', bats, "cat <<'END'", 'END'),
+            ('a.bats', bats, 'cat <<-"END"', '\tEND'),
+            ('a.bats', bats, 'cat <<A <<B\nA', 'B'),
+            ('a.bats', bats, 'cat <<END\njoined\\\nEND', 'END'),
+            ('a.bats', bats, "example=$'can\\'t", "'"),
+            ('a.bats', bats, "example='", "'"),
+        ]:
+            with self.subTest(opening=opening):
+                prefix = opening.split('\n') + [''] * 5
+                patch = f'@@ -{len(prefix)},0 +{len(prefix) + 1},2 @@\n+{lines[0]}\n+{lines[1]}'
+                file = dict(filename=path, patch=patch, additions=2, status='modified')
+                source = '\n'.join([*prefix, *lines, closing, *lines])
+                self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
+                                   body=SECTION, branch='fix/thing', files=[file], sources={path: source})
+                self.assertEqual(self.source_reads, [path])
+                source = '\n'.join([*prefix[:-1], closing, *lines])
+                self.assertReady(body=SECTION, branch='fix/thing', files=[file], sources={path: source})
+
+    def test_added_lines_at_the_pinned_head(self):
+        path = 'src/a.test.mjs'
+        first = "test('test_second_caller', () => {});"
+        second = "test('test_empty_input', () => {});"
+        patch = f'@@ -1,2 +1,2 @@\n-old\n // `\n+{first}\n@@ -6 +6,2 @@\n /* */\n+{second}\n\\ No newline at end of file'
+        source = '\n'.join(['// `', first, "const str = '/*';", 'const re = /[/*]/;', '', '/* */', second])
+        file = dict(filename=path, patch=patch, additions=2)
+        self.assertReady(body=SECTION, branch='fix/thing', files=[file], sources={path: source})
+        self.assertEqual(self.source_reads, [path])
+        truncated = dict(encoding='base64', content=base64.b64encode(source.encode()).decode(), size=len(source) + 10)
+        for sources, why in [({}, 'could not read'), ({path: truncated}, 'could not read'),
+                             ({path: source.replace(first, '')}, 'does not match'),
+                             ({path: source + '\n/*'}, 'unterminated')]:
+            with self.subTest(why=why):
+                lines = self.assertBlocked(body=SECTION, branch='fix/thing', files=[file], sources=sources)
+                self.assertTrue(any(path in line and why in line for line in lines), lines)
+
+    def test_unmapped_variant_line_is_not_credited(self):
+        for header in ['', '@@ -0,0 +1 @@', '@@ -0,0 +0,2 @@']:
+            with self.subTest(header=header):
+                patch = header + '\n+def test_second_caller(): pass\n+def test_empty_input(): pass'
+                lines = self.assertBlocked(body=SECTION, branch='fix/thing', files=[
+                    dict(filename='test_a.py', patch=patch)])
+                self.assertTrue(any('hunk' in line for line in lines), lines)
 
     def test_test_file_names(self):
         js = "@@ -0,0 +1,2 @@\n+test('test_second_caller', () => {});\n+it('test_empty_input', () => {});"
@@ -436,7 +517,7 @@ class DefectClass(unittest.TestCase):
                 body = SECTION.replace('`test_second_caller`, `test_empty_input`', names).replace(
                     '\nVariant tests:', '\n\nVariant tests:')
                 files = [dict(filename=name, status=status, additions=len(text.split('\n')),
-                              patch='@@ -0,0 +1 @@\n' + '\n'.join('+' + line for line in text.split('\n')))
+                              patch=f'@@ -0,0 +1,{len(text.splitlines())} @@\n' + '\n'.join('+' + line for line in text.split('\n')))
                          for name, status, text in rows]
                 self.assertReady(body=body, branch='fix/thing', files=[FILES[0], *files])
 

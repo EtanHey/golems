@@ -352,13 +352,18 @@ def run_checker(payload, deadline, *flags):
                           input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
 
 
-def read_source(repo, path, ref, deadline):
+def read_source(repo, path, ref, deadline, *, exact=False):
     """A file's text at ref, through the contents API; None when it cannot be read."""
     blob = watch['gh_json'](['api', f'repos/{repo}/contents/{quote(path)}?ref={ref}'],
                             timeout=max(.001, deadline - time.monotonic()))
     if (not isinstance(blob, dict) or blob.get('type', 'file') != 'file'
             or blob.get('encoding') != 'base64' or not isinstance(blob.get('content'), str)):
         return None
+    if exact:
+        data = base64.b64decode(''.join(blob['content'].split()), validate=True)
+        if blob.get('size', len(data)) != len(data):
+            return None
+        return data.decode('utf-8')
     return base64.b64decode(blob['content']).decode('utf-8', 'replace')
 
 
@@ -445,11 +450,19 @@ def defect_class_gate(repo, pr, before, deadline, cache):
     """A golems fix PR names its defect class (scripts/ci/defect-class.mjs decides which PRs)."""
     payload = defect_class_payload(repo, pr, before)
     try:
-        for _ in range(2):
-            proc = run_defect_class(payload, deadline)
-            if proc.returncode or proc.stdout.strip() != 'NEED-FILES' or 'files' in payload:
-                break
+        proc = run_defect_class(payload, deadline)
+        if not proc.returncode and proc.stdout.strip() == 'NEED-FILES':
             payload['files'] = pr_files(repo, pr, deadline, cache)
+            proc = run_defect_class(payload, deadline)
+        if not proc.returncode and proc.stdout.startswith('NEED-SOURCES '):
+            payload['sources'] = {}
+            for path in json.loads(proc.stdout.removeprefix('NEED-SOURCES ')):
+                try:
+                    payload['sources'][path] = read_source(repo, path, before['headRefOid'], deadline, exact=True)
+                except (watch['GhCommandError'], OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    print(f'NOT READY: defect-class: could not read {path} at the head ({error})')
+                    return False
+            proc = run_defect_class(payload, deadline)
     except (watch['GhCommandError'], OSError, ValueError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: defect-class: the diff could not be read ({error})')
         return False
