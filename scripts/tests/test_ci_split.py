@@ -1068,6 +1068,18 @@ def bun_units():
     return json.loads((ROOT / "scripts/ci/bun-suites.json").read_text())["units"]
 
 
+def bun_test_files(folder):
+    return {path for path in folder.iterdir()
+            if re.search(r"[._](test|spec)\.([cm]?[jt]s|[jt]sx)$", path.name) and path.is_file()}
+
+
+def test_bun_inventory_detects_unlisted_specs(tmp_path):
+    names = {"example.spec.ts", "view.spec.jsx", "module_spec.cts", "view_test.tsx"}
+    for name in names | {"helper.ts", "example.spec.py", "example-spec.ts", "example.spec.mtsx"}:
+        (tmp_path / name).write_text('import {test} from "bun:test"; test("example", () => {});')
+    assert {path.name for path in bun_test_files(tmp_path)} == names
+
+
 def test_bun_lane_coverage():
     expected = json.loads(INVENTORY.read_text())
     actual = command_inventory(workflow())
@@ -1093,7 +1105,7 @@ def test_bun_lane_coverage():
     listed = {arg.removeprefix("./") for row in actual.values() for cmd in row for arg in cmd.split()}
     listed.update(path.removeprefix("./") for path in paths)
     discovered = {str(path.relative_to(ROOT)) for folder in ("scripts/tests", "scripts/cc")
-                  for path in (ROOT / folder).glob("*.test.*") if path.suffix in (".mjs", ".ts", ".js")}
+                  for path in bun_test_files(ROOT / folder)}
     assert sorted(discovered - listed) == expected["scripts_outside_inventory"]
 
 
