@@ -297,6 +297,29 @@ def test_t3_state_earns_a_receipt_and_saves_the_scripts_own_read(tmp_path):
     assert ledger['verified_reads'] == 1 and ledger['windows'][0]['status'] == 'verified'
 
 
+@pytest.mark.parametrize('stale', [False, True])
+def test_finalize_requires_ledger_replacement(tmp_path, monkeypatch, stale):
+    record(tmp_path, fixture(tmp_path))
+    ledger = tmp_path/'visual/verified-reads.json'
+    if stale:
+        ledger.write_text('{"verified_reads": 99}')
+    replace = Path.replace
+
+    def fail_ledger(path, target):
+        if target == ledger:
+            raise OSError('cannot replace verified-reads.json')
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, 'replace', fail_ledger)
+    with pytest.raises(OSError, match='cannot replace verified-reads.json'):
+        check(tmp_path)
+    assert json.loads(ledger.with_suffix('.new').read_text())['verified_reads'] == 1
+    if stale:
+        assert json.loads(ledger.read_text()) == {'verified_reads': 99}
+    else:
+        assert not ledger.exists()
+
+
 def test_production_reader_reads_the_cli_and_the_state_database(tmp_path, monkeypatch):
     window = fixture(tmp_path)
     fake = FakeT3(tmp_path)
@@ -323,8 +346,8 @@ def text_free(sql):
 
 
 def row_queries(statements):
-    skip = ('PRAGMA query_only', 'BEGIN', 'ROLLBACK', 'SELECT name, type FROM pragma_table_info(',
-            '-- PRAGMA table_info=', 'SELECT type FROM sqlite_master WHERE name = ')
+    skip = ('PRAGMA query_only', 'BEGIN', 'ROLLBACK', 'SELECT name, type, hidden FROM pragma_table_xinfo(',
+            '-- PRAGMA table_xinfo=', 'SELECT type FROM sqlite_master WHERE name = ')
     return [s for s in statements if not s.startswith(skip)]
 
 
@@ -539,6 +562,9 @@ SCHEMA_DRIFT = {
                      ' (thread_id TEXT PRIMARY KEY, item_count TEXT)',
                      "INSERT INTO orchestration_v2_projection_thread_item_counts VALUES ('child', '7')"],
     'added_column': ['ALTER TABLE orchestration_v2_projection_turn_items ADD COLUMN text TEXT'],
+    'generated_extra': ['ALTER TABLE orchestration_v2_projection_turn_items ADD COLUMN extra INTEGER AS (1)'],
+    'generated_replacement': ['ALTER TABLE orchestration_v2_projection_runs DROP COLUMN model_anchor',
+                              'ALTER TABLE orchestration_v2_projection_runs ADD COLUMN model_anchor INTEGER AS (1)'],
     'table_to_view': ['ALTER TABLE orchestration_v2_projection_runs RENAME TO runs_data',
                       'CREATE VIEW orchestration_v2_projection_runs AS SELECT * FROM runs_data'],
 }
@@ -923,10 +949,34 @@ def test_t3_run_windows_must_cover_the_turns_exactly(tmp_path, mutation):
 
 # Behaviour 5: finalize verifies every receipt and counts only verified ones.
 
-def two_windows(tmp_path):
+def test_finalize_counts_copied_receipt_once(tmp_path):
+    path = record(tmp_path, fixture(tmp_path))
+    path.with_name('z-copy.json').write_bytes(path.read_bytes())
+    corrupt = dict(json.loads(path.read_text()), read_count=99)
+    path.with_name('a-invalid.json').write_text(json.dumps(corrupt))
+    ledger = check(tmp_path)
+    assert ledger['verified_reads'] == 1
+    invalid, original, duplicate = ledger['windows']
+    assert invalid['status'] == 'unread' and 'differs' in invalid['reason']
+    assert original['status'] == 'verified' and original['reads'] == 1
+    assert duplicate['status'] == 'unread' and duplicate['reads'] == 0
+    assert 'duplicate' in duplicate['reason']
+    assert json.loads((tmp_path/'visual/verified-reads.json').read_text()) == ledger
+
+
+def test_finalize_counts_distinct_reads_of_same_image(tmp_path):
+    two_windows(tmp_path, same_image=True)
+    ledger = check(tmp_path)
+    assert ledger['verified_reads'] == 2
+    assert [w['reads'] for w in ledger['windows']] == [1, 1]
+
+
+def two_windows(tmp_path, *, same_image=False):
     first = fixture(tmp_path)
-    other = tmp_path/'other.png'; other.write_bytes(PNG + b'2')
-    receipt.policy.admit(tmp_path, [other])
+    other = Path(first['images'][0]['image'])
+    if not same_image:
+        other = tmp_path/'other.png'; other.write_bytes(PNG + b'2')
+        receipt.policy.admit(tmp_path, [other])
     second = receipt.policy.mint_window(tmp_path, 'w02', [other])
     child, state = child_state(second, child='child2', run='s', ready_run='s0', message=MESSAGE + '2')
     def add(value):

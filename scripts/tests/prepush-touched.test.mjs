@@ -309,6 +309,31 @@ test('package source selects its own tests and changed tests run themselves', t 
   for (const path of Object.keys(files).slice(0, 3)) assert.ok(r.log.includes('./' + path), r.log);
   assert.doesNotMatch(r.log, /other.test.ts/);
 });
+test('Python module imports select pytest without a literal source filename', t => {
+  const files = {
+    'packages/demo/src/test_widget.py': 'from widget import fn',
+    'packages/demo/src/test_client.py': 'import widget as w',
+    'packages/demo/src/test_nested.py': 'from .lib.widget import fn',
+    'packages/demo/src/test_other.py': 'from widget_tools import fn',
+    'packages/other/src/test_client.py': 'import widget',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const commands = JSON.parse(r.stdout).suites.map(s => s.command.join(' ')).sort();
+  assert.deepEqual(commands, Object.keys(files).slice(0, 3).map(p => 'python -m pytest ' + p + ' -q').sort());
+});
+
+test('Python test names select their module even without an import', t => {
+  const files = {
+    'packages/demo/tests/test_widget.py': '',
+    'packages/demo/tests/widget_test.py': '',
+    'packages/demo/tests/test_widgets.py': '',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
 test('package Python tests use pytest for both a source reference and a changed test', t => {
   const files = {
     'packages/demo/src/__tests__/test_widget.py': 'source = "widget.py"',
@@ -339,6 +364,27 @@ test('workspace consumers follow exact and wildcard exports, bare barrels and un
   assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(),
     Object.keys(files).filter(p => p.startsWith('packages/client/') && !p.endsWith('other.test.ts')).sort());
 });
+test('a relative path selects the runtime test in a sibling package', t => {
+  const path = 'packages/green-invoice-mcp/src/api.ts';
+  const suite = 'packages/services/src/__tests__/runtime-env.test.ts';
+  const files = { [suite]: readFileSync(suite, 'utf8') };
+  const r = fixture(t, [path], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.command),
+    [['bun', 'test', '--no-env-file', './' + suite]]);
+});
+
+test('relative imports across packages resolve extensions and directory indexes', t => {
+  const files = {
+    'packages/client/alias.test.ts': "import { run } from '../demo/src/api/index.js'",
+    'packages/client/folder.test.ts': "require('../demo/src/api')",
+    'packages/client/local.test.ts': "import './src/api/index.js'",
+  };
+  const r = fixture(t, ['packages/demo/src/api/index.ts'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
 test('real shared state-store import selects its test', t => {
   const path = 'packages/shared/src/lib/state-store.ts';
   const suite = 'packages/shared/src/__tests__/state-store.test.ts';

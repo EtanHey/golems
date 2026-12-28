@@ -168,12 +168,17 @@ function exactTokenPatterns() {
 // Recorded data in a skill (eval results, fixtures, vendored skills) is not a live instruction.
 const dataPath = /\/(?:evals|fixtures)\/|\/skills\/vendor\//;
 
-export function scanRouting(text, filePath, offset = 0, { skill = false } = {}) {
+export function scanRouting(text, filePath, offset = 0, { skill = false, routingRoot = repoRoot } = {}) {
   const normalized = canonicalPath(filePath).replaceAll("\\", "/");
   if (/\/skills\/golem-powers\/agent-routing\//.test(normalized) ||
       /\/standards\/model-roles[^/]*\.json$/.test(normalized)) return [];
-  // A model name in a results table or a ballot fixture routes nothing.
-  if (skill && dataPath.test(normalized)) return [];
+  // Checkout ancestors are not skill data. Standalone scans can also name
+  // a skills tree outside this checkout.
+  if (skill) {
+    const root = routingRoot.replaceAll("\\", "/");
+    const start = normalized.startsWith(root + "/skills/") ? root.length : normalized.lastIndexOf("/skills/");
+    if (start >= 0 && dataPath.test(normalized.slice(start))) return [];
+  }
   const hits = new Map();
   const add = (index, rule) => {
     const line = text.slice(0, index).split("\n").length + offset;
@@ -244,10 +249,11 @@ export function lintCanonDrift(options = {}) {
     }
   }
   const files = new Set((options.routingScan ?? []).map(input => path.resolve(expandHome(input))));
+  const routingRoot = canonicalPath(options.routingRoot ?? repoRoot);
   for (const filePath of files) {
     const text = texts.get(filePath) ?? readFileSync(filePath, "utf8");
     const lines = text.split("\n");
-    for (const hit of scanRouting(text, filePath, 0, { skill: true })) {
+    for (const hit of scanRouting(text, filePath, 0, { skill: true, routingRoot })) {
       const marker = lines[hit.line - 1].trim();
       const digest = `sha256:${sha256(marker)}`;
       const exactOnly = hit.rules && !hit.base;
