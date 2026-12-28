@@ -56,6 +56,16 @@ except ImportError:
 
 # Keep all lists and helpers in the release selected at startup, even if its alias moves.
 SCRIPT_DIR = Path(__file__).resolve().parent
+# Capture identities before reading even the first list. A source edit can compile to identical code.
+SCRIPT_START = Path(__file__).stat()
+INPUT_FILES = ('lib/trim-build-output-names.txt', 'lib/drive-raw-roots.txt', 'lib/ruled-folders.txt',
+               'lib/store-work-copies.txt', 'lib/retired-checkouts.txt', 'lib/kept-models.txt',
+               'drive/raw-metadata.mjs', 'drive/verify-ledger.mjs', 'drive/lint-name.mjs',
+               'stalker/stalker-drive-archive.mjs')
+try:
+    INPUT_START = {name: (SCRIPT_DIR / name).lstat() for name in INPUT_FILES}
+except OSError:
+    INPUT_START = {}
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
@@ -363,21 +373,28 @@ def bind_script():
     loader may have read the script before its release alias moved. Never execute the reread."""
     try:
         path = Path(__file__).resolve(strict=True)
-        if path.parent != SCRIPT_DIR:
+        if path.parent != SCRIPT_DIR or not INPUT_START:
             return None, None
-        info = path.lstat()
-        source = read_regular(None, path, info, info.st_size, stable=True)
+        source = read_regular(None, path, SCRIPT_START, SCRIPT_START.st_size, stable=True)
         running = sys._getframe(1).f_code
         if compile(source, running.co_filename, 'exec', dont_inherit=True) == running:
-            return sha256_bytes(source), unlink_key(info)
+            inputs = {name: sha256_bytes(read_regular(None, SCRIPT_DIR / name, info, info.st_size, stable=True))
+                      for name, info in INPUT_START.items()}
+            return sha256_bytes(source), sha256_bytes(canonical_json(inputs))
     except (OSError, Refused, RuntimeError, SyntaxError, ValueError, AttributeError):
         pass
     return None, None
 
 
+def check_inputs():
+    if any(unlink_key((SCRIPT_DIR / name).lstat()) != unlink_key(info) for name, info in INPUT_START.items()):
+        raise Refused('guarded-remove inputs changed during this run; preview again')
+
+
 def script_sha256():
     if SCRIPT_SHA256 is None:
         raise Refused('cannot verify the running guarded-remove script')
+    check_inputs()
     return SCRIPT_SHA256
 
 
@@ -1162,8 +1179,13 @@ def t3_scratch_checkout(home, relative):
     raise Refused('worktree-scratch: expected a readable linked worktree .git file')
 
 
+def listed_lines(listed):
+    info = INPUT_START[listed.relative_to(SCRIPT_DIR).as_posix()]
+    return read_regular(None, listed, info, info.st_size, stable=True).decode().splitlines()
+
+
 def require_listed_path(kind, relative, listed):
-    if relative not in {line.partition('#')[0].strip() for line in listed.read_text().splitlines()}:
+    if relative not in {line.partition('#')[0].strip() for line in listed_lines(listed)}:
         raise Refused(f'{kind}: path is not on scripts/lib/{listed.name}')
 
 
@@ -4384,8 +4406,11 @@ def drive_answer(command, reasons, where='', keep=()):
 
 def drive_metadata(file_id):
     helper = SCRIPT_DIR / 'drive/raw-metadata.mjs'
-    return drive_answer(['node', str(helper), file_id], {
+    check_inputs()
+    answer = drive_answer(['node', str(helper), file_id], {
         NO_SIGN_IN: 'no usable Drive sign-in on this Mac; pass --drive-host <ssh host> to ask a Mac that has one'})
+    check_inputs()
+    return answer
 
 
 def remote_drive_metadata(host, file_id):
@@ -6255,7 +6280,7 @@ def hub_repo_id(rel):
 def kept_models():
     """The org/name pairs on the tracked keep list, case-folded: a live service uses them."""
     listed = SCRIPT_DIR / 'lib/kept-models.txt'
-    return {line.partition('#')[0].strip().casefold() for line in listed.read_text().splitlines()} - {''}
+    return {line.partition('#')[0].strip().casefold() for line in listed_lines(listed)} - {''}
 
 
 def hub_digest(dir_fd, name, info, algo, hashes):
@@ -7083,6 +7108,7 @@ def row(mode, entry, result, preview_id):
         ruling['authority_checked'] = result.get('authority_checked', 'unverified')
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
+            'script_sha256': SCRIPT_SHA256, 'inputs_sha256': INPUTS_SHA256,
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),
             'bytes': result.get('bytes'), 'verdict': result['verdict'], 'why': result.get('why'),
             **unreleased_fields(entry, result), **ruling}
@@ -7137,9 +7163,10 @@ def preview(raw, entries, home, state, drive_host=None):
             prefix = 'continues an ' if result['verdict'] == 'ELIGIBLE' else ''
             result['why'] += f"; {prefix}unfinished removal from preview {result['retry_of']}"
     manifest_sha = sha256_bytes(raw)
+    check_inputs()
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
               'drive_host': drive_host,
-              'manifest_sha256': manifest_sha, 'script_sha256': running,
+              'manifest_sha256': manifest_sha, 'script_sha256': running, 'inputs_sha256': INPUTS_SHA256,
               'entries': [{'path': r['path'], 'verdict': r['verdict'], 'tree_sha256': r.get('tree_sha256'),
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
@@ -7205,7 +7232,9 @@ def load_preview(state, preview_id, raw, count, drive_host=None):
     if made_by != running:
         raise Refused(f'preview was made by a different guarded-remove (script sha256 {str(made_by)[:12]}, '
                       f'this one {running[:12]}); preview again with this one')
-    if unlink_key(os.stat(__file__)) != SCRIPT_KEY:
+    if record.get('inputs_sha256') != INPUTS_SHA256:
+        raise Refused('guarded-remove inputs changed since preview; preview again')
+    if unlink_key(os.stat(__file__)) != unlink_key(SCRIPT_START):
         raise Refused('guarded-remove changed during apply startup; preview again')
     return planned
 
@@ -7268,6 +7297,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 if result['kind'] in ('released-clone', 'store-work-copy'):
                     started = dict(result, verdict='STARTED', why='starting final checks and removal in place')
                     Receipts.write(log, row('apply', entry, started, preview_id))
+                check_inputs()
                 outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                        hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
                                        drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),
@@ -7340,7 +7370,7 @@ def log_refusal(args, why):
         print('note: the refusal could not be written to the receipt log', file=sys.stderr)
 
 
-SCRIPT_SHA256, SCRIPT_KEY = bind_script()
+SCRIPT_SHA256, INPUTS_SHA256 = bind_script()
 
 
 if __name__ == '__main__':

@@ -7417,7 +7417,9 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         for release, tail in ((first, b''), (second, b'\n# second release\n')):
             release.mkdir()
             (release / 'guarded-remove').write_bytes(SCRIPT.read_bytes() + tail)
-            (release / 'lib').mkdir()
+            for relative in self.release_inputs():
+                (release / relative).parent.mkdir(exist_ok=True)
+                shutil.copyfile(SCRIPT.parent / relative, release / relative)
             (release / 'lib/trim-build-output-names.txt').write_text('dist\n')
             (release / 'lib/kept-models.txt').write_text(f'fixture/{release.name}\n')
         current.symlink_to(first)
@@ -7427,6 +7429,64 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             current.symlink_to(second)
 
         return current / 'guarded-remove', switch
+
+    def release_inputs(self):
+        return [path.relative_to(SCRIPT.parent) for path in (SCRIPT.parent / 'lib').glob('*.txt')] + [
+            Path('drive/raw-metadata.mjs'), Path('drive/verify-ledger.mjs'), Path('drive/lint-name.mjs'),
+            Path('stalker/stalker-drive-archive.mjs')]
+
+    def test_changed_remover_inputs_need_a_new_preview(self):
+        script, _ = self.script_pair()
+        for index, relative in enumerate(self.release_inputs()):
+            with self.subTest(relative=relative):
+                target = self.build_output(f'proj{index}/dist')
+                rows = [self.entry(target)]
+                self.module = load_module(script)
+                preview = self.preview_id(self.run_tool(rows))
+                before = self.receipts()[-1]
+                with (script.parent / relative).open('ab') as out:
+                    out.write(b'\n')
+                self.module = load_module(script)
+                result = self.run_tool(rows, '--apply', '--preview', preview)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('inputs changed', result.stderr)
+                self.assertTrue(target.exists())
+                self.assertEqual(before['script_sha256'], hashlib.sha256(script.read_bytes()).hexdigest())
+                self.assertNotEqual(before['inputs_sha256'], self.receipts()[-1]['inputs_sha256'])
+
+    def test_startup_edits_after_reading_build_names_refuse(self):
+        script, _ = self.script_pair()
+        read = Path.read_text
+        for edited in (script, script.parent / 'lib/trim-build-output-names.txt'):
+            def after_list(path, *args, **kwargs):
+                data = read(path, *args, **kwargs)
+                if path.name == 'trim-build-output-names.txt':
+                    with edited.open('ab') as out:
+                        out.write(b'\n')
+                return data
+
+            with self.subTest(edited=edited), mock.patch.object(Path, 'read_text', after_list):
+                self.module = load_module(script)
+                with mock.patch.object(self.module, 'evaluate', wraps=self.module.evaluate) as evaluate:
+                    result = self.run_tool([self.entry(self.build_output(f'{edited.name}/dist'))])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('cannot verify', result.stderr)
+                evaluate.assert_not_called()
+
+    def test_input_change_during_apply_evaluation_keeps_folder(self):
+        script, _ = self.script_pair()
+        self.module = load_module(script)
+        target = self.build_output()
+        evaluate = self.module.evaluate
+
+        def change(*args, **kwargs):
+            results = evaluate(*args, **kwargs)
+            (script.parent / 'lib/kept-models.txt').write_text('changed\n')
+            return results
+
+        applied = self.apply_with([self.entry(target)], patches=[mock.patch.object(self.module, 'evaluate', change)])
+        self.assertIn('inputs changed', applied.stderr)
+        self.assertTrue(target.exists())
 
     def test_preview_uses_the_script_loaded_before_evaluation(self):
         target = self.build_output()
