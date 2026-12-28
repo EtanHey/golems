@@ -241,7 +241,7 @@ PATHLIKE = re.compile(r"[^\s'\"`()<>;|&,=:{}\[\]]+")
 # characters to a real glob, and so does a JS string (`" */ ".trim()`).
 COMMENT_MARKS = frozenset(("/*", "/**", "/**/", "*/"))
 JS_RUNNERS = re.compile(r"node|nodejs|bun|deno")
-_JS_VALUE_END = frozenset(")]}_$")  # with letters and digits: a `/` after these divides
+_JS_VALUE_END = frozenset(")]}_$'\"`")  # with letters and digits: a `/` after these divides
 
 
 def _js_block_comments(text):

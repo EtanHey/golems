@@ -112,6 +112,18 @@ def test_a_lexed_block_comments_are_allowed(installer, line, codex):
     assert verdict(proc) == "allow", proc.stdout + proc.stderr
 
 
+@HOSTS
+@pytest.mark.parametrize("value", ["'8'", '"8"', "`8`"])
+def test_string_division_before_jsdoc(installer, value, codex):
+    script = installer["repo"] / "src/update-gate-installer.ts"
+    code = f"const half = {value} / 2;\n/** docs */\n"
+    for extra, expected in [("", "allow"), ("const pattern = /unfinished\n", "deny"),
+                            ('const files = globSync("/**");\n', "deny")]:
+        script.write_text(code + extra)
+        proc = bash(installer, "bun src/update-gate-installer.ts bash install.sh", codex=codex)
+        assert verdict(proc) == expected, proc.stdout + proc.stderr
+
+
 # Real reaches stay refused.
 # 1. An unquoted shell glob that reaches the folders.
 SHELL_GLOBS = [
