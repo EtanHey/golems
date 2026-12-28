@@ -916,6 +916,7 @@ STUB
 # $4, if given: all three from the second look on. $5: one at work in the worktree.
 # $6: the ones lsof shows from the second look on. $7: --apply instead of the plan.
 # $8: a PID with a different start time on the next look.
+# $9: after list from the second look. $10: a complete third look.
 plan_with_process_lists() {
   repo="$(make_fixture_repo process-lists)"
   worktree="$(add_branch_worktree "$repo" process-lists-branch)"
@@ -928,6 +929,8 @@ plan_with_process_lists() {
   printf '%s\n%s\n' "${5:-none}" "$worktree" > "$lists/inside"
   echo "${6:-${4:-}}" > "$lists/later-seen"
   echo "${8:-none}" > "$lists/reused"
+  echo "${9:-${4:-}}" > "$lists/later-after"
+  echo "${10:-}" > "$lists/third"
   cat > "$lists/ps" <<'SHIM'
 #!/bin/sh
 cd "${0%/*}" || exit 1
@@ -946,8 +949,13 @@ snapshot() {
 if [ -e looked ]; then
   rm looked
   snapshot "$@" < after
+  echo look >> looks
+  if [ -e retry ] && [ "$(cat third)" ]; then
+    cp third before; cp third after; cp third seen
+  elif [ "$(cat later)" ]; then
+    cp later before; cp later-after after; cp later-seen seen
+  fi
   : > retry
-  if [ -s later ] && [ "$(cat later)" ]; then cp later before; cp later after; cp later-seen seen; fi
 else
   snapshot "$@" < before
 fi
@@ -1004,6 +1012,47 @@ SHIM
   [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 9 of 10"* ]]
 }
 
+@test "cwd retry keeps a worker born during the first look and missed again" {
+  plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" 12 "$(seq 1 11)" --apply
+  [ -d "$worktree" ]
+  [ "$(wc -l < "$lists/looks")" -eq 3 ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
+}
+
+@test "cwd retry settles new workers seen outside on the second look" {
+  plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply
+  [ "$(wc -l < "$lists/looks")" -eq 2 ]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry remembers an unseen arrival even if it is absent from the next before list" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 10)" 12 "$(seq 1 10)" --apply none "$(seq 1 10; echo 12)"
+  [ -d "$worktree" ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
+}
+
+@test "cwd retry keeps the tree at 90 percent steady coverage" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  [ -d "$worktree" ]
+  [ "$(wc -l < "$lists/looks")" -eq 3 ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
+}
+
+@test "cwd retry at 90 percent removes only after the second look sees all steady processes" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
+  [ "$(wc -l < "$lists/looks")" -eq 2 ]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry allows fresh arrivals during each look of an idle tree" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply none "$(seq 1 13)"
+  [ "$(wc -l < "$lists/looks")" -eq 2 ]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [ ! -e "$worktree" ]
+}
+
 @test "cwd retry removes the idle tree after seeing the missing process" {
   plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
   [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
@@ -1034,12 +1083,12 @@ SHIM
 }
 
 @test "M3: a later look does not forget a process that an earlier one saw in the worktree" {
-  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)"
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --prune-plan none "" "$(seq 1 9)"
   [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }
 
 @test "M3: apply keeps a worktree whose process only the first look saw" {
-  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply none "" "$(seq 1 9)"
   [ -d "$worktree" ]
   [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }

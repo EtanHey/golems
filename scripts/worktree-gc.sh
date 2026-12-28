@@ -158,8 +158,17 @@ read_worktree_status() {
 
 # One look with lsof between two process lists. Adds to live_cwds, so that a later
 # look never forgets a process an earlier one saw, and fills live_reason.
-# Returns 1 when lsof really saw too little, 2 when another look may settle it:
-# processes came and went, or it missed at most a tenth of those that stayed.
+# Every process listed AFTER a look and not seen in it is remembered with its start
+# time, whether it was there before the look or not, when that look asks for another one.
+# A remembered process is settled only when a later look sees it (same start time)
+# with its folder, or when it is gone.
+# A look passes only when nothing remembered is open AND it saw every process that
+# was there both before and after it. This now holds for the FIRST look too: one
+# missed steady process asks for another look instead of passing on 90 percent.
+# Processes born during the passing look itself are judged by today's 90 percent
+# rule; that small remainder cannot be closed with these tools.
+# After the third look anything open means undetermined and the tree stays, with
+# the count in the reason. Return 2 to retry and 1 for a failed or blind probe.
 look_at_live_cwds() {
   local out
   local rc=0
@@ -167,7 +176,7 @@ look_at_live_cwds() {
   local ps_after
   local seen_pids=" "
   local pid started
-  local -a before_start=()
+  local -a before_start=() missed_start=()
   local still_missing=0
   local before_count=0
   local lsof_count=0
@@ -207,38 +216,41 @@ look_at_live_cwds() {
     before_count=$((before_count + 1))
     before_start[pid]="$started"
   done <<< "$ps_before"
+  # Rebuild the list on each look so processes that exited drop out.
+  while read -r pid started; do
+    if [[ -n "$pid" ]]; then missed_start[pid]="$started"; fi
+  done <<< "$missed_rows"
+  missed_rows=""
   while read -r pid started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     after_count=$((after_count + 1))
-    # A missing PID absent afterwards has exited. If still listed, only a
-    # matching start time on both sides of this look can settle its identity.
     if [[ -n "${missed_start[pid]+set}" ]]; then
-      [[ -n "$started" && "${missed_start[pid]}" == "$started" && "${before_start[pid]:-}" == "$started" ]] || return 1
-      if [[ "$seen_pids" != *" $pid "* ]]; then still_missing=1; fi
-      unset 'missed_start[pid]'
+      [[ -n "$started" && "${missed_start[pid]}" == "$started" ]] || return 1
+      if [[ "$seen_pids" == *" $pid "* ]]; then
+        [[ "${before_start[pid]:-}" == "$started" ]] || return 1
+      else
+        still_missing=$((still_missing + 1))
+      fi
     fi
     if [[ -n "${before_start[pid]+set}" ]]; then
       [[ "${before_start[pid]}" == "$started" ]] || return 1
       steady_count=$((steady_count + 1))
-      if [[ "$seen_pids" == *" $pid "* ]]; then
-        steady_seen=$((steady_seen + 1))
-      else
-        missed_start[pid]="$started"
-      fi
+      if [[ "$seen_pids" == *" $pid "* ]]; then steady_seen=$((steady_seen + 1)); fi
     fi
-    if [[ "$seen_pids" == *" $pid "* ]]; then after_seen=$((after_seen + 1)); fi
+    if [[ "$seen_pids" == *" $pid "* ]]; then
+      after_seen=$((after_seen + 1))
+    else
+      missed_rows+="$pid $started"$'\n'
+    fi
   done <<< "$ps_after"
   if [[ -z "$look_cwds" ]]; then
     live_reason="lsof listed no process cwd; refusing to treat that as idle"
     return 1
   fi
   # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
-  live_reason="lsof saw $lsof_count of $before_count processes, $steady_seen of the $steady_count that stayed, $after_seen of the $after_count there afterwards (partial view); refusing to treat that as idle"
+  live_reason="lsof saw $lsof_count of $before_count processes, $steady_seen of the $steady_count that stayed, $after_seen of the $after_count there afterwards ($((after_count - after_seen)) unresolved); refusing to treat that as idle"
   if (( steady_count == 0 || steady_seen * 10 < steady_count * 9 )); then return 1; fi
   if (( still_missing )); then return 2; fi
-  if (( lsof_count * 10 >= before_count * 9 )); then return 0; fi
-  # Processes ended meanwhile: go on only if every one that stayed was seen, and
-  # nearly all of those there now. An unseen new one could be at work in the tree.
   if (( steady_seen < steady_count )); then return 2; fi
   if (( after_seen * 10 < after_count * 9 )); then return 2; fi
 }
@@ -249,7 +261,7 @@ look_at_live_cwds() {
 refresh_live_cwds() {
   local look
   local rc
-  local -a missed_start=()
+  local missed_rows=""
 
   if [[ "$apply" -eq 0 && "${live_snapshot_loaded:-0}" -eq 1 ]]; then
     return "${live_snapshot_rc:-1}"
