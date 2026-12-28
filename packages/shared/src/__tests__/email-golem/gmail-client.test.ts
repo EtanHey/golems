@@ -225,13 +225,15 @@ describe("Gmail Client", () => {
       const file = Bun.resolveSync("@golems/shared/email/gmail-client", import.meta.dir);
       const program = ts.createProgram([file], { noResolve: true, noLib: true, types: [] });
       const checker = program.getTypeChecker();
-      const module = checker.getSymbolAtLocation(program.getSourceFile(file)!)!;
-      const contract = checker.getExportsOfModule(module).find((s) => s.name === "GmailEmail")!;
+      const source = program.getSourceFile(file);
+      const module = source && checker.getSymbolAtLocation(source);
+      const contract = module && checker.getExportsOfModule(module).find((s) => s.name === "GmailEmail");
+      if (!contract) throw new Error("GmailEmail is not exported by the Gmail client");
       const type = checker.getDeclaredTypeOfSymbol(contract);
       for (const field of Object.keys(email)) {
         const property = type.getProperty(field);
-        expect(property, field).toBeDefined();
-        expect(property!.flags & ts.SymbolFlags.Optional, field).toBe(0);
+        if (!property) throw new Error(`GmailEmail has no field ${field}`);
+        expect(property.flags & ts.SymbolFlags.Optional, field).toBe(0);
       }
     });
   });
