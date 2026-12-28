@@ -51,7 +51,7 @@ Read the seat's actual `info.model_context_window` from its session. Handoff tim
 3. **Evaluation:** task importance alone does not establish the value of more reasoning.
 4. **Reading-only tasks:** route per SKILL.md § Gathering; a Codex builder or
    reviewer still reads what its own task needs. The mechanical candidate cannot bypass its gate.
-5. **Coordination:** a repo's lead uses `claude.judgment`. A Codex seat leads only a bounded mission orc
+5. **Coordination:** for the model of a repo's lead, see SKILL.md § Lead Topology. A Codex seat leads only a bounded mission orc
    names (SKILL.md § Codex seats, owner ruling 28 Dec 2026).
 
 Every brief names the role, phase effort, and one-line reason, then passes that effort

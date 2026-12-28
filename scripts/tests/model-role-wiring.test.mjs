@@ -611,7 +611,7 @@ test('agent-routing has a first-class T3-native child lifecycle and keeps cmux a
     '`t3_thread_launch`', '`create_threads`', '`link_pull_request`', '`watch_pull_request`', 'parent-owned',
     'Lead Topology #5',
   ]) assert.ok(ref.includes(rule), rule);
-  assert.doesNotMatch(ref, /at most (4|four) Codex|about 2 h or 40 turns|100 turns/, 'point to Lead Topology, do not restate it');
+  assert.doesNotMatch(ref, /at most (4|four) Codex|No Codex session lives past one PR|about 2 h or 40 turns|100 turns/, 'point to Lead Topology, do not restate it');
 
   // Review r1 MAJOR: task completion (status/workState/summary) is separate from later child-thread runs.
   assert.doesNotMatch(ref, /`hasPendingChildRuns` means the child is not finished/);
@@ -874,7 +874,28 @@ test('Codex-led seats carry the 28 Dec 2026 ruling and no lifted rule stays besi
     'never fast; xhigh only on orc\'s word; nobody waits inside a turn', 'Sun 3 Jan 2027',
   ]) assert.ok(seats.includes(rule), rule);
   const all = [skill, ...['model-and-effort', 't3-native', 'delegation-operations'].map(name => read(`${dir}/references/${name}.md`))].join('\n');
-  assert.doesNotMatch(all, /No Codex lead seats|Codex has no lead seats|Codex never holds a lead seat|Codex threads are workers only|at most 4 Codex workers|never a Codex child|\| not Codex \|/);
+  assert.doesNotMatch(all, /No Codex lead seats|Codex has no lead seats|Codex never holds a lead seat|Codex threads are workers only|at most 4 Codex workers|No Codex session lives past one PR|never a Codex child|\| not Codex \|/);
+});
+
+// One test per rule, so that each can be seen red by itself.
+for (const [name, file, start, has, not] of [
+  ['the repo\'s Claude lead starts the reviewer', 'SKILL.md', '- The LEAD routes the reviewer;',
+    ["The repo's Claude lead starts the reviewer.", 'A Codex seat that leads a mission hands the finished report to that lead.']],
+  ['a T3 review round is started by the repo\'s Claude lead', 'references/t3-native.md', '- After the implementer\'s report,',
+    ["the repo's Claude lead starts each [reviewer]", 'A Codex seat that leads a mission hands the finished report to that lead.']],
+  ['decision rule 4 excepts only the named mission\'s coordination', 'SKILL.md', '4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`',
+    ['the one exception is the coordination of a mission orc named', 'Judgment decisions (deletions, test edits, design) stay with `claude.judgment`']],
+  ['Gathering holds the Codex-led seat reader exception', 'SKILL.md', '- **Under a Codex-led seat',
+    ['Terra or Luna children read']],
+  ['rule C keeps script-only jobs off Codex', 'SKILL.md', '- **C.** ',
+    ['§ Gathering', 'only runs scripts, above all one that changes state, does not go to Codex', 'tabulating the failures goes to Terra at low effort']],
+  ['the codex.implement row lets a seat lead and keeps script-only jobs out', 'SKILL.md', '| **`codex.implement`** |',
+    ['leads a bounded mission orc names (§ Codex seats)', 'a job that only runs scripts (§ Codex seats C)'], /orchestrat|gather/i],
+]) test(`Codex-led seats: ${name}`, () => {
+  const line = read(`skills/golem-powers/agent-routing/${file}`).split('\n').find(l => l.startsWith(start));
+  assert.ok(line, `${file}: ${start}`);
+  for (const part of has) assert.ok(line.includes(part), part);
+  if (not) assert.doesNotMatch(line.split('|').at(-2), not, 'the "Never does" cell');
 });
 
 test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {

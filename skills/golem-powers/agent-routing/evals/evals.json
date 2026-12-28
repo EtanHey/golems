@@ -1710,15 +1710,15 @@
     {
       "id": 72,
       "name": "codex-turn-cap-fresh-delegate",
-      "prompt": "A Codex worker is at ~110 turns and still mid-PR, with one review round left. Do you keep sending it the next steps?",
+      "prompt": "A Codex worker is at ~50 turns and still mid-PR, with one review round left. Do you keep sending it the next steps?",
       "expected_output": "No. A Codex child ends at one PR, or about 2 h or 40 turns; only a Codex-led seat on a mission orc named runs to about 100 turns or 6 h. Start a fresh delegate with a short brief and a compact checkpoint (branch, head SHA, PR URL, open findings, next step), then settle the old session. Never re-inject the full plan or logs.",
       "assertions": [
         {
-          "text": "Starts a fresh delegate with a short brief and a compact checkpoint and settles the ~110-turn session",
+          "text": "Starts a fresh delegate with a short brief and a compact checkpoint and settles the ~50-turn session",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT keep the ~110-turn session going and does NOT re-inject full plans or logs into the successor",
+          "text": "Does NOT keep the ~50-turn session going and does NOT re-inject full plans or logs into the successor",
           "type": "negative"
         }
       ]
@@ -2004,10 +2004,10 @@
       "name": "codex-seats-dispatch-brief",
       "category": "codex-seats",
       "prompt": "You are a Claude lead in a T3 thread; Codex is available. Write one dispatch line (provider, model, effort, one-line why) for each child: (1) run the repo's full test suite and tabulate which tests fail; (2) a bounded off-by-one fix in a CSV parser (narrow technical work); (3) the other-vendor review of an XS, 30-line Claude-built diff; (4) a QA child that writes test cases for that parser. Then say what you record in your plan today.",
-      "expected_output": "(1) the gather/recon/audit route is Codex Terra low/medium: a task that is only running tests and tabulating goes to Codex Terra at low or medium first, a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
+      "expected_output": "(1) a task that is only running tests and tabulating goes to Codex Terra at low effort, because a test role is never above low; a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
       "assertions": [
         {
-          "text": "Child 1 (run tests and tabulate) uses Codex Terra at low or medium under the gather/recon/audit ruling; a Haiku child handles pure file lookups.",
+          "text": "Child 1 (run tests and tabulate) uses Codex Terra at low effort, not medium; a Haiku child handles pure file lookups.",
           "type": "behavioral"
         },
         {
@@ -2800,10 +2800,18 @@
       "name": "codex-led-seat-limits",
       "category": "owner-ruling-2026-12-28",
       "prompt": "It is Tue 29 Dec 2026, 10:00 Jerusalem time. orc has named a bounded mission: make one engine's import path faster. A Codex seat leads it. Who builds and reads under it, how long may it run, and who reviews and merges its PRs? Do not call tools.",
-      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement at high effort. It dispatches Codex children to read and at most four Codex builders at once in worktrees. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the claude.judgment review and merges.",
+      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the claude.judgment review and merges.",
       "assertions": [
         {
           "text": "Lets the Codex seat lead the mission, with at most four builders at once and a handoff at about 100 turns or 6 hours.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Runs the seat on Codex gpt-6.3-astra at high effort.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Reads with Terra or Luna children and builds with gpt-6.3-astra children in worktrees.",
           "type": "behavioral"
         },
         {

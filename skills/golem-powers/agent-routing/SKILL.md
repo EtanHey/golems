@@ -67,21 +67,14 @@ A non-core PR is docs, tests or small tools. Every core-path PR (daemon, engine,
 
 Use Codex Terra at low or medium for gathers, recons and audits; use a Haiku child for pure file lookups (2026-11-27 21:09 ruling). Keep gatherers read-only: no implementation, review or decisions. A deletion/test-edit decision still follows decision rule 2. Pin the explicitly ruled model; do not substitute an old gather role's model.
 
-**The one exception: the weekly weave's readers** use the role `claude.weave.reader`, not Codex Terra (owner ruling, 23 Dec 2026). That role lands in `standards/model-roles.json` with PR #1715; until then, it is not resolvable on a checkout without that PR.
+Two exceptions:
+
+- **The weekly weave's readers** use the role `claude.weave.reader`, not Codex Terra (owner ruling, 23 Dec 2026). That role lands in `standards/model-roles.json` with PR #1715; until then, it is not resolvable on a checkout without that PR.
+- **Under a Codex-led seat** (§ Codex seats), Terra or Luna children read (owner ruling, 28 Dec 2026).
 
 The `gemini.gather.text` and `gemini.gather.visual` roles in `standards/model-roles.json` are not gather routes: their `use_only` limits them to the first three Antigravity uses (§ Antigravity (Neon/Gemini)), and none of the six is gathering. A dedicated role for this gather ruling is still a follow-up; until then, this dated ruling owns gather selection.
 
-**Historical gathering guidance below is superseded for gather selection by the 2026-11-27 21:09 ruling.** Retain its quotes and measured evidence as provenance, not current dispatch instructions.
-
-**Antigravity is an underused pool (2026-11-08, Etan, via orc; corrected ruling).**
-
-> "we gotta be using agy much more, … y'all arent doing what I asked for."
->
-> "ummm I never said all these need to go there??"
->
-> "claude usage through agy is now natively supported in t3 code, so we can use this too. we now have 2 percent of it left for the next 15 hours so we should deplete it but also from now on we can utilize it (and maybe bench it against normal claude? to see if its on par with normal claude code same models?)"
-
-Superseded by § Antigravity (Neon/Gemini) (owner ruling 2026-12-01): Antigravity now has six uses only, and gathering is not one of them. The quotes above are dated history.
+**History:** the 2026-11-08 ruling to use Antigravity much more is superseded by § Antigravity (Neon/Gemini) (owner ruling 2026-12-01): it now has six uses only, and gathering is not one of them.
 
 ### Execution capability
 
@@ -179,7 +172,7 @@ When Daybreak Blue returns, evaluate its first security PRs: if they show more r
 
 - The implementer goes first. The reviewer is spawned or briefed only after the implementer reports done: its DONE marker or report line, or for a cloud implementer, PR head stable ≥10 min with checks finished.
 - A reviewer never reads a half-finished diff. The implementer may push and open the PR as a **draft** at any point, so the work is visible and linked. They iterate until both are happy; then the implementer marks the draft ready (`gh pr ready <N>`) and runs the rest of `/pr-loop`. Merge follows the lane's merge authority after the PR loop is happy.
-- The LEAD routes the reviewer; a worker never starts its own. No reviewer pane means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
+- The LEAD routes the reviewer; a worker never starts its own. The repo's Claude lead starts the reviewer. A Codex seat that leads a mission hands the finished report to that lead. No reviewer pane means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
 
 This inner-loop pair review happens while the PR is a draft, before it is marked ready. `/pr-loop` bot and PR reviewers are separate and start at the ready flip. Pane mechanics live in `/collab-monitor` section "Completion -> Reviewer Handoff".
 
@@ -247,7 +240,7 @@ The rules for every Codex child (orc, 2026-11-13; A and C changed since):
 
 - **A.** Codex children are short. One task, one fresh child, done. Only a Codex-led seat (above) runs longer. No Codex thread is resumed for a new task: start a fresh child with a short brief file instead (a resumed thread re-reads everything it ever saw on every call). A child past the short limit above, a same-PR fix round included, writes a five-line handoff and stops; a fresh child continues.
 - **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (B as written by orc, 2026-11-13.)
-- **C.** Reading goes to Codex: gathers, recons and audits use Terra at low or medium; pure file lookups use a Haiku child (§ Gathering, 2026-11-27, which lifted the 2026-11-13 ban).
+- **C.** Gathers, recons and audits follow § Gathering (2026-11-27; it lifted the 2026-11-13 ban on reading). Running tests and tabulating the failures goes to Terra at low effort (D). Any other job that only runs scripts, above all one that changes state, does not go to Codex; a child's own assigned checks are part of its task.
 - **D.** Effort: Astra at medium is the default builder; Astra at high needs one line of why in the brief, except a Codex-led seat, which runs at high; xhigh needs orc's word in the inbox first; test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs.
 - **E.** Review stays on Codex untouched: it was 7% and it is what the subscription is for.
 - **F.** Keep the one-line daily count in your plan (turns dispatched to Codex, by purpose).
@@ -289,7 +282,7 @@ Read every reference triggered by the mission before dispatch. The live referenc
 
 | Tool | Role | Does | Never does |
 |---|---|---|---|
-| **`codex.implement`** | Implement / review | Narrow technical implementation (Astra at medium by default, § Codex seats D) and cross-vendor review per SSOT (2026-10-29); leads a bounded mission orc names (§ Codex seats). Reading goes to Terra (§ Gathering) | Holding a repo's lead seat; from a Codex-led seat: starting a reviewer, merging, installing, releasing or changing a guard |
+| **`codex.implement`** | Implement / review | Narrow technical implementation (Astra at medium by default, § Codex seats D) and cross-vendor review per SSOT (2026-10-29); leads a bounded mission orc names (§ Codex seats). Reading: § Gathering | Holding a repo's lead seat; a job that only runs scripts (§ Codex seats C); from a Codex-led seat: starting a reviewer, merging, installing, releasing or changing a guard |
 | **`codex.security`** | Implement (security) | Security implementation per SSOT | Gathering, orchestration, reviewing its own work |
 | **`gemini.judgment`, `gemini.gather.text`, `gemini.gather.visual`** (Gemini 4 Neon and every other Gemini on `antigravity`, plain or Orchestrator) | The six Antigravity uses only (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026) | orc's shadow seats; narration script writing (audio-dashboard, narrationlayer); design help on the tokenlayer dashboard's UI, at most two children; Neon only: the read-only design review for the public websites sprint, beside the routed code reviewer, a hold-only third voice on a PR that matters, and a throwaway proof of a speed-up that is never pushed or merged; every brief carries the hard rules (§ Antigravity (Neon/Gemini)) | Code review or the required other-vendor review, build (use 6's throwaway proof is the one exception), a council seat, a lead seat, gather, recon, verifying, deciding; anything outside the six uses |
 | **`claude.judgment`** | Orchestrate / judgment | Coordinates, talks to users, decides, synthesizes, monitors, queries BrainLayer; reviews Codex-built work, decides deletions and test edits, and judges UX/UI taste per SSOT | Bulk reads/SQL; building (`claude.build` or Codex) |
@@ -297,10 +290,10 @@ Read every reference triggered by the mission before dispatch. The live referenc
 
 Decision rules:
 
-1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child. This supersedes the older Antigravity-first rule and gather fallbacks. Decision-grade deletion/test-edit work stays under rule 2.
+1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child; its two exceptions are listed there. This supersedes the older Antigravity-first rule and gather fallbacks. Decision-grade deletion/test-edit work stays under rule 2.
 2. Anything that decides a code deletion or a test edit (callers=0, dispatch sites, tool→test maps, "safe to delete") -> `claude.judgment` (never Neon or another Gemini, owner ruling 2026-12-01; the 2026-11-24 Neon bench in § Evidence: deletion reachability is history and routes nothing). A gatherer's grep may feed it; the gatherer never concludes it.
 3. Code or file changes follow the Routing rules (SSOT) table: UX/UI -> `claude.build`; security -> `codex.security`; holistic/product work (skill and doc text, product behaviour, multi-file features) -> `claude.build` (Sonnet/Haiku only as sub-agents for trivial wording edits); narrow technical work (bounded fix, parser/guard/CI script, mechanical refactor, dependency bump) -> Codex Astra at medium by default (§ Codex seats D); ratchets and TLC/TLA+ specs -> `claude.build` designs and builds (the table's ratchet row owns the tiny exception); the reviewer is always the other vendor (2026-10-29). No Neon or other Gemini model builds or is the code reviewer (§ Antigravity (Neon/Gemini), owner ruling 2026-12-01); Neon's public websites design review (use 4) and its hold (use 5) are extra, and its throwaway proof of a speed-up (use 6) is never the build: the real build follows this rule.
-4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; pane mechanics and bounded verifiers follow the cheap sub-agent rule below.
+4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; the one exception is the coordination of a mission orc named, which its Codex-led seat does (§ Codex seats). Judgment decisions (deletions, test edits, design) stay with `claude.judgment`. Pane mechanics and bounded verifiers follow the cheap sub-agent rule below.
 5. Mixed gather + implement work -> select the gatherer from § Gathering and the implementer from the standing work table. The gatherer returns read-only findings, the lead records them under `docs.local/`, and the implementer builds from that handoff. A deletion or test edit gets its judgment-tier decision (rule 2) before implementation.
 6. Independent parallel units -> § Fan-out engine chooses the engine.
 7. For video extraction/processing that runs commands, select the execution profile under § Execution capability first. Video QA, debrief or review -> `/qa-video` (2026-11-12, Etan, via orc): the requesting seat dispatches ONE `claude.judgment` judge as a delegate child (never a top-level thread) on the machine that holds the recording; the judge runs the extraction scripts, sends the frame windows to `visual-batch.py` (its Codex or Claude image helpers), else TOOLING FAILURE, judges their text over time and spot-checks ≤2 frames per reported finding; missing measurements become a script row, never eyeballing. No Antigravity or Gemini frame reader (owner ruling 2026-12-01). Standalone frame OCR or bulk screenshot reads outside that pipeline -> `visual-batch.py` or the § Gathering route, never a `gemini.gather.visual` gatherer.
