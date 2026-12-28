@@ -1013,6 +1013,35 @@ class CodexReceipt(Base):
             with self.subTest(command=command):
                 self.assertAllowed(self.codex(command))
 
+    def test_retry_with_reordered_flags(self):
+        self.fx.receipt()
+        pin = f'--match-head-commit {HEAD}'
+        repo = self.fx.state['cwd_repo']
+        for first, retry in (
+                (self.MERGE, f'gh pr merge 5 {pin} --merge'),
+                (f'gh pr merge -R {repo} 5 --subject "two words" -m {pin}',
+                 f'gh -R {repo} pr merge {pin} -m 5 --subject "two words"')):
+            with self.subTest(retry=retry):
+                self.assertAllowed(self.codex(f'{first} || {retry}'))
+
+    def test_retry_with_different_options_is_a_separate_merge(self):
+        self.fx.receipt()
+        pin = f'--match-head-commit {HEAD}'
+        for retry in (f'{pin} --squash', f'{pin} --merge --subject new', f'{pin} --merge --admin=false',
+                      f'{pin} --merge --merge'):
+            with self.subTest(retry=retry):
+                self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 5 {retry}'), 'more than one PR')
+        first = f'{self.MERGE} --subject title --body text'
+        self.assertDenied(self.codex(f'{first} || {self.MERGE} --body title --subject text'), 'more than one PR')
+        self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 5 --match-head-commit {OTHER} --merge'),
+                          'moved from')
+        repo = self.fx.state['cwd_repo']
+        self.fx.state['prs'][f'{repo}#8'] = self.fx.state['prs'][f'{repo}#5']
+        self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 8 {pin} --merge'), 'more than one PR')
+        self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 5 {pin} --merge -R {repo}'), 'more than one PR')
+        self.assertDenied(self.codex(f'{self.MERGE}; gh pr edit 5 --base main; gh pr merge 5 {pin} --merge'),
+                          'changes a PR')
+
     def test_a_running_or_killed_preflight(self):
         self.fx.receipt(verdict='RUNNING')
         self.refused('a preflight is still running or was killed: run it again')
