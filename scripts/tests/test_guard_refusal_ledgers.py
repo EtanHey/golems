@@ -525,6 +525,24 @@ def test_parser_lease_and_archived_delete_refusals_get_their_own_rule(guard, com
     assert [json.loads(line)["rule"] for line in wait_lines(ledger, 1)] == [rule]
 
 
+def test_basename_override_creates_ledger(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    monkeypatch.setenv("GIT_GUARDIAN_LEDGER", "counts.jsonl")
+    load_ledger_module().record("git-guardian", "gg.deadline", None, "")
+    assert [json.loads(line)["rule"] for line in lines(tmp_path / "counts.jsonl")] == ["gg.deadline"]
+
+
+def test_basename_override_appends_to_existing_ledger(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    monkeypatch.setenv("HUMAN_CONFIRM_GATE_LEDGER", "counts.jsonl")
+    target = tmp_path / "counts.jsonl"
+    target.write_text('{"rule":"hc.force"}\n')
+    load_ledger_module().record("human-confirm-gate", "hc.lease", None, "")
+    assert [json.loads(line)["rule"] for line in lines(target)] == ["hc.force", "hc.lease"]
+
+
 def test_fixed_values_only(home, monkeypatch):
     ledger = load_ledger_module()
     target = home / "ledger.jsonl"
