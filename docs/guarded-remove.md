@@ -452,7 +452,7 @@ and no other kind changes.
   cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
   apply before anything goes. Apply then unlinks each
   cleared file only while its stat still matches what its own scan read, ctime included, as in
-  [the pnpm store](#the-pnpm-store-v11-only). Hard links share a scan only when the same package proof applies.
+  [the pnpm store](#the-pnpm-store-v11-only). Hard links share a scan only when their path after the last `node_modules/` is the same.
   Both names stay bound, so apply counts the names it unlinks. A link into a package manager's store
   outside the tree stays allowed and keeps the store's copy.
 - **Untracked.** A build folder may hold no tracked file at all ([above](#node_modules-and-next-must-be-regenerable)).

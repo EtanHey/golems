@@ -3144,6 +3144,7 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_scratch_preview_refuses_unreadable_child(self):
         self.scratch_worktree()
+        self.module.published_files()  # Read once, before the patch breaks every read.
         patch = mock.patch.object(self.module, 'read_regular', side_effect=PermissionError)
         code, output, _ = self.scratch_preview(self.scratch, patches=[patch])
         self.assertEqual(code, 1, output)
@@ -4471,8 +4472,11 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             with self.subTest(rel):
                 self.put_tree(self.repo, {rel: data})
                 self.put_tree(self.saved, {rel: data})
-                self.assert_refused(entry, 'notes' if rel.startswith('notes/') else rel)
+                why = {'notes/work': 'notes', 'video.mov': 'media bytes absent from HEAD (video.mov)'}
+                self.assert_refused(entry, why.get(rel, rel))
                 (self.repo / rel).unlink()
+                if rel == 'notes/work':
+                    (self.repo / 'notes').rmdir()  # The empty ignored folder would refuse the next case.
 
     def test_clone_saved_git_state(self):
         entry = self.saved_clone()
