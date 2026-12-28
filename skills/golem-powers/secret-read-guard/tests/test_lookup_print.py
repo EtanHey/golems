@@ -34,6 +34,26 @@ def check(tmp_path):
     return request
 
 
+@pytest.mark.parametrize("lookup", ["command -v", "command -V", "type", "which", "whence"])
+@pytest.mark.parametrize("names", ["bun {tool}", "{tool} bun", "{tool}", "bun node head", ""])
+def test_lookup_names_are_not_scripts(check, tmp_path, lookup, names):
+    tool = tmp_path / "repo/tool"
+    # A binary name after an interpreter must never be opened as its script.
+    tool.write_bytes(b"binary\x00data/*")
+    proc = check(f"{lookup} {names.format(tool=tool)}".rstrip())
+    assert verdict(proc) == "allow", why(proc)
+
+
+@pytest.mark.parametrize("command", [
+    "command cat .env", "command -p cat .env", "command -v bun < .env",
+    "command -V node; command cat .env",
+])
+def test_lookup_keeps_execution_and_redirect_checks(check, command):
+    proc = check(command)
+    assert verdict(proc) == "deny"
+    assert "could not check" not in why(proc)
+
+
 @pytest.mark.parametrize("command", [
     'F=$(ls docs/*.md | head -1); sed -n 1,20p "$F"',
     'F=$(find skills -name SKILL.md | head -1); cat $F',

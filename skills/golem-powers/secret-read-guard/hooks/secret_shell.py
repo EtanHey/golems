@@ -661,6 +661,11 @@ def _unwrap(words, start, marks=None):
             continue
         if name not in WRAPPERS:
             return i, dynamic
+        # A plain command -v/-V lists names. Unwrapping it can make the
+        # second name look like a script to run with the first.
+        if (i == 0 and words[i] == "command" and len(words) > 1 and words[1] in ("-v", "-V")
+                and all(isinstance(w, str) and re.fullmatch(r"[\w./+-]+", w) for w in words[2:])):
+            return i, dynamic
         dynamic = dynamic or name in RUNTIME_ARGS
         values = WRAPPERS[name]
         last = i
