@@ -1000,6 +1000,20 @@ class UiSkillsGateTests(unittest.TestCase):
                 self.assertNotIn('Data-change-only: confirmed', out)
                 self.assertEqual(self.comment_reads, 0)
 
+    def test_design_and_layout_require_design_notes(self):
+        for path in ('site/layout.json', 'site/design.json'):
+            with self.subTest(path=path):
+                body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
+                        f'## Data change only\nThe generated list in {path} changes its labels today.' + self.proof())
+                comment = dict(body='Data-change-only: confirmed head=' + 'a' * 40 + ' reviewer=claude/check',
+                               author_association='COLLABORATOR', created_at='2026-01-01T00:00:00Z')
+                rows = [dict(filename=path, status='modified', additions=0, deletions=0)]
+                sources = {path: {'a' * 40: '[1]', 'b' * 40: '[]'}}
+                rc, out = self.gate(body, [path], sources=sources, rows=rows, comments=[comment])
+                self.assertEqual(rc, 1, out)
+                self.assertIn('UI skills missing', out)
+                self.assertEqual(self.comment_reads, 0)
+
     def test_data_change_keeps_pictures_and_confirmation(self):
         path, pkg = 'app/lib/catalog.json', 'site/package.json'
         body = ('Loop-record: implementer=codex/build/medium reviewer=claude/check rounds=1/0 defects=0 role=worker\n'
