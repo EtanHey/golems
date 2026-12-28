@@ -39,9 +39,11 @@ def bun_step(tmp_path):
     data = json.loads((ROOT / manifest).read_text())
     assert data["ownHome"] is True and data["timeoutSeconds"] == 900
     data["units"] = sorted(data["units"], key=lambda u: -u["seconds"])[:2]
-    for path in (runner, manifest, HOOKS, REST):
+    helper = "scripts/tests/lib/node-home.mjs"
+    for path in (runner, helper, manifest, HOOKS, REST):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / runner, tmp_path / runner)
+    for path in (runner, helper):
+        shutil.copyfile(ROOT / path, tmp_path / path)
     for path in (HOOKS, REST):
         (tmp_path / path).touch()
     (tmp_path / manifest).write_text(json.dumps(data))

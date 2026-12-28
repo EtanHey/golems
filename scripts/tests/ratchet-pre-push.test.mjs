@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { test, expect, setDefaultTimeout } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, readdirSync, statSync, utimesSync, chmodSync, openSync, closeSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -80,7 +81,7 @@ if(name==='git') {
       writeFileSync(log, '');
       const result = spawnSync('bash', ['.githooks/pre-push'], { cwd: dir, input, encoding: 'utf8',
         // Model a fresh push; the fake coordinator supplies the fixture's lease.
-        env: { GOLEMS_HEAVY_SUITE_HELD: '', HOME: dir, PATH: join(dir, 'bin') + ':' + process.env.PATH,
+        env: { GOLEMS_HEAVY_SUITE_HELD: '', HOME: dir, PATH: join(dir, 'bin') + ':' + nodePath,
           CALL_LOG: log, ROW_CALLS: join(dir, 'row-calls'), ROW_PASS_CALLS: join(dir, 'pass-calls'), ROWS_FILE: join(dir, 'scripts/ratchet/rows.json'), SCRIPTS_ROOT: join(dir, 'scripts'), ...extra } });
       return { ...result, output: result.stdout + result.stderr, calls: readFileSync(log, 'utf8') };
     };
@@ -210,7 +211,7 @@ function batchRetry(missing) {
     }).stdout.trim();
     const result = spawnSync('node', ['scripts/ratchet/pre-push.mjs', '--ci'], {
       cwd: dir, encoding: 'utf8', env: {
-        HOME: dir, PATH: join(dir, 'bin') + ':' + process.env.PATH, PYTHON_BIN: 'python3', PYTHONUSERBASE: userBase,
+        HOME: dir, PATH: join(dir, 'bin') + ':' + nodePath, PYTHON_BIN: 'python3', PYTHONUSERBASE: userBase,
         CALL_LOG: join(dir, 'calls'), ROWS_FILE: file, GOLEMS_PREPUSH_UPDATES: `HEAD ${head} refs/tags/test ${old}`,
       },
     });
@@ -333,7 +334,7 @@ function repo(check) {
   mkdirSync(resolve('docs.local/n4-tests'), { recursive: true });
   const dir = mkdtempSync(resolve('docs.local/n4-tests/real-'));
   const work = join(dir, 'work');
-  const env = { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+  const env = { PATH: join(dir, 'bin') + ':' + nodePath, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
     GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
     CALL_LOG: join(dir, 'calls') };
   const git = (...args) => {
@@ -513,7 +514,7 @@ test('a slow log writer still puts the reason before the last line, on the termi
   // hook's grace for its writers.
   mkdirSync(join(dir, 'slow'));
   writeFileSync(join(dir, 'slow/tee'), '#!/bin/sh\nbuf="$0.$$"\ncat > "$buf"\nsleep 0.5\n/usr/bin/tee "$@" < "$buf"\nrm -f "$buf"\n', { mode: 0o755 });
-  const PATH = `${join(dir, 'slow')}:${join(dir, 'bin')}:${process.env.PATH}`;
+  const PATH = `${join(dir, 'slow')}:${join(dir, 'bin')}:${nodePath}`;
   for (let i = 0; i < 2; i++) {
     const r = await pushToFiles({ PATH, TOUCHED_NOISE: '300000', TOUCHED_FAIL: '7' }).done;
     expect(r.status).toBe(7);

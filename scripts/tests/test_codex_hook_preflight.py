@@ -5,7 +5,7 @@ import io
 import json
 from pathlib import Path
 import runpy
-import shutil
+from node_home import real_node
 import subprocess
 import sys
 import tarfile
@@ -60,7 +60,7 @@ registerHooks({ load(url, context, next) {
 await import(process.argv[1]);
 console.log(JSON.stringify([...modules]));
 '''
-        proc = subprocess.run([shutil.which('node') or 'node', '--input-type=module', '-e', trace,
+        proc = subprocess.run([real_node(), '--input-type=module', '-e', trace,
                                (ROOT / PLANNER).as_uri()],
                               cwd=ROOT, env=ENV, capture_output=True, check=True, text=True)
         cls.modules = json.loads(proc.stdout)

@@ -374,7 +374,9 @@ def refuse_keep(owner, root, who, detail, dry_run=False):
     reason = tsv_field(' '.join(detail.splitlines()))
     if dry_run:
         reason = 'would keep worktree: ' + reason
-    print(f'REFUSED\t{root}\t{reason}', file=sys.stderr)
+    print(f'REFUSED\t{root}\t{reason}. T3 ignores golems-keep.json. '
+          'To keep a T3 worktree until unlocked, run git worktree lock --reason "why" <path>.',
+          file=sys.stderr)
     if not dry_run:
         record(owner, root, '', '', who, f'REFUSED worktree: {reason}')
     return KEPT
