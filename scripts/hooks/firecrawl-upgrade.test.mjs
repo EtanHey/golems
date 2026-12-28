@@ -227,6 +227,25 @@ test('failed API restores its previous launch agent', t => {
   assert.match(f.errors[0], /local-0\.1\.0.*restored local-0\.0\.9/);
 });
 
+test('final API probe restores the previous launch agent', t => {
+  const f = upgrade(t, { api: true });
+  let probes = 0;
+  f.ready = old => old || ++probes === 1;
+  assert.equal(f.install().configNext, 'unchanged');
+  assert.deepEqual(f.events, ['stop', 'new', 'stop', 'old']);
+  assert.equal(readFileSync(f.job.path, 'utf8'), f.previous);
+  assert.match(f.errors[0], /API unavailable after front startup.*restored local-0\.0\.9/);
+});
+
+test('final API probe reports a failed restore alongside the outage', t => {
+  const f = upgrade(t, { api: true });
+  let probes = 0;
+  f.ready = () => ++probes === 1;
+  f.install();
+  assert.deepEqual(f.events, ['stop', 'new', 'stop', 'old']);
+  assert.match(f.errors[0], /API unavailable after front startup.*could not restore local-0\.0\.9.*did not become ready/);
+});
+
 test('missing previous package reports both versions without loading a broken path', t => {
   const f = upgrade(t, { missing: true });
   f.ready = () => false;

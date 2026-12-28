@@ -327,8 +327,13 @@ function switchServices(layout) {
   const replacements = layout.jobs.filter(job => job.readiness).map(job => switchJob(layout, job));
   // The API may have stopped while the front was starting.
   const [api] = layout.jobs;
-  if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
-    throw new Error('Firecrawl: API unavailable after front startup');
+  try {
+    if (loadedState(launchctl, launchDomain() + '/' + api.label) !== 'running' || !ready(api.readiness)) {
+      throw new Error('Firecrawl: API unavailable after front startup');
+    }
+  } catch (error) {
+    replacements[0]?.restore(error);
+    throw error;
   }
   for (const replacement of replacements) {
     if (replacement) pruneVersions(layout.root, replacement);
@@ -410,7 +415,12 @@ function switchJob(layout, job) {
     loadJob(launchctl, domain, job.path, service);
     waitForJob(service, job);
   } catch (error) {
-    if (!changed) throw error;
+    if (changed) restore(error);
+    throw error;
+  }
+  if (changed) return { prefix, old, current, restore };
+
+  function restore(error) {
     const failure = `Firecrawl: ${prefix}${front ? FRONT_VERSION : LOCAL_VERSION} failed (${error.message})`;
     try {
       if (!existsSync(oldEntry)) throw new Error('previous executable missing');
@@ -431,5 +441,4 @@ function switchJob(layout, job) {
     }
     throw new Error(`${failure}; restored ${prefix}${version}`);
   }
-  if (changed) return { prefix, old, current };
 }
