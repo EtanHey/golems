@@ -147,10 +147,12 @@ class ModelGraphTests(unittest.TestCase):
             handle.write(GRAPH.encode())
         start = (1024 * 1024, 0)
         for target, expected in ((self.target, [start]), (graph, [start, (128, size - 128)])):
+            identity = target.stat()
             read, real = [], os.pread
 
             def recorded(fd, count, offset):
-                read.append((count, offset))
+                if os.path.samestat(os.fstat(fd), identity):
+                    read.append((count, offset))
                 return real(fd, count, offset)
             with self.subTest(target.name):
                 result = self.run_tool(target, patches=(mock.patch.object(self.module.os, 'pread', recorded),))
