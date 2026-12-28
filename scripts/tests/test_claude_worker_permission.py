@@ -7,12 +7,14 @@ non-worker or broken state stays silent, which leaves Claude's own prompt.
 """
 import json
 import os
+import runpy
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 HOOK = ROOT / "scripts/hooks/claude-worker-permission.py"
@@ -139,6 +141,19 @@ class WorkerPermissionHook(unittest.TestCase):
     def test_db_is_opened_read_only(self):
         before = self.db.read_bytes()
         self.assert_denies("launched-worker")
+        thread_row = runpy.run_path(str(HOOK))["thread_row"]
+        connect = sqlite3.connect
+
+        def probe(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            self.addCleanup(connection.close)
+            with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                connection.execute("CREATE TABLE write_probe (id INTEGER)")
+            return connection
+
+        with patch.object(sqlite3, "connect", side_effect=probe) as opened:
+            self.assertEqual(thread_row(self.db, "launched-worker"), ("object", None, "agent"))
+            opened.assert_called_once()
         self.assertEqual(self.db.read_bytes(), before)
         self.assertFalse(Path(f"{self.db}-wal").exists())
         self.assertFalse(Path(f"{self.db}-journal").exists())
