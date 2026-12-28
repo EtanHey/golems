@@ -941,7 +941,7 @@ snapshot() {
       while read -r pid; do
         day=10
         if [ -e retry ] && [ "$pid" = "$replacement" ]; then day=11; fi
-        printf '%s Mon Aug %s 12:00:00 2026\n' "$pid" "$day"
+        printf '%s S Mon Aug %s 12:00:00 2026\n' "$pid" "$day"
       done ;;
     *) cat ;;
   esac
@@ -1015,7 +1015,7 @@ SHIM
 @test "cwd retry keeps a worker born during the first look and missed again" {
   plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" 12 "$(seq 1 11)" --apply
   [ -d "$worktree" ]
-  [ "$(wc -l < "$lists/looks")" -eq 3 ]
+  [ "$(wc -l < "$lists/looks")" -eq 8 ]
   [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
 }
 
@@ -1035,7 +1035,7 @@ SHIM
 @test "cwd retry keeps the tree at 90 percent steady coverage" {
   plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
   [ -d "$worktree" ]
-  [ "$(wc -l < "$lists/looks")" -eq 3 ]
+  [ "$(wc -l < "$lists/looks")" -eq 8 ]
   [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
 }
 

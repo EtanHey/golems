@@ -159,7 +159,7 @@ read_worktree_status() {
 # Lists this user's processes. The first line is the number of ps itself: exec keeps
 # it, and no lsof look can ever have seen that process.
 list_own_processes() {
-  exec bash -c 'printf "%s\n" "$$"; exec ps -o pid=,lstart= -u "$1"' _ "$(id -u)" 2>/dev/null
+  exec bash -c 'printf "%s\n" "$$"; exec ps -o pid=,stat=,lstart= -u "$1"' _ "$(id -u)" 2>/dev/null
 }
 
 # One look with lsof between two process lists. Adds to live_cwds, so that a later
@@ -173,7 +173,7 @@ list_own_processes() {
 # missed steady process asks for another look instead of passing on 90 percent.
 # Processes born during the passing look itself are judged by today's 90 percent
 # rule; that small remainder cannot be closed with these tools.
-# After the third look anything open means undetermined and the tree stays, with
+# After the last look anything open means undetermined and the tree stays, with
 # the count in the reason. Return 2 to retry and 1 for a failed or blind probe.
 look_at_live_cwds() {
   local out
@@ -181,7 +181,7 @@ look_at_live_cwds() {
   local ps_before
   local ps_after
   local seen_pids=" "
-  local pid started ps_self dead_pids
+  local pid state started ps_self
   local -a before_start=() missed_start=()
   local still_missing=0
   local before_count=0
@@ -220,7 +220,7 @@ look_at_live_cwds() {
   ps_before=${ps_before#*$'\n'}
   ps_self=${ps_after%%$'\n'*}
   ps_after=${ps_after#*$'\n'}
-  while read -r pid started; do
+  while read -r pid state started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     before_count=$((before_count + 1))
     before_start[pid]="$started"
@@ -230,18 +230,12 @@ look_at_live_cwds() {
     if [[ -n "$pid" ]]; then missed_start[pid]="$started"; fi
   done <<< "$missed_rows"
   missed_rows=""
-  # A dead process its parent has not collected yet has no folder and does no work.
-  # Linux shows Zl when only the main thread ended: the other threads still work.
-  # If this query fails, no process counts as dead.
-  if dead_pids="$(ps -o pid=,stat= -u "$(id -u)" 2>/dev/null)"; then
-    dead_pids=" $(awk '$2 ~ /^Z[^l]*$/ {printf "%s ", $1}' <<< "$dead_pids")"
-  else
-    dead_pids=""
-  fi
-  while read -r pid started; do
+  while read -r pid state started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     if [[ "$pid" == "$ps_self" ]]; then continue; fi
-    if [[ "$seen_pids" != *" $pid "* && "$dead_pids" == *" $pid "* ]]; then continue; fi
+    # A dead process its parent has not collected yet has no folder and does no work.
+    # Linux shows Zl when only the main thread ended: the other threads still work.
+    if [[ "$seen_pids" != *" $pid "* && "$state" == Z* && "$state" != *l* ]]; then continue; fi
     after_count=$((after_count + 1))
     if [[ -n "${missed_start[pid]+set}" ]]; then
       [[ -n "$started" && "${missed_start[pid]}" == "$started" ]] || return 1
@@ -291,7 +285,8 @@ refresh_live_cwds() {
     live_reason="lsof unavailable; cannot prove no process uses the worktree"
     return 1
   fi
-  for look in 1 2 3; do
+  # On a small busy machine every look can meet new processes; one look takes 0.1 s.
+  for look in 1 2 3 4 5 6 7 8; do
     rc=0
     look_at_live_cwds || rc=$?
     [[ "$rc" -eq 2 ]] || break

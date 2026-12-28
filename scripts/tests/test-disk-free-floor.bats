@@ -17,7 +17,10 @@ load lib/worktree-gc-fixtures
     "$REPO_ROOT/scripts/ratchet/mac/disk-free-floor.sh"
   kill "$holder" 2>/dev/null || true
   [ "$status" -eq 0 ]
-  [[ "$output" == *'merged_worktrees=1 '* ]] || false
+  # The collector keeps each plan private; its log says why a tree was kept.
+  if [[ "$output" != *'merged_worktrees=1 '* ]]; then
+    echo "$output"; grep -h "$eligible" "${WORKTREE_GC_LOG_DIR:-$REPO_ROOT/docs.local}"/worktree-gc-*.log | tail -3; return 1
+  fi
   [ -d "$eligible" ] && [ -d "$live" ]
 }
 

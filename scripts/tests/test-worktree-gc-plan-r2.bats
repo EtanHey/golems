@@ -2,7 +2,7 @@
 load lib/worktree-gc-fixtures
 stub_partial_lsof() {
   mkdir -p "$TEST_ROOT/bin"
-  printf '%s\n' '#!/usr/bin/env bash' 'case "$*" in *lstart=*) seq 1 20 | sed "s/$/ start/" ;; *) seq 1 20 ;; esac' > "$TEST_ROOT/bin/ps"
+  printf '%s\n' '#!/usr/bin/env bash' 'case "$*" in *lstart=*) seq 1 20 | sed "s/$/ S start/" ;; *) seq 1 20 ;; esac' > "$TEST_ROOT/bin/ps"
   cat > "$TEST_ROOT/bin/lsof" <<'STUB'
 #!/usr/bin/env bash
 for i in $(seq 1 19); do printf 'p%s\nfcwd\nn/outside\n' "$i"; done
@@ -22,10 +22,11 @@ stub_short_process_list() {
   cat > "$TEST_ROOT/bin/ps" <<STUB
 #!/usr/bin/env bash
 # Linux refuses a process list that ends in a comma; macOS accepts it.
-case " \$*" in *,) exit 1 ;; *stat=*) "$(command -v ps)" "\$@" | sed "s/ Z/ \${PS_DEAD_STATE:-Z}/"; exit "\${PS_STATE_EXIT:-0}" ;; esac
-seq 1 8 | sed 's/\$/ start/'
-echo "\$\$ own-\$\$"
+case " \$*" in *,) exit 1 ;; *lstart=*) ;; *) exec "$(command -v ps)" "\$@" ;; esac
+seq 1 8 | sed 's/\$/ S start/'
+echo "\$\$ S own-\$\$"
 $1
+exit "\${PS_LIST_EXIT:-0}"
 STUB
   printf '%s\n' '#!/usr/bin/env bash' 'for i in $(seq 1 8); do printf "p%s\nfcwd\nn/outside\n" "$i"; done' > "$TEST_ROOT/bin/lsof"
   chmod +x "$TEST_ROOT/bin/ps" "$TEST_ROOT/bin/lsof"
@@ -37,7 +38,7 @@ STUB
   if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
 }
 @test "short process list keeps the tree for a new process other than ps" {
-  repo="$(make_fixture_repo short2)"; worktree="$(add_branch_worktree "$repo" target)"; stub_short_process_list 'echo "99 start"'
+  repo="$(make_fixture_repo short2)"; worktree="$(add_branch_worktree "$repo" target)"; stub_short_process_list 'echo "99 S start"'
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]; then echo "$output"; return 1; fi
 }
@@ -59,21 +60,35 @@ time.sleep(60)' "$1" > "$TEST_ROOT/unseen" 3>&- 2>/dev/null &
 }
 @test "short process list: a dead process its parent never collected does not keep the tree" {
   repo="$(make_fixture_repo dead)"; worktree="$(add_branch_worktree "$repo" target)"; start_unseen_child dead
-  stub_short_process_list "echo '$unseen_child start'"
-  run env PS_STATE_EXIT=1 GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
-  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]; then kill "$unseen_parent"; echo "a failed state query: $output"; return 1; fi
+  stub_short_process_list "'$(command -v ps)' -o pid=,stat=,lstart= -p $unseen_child | sed \"s/ Z/ \${PS_DEAD_STATE:-Z}/\""
+  run env PS_LIST_EXIT=1 GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"ps failed"* ]]; then kill "$unseen_parent"; echo "a list that failed: $output"; return 1; fi
   run env PS_DEAD_STATE=Zl GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
-  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"*"$unseen_child Zl"* ]]; then kill "$unseen_parent"; echo "threads still at work: $output"; return 1; fi
+  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"*"not seen: "*"$unseen_child "* ]]; then kill "$unseen_parent"; echo "threads still at work: $output"; return 1; fi
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   kill "$unseen_parent"
   if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
 }
 @test "short process list: a living process lsof never shows keeps the tree and is named" {
   repo="$(make_fixture_repo alive)"; worktree="$(add_branch_worktree "$repo" target)"; start_unseen_child alive
-  stub_short_process_list "echo '$unseen_child start'"
+  stub_short_process_list "echo '$unseen_child S start'"
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   kill "$unseen_parent" "$unseen_child"
   if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"*"not seen: "*"$unseen_child "* ]]; then echo "$output"; return 1; fi
+}
+@test "short process list: a dead process collected right after the list does not keep the tree" {
+  repo="$(make_fixture_repo gone)"; worktree="$(add_branch_worktree "$repo" target)"; stub_short_process_list 'echo "999999 Z start"'
+  run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
+}
+@test "short process list: other new processes during each of four looks do not keep the tree" {
+  repo="$(make_fixture_repo busy)"; worktree="$(add_branch_worktree "$repo" target)"
+  # Two lists per look; each names two processes that no other list holds.
+  stub_short_process_list 'echo x >> "${0%/*}/lists"; n=$(wc -l < "${0%/*}/lists")
+[ "$n" -gt 8 ] || printf "%s S start\n" $((900000 + 2 * n)) $((900001 + 2 * n))'
+  run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
+  [ "$(wc -l < "$TEST_ROOT/bin/lists")" -eq 10 ]
 }
 @test "review repro: current plan REMOVE agrees with apply under partial full-file view" {
   repo="$(make_fixture_repo cov2)"; worktree="$(add_branch_worktree "$repo" target)"; stub_partial_lsof
