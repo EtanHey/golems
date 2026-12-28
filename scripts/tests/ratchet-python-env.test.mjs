@@ -126,6 +126,26 @@ describe("resolvePython", () => {
     expect(readdirSync(dirname(first.source)).filter((name) => name.includes(".build-"))).toEqual([]);
   });
 
+  test("failed publication removes only the staging link on every retry", () => {
+    const root = dir();
+    const stateRoot = join(root, "state");
+    const env = { PATH: bin(root, { uv: fakeUv(join(root, "uv.log")) }), HOME: root };
+    const options = { env, stateRoot, pinsDir: pins(root) };
+    const { source } = resolvePython(options);
+    const published = readlinkSync(source);
+    unlinkSync(source);
+    mkdirSync(source);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = resolvePython(options);
+      expect(result.cannot_run).toBe("json");
+      expect(result.detail).toContain("publishing");
+      expect(lstatSync(source).isDirectory()).toBe(true);
+      expect(readdirSync(stateRoot).filter(name => name.includes(".next-") || name.endsWith(".lock"))).toEqual([]);
+      expect(existsSync(join(published, "bin", "python"))).toBe(true);
+      expect(readdirSync(join(stateRoot, "trees"))).toHaveLength(1);
+    }
+  });
+
   test("a failed build is CANNOT RUN HERE naming the pinned packages and leaves no environment", () => {
     const root = dir();
     const log = join(root, "uv.log");
