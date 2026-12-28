@@ -30,7 +30,12 @@ function execute(program, args, options = {}) {
     cwd: options.cwd,
     encoding: "utf8",
     maxBuffer: 20 * 1024 * 1024,
+    timeout: options.timeout,
+    killSignal: "SIGKILL",
   });
+  if (result.error?.code === "ETIMEDOUT") {
+    return { ok: false, status: 1, stdout: "", stderr: `Remote command timed out after ${options.timeout / 1000}s` };
+  }
   return {
     ok: result.status === 0,
     status: result.status ?? 1,
@@ -40,7 +45,8 @@ function execute(program, args, options = {}) {
 }
 
 function runRemote(sshHost, command) {
-  return execute("ssh", [sshHost, command]);
+  // Allow sequential doctor probes and cold provisioning to finish.
+  return execute("ssh", [sshHost, command], { timeout: 15 * 60_000 });
 }
 
 function buildCommittedManifest(sourceRef, skillPath, keyFiles) {
