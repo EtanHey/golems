@@ -47,6 +47,12 @@ function fixture(t, paths, options = {}) {
     mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
   }
+  if (!options.args?.includes('--list')) {
+    mkdirSync(join(root, 'scripts/tests/fixtures'), { recursive: true });
+    writeFileSync(join(root, 'scripts/tests/fixtures/split-comments.json'), JSON.stringify({
+      files: { 'live.py': {} }, transitions: [{ original_path: 'original.py', parts: ['part.py'] }],
+    }));
+  }
   const log = join(root, 'commands');
   writeFileSync(log, '');
   const fake = `#!${fixturePython}
@@ -445,6 +451,41 @@ test('shell entry point defers to CI when node is missing', t => {
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /node not installed here;.*CI/);
+});
+
+test('early split check blocks every ledger input even on a tiny budget', t => {
+  for (const path of ['live.py', 'original.py', 'part.py', 'scripts/tests/fixtures/split-comments.json',
+    'scripts/ci/check-split-comments.py']) {
+    const r = fixture(t, [path], { GOLEMS_PREPUSH_BUDGET_SECONDS: '1', FAIL_COMMAND: 'python scripts/ci/check-split-comments.py' });
+    assert.equal(r.status, 7, path + r.stderr);
+  }
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /check-split-comments/);
+});
+
+test('early skill check blocks every sync input before budget deferral', t => {
+  for (const path of ['skills/golem-powers/example/example.py', 'scripts/sync/check-skill-coupling.py',
+    'scripts/sync/golems-sync.sh', 'scripts/sync/golems-sync-coupling-allowlist.tsv']) {
+    const r = fixture(t, [path], { GOLEMS_PREPUSH_BUDGET_SECONDS: '1',
+      FAIL_COMMAND: 'python scripts/sync/check-skill-coupling.py fixture-head' });
+    assert.equal(r.status, 7, path + r.stderr);
+  }
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /check-skill-coupling/);
+});
+
+test('early Python row check runs once for ratchet changes regardless of budget', t => {
+  const path = 'scripts/tests/ratchet-python-env.test.mjs';
+  const command = 'bun test --timeout 60000 ./' + path;
+  const blocked = fixture(t, ['scripts/ratchet/nested/new.py'], {
+    GOLEMS_PREPUSH_BUDGET_SECONDS: '1', FAIL_COMMAND: command,
+  });
+  assert.equal(blocked.status, 7, blocked.stderr);
+  const r = fixture(t, ['scripts/ratchet/rows.json'], { GOLEMS_PREPUSH_BUDGET_SECONDS: '0', files: {
+    '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: bun test ./' + path + '\n',
+    [path]: '// scripts/ratchet/rows.json',
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.log.split('\n').filter(line => line.includes(path)).length, 1);
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /ratchet-python-env/);
 });
 
 const suite = 'node --test scripts/tests/example.test.mjs';

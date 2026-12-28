@@ -236,6 +236,7 @@ STUB
   cat > "$TEST_ROOT/bin/lsof" <<'STUB'
 #!/usr/bin/env bash
 for i in $(seq 1 19); do printf 'p%s\nfcwd\nn/outside\n' "$i"; done
+case "$*" in *"-d cwd"*) printf 'p20\nfcwd\nn/outside\n' ;; esac
 STUB
   run "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   [ "$status" -eq 0 ]

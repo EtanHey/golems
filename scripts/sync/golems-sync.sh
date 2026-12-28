@@ -167,52 +167,7 @@ if [[ "$scope" == "skills" || "$scope" == "all" ]]; then
 fi
 
 if [[ "$scope" == "skills" || "$scope" == "all" ]]; then
-    python3 - "$skills_source" "$allowlist_file" <<'PY' >> "$offenders"
-import os
-from pathlib import Path
-import re
-import sys
-
-root = Path(sys.argv[1]).resolve()
-allowlist_path = Path(sys.argv[2])
-coupling = re.compile(r"/Users/[A-Za-z0-9._-]+|/opt/homebrew/bin/[A-Za-z0-9._-]+|~/Gits/[A-Za-z0-9._-]+")
-allowed = set()
-if allowlist_path.exists():
-    for number, raw in enumerate(allowlist_path.read_text(encoding="utf-8").splitlines(), 1):
-        if not raw or raw.startswith("#"):
-            continue
-        fields = raw.split("\t")
-        if len(fields) != 3 or not all(fields):
-            raise SystemExit(f"invalid coupling allowlist entry at {allowlist_path}:{number}")
-        allowed.add((fields[0], fields[1]))
-
-for path in sorted((candidate for candidate in root.rglob("*") if candidate.is_file() and not candidate.is_symlink()), key=lambda item: item.as_posix()):
-    relative = path.relative_to(root).as_posix()
-    parts = relative.split("/")
-    if "docs" in parts or Path(relative).name.startswith("README"):
-        continue
-    text = path.read_bytes().decode("utf-8", errors="ignore")
-    for line_number, line in enumerate(text.splitlines(), 1):
-        for match in coupling.finditer(line):
-            token = match.group(0)
-            if (relative, token) not in allowed:
-                print(f"{relative}:{line_number}:{token}: {line}")
-
-for link in sorted((path for path in root.rglob("*") if path.is_symlink()), key=lambda path: path.as_posix()):
-    relative = link.relative_to(root).as_posix()
-    target = os.readlink(link)
-    if coupling.search(target):
-        print(f"{relative}: symlink target is machine-coupled: {target}")
-    try:
-        resolved = link.resolve(strict=True)
-    except (OSError, RuntimeError):
-        print(f"{relative}: dangling or cyclic payload symlink: {target}")
-        continue
-    try:
-        resolved.relative_to(root)
-    except ValueError:
-        print(f"{relative}: symlink escapes skills root: {target}")
-PY
+    python3 "$script_dir/check-skill-coupling.py" "$skills_source" "$allowlist_file" >> "$offenders"
 fi
 transport_files=("$helper")
 if [[ "$scope" == "launcher" || "$scope" == "all" ]]; then
