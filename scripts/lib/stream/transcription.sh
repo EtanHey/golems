@@ -17,7 +17,7 @@ fields = [data.get(key) for key in ("text", "transcription", "result")]
 strings = [field for field in fields if isinstance(field, str)]
 if not strings:
     sys.exit("missing transcription text")
-print(next((field for field in strings if field), ""))
+print(next((field for field in strings if field.strip()), ""))
 ' <<< "$1"
     else
         printf '%s\n' "$1"

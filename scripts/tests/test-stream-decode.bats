@@ -47,6 +47,13 @@ transcribe() {
     [ "$(cat calls)" = $'server\nserver' ]
 }
 
+@test "blank speech yields to a filled alternative" {
+    run transcribe '{"text":"  ","transcription":"spoken"}' unused
+    [ "$status" -eq 0 ]
+    [ "$output" = spoken ]
+    [ "$(cat calls)" = server ]
+}
+
 @test "an empty speech field is a successful transcription" {
     run transcribe '{"text":""}' unused
     [ "$status" -eq 0 ]
