@@ -11,7 +11,8 @@ describe("Night Shift is retired", () => {
       [
         "git", "grep", "-niE", "night[-_ ]?shift",
         "--", "packages/*/src/**", "packages/*/package.json", "packages/*/.claude-plugin/**",
-        "launchd/**", "scripts/*.ts", "bin/**", ":!*.test.ts", ":!**/__tests__/**",
+        "launchd/**", "scripts/**", "bin/**", ":!*.test.ts", ":!**/__tests__/**",
+        ":!scripts/tests/fixtures/**",
       ],
       { cwd: REPO_ROOT, env: { PATH: process.env.PATH } },
     );
