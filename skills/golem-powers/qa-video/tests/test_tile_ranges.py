@@ -110,7 +110,7 @@ def test_first_question_echo_is_read(tmp_path, monkeypatch):
         assert f'0..{count - 1}.' in asked[name]
 
 
-def run_batch(tmp_path, monkeypatch, replies, image=PNG):
+def run_batch(tmp_path, monkeypatch, replies, image=PNG, question='facts'):
     # One 20-tile sheet with a valid index and ledger, read through run().
     sheets = tmp_path / 'sheets'
     sheets.mkdir()
@@ -128,7 +128,7 @@ def run_batch(tmp_path, monkeypatch, replies, image=PNG):
     monkeypatch.setattr(batch, 'read_sheet', read)
     work = tmp_path / 'work'
     args = Namespace(workdir=work, budget_seconds=10, concurrency=1, timeout=90,
-                     helper=SKILL / 'scripts/visual-gather.py', question='facts',
+                     helper=SKILL / 'scripts/visual-gather.py', question=question,
                      model='fixture-model')
     code = batch.run(args, [str((sheets / 'sheet_000.png').resolve())])
     return code, json.loads((work / 'visual/summary.json').read_text()), asked
@@ -160,6 +160,24 @@ def test_echo_only_twice_allows_no_verdict(tmp_path, monkeypatch):
     assert summary['sheets'][0]['cause'] == 'reader only repeated the question'
 
 
+def test_numbered_question_echo_blocks_verdict(tmp_path, monkeypatch):
+    code, summary, asked = run_batch(
+        tmp_path, monkeypatch, [only_question, only_question],
+        question='Coverage: 1/1; describe the image')
+    assert summary['verdict_allowed'] is False
+    assert code != 0 and len(asked) == 2
+    assert summary['sheets'][0]['cause'] == 'reader only repeated the question'
+
+
+def test_numbered_observation_after_echo_counts(tmp_path, monkeypatch):
+    def observed(question):
+        return question + '\nCoverage: 1/1; Tile 4 shows the menu open.'
+
+    code, summary, asked = run_batch(tmp_path, monkeypatch, [observed, observed])
+    assert code == 0 and summary['verdict_allowed'] is True
+    assert len(asked) == 1
+
+
 def test_damaged_sheet_is_held_and_never_read(tmp_path, monkeypatch):
     code, summary, asked = run_batch(tmp_path, monkeypatch, [real_read], image=PNG[:40])
     assert asked == []
@@ -170,6 +188,8 @@ def test_damaged_sheet_is_held_and_never_read(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize('question,added,state', [
     ('What is visible?', '\nCoverage: The red button is visible.', 'READ'),
+    ('What is visible?', '\nCoverage: 1/1; Tile 20 shows a menu.', 'INVALID'),
+    ('Coverage: 1/1; complete; describe the image', '', 'INVALID'),
     ('What is visible?\nCoverage: list each observation', '', 'INVALID'),
 ])
 def test_only_the_helper_coverage_line_is_ignored(question, added, state):
