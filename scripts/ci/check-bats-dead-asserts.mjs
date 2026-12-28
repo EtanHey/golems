@@ -14,6 +14,7 @@ function* commands(source) {
   const lines = source.split('\n');
   let code = '', quote = '', start = 1;
   const documents = [];
+  let arithmeticDepth = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (documents.length) {
@@ -36,7 +37,10 @@ function* commands(source) {
         if (code.trim() && /^# dead-assert:\s*\S/.test(line.slice(j))) code = ':';
         break;
       } else {
-        if (c === '<' && line[j - 1] !== '<') {
+        // Both (( ... )) and $(( ... )) may span lines and group operands.
+        if (c === '(' && (arithmeticDepth || line[j + 1] === '(')) arithmeticDepth++;
+        if (c === ')' && arithmeticDepth) arithmeticDepth--;
+        if (!arithmeticDepth && c === '<' && line[j - 1] !== '<') {
           const doc = line.slice(j).match(/^<<-?\s*['"]?([\w-]+)/);
           if (doc) documents.push(doc[1]);
         }

@@ -94,6 +94,16 @@ test('ignore outside commands, escaped text and quoted continuations', () => {
   assert.deepEqual(deadAssertions(block("check &&\n next\ntrue")), [2]);
 });
 
+test('arithmetic shifts leave subsequent checks visible', () => {
+  const source = block('n=$((1 << 2))\n! true\ntrue') + block('! later\ntrue');
+  assert.deepEqual(deadAssertions(source), [3, 7]);
+});
+
+test('multiline shifts end before a real here-document', () => {
+  const body = '(( n = (1 + 2)\n << bits ))\ncat <<2\n! ignored\n2\n! visible\ntrue';
+  assert.deepEqual(deadAssertions(block(body)), [7]);
+});
+
 test('literal split suite loads', () => {
   assert.deepEqual(parts("load 'demo-parts/case.bash'\nload lib/helper"), ['demo-parts/case.bash']);
 });
