@@ -181,7 +181,7 @@ look_at_live_cwds() {
   local ps_before
   local ps_after
   local seen_pids=" "
-  local pid started ps_self
+  local pid started ps_self dead_pids
   local -a before_start=() missed_start=()
   local still_missing=0
   local before_count=0
@@ -230,11 +230,18 @@ look_at_live_cwds() {
     if [[ -n "$pid" ]]; then missed_start[pid]="$started"; fi
   done <<< "$missed_rows"
   missed_rows=""
+  # A dead process its parent has not collected yet has no folder and does no work.
+  # Linux shows Zl when only the main thread ended: the other threads still work.
+  # If this query fails, no process counts as dead.
+  if dead_pids="$(ps -o pid=,stat= -u "$(id -u)" 2>/dev/null)"; then
+    dead_pids=" $(awk '$2 ~ /^Z[^l]*$/ {printf "%s ", $1}' <<< "$dead_pids")"
+  else
+    dead_pids=""
+  fi
   while read -r pid started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     if [[ "$pid" == "$ps_self" ]]; then continue; fi
-    # A dead process its parent has not collected yet has no folder and does no work.
-    if [[ "$seen_pids" != *" $pid "* && "$(ps -o stat= -p "$pid" 2>/dev/null)" == Z* ]]; then continue; fi
+    if [[ "$seen_pids" != *" $pid "* && "$dead_pids" == *" $pid "* ]]; then continue; fi
     after_count=$((after_count + 1))
     if [[ -n "${missed_start[pid]+set}" ]]; then
       [[ -n "$started" && "${missed_start[pid]}" == "$started" ]] || return 1

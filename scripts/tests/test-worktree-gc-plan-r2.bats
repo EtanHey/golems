@@ -21,7 +21,7 @@ stub_short_process_list() {
   mkdir -p "$TEST_ROOT/bin"
   cat > "$TEST_ROOT/bin/ps" <<STUB
 #!/usr/bin/env bash
-case " \$*" in *" -p "*) exec "$(command -v ps)" "\$@" ;; esac
+case " \$*" in *stat=*) "$(command -v ps)" "\$@" | sed "s/ Z/ \${PS_DEAD_STATE:-Z}/"; exit "\${PS_STATE_EXIT:-0}" ;; esac
 seq 1 8 | sed 's/\$/ start/'
 echo "\$\$ own-\$\$"
 $1
@@ -59,6 +59,10 @@ time.sleep(60)' "$1" > "$TEST_ROOT/unseen" 3>&- 2>/dev/null &
 @test "short process list: a dead process its parent never collected does not keep the tree" {
   repo="$(make_fixture_repo dead)"; worktree="$(add_branch_worktree "$repo" target)"; start_unseen_child dead
   stub_short_process_list "echo '$unseen_child start'"
+  run env PS_STATE_EXIT=1 GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]; then kill "$unseen_parent"; echo "a failed state query: $output"; return 1; fi
+  run env PS_DEAD_STATE=Zl GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"*"$unseen_child Zl"* ]]; then kill "$unseen_parent"; echo "threads still at work: $output"; return 1; fi
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   kill "$unseen_parent"
   if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
