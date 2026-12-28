@@ -116,6 +116,51 @@ def test_lookup_contains_protected_root(check, tmp_path):
     assert "only known when it runs" in why(proc)
 
 
+@pytest.mark.parametrize("depth, expected", [(1, "allow"), (2, "deny")])
+def test_find_depth_limits_the_match_count(check, tmp_path, depth, expected):
+    docs = tmp_path / "repo/docs"
+    for index in range(64):
+        child = docs / f"sub{index}"
+        child.mkdir()
+        (child / "setup.md").touch()
+    proc = check(f'f=$(find docs -maxdepth {depth} -type f -name setup.md | head -1); cat "$f"')
+    assert verdict(proc) == expected, why(proc)
+
+
+@pytest.mark.parametrize("options", [
+    "", "-maxdepth 2", "-maxdepth 0", "-maxdepth 1 -maxdepth 2",
+    "-maxdepth 1x", "-maxdepth 0000000001", "-maxdepth 1 -mindepth 1", "-mindepth 1 -maxdepth 1",
+])
+def test_find_keeps_uncertain_or_reachable_matches_unbound(check, tmp_path, options):
+    child = tmp_path / "repo/docs/sub"
+    child.mkdir()
+    (child / "setup.md").symlink_to(child.parent / "setup.md")
+    source = "find docs " + (options + " " if options else "") + "-type f -name setup.md"
+    proc = check('f=$(' + source + ' | head -1); cat "$f"')
+    assert verdict(proc) == "deny", why(proc)
+
+
+def test_find_keeps_a_matching_start_directory_unbound(check, tmp_path):
+    folder = tmp_path / "repo/page.md"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "page.md").touch()
+    (folder / "sub/page.md").symlink_to(folder / "page.md")
+    proc = check('f=$(find page.md -maxdepth 1 -name page.md | head -1); cat "$f"')
+    assert verdict(proc) == "deny", why(proc)
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_find_checks_matches_at_the_depth_limit(check, tmp_path, depth):
+    docs = tmp_path / "repo/docs"
+    (docs / "sub").mkdir()
+    if depth == 2:
+        (docs / "page.md").touch()
+    folder = docs if depth == 1 else docs / "sub"
+    (folder / "page.md").symlink_to(docs / "setup.md")
+    proc = check(f'f=$(find docs -maxdepth {depth} -name page.md | head -1); cat "$f"')
+    assert verdict(proc) == "deny", why(proc)
+
+
 def test_lookup_entry_limit(check, tmp_path):
     folder = tmp_path / "repo/large"
     folder.mkdir()

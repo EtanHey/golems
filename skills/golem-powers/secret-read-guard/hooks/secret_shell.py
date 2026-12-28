@@ -2541,17 +2541,18 @@ def _collapse_substitutions(ctx, tokens):
 _DOC_COMPONENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 
 
-def _document_candidates(ctx, root, pattern, recursive):
+def _document_candidates(ctx, root, pattern, recursive, maxdepth):
     """Bound the lookup by metadata alone. Never follow a link or accept partial results."""
     if (os.path.islink(root) or _search_hits_root(ctx, root)
             or ctx.secrets.private_dir(root) or ctx.secrets.private_below(root)):
         return None
-    pending, paths = [root], []
+    pending, paths = [(root, 0)], []
     remaining = _PLAIN_SEARCH_ENTRIES
     deadline = time.monotonic() + _PLAIN_SEARCH_SECONDS
     try:
         while pending:
-            with os.scandir(pending.pop()) as entries:
+            folder, depth = pending.pop()
+            with os.scandir(folder) as entries:
                 for entry in entries:
                     remaining -= 1
                     if remaining < 0 or time.monotonic() >= deadline:
@@ -2559,7 +2560,9 @@ def _document_candidates(ctx, root, pattern, recursive):
                     if recursive and entry.is_dir(follow_symlinks=False):
                         if not _DOC_COMPONENT.fullmatch(entry.name) or ctx.secrets.private_dir(entry.path):
                             return None
-                        pending.append(entry.path)
+                        # Children at the limit still count, their contents do not.
+                        if maxdepth is None or depth + 1 < maxdepth:
+                            pending.append((entry.path, depth + 1))
                     if not fnmatch.fnmatchcase(entry.name, pattern):
                         continue
                     if (not _DOC_COMPONENT.fullmatch(entry.name) or not entry.is_file(follow_symlinks=False)
@@ -2603,16 +2606,21 @@ def _bind_document_lookup(ctx, pairs, bodies, cwds):
             return
     source = stages[0][0]
     recursive = source[:1] == ["find"]
+    maxdepth = None
     if recursive:
         if len(source) < 4 or source[-2] != "-name":
             return
         options = source[2:-2]
-        # Check a superset of the possible matches even with depth/type filters.
+        # Keep the full walk for zero and numbers outside a portable range.
         if options[:1] == ["-maxdepth"] and len(options) >= 2 and re.fullmatch(r"[0-9]+", options[1]):
+            if len(options[1]) <= 9:
+                maxdepth = int(options[1]) or None
             options = options[2:]
         if options not in ([], ["-type", "f"]):
             return
         folder, pattern = source[1], source[-1]
+        if not options and folder == pattern:
+            maxdepth = None  # find can print the starting directory itself
     elif source[:-1] in (["ls"], ["ls", "-1"]):
         folder, _, pattern = source[-1].partition("/")
     else:
@@ -2624,7 +2632,7 @@ def _bind_document_lookup(ctx, pairs, bodies, cwds):
     # A quoted multi-line result names a different path. Require a single line.
     if (recursive or pattern == "*.md") and stages[-1][0] not in (["head", "-1"], ["tail", "-1"]):
         return
-    paths = _document_candidates(ctx, os.path.join(cwds[0], folder), pattern, recursive)
+    paths = _document_candidates(ctx, os.path.join(cwds[0], folder), pattern, recursive, maxdepth)
     if paths:
         ctx.vars[name] = [os.path.relpath(path, cwds[0]) for path in paths]
 
