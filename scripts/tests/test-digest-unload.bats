@@ -1,5 +1,7 @@
 #!/usr/bin/env bats
 
+load 'lib/node-home.bash'
+
 setup() {
     cd "$BATS_TEST_TMPDIR"
     installer="$BATS_TEST_DIRNAME/../../launchd/install-stalker-morning-digest.sh"
@@ -18,7 +20,7 @@ setup() {
 }
 
 digest_job() {
-    env -i HOME="$PWD" GOLEMS_ROOT="$PWD" NODE_BIN="$(command -v node)" \
+    env -i HOME="$PWD" GOLEMS_ROOT="$PWD" NODE_BIN="$(fixture_node)" \
         PATH="$PWD:/usr/bin:/bin" bash "$installer" "$@"
 }
 

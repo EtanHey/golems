@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { afterEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -56,7 +57,7 @@ describe("runRows", () => {
       encoding: "utf8", env: { PATH: process.env.PATH, HOME: process.env.HOME },
     }).stdout.trim();
     const cli = spawnSync("node", [script, "--rows", "rows.json", "--head", HEAD, "--out", "out.json"], {
-      cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, PYTHON_BIN: "python3", PYTHONUSERBASE: userBase },
+      cwd, encoding: "utf8", env: { PATH: nodePath, HOME: cwd, PYTHON_BIN: "python3", PYTHONUSERBASE: userBase },
     });
     expect(cli.status).toBe(0);
     expect(cli.stderr, cli.stderr).toContain("size batch");
@@ -117,7 +118,7 @@ describe("row overlap", () => {
     const cwd = dir();
     writeFileSync(join(cwd, "rows.json"), JSON.stringify({ schema: 1, rows }));
     const run = spawnSync("node", [script, "--rows", "rows.json", "--head", HEAD, "--runner", "ci", "--out", "out.json", ...args], {
-      cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd, PYTHON_BIN: "absent-ratchet-python" },
+      cwd, encoding: "utf8", env: { PATH: nodePath, HOME: cwd, PYTHON_BIN: "absent-ratchet-python" },
     });
     expect(run.status).toBe(0);
     return {

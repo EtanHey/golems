@@ -7,6 +7,7 @@ reports the ungated result (exit 0, `{}`), so every deny case fails.
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import subprocess
 import sys
@@ -373,10 +374,22 @@ def test_r1_f4_schema_maximum_all_codex_batch_is_untouched(env, fill):
     allowed(run(env, "mcp__t3-code__create_threads", codex_batch(20, 120_000, fill), launcher=True))
 
 
-def test_r1_f4_oversized_input_with_no_antigravity_child_is_untouched(env):
+@pytest.mark.parametrize("oversized", [False, True])
+def test_r1_f4_oversized_input_with_no_antigravity_child_is_untouched(env, monkeypatch, oversized):
+    # The hook adjusts sys.path on import. Keep that change local to this test.
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    limit = runpy.run_path(str(HOOK))["MAX_INPUT_CHARS"]
     batch = codex_batch(20, 120_000, "\x01")
     batch["threads"][0]["title"] = "t" * (2 * 1024 * 1024)
-    allowed(run(env, "mcp__t3-code__create_threads", batch, launcher=True))
+    raw = payload_json(env, "mcp__t3-code__create_threads", batch)
+    if oversized:
+        # JSON permits trailing whitespace. Exercise the first character past the parse bound.
+        raw = raw.ljust(limit + 1)
+        size = len(raw)
+        assert size > limit
+    else:
+        assert len(raw) < limit
+    allowed(run_raw(env, raw, launcher=True))
 
 
 def test_r1_f4_antigravity_child_in_a_schema_maximum_batch_is_still_checked(env):

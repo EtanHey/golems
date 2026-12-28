@@ -337,8 +337,9 @@ function readFromPr(repo, pr, head) {
 const GIT_STATUS = { A: 'added', D: 'removed', M: 'modified' };
 
 function readFromGit(base, head, bodyFile) {
-  const rows = run('git', ['diff', '--name-status', '--no-renames', `${base}...${head}`]).split('\n').filter(Boolean)
-    .map(line => line.split('\t'));
+  const fields = run('git', ['diff', '--name-status', '--no-renames', '-z', `${base}...${head}`]).split('\0');
+  const rows = [];
+  for (let i = 0; i < fields.length - 1; i += 2) rows.push([fields[i], fields[i + 1]]);
   const files = rows.map(([, path]) => path);
   const status = new Map(rows.map(([code, path]) => [path, GIT_STATUS[code[0]] ?? 'modified']));
   const refs = { head, base: run('git', ['merge-base', base, head]).trim() };

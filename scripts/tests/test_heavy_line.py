@@ -17,7 +17,8 @@ def test_line(tmp_path):
     home = tmp_path
     (home/'sitecustomize.py').write_text(
         f'import sys\nsys.path.insert(0, {str(HOOKS)!r})\nimport heavy_watchdog as w\n'
-        'w.lane_host = lambda: "m4"\nimport heavy_lane, types\nheavy_lane.sys = types.SimpleNamespace(platform="darwin")\n')
+        'w.lane_host = lambda: "m4"\nimport heavy_lane, types\nheavy_lane.sys = types.SimpleNamespace(platform="darwin")\n'
+        'heavy_lane.primary_withhold_reason = lambda *_: None\n')
     def view(*flags):
         result = subprocess.run([sys.executable, str(HOOKS/'heavy-run'), '--line', *flags],
             env={'HOME': str(home), 'PYTHONPATH': str(home), 'PATH': os.defpath, 'PYTHONDONTWRITEBYTECODE': '1'},
@@ -70,6 +71,31 @@ def test_line(tmp_path):
     assert list(path.glob('*.lane')) == [side]
     with queue.waiting(path, 1, end):
         assert not side.exists()
+
+
+def test_line_respects_primary_reservation(tmp_path, monkeypatch, capsys):
+    import heavy_lane
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(heavy_lane.watchdog, 'lane_host', lambda: 'm4')
+    monkeypatch.setattr(heavy_lane, 'keg_python', lambda: 'fixture-python')
+    def probe(args, **kwargs):
+        assert args[-3:] == ['-m', 'brainlayer.backup_priority', '--check']
+        return subprocess.CompletedProcess(args, 75)
+    monkeypatch.setattr(subprocess, 'run', probe)
+    second = tmp_path/'.m4-heavy-2.lock'
+    second.mkdir()
+    with queue.waiting(tmp_path/'.m4-heavy.queue', 1, time.monotonic()+60):
+        heavy_lane.show_line(True)
+        report = json.loads(capsys.readouterr().out)
+        assert report['waiters'][0]['status'] == 'live'
+        assert 'primary reserved (backup)' in report['reason']
+        assert report['slots'][0] == dict(state='withheld', reason='primary reserved (backup)')
+        heavy_lane.show_line(False)
+        assert 'Slot 1 primary reserved (backup)' in capsys.readouterr().out
+        second.rmdir()
+        heavy_lane.show_line(True)
+        report = json.loads(capsys.readouterr().out)
+        assert report['slots'][1]['state'] == 'free' and 'A slot is free' in report['reason']
 
 
 def test_publish_lane(tmp_path, monkeypatch):

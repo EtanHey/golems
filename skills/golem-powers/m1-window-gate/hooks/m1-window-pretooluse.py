@@ -154,6 +154,8 @@ def power_action(base, args, depth, stdin):
                 script))
         if re.fullmatch(r'\s*return[ \t]+"(?:[^"\\]|\\.)*"\s*', script, re.I):
             return False
+        if re.fullmatch(r'\s*display[ \t]+dialog[ \t]+"(?:[^"\\]|\\.)*"\s*', script, re.I):
+            script = re.sub(r'\bthen\s+sleep\b', 'then', script, flags=re.I)
         for body in re.findall(r'(?i)do shell script\s+"([^"]+)"', script):
             if bash_matches(body, depth=depth + 1):
                 return True

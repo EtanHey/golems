@@ -71,7 +71,7 @@ const lastLine = (text) => String(text ?? "").trim().split("\n").pop() ?? "";
 
 function which(name, env) {
   for (const dir of String(env.PATH ?? "").split(":").filter(Boolean)) {
-    const path = join(dir, name);
+    const path = resolve(dir, name);
     try { accessSync(path, constants.X_OK); return path; } catch {}
   }
   return null;
@@ -317,7 +317,11 @@ export function resolvePython({ env = process.env, stateRoot, pinsDir, lockWaitM
   const home = env.HOME || homedir();
   const root = stateRoot ?? join(home, ".local/state/golems/ratchet-python");
   if (!isAbsolute(root)) return cannot("ratchet-python-state", `state directory ${root} is not absolute`);
-  mkdirSync(root, { recursive: true });
+  try {
+    mkdirSync(root, { recursive: true });
+  } catch (error) {
+    return cannot("ratchet-python-state", `cannot create state directory ${root}: ${error.message}`);
+  }
   const found = env.PYTHON_BIN ? explicit(pins, env) : managed(pins, root, env, lockWaitMs);
   if (!found.python) return found;
   return { ...found, shim: shim(root, found.python) };

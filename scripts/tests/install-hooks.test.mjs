@@ -2034,6 +2034,25 @@ test("thread-group-gate keeps a worker out of its lead's group when its repo has
     expectGroupRefusal(invoke, "repo has its own group", { action: "group", group: asGroup(voiceGroup), threadId }));
 });
 
+test("thread-group-gate uses the repository of a T3 worktree project", () => {
+  groupingFixture(({ db, thread, launch, invoke }) => {
+    thread("lead", "Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead");
+    const join = group => ({ action: "group", group: asGroup(group), threadId: "worker" });
+    for (const root of ["/work/.t3/worktrees/brainlayer/feat-a", "/work/.t3/worktrees/BrainLayer/voicelayer/"]) {
+      db.run("UPDATE projection_projects SET workspace_root = ? WHERE project_id = 'project'", [root]);
+      expect(invoke(join(brainGroup))).toEqual(allowed);
+      expectGroupRefusal(invoke, "repo has its own group", join(voiceGroup));
+    }
+    for (const root of ["/work/worktrees/brainlayer/feat-a", "/work/.t3/worktrees/brainlayer/feat-a/subdir",
+      "/work/.t3/worktrees/other/brainlayer/subdir", "/work/.t3/worktrees/brainlayer/.."]) {
+      db.run("UPDATE projection_projects SET workspace_root = ? WHERE project_id = 'project'", [root]);
+      expect(invoke(join(voiceGroup))).toEqual(allowed);
+      expectGroupRefusal(invoke, "ask the skills lead", join(brainGroup));
+    }
+  });
+});
+
 test("thread-group-gate lets a worker of any lead, even orc, join its repo's group", () => {
   groupingFixture(({ thread, launch, invoke }) => {
     thread("orc", "orc — fleet");

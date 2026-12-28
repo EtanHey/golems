@@ -1,7 +1,9 @@
 """Archive real git-ignored fixtures, without deleting a worktree."""
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,6 +14,25 @@ spec.loader.exec_module(archive)
 
 
 class ArchiveCaches(unittest.TestCase):
+    def test_archive_receipt_never_replaces_an_ignored_file(self):
+        scratch = ROOT / 'docs.local/storage-tools'
+        scratch.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+            repo = Path(tmp) / 'repo'
+            env = dict(PATH=os.environ['PATH'], HOME=tmp, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+            subprocess.run(['git', 'init', '-q', str(repo)], env=env, check=True)
+            (repo / '.gitignore').write_text('RECEIPT.tsv\n')
+            for name in ('RECEIPT.tsv', 'notes/RECEIPT.tsv'):
+                source = repo / name
+                source.parent.mkdir(exist_ok=True)
+                source.write_text('original bytes')
+                dest = Path(tmp) / ('nested' if '/' in name else 'root')
+                result = subprocess.run([sys.executable, archive.__file__, 'archive', repo, dest],
+                                        capture_output=True, text=True, env=env)
+                self.assertEqual(result.returncode, 0 if '/' in name else 1, result.stdout)
+                self.assertEqual((dest / name).read_text(), 'original bytes')
+                source.unlink()
+
     def test_cache_roots_keep_only_nested_note(self):
         scratch = ROOT / 'docs.local/storage-tools'
         scratch.mkdir(parents=True, exist_ok=True)

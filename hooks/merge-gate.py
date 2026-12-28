@@ -45,6 +45,7 @@ import importlib.util  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import re  # noqa: E402
+import signal  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
 from contextlib import redirect_stderr, redirect_stdout  # noqa: E402
@@ -464,17 +465,20 @@ PR_SHORT_BOOL = {'d': 'delete-branch', 'm': 'merge', 'r': 'rebase', 's': 'squash
 PR_SHORT_VALUE = {'A': 'author-email', 'b': 'body', 'F': 'body-file', 't': 'subject', 'R': 'repo'}
 
 
-def pr_merge(args, repo, cwd, env):
+def pr_merge(args, repo, cwd, env, options):
     """`gh pr merge` argv (gh 2.103 grammar, pflag spelling) as a Merge, or None."""
     flags, values, positional, problem, i = {}, {}, [], None, 0
     while i < len(args):
+        start, names = i, []
         arg = args[i]
         i += 1
         if arg == '--':
+            options['--'] = args[i:]
             positional += args[i:]
             break
         if arg.startswith('--') and len(arg) > 2:
             name, eq, value = arg[2:].partition('=')
+            names.append(name)
             if name in PR_VALUE:
                 if not eq:
                     if i >= len(args):
@@ -503,8 +507,10 @@ def pr_merge(args, repo, cwd, env):
                         value = args[i]
                         i += 1
                     values[PR_SHORT_VALUE[char]] = value
+                    names.append(PR_SHORT_VALUE[char])
                     break
                 if char in PR_SHORT_BOOL:
+                    names.append(PR_SHORT_BOOL[char])
                     if cluster.startswith('='):
                         try:
                             flags[PR_SHORT_BOOL[char]] = truthy(cluster[1:])
@@ -517,6 +523,9 @@ def pr_merge(args, repo, cwd, env):
                     break
         else:
             positional.append(arg)
+        # Keep each flag with its value and preserve the order of repeated flags.
+        for name in names:
+            options.setdefault(name, []).append(args[start:i])
     if flags.get('help') or flags.get('disable-auto'):
         return None  # help text, or turning auto-merge off: nothing merges
     repo = values.get('repo', repo)
@@ -638,16 +647,19 @@ def api_call(args, cwd, gh_policy):
     return Merge('graphql', cwd, node=node, sha=sha, auto=kind == 'auto', queue=kind == 'queue', problem=problem)
 
 
-def strip_repo_flags(rest):
+def strip_repo_flags(rest, options):
     """(repo, argv) with -R/--repo/--hostname words removed from the front."""
     repo = None
     while rest and (rest[0] in ('-R', '--repo', '--hostname') or rest[0].startswith(('--repo=', '--hostname=', '-R'))):
         flag = rest[0]
+        name = 'hostname' if flag.startswith('--hostname') else 'repo'
         if '=' in flag or (flag.startswith('-R') and len(flag) > 2):
+            options.setdefault(name, []).append(rest[:1])
             value, rest = (flag.split('=', 1)[1] if '=' in flag else flag[2:]), rest[1:]
         else:
+            options.setdefault(name, []).append(rest[:2])
             value, rest = (rest[1] if len(rest) > 1 else None), rest[2:]
-        if not flag.startswith('--hostname'):
+        if name == 'repo':
             repo = value
     return repo, rest
 
@@ -661,10 +673,12 @@ def is_retarget(rest):
 def bash_merges(command, cwd):
     invocations, gh_policy, preflight = gh_invocations(command, cwd)
     merges, retarget = [], False  # retarget: a base change seen BEFORE the merge, in shell order
+    retries = []
     for args, where, env in invocations:
-        repo, rest = strip_repo_flags(list(args))
+        options = {}
+        repo, rest = strip_repo_flags(list(args), options)
         if rest[:1] == ['pr']:  # gh pr -R <repo> merge ...
-            inner, tail = strip_repo_flags(rest[1:])
+            inner, tail = strip_repo_flags(rest[1:], options)
             repo, rest = inner or repo, ['pr', *tail]
         if 'GH_HOST' in env and (env['GH_HOST'] is None or env['GH_HOST'] not in ('github.com', 'api.github.com')):
             if env['GH_HOST'] is None and rest[:2] in (['pr', 'merge'], ['api']):
@@ -676,7 +690,12 @@ def bash_merges(command, cwd):
             retarget = True
             continue
         if rest[:2] == ['pr', 'merge']:
-            merge = pr_merge(rest[2:], repo, where, env)
+            merge = pr_merge(rest[2:], repo, where, env, options)
+            if merge and not merge.problem and SHA.fullmatch(merge.sha or ''):
+                key = (where, env, retarget, merge.repo, merge.selector, options)
+                if key in retries:
+                    continue
+                retries.append(key)
         elif rest[:1] == ['api']:
             merge = api_call(rest[1:], where, gh_policy)
             if merge == 'retarget':
@@ -951,15 +970,26 @@ def run_preflight(repo, number, sha, env, deadline):
     if remaining <= 1:
         raise Refuse('Blocked: the merge check ran out of time before preflight could run. A merge can wait a minute: retry it.')
     try:
-        proc = subprocess.run([sys.executable, '-B', str(preflight), repo, str(number), '--head', sha, *extra],
-                              cwd=scratch, capture_output=True, text=True, timeout=remaining)
+        command = [sys.executable, '-B', str(preflight), repo, str(number), '--head', sha, *extra]
+        with subprocess.Popen(command, cwd=scratch, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True, env={**os.environ, 'GOLEMS_MERGE_GATE_PID': str(os.getpid())}) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                # Signal our private group before reaping its leader, while
+                # the child's PID still reserves the group ID.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
     except subprocess.TimeoutExpired:
         raise Refuse(f'Blocked: merge-preflight did not finish within {BUDGET_SECONDS:.0f} s (a busy machine, no network, '
                      f'or GitHub is slow). A merge can wait a minute: run {PREFLIGHT_HINT} {repo} {number} --head {sha} '
                      'and retry the merge.')
     except OSError as exc:
         raise Refuse(f'Blocked: merge-preflight could not run ({exc.strerror or exc}). Ask the lead to reinstall golems.')
-    return proc.returncode, (proc.stdout + '\n' + proc.stderr).splitlines()
+    return proc.returncode, (stdout + '\n' + stderr).splitlines()
 
 
 def decide_branch(merge, deadline, event_cwd):

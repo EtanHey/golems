@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { test, expect } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -73,8 +74,7 @@ else process.exit(9);
     return spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', '--lease-pr', '7', ...args], {
       encoding: 'utf8',
       env: {
-        ...process.env,
-        PATH: join(dir, 'bin') + ':' + process.env.PATH,
+        PATH: join(dir, 'bin') + ':' + nodePath,
         HOME: home,
         CALL_LOG: log,
         REAL_PYTHON: realPython(),

@@ -18,9 +18,46 @@ night() {
     fixture_env+=("$key=${!key:-}")
   done
   run env -i "${fixture_env[@]}" WORKTREE_GC_NOTICE_NOW="$((1700000000 + $1 * 3600))" \
-    "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo"
+    "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo" "${@:3}"
   printf '%s\n' "$output"
   [ "$status" -eq "${2:-0}" ]
+}
+
+@test "nightly preview leaves an announced checkout and skips marketplace cleanup" {
+  candidate
+  night 0
+  [[ "$output" == *KEEP-announced* ]] || false
+  night 24 0 --dry-run
+  [ -d "$tree" ]
+  [[ "$output" == *" · REMOVE · "* && "$output" != *"marketplace-backups:"* ]] || false
+  night 24
+  [ ! -e "$tree" ]
+}
+
+@test "ordinary preview refuses apply in either order" {
+  candidate
+  python3 "$GC_FIXTURE_AGE" "$GC_FIXTURE_ROOT"
+  for flags in '--dry-run --apply' '--apply --dry-run' '--dry-run'; do
+    run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+      "$GC_SOURCE" --repo "$repo" --idle-hours 0 $flags
+    if [[ "$flags" == --dry-run ]]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *" · REMOVE · "* ]] || false
+    else
+      [ "$status" -eq 2 ]
+    fi
+    [ -d "$tree" ]
+  done
+}
+
+@test "nightly logs both verdicts without writing a manual inventory" {
+  candidate
+  echo dirty > "$tree/local.txt"
+  night 0
+  logs="$HOME/Gits/golems/docs.local"
+  [ "$(grep -hF " · $tree · topic · " "$logs"/worktree-gc-*.log | grep -c KEEP-dirty)" -eq 2 ]
+  if compgen -G "$logs/worktree-gc-*.log.plan.tsv"; then return 1; fi
 }
 
 @test "nightly posts once then reports the actual archive after 24 hours" {
@@ -34,7 +71,9 @@ night() {
   grep -F '### worktree-gc -> @sample (' "$NOTICE_INBOX"
   grep -F 'sample: 1 worktrees go tomorrow, 0 removed today' "$NOTICE_INBOX"
   grep -F "$tree" "$NOTICE_INBOX" | grep topic | grep "$(git -C "$tree" rev-parse --short=12 HEAD)"
-  tail -1 "$NOTICE_INBOX" | grep golems-keep.json | grep worktree-gc-pins.txt
+  advice="$(tail -1 "$NOTICE_INBOX")"
+  [[ "$advice" == *".worktrees/"*"golems-keep.json"*"T3"*"git worktree lock --reason"* ]] || false
+  [[ "$advice" != *worktree-gc-pins.txt* ]] || false
   night 24
   [ ! -e "$tree" ]
   archive="$repo/docs.local/worktree-archive/topic-worktree"
