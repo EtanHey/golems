@@ -99,7 +99,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
-| `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout, a clean tree and live proof of its history on origin. |
+| `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
 | `store-work-copy` | One [listed database rehearsal directory](#store-work-copy) with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
@@ -775,12 +775,29 @@ who wrote it and that it releases this clone.
   `"release_tags": ["trial"]`, or the row refuses. Its commit still needs proof. Local
   lightweight tag names, unreferenced blobs and trees, hooks, config and exclude rules
   go with the clone without separate approval.
-- **Clean and unused.** The index matches HEAD and each tracked file or link matches its Git
-  blob. No staged, hidden, unmerged or untracked files. The only ignored paths allowed are
+- **Clean and unused.** The index must match HEAD. By default each tracked file or link must
+  match its Git blob and any untracked file refuses. The only ignored paths allowed are
   real folders on the build-output list that pass the [build checks](#node_modules-and-next-must-be-regenerable),
-  including the manifest or lockfile beside `node_modules` and `.next`. All descendants keep
-  the common deny lists. Recordings, archives, certificates and session files also refuse by
-  name. An open file or a process running from the clone refuses it.
+  including the manifest or lockfile beside `node_modules` and `.next`. Only inside a proven
+  ignored `node_modules` does the [build-output name rule](#names-judged-by-place-build-output-and-cache)
+  apply. For example, a package's `basic-credentials.d.mts` needs a package manifest and a
+  full credential scan. The common deny lists still apply elsewhere. Recordings, archives,
+  certificates and session files also refuse by name. An open file or a process running
+  from the clone refuses it.
+- **Optional saved copies.** To release unstaged edits or untracked files, first save them
+  yourself. Set `saved_to` to the absolute, normalized path of the folder holding those copies.
+  For example, `logs/run.log` in the clone needs `logs/run.log` under that folder. Use a
+  permanent folder outside the entire sibling `-worktrees` directory. No manifest target may
+  contain that folder or sit inside it. Links anywhere in the copy path refuse.
+  Each loose file and its copy must be regular files with one link. The remover opens both
+  without following links, scans their contents for credentials and compares their SHA-512
+  digests. A missing or different copy refuses by name. The preview binds the copies' identities
+  and contents. The receipt records `saved_to` and the relative paths in `saved_files`.
+  The tool never creates copies. Denied names, ignored paths outside approved build output,
+  staged changes, deleted tracked files, mode changes, hidden or unmerged entries and
+  unfinished Git operations still refuse. With `saved_to`, any stash also refuses.
+  The last check of the copies runs just before the removal starts. Leave the copies alone until
+  it ends, and keep them on a normal folder, not on a mount that shows the clone itself.
 
 Except for the borrower walk, preview, apply's first pass and the last check before removal
 each repeat the proof.
@@ -1514,7 +1531,8 @@ build-database and index-store names [inside `.build.noindex`](#build-output-ins
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
 never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
 `manifests/manifest.db`, and the names judged by place),
-`retired-checkout`, `released-clone` and `release-asset-copy`. A `node_modules` tree with
+`retired-checkout`, `released-clone` (except names judged by place inside its proven ignored
+`node_modules`) and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
