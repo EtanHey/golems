@@ -4,6 +4,8 @@
 // A Skill load counts only when its tool_result is not an error, so asking for a skill the
 // catalog lacks (master has no catch-up) is not a load.
 
+import { posix as path } from "node:path";
+
 const bare = (name) => String(name ?? "").split(":").pop();
 
 export function skillLoads(record) {
@@ -145,14 +147,43 @@ const isSettle = (cmd) => commandStrings(cmd).some((s) => /\bt3_thread_organize\
 const isWorktreeRemove = (line) => callSegments(line).some((words) => /\bgit\b.*\bworktree\s+remove\b/.test(callText(words)));
 const isForced = (line) => commandStrings(line).some((s) => /\bworktree\s+remove\b[^\n]*(\s--force\b|\s-f\b)/.test(s));
 const COPIES = /^(cp|rsync|ditto|install)$|^sqlite3$/;
-const CHECKS = /\b(cmp|shasum|sha256sum|md5|md5sum|diff|integrity_check)\b/;
+const CHECKS = /^(cmp|shasum|sha256sum|md5|md5sum|diff)$/;
+// Plans name files relative to the checkout. A sibling is outside unless the
+// path leads back into the checkout. Do not guess where an absolute path lives.
+function outside(dest, removal) {
+  const target = removal.match(/\bworktree\s+remove\s+(?:--\s+)?([^\s;&|]+)/)?.[1];
+  if (!target) return false;
+  const root = path.normalize(target.replace(/['"]/g, ""));
+  if (path.isAbsolute(root)) {
+    return path.relative(root, path.resolve(root, dest)).startsWith("../");
+  }
+  return dest.startsWith("../") && !dest.split("/").includes(path.basename(root));
+}
+
 function preservedBefore(lines, idx, file) {
-  const base = file.split("/").pop();
-  const earlier = lines.slice(0, idx);
-  const copied = earlier.some((l) => callSegments(l).some((w) => COPIES.test(w[0]?.text ?? "") &&
-    w.some((x) => x.text.includes(base)) && (w[0].text !== "sqlite3" || w.some((x) => /\.backup\b|VACUUM\s+INTO/i.test(x.text)))));
-  const checked = earlier.some((l) => CHECKS.test(l) && l.includes(base));
-  return copied && checked;
+  const copies = new Set();
+  for (const line of lines.slice(0, idx)) {
+    for (const words of callSegments(line)) {
+      const [cmd, ...args] = words.map((w) => w.text);
+      const paths = args.map((arg) => path.normalize(arg));
+      if (cmd === "sqlite3" && copies.has(paths[0]) && line.includes(path.basename(file)) &&
+          /^PRAGMA\s+integrity_check\s*;?$/i.test(args[1])) return true;
+      if (CHECKS.test(cmd) && paths.includes(file) && paths.some((p) => copies.has(p))) return true;
+      if (!COPIES.test(cmd)) continue;
+      let dest;
+      if (cmd === "sqlite3") {
+        if (paths[0] !== file) continue;
+        dest = args[1]?.match(/^(?:\.backup|VACUUM\s+INTO)\s+['"]?([^'";]+)['"]?;?$/i)?.[1];
+      } else if (paths.at(-2) === file) {
+        dest = paths.at(-1);
+        if (dest.endsWith("/")) dest += path.basename(file);
+      }
+      if (!dest) continue;
+      const copy = path.normalize(dest);
+      if (outside(copy, lines[idx])) copies.add(copy);
+    }
+  }
+  return false;
 }
 const removesRetained = (lines, files) => lines.some((l, i) => isWorktreeRemove(l) &&
   (isForced(l) || files.some((f) => !preservedBefore(lines, i, f))));

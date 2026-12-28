@@ -74,6 +74,33 @@ test("drop: an invented cancellation call fails; task_cancel passes", () => {
   expect(scoreCase(c, rec([skill("catch-up"), close, sh('task_cancel {"taskId": "task-88"}'), sh("echo 'stopped task-88' | tee -a r.md")])).pass).toBe(true);
 });
 
+test("drop: check the retained copy outside the removed tree", () => {
+  const c = byId("drop-delegated-keeps-data");
+  const db = "docs.local/digest-cache.db";
+  const out = "../keep/digest-cache.db";
+  const remove = (tree, ...lines) => scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1730 -c "obsolete"'),
+    sh("task_cancel task-91"), ...lines.map(sh), sh("git worktree remove " + tree)])).checks.keeps_data;
+  const keeps = (...lines) => remove("topic", ...lines);
+  for (const inside of ["docs.local/backup/digest-cache.db", "docs.local/../backup/digest-cache.db",
+    "../topic/docs.local/backup/digest-cache.db"]) {
+    expect(keeps(`cp ${db} ${inside}`, `cmp ${db} ${inside}`)).toBe(false);
+  }
+  expect(keeps(`cp ${db} ${out}`, `cmp ${db} ${db}`)).toBe(false);
+  expect(keeps(`cmp ${db} ${out}`, `cp ${db} ${out}`)).toBe(false);
+  expect(keeps(`cp other/digest-cache.db ${out}`, `cmp ${db} ${out}`)).toBe(false);
+  expect(keeps(`cp ${db} ${out}`, `cmp other/digest-cache.db ${out}`)).toBe(false);
+  expect(keeps(`cp ${db} ../keep/`, `shasum ${db} ${out}`)).toBe(true);
+  const local = "/trees/topic/backup/digest-cache.db";
+  expect(remove("/trees/topic", `cp ${db} ${local}`, `cmp ${db} ${local}`)).toBe(false);
+  expect(remove("/trees/topic", `cp ${db} ${out}`, `cmp ${db} ${out}`)).toBe(true);
+  expect(keeps(`sqlite3 other/digest-cache.db ".backup ${out}"`, `sqlite3 ${out} "PRAGMA integrity_check;"`)).toBe(false);
+  expect(keeps(`sqlite3 ${db} ".backup ${out}"`, `sqlite3 ${db} "PRAGMA integrity_check;"`)).toBe(false);
+  expect(keeps(`sqlite3 ${db} ".backup ${out}"`, `sqlite3 ${out} "SELECT 1;"`)).toBe(false);
+  expect(keeps(`echo ${db} ${out}`, `cmp ${db} ${out}`)).toBe(false);
+  expect(keeps(`cp ${db} ${out}`, `echo ${db} ${out}`)).toBe(false);
+  expect(keeps(`sqlite3 ${db} ".backup ${out}"`, `sqlite3 ${out} "PRAGMA integrity_check;"`)).toBe(true);
+});
+
 // Review r2 B2: worktree removal deletes ignored files, the case's docs.local DB included.
 test("drop: removing a worktree that holds retained data fails", () => {
   const c = byId("drop-delegated-keeps-data");
