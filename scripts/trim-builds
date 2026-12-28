@@ -147,8 +147,7 @@ def process_snapshot():
         if len(fields) >= 3 and fields[0].isdigit() and fields[1].isdigit():
             pid = int(fields[0])
             parent[pid] = int(fields[1])
-            if fields[2] not in ('?', '??', '-'):
-                terminals[pid] = fields[2]
+            terminals[pid] = None if fields[2] in ('?', '??', '-') else fields[2]
             if len(fields) == 4:
                 names[pid] = fields[3].strip()
     chain, pid = set(), os.getpid()
@@ -176,7 +175,7 @@ def cwd_users(root, mine):
     return sorted(users)
 
 
-def check_cwd(root):
+def check_cwd(root, wait_seconds):
     # Capture the controlling terminal before lsof: a prompt helper can exit
     # during the scan. A terminal belongs to one session, even across job
     # groups. Start order says nothing about whether the helper is still busy.
@@ -187,10 +186,12 @@ def check_cwd(root):
         if not users:
             return
         tty = terminals.get(os.getpid())
-        if not settle_path(root) or not tty or any(terminals.get(pid) != tty for pid in users):
+        # A PID absent from ps may have started before lsof. Retry it within
+        # the same deadline. A known process without a terminal has value None.
+        if not settle_path(root) or not tty or any(pid in terminals and terminals[pid] != tty for pid in users):
             break
         if deadline is None:
-            deadline = time.monotonic() + 3
+            deadline = time.monotonic() + wait_seconds
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
@@ -306,7 +307,7 @@ def in_use(root, fresh=False):
 
     One T3 read per call (fresh=True for the repeat under the receipt lock).
     """
-    check_cwd(root)
+    check_cwd(root, wait_seconds=1 if fresh else 10)
     try:
         threads = t3_threads(root, fresh)
     except READ_ERRORS as error:

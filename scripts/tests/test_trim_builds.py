@@ -283,11 +283,22 @@ os.execvp(sys.argv[1], sys.argv[1:])
         # End the short helper only after real lsof has observed its cwd.
         # Count scans to distinguish immediate refusals from retrying everyone.
         scans = self.base / 'scans'
+        if kind.startswith('late-'):
+            # Model a helper born after ps but before lsof. Only the first
+            # snapshot omits its PID. Subsequent snapshots are unmodified.
+            ps = self.bin / 'ps'
+            real_ps = shlex.quote(shutil.which('ps'))
+            ps.write_text(f'''#!/bin/sh
+if [ -f {shlex.quote(str(scans))} ]; then exec {real_ps} "$@"; fi
+{real_ps} "$@" | awk -v omit="$(cat {shlex.quote(str(helper))})" '$1 != omit'
+''')
+            ps.chmod(0o755)
+        short = kind in ('short', 'late-short')
         self.lsof(f'''
 {shlex.quote(shutil.which("lsof"))} "$@"
 rc=$?
 if [ "$3" = cwd ]; then
-    if [ "{kind}" = short ] && [ ! -f {shlex.quote(str(scans))} ]; then
+    if [ "{short}" = True ] && [ ! -f {shlex.quote(str(scans))} ]; then
         kill "$(cat {shlex.quote(str(helper))})" || exit 2
     fi
     echo scan >> {shlex.quote(str(scans))}
@@ -313,7 +324,7 @@ exit "$rc"'''
                                 stdin=terminal() if launcher else subprocess.DEVNULL,
                                 start_new_session=True, cwd=self.tree, env=env, timeout=45,
                                 capture_output=True, text=True)
-        if kind == 'short':
+        if short:
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertFalse(path.exists())
             self.assertGreaterEqual(len(scans.read_text().splitlines()), 3)
@@ -322,8 +333,15 @@ exit "$rc"'''
             self.assertTrue(path.exists())
             named = f'(pid {helper.read_text().strip()}) sleep'
             self.assertIn(named, result.stderr)
+            self.assertEqual(self.rows()[-1][0], str(self.tree))
             self.assertIn(named, self.rows()[-1][-1])
-            self.assertEqual(len(scans.read_text().splitlines()) > 1, kind == 'stays')
+            self.assertEqual(len(scans.read_text().splitlines()) > 1, kind in ('stays', 'late-stays'))
+
+    def test_terminal_late_helper_finishes(self):
+        self.terminal_trim('late-short')
+
+    def test_terminal_late_helper_stays(self):
+        self.terminal_trim('late-stays')
 
     def test_terminal_helper_finishes(self):
         self.terminal_trim('short')

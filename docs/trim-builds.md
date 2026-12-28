@@ -22,13 +22,15 @@ after exit 4 or any failed `--settle-check`.
    (the Fri 11 Dec 2026 loss on the M1). The caller's own process chain (this
    process and its ancestors, from `ps`) is excluded. T3 runs a
    settle command in a subshell of a terminal shell whose cwd is the worktree being
-   settled. When `T3CODE_WORKTREE_PATH` names this tree and **every** other cwd
-   user shares the command's controlling terminal, allow three seconds for
-   prompt helpers to finish. Repeat the full process and cwd scans with up to
+   settled. When `T3CODE_WORKTREE_PATH` names this tree and the command has a
+   controlling terminal, allow helpers on that terminal ten seconds to finish
+   on the initial check and one second per recheck under the receipt lock.
+   A PID missing from `ps` may have started before `lsof` ran. Retry it within
+   the same limit, refusing if it remains. Repeat both scans with up to
    150 ms between them. Trimming requires a clear scan. A controlling terminal
    belongs to one session, so this includes background jobs in other process
-   groups, regardless of start time. A different, missing or unknown terminal
-   refuses immediately, as does any other cwd user on a manual run. Refusals
+   groups, regardless of start time. A known process on a different terminal
+   or without one refuses immediately, as does any other cwd user on a manual run. Refusals
    pair each PID with its short name (`ps ucomm`, never arguments), or
    `unknown` if unavailable. lsof warnings, errors or timeouts refuse. Only processes visible to the
    current user are seen (no sudo). A worktree path that is not printable ASCII is
@@ -260,7 +262,9 @@ settle terminal open and keeps every worktree with an open terminal. The
 suffix lets T3 close it after ordinary failures while leaving it open for
 exit 4 (KEEP, including binding or state holds during trimming). The scripts
 keep their original statuses. Zero means success, 1 an ordinary refusal or
-failed binding precheck, and 2 a usage, checkout or filing error. Filing
+failed binding precheck, and 2 a usage or checkout error. Filing errors can
+return either 1 or 2. The suffix also closes the terminal if `cd` fails or
+the command cannot start. Filing
 status 3 means unmerged work, which the wrapper keeps and handles internally.
 Check stderr and the receipt for refusals even when T3 sees success.
 
