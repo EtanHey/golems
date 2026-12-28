@@ -2485,7 +2485,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('REMOVED', applied.stdout)
         self.assertFalse(target.exists())
         self.assertEqual((sibling / 'index.html').read_text(), 'keep')
-        self.assertEqual([item['ruling_sha256'] for item in self.receipts()], [ruling_sha256] * 2)
+        self.assertEqual([item['ruling_sha256'] for item in self.receipts()], [ruling_sha256] * 3)
 
     def test_ruled_folder_requires_exact_allowlisted_directory(self):
         for relative, needle in (('.cache/t3speak', 'not on scripts/lib/ruled-folders.txt'),
@@ -5116,6 +5116,83 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assert_refused(entry, 'release-asset-copy: release must contain only')
 
     # ------------------------------------------------------------ happy paths
+    def test_folder_start_synced_before_unlink_and_retry_checks_remaining_files(self):
+        folder = self.build_output()
+        entry = self.entry(folder)
+        synced = []
+        sync, unlink = os.fsync, os.unlink
+
+        def record(fd):
+            sync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1])
+
+        def stop(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == 'pkg.js':
+                raise SystemExit(99)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'fsync', record),
+                                                   mock.patch.object(os, 'unlink', stop)])
+        self.assertEqual(result.returncode, 99)
+        self.assertFalse((folder / 'pkg.js').exists())
+        self.assertEqual([r['verdict'] for r in synced], ['STARTED'])
+        start = synced[0]
+        self.assertEqual(start['root'], [folder.stat().st_dev, folder.stat().st_ino])
+        self.assertIn('root_birth_ns', start)
+        (folder / 'db.sqlite').touch()
+        blocked = self.assert_refused(entry, 'database')
+        self.assertIn(f"unfinished removal from preview {start['preview']}", blocked.stdout)
+        (folder / 'db.sqlite').unlink()
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertEqual(self.receipts()[-1]['retry_of'], start['preview'])
+        self.assertFalse(folder.exists())
+
+    def test_cache_partial_retry_survives_failed_check_and_rejects_stale_start(self):
+        folder = self.home / '.cache/pip'
+        folder.mkdir(parents=True)
+        for name in ('a', 'b'):
+            (folder / name).write_text('fixture')
+        entry = self.entry(folder, 'cache')
+        unlink = os.unlink
+
+        def stop(name, **kwargs):
+            if name == 'b':
+                raise OSError('fixture stop')
+            unlink(name, **kwargs)
+
+        failed = self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', stop)])
+        self.assertIn('fixture stop', failed.stderr)
+        self.assertFalse((folder / 'a').exists())
+        self.assertTrue((folder / 'b').exists())
+        self.assertTrue(self.receipts()[-1].get('during_removal'))
+        prior = self.receipts()[-1]['preview']
+        check = mock.patch.object(self.module, 'remove_bound', side_effect=OSError('fixture check'))
+        failed = self.apply_with([entry], patches=[check])
+        self.assertIn('fixture check', failed.stderr)
+        start, end = self.receipts()[-2:]
+        self.assertFalse(end['during_removal'])
+        self.assertEqual(end['retry_of'], prior)
+        preview = self.run_tool([entry])
+        self.assertIn(f"continues an unfinished removal from preview {start['preview']}", preview.stdout)
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(start, root_birth_ns=-1))
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.returncode, 2, applied.stderr)
+        self.assertTrue((folder / 'b').exists())
+        self.assertNotIn('continues an unfinished removal', self.run_tool([entry]).stdout)
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(start, root=[-1, -1]))
+        self.assertNotIn('continues an unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_folder_start_sync_failure_keeps_contents(self):
+        folder = self.build_output()
+        sync = mock.patch.object(os, 'fsync', side_effect=OSError('fixture sync failure'))
+        result = self.apply_with([self.entry(folder)], patches=[sync])
+        self.assertIn('fixture sync failure', result.stderr)
+        self.assertTrue((folder / 'pkg.js').is_file())
+        self.assertNotIn('unfinished removal', self.run_tool([self.entry(folder)]).stdout)
+
     def test_build_output_preview_then_apply(self):
         target = self.build_output()
         result = self.run_tool([self.entry(target)])
@@ -5127,7 +5204,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertFalse(target.exists())
         self.assertTrue((self.home / 'proj').exists())
         rows = self.receipts()
-        self.assertEqual([r['verdict'] for r in rows], ['ELIGIBLE', 'REMOVED'])
+        self.assertEqual([r['verdict'] for r in rows], ['ELIGIBLE', 'STARTED', 'REMOVED'])
         self.assertEqual(rows[-1]['caller']['t3_thread'], 'thread:fixture')
         self.assertEqual(rows[-1]['authority'], 'test ruling, row 0')
         self.assertGreater(rows[-1]['bytes'], 0)

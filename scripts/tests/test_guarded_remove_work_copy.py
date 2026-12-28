@@ -571,7 +571,9 @@ class WorkCopyTests(unittest.TestCase):
         self.assertEqual(self.ids(), ['clip_1', 'object_1'] * 3 + ['object_1'])
         log = [json.loads(line) for line in (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
         self.assertEqual([(line['verdict'], line['drive_host']) for line in log],
-                         [('ELIGIBLE', 'far-mac')] * 3 + [('REMOVED', 'far-mac')] * 3)
+                         [('ELIGIBLE', 'far-mac')] * 3 + [('REMOVED', 'far-mac'), ('STARTED', 'far-mac')] +
+                         [('REMOVED', 'far-mac')] * 2)
+        self.assertEqual(log[4]['path'], str(self.stage))
         for call in (self.far / 'argv').read_text().split('\0\0')[:-1]:
             *options, end, host, command = call.split('\0')
             self.assertEqual((end, host), ('--', 'far-mac'))

@@ -1421,6 +1421,10 @@ class RemovalUncertain(Refused):
     """The check for a completed removal was itself interrupted."""
 
 
+class PartialRemoval(Refused):
+    """A directory still has a pending removal after at least one name went."""
+
+
 class Bound:
     """Open fds for the target's parent and the target itself, reached from / one
     component at a time with O_NOFOLLOW. Every later check and the removal go through them."""
@@ -5795,9 +5799,11 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             continue
         entry, target = entries[index], Path(targets[index])
         try:
+            info = idents[index]
+            if info and stat.S_ISDIR(info.st_mode):
+                result.update(root=[info.st_dev, info.st_ino], root_birth_ns=store_birth_ns(info))
             if entry['kind'] == 'store-work-copy':
                 start = (store_starts or {}).get(entry['path'])
-                info = idents[index]
                 if start and start.get('removal_uncertain'):
                     result['retry_denied'] = (f"unfinished removal from preview {start['preview']}. "
                                               "All database checks are required")
@@ -6074,6 +6080,15 @@ def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
 
 
 def remove_bound(bound, ids, *, digest_file=store_digest):
+    try:
+        remove_checked_tree(bound, ids, digest_file)
+    except (Exception, KeyboardInterrupt) as error:
+        if bound.removed_any:
+            raise PartialRemoval(f'{type(error).__name__}: {error}') from error
+        raise
+
+
+def remove_checked_tree(bound, ids, digest_file):
     """Remove the checked tree through its open fds, never by re-resolving the path.
 
     The contents go through the bound root fd, entry by entry against ids, so neither a directory
@@ -7047,12 +7062,12 @@ class Receipts:
             if item.get('verdict') == 'STARTED' and re.fullmatch('[0-9a-f]{32}', preview):
                 pending[path] = item
             elif item.get('verdict') in ('REMOVED', 'FAILED') and path in pending:
-                if kind == 'store-work-copy':
+                if kind != 'released-clone':
                     # A failed final check cannot create a retry, or erase a previous partial removal.
                     if item['verdict'] == 'FAILED' and pending[path]['preview'] == preview and (
                             item.get('during_removal') is True or pending[path].get('retry_of')):
                         continue
-                elif pending[path]['preview'] != preview:
+                if kind != 'store-work-copy' and pending[path]['preview'] != preview:
                     continue
                 if (item['verdict'] == 'FAILED' and item.get('removal_uncertain') is True
                         and pending[path]['preview'] == preview):
@@ -7061,6 +7076,23 @@ class Receipts:
                     continue
                 del pending[path]
         return pending
+
+    @classmethod
+    def folder_retries(cls, log, results):
+        # Store copies need their start before evaluation. Clones have a separate manual recovery warning.
+        # Other folders repeat every check, even when continuing a partial removal.
+        groups = {}
+        for result in results:
+            kind = result['kind']
+            if 'root_birth_ns' in result and kind not in ('store-work-copy', 'released-clone'):
+                groups.setdefault(kind, {})[result['path']] = result
+        for kind, folders in groups.items():
+            for path, start in cls.unfinished_removals(log, folders, kind).items():
+                result = folders[path]
+                if start.get('removal_uncertain'):
+                    result['retry_denied'] = f"unfinished removal from preview {start['preview']}. Inspect the folder"
+                elif start.get('root') == result['root'] and same_store_birth(start, result['root_birth_ns']):
+                    result['retry_of'] = start['preview']
 
     def store_starts(self, entries):
         paths = {e['path'] for e in entries if isinstance(e, dict) and e.get('kind') == 'store-work-copy'
@@ -7099,7 +7131,7 @@ def row(mode, entry, result, preview_id):
         ruling.update(drive_host=result['drive_host'])
     if result.get('kind') == 'moved-aside-app':
         ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
-    if result.get('kind') == 'store-work-copy':
+    if 'root_birth_ns' in result or result.get('kind') == 'store-work-copy':
         ruling.update(root=result.get('root'), root_birth_ns=result.get('root_birth_ns'), retry_of=result.get('retry_of'))
         if result['verdict'] == 'FAILED':
             ruling['during_removal'] = result.get('during_removal', False)
@@ -7151,11 +7183,7 @@ def print_results(results):
         print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{why}')
 
 
-def preview(raw, entries, home, state, drive_host=None):
-    running = script_sha256()
-    receipts = Receipts(state)
-    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True,
-                       store_starts=receipts.store_starts(entries))
+def preview_record(raw, results, drive_host, running):
     for result in results:
         if result.get('retry_denied'):
             result['why'] += f"; {result['retry_denied']}"
@@ -7176,9 +7204,19 @@ def preview(raw, entries, home, state, drive_host=None):
                            **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
-    preview_id = sha256_bytes(canonical_json(record))[:32]
-    clones = {r['path'] for r in results if r['kind'] == 'released-clone' and isinstance(r['path'], str)}
+    return record
+
+
+def preview(raw, entries, home, state, drive_host=None):
+    running = script_sha256()
+    receipts = Receipts(state)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True,
+                       store_starts=receipts.store_starts(entries))
     with receipts.open() as log:
+        receipts.folder_retries(log, results)
+        record = preview_record(raw, results, drive_host, running)
+        preview_id = sha256_bytes(canonical_json(record))[:32]
+        clones = {r['path'] for r in results if r['kind'] == 'released-clone' and isinstance(r['path'], str)}
         if clones:
             pending = receipts.unfinished_removals(log, clones, 'released-clone')
             for result in results:
@@ -7244,17 +7282,19 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
     receipts = Receipts(state)
     results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, applying=True,
                        store_starts=receipts.store_starts(entries))
-    drift = [r['path'] for r, p in zip(results, planned)
-             if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
-                                                    or r.get('root') != p.get('root')
-                                                    or r.get('retry_of') != p.get('retry_of')
-                                                    or r.get('authority_sha256') != p.get('authority_sha256')
-                                                    or r.get('proof_sha256') != p.get('proof_sha256')
-                                                    or r.get('route') != p.get('route')
-                                                    or r.get('ruling_sha256') != p.get('ruling_sha256'))]
-    status = 0
-    retries = {r['path']: r for r in results if r.get('retry_of') and r['verdict'] == 'ELIGIBLE'}
     with receipts.open() as log:
+        receipts.folder_retries(log, results)
+        drift = [r['path'] for r, p in zip(results, planned)
+                 if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
+                                                        or r.get('root') != p.get('root')
+                                                        or r.get('retry_of') != p.get('retry_of')
+                                                        or r.get('authority_sha256') != p.get('authority_sha256')
+                                                        or r.get('proof_sha256') != p.get('proof_sha256')
+                                                        or r.get('route') != p.get('route')
+                                                        or r.get('ruling_sha256') != p.get('ruling_sha256'))]
+        status = 0
+        retries = {r['path']: r for r in results if r['kind'] == 'store-work-copy' and r.get('retry_of')
+                   and r['verdict'] == 'ELIGIBLE'}
         if retries:
             # Recheck under the same lock as STARTED, before this run can create any new start.
             pending = receipts.unfinished_removals(log, retries, 'store-work-copy')
@@ -7294,7 +7334,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 status = 1
                 continue
             try:
-                if result['kind'] in ('released-clone', 'store-work-copy'):
+                if 'root_birth_ns' in result:
                     started = dict(result, verdict='STARTED', why='starting final checks and removal in place')
                     Receipts.write(log, row('apply', entry, started, preview_id))
                 check_inputs()
@@ -7316,6 +7356,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                        else hub.get('folder_removed_bytes'))
                 if result['kind'] == 'store-work-copy':
                     result['during_removal'] = isinstance(error, StoreRemovalFailed)
+                elif isinstance(error, PartialRemoval):
+                    result['during_removal'] = True
                 Receipts.write(log, row('apply', entry, result, preview_id))
                 print(f'FAILED\t{result["path"]}\t{result["why"]}', file=sys.stderr)
                 print('stopped at the first failure; later entries were not touched', file=sys.stderr)

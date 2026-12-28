@@ -386,7 +386,7 @@ class HubModelTests(unittest.TestCase):
                 self.assertEqual(headers.get('Range'), 'bytes=0-0', path)
         receipts = [json.loads(line) for line in
                     (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
-        self.assertEqual([r['verdict'] for r in receipts], ['ELIGIBLE', 'REMOVED'])
+        self.assertEqual([r['verdict'] for r in receipts], ['ELIGIBLE', 'STARTED', 'REMOVED'])
         self.assertTrue(all(r['ruling_sha256'] for r in receipts))
 
     def test_failed_folder_credits_only_unlinked_blobs(self):
