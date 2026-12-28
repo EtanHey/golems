@@ -166,7 +166,9 @@ look_at_live_cwds() {
   local ps_before
   local ps_after
   local seen_pids=" "
-  local pid
+  local pid started
+  local -a before_start=()
+  local still_missing=0
   local before_count=0
   local lsof_count=0
   local after_count=0
@@ -176,7 +178,7 @@ look_at_live_cwds() {
   local line
   local look_cwds=""
 
-  if ! ps_before="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_before="$(ps -o pid=,lstart= -u "$(id -u)" 2>/dev/null)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
@@ -185,27 +187,44 @@ look_at_live_cwds() {
     live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
     return 1
   fi
-  if ! ps_after="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_after="$(ps -o pid=,lstart= -u "$(id -u)" 2>/dev/null)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
   while IFS= read -r line; do
     case "$line" in
-      p*) lsof_count=$((lsof_count + 1)); seen_pids+="${line#p} " ;;
-      n*) look_cwds+="${line#n}"$'\n' ;;
+      p*) pid=${line#p} ;;
+      n?*) look_cwds+="${line#n}"$'\n'
+           if [[ -n "${pid:-}" ]]; then
+             lsof_count=$((lsof_count + 1)); seen_pids+="$pid "; pid=""
+           fi ;;
     esac
   done <<< "$out"
   live_cwds+="$look_cwds"
-  while read -r pid; do
-    if [[ -n "$pid" ]]; then before_count=$((before_count + 1)); fi
+  live_reason="cannot cross-check process identities for lsof"
+  while read -r pid started; do
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    before_count=$((before_count + 1))
+    before_start[pid]="$started"
   done <<< "$ps_before"
-  ps_before=" ${ps_before//$'\n'/ } "
-  while read -r pid; do
-    [[ -n "$pid" ]] || continue
+  while read -r pid started; do
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     after_count=$((after_count + 1))
-    if [[ "$ps_before" == *" $pid "* ]]; then
+    # A missing PID absent afterwards has exited. If still listed, only a
+    # matching start time on both sides of this look can settle its identity.
+    if [[ -n "${missed_start[pid]+set}" ]]; then
+      [[ -n "$started" && "${missed_start[pid]}" == "$started" && "${before_start[pid]:-}" == "$started" ]] || return 1
+      if [[ "$seen_pids" != *" $pid "* ]]; then still_missing=1; fi
+      unset 'missed_start[pid]'
+    fi
+    if [[ -n "${before_start[pid]+set}" ]]; then
+      [[ "${before_start[pid]}" == "$started" ]] || return 1
       steady_count=$((steady_count + 1))
-      if [[ "$seen_pids" == *" $pid "* ]]; then steady_seen=$((steady_seen + 1)); fi
+      if [[ "$seen_pids" == *" $pid "* ]]; then
+        steady_seen=$((steady_seen + 1))
+      else
+        missed_start[pid]="$started"
+      fi
     fi
     if [[ "$seen_pids" == *" $pid "* ]]; then after_seen=$((after_seen + 1)); fi
   done <<< "$ps_after"
@@ -216,6 +235,7 @@ look_at_live_cwds() {
   # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
   live_reason="lsof saw $lsof_count of $before_count processes, $steady_seen of the $steady_count that stayed, $after_seen of the $after_count there afterwards (partial view); refusing to treat that as idle"
   if (( steady_count == 0 || steady_seen * 10 < steady_count * 9 )); then return 1; fi
+  if (( still_missing )); then return 2; fi
   if (( lsof_count * 10 >= before_count * 9 )); then return 0; fi
   # Processes ended meanwhile: go on only if every one that stayed was seen, and
   # nearly all of those there now. An unseen new one could be at work in the tree.
@@ -229,6 +249,7 @@ look_at_live_cwds() {
 refresh_live_cwds() {
   local look
   local rc
+  local -a missed_start=()
 
   if [[ "$apply" -eq 0 && "${live_snapshot_loaded:-0}" -eq 1 ]]; then
     return "${live_snapshot_rc:-1}"
