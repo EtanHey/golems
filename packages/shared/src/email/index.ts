@@ -211,7 +211,7 @@ async function processEmails(
       "❌ Gmail fetch failed:",
       err instanceof Error ? err.message : String(err),
     );
-    return;
+    throw err;
   }
 
   // Filter out already-processed emails
