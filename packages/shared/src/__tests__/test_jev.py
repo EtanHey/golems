@@ -382,8 +382,10 @@ class JevTest(unittest.TestCase):
         os.environ.pop("TYPESAFE_API_KEY")
         key_file = Path(self.tempdir.name) / "api-key"
         key_file.write_text("file-secret-key\n")
+        received = []
 
         def transport(_payload, key):
+            received.append(key)
             raise RuntimeError(f"failed {key}")
 
         jev_client.jev(
@@ -397,6 +399,8 @@ class JevTest(unittest.TestCase):
         )
         log = (Path(self.tempdir.name) / "decisions.jsonl").read_text()
         self.assertNotIn("file-secret-key", log)
+        self.assertEqual(received, ["file-secret-key"])
+        self.assertEqual(json.loads(log)["fallback_reason"], "transport_error_RuntimeError")
 
     def test_passes_caller_owned_choice_options_unchanged(self):
         os.environ["JEV_SITE_GATE"] = "on"

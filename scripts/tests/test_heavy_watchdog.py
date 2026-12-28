@@ -2,6 +2,7 @@
 import errno
 import importlib.util
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -43,27 +44,34 @@ class WatchdogTests(unittest.TestCase):
 
     def test_session_join_regression(self):
         for isolated in (False, True):
-            read, write = os.pipe()
+            parent, child = socket.socketpair()
+            parent.settimeout(15)
+            child.settimeout(15)
             leader = os.fork()
             if leader == 0:
-                os.close(read)
+                parent.close()
                 os.setsid() if isolated else os.setpgid(0, 0)
-                os.write(write, b'1')
-                os.close(write)
-                time.sleep(.5)
-                os._exit(0)
-            os.close(write)
-            os.read(read, 1)
-            os.close(read)
-            sibling = os.fork()
-            if sibling == 0:
+                child.sendall(b'1')
                 try:
-                    os.setpgid(0, leader)
-                    os._exit(1 if isolated else 0)
-                except OSError as error:
-                    os._exit(0 if isolated and error.errno == errno.EPERM else 2)
-            _, status = os.waitpid(sibling, 0)
-            os.waitpid(leader, 0)
+                    os._exit(0 if child.recv(1) == b'' else 1)
+                except OSError:
+                    os._exit(2)
+            child.close()
+            try:
+                self.assertEqual(parent.recv(1), b'1')
+                sibling = os.fork()
+                if sibling == 0:
+                    parent.close()
+                    try:
+                        os.setpgid(0, leader)
+                        os._exit(1 if isolated else 0)
+                    except OSError as error:
+                        os._exit(0 if isolated and error.errno == errno.EPERM else 2)
+                _, status = os.waitpid(sibling, 0)
+            finally:
+                parent.close()
+                _, leader_status = os.waitpid(leader, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(leader_status), 0)
             self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
     def run_case(self, source, expected, limit='.2', asked=False, absent=False, non_darwin=False):

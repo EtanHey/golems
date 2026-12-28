@@ -142,6 +142,7 @@ test('post-merge proceeds when the M4 release.json matches the receipt target', 
     expect(at('--installed-release')).toBeGreaterThan(at('sync-m1.py --check-authorization'));
     expect(at('gh release view v' + TARGET)).toBeGreaterThan(at('--installed-release'));
     expect(at('live-rows.sh')).toBeGreaterThan(at('gh release view v' + TARGET));
+    expect(calls[at('live-rows.sh')].split(' ')).toContain('--sync-m1');
     expect(r.stdout).toContain('post-merge-live: release v' + TARGET + ' published for c0ffee10');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

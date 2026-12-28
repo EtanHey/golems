@@ -343,7 +343,7 @@ describe("MCP Server", () => {
     });
 
     it("respects custom payment method", async () => {
-      mockApiCall(MOCK_DOC);
+      const spy = mockApiCall(MOCK_DOC);
       const result = await handleReceiptCreate({
         clientName: "Test",
         description: "Item",
@@ -351,10 +351,12 @@ describe("MCP Server", () => {
         paymentMethod: 3,
       });
       expect(result.content[0].text).toContain("Credit Card");
+      const [, options] = spy.mock.calls[1] as [string, RequestInit];
+      expect(JSON.parse(options.body as string).payment[0].type).toBe(3);
     });
 
     it("calculates total from amount * quantity", async () => {
-      mockApiCall(MOCK_DOC);
+      const spy = mockApiCall(MOCK_DOC);
       const result = await handleReceiptCreate({
         clientName: "Test",
         description: "Hours",
@@ -362,6 +364,8 @@ describe("MCP Server", () => {
         quantity: 5,
       });
       expect(result.content[0].text).toContain("ILS 1000.00");
+      const [, options] = spy.mock.calls[1] as [string, RequestInit];
+      expect(JSON.parse(options.body as string).payment[0].price).toBe(1000);
     });
 
     it("passes client email and tax ID when provided", async () => {

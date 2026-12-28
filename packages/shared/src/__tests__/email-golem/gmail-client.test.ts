@@ -205,7 +205,7 @@ describe("Gmail Client", () => {
   });
 
   describe("GmailEmail type", () => {
-    it("should have required fields", () => {
+    it("should have required fields", async () => {
       const email: GmailEmail = {
         id: "test-id",
         subject: "Test Subject",
@@ -219,6 +219,22 @@ describe("Gmail Client", () => {
       expect(email.from).toBeDefined();
       expect(email.snippet).toBeDefined();
       expect(email.receivedAt).toBeDefined();
+
+      // Bun erases types. Ask the compiler which fields a caller may omit.
+      const ts = await import("typescript");
+      const file = Bun.resolveSync("@golems/shared/email/gmail-client", import.meta.dir);
+      const program = ts.createProgram([file], { noResolve: true, noLib: true, types: [] });
+      const checker = program.getTypeChecker();
+      const source = program.getSourceFile(file);
+      const module = source && checker.getSymbolAtLocation(source);
+      const contract = module && checker.getExportsOfModule(module).find((s) => s.name === "GmailEmail");
+      if (!contract) throw new Error("GmailEmail is not exported by the Gmail client");
+      const type = checker.getDeclaredTypeOfSymbol(contract);
+      for (const field of Object.keys(email)) {
+        const property = type.getProperty(field);
+        if (!property) throw new Error(`GmailEmail has no field ${field}`);
+        expect(property.flags & ts.SymbolFlags.Optional, field).toBe(0);
+      }
     });
   });
 });
