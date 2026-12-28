@@ -222,7 +222,7 @@ and disclose unknown identity before using a run in a model comparison.
 
 ### Codex seats (2026-11-13)
 
-Every Codex dispatch follows this section. It is the only home of these rules; other skills point here.
+Every Codex dispatch follows this section. It is the only home of these rules.
 
 **Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).** Codex is used hard: Astra builds, Codex reads, and a Codex seat may orchestrate.
 
@@ -240,7 +240,7 @@ Evidence for the limits (orc's Codex usage audit, 6–12 Nov 2026, both Macs, 1,
 The rules for every Codex child (orc, 2026-11-13; A and C changed since):
 
 - **A.** Codex children are short. One task, one fresh child, done. Only a Codex-led seat (above) runs longer. No Codex thread is resumed for a new task: start a fresh child with a short brief file instead. A child past the short limit above, a same-PR fix round included, writes a five-line handoff and stops; a fresh child continues.
-- **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result.
+- **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (orc, 2026-11-13)
 - **C.** Gathers, recons and audits follow § Gathering (2026-11-27; it lifted the 2026-11-13 ban on reading). Running tests and tabulating the failures goes to Terra at low effort (D). Any other job that only runs scripts, above all one that changes state, does not go to Codex; a child's own assigned checks are part of its task.
 - **D.** Effort: Astra at medium is the default builder; Astra at high needs one line of why in the brief, except a Codex-led seat, which runs at high; xhigh needs orc's word in the inbox first; test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs.
 - **E.** Review stays on Codex untouched: it was 7% and it is what the subscription is for.
