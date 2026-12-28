@@ -180,7 +180,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     }
     try { state = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     state.pending ??= [];
-    due = !scheduled || state.lastRatchet === undefined || now - state.lastRatchet >= HOUR;
+    due = !scheduled || state.lastRatchet === undefined || now - state.lastRatchet >= 55 * 60000;
     if (scheduled && due && !dry) state.lastRatchet = now;
     stage = 'config missing or invalid'; const settings = config();
     const deliver = (body, route, local = true) => {

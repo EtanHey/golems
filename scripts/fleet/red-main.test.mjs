@@ -178,6 +178,14 @@ test('workflow and job names cannot add lines, mentions or unbounded text', t =>
   assert.doesNotMatch(line.slice(1, -1), /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|@fake/u);
 });
 
+test('fourth tick allows startup jitter from minute 55', t => {
+  for (const minute of [54, 55, 59.99, 61]) {
+    const f = fixture(t);
+    for (const tick of [0, 15, 30, 45, minute]) f.tick(tick);
+    assert.equal(f.ratchet.length, minute < 55 ? 1 : 2, String(minute));
+  }
+});
+
 test('quarter-hour template polls all four and leaves ratchet hourly', t => {
   const plist = readFileSync(new URL('com.golems.ratchet-inbox-relay.plist.template', import.meta.url), 'utf8');
   assert.match(plist, /StartInterval<\/key>\s*<integer>900</);
