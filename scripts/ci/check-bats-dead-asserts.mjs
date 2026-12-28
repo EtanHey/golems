@@ -48,6 +48,11 @@ function* commands(source) {
       }
     }
     if (quote || continued) continue;
+    // A literal (( in another command must not disable later here-documents.
+    if (arithmeticDepth) {
+      const end = lines.slice(i + 1).find(next => /\)\)|^}|^@test\b/.test(next));
+      if (!end || !end.includes('))')) arithmeticDepth = 0;
+    }
     code = code.trim().replace(/\[\[\s.*?\s\]\]/g, '[[ ]]');
     if (/(&&|\|\|)$/.test(code)) {
       code += ' ';

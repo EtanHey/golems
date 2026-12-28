@@ -104,6 +104,11 @@ test('multiline shifts end before a real here-document', () => {
   assert.deepEqual(deadAssertions(block(body)), [7]);
 });
 
+test('unbalanced parentheses cannot hide later checks', () => {
+  assert.deepEqual(deadAssertions(block('echo ${x//((/}\ncat <<END\n}\nEND\n! visible\ntrue')), [6]);
+  assert.deepEqual(deadAssertions(block('(( incomplete') + block('cat <<END\n}\nEND\n! visible\ntrue')), [8]);
+});
+
 test('literal split suite loads', () => {
   assert.deepEqual(parts("load 'demo-parts/case.bash'\nload lib/helper"), ['demo-parts/case.bash']);
 });
