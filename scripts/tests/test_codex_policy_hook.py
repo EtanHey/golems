@@ -667,13 +667,16 @@ class CodexPolicyHookTests(unittest.TestCase):
             adapter = base / "scripts/hooks/codex-policy-hook.py"
             adapter.parent.mkdir(parents=True); shutil.copyfile(ADAPTER, adapter); shutil.copyfile(LAUNCHER, adapter.with_name("fail-open.py"))
             marker = base / "late-effect.txt"
-            child = f"import time; from pathlib import Path; time.sleep(8); Path({str(marker)!r}).write_text('late')"
+            started = base / "started.txt"
+            child = (f"import time; from pathlib import Path; Path({str(started)!r}).write_text(str(time.monotonic())); "
+                     f"time.sleep(8); Path({str(marker)!r}).write_text('late')")
             hook = base / TARGETS["tmp-block"]; hook.parent.mkdir(parents=True)
             hook.write_text(f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(10)")
-            self.check(run("tmp-block", payload("pwd"), adapter), True)
-            # Past the descendant's eight-second effect even with the child's
-            # six-second deadline; a kill-parent-only mutation must be caught.
-            time.sleep(2.5)
+            result = self.check(run("tmp-block", payload("pwd"), adapter), True)
+            self.assertTrue(started.exists(), "gate descendant never started")
+            self.assertIn("It ran out of time.", result["hookSpecificOutput"]["permissionDecisionReason"])
+            # Measure from descendant startup even if the interpreter was slow to launch.
+            time.sleep(max(0, float(started.read_text()) + 8.5 - time.monotonic()))
             self.assertFalse(marker.exists(), "timed-out gate descendant survived")
 
     def test_corrupt_patch_parser_cannot_contaminate_denial(self):
