@@ -25,6 +25,7 @@ Run cheap checks such as the publication check and lint before joining the queue
 Use `heavy-run --line` (or `--line --json`) for a read-only snapshot of
 slots, run limits including stop grace, and tickets in order. Places include
 stale tickets until admission clears them. Older tickets show “lane not known”.
+Jobs started without `--lane` appear as `unnamed-suite`.
 On M4 the primary slot shows as `withheld` when reserved for a backup or
 when the reservation check fails. The second slot can still take a job.
 The last line explains a quiet window, pressure check or slot availability.

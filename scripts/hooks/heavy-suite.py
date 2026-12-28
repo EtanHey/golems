@@ -1016,7 +1016,7 @@ def main(argv=None):
     parser.add_argument("--ignore-pids", metavar="PID,PID[@STAMP]", help="with --release-dead: paste the list printed after inspecting the processes")
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
-    parser.add_argument("--lane", default="heavy-suite")
+    parser.add_argument("--lane")
     parser.add_argument("--records", action="store_true", help="summarize completed lane jobs")
     parser.add_argument("--line", action="store_true", help="show running and waiting lanes")
     parser.add_argument("--json", action="store_true", help="show --line as one JSON object")
@@ -1030,6 +1030,8 @@ def main(argv=None):
     if args.max_wait_seconds is None:
         args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.lane is None:
+        args.lane = "unnamed-suite" if command else "heavy-suite"
     if args.line or args.json:
         if (not args.line or not args.lane_slots or command or args.records or args.quiet_end
                 or any(x is not None for x in (args.since, args.quiet_until, args.why, args.release_dead, args.ignore_pids))):
