@@ -40,6 +40,7 @@ import os
 
 
 import shutil
+import tempfile
 
 
 import subprocess
@@ -63,15 +64,13 @@ HOOK = Path(
 
 
 @pytest.fixture
-def durable_path(tmp_path):
+def durable_path(monkeypatch):
     """Unique non-temp path for tests whose expected verdict is not Rule 1."""
-    path = Path.home() / f".tmp-block-test-{tmp_path.parent.name}-{tmp_path.name}"
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True)
-    try:
-        yield path
-    finally:
-        shutil.rmtree(path, ignore_errors=True)
+    root = Path(__file__).resolve().parents[5] / "docs.local" / "tmp-block-tests"
+    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=root) as home:
+        monkeypatch.setenv("HOME", home)
+        yield Path(home)
 
 
 def run_hook(payload=None, env_extra=None, raw_stdin=None, cwd=None):

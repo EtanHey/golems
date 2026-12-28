@@ -107,33 +107,24 @@ def test_worktree_sibling_dot_wt_denied():
     assert_denied(proc, must_mention=(".worktrees",))
 
 
-def test_worktree_sibling_denied_names_the_fixed_command():
-    """A corrective deny names the ratified convention AND the exact fix,
-    derived from the drift shape itself (`<repo>.wt/` -> `<repo>`) so it is
-    copy-pasteable.
-
-    The fixture is built under HOME, not pytest's tmp_path: tmp_path lives in
-    the TEMP path-class, where Rule 1 would deny first and Rule 2 would never
-    be reached."""
-    root = Path.home() / ".tmp-block-test-wt-fixture"
+def test_worktree_sibling_denied_names_the_fixed_command(durable_path):
+    """Judge a sibling outside both temp and the checkout's .worktrees tree."""
+    # The hook inspects this command without executing it. No sibling needs
+    # to exist in the caller's home.
+    root = Path(GITS) / durable_path.name
     repo = root / "golems"
-    try:
-        (repo / ".git").mkdir(parents=True, exist_ok=True)
-        (root / "golems.wt").mkdir(parents=True, exist_ok=True)
-        proc = run_hook(
-            bash_payload(
-                f"git -C {repo} worktree add {root}/golems.wt/fix-foo -b fix/foo"
-            )
+    proc = run_hook(
+        bash_payload(
+            f"git -C {repo} worktree add {root}/golems.wt/fix-foo -b fix/foo"
         )
-        assert_denied(
-            proc,
-            must_mention=(
-                "git worktree add",
-                str(repo / ".worktrees" / "fix-foo"),
-            ),
-        )
-    finally:
-        shutil.rmtree(root, ignore_errors=True)
+    )
+    assert_denied(
+        proc,
+        must_mention=(
+            "git worktree add",
+            str(repo / ".worktrees" / "fix-foo"),
+        ),
+    )
 
 
 def test_worktree_arbitrary_offconvention_paths_denied():
@@ -171,9 +162,12 @@ def test_worktree_relative_on_convention_allowed(durable_path):
 
 def test_worktree_relative_offconvention_denied(durable_path):
     """Codex-shaped `../<repo>.wt/x` is drift once resolved against cwd."""
+    # A checkout may itself be inside a permitted worktree directory.
+    cwd = next(parent for parent in (durable_path, *durable_path.parents)
+               if ".worktrees" not in parent.parts)
     proc = run_hook(
         bash_payload("git worktree add ../golems.wt/lane-c -b lane/c"),
-        cwd=str(durable_path),
+        cwd=str(cwd),
     )
     assert_denied(proc, must_mention=(".worktrees",))
 
@@ -189,8 +183,7 @@ def test_worktree_relative_uses_git_c_anchor(durable_path):
 
 def test_worktree_relative_offconvention_uses_git_c_anchor_and_fixed_command(durable_path):
     """A resolvable relative drift is a DENY, not an unattended ASK."""
-    repo = durable_path / "repo"
-    (repo / ".git").mkdir(parents=True)
+    repo = Path(GITS) / durable_path.name / "repo"
     proc = run_hook(
         bash_payload(f"git -C {repo} worktree add ../elsewhere/c1"),
         cwd=str(durable_path.parent),
