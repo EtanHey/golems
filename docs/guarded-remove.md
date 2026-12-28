@@ -755,6 +755,14 @@ wrote it and that it releases this clone.
   counts unpublished commits reachable only through reflogs. To release those too, give that
   exact integer in `reflog_only`. Omit it for zero. An unpublished commit outside even the
   reflogs always refuses.
+- **What goes with the clone.** Preview and receipt list local tag names and object IDs
+  (`tags`), those missing or different on origin (`tags_not_on_origin`), non-sample hook
+  names (`hooks`) and the count of local non-commit objects outside the proven history
+  (`unpublished_noncommits`). An annotated tag can carry a message or signature. If origin
+  lacks that exact name and object, list its short name in `release_tags`, for example
+  `"release_tags": ["trial"]`, or the row refuses. Its commit still needs proof. Local
+  lightweight tag names, unreferenced blobs and trees, hooks, config and exclude rules
+  go with the clone without separate approval.
 - **Clean and unused.** The index matches HEAD and each tracked file or link matches its Git
   blob. No staged, hidden, unmerged or untracked files. The only ignored paths allowed are
   real folders on the build-output list that pass the [build checks](#node_modules-and-next-must-be-regenerable),

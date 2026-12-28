@@ -3069,7 +3069,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         return self.entry(self.repo, 'released-clone', authority='Fixture decision: "Release the finished clone."')
 
     def test_clone_released(self):
-        entry = self.released_clone()
+        entry = dict(self.released_clone(), release_tags=['ready'])
         self.repo_git('branch', 'topic/ready')
         self.repo_git('tag', '-a', 'ready', '-m', 'tag')
         self.repo_git('checkout', '--detach')
@@ -3089,6 +3089,38 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             self.assertEqual(row['branches'], {'main': self.tip, 'topic/ready': self.tip})
             self.assertEqual(row['reflog_only'], 0)
             self.assertEqual(row['authority'], entry['authority'])
+
+    def test_clone_loss_report(self):
+        entry = self.released_clone()
+        self.repo_git('tag', 'local')
+        self.repo_git('tag', '-a', 'kept', '-m', 'upstream')
+        self.repo_git('push', str(self.remote), 'refs/tags/kept')
+        tag = self.repo_git('rev-parse', 'kept').decode().strip()
+        self.put_tree(self.repo, {'.git/hooks/custom': 'only the name', '.git/hooks/basic.sample': 'example'})
+        self.tracked.write_text('dropped from index')
+        self.repo_git('add', 'file')
+        self.repo_git('restore', '--source=HEAD', '--staged', '--worktree', 'file')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        row = self.receipts()[-1]
+        for key, expected in dict(tags={'kept': tag, 'local': self.tip}, tags_not_on_origin={'local': self.tip},
+                                  hooks=['custom'], unpublished_noncommits=1).items():
+            self.assertEqual(row[key], expected)
+            self.assertIn(f'{key}={json.dumps(expected, sort_keys=True)}', result.stdout)
+        self.assertNotIn('only the name', result.stdout + json.dumps(row))
+
+    def test_clone_release_tags(self):
+        entry = self.released_clone()
+        self.repo_git('tag', '-a', 'note', '-m', 'local message')
+        self.repo_git('push', str(self.remote), 'HEAD:refs/tags/note')
+        oid = self.repo_git('rev-parse', 'note').decode().strip()
+        self.assert_refused(dict(entry, release_tags='note'), 'list of tag names')
+        result = self.assert_refused(dict(entry, release_tags=['other']), 'annotated tag note')
+        self.assertIn(oid, result.stdout)
+        self.assertEqual(self.receipts()[-1]['tags_not_on_origin'], {'note': oid})
+        result = self.run_tool([dict(entry, release_tags=['note'])])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.receipts()[-1]['unpublished_noncommits'], 1)
 
     def test_clone_path_and_release(self):
         entry = self.released_clone()

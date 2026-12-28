@@ -66,7 +66,7 @@ UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'author
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
-             'released-clone': {'reflog_only'},
+             'released-clone': {'reflog_only', 'release_tags'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
              'drive-verified-raw': {'ruling_file', 'drive_id', 'parent_id', 'size', 'md5', 'sha256'},
@@ -1153,6 +1153,11 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if key == 'release_tags':
+            tags = entry.get(key, [])
+            if not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in tags):
+                raise Refused('released-clone: release_tags must be a list of tag names')
+            continue
         if key == 'reflog_only':
             if key in entry and (type(entry[key]) is not int or entry[key] < 0):
                 raise Refused('released-clone: reflog_only must be a non-negative integer')
@@ -4780,12 +4785,14 @@ def bundle_commits(work_root, bundles):
         return reachable(scratch, tips)
 
 
-def checkout_refs(repo):
+def checkout_refs(repo, *, tags=None):
     refs = {}
     for line in retirement_git(repo, 'for-each-ref', '--format=%(refname) %(objectname) %(objecttype)').splitlines():
         name, oid, kind = line.split(b' ')
         if name.startswith(b'refs/replace/'):
             raise Refused('replacement ref under refs/replace/')
+        if tags is not None and name.startswith(b'refs/tags/'):
+            tags[name.removeprefix(b'refs/tags/').decode()] = oid.decode()
         if kind != b'commit':
             oid = retirement_git(repo, 'rev-parse', '--verify', oid + b'^{commit}').strip()
         refs[name.decode()] = oid
@@ -5088,28 +5095,44 @@ def origin_objects(repo, remote):
     return set(retirement_git(repo, 'rev-list', '--objects', '--no-object-names', '--stdin', data=held).splitlines())
 
 
-def clone_history(repo, origin, url, entry):
-    refs = checkout_refs(repo)
+def clone_history(repo, origin, url, entry, keys, receipt):
+    tags = {}
+    refs = checkout_refs(repo, tags=tags)
     for index, oid in enumerate(retirement_git(repo, 'stash', 'list', '--format=%H').splitlines()):
         refs[f'stash@{{{index}}}'] = oid
     remote = origin_refs(origin[0])
     covered = origin_objects(repo, remote)
-    for name, oid in refs.items():
-        if oid not in covered:
-            raise Refused(f'{name} is not proven on origin')
     # A reset can leave an entire chain. Include the already covered HEAD so an empty reflog
     # still gives rev-list a starting point.
     logged = set(retirement_git(repo, 'rev-list', '--reflog', 'HEAD').splitlines()) - covered
     objects = retirement_git(repo, 'cat-file', '--batch-all-objects', '--unordered',
                              '--batch-check=%(objectname) %(objecttype)')
-    if any(row.split()[0] not in covered and row.split()[0] not in logged
-           for row in objects.splitlines() if row.endswith(b' commit')):
+    unpublished = 0
+    dangling = False
+    for row in objects.splitlines():
+        oid, kind = row.split()
+        if oid not in covered:
+            if kind == b'commit':
+                dangling |= oid not in logged
+            else:
+                unpublished += 1
+    lost = {name: oid for name, oid in tags.items() if remote.get('refs/tags/' + name) != oid}
+    hooks = [path.removeprefix('.git/hooks/') for path, key in keys.items()
+             if path.startswith('.git/hooks/') and key[2] == _FILE and not path.endswith('.sample')]
+    receipt.update(origin=url, head=refs['HEAD'].decode(), reflog_only=len(logged), tags=tags,
+                   tags_not_on_origin=lost, hooks=hooks, unpublished_noncommits=unpublished,
+                   branches={ref.removeprefix('refs/heads/'): oid.decode()
+                             for ref, oid in refs.items() if ref.startswith('refs/heads/')})
+    for name, oid in refs.items():
+        if oid not in covered:
+            raise Refused(f'{name} is not proven on origin')
+    if dangling:
         raise Refused('unpublished commit outside the reflogs')
     if entry.get('reflog_only', 0) != len(logged):
         raise Refused(f'{len(logged)} reflog-only commits not on origin; expected reflog_only={len(logged)}')
-    return dict(origin=url, head=refs['HEAD'].decode(), reflog_only=len(logged),
-                branches={ref.removeprefix('refs/heads/'): oid.decode()
-                          for ref, oid in refs.items() if ref.startswith('refs/heads/')})
+    for name, oid in lost.items():
+        if oid != refs['refs/tags/' + name].decode() and name not in entry.get('release_tags', []):
+            raise Refused(f'annotated tag {name} is not on origin with that object. Name it in release_tags to release it.')
 
 
 def clone_files(bound, keys, *, removing):
@@ -5175,7 +5198,7 @@ def clone_files(bound, keys, *, removing):
 
 
 @contextmanager
-def proven_clone(entry, home, *, plan=None, idents=None, index=None):
+def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None):
     target = validate_entry(entry, home)
     with check_path(target, home, released=True) as bound:
         if plan is None:
@@ -5194,7 +5217,7 @@ def proven_clone(entry, home, *, plan=None, idents=None, index=None):
     with check_path(target, home, released=True) as bound:
         if entry_keys(bound) != keys:
             raise Refused('clone changed during verification')
-        receipt = clone_history(target, origin, url, entry)
+        clone_history(target, origin, url, entry, keys, receipt)
         check_clone_peer(bound, origin)
         check_no_process(target, 'clone')
         digest = sha256_bytes(canonical_json([tree, keys, receipt]))
@@ -5203,7 +5226,7 @@ def proven_clone(entry, home, *, plan=None, idents=None, index=None):
         if entry_keys(bound) != keys:
             raise Refused('clone changed during the origin check')
         confirm_root(bound)
-        yield bound, size, digest, receipt, ids
+        yield bound, size, digest, ids
 
 
 # ---------------------------------------------------------------- evaluation
@@ -5448,8 +5471,9 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
         entry, target = entries[index], Path(targets[index])
         try:
             if entry['kind'] == 'released-clone':
-                with proven_clone(entry, home, idents=idents, index=index) as (bound, size, digest, receipt, _):
-                    result.update(bytes=size, tree_sha256=digest, root=bound.root_id(), clone=receipt,
+                receipt = result['clone'] = {}
+                with proven_clone(entry, home, receipt, idents=idents, index=index) as (bound, size, digest, _):
+                    result.update(bytes=size, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
                 continue
             if entry['kind'] == 'drive-verified-raw':
@@ -5745,7 +5769,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     file only while it still matches unlink_keys, the stat its content proof read during this apply.
     Return a note and final byte count when the last check can keep part of the planned removal."""
     if entry['kind'] == 'released-clone':
-        with proven_clone(entry, home, plan=plan) as (bound, _, _, _, ids):
+        with proven_clone(entry, home, {}, plan=plan) as (bound, _, _, ids):
             try:
                 remove_bound(bound, ids)
             except (Exception, KeyboardInterrupt) as error:
@@ -6690,7 +6714,11 @@ def load_manifest(path):
 def print_results(results):
     print('verdict\tbytes\tkind\tpath\twhy')
     for r in results:
-        print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{r["why"]}')
+        why = r['why']
+        if r.get('clone'):
+            why += ', ' + ', '.join(f'{key}={json.dumps(r["clone"][key], sort_keys=True)}'
+                                   for key in ('tags', 'tags_not_on_origin', 'hooks', 'unpublished_noncommits'))
+        print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{why}')
 
 
 def preview(raw, entries, home, state, drive_host=None):
@@ -6703,6 +6731,7 @@ def preview(raw, entries, home, state, drive_host=None):
                            'root': r.get('root'), 'bytes': r['bytes'],
                            'authority_sha256': r.get('authority_sha256'),
                            'proof_sha256': r.get('proof_sha256'),
+                           **r.get('clone', {}),
                            **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
