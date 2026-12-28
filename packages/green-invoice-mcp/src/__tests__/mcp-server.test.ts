@@ -116,6 +116,26 @@ describe("MCP Server", () => {
   // --- invoice_create ---
 
   describe("invoice_create", () => {
+    it("inherits document currency for omitted item and payment currencies", async () => {
+      const spy = mockApiCall(MOCK_DOC);
+      const item = { description: "Item", quantity: 1, price: 25 };
+      const payment = { type: 4, price: 25 };
+      await handleInvoiceCreate({
+        type: 320,
+        clientId: "fixture",
+        currency: "USD",
+        items: [item, { ...item, currency: "EUR" }],
+        payment: [payment, { ...payment, currency: "EUR" }],
+      });
+      expect(spy.mock.calls).toHaveLength(2);
+      const [, options] = spy.mock.calls[1] as [string, RequestInit];
+      const body = JSON.parse(options.body as string);
+      expect(body.currency).toBe("USD");
+      for (const rows of [body.income, body.payment]) {
+        expect(rows.map((row: { currency: string }) => row.currency)).toEqual(["USD", "EUR"]);
+      }
+    });
+
     it("creates a document with valid args", async () => {
       mockApiCall(MOCK_DOC);
       const result = await handleInvoiceCreate({
