@@ -84,7 +84,7 @@ function dataPath(file) {
   const name = file.split('/').at(-1).toLowerCase();
   return file.endsWith('.json') && name !== 'package.json' && !STYLE_CONFIG.test(name)
     && !/(?:theme|tokens|style|colou?r|palette|typography|spacing|font)/i.test(file)
-    && !/^(?:components|app)\.json$/.test(name) && !/(?:^|\/)pages\//i.test(file);
+    && !/^(?:components|app|design|layout)\.json$/.test(name) && !/(?:^|\/)pages\//i.test(file);
 }
 
 // Swift can only be classified by reading it. JSON is useful only if the known

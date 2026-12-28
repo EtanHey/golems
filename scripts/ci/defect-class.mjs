@@ -83,6 +83,8 @@ function addedAtHead(patch, lines) {
   return added;
 }
 
+const regexStart = /(?:^|[=(:,[!&|?{};>]|\breturn)\s*$/;
+
 // Return the last character of a JSX token, or null to let the JS reader handle
 // code, including comments and strings inside an element's {...} expressions.
 function jsxToken(elements, line, i, number, templates) {
@@ -95,6 +97,7 @@ function jsxToken(elements, line, i, number, templates) {
     return i;
   }
   if (line.startsWith('/>', i)) {
+    if (!markup && regexStart.test(line.slice(0, i))) return null;
     if (!markup || !top.opening) throw Error(`unexpected JSX tag end on line ${number}`);
     elements.pop();
     return i + 1;
@@ -188,7 +191,7 @@ export function codeStarts(path, lines) {
       } else if (js && interpolation.length && c === '}' && --interpolation[interpolation.length - 1] === 0) {
         interpolation.pop();
         quote = '`';
-      } else if (js && c === '/' && /(?:^|[=(:,[!&|?{};>]|\breturn)\s*$/.test(line.slice(0, i))) {
+      } else if (js && c === '/' && regexStart.test(line.slice(0, i))) {
         // A regex can contain quote and comment markers, including in character classes.
         const literal = /^\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//.exec(line.slice(i));
         if (!literal) throw Error(`unclear regular expression on line ${index + 1}`);

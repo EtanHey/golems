@@ -11,7 +11,7 @@
 //
 // Exit 0 passes, 1 names what is missing, 2 could not check.
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -182,7 +182,7 @@ function parseArguments(args) {
   return { root: resolve(options.root), skill: options.skill, base: options.base };
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const { root, skill, base } = parseArguments(process.argv.slice(2));
     const { problems, summary } = skill === undefined ? checkAllSkills(root, base) : checkOneSkill(root, skill);

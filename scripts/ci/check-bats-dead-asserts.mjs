@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Conventional Bats blocks and helpers with a closing brace at column zero.
 // Only inspect top-level lists. Nested shell programs and case arms are opaque.
-import { readFileSync, realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export function parts(source) {
   return Array.from(source.matchAll(/^load ['"]?([\w-]+-parts\/[\w.-]+\.bash)['"]?\s*$/gm), m => m[1]);
@@ -14,6 +14,7 @@ function* commands(source) {
   const lines = source.split('\n');
   let code = '', quote = '', start = 1;
   const documents = [];
+  let arithmeticDepth = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (documents.length) {
@@ -36,7 +37,10 @@ function* commands(source) {
         if (code.trim() && /^# dead-assert:\s*\S/.test(line.slice(j))) code = ':';
         break;
       } else {
-        if (c === '<' && line[j - 1] !== '<') {
+        // Both (( ... )) and $(( ... )) may span lines and group operands.
+        if (c === '(' && (arithmeticDepth || line[j + 1] === '(')) arithmeticDepth++;
+        if (c === ')' && arithmeticDepth) arithmeticDepth--;
+        if (!arithmeticDepth && c === '<' && line[j - 1] !== '<') {
           const doc = line.slice(j).match(/^<<-?\s*['"]?([\w-]+)/);
           if (doc) documents.push(doc[1]);
         }
@@ -44,6 +48,11 @@ function* commands(source) {
       }
     }
     if (quote || continued) continue;
+    // A literal (( in another command must not disable later here-documents.
+    if (arithmeticDepth) {
+      const end = lines.slice(i + 1).find(next => /\)\)|^}|^@test\b/.test(next));
+      if (!end || !end.includes('))')) arithmeticDepth = 0;
+    }
     code = code.trim().replace(/\[\[\s.*?\s\]\]/g, '[[ ]]');
     if (/(&&|\|\|)$/.test(code)) {
       code += ' ';
@@ -108,7 +117,7 @@ export function deadAssertions(source) {
   return [...hits];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const { run, skip } = JSON.parse(readFileSync('scripts/ci/bats-suites.json', 'utf8'));
   const files = new Set([...run, ...Object.keys(skip)]);
   for (const file of files) {

@@ -1,6 +1,20 @@
 #!/usr/bin/env bats
 load lib/worktree-gc-fixtures
 
+@test "cwd fixture waits for the child to enter and releases it" {
+  cd() {
+    sleep 0.2
+    builtin cd "$@" && pwd -P > "$TEST_ROOT/entered"
+  }
+  hold_fixture_cwd "$HOME"
+  unset -f cd
+  [ "$(cat "$TEST_ROOT/entered")" = "$(cd "$HOME" && pwd -P)" ]
+  pid=$cwd_holder_pid
+  kill -0 "$pid"
+  release_fixture_cwd
+  if kill -0 "$pid" 2>/dev/null; then return 1; fi
+}
+
 @test "R2 containment: subdirectory repo arguments never evaluate the enclosing repo" {
   repo="$(make_fixture_repo containment)"
   worktree="$(add_branch_worktree "$repo" sentinel)"
@@ -154,10 +168,9 @@ print(out,err); sys.exit(p.returncode)' "$WORKTREE_GC" --apply --idle-hours 0 --
   repo="$(make_fixture_repo plan)"
   worktree="$(add_branch_worktree "$repo" target)"
   live="$(add_branch_worktree "$repo" live)"
-  (cd "$live" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$live"
   run "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
-  kill "$holder" 2>/dev/null || true
+  release_fixture_cwd
   [ "$status" -eq 0 ]
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]] || false
   [[ "$output" == *" · $live · "*"KEEP-live"* ]] || false

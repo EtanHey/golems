@@ -62,6 +62,13 @@ def py_needs(parts="success", inputs="success", needed="true", mutants="success"
 
 # --- closing rule -------------------------------------------------------------
 
+@pytest.mark.parametrize("row", ["extra", "shard_1"])
+def test_skipped_mutants_reject_outputs(row):
+    needs = py_needs(needed="false", mutants="skipped")
+    needs["mutants"]["outputs"] = {row: "success"}
+    assert closing(needs, *PY_ARGS).returncode == 1
+
+
 def test_all_parts_success_is_green():
     result = closing(py_needs(), *PY_ARGS)
     assert result.returncode == 0, result.stderr
@@ -582,6 +589,43 @@ esac
     assert f"Failed: {folder}/owner-exit.py (7)" in result.stdout
 
 
+def test_cancel_after_finished_eval_stops_helpers(tmp_path):
+    import fcntl
+    import time
+
+    # Each process holds a separate lock until it dies. The helper inherits
+    # the first eval's group and the lock, but outlives the eval itself.
+    (tmp_path / "first.py").write_text("""
+import fcntl, subprocess
+with open('helper', 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    subprocess.Popen(['sleep', '30'], pass_fds=(lock.fileno(),), env={'PATH': '/usr/bin:/bin'})
+""")
+    (tmp_path / "second.py").write_text("""
+import fcntl, os, signal, time
+with open('second', 'w') as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    os.kill(os.getppid(), signal.SIGTERM)
+    time.sleep(30)
+""")
+    result = subprocess.run(
+        [sys.executable, str(RUNNER.with_name("run-skill-shard.py")), sys.executable,
+         "1/1", "0", "0", "first.py", "second.py"],
+        cwd=tmp_path, env=small_env(), timeout=15)
+    assert result.returncode == 1
+    for name in ("second", "helper"):
+        with (tmp_path / name).open() as lock:
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        pytest.fail(f"{name} still running")
+                    time.sleep(.05)
+
+
 def test_skill_seconds_signal_stops_both_groups(tmp_path):
     import time
 
@@ -1031,6 +1075,18 @@ def bun_units():
     return json.loads((ROOT / "scripts/ci/bun-suites.json").read_text())["units"]
 
 
+def bun_test_files(folder):
+    return {path for path in folder.iterdir()
+            if re.search(r"[._](test|spec)\.([cm]?[jt]s|[jt]sx)$", path.name) and path.is_file()}
+
+
+def test_bun_inventory_detects_unlisted_specs(tmp_path):
+    names = {"example.spec.ts", "view.spec.jsx", "module_spec.cts", "view_test.tsx"}
+    for name in names | {"helper.ts", "example.spec.py", "example-spec.ts", "example.spec.mtsx"}:
+        (tmp_path / name).write_text('import {test} from "bun:test"; test("example", () => {});')
+    assert {path.name for path in bun_test_files(tmp_path)} == names
+
+
 def test_bun_lane_coverage():
     expected = json.loads(INVENTORY.read_text())
     actual = command_inventory(workflow())
@@ -1056,7 +1112,7 @@ def test_bun_lane_coverage():
     listed = {arg.removeprefix("./") for row in actual.values() for cmd in row for arg in cmd.split()}
     listed.update(path.removeprefix("./") for path in paths)
     discovered = {str(path.relative_to(ROOT)) for folder in ("scripts/tests", "scripts/cc")
-                  for path in (ROOT / folder).glob("*.test.*") if path.suffix in (".mjs", ".ts", ".js")}
+                  for path in bun_test_files(ROOT / folder)}
     assert sorted(discovered - listed) == expected["scripts_outside_inventory"]
 
 

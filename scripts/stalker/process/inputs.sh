@@ -138,18 +138,29 @@ if [ -n "$CHAT_LOG" ] && [ "$CHAT_IS_JSON" = true ] && [ -f "$CHAT_LOG" ]; then
     CHAT_TEXT="$OUT_DIR/chat-converted.txt"
     if [ ! -f "$CHAT_TEXT" ]; then
         log "Converting JSON chat to text format..."
-        python3 -c "
-import json
-with open('$CHAT_LOG') as f:
+        if ! python3 -c "
+import json, os, sys, tempfile
+source, target = sys.argv[1:]
+with open(source) as f:
     messages = json.load(f)
-with open('$CHAT_TEXT', 'w') as f:
-    for m in messages:
-        secs = int(m.get('time_s', 0))
-        h, rem = divmod(secs, 3600)
-        mins, s = divmod(rem, 60)
-        f.write(f'[{h:02d}:{mins:02d}:{s:02d}] {m[\"user\"]}: {m[\"message\"]}\n')
+tmp = tempfile.NamedTemporaryFile(mode='w', dir=os.path.dirname(target), delete=False)
+try:
+    with tmp:
+        for m in messages:
+            secs = int(m.get('time_s', 0))
+            h, rem = divmod(secs, 3600)
+            mins, s = divmod(rem, 60)
+            tmp.write(f'[{h:02d}:{mins:02d}:{s:02d}] {m[\"user\"]}: {m[\"message\"]}\n')
+    os.replace(tmp.name, target)
+except BaseException:
+    os.unlink(tmp.name)
+    raise
 print(f'  Converted {len(messages)} messages')
-" 2>/dev/null
+" "$CHAT_LOG" "$CHAT_TEXT" 2>/dev/null; then
+            log "Chat conversion failed, continuing without chat"
+            CHAT_LOG=""
+            return 0
+        fi
     fi
     CHAT_LOG="$CHAT_TEXT"
     CHAT_TIMESTAMPS_ARE_RELATIVE=true
