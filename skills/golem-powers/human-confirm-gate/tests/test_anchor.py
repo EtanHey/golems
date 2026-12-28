@@ -370,13 +370,18 @@ class Platform(unittest.TestCase):
 
     def test_launcher_preloads_runpy_lazy_imports_from_the_stdlib(self):
         launcher = ROOT.parents[2] / 'scripts/hooks/fail-open.py'
-        # Load the launcher module only (main() never runs, sys.path is untouched),
-        # then check the security property: runpy's lazy imports are already
-        # loaded, from the stdlib. Which of them the interpreter itself imported
-        # at startup varies by build, so pre-launch membership is not asserted.
+        # Stop the launcher's own run at the step that adds the hook's dir to sys.path (no
+        # hook runs), then check the security property there: runpy's lazy imports are
+        # already loaded, from the stdlib. Which of them the interpreter itself imported at
+        # startup varies by build, so pre-launch membership is not asserted.
         probe = ('import importlib.util, sys; spec = importlib.util.spec_from_file_location("launcher", %r);' % str(launcher) +
-                 'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod);'
-                 'origins = {m: getattr(getattr(sys.modules.get(m), "__spec__", None), "origin", None) for m in ("pkgutil", "warnings")};'
+                 'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); origins = {};\n'
+                 'def stop(hook_dir):\n'
+                 '    origins.update({m: getattr(getattr(sys.modules.get(m), "__spec__", None), "origin", None) for m in ("pkgutil", "warnings")})\n'
+                 '    raise SystemExit\n'
+                 'mod._scrub_path = stop\n'
+                 'try: mod.run_inline([mod.__file__], False)\n'
+                 'except SystemExit: pass\n'
                  'import json, os, sysconfig; std = os.path.realpath(sysconfig.get_paths()["stdlib"]);'
                  'print(json.dumps({m: bool(o) and os.path.realpath(o).startswith(std + os.sep) for m, o in origins.items()}))')
         out = subprocess.run([sys.executable, '-I', '-S', '-c', probe], capture_output=True, text=True, check=True).stdout
