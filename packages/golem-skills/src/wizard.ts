@@ -1,4 +1,4 @@
-import { writeFile, mkdir, stat } from "node:fs/promises";
+import { writeFile, mkdir, stat, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
@@ -280,6 +280,15 @@ export async function runWizard(): Promise<void> {
 
   // Step 1: Check existing config
   const existingConfig = await loadConfig();
+  if (!existingConfig || Array.isArray(existingConfig)) {
+    const present = await lstat(DEFAULT_CONFIG_PATH).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (present) {
+      throw new Error(`${DEFAULT_CONFIG_PATH} must be a readable JSON object. Fix the file and rerun setup.`);
+    }
+  }
   if (existingConfig) {
     console.log("Existing configuration found at ~/.golems/config.json:\n");
     console.log(JSON.stringify(existingConfig, null, 2));
@@ -423,7 +432,9 @@ export async function runWizard(): Promise<void> {
 
   const configDir = join(homedir(), ".golems");
   await mkdir(configDir, { recursive: true });
-  await writeFile(DEFAULT_CONFIG_PATH, JSON.stringify(config, null, 2) + "\n");
+  await writeFile(DEFAULT_CONFIG_PATH, JSON.stringify(config, null, 2) + "\n", {
+    flag: existingConfig ? "w" : "wx",
+  });
 
   console.log("Config written to ~/.golems/config.json:\n");
   console.log(JSON.stringify(config, null, 2));

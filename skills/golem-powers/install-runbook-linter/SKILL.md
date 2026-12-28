@@ -26,7 +26,7 @@ python3 -m pytest tests/                            # the RED→GREEN gate
 
 | Rule | What it catches |
 |------|-----------------|
-| `privileged-in-standard-phase` | A privileged command (`brew tap`/`trust`/`install`, `--cask`, `sudo`, `npm install -g`) inside a **Standard-tagged** phase. Scans **only fenced code blocks**, so prose prohibitions ("happy-camper must not run `brew install`") and comments never false-fire. `npm install -g` is exempt when the runbook establishes a **per-user npm prefix** (then it writes to user space). |
+| `privileged-in-standard-phase` | The linter flags privileged commands in fenced blocks and command lines outside admin sections, ignoring comments. It allows `npm install -g` when the same account sets a per-user npm prefix before the install, including earlier on the same line or in an earlier section for that account. |
 | `cask-before-prereqs` | A `brew install --cask` with no Prerequisites / Phase-0 preflight section earlier in the document. |
 | `receipt-not-bundle-verify` | End-state verification that trusts the cask **receipt** (`brew list --cask`) but never checks the **on-disk bundle** (`/Applications/…app`, `--version`, a bundle `ls`). A receipt is false-green; the on-disk bundle is the truth. |
 | `inconsistent-identifier-spelling` | Load-bearing identifiers spelled in near-duplicate forms, such as `happy-camper` vs `happy-campep` or `VoiceBar` vs `Voicebar`. Scans prose and code, but only treats code/code-span identifiers and CamelCase names as load-bearing so heading prose does not false-fire. |

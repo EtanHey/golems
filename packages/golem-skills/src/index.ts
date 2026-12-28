@@ -72,14 +72,17 @@ Options:
 
 export function parseArgs(argv: string[]) {
   const args = argv.slice(2); // skip bun + script
-  const positional = args.filter((a) => !a.startsWith("-"));
+  const directoryFlags = ["--skills-dir", "--commands-dir"];
+  const positional = args.filter(
+    (arg, i) => !arg.startsWith("-") && !directoryFlags.includes(args[i - 1]),
+  );
   const flags = new Set(args.filter((a) => a.startsWith("-")));
   const namespace = positional[0];
   const subcommand = positional[1];
 
   let commandsDir = DEFAULT_COMMANDS_DIR;
   // --commands-dir is the deprecated alias; both point at ~/.claude/skills/
-  for (const flag of ["--skills-dir", "--commands-dir"]) {
+  for (const flag of directoryFlags) {
     const dirIdx = args.indexOf(flag);
     if (dirIdx !== -1 && args[dirIdx + 1]) {
       commandsDir = args[dirIdx + 1];

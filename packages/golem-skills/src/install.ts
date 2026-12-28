@@ -114,8 +114,9 @@ export async function installSkill(
     const relPath = file.path.replace(`skills/golem-powers/${name}/`, "");
     const destPath = join(skillDir, relPath);
     await assertWriteContained(resolvedSkillsDir, destPath);
-    await mkdir(dirname(destPath), { recursive: true });
+    // A directory alone counts as installed on the next attempt.
     const content = await downloadBytes(file.download_url);
+    await mkdir(dirname(destPath), { recursive: true });
     await writeFile(destPath, content);
 
     // Make shell scripts executable

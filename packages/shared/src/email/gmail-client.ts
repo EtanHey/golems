@@ -166,46 +166,35 @@ export async function fetchRecentEmails(
 export async function fetchEmailsSince(
   sinceTimestamp: Date,
   maxResults: number = 50,
+  processedIds: ReadonlySet<string> = new Set(),
 ): Promise<GmailEmail[]> {
   const gmail = getGmailClient();
-
-  // Gmail query format: after:YYYY/MM/DD
-  const afterDate = sinceTimestamp
-    .toISOString()
-    .split("T")[0]
-    .replace(/-/g, "/");
-
-  const listResponse = await gmail.users.messages.list({
-    userId: "me",
-    maxResults,
-    q: `after:${afterDate}`,
-    labelIds: ["INBOX"],
-  });
-
-  const messageIds = listResponse.data.messages;
-  if (!messageIds || messageIds.length === 0) {
-    return [];
-  }
-
   const emails: GmailEmail[] = [];
-
-  for (const msg of messageIds) {
-    if (!msg.id) continue;
-
-    const fullMessage = await gmail.users.messages.get({
+  const seen = new Set(processedIds);
+  let pageToken: string | undefined;
+  do {
+    const { data } = await gmail.users.messages.list({
       userId: "me",
-      id: msg.id,
-      format: "metadata",
-      metadataHeaders: ["From", "Subject", "Date", "List-Unsubscribe"],
+      maxResults: Math.min(maxResults, 500),
+      pageToken,
+      q: `after:${Math.floor(sinceTimestamp.getTime() / 1000) - 1}`,
+      labelIds: ["INBOX"],
     });
-
-    const parsed = parseEmail(fullMessage.data);
-
-    // Double-check timestamp (Gmail query is date-only, not time)
-    if (parsed.receivedAt >= sinceTimestamp) {
-      emails.push(parsed);
+    for (const { id } of data.messages ?? []) {
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const fullMessage = await gmail.users.messages.get({
+        userId: "me",
+        id,
+        format: "metadata",
+        metadataHeaders: ["From", "Subject", "Date", "List-Unsubscribe"],
+      });
+      const parsed = parseEmail(fullMessage.data);
+      if (parsed.receivedAt >= sinceTimestamp) emails.push(parsed);
+      if (emails.length >= maxResults) return emails;
     }
-  }
+    pageToken = data.nextPageToken ?? undefined;
+  } while (pageToken);
 
   return emails;
 }

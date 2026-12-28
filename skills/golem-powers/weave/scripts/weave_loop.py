@@ -344,6 +344,8 @@ def questions(state, bank, index, sample_size=1, seed=0, min_shared=2):
         if additions:
             if "## H. Added during the run" not in existing:
                 handle.write("\n## H. Added during the run\n")
+            elif not existing.endswith("\n"):
+                handle.write("\n")
             handle.writelines(additions)
             handle.flush()
 
