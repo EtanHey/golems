@@ -151,6 +151,8 @@ export function readConfig(path, home = homedir()) {
 }
 const healthPost = (now, text, owner) => `\n### golems-ratchet → @${owner?.name ?? 'orc'} — ${new Date(now).toISOString()} ${text}\n`;
 const pendingText = pending => pending.map(p => typeof p === 'string' ? p : p.text).join('');
+// A legacy SSH alias named local is distinct from an explicit local append.
+const destinationKey = (route, local) => JSON.stringify([route.host, route.inbox, route.host === 'local' && Boolean(local)]);
 
 // Store only canonical public routing fields, never arbitrary config properties.
 function routingFor(settings) {
@@ -251,8 +253,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     if (knownRouting?.fingerprint !== routing.fingerprint) {
       const text = `\n### golems-ratchet → @orc — ${new Date(now).toISOString()} ROUTING: warnings now go to @${routing.owner.name} (${routing.owner.inbox}); escalation to @${routing.escalate.name} (${routing.escalate.inbox}); config ${routing.configPath}\n`;
       const routes = [state.routing, routing].filter(Boolean).map(r => ({ route: r.escalate, local: r.escalationLocal }));
-      // A legacy SSH alias named local is distinct from an explicit local append.
-      const key = item => JSON.stringify([item.route.host, item.route.inbox, item.route.host === 'local' && Boolean(item.local)]);
+      const key = item => destinationKey(item.route, item.local);
       const unique = routes.filter((r, i) => routes.findIndex(other => key(other) === key(r)) === i);
       if (dry) console.log(text);
       else {
@@ -284,7 +285,8 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     const text = pendingText(state.pending);
     if (dry) { console.log(text || 'No posts due.'); return 0; }
     stage = 'state write failed'; save(state);
-    let index = 0, attempted = 0;
+    const blocked = new Set();
+    let index = 0, visited = 0;
     while (index < state.pending.length) {
       const item = state.pending[index];
       // Old queued strings retain their original legacy destination across config migration.
@@ -292,14 +294,19 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
         ? { host: settings.sshHost ?? settings.escalate?.host, inbox: settings.remoteInbox ?? settings.escalate?.inbox }
         : settings[item.target];
       const target = typeof item === 'string' ? 'legacy' : item.target;
+      const local = typeof item !== 'string';
+      const destination = route?.host && route?.inbox ? destinationKey(route, local) : JSON.stringify([target]);
+      // A later recovery must not arrive ahead of the failed alert.
+      if (blocked.has(destination)) { index++; visited++; continue; }
       // Retry older posts individually. Keep the usual batch for fresh notices to one route.
       let end = index + 1;
-      while (attempted >= backlog && end < state.pending.length &&
+      while (visited >= backlog && end < state.pending.length &&
         (typeof state.pending[end] === 'string' ? 'legacy' : state.pending[end].target) === target) end++;
       const body = pendingText(state.pending.slice(index, end));
-      attempted += end - index;
-      try { deliver(body, route, typeof item !== 'string'); }
+      visited += end - index;
+      try { deliver(body, route, local); }
       catch {
+        blocked.add(destination);
         const label = ['legacy', 'owner', 'escalate'].includes(target) ? target : 'unknown';
         const position = end === index + 1 ? `post #${end}` : `posts #${index + 1}-${end}`;
         console.error(`ratchet inbox relay: pending ${position} for ${label} retained (${route ? 'delivery failed' : 'route missing'})`);

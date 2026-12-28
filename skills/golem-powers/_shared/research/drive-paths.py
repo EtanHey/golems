@@ -223,6 +223,7 @@ class GoogleDriveBackend:
             "&fields=nextPageToken,files(id,name,mimeType)&supportsAllDrives=true&includeItemsFromAllDrives=true"
         )
         files = []
+        seen_tokens = set()
         page = url
         while True:
             payload = _curl_json([*self._headers(), page])
@@ -233,6 +234,9 @@ class GoogleDriveBackend:
             token = payload.get("nextPageToken")
             if not token:
                 return files
+            if token in seen_tokens:
+                raise DrivePathsError("Drive returned a repeated page token while listing files")
+            seen_tokens.add(token)
             page = url + "&pageToken=" + quote(token, safe="")
 
     @property
