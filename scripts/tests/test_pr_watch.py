@@ -282,6 +282,9 @@ print(json.dumps(step))
         rules = [dict(type='deletion') for _ in range(100)] + [dict(type='required_status_checks',
             parameters=dict(required_status_checks=[dict(context='required')]))]
         (self.home / 'api').write_text(json.dumps({'repos/owner/repo/rules/branches/master': rules}))
+        result, event = self.run_watch([snapshot([dict(context='unrelated', state='SUCCESS')])],
+                                       deadline='2s')
+        self.assertEqual((result.returncode, event['event']), (20, 'DEADLINE'))
         result, event = self.run_watch([snapshot([dict(context='required', state='SUCCESS')])])
         self.assertEqual((result.returncode, event['event']), (0, 'READY'))
         self.assertIn('rules/branches/master?per_page=100&page=2', (self.home / 'argv').read_text())
