@@ -309,6 +309,31 @@ test('package source selects its own tests and changed tests run themselves', t 
   for (const path of Object.keys(files).slice(0, 3)) assert.ok(r.log.includes('./' + path), r.log);
   assert.doesNotMatch(r.log, /other.test.ts/);
 });
+test('Python module imports select pytest without a literal source filename', t => {
+  const files = {
+    'packages/demo/src/test_widget.py': 'from widget import fn',
+    'packages/demo/src/test_client.py': 'import widget as w',
+    'packages/demo/src/test_nested.py': 'from .lib.widget import fn',
+    'packages/demo/src/test_other.py': 'from widget_tools import fn',
+    'packages/other/src/test_client.py': 'import widget',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const commands = JSON.parse(r.stdout).suites.map(s => s.command.join(' ')).sort();
+  assert.deepEqual(commands, Object.keys(files).slice(0, 3).map(p => 'python -m pytest ' + p + ' -q').sort());
+});
+
+test('Python test names select their module even without an import', t => {
+  const files = {
+    'packages/demo/tests/test_widget.py': '',
+    'packages/demo/tests/widget_test.py': '',
+    'packages/demo/tests/test_widgets.py': '',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
 test('package Python tests use pytest for both a source reference and a changed test', t => {
   const files = {
     'packages/demo/src/__tests__/test_widget.py': 'source = "widget.py"',

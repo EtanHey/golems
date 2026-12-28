@@ -385,7 +385,15 @@ async function main() {
       if (pointsTo(join(dirname(test), spec), file)) return true;
     }
     if (test.split('/')[1] !== file.split('/')[1]) return false;
-    if (test.endsWith('.py')) return text(test).includes(basename(file));
+    if (test.endsWith('.py')) {
+      if (text(test).includes(basename(file))) return true;
+      if (!file.endsWith('.py')) return false;
+      const module = basename(file, '.py');
+      const name = basename(test, '.py');
+      // Keep whole module names in dotted imports, aliases and multiline lists.
+      return name === 'test_' + module || name === module + '_test' ||
+        text(test).split(/[^\p{ID_Continue}]+/u).includes(module);
+    }
     if (stem(test).replace(/[._-](test|spec)$/, '').replace('/__tests__/', '/') === stem(file)) return true;
     return text(test).includes(file);
   };
