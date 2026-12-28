@@ -433,11 +433,13 @@ check_fresh() {
 archive_ignored() {
   local worktree_path="$1"
   local head_sha="$2"
-  local dest
-
-  dest="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
-  archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" \
-    "$dest" "$dest-${head_sha:0:12}")"
+  archive_dir="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
+  if [[ -e "$archive_dir" || -L "$archive_dir" ]]; then
+    archive_dir+="-${head_sha:0:12}"
+  fi
+  archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" "$archive_dir")" || return 1
+  # No copy was made for cache-only trees. Never credit a previous run's copy.
+  if [[ "$archive_detail" == "no archive needed "* ]]; then archive_dir=""; fi
 }
 
 apply_removal() {
@@ -580,6 +582,7 @@ notice_gate() {
 
 archive_and_remove() {
   local worktree_path="$1" branch_display="$2" head_sha="$3" removed_detail
+  local archive_dir verify_detail
   # AIDEV-NOTE: the first-pass classification may read the run-start symlink
   # snapshot (it costs seconds per call to walk ~/.codex live). The guard just
   # before removal never does: this runs in a subshell, so the unset stays local.
@@ -615,6 +618,11 @@ archive_and_remove() {
   check_keep_marker "$worktree_path" "$branch_display" || return 0
   notice_gate "$worktree_path" "$branch_display" "$head_sha" final || return 0
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVING" "$archive_detail"
+  # Git's own clean check does not cover ignored files. Keep this last.
+  if ! verify_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" verify "$worktree_path" "$archive_dir" 2>&1)"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-undetermined "${verify_detail:-archive recheck failed}"
+    return 0
+  fi
   # Never --force: git itself refuses a tree that became unclean meanwhile.
   if ! git -C "$repo_root" worktree remove "$worktree_path"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
