@@ -875,7 +875,7 @@ def test_long_command_hold_recovery(monkeypatch, tmp_path, manual, legacy):
     monkeypatch.setattr(heavy_watchdog, "lane_host", lambda: "m1")
     slot = heavy_lane.LaneSlot("lane", ["printf", "λ\\\n" * 1500], lambda _: None)
     slot.pid_start = proc.start_token(os.getpid())
-    slot.plan = SimpleNamespace(run=120)
+    slot.plan = SimpleNamespace(run=120, whole_mac=False)
     path = tmp_path / ".m1-heavy.lock"
     assert slot.take(path)
     slot.keep(dict(suite_id="c" * 32, processes=[dict(pid=321, birth=slot.pid_start)]))
