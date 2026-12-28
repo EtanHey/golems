@@ -663,8 +663,13 @@ def _unwrap(words, start, marks=None):
             return i, dynamic
         # A plain command -v/-V lists names. Unwrapping it can make the
         # second name look like a script to run with the first.
-        if (i == 0 and words[i] == "command" and len(words) > 1 and words[1] in ("-v", "-V")
-                and all(isinstance(w, str) and re.fullmatch(r"[\w./+-]+", w) for w in words[2:])):
+        assigned_lookup = (i == 1 and len(words) == 5 and words[2] == "-v"
+                           and isinstance(words[0], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[\w.+-]+", words[0])
+                           and isinstance(words[3], str) and SCRIPT_INTERPRETERS.fullmatch(os.path.basename(words[3]))
+                           and isinstance(words[4], str) and not words[4].startswith("-"))
+        if ((i == 0 or assigned_lookup) and words[i] == "command"
+                and len(words) > i + 1 and words[i + 1] in ("-v", "-V")
+                and all(isinstance(w, str) and re.fullmatch(r"[\w./+-]+", w) for w in words[i + 2:])):
             return i, dynamic
         dynamic = dynamic or name in RUNTIME_ARGS
         values = WRAPPERS[name]
