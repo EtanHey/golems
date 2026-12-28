@@ -117,12 +117,15 @@ async function executeStep(
   }
 
   const result = (await response.json()) as Record<string, unknown>;
+  if (result.status === "failed") {
+    throw new Error(String(result.error ?? "Render failed"));
+  }
 
   return {
     pipelineId: step.pipelineId,
     outputPath: result.outputPath as string | undefined,
     outputBase64: result.imageBase64 as string | undefined,
-    mimeType: getMimeType(step.outputFormat),
+    mimeType: typeof result.mimeType === "string" ? result.mimeType : getMimeType(step.outputFormat),
     durationMs: 0, // Set by caller
     qualityScore: result.qualityPassed ? 1 : undefined,
     metadata: {
@@ -163,7 +166,7 @@ function buildRequestBody(
 
     case "dataviz":
       return {
-        type: params.type ?? "jobs",
+        type: params.type,
         format: params.format ?? "linkedin",
         project: context.project,
       };
