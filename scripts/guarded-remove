@@ -58,14 +58,16 @@ except ImportError:
 SCRIPT_DIR = Path(__file__).resolve().parent
 # Capture identities before reading even the first list. A source edit can compile to identical code.
 SCRIPT_START = Path(__file__).stat()
+PUBLISHED_LIST = 'lib/published-package-files.txt'
 INPUT_FILES = ('lib/trim-build-output-names.txt', 'lib/drive-raw-roots.txt', 'lib/ruled-folders.txt',
-               'lib/store-work-copies.txt', 'lib/retired-checkouts.txt', 'lib/kept-models.txt',
+               'lib/store-work-copies.txt', 'lib/retired-checkouts.txt', 'lib/kept-models.txt', PUBLISHED_LIST,
                'drive/raw-metadata.mjs', 'drive/verify-ledger.mjs', 'drive/lint-name.mjs',
                'stalker/stalker-drive-archive.mjs')
 try:
     INPUT_START = {name: (SCRIPT_DIR / name).lstat() for name in INPUT_FILES}
-except OSError:
+except OSError as error:
     INPUT_START = {}
+    MISSING_INPUT = error.filename
 
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
@@ -82,7 +84,7 @@ UNRELEASED_KEYS = {'bundle_id', 'version', 'identity', 'authority_file', 'author
 KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'release'},
              'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
-             'released-clone': {'reflog_only', 'release_tags'},
+             'released-clone': {'reflog_only', 'release_tags', 'saved_to'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
              'store-work-copy': {'ruling_file', 'live_store', 'backup'},
@@ -391,10 +393,42 @@ def check_inputs():
         raise Refused('guarded-remove inputs changed during this run; preview again')
 
 
+@functools.cache
+def published_files():
+    """Read the closed list from the same release and file identity bound into the preview."""
+    path = SCRIPT_DIR / PUBLISHED_LIST
+    try:
+        info = INPUT_START[PUBLISHED_LIST]
+        data = read_regular(None, path, info, info.st_size, stable=True).decode('ascii')
+    except (KeyError, OSError, Refused, UnicodeError):
+        raise Refused(f'cannot read {PUBLISHED_LIST}') from None
+    files, packages, package = {}, set(), None
+    for number, line in enumerate(data.split('\n'), 1):
+        if not line:
+            continue
+        header = re.fullmatch(r'# ([a-z0-9][a-z0-9-]*) [0-9]+\.[0-9]+\.[0-9]+', line)
+        if header and header[1] not in packages:
+            package = header[1]
+            packages.add(package)
+            continue
+        row = re.fullmatch(r'([0-9a-f]{64})  ([a-z0-9-]+(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+)', line)
+        if not row or row[2].partition('/')[0] != package or row[2] in files:
+            raise Refused(f'malformed or duplicate line {number} in {PUBLISHED_LIST}')
+        files[row[2]] = row[1]
+    if not files:
+        raise Refused(f'empty {PUBLISHED_LIST}')
+    if packages != {name.partition('/')[0] for name in files}:
+        raise Refused(f'package without files in {PUBLISHED_LIST}')
+    return files
+
+
 def script_sha256():
+    if not INPUT_START:
+        raise Refused(f'cannot verify guarded-remove input {MISSING_INPUT}')
     if SCRIPT_SHA256 is None:
         raise Refused('cannot verify the running guarded-remove script')
     check_inputs()
+    published_files()
     return SCRIPT_SHA256
 
 
@@ -840,7 +874,7 @@ class NameRules:
         # file (require_checked), so a rewrite in place after the scan stops the run.
         self.proofs = {}
         self.links = {}  # rel -> target bytes (hex) of each cleared link, for the preview digest
-        self.by_inode = {}  # (dev, ino) -> (unlink_key, sha512, scan): one read per inode
+        self.by_inode = {}  # A published file's path-specific proof cannot clear another hard link.
         self.inode_names = {}  # (dev, ino) -> every walked name of a regular file with more than one link
 
     def is_file(self, dirs, name):
@@ -1064,9 +1098,9 @@ class NameRules:
             self.cleared.add(rel)
         return frozenset(cleared), scan
 
-    def scan(self, fd, name, info, rel, scan):
-        """Read the whole file once per inode; refuse a credential (SCRATCH_CREDENTIALS, CLEARED_TOKENS) or, for a
-        certificate file, anything but certificates. Records (unlink_key, sha512) for rel."""
+    def scan(self, fd, name, info, rel, scan, package_path=None):
+        """Read once per inode and applicable package path. Refuse credentials or, for a certificate
+        file, anything but certificates. Records (unlink_key, sha512) for rel."""
         if scan == 'link':
             try:
                 target = os.fsencode(os.readlink(name, dir_fd=fd))
@@ -1077,7 +1111,7 @@ class NameRules:
                 raise Refused(f'{self.kind}: link changed while it was read ({rel})')
             self.links[rel] = target.hex()
             return
-        inode = (info.st_dev, info.st_ino)
+        inode = (info.st_dev, info.st_ino, package_path)
         known = self.by_inode.get(inode)
         if (known is not None and known[0] == unlink_key(info) and scan != 'dependency'
                 and (known[2] == scan or known[2] == 'certificate')):
@@ -1103,7 +1137,7 @@ class NameRules:
                               f'alone; this one {why}')
             digest = hashlib.sha512(data).hexdigest()
         else:
-            digest = scan_stream(fd, name, info, rel, self.kind)
+            digest = scan_stream(fd, name, info, rel, self.kind, package_path)
         self.by_inode[inode] = (unlink_key(info), digest, scan)
         self.proofs[rel] = (unlink_key(info), digest)
 
@@ -1199,6 +1233,12 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if key == 'saved_to':
+            # Refusals print this path in a tab-separated row, so a tab would split it.
+            if key in entry and (not clean_absolute(entry[key]) or entry[key].startswith('//')
+                                 or '\t' in entry[key] or entry[key] == '/'):
+                raise Refused('released-clone: saved_to must be an absolute, normalized folder path')
+            continue
         if key == 'release_tags':
             tags = entry.get(key, [])
             if not isinstance(tags, list) or not all(isinstance(tag, str) and tag.strip() for tag in tags):
@@ -1943,12 +1983,14 @@ def cleared_credential(data, pos=0):
     return None
 
 
-def scan_stream(fd, name, info, rel, kind):
+def scan_stream(fd, name, info, rel, kind, package_path=None):
     """Read the whole regular file name (opened without following links, and still the file info describes, before
     and after) in SCAN_CHUNK pieces; refuse a cleared_credential hit, also one across a piece edge (SCAN_OVERLAP).
+    A listed package file may clear a hit only by matching its whole-file sha256 in this pass.
     Returns the sha512 of the bytes read."""
     context = 8  # bytes of the carried tail that only feed look-behinds: a match there was searched already
     digest, tail, total, hit = hashlib.sha512(), b'', 0, None
+    package_hash = hashlib.sha256() if package_path is not None else None
     changed = Refused(f'{kind}: file changed while it was read ({rel})')
     try:
         handle_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=fd)
@@ -1956,18 +1998,21 @@ def scan_stream(fd, name, info, rel, kind):
             now = os.fstat(handle.fileno())
             if not stat.S_ISREG(now.st_mode) or not os.path.samestat(info, now) or unlink_key(now) != unlink_key(info):
                 raise changed
-            while not hit and (chunk := handle.read(SCAN_CHUNK)):
+            while chunk := handle.read(SCAN_CHUNK):
                 digest.update(chunk)
+                if package_hash is not None:
+                    package_hash.update(chunk)
                 total += len(chunk)
-                buffer = tail + chunk
-                hit = cleared_credential(buffer, min(context, len(tail)))
-                tail = buffer[-(SCAN_OVERLAP + context):]
-            if not hit and (total != info.st_size or unlink_key(os.fstat(handle.fileno())) != unlink_key(info)
-                            or unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != unlink_key(info)):
+                if not hit:
+                    buffer = tail + chunk
+                    hit = cleared_credential(buffer, min(context, len(tail)))
+                    tail = buffer[-(SCAN_OVERLAP + context):]
+            if (total != info.st_size or unlink_key(os.fstat(handle.fileno())) != unlink_key(info)
+                    or unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != unlink_key(info)):
                 raise changed
     except OSError:
         raise Refused(f'{kind}: cannot read file ({rel})') from None
-    if hit:
+    if hit and (package_hash is None or package_hash.hexdigest() != published_files().get(package_path)):
         raise Refused(f'contains {hit} ({rel})')
     return digest.hexdigest()
 
@@ -2036,7 +2081,8 @@ def check_ruled_member(fd, name, info, rel, ancestors, accepts):
 
 def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozenset(), *, asset_release=None,
                  retired=False, own_databases=frozenset(), store_proof=None, lift=None, cache=False,
-                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None, build=None):
+                 scratch_ids=None, ruled_accepts=None, name_rules=None, name_out=None, products=None, build=None,
+                 clone_modules=None):
     """Content checks + identity, read through the bound root fd. release_tree, when given,
     must equal the tree exactly and replaces the deny lists; deny_labels limits the deny classes
     and deny_skip drops single name patterns; lift(parts, mode), when given, names the classes
@@ -2122,7 +2168,13 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             lifted = lift(parts, mode) if lift else frozenset()
             if lifted:
                 labels = (DENY_CLASSES if labels is None else labels) - lifted
-            cleared, scan = names.clear(rel, parts, info, name) if names else (frozenset(), None)
+            cleared, scan = frozenset(), None
+            if names and (clone_modules is None or 'node_modules' in parts[:-1]):
+                cleared, scan = names.clear(rel, parts, info, name)
+                if clone_modules is not None and (cleared or scan):
+                    # Even an empty cleared folder needs an install proven by clone_files after Git metadata checks.
+                    root = '/'.join(parts[:parts.index('node_modules') + 1])
+                    clone_modules.setdefault(root, rel)
             label = content_deny(name, ancestors + tuple(folders), info, labels, skip | cleared, (fd, rel, packages))
             if label == 'database' and rel in own_databases and stat.S_ISREG(mode):
                 label = None
@@ -2133,7 +2185,13 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             if build:
                 scan = build.check(fd, name, info, rel, scan)
             if scan:
-                names.scan(fd, name, info, rel, scan)
+                # Only an existing credential scan inside an install proven by decide_build_output
+                # (or by clone_files below) can consult the published list on a hit.
+                package_path = None
+                if (scan == 'credentials' and name_rules == 'build-output'
+                        and (clone_modules is not None or bound.target.name == 'node_modules')):
+                    package_path = ('/node_modules/' + rel).rpartition('/node_modules/')[2]
+                names.scan(fd, name, info, rel, scan, package_path)
         if asset_release is not None and not stat.S_ISREG(mode):
             raise Refused(f'release-asset-copy: {rel} is not a regular file')
         if release_tree is not None or asset_release is not None:
@@ -5193,7 +5251,10 @@ def check_checkout_metadata(bound, *, clone=False):
                     target = os.readlink(name, dir_fd=fd)
                     raise Refused(f'link in Git metadata ({rel}) points to {json.dumps(target)}')
                 raise Refused(f'link in Git metadata ({rel})')
-            if not stat.S_ISDIR(info.st_mode) and (ruled_extra_name(name) or name.casefold().endswith(CLONE_MEDIA)):
+            if not stat.S_ISDIR(info.st_mode) and (
+                    ruled_extra_name(name) or name.casefold().endswith(CLONE_ARCHIVES)
+                    or (name.casefold().endswith(CLONE_MEDIA)
+                        and (not stat.S_ISREG(info.st_mode) or rel.startswith('.git/')))):
                 raise Refused(f'recording, archive, certificate or session file ({rel})')
         if fold(rel) == '.git/info/grafts':
             raise Refused('checkout contains .git/info/grafts')
@@ -5327,8 +5388,8 @@ def check_retired(bound, entry, work_root):
 
 # ---------------------------------------------------------------- released-clone
 
-CLONE_MEDIA = ('.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3', '.webm', '.mkv', '.aac', '.flac', '.ogg',
-               '.zip', '.tar', '.tgz', '.gz', '.xz', '.bz2', '.zst', '.7z', '.rar', '.bundle', '.dmg')
+CLONE_MEDIA = ('.mov', '.mp4', '.m4v', '.m4a', '.wav', '.mp3', '.webm', '.mkv', '.aac', '.flac', '.ogg')
+CLONE_ARCHIVES = ('.zip', '.tar', '.tgz', '.gz', '.xz', '.bz2', '.zst', '.7z', '.rar', '.bundle', '.dmg')
 
 
 def clone_peer(repo):
@@ -5485,6 +5546,8 @@ def clone_history(repo, origin, url, entry, keys, receipt):
     refs = checkout_refs(repo, tags=tags)
     for index, oid in enumerate(retirement_git(repo, 'stash', 'list', '--format=%H').splitlines()):
         refs[f'stash@{{{index}}}'] = oid
+    if 'saved_to' in entry and 'refs/stash' in refs:
+        raise Refused('saved_to cannot release a stash (refs/stash)')
     remote = origin_refs(origin[0])
     covered = origin_objects(repo, remote)
     # A reset can leave an entire chain. Include the already covered HEAD so an empty reflog
@@ -5520,7 +5583,21 @@ def clone_history(repo, origin, url, entry, keys, receipt):
             raise Refused(f'annotated tag {name} is not on origin with that object. Name it in release_tags to release it.')
 
 
-def clone_files(bound, keys, *, removing):
+def check_clone_media(repo, head, media):
+    """Only regular blobs in the exact commit proven on origin count. Never expand an LFS pointer."""
+    if not media:
+        return
+    blobs = set()
+    for row in retirement_git(repo, 'ls-tree', '-r', '-z', head).split(b'\0')[:-1]:
+        mode, kind, oid = row.split(b'\t', 1)[0].split()
+        if mode in (b'100644', b'100755') and kind == b'blob':
+            blobs.add(oid)
+    for rel, oid in media.items():
+        if oid not in blobs:
+            raise Refused(f'media bytes absent from HEAD ({rel})')
+
+
+def clone_files(bound, keys, modules, *, removing, saving):
     """Check the index against HEAD and the actual files against the index, including stat-clean files."""
     repo = bound.target
     if retirement_git(repo, 'diff', '--cached', '--no-ext-diff', '--no-textconv', '--name-only', '-z', 'HEAD', '--'):
@@ -5533,11 +5610,17 @@ def clone_files(bound, keys, *, removing):
         if flag != b'H' or stage != b'0' or mode not in (b'100644', b'100755', b'120000'):
             raise Refused(f'hidden, unmerged or submodule path ({path})')
         tracked[path] = (mode, oid)
-    output = set()
+    output, loose = set(), set()
     status = retirement_git(repo, 'status', '--porcelain=v1', '-z', '--ignored=matching',
-                            '--untracked-files=normal', '--no-renames', '--ignore-submodules=none')
+                            '--untracked-files=all' if saving else '--untracked-files=normal',
+                            '--no-renames', '--ignore-submodules=none')
     for row in status.split(b'\0')[:-1]:
         path = os.fsdecode(row[3:]).removesuffix('/')
+        if saving and row[:3] in (b'?? ', b' M '):
+            if path not in keys or keys[path][2] != _FILE:
+                raise Refused(f'expected a regular loose file ({path})')
+            loose.add(path)
+            continue
         if not row.startswith(b'!! '):
             raise Refused(f'untracked or changed file ({path})')
         if (Path(path).name not in BUILD_OUTPUT_NAMES or path not in keys or keys[path][2] != _DIR
@@ -5549,7 +5632,11 @@ def clone_files(bound, keys, *, removing):
             raise Refused(f'{error} ({path})') from None
         output.add(path)
 
-    ids = {}
+    for root, rel in modules.items():
+        if root not in output:
+            raise Refused(f'no proven ignored install for package entry ({rel})')
+
+    ids, media = {}, {}
     for rel, info, fd, name in walk_fd(bound.root_fd):
         ids[rel] = entry_id(info)
         if stat.S_ISDIR(info.st_mode):
@@ -5558,10 +5645,12 @@ def clone_files(bound, keys, *, removing):
             digest = store_digest(fd, name, info) if removing and info.st_nlink > 1 else None
             ids[rel] += ((keys[rel], digest),)
         expected = tracked.pop(rel, None)
+        is_media = name.casefold().endswith(CLONE_MEDIA)
         if expected is None:
-            if not rel.startswith('.git/') and not any(str(p) in output for p in Path(rel).parents):
+            if rel not in loose and not rel.startswith('.git/') and not any(str(p) in output for p in Path(rel).parents):
                 raise Refused(f'unaccounted file ({rel})')
-            continue
+            if not is_media:
+                continue
         mode = b'100755' if info.st_mode & stat.S_IXUSR else b'100644'
         blob = hashlib.sha1(b'blob %d\0' % info.st_size, usedforsecurity=False)
         if stat.S_ISLNK(info.st_mode):
@@ -5573,29 +5662,93 @@ def clone_files(bound, keys, *, removing):
                     raise drift(rel)
                 while chunk := src.read(1 << 20):
                     blob.update(chunk)
-                if src.tell() != info.st_size:
+                if (src.tell() != info.st_size or unlink_key(os.fstat(src.fileno())) != keys[rel]
+                        or unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != keys[rel]):
                     raise drift(rel)
-        if expected != (mode, blob.hexdigest().encode()):
-            raise Refused(f'changed tracked file ({rel})')
+        oid = blob.hexdigest().encode()
+        if is_media:
+            media[rel] = oid
+        if expected is not None and expected != (mode, oid):
+            if not saving or expected[0] != mode or not stat.S_ISREG(info.st_mode):
+                raise Refused(f'changed tracked file ({rel})')
+            loose.add(rel)
     if tracked:
         raise Refused(f'missing tracked file ({min(tracked)})')
-    return ids
+    return ids, sorted(loose), media
+
+
+def clone_file_proof(path, rel, expected=None):
+    fd = open_parent(path)
+    try:
+        info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise Refused('expected a regular file with one link')
+        if expected is not None and unlink_key(info) != expected:
+            raise drift(rel)
+        return file_identity(info), scan_stream(fd, path.name, info, rel, 'released-clone')
+    finally:
+        os.close(fd)
+
+
+def clone_saved_files(bound, keys, saved, loose, entries):
+    """Check both names after the last slow lookup. Bind the copies and their bytes to the preview."""
+    folder = Path(saved)
+    root = bind_identity(folder)
+    if root is None or not stat.S_ISDIR(root.st_mode):
+        raise Refused(f'saved_to must be a directory reached without symlinks ({saved})')
+    parent = os.fstat(bound.parent_fd)
+    if os.path.samestat(root, parent) or inside_by_identity(saved, parent):
+        raise Refused(f'saved_to is in the clone worktrees folder ({saved})')
+    temporary = ('/tmp', '/var/tmp', '/var/folders', '/private/tmp', '/private/var/tmp',
+                 '/private/var/folders', '/dev/shm', *(os.environ.get(k) for k in ('TMPDIR', 'TEMP', 'TMP')))
+    for path in temporary:
+        if path and overlaps_by_identity(folder, path):
+            raise Refused(f'saved_to is in a temporary folder ({saved})')
+    for other in entries:
+        target = other.get('path') if isinstance(other, dict) else None
+        if clean_absolute(target) and (overlaps(target, folder) or overlaps_by_identity(target, folder)):
+            raise Refused(f'saved_to overlaps a manifest target ({target})')
+
+    proofs = {}
+    for rel in loose:
+        try:
+            _, digest = clone_file_proof(bound.target / rel, rel, keys[rel])
+            proofs[rel] = clone_file_proof(folder / rel, rel)
+        except (OSError, Refused) as error:
+            raise Refused(f'cannot verify saved copy ({rel}): {error}') from None
+        if digest != proofs[rel][1]:
+            raise Refused(f'saved copy differs ({rel})')
+    return (root.st_dev, root.st_ino), proofs
+
+
+def recheck_clone_copies(folder, copies):
+    """The last walk of a large clone can take time. Check that every scanned copy is still there."""
+    root, proofs = copies
+    for rel, (identity, _) in proofs.items():
+        now = bind_identity(folder / rel)
+        if now is None or file_identity(now) != identity:
+            raise Refused(f'saved copy changed during verification ({rel})')
+    current = bind_identity(folder)
+    if current is None or (current.st_dev, current.st_ino) != root:
+        raise Refused(f'saved_to changed during verification ({folder})')
 
 
 @contextmanager
-def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None, check_borrowers=True):
+def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index=None, check_borrowers=True):
     target = validate_entry(entry, home)
     with check_path(target, home, released=True) as bound:
         if plan is None:
             require_bound_as_checked(bound, idents, index)
         keys = entry_keys(bound)
-        size, tree = inspect_tree(bound, home, None, retired=True)
+        modules, scans = {}, {}
+        size, tree = inspect_tree(bound, home, None, retired=True, name_rules='build-output',
+                                  clone_modules=modules, name_out=scans)
         check_checkout_metadata(bound, clone=True)
         outside_every_repo(target.parent, role='clone parent')
         origin, url = check_checkout_config(target, origin_only=True)
         standalone_checkout(target)
         check_clone_peer(bound, origin)
-        ids = clone_files(bound, keys, removing=plan is not None)
+        ids, loose, media = clone_files(bound, keys, modules, removing=plan is not None, saving='saved_to' in entry)
         if check_borrowers and plan is None:
             check_clone_borrowers(bound, home)
         confirm_root(bound)
@@ -5604,6 +5757,7 @@ def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None, ch
         if entry_keys(bound) != keys:
             raise Refused('clone changed during verification')
         clone_history(target, origin, url, entry, keys, receipt)
+        check_clone_media(target, receipt['head'], media)
         if plan is not None:
             check_clone_borrowers(bound, home)
         confirm_root(bound)
@@ -5616,11 +5770,17 @@ def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None, ch
             raise Refused('clone parent changed during the origin check')
         check_clone_peer(bound, origin)
         check_no_process(target, 'clone')
-        digest = sha256_bytes(canonical_json([tree, keys, receipt]))
+        copies = None
+        if 'saved_to' in entry:
+            copies = clone_saved_files(bound, keys, entry['saved_to'], loose, entries)
+            receipt.update(saved_to=entry['saved_to'], saved_files=loose)
+        digest = sha256_bytes(canonical_json([tree, keys, scans['digest'], receipt, copies]))
         if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
             raise Refused('clone changed since preview')
         if entry_keys(bound) != keys:
             raise Refused('clone changed during the origin check')
+        if copies is not None:
+            recheck_clone_copies(Path(entry['saved_to']), copies)
         confirm_root(bound)
         yield bound, size, digest, ids
 
@@ -5639,6 +5799,8 @@ def manifest_proofs(entries, targets):
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
         elif entry['kind'] == 'released-clone':
             proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
+            if 'saved_to' in entry:
+                folders.append((index, 'saved_to', entry['saved_to']))
         elif entry['kind'] == 'verified-archive':
             folder = entry['receipt_dir']
             folders.append((index, 'receipt_dir', folder))
@@ -5669,7 +5831,7 @@ def manifest_proofs(entries, targets):
 
 # Proof folders whose whole subtree is proof (the stage holds every staged copy): a row inside one
 # conflicts too, not only a row that contains it.
-STAGED_TREE_ROLES = frozenset(('stage', 'verify folder'))
+STAGED_TREE_ROLES = frozenset(('stage', 'verify folder', 'saved_to'))
 
 
 def staged_proof_paths(folder):
@@ -5893,7 +6055,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 continue
             if entry['kind'] == 'released-clone':
                 receipt = result['clone'] = {}
-                with proven_clone(entry, home, receipt, idents=idents, index=index,
+                with proven_clone(entry, home, receipt, entries, idents=idents, index=index,
                                   check_borrowers=not applying) as (bound, size, digest, _):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
@@ -6204,7 +6366,7 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         if entry['kind'] == 'store-work-copy':
             proof = proven_store_copy(entry, home, entries, plan=plan, retry=bool(plan.get('retry_of')))
         else:
-            proof = proven_clone(entry, home, {}, plan=plan)
+            proof = proven_clone(entry, home, {}, entries, plan=plan)
         with ExitStack() as checks:
             try:
                 bound, _, _, ids, *_ = checks.enter_context(proof)
