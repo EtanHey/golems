@@ -23,6 +23,15 @@ night() {
   [ "$status" -eq "${2:-0}" ]
 }
 
+@test "nightly logs both verdicts without writing a manual inventory" {
+  candidate
+  echo dirty > "$tree/local.txt"
+  night 0
+  logs="$HOME/Gits/golems/docs.local"
+  [ "$(grep -hF " · $tree · topic · " "$logs"/worktree-gc-*.log | grep -c KEEP-dirty)" -eq 2 ]
+  if compgen -G "$logs/worktree-gc-*.log.plan.tsv"; then return 1; fi
+}
+
 @test "nightly posts once then reports the actual archive after 24 hours" {
   candidate
   printf 'docs.local/\n' >> "$repo/.git/info/exclude"
@@ -34,7 +43,9 @@ night() {
   grep -F '### worktree-gc -> @sample (' "$NOTICE_INBOX"
   grep -F 'sample: 1 worktrees go tomorrow, 0 removed today' "$NOTICE_INBOX"
   grep -F "$tree" "$NOTICE_INBOX" | grep topic | grep "$(git -C "$tree" rev-parse --short=12 HEAD)"
-  tail -1 "$NOTICE_INBOX" | grep golems-keep.json | grep worktree-gc-pins.txt
+  advice="$(tail -1 "$NOTICE_INBOX")"
+  [[ "$advice" == *".worktrees/"*"golems-keep.json"*"T3"*"git worktree lock --reason"* ]] || false
+  [[ "$advice" != *worktree-gc-pins.txt* ]] || false
   night 24
   [ ! -e "$tree" ]
   archive="$repo/docs.local/worktree-archive/topic-worktree"

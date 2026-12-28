@@ -102,7 +102,9 @@ class TrimBuildsTests(unittest.TestCase):
 
     def assert_keep_refused(self, result, reason):
         self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertEqual(result.stderr.splitlines(), [f'REFUSED\t{self.tree}\t{reason}'])
+        self.assertEqual(result.stderr.splitlines(), [
+            f'REFUSED\t{self.tree}\t{reason}. T3 ignores golems-keep.json. '
+            'To keep a T3 worktree until unlocked, run git worktree lock --reason "why" <path>.'])
 
     def test_keep_marker_initial_check_and_settle_check_record_hold(self):
         output = self.output()
@@ -154,8 +156,7 @@ exit 1''')
         self.assertTrue(output.is_dir())
 
     def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith('T3CODE_') and key != 'WORKTREE_GC_T3_DB'}
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.base)}
         env['T3CODE_HOME'] = str(self.t3_home)
         if settle:
             env['T3CODE_WORKTREE_PATH'] = str(root or self.tree)
