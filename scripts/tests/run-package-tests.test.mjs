@@ -21,6 +21,22 @@ const REAL_PUSH = `refs/heads/x ${'a'.repeat(40)} refs/heads/x ${'c'.repeat(40)}
 const FAKE_BUN = `#!/bin/sh
 printf '%s|%s|%s|%s\\n' "$$" "\${GOLEMS_HEAVY_SUITE_HELD:-}" "$*" "$( (ps -o pgid= -p $$ | tr -d ' ') 2>/dev/null)" >> "$RAN"
 if [ "\${HANG:-}" = forever ]; then exec sleep 300; fi
+if [ -n "$SLEEPER" ]; then
+  exec python3 -c '
+import os, signal, subprocess
+# Keep the parent available to establish lineage and reap the child on both platforms.
+for sig in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, lambda *_: None)
+child = subprocess.Popen(["sleep", "300"], start_new_session=True,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env={k: os.environ[k] for k in ("PATH", "GOLEMS_HEAVY_SUITE_ID")})
+ready = os.environ["SLEEPER"]
+with open(ready + ".new", "w") as f:
+    f.write(str(child.pid))
+os.replace(ready + ".new", ready)
+child.wait()
+'
+fi
 if [ -n "\${HANG:-}" ]; then while [ ! -f "$HANG" ]; do sleep 0.05; done; fi
 exit "\${EXIT:-0}"
 `;
@@ -168,6 +184,31 @@ test('the suite\'s exit code and extra arguments come back unchanged on every pa
     const f = fixture(options), r = f.run(TEST('-t', 'alpha one'));
     assert.equal(r.status, 0, r.output);
     assert.equal(f.ran()[0].args, 'test --no-env-file ./packages -t alpha one');
+  }
+});
+
+test('Ctrl-C accounts for a newly started sleeper outside the suite group', async () => {
+  const f = fixture(), ready = join(f.root, 'sleeper');
+  const run = f.start(TEST(), { SLEEPER: ready });
+  try {
+    await until(() => existsSync(ready) || run.done, 'sleeper started');
+    assert.ok(existsSync(ready), run.output);
+    const pid = Number(readFileSync(ready, 'utf8'));
+    assert.ok(pid > 1 && alive(pid));
+    process.kill(-run.child.pid, 'SIGINT');
+    const stopped = await run.exit;
+    assert.ok(stopped.code === 130 || stopped.signal === 'SIGINT', run.output);
+    if (alive(pid)) {
+      assert.match(run.output, /SUITE DONE .*exit=130 reason=cancelled cleanup=failed/);
+      assert.ok(run.output.includes(`unattributed marker process (not signalled):${pid}`), run.output);
+    } else {
+      assert.match(run.output, /SUITE DONE .*exit=130 reason=cancelled cleanup=ok/);
+    }
+  } finally {
+    if (existsSync(ready)) {
+      const pid = Number(readFileSync(ready, 'utf8'));
+      if (pid > 1 && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
   }
 });
 
