@@ -351,6 +351,23 @@ const subagentsDir = (parent) => {
 };
 const writeLines = (file, lines) => writeFileSync(file, lines.map((l) => JSON.stringify(l)).join("\n") + (lines.length ? "\n" : ""));
 
+test("a child load needs a matching top-level tag in its file", () => {
+  const child = { isSidechain: true, agentId: "c" };
+  const parent = transcript([userText("task", child)]);
+  const own = path.join(subagentsDir(parent), "agent-c.jsonl");
+  const check = () => runHook({ payload: dispatch(parent, { agent_id: "c" }) });
+  for (const rows of [loaded(), [typedCommand("agent-routing")]]) {
+    writeLines(own, rows);
+    const result = check();
+    expectDeny(result);
+    expect(result.ledgerRows[0].scope).toBe("agent-in-parent");
+    writeLines(own, [userText("task", child), ...rows]);
+    expectAllow(check());
+  }
+  writeLines(own, loaded("agent-routing", child));
+  expectAllow(check());
+});
+
 for (const content of ["Permission denied", "Unknown skill"]) {
   test(`R2#1 a refusal flagged only by its text (${content}, no is_error) is not a load and not pending`, () => {
     const use = skillUse("agent-routing");
