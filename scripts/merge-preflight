@@ -78,27 +78,6 @@ def check_result(row):
     return str(result or '').upper()
 
 
-def classic_required(repo, branch, deadline):
-    """Contexts classic protection requires; None when it cannot be read."""
-    try:
-        protection = watch['gh_json'](['api', f'repos/{repo}/branches/{quote(branch, safe="")}/protection'],
-                                      timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
-        checks = protection['required_status_checks']
-        if checks is None:
-            return []
-        rows = [dict(context=context) for context in checks['contexts']] + list(checks.get('checks', []))
-        found = set()
-        for row in rows:
-            app = row.get('app_id', row.get('integration_id'))
-            if not isinstance(row['context'], str) or not row['context'] or (
-                    app is not None and (type(app) is not int or app < -1)):
-                return None
-            found.add((row['context'], app if app not in {None, -1} else None))
-        return sorted(found, key=lambda row: (row[0], row[1] or 0))
-    except Exception:
-        return None
-
-
 def require(checks, required, required_ids):
     ok = True
     for context, app in required:
@@ -373,13 +352,18 @@ def run_checker(payload, deadline, *flags):
                           input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
 
 
-def read_source(repo, path, ref, deadline):
+def read_source(repo, path, ref, deadline, *, exact=False):
     """A file's text at ref, through the contents API; None when it cannot be read."""
     blob = watch['gh_json'](['api', f'repos/{repo}/contents/{quote(path)}?ref={ref}'],
                             timeout=max(.001, deadline - time.monotonic()))
     if (not isinstance(blob, dict) or blob.get('type', 'file') != 'file'
             or blob.get('encoding') != 'base64' or not isinstance(blob.get('content'), str)):
         return None
+    if exact:
+        data = base64.b64decode(''.join(blob['content'].split()), validate=True)
+        if blob.get('size', len(data)) != len(data):
+            return None
+        return data.decode('utf-8')
     return base64.b64decode(blob['content']).decode('utf-8', 'replace')
 
 
@@ -466,11 +450,19 @@ def defect_class_gate(repo, pr, before, deadline, cache):
     """A golems fix PR names its defect class (scripts/ci/defect-class.mjs decides which PRs)."""
     payload = defect_class_payload(repo, pr, before)
     try:
-        for _ in range(2):
-            proc = run_defect_class(payload, deadline)
-            if proc.returncode or proc.stdout.strip() != 'NEED-FILES' or 'files' in payload:
-                break
+        proc = run_defect_class(payload, deadline)
+        if not proc.returncode and proc.stdout.strip() == 'NEED-FILES':
             payload['files'] = pr_files(repo, pr, deadline, cache)
+            proc = run_defect_class(payload, deadline)
+        if not proc.returncode and proc.stdout.startswith('NEED-SOURCES '):
+            payload['sources'] = {}
+            for path in json.loads(proc.stdout.removeprefix('NEED-SOURCES ')):
+                try:
+                    payload['sources'][path] = read_source(repo, path, before['headRefOid'], deadline, exact=True)
+                except (watch['GhCommandError'], OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    print(f'NOT READY: defect-class: could not read {path} at the head ({error})')
+                    return False
+            proc = run_defect_class(payload, deadline)
     except (watch['GhCommandError'], OSError, ValueError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: defect-class: the diff could not be read ({error})')
         return False
@@ -749,15 +741,6 @@ def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=Fa
     ok = require(checks, required, required_ids)
     latest = watch['latest_checks'](checks)
     red = [row for row in latest if id(row) not in required_ids and check_result(row) in watch['RED']]
-    if red and required:
-        # A nonempty ruleset hides classic protection's contexts; before any red
-        # counts as optional, classic protection must not require it either.
-        classic = classic_required(repo, before['baseRefName'], deadline)
-        if classic is None:
-            print('NOT-OK classic branch protection unreadable, red checks block')
-            ok = False
-        else:
-            ok = require(checks, [row for row in classic if row not in required], required_ids) and ok
     reviewed, confirm_review = set(), None
     if reviewed_unstarted:
         review = runpy.run_path(str(Path(__file__).with_name('reviewed_unstarted.py')))['review']

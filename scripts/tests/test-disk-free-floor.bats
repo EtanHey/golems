@@ -15,7 +15,10 @@ load lib/worktree-gc-fixtures
   run env RATCHET_GITS_ROOT="$TEST_ROOT" DISK_FREE_FLOOR_GB=0 WORKTREE_GC_IDLE_HOURS=0 \
     "$REPO_ROOT/scripts/ratchet/mac/disk-free-floor.sh"
   [ "$status" -eq 0 ]
-  [[ "$output" == *'merged_worktrees=1 '* ]] || false
+  # The collector keeps each plan private; its log says why a tree was kept.
+  if [[ "$output" != *'merged_worktrees=1 '* ]]; then
+    echo "$output"; grep -h "$eligible" "${WORKTREE_GC_LOG_DIR:-$REPO_ROOT/docs.local}"/worktree-gc-*.log | tail -3; return 1
+  fi
   [ -d "$eligible" ] && [ -d "$live" ]
 }
 
@@ -118,7 +121,7 @@ STUB
   # disagree as concurrent GC children exit, legitimately producing KEEP rows.
   mkdir "$TEST_ROOT/bin"
   printf '#!/bin/sh\nprintf "4242\\n"\n' > "$TEST_ROOT/bin/ps"
-  printf '#!/bin/sh\nprintf "p4242\\nn%s\\n" "$GC_FIXTURE_ROOT"\n' > "$TEST_ROOT/bin/lsof"
+  printf '#!/bin/sh\nprintf "p4242\\nn%%s\\n" "$GC_FIXTURE_ROOT"\n' > "$TEST_ROOT/bin/lsof"
   chmod +x "$TEST_ROOT/bin/ps" "$TEST_ROOT/bin/lsof"
   mkdir "$TEST_ROOT/gits"
   for i in 1 2 3 4 5; do

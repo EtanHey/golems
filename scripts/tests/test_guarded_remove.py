@@ -6858,7 +6858,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             (xc + '/prior-build-descriptions.txt', b'1' * 32),
             (desc + '/manifest.json', b'{"client":{},"targets":{},"nodes":{},"commands":{}}'),
             (desc + '/build-request.json', b'{"buildCommand":{},"configuredTargets":[],"parameters":{}}'),
-            (desc + '/task-store.msgpack', b'\xdc\x00'),
+            (desc + '/task-store.msgpack', b'\xdc\x00\x01\x92\x01\xa1x'),
             (desc + '/target-graph.txt', b'Target dependency graph (2 targets)\n'),
             (desc + '/attachments/' + digest, b'/src/Core.swift\n'),
             (pre + '/Core-123ABC456DEF.d', b'moduledependenciestarget: /sdk/Core.h'),
@@ -6987,6 +6987,78 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         ):
             with self.subTest(path):
                 self.assertFalse(self.module.machine_file(path, data[:64], lambda: data))
+
+    def test_closed_output_binary_preview(self):
+        target = self.archived_output()
+        intermediate = 'out/Intermediates.noindex/'
+        desc = intermediate + 'XCBuildData/' + 'a' * 32 + '.xcbuilddata/'
+        note = plistlib.dumps({'note': 'only in this archive'}, fmt=plistlib.FMT_BINARY)
+        for rel in (desc + 'task-store.msgpack', desc + 'description.msgpack',
+                    intermediate + 'ExplicitPrecompiledModules/Core-123ABC456DEF.scan', self.PRODUCTS + '/Core.o.scan'):
+            with self.subTest(rel):
+                path = target / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(note)
+                self.assert_refused(self.entry(target), rel)
+                self.assertEqual(path.read_bytes(), note)
+                path.unlink()
+
+    def test_closed_output_binary_messagepack(self):
+        desc = 'out/Intermediates.noindex/XCBuildData/' + 'a' * 32 + '.xcbuilddata/'
+        record = b'\x92\x81\xa1x\xc4\x02\x00\xff\x93\xc0\xc3\xd1\x00\x01'
+        for name in ('task-store.msgpack', 'description.msgpack'):
+            def matches(data):
+                return self.module.machine_file(desc + name, data[:63], lambda: data)
+
+            for array in (b'\x91', b'\xdc\0\1', b'\xdd\0\0\0\1'):
+                with self.subTest(name, array=array):
+                    data = array + record
+                    self.assertTrue(matches(data))
+                    for end in range(len(data)):
+                        self.assertFalse(matches(data[:end]), end)
+                    self.assertEqual(matches(data + b'\x00'), name == 'task-store.msgpack')
+                    self.assertFalse(matches(data + b'\xc1'))
+            for data in (b'\xc0', b'\x80', b'\x81\x01\x02', b'\xc4\x01\x00', b'\xdb\0\0\0\1x',
+                         b'\x90', b'\xdc\0\0', b'\xdd\0\0\0\0', b'\x91\xc1', b'\x91\xd9\1\xff',
+                         b'\x91\xa1\xff', b'\x91\xde\0\1\x01', b'\x91\xc7\x01\x00', b'\x91\xd4\x00',
+                         b'\x91\xdb\xff\xff\xff\xff', b'\xdd\xff\xff\xff\xff'):
+                with self.subTest(name, data=data):
+                    self.assertFalse(matches(data))
+            self.assertTrue(matches(b'\x94\xd9\x01x\xde\0\1\xc2\xc3\xc7\x01\x00x\xd4\x00x'))
+            self.assertTrue(matches(b'\x93\xca' + bytes(4) + b'\xcb' + bytes(8) + b'\xcf' + bytes(8)))
+
+    def test_closed_output_binary_task_stream(self):
+        target = self.archived_output()
+        desc = target / 'out/Intermediates.noindex/XCBuildData' / ('a' * 32 + '.xcbuilddata')
+        desc.mkdir()
+        store = desc / 'task-store.msgpack'
+        description = desc / 'description.msgpack'
+        first = b'\xdc\0\1\x92\x01\xa1x'
+        stream = first + b'\x81\xa1k\x92\xc0\xc3' + b'\xc4\x02\0\xff' + b'\x01'
+        description.write_bytes(first)
+        for tail in (b'\xc1', b'\xc4\x02x', b'\x92\x01', b'\xde\0\1\xa1k', b'\xd9\x01\xff'):
+            with self.subTest(tail=tail):
+                store.write_bytes(stream + tail)
+                self.assert_refused(self.entry(target), store.name)
+        store.write_bytes(stream)
+        description.write_bytes(stream)
+        self.assert_refused(self.entry(target), description.name)
+        description.write_bytes(first)
+        self.removed_output(target)
+
+    def test_closed_output_binary_scans(self):
+        for path in ('out/Intermediates.noindex/ExplicitPrecompiledModules/Core-123ABC456DEF.scan',
+                     self.PRODUCTS + '/Core.o.scan'):
+            for header in (b'bplist00', b'PK\3\4', b'!<arch>\n', b'Rar!\x1a\x07', b'7z\xbc\xaf\x27\x1c',
+                           bytes(257) + b'ustar', b'070701', b'\x1f\x8b', b'BZh', b'\xfd7zXZ\0', b'\x28\xb5\x2f\xfd',
+                           b'\x50\x2a\x4d\x18', b'\x04\x22\x4d\x18', b'\x89PNG', b'GIF89a', b'RIFF', b'ID3',
+                           b'OggS', b'MThd', b'.snd', b'SQLite format 3', b'\x37\x7f\x06\x82', bytes(8) + b'DUCK',
+                           b'PAR1', b'PARE', b'\x93NUMPY', b'\x80\x02', b'\x80\x04', b'\x80\x05', b'\x80\x06',
+                           b'wOFF', b'wOF2', b'\0\1\0\0', b'true', b'typ1', b'ttcf', b'OTTO', b'\0asm',
+                           bytes(12) + b'\x62\x31\x05\0', b'\x89HDF\r\n\x1a\n'):
+                with self.subTest(path, header=header):
+                    data = header + b'\0payload'
+                    self.assertFalse(self.module.machine_file(path, data[:63], lambda: data))
 
     def test_closed_output_module_files(self):
         target = self.archived_output()
