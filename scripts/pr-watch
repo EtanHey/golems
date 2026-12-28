@@ -221,7 +221,8 @@ def read_required_policy(args, branch, deadline, for_preflight=True):
             continue
         required.update(contexts)
         strict = strict or needs_update
-        # Only the watcher treats classic protection as a fallback. Preflight needs both.
+        # The watcher reads classic protection only when the ruleset requires nothing,
+        # so it can report green on a PR that merge preflight still refuses.
         if not for_preflight and required:
             break
     if errors:

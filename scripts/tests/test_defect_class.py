@@ -264,6 +264,74 @@ class DefectClass(unittest.TestCase):
                     dict(filename='test_a.py', patch=patch)])
                 self.assertTrue(any('hunk' in line for line in lines), lines)
 
+    def test_jsx_beside_variant_tests(self):
+        tests = ["test('test_second_caller', () => {});", "it('test_empty_input', () => {});"]
+        for path, markup in [
+            ('view.test.tsx', 'const view = <Widget\n  title={name}\n/>;'),
+            ('view.test.tsx', "const view = <p>Don't stop</p>;"),
+            ('view.test.jsx', 'const view = <><p>https://example.org</p><Icon active={true}/></>;'),
+            ('view.test.tsx', 'const view = <div>{ok && <b title=">">one</b>}</div>;'),
+            ('view.test.tsx', 'const view = <div>{<Item name={`${x}`}/>}</div>;'),
+            ('view.test.jsx', 'const view = `${<Icon\n/>}`;'),
+        ]:
+            with self.subTest(markup=markup):
+                lines = [tests[0], *markup.splitlines(), tests[1]]
+                patch = f'@@ -0,0 +1,{len(lines)} @@\n+' + '\n+'.join(lines)
+                self.assertReady(body=SECTION, branch='fix/thing', files=[dict(filename=path, patch=patch)])
+
+    def test_jsx_examples_are_not_variants(self):
+        for opening, closing in [('/*', '*/'), ('const view = <pre>', '</pre>;'),
+                                 ('const view = <p>https://example.org</p>; /*', '*/'),
+                                 ('const view = <p>{/*', '*/}</p>;')]:
+            with self.subTest(opening=opening):
+                patch = (f"@@ -0,0 +1,4 @@\n+{opening}\n+test('test_second_caller', fn);\n"
+                         f"+it('test_empty_input', fn);\n+{closing}")
+                self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
+                                   body=SECTION, branch='fix/thing', files=[dict(filename='view.test.tsx', patch=patch)])
+
+    def test_unclear_jsx_names_file_and_line(self):
+        for markup, number in [('const view = <p>', 1), ('const view = <p>\n</div>;', 2)]:
+            with self.subTest(markup=markup):
+                lines = [*markup.splitlines(), "test('test_second_caller', fn);", "it('test_empty_input', fn);"]
+                patch = f'@@ -0,0 +1,{len(lines)} @@\n+' + '\n+'.join(lines)
+                output = self.assertBlocked(body=SECTION, branch='fix/thing',
+                                            files=[dict(filename='view.test.jsx', patch=patch)])
+                self.assertTrue(any('view.test.jsx' in line and f'line {number}' in line for line in output), output)
+
+    def test_tracked_test_files_are_readable(self):
+        # One process for the entire checkout. Report the difference between
+        # line matches and code so source examples can be checked separately.
+        script = r"""
+import { readFileSync } from 'node:fs';
+import { codeStarts, declaredName, isTestFile } from './scripts/ci/defect-class.mjs';
+const paths = readFileSync(0, 'utf8').split('\0').filter(isTestFile);
+const errors = [], excluded = [];
+let matched = 0;
+for (const path of paths) {
+  const lines = readFileSync(path, 'utf8').split(/\r?\n/);
+  try {
+    const code = codeStarts(path, lines);
+    for (const [i, line] of lines.entries()) {
+      if (declaredName(path, line) === null) continue;
+      matched++;
+      if (!code.has(i + 1)) excluded.push(`${path}:${i + 1}`);
+    }
+  } catch (error) {
+    errors.push(`${path}: ${error.message}`);
+  }
+}
+console.log(JSON.stringify({ files: paths.length, matched, excluded, errors }));
+"""
+        env = {'PATH': self.env['PATH']}
+        paths = subprocess.run(['git', 'ls-files', '-z'], cwd=ROOT, env=env, check=True, capture_output=True)
+        scan = subprocess.run(['node', '--input-type=module', '-e', script], cwd=ROOT, env=env,
+                              input=paths.stdout, stdout=subprocess.PIPE, check=True)
+        result = json.loads(scan.stdout)
+        print(scan.stdout.decode().strip())
+        self.assertGreater(result['files'], 0)
+        self.assertGreater(result['matched'], len(result['excluded']))
+        self.assertEqual(result['errors'], [])
+
     def test_test_file_names(self):
         js = "@@ -0,0 +1,2 @@\n+test('test_second_caller', () => {});\n+it('test_empty_input', () => {});"
         bats = '@@ -0,0 +1,2 @@\n+@test "test_second_caller" {\n+@test "test_empty_input" {'

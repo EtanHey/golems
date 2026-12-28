@@ -50,7 +50,7 @@ export function isTestFile(path) {
       || /^test_.*\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$/.test(name));
 }
 
-function declaredName(path, text) {
+export function declaredName(path, text) {
   const [, form] = DECLARATIONS.find(([kind]) => kind.test(path));
   const match = form.exec(text);
   return match && match.at(-1);
@@ -83,11 +83,52 @@ function addedAtHead(patch, lines) {
   return added;
 }
 
+// Return the last character of a JSX token, or null to let the JS reader handle
+// code, including comments and strings inside an element's {...} expressions.
+function jsxToken(elements, line, i, number, templates) {
+  // A template interpolation starts a fresh JS expression, even in a JSX attribute.
+  const top = elements.at(-1)?.templates === templates ? elements.at(-1) : null;
+  const c = line[i];
+  const markup = top && !top.braces;
+  if (markup && top.attribute) {
+    if (c === top.attribute) top.attribute = '';
+    return i;
+  }
+  if (line.startsWith('/>', i)) {
+    if (!markup || !top.opening) throw Error(`unexpected JSX tag end on line ${number}`);
+    elements.pop();
+    return i + 1;
+  }
+  if (line.startsWith('</', i)) {
+    const end = /^<\/([\w$.:-]*)\s*>/.exec(line.slice(i));
+    if (!markup || top.opening || !end || end[1] !== top.name) throw Error(`unmatched JSX closing tag on line ${number}`);
+    elements.pop();
+    return i + end[0].length - 1;
+  }
+  if (c === '<' && (markup || /(?:^|[=(:,[{!&|?;>]|\breturn|\bdefault|\*\/)\s*$/.test(line.slice(0, i)))) {
+    const start = /^<([a-zA-Z_$][\w$.:-]*(?=[\s/>]|$)|(?=>))/.exec(line.slice(i));
+    if (start) {
+      elements.push({ name: start[1], opening: true, braces: 0, line: number, templates });
+      return i + start[0].length - 1;
+    }
+    if (markup) throw Error(`unclear JSX tag on line ${number}`);
+  }
+  if (!top) return null;
+  if (c === '{') top.braces++;
+  else if (top.braces) {
+    if (c !== '}') return null;
+    top.braces--;
+  } else if (top.opening && (c === '"' || c === "'")) top.attribute = c;
+  else if (top.opening && c === '>') top.opening = false;
+  return i;
+}
+
 // Declarations are anchored at the start of a physical line. Track what encloses
 // that position, without executing the PR or depending on a parser in the release.
-function codeStarts(path, lines) {
+export function codeStarts(path, lines) {
   const python = path.endsWith('.py'), shell = path.endsWith('.bats');
   const js = !python && !shell;
+  const elements = /\.[jt]sx$/.test(path) ? [] : null;
   const code = new Set(), docs = [], interpolation = [];
   let quote = '', continued = false, block = false, ansi = false;
   for (const [index, line] of lines.entries()) {
@@ -104,10 +145,17 @@ function codeStarts(path, lines) {
       }
       continue;
     }
-    if (!quote && !block && !continued && !interpolation.length) code.add(index + 1);
+    if (!quote && !block && !continued && !interpolation.length && !elements?.length) code.add(index + 1);
     continued = false;
     for (let i = 0; i < line.length; i++) {
       const c = line[i];
+      if (elements && !block && !quote) {
+        const end = jsxToken(elements, line, i, index + 1, interpolation.length);
+        if (end !== null) {
+          i = end;
+          continue;
+        }
+      }
       if (block) {
         i = line.indexOf('*/', i);
         if (i < 0) break;
@@ -159,8 +207,9 @@ function codeStarts(path, lines) {
       throw Error(`unterminated string on line ${index + 1}`);
     }
   }
+  if (elements?.length) throw Error(`unterminated JSX element from line ${elements.at(-1).line}`);
   if (quote || block || docs.length || interpolation.length || continued) {
-    throw Error('unterminated comment, string, continuation or here-document');
+    throw Error(`unterminated comment, string, continuation or here-document at line ${lines.length}`);
   }
   return code;
 }
