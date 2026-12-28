@@ -31,6 +31,8 @@ function snapshot(slug, previous, now, api, post) {
   // Busy workflows can crowd a less frequent one off the repository page.
   if (runs.length === 100) {
     for (const { id } of workflowsById().values()) {
+      if (previous?.branch === branch && previous.active[id] &&
+          runs.some(r => r.workflow_id === id && bad.has(r.conclusion))) continue;
       if (!runs.some(r => r.workflow_id === id && r.conclusion === 'success')) {
         const history = readRuns(`workflows/${id}/`);
         if (history.some(r => r.workflow_id !== id)) throw Error('wrong workflow');

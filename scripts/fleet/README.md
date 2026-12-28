@@ -82,8 +82,15 @@ Run offline checks with
 
 ## Default-branch alerts
 
-The template wakes the relay every 15 minutes with `--scheduled`. A saved
-timestamp keeps the original ratchet work hourly. Manual invocations still
+Budget about 12 read-only `gh api` calls per tick for a busy repository
+like golems. For example, a full page with successes for seven of 16
+workflows costs three calls (metadata, completed pushes, workflow list)
+plus nine history reads. Each already tracked failure still visible on
+that page saves one of those nine reads. Absent workflows and those with
+only inconclusive results still need history. Each new red adds a jobs read.
+
+The template wakes the relay every 15 minutes with `--scheduled`. The
+hourly ratchet becomes due after 55 minutes to allow timer jitter. Manual invocations still
 check the ratchet immediately. To enable push alerts, add this field to the
 private relay config alongside the existing `escalate` route for orc.
 Omit it to make zero watcher requests. All five routes are required.
@@ -105,7 +112,9 @@ Timeouts, startup failures and action-required results count as failures
 because the check could not finish successfully without intervention or a
 retry. Running, cancelled, skipped and neutral runs leave the result alone.
 The lead and shared inbox each get one RED and one GREEN per observed spell.
-At two hours orc gets one STILL RED. Example lines, with shortened fields here:
+At two hours orc gets one STILL RED. Only a successful newest result clears
+the spell. Confirmed removal or disablement sends `CLOSED: workflow removed`
+instead. Alerts include the workflow file when available. Shortened examples:
 
 ```text
 ### red-main → @oak — golems RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
@@ -119,16 +128,15 @@ limited to 80 characters. The watcher never requests logs. Two consecutive
 failed reads send orc one `READ FAILED twice` line until a good read resets
 the count. A partial read discards all changes for that repository. Watcher
 posts have their own durable queue with pinned destinations. A failed append
-holds later posts for that destination and retries next tick.
+holds later posts for that destination and retries next tick. Each queued
+line records one local outbox copy across retries.
 
-Watcher cost in read-only `gh api` calls, separate from hourly ratchet work:
-eight for four green repositories (metadata and completed pushes), twelve
-when one workflow per repository first goes red, then eight while unchanged.
-Each newly red workflow adds one jobs call. A full 100-run page adds one
-workflow list plus one history request per listed workflow lacking a visible
-success, so a quiet workflow can still be found. Each list is bounded at 100.
-With at most 100 listed workflows and 100 other IDs on the repository page,
-the upper bound is 303 calls per repository. Reads have a 60-second budget
+With fewer than 100 runs per page, four green repositories cost eight
+watcher reads, separate from hourly ratchet work. A repository with an open
+or candidate failure adds one inventory check. One new red in each costs
+16 calls overall, then 12 while unchanged. Each list is bounded at 100.
+At most 100 histories and 100 jobs reads bring the upper bound to 203
+calls per repository. Reads have a 60-second budget
 per repository plus the last in-flight request (10 seconds). More than 100
 listed workflows fails the read. A spell extending beyond the history window
 uses the earliest visible failure until cleared. A failure that starts and

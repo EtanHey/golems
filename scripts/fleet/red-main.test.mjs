@@ -269,6 +269,17 @@ test('removed or disabled workflow closes once only after a complete inventory',
   }
 });
 
+test('busy repository skips history for an already tracked visible failure', t => {
+  const f = fixture(t);
+  f.runs.golems = [run(1)]; f.tick();
+  f.runs.golems = [run(101), ...Array.from({ length: 99 }, (_, i) => run(i + 2, 'success', 2))];
+  f.calls.length = 0;
+  f.tick(15);
+  assert.equal(f.calls.length, 9);
+  assert.deepEqual(f.state().readFailures, {});
+  assert.equal(f.lines('shared').length, 1);
+});
+
 test('a full repository page still finds an infrequent workflow already red', t => {
   const f = fixture(t);
   f.runs.golems = Array.from({ length: 100 }, (_, i) => run(i + 2, 'success'));
