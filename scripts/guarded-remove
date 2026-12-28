@@ -6795,12 +6795,17 @@ def load_manifest(path):
 
 
 def print_results(results):
+    def clone_field(key, value):
+        if key in ('tags', 'tags_not_on_origin') and len(value) > 20:
+            return f'{key}={len(value)} (first 20: {json.dumps(sorted(value)[:20])})'
+        return f'{key}={json.dumps(value, sort_keys=True)}'
+
     print('verdict\tbytes\tkind\tpath\twhy')
     for r in results:
         why = r['why']
         if r.get('clone'):
-            why += ', ' + ', '.join(f'{key}={json.dumps(r["clone"][key], sort_keys=True)}'
-                                   for key in ('tags', 'tags_not_on_origin', 'hooks', 'unpublished_noncommits'))
+            why += ', ' + ', '.join(clone_field(key, r['clone'][key])
+                                    for key in ('tags', 'tags_not_on_origin', 'hooks', 'unpublished_noncommits'))
         print(f'{r["verdict"]}\t{r["bytes"] if r["bytes"] is not None else "-"}\t{r["kind"]}\t{r["path"]}\t{why}')
 
 

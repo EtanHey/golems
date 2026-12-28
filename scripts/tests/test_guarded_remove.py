@@ -3130,6 +3130,23 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             self.assertEqual(row['authority'], entry['authority'])
             self.assertEqual(row['authority_checked'], 'quotation-present')
 
+    def test_clone_many_tags(self):
+        entry = self.released_clone()
+        names = [f'trial-{index:02d}' for index in range(21)]
+        tags = self.repo / '.git/refs/tags'
+        self.put_tree(tags, {name: self.tip + '\n' for name in reversed(names[:20])})
+        small = self.run_tool([entry])
+        self.assertIn('tags=' + json.dumps(dict.fromkeys(names[:20], self.tip)), small.stdout)
+        (tags / names[-1]).write_text(self.tip + '\n')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        saved = self.receipts_path().parent / 'previews' / f'{self.preview_id(result)}.json'
+        for key in ('tags', 'tags_not_on_origin'):
+            self.assertIn(f'{key}=21 (first 20: {json.dumps(names[:20])})', result.stdout)
+            self.assertEqual(self.receipts()[-1][key], dict.fromkeys(names, self.tip))
+            self.assertEqual(json.loads(saved.read_text())['entries'][0][key], dict.fromkeys(names, self.tip))
+        self.assertNotIn(names[-1], result.stdout)
+
     def test_clone_loss_report(self):
         entry = self.released_clone()
         self.repo_git('tag', 'local')
