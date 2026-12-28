@@ -737,7 +737,7 @@ def prepare(args) -> int:
 def batches(args) -> int:
     wd = Path(args.workdir)
     sessions = load_manifest(wd)
-    need = [s for s in sessions if not _complete_findings(wd, s["label"])]
+    need = [s for s in sessions if _complete_findings(wd, s["label"]) is None]
     size = args.size
     if not 8 <= size <= 12:
         raise ValueError("batch size must be 8..12")
@@ -762,7 +762,8 @@ def batches(args) -> int:
     return 0
 
 
-def _complete_findings(wd: Path, label: str) -> int:
+def _complete_findings(wd: Path, label: str) -> int | None:
+    """An empty file is complete. Only missing or malformed output needs a retry."""
     fp = findings_path(wd, label)
     count = 0
     try:
@@ -770,10 +771,10 @@ def _complete_findings(wd: Path, label: str) -> int:
             for line in lines:
                 if line.strip():
                     if not isinstance(json.loads(line), dict):
-                        return 0
+                        return None
                     count += 1
     except (FileNotFoundError, ValueError):
-        return 0
+        return None
     return count
 
 
@@ -783,7 +784,7 @@ def status(args) -> int:
     done, need = [], []
     for s in sessions:
         n = _complete_findings(wd, s["label"])
-        if n:
+        if n is not None:
             done.append((s["label"], n, s["centerpiece"]))
         else:
             need.append((s["label"], s["centerpiece"]))

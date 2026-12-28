@@ -22,6 +22,7 @@ class Corpus(unittest.TestCase):
         proc = subprocess.run([sys.executable, "-B", script, action, "--workdir", self.root, *args],
                               env={"HOME": str(self.root)}, capture_output=True, text=True)
         self.assertEqual(proc.returncode, expected, proc.stderr + proc.stdout)
+        return proc.stdout
 
     def test_exclude_self(self):
         (self.source / "self.jsonl").write_text("{}\n")
@@ -29,6 +30,20 @@ class Corpus(unittest.TestCase):
         manifest = json.loads((self.root / "corpus-manifest.json").read_text())
         self.assertEqual([s["label"] for s in manifest["sessions"]], ["codex/keep"])
         self.assertEqual(manifest["deliberate_exclusions"][0]["session_stem"], "self")
+
+    def test_empty_findings_are_done(self):
+        self.cli("discover")
+        path = self.findings / "codex__keep.jsonl"
+        for content in (None, "[]\n"):
+            if content is not None:
+                path.write_text(content)
+            self.assertIn("NEED", self.cli("status", expected=1))
+            self.cli("batches")
+            self.assertEqual(json.loads((self.root / "batch-manifest.json").read_text())["total_remaining"], 1)
+        path.write_text("")
+        self.assertIn("codex/keep (0 findings)", self.cli("status"))
+        self.cli("batches")
+        self.assertEqual(json.loads((self.root / "batch-manifest.json").read_text())["batches"], [])
 
     def test_partial_tail(self):
         self.cli("discover")
