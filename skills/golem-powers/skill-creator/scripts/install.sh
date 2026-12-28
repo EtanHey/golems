@@ -28,7 +28,7 @@ DIM='\033[2m'
 NC='\033[0m'
 
 # Resolve skill source dir = parent of scripts/ = the skill root
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 SKILL_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 # Targets
