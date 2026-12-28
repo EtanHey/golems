@@ -790,7 +790,7 @@ The receipt records `origin`, `head`, `branches` (each local branch name and com
 Apply flushes a `STARTED` receipt to disk before the final checks and removal. If that write
 fails, the clone stays put. If a run stops without a matching `REMOVED` or `FAILED` row,
 the next preview of that path flags the unfinished removal and names the earlier preview.
-An interrupt caught during the final checks writes `FAILED` with “nothing removed”.
+Ctrl-C during the final checks for a clone or store work copy writes `FAILED` with “nothing removed”, stops at that folder and exits with code 1.
 A hard kill can leave only `STARTED`, even before any file was removed. Inspect the clone before retrying.
 If the remaining clone cannot pass the checks, save any files you need and finish cleanup
 by hand. Manual cleanup leaves the receipt history unchanged. A later successful removal

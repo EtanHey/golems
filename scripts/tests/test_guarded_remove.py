@@ -3810,6 +3810,47 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertEqual(self.tracked.read_text(), 'first\n')
         self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
 
+    def double_interrupt_after_unlink(self, entry):
+        unlink, stat = os.unlink, os.stat
+        removed, checked = [], []
+
+        def interrupt_unlink(name, **kwargs):
+            unlink(name, **kwargs)
+            if 'dir_fd' in kwargs:
+                removed.append((name, kwargs['dir_fd']))
+                raise KeyboardInterrupt
+
+        def interrupt_check(name, *args, **kwargs):
+            if removed and (name, kwargs.get('dir_fd')) == removed[0]:
+                checked.append(name)
+                raise KeyboardInterrupt
+            return stat(name, *args, **kwargs)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', interrupt_unlink),
+                                                   mock.patch.object(os, 'stat', interrupt_check)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(checked, [removed[0][0]])
+        start, end = self.receipts()[-2:]
+        self.assertEqual([start['verdict'], end['verdict']], ['STARTED', 'FAILED'])
+        self.assertEqual(end['preview'], start['preview'])
+        self.assertNotIn('nothing removed', end['why'])
+        self.assertIn('may have been removed', end['why'])
+        again = self.run_tool([entry])
+        self.assertIn(f"unfinished removal from preview {start['preview']}", again.stdout)
+        return again
+
+    def test_receipt_clone_double_interrupt(self):
+        self.double_interrupt_after_unlink(self.released_clone())
+        self.assertEqual(self.tracked.read_text(), 'first\n')
+
+    def test_receipt_store_double_interrupt_keeps_database_checks(self):
+        again = self.double_interrupt_after_unlink(self.store_copy())
+        self.assertFalse(self.db.exists())
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn('no regular *.db file to compare', again.stdout)
+        self.assertIsNone(self.receipts()[-1]['retry_of'])
+
     def test_receipt_clone_check_interrupt(self):
         entry = self.released_clone()
         for stop in (KeyboardInterrupt(), SystemExit(99)):

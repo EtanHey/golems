@@ -1394,6 +1394,10 @@ def check_overlaps(paths):
 
 # ---------------------------------------------------------------- filesystem checks (fd-bound)
 
+class RemovalUncertain(Refused):
+    """The check for a completed removal was itself interrupted."""
+
+
 class Bound:
     """Open fds for the target's parent and the target itself, reached from / one
     component at a time with O_NOFOLLOW. Every later check and the removal go through them."""
@@ -1419,6 +1423,9 @@ class Bound:
                     os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
                     self.removed_any = True
+                except (KeyboardInterrupt, SystemExit) as error:
+                    raise RemovalUncertain(f'removal stopped in place at {self.target}. A name may have been removed '
+                                           'before the check was interrupted.') from error
                 except OSError:
                     pass  # No evidence for a retry. Report the original failure.
             raise
@@ -5761,7 +5768,10 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if entry['kind'] == 'store-work-copy':
                 start = (store_starts or {}).get(entry['path'])
                 info = idents[index]
-                if start and info and start.get('root') == [info.st_dev, info.st_ino]:
+                if start and start.get('removal_uncertain'):
+                    result['retry_denied'] = (f"unfinished removal from preview {start['preview']}. "
+                                              "All database checks are required")
+                elif start and info and start.get('root') == [info.st_dev, info.st_ino]:
                     if same_store_birth(start, store_birth_ns(info)):
                         result['retry_of'] = start['preview']
                     else:
@@ -6085,6 +6095,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                 raise Refused(f'{type(error).__name__} during final checks, nothing removed') from error
             try:
                 remove_bound(bound, ids)
+            except RemovalUncertain:
+                raise
             except (Exception, KeyboardInterrupt, SystemExit) as error:
                 if not bound.removed_any:
                     raise Refused(f'{type(error).__name__}: {error}, nothing removed') from error
@@ -7007,6 +7019,11 @@ class Receipts:
                         continue
                 elif pending[path]['preview'] != preview:
                     continue
+                if (item['verdict'] == 'FAILED' and item.get('removal_uncertain') is True
+                        and pending[path]['preview'] == preview):
+                    # Warning only. Without a proven removal, never supply a root for a new store retry.
+                    pending[path] = {'preview': preview, 'removal_uncertain': True}
+                    continue
                 del pending[path]
         return pending
 
@@ -7037,6 +7054,8 @@ def row(mode, entry, result, preview_id):
     entry = entry if isinstance(entry, dict) else {}
     ruling = ({'ruling_file': entry.get('ruling_file'), 'ruling_sha256': result.get('ruling_sha256')}
               if result.get('kind') in RULING_KINDS else {})
+    if result.get('removal_uncertain'):
+        ruling['removal_uncertain'] = True
     if result.get('kind') == 'drive-verified-raw':
         ruling.update(drive_id=entry.get('drive_id'), md5=entry.get('md5'))
     if result.get('kind') == 'archive-work-copy':
@@ -7247,6 +7266,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
+                if isinstance(error, RemovalUncertain):
+                    result['removal_uncertain'] = True
                 if result['kind'] == 'hub-model':
                     hub = result.get('hub') or {}
                     result['bytes'] = hub['bytes'] + hub['shared_removed_bytes'] if 'shared_removed_bytes' in hub else None
