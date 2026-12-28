@@ -253,6 +253,42 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   return { root, repo, home, manifest, settingsPath: path.join(home, ".claude/settings.json") };
 }
 
+test("installer fixtures reuse one seed with independent files and origins", () => {
+  const a = fixture();
+  const seed = seedRoot;
+  expect(seed).toBeDefined();
+  const b = fixture({ ownerLayout: true });
+  expect(seedRoot).toBe(seed);
+  const catalog = "skills/catalog.json";
+  const file = fx => path.join(fx.repo, catalog);
+  const original = readFileSync(file(a), "utf8");
+  const initial = git(a.repo, "rev-parse", "HEAD");
+  function origin(fx) {
+    const bare = path.join(fx.root, "origin.git");
+    expect(realpathSync(bare)).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--all", "origin")).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--push", "--all", "origin")).toBe(bare);
+    return bare;
+  }
+  const remote = origin(a);
+  writeFileSync(file(a), "{}\n");
+  git(a.repo, "commit", "-qm", "only A", "--", catalog);
+  git(a.repo, "push", "-q", "origin", "HEAD:master");
+  expect(git(remote, "show", "master:" + catalog)).toBe("{}");
+
+  const c = fixture({ privateSuite: false });
+  expect(seedRoot).toBe(seed);
+  expect(new Set([a, b, c].map(fx => statSync(file(fx)).ino)).size).toBe(3);
+  for (const fx of [b, c]) {
+    expect(readFileSync(file(fx), "utf8")).toBe(original);
+    expect(git(fx.repo, "rev-parse", "HEAD")).toBe(initial);
+    expect(git(origin(fx), "rev-parse", "master")).toBe(initial);
+  }
+  writeFileSync(file(b), "only B");
+  expect(readFileSync(file(a), "utf8")).toBe("{}\n");
+  expect(readFileSync(file(c), "utf8")).toBe(original);
+});
+
 function run(fx, ...args) {
   const env = fixtureEnv(fx);
   const r = spawnSync("node", [installer, "--repo", fx.repo, "--manifest", fx.manifest, "--host", fx.host ?? "mbp", ...args], {
