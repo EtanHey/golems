@@ -198,8 +198,8 @@ the prune process group before releasing the nightly instance lock.
 Nightly cleanup posts eligible worktrees to the repository lead's inbox and
 keeps them for at least 20 hours. A different path, Git admin directory,
 creation time or HEAD, an intervening KEEP, or a notice older than seven days
-requires a new notice. To keep a tree, use `golems-keep.json` as above or add
-its absolute path or branch to `~/.config/golems/worktree-gc-pins.txt`.
+requires a new notice. For a tree under `.worktrees/`, use `golems-keep.json`
+as above. For T3, use `git worktree lock --reason "why" <path>`.
 Configure `~/.config/golems/worktree-gc-notify.json` with
 `{"inbox":"/absolute/path/to/existing/inbox","leads":{"sample":"@team"},"default":"@fallback"}`.
 Missing delivery settings or an unwritable inbox block nightly removal.

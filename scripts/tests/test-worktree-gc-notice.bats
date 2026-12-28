@@ -43,7 +43,9 @@ night() {
   grep -F '### worktree-gc -> @sample (' "$NOTICE_INBOX"
   grep -F 'sample: 1 worktrees go tomorrow, 0 removed today' "$NOTICE_INBOX"
   grep -F "$tree" "$NOTICE_INBOX" | grep topic | grep "$(git -C "$tree" rev-parse --short=12 HEAD)"
-  tail -1 "$NOTICE_INBOX" | grep golems-keep.json | grep worktree-gc-pins.txt
+  advice="$(tail -1 "$NOTICE_INBOX")"
+  [[ "$advice" == *".worktrees/"*"golems-keep.json"*"T3"*"git worktree lock --reason"* ]] || false
+  [[ "$advice" != *worktree-gc-pins.txt* ]] || false
   night 24
   [ ! -e "$tree" ]
   archive="$repo/docs.local/worktree-archive/topic-worktree"
