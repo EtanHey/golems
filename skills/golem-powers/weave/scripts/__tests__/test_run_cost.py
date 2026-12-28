@@ -22,7 +22,7 @@ class RunCost(unittest.TestCase):
             path.write_text(raw if raw is not None else json.dumps(self.run_data))
             args = [] if bound is None else ["--extra-usd", bound]
             proc = subprocess.run([sys.executable, "-B", str(CLI), str(path), *args],
-                                  text=True, capture_output=True)
+                                  text=True, capture_output=True, env={})
         self.assertNotIn("invented-private-field", proc.stdout + proc.stderr)
         self.assertEqual(proc.returncode, expected)
         if expected == 2:
@@ -104,6 +104,15 @@ class RunCost(unittest.TestCase):
         self.run_data["checkers"].pop()
         del self.run_data["checkers"][0]["micro_usd"]
         self.invoke(2, bound="1")
+
+    def test_allowance_precision_limit(self):
+        self.run_data["missing_attempts"] = True
+        for amount in ("1e-1000000", "0e-1000000", "1e-101", "1e100"):
+            with self.subTest(amount=amount):
+                self.invoke(2, bound=amount)
+        for amount in ("1e-100", "1e99"):
+            result = self.invoke(bound=amount)
+            self.assertEqual(result["allowance_usd"], format(Decimal(amount), "f"))
 
     def test_partial(self):
         self.run_data["missing_attempts"] = True
