@@ -114,7 +114,10 @@ export function buildStandaloneSkillInstallCommands({ sourceRef, target, install
     'test ! -L "$stage"',
     'test -f "$stage/.golems-source-commit"',
     'if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$backup"; fi',
-    'mv "$stage" "$dest"',
+    'if ! mv "$stage" "$dest"; then',
+    '  if [ -e "$backup" ] || [ -L "$backup" ]; then mv "$backup" "$dest"; fi',
+    '  exit 1',
+    'fi',
     'if [ -e "$link" ] || [ -L "$link" ]; then mv "$link" "$link_backup"; fi',
     'if ! ln -s "$dest" "$link"; then',
     '  mv "$dest" "$stage"',
@@ -129,6 +132,17 @@ export function buildStandaloneSkillInstallCommands({ sourceRef, target, install
     remote,
     pipeline: `${archive} | ssh ${target} ${shellQuote(remote)}`,
   };
+}
+
+export function matchesStandaloneTree(committed, installed) {
+  // Match full path-and-hash records first. A tracked cache file must match too.
+  const remaining = new Set(committed.split("\0").filter(Boolean));
+  for (const record of installed.split("\0")) {
+    if (!record || remaining.delete(record)) continue;
+    const path = record.slice(0, record.lastIndexOf("\t"));
+    if (!/(?:^|\/)(?:__pycache__\/|\.DS_Store$)|\.pyc$/.test(path)) return false;
+  }
+  return remaining.size === 0;
 }
 
 export function buildStandaloneSkillVerifyCommand({ installRoot, linkRoot, skillName, sourceCommit }) {

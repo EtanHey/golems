@@ -14,6 +14,7 @@ import {
   buildStandaloneSkillInstallCommands,
   buildStandaloneSkillVerifyCommand,
   compareManifests,
+  matchesStandaloneTree,
   compareGitInventory,
   needsStandaloneRecheck,
   parseArgs,
@@ -139,8 +140,7 @@ function auditStandaloneSkill(target, sourceRef, sourceCommit, standalone, skill
   const { verifyRemote, ...receipt } = plan;
   if (verified.ok) {
     const tree = execute("git", ["ls-tree", "-rz", "--format=%(path)%x09%(objectname)", `${sourceCommit}:${plan.path}`]);
-    const entries = (output) => output.split("\0").filter(Boolean).sort();
-    if (!tree.ok || JSON.stringify(entries(tree.stdout)) !== JSON.stringify(entries(verified.stdout))) {
+    if (!tree.ok || !matchesStandaloneTree(tree.stdout, verified.stdout)) {
       return { ...receipt, status: "drift", detail: tree.ok ? "Installed files differ from commit" : tree.stderr.trim() };
     }
   }

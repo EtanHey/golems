@@ -25,6 +25,25 @@ def test_prefix_must_precede_install():
     assert privileged("## Standard\nexport NPM_CONFIG_PREFIX=~/.local\n" + install) == []
     assert privileged("## Standard\n" + install.strip() + " && " + setup) == [2]
     assert privileged("## Standard\n```\nNPM_CONFIG_PREFIX=~/.local " + install + install + "```") == [4]
+    for command in ["mkdir -p ~/.npm-global && npm config set prefix ~/.npm-global",
+                    "echo 'export NPM_CONFIG_PREFIX=$HOME/.npm-global' >> ~/.zprofile"]:
+        start = "## Standard user\n```sh\n"
+        assert privileged("## Standard user\n" + command + "\n" + install) == []
+        assert privileged(start + command + "\n" + install + "```") == []
+        assert privileged(start + command + " && " + install + "```") == []
+        assert privileged(start + install.strip() + " && " + command + "\n" + install + "```") == [3]
+        assert privileged(start + "# " + command + "\n" + install + "```") == [4]
+
+
+def test_prefix_follows_the_same_account_across_sections():
+    doc = ("## Standard user: setup\nnpm config set prefix ~/.local\n"
+           "## Admin\nnpm --version\n## Tools\nnpm install -g other\n"
+           "## worker (Standard user): tools\nnpm install -g other\n"
+           "## Standard user: tools\nnpm install -g tool\n")
+    assert privileged(doc) == [6, 8]
+    assert privileged("## Phase A - worker (Standard user): setup\nnpm config set prefix ~/.local\n"
+                      "## Phase B - worker (Standard user): tools\nnpm install -g tool") == []
+    assert privileged("## Setup\nnpm config set prefix ~/.local\n## Tools\nnpm install -g tool") == [4]
 
 
 def test_prefix_belongs_to_the_installing_account():

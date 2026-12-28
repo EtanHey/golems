@@ -18,7 +18,8 @@ def test_spike_scoring_keeps_unicode_and_drops_controls(tmp_path):
     }
     score_segment '## [00:10]' "$1" 10 5 "$2"
     """
-    for text, expected in [("שלום עולם", "שלום עולם"), ("a\x01中文\x85é\x7f", "a中文é"), ("plain", "plain")]:
+    for text, expected in [("שלום עולם", "שלום עולם"), ("a\x01中文\x85é\x7f", "a中文é"), ("plain", "plain"),
+                           ("first\tsecond\rthird", "first second third")]:
         subprocess.run(["bash", "-eu", "-c", script, "test", text, str(tmp_path)],
                        cwd=Path(__file__).resolve().parents[1] / "stalker/process",
                        env={"PATH": os.environ["PATH"], "PYTHONUTF8": "1"}, check=True)

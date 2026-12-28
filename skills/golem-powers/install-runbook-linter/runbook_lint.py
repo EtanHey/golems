@@ -78,7 +78,8 @@ _BUNDLE_CHECK = re.compile(
 )
 _NON_FENCED_COMMAND = re.compile(
     r"^\s*(?:(?:[-*]|\d+[.)])\s+)?(?:(?:\$|%)\s+)?"
-    r"(?P<cmd>(?:/usr/bin/sudo|sudo|doas|chown|brew|npm|(?:export\s+)?NPM_CONFIG_PREFIX)\b.*)$"
+    r"(?P<cmd>(?:/usr/bin/sudo|sudo|doas|chown|brew|npm|(?:export\s+)?NPM_CONFIG_PREFIX|"
+    r"(?:mkdir|echo)(?=.*(?:npm\s+config\s+set\s+prefix|NPM_CONFIG_PREFIX)))\b.*)$"
 )
 _APP_BUNDLE = re.compile(r"([A-Za-z0-9][A-Za-z0-9 _.-]*)\.app\b", re.IGNORECASE)
 _IDENTIFIER_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{3,}")
@@ -468,18 +469,22 @@ def lint_runbook(markdown: str) -> list[dict]:
     # Rule 1: privileged commands inside any non-admin phase. Neutral/unlabeled sections
     # are treated as not privileged; a runbook must explicitly label machine-wide work as
     # admin-owned instead of relying on a silent neutral title.
+    prefix_accounts = set()
     for phase in phases:
         if phase["role"] == "admin":
             continue
-        user_npm_prefix = False
+        # "Phase B - worker (Standard user): tools" names the account before the colon.
+        label_text = phase["title"].partition(":")[0].strip().casefold()
+        label_text = re.sub(r"^phase\s+\w+\s*[-–—]\s*", "", label_text)
+        account = label_text if _STANDARD_CUES.search(label_text) else None
+        user_npm_prefix = account in prefix_accounts
         for lineno, text in phase["code_lines"]:
-            prefix = _USER_NPM_PREFIX.match(text.lstrip().removeprefix("export "))
+            prefix = _USER_NPM_PREFIX.search(text)
             install = re.search(r"\bnpm\s+install\s+-g\b", text)
-            if prefix and not install:
-                user_npm_prefix = True
+            before_install = prefix and install and prefix.start() < install.start()
             for label in _privileged_hits(text):
                 # `npm install -g` is user-space-safe when a per-user npm prefix is set.
-                if label == "npm install -g" and (user_npm_prefix or prefix):
+                if label == "npm install -g" and (user_npm_prefix or before_install):
                     continue
                 violations.append({
                     "rule": "privileged-in-standard-phase",
@@ -487,6 +492,12 @@ def lint_runbook(markdown: str) -> list[dict]:
                     "line": lineno,
                     "evidence": f"{label}: {text.strip()}",
                 })
+            # A command-local environment assignment expires with that command.
+            if prefix and (not install or not before_install or
+                           re.search(r"&&|[;|]", text[prefix.end():install.start()])):
+                user_npm_prefix = True
+                if account:
+                    prefix_accounts.add(account)
 
     lines = markdown.splitlines()
     code_lines = code_command_lines(markdown)
