@@ -153,8 +153,10 @@ Register the pin before starting an update and remove it once the client no
 longer needs the release. A missing pins directory means there are no pins.
 A valid pin naming an uninstalled release only produces a warning. If the
 directory or a pin is unreadable, invalid or a symlink, installation continues
-but all old releases stay. The next run with readable pins resumes the pending
-plan. Valid pins appear with their reasons on `keep` rows in the prune
+but all old releases stay. The installer records the full history and cancels
+any pending cleanup. After the pins are repaired, repeating the current version
+keeps that history. The next version change makes a fresh cleanup plan.
+Valid pins appear with their reasons on `keep` rows in the prune
 plan. On a retry, the installer honors those rows and checks current pins before
 replaying a pending deletion. If a pin lookup fails, replay stops before deleting
 any release and keeps the plan for the next attempt.
@@ -191,8 +193,9 @@ not lexical SHA order. A release referenced by the client hook receipt is also
 retained in the history until a later update no longer needs it. Untracked
 release directories are left alone.
 Cleanup commits a `release-prune-plan` before deleting directories and replays
-it on the next invocation, including a same-version retry. Installs during a
-pause add to history without replacing a pending plan. Pruned versions leave
+it on the next invocation, including a same-version retry, if pins are readable.
+Otherwise the installer restores surviving generations from the plan to history
+before removing the plan. Pruned versions leave
 history only after all planned deletions succeed. Already-absent directories are safe
 to replay. The installed generation at entry and the generation executing the
 installer are also retained.

@@ -303,6 +303,34 @@ load_release_pins() {
 pin_reasons() {
   awk -F '\t' -v version="$1" '$1==version {printf "%s%s", sep, $2; sep="; "}' "$work/release-pins"
 }
+build_history() {
+  # Most recent activation first. Read every input successfully before publishing.
+  : > "$work/versions"
+  [ -z "$1" ] || printf '%s\n' "$1" >> "$work/versions"
+  [ ! -f "$prefix/release-history" ] || awk '1' "$prefix/release-history" >> "$work/versions"
+  [ "$#" -lt 2 ] || cut -f2 "$2" >> "$work/versions"
+  awk 'length($0)!=18 || !/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ {exit 1}
+       !seen[$0]++' "$work/versions" > "$work/history" || fail 'invalid release history'
+}
+cancel_prune() {
+  active=''
+  case "$installed_release" in "$prefix/releases/"*) active=${installed_release##*/} ;; esac
+  build_history "$active" "$prefix/release-prune-plan"
+  : > "$work/release-history"
+  while IFS= read -r old; do
+    generation=$prefix/releases/$old
+    [ ! -L "$generation" ] || fail 'refusing to prune a release symlink'
+    [ ! -d "$generation" ] || printf '%s\n' "$old" >> "$work/release-history"
+  done < "$work/history"
+  # Even if pins are repaired before an interrupted cancellation resumes,
+  # replay must only restore history. No old deletion can still be pending.
+  if [ -s "$work/release-history" ]; then
+    awk '{print "keep\t" $0}' "$work/release-history" > "$work/keep"
+    atomic_move "$work/keep" "$prefix/release-prune-plan"
+  fi
+  atomic_move "$work/release-history" "$prefix/release-history"
+  rm "$prefix/release-prune-plan"
+}
 replay_prune() {
   [ -f "$prefix/release-prune-plan" ] || return 0
   # Validate the whole journal before any deletion, including on a retry.
@@ -313,7 +341,10 @@ replay_prune() {
     $2 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || seen[$2]++ {exit 1}
     END {if(!NR) exit 1}
   ' "$prefix/release-prune-plan" || fail 'invalid release prune plan'
-  [ "$pins_complete" = true ] || return 0
+  if [ "$pins_complete" = false ]; then
+    cancel_prune
+    return
+  fi
   prune_hook_source=''
   if [ -f "$HOME/.claude/hooks/golems-hooks-release.json" ]; then
     json_fields "$HOME/.claude/hooks/golems-hooks-release.json" "$work/prune-hooks.tsv"
@@ -321,12 +352,6 @@ replay_prune() {
   fi
   active_release=$(CDPATH='' cd -P "$prefix/current" 2>/dev/null && pwd) || active_release=''
   : > "$work/release-history"
-  # A newer release may have been installed while this journal was on hold.
-  # Keep those history entries in front of the generations covered by the plan.
-  if [ -f "$prefix/release-history" ]; then
-    awk -F '\t' 'NR==FNR {planned[$2]=1; next} !($0 in planned)' \
-      "$prefix/release-prune-plan" "$prefix/release-history" > "$work/release-history"
-  fi
   # Resolve all pins before the first removal. A later lookup can fail too.
   : > "$work/prune"
   while IFS="$(printf '\t')" read -r action old reason; do
@@ -450,6 +475,10 @@ if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
   finish_update=true
 fi
 if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false ]; then
+  if [ "$pins_complete" = false ]; then
+    build_history "$version"
+    atomic_move "$work/history" "$prefix/release-history"
+  fi
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
   check_firecrawl_result
   exit 0
@@ -475,12 +504,14 @@ if [ "$already" = false ] && [ -z "$hook_source" ]; then
   atomic_move "$work/current" "$prefix/current"
   atomic_move "$work/release.json" "$prefix/release.json"
 fi
-if [ "$already" = false ] || [ "$finish_update" = true ]; then
-  { printf '%s\n' "$version"; [ ! -f "$prefix/release-history" ] || cat "$prefix/release-history"; } | awk '!seen[$0]++' > "$work/history"
+if [ "$pins_complete" = false ]; then
+  build_history "$version"
+  atomic_move "$work/history" "$prefix/release-history"
+elif [ "$already" = false ] || [ "$finish_update" = true ]; then
+  build_history "$version"
   : > "$work/release-prune-plan"
   retained=0
   while IFS= read -r old; do
-    printf '%s\n' "$old" | awk 'length($0)!=18 || !/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ {exit 1}' || fail 'invalid release history'
     retained=$((retained + 1))
     reason=$(pin_reasons "$old") || fail "cannot check release pins for $old"
     if [ -n "$reason" ]; then
@@ -491,13 +522,8 @@ if [ "$already" = false ] || [ "$finish_update" = true ]; then
       printf 'prune\t%s\n' "$old" >> "$work/release-prune-plan"
     fi
   done < "$work/history"
-  if [ -f "$prefix/release-prune-plan" ]; then
-    # Leave the pending decisions intact and record this activation for replay.
-    atomic_move "$work/history" "$prefix/release-history"
-  else
-    atomic_move "$work/release-prune-plan" "$prefix/release-prune-plan"
-    replay_prune
-  fi
+  atomic_move "$work/release-prune-plan" "$prefix/release-prune-plan"
+  replay_prune
 fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
