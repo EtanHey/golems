@@ -1,0 +1,104 @@
+export const repositories = ['golems', 'brainlayer', 'voicelayer', 'tokenlayer'];
+const bad = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
+
+function label(value) {
+  if (typeof value !== 'string') throw Error('missing name');
+  return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replaceAll('@', '＠').trim()].slice(0, 80).join('');
+}
+
+function snapshot(slug, previous, now, api, post) {
+  const root = `repos/${slug}`;
+  const branch = api(root).default_branch;
+  if (typeof branch !== 'string' || !branch) throw Error('missing branch');
+  const readRuns = (prefix = '') => {
+    const runs = api(`${root}/actions/${prefix}runs?event=push&branch=${encodeURIComponent(branch)}&status=completed&per_page=100`).workflow_runs;
+    if (!Array.isArray(runs) || runs.length > 100) throw Error('invalid runs');
+    return runs;
+  };
+  let runs = readRuns();
+  // Busy workflows can crowd a less frequent one off the repository page.
+  if (runs.length === 100) {
+    const { workflows, total_count } = api(`${root}/actions/workflows?per_page=100`);
+    if (!Array.isArray(workflows) || workflows.length > 100 || total_count > workflows.length) throw Error('incomplete workflow list');
+    for (const { id } of workflows) {
+      if (!Number.isSafeInteger(id)) throw Error('invalid workflow');
+      if (!runs.some(r => r.workflow_id === id && r.conclusion === 'success')) {
+        const history = readRuns(`workflows/${id}/`);
+        if (history.some(r => r.workflow_id !== id)) throw Error('wrong workflow');
+        runs = runs.filter(r => r.workflow_id !== id).concat(history);
+      }
+    }
+  }
+  const groups = new Map();
+  for (const run of runs) {
+    if (run.event !== 'push' || run.head_branch !== branch || run.status !== 'completed') continue;
+    if (!bad.has(run.conclusion) && run.conclusion !== 'success') continue;
+    if (!Number.isSafeInteger(run.workflow_id) || !Number.isSafeInteger(run.id) ||
+        !Number.isFinite(Date.parse(run.updated_at)) || typeof run.head_sha !== 'string' ||
+        !/^[a-f0-9]{40}$/.test(run.head_sha)) throw Error('invalid run');
+    if (!groups.has(run.workflow_id)) groups.set(run.workflow_id, []);
+    groups.get(run.workflow_id).push(run);
+  }
+  const active = previous?.branch === branch ? structuredClone(previous.active) : {};
+  for (const [id, history] of groups) {
+    history.sort((a, b) => b.id - a.id);
+    const latest = history[0];
+    const success = history.find(run => run.conclusion === 'success');
+    if (active[id] && success && success.id >= active[id].id) {
+      post('GREEN', active[id], success.id);
+      delete active[id];
+    }
+    if (!active[id] && bad.has(latest.conclusion)) {
+      const first = success ? history[history.indexOf(success) - 1] : history.at(-1);
+      const { jobs } = api(`${root}/actions/runs/${first.id}/jobs?per_page=100`);
+      if (!Array.isArray(jobs)) throw Error('invalid jobs');
+      const names = jobs.filter(job => bad.has(job.conclusion)).slice(0, 8).map(job => label(job.name));
+      active[id] = { id: first.id, name: label(first.name), jobs: names.join(', ') || '—',
+        since: new Date(first.updated_at).toISOString(), sha: first.head_sha };
+      post('RED', active[id], first.id);
+    }
+  }
+  for (const spell of Object.values(active)) {
+    if (!spell.escalated && now - Date.parse(spell.since) >= 7200000) {
+      post('STILL RED', spell, spell.id);
+      spell.escalated = true;
+    }
+  }
+  return { branch, active };
+}
+
+export function watchBranches(state, settings, now, api, account) {
+  state.branches ??= {};
+  state.branchQueue ??= [];
+  state.readFailures ??= {};
+  for (const name of repositories) {
+    const slug = `${account}/${name}`;
+    const queue = [];
+    const send = ({ name: recipient, host, inbox }, body) => queue.push({
+      route: { name: recipient, host, inbox }, text: `\n### red-main → @${recipient} — ${name} ${body}\n`,
+    });
+    const post = (status, spell, run) => {
+      const body = `${status} ${spell.name} | ${spell.jobs} | since ${spell.since} | ${spell.sha} | https://github.com/${slug}/actions/runs/${run}`;
+      if (status === 'STILL RED') send(settings.escalate, body);
+      else {
+        send(settings.redMain[name], body);
+        send(settings.redMain.shared, body);
+      }
+    };
+    // Commit observations and posts together only after every request succeeded.
+    try {
+      const deadline = performance.now() + 60000;
+      state.branches[name] = snapshot(slug, state.branches[name], now, endpoint => {
+        if (performance.now() >= deadline) throw Error('repository read timeout');
+        return api(endpoint);
+      }, post);
+      delete state.readFailures[name];
+    } catch {
+      queue.length = 0;
+      const count = (state.readFailures[name] ?? 0) + 1;
+      state.readFailures[name] = count;
+      if (count === 2) send(settings.escalate, 'READ FAILED twice');
+    }
+    state.branchQueue.push(...queue);
+  }
+}

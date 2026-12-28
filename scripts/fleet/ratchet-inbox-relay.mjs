@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { guardedPrefixes, manifestsAt } from '../ratchet/guarded-set.mjs';
 import { parseRows, expectedReporting, findSticky, readVerdict } from '../ratchet/table.mjs';
 import { checkLiveFreshness } from '../ratchet/live-freshness.mjs';
+import { watchBranches, repositories } from './red-main.mjs';
 const HOUR = 3600000;
 const repo = 'EtanHey/golems';
 const marker = '<!-- golems-ratchet-schedule -->';
@@ -73,8 +74,8 @@ export function deliverPending(state, ssh, outbox, save) {
   catch { outbox(state.pending.join('')); save(state); return; }
   state.pending = []; save(state);
 }
-function run(binary, args, input) {
-  const result = spawnSync(binary, args, { input, encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 });
+function run(binary, args, input, timeout = 60000) {
+  const result = spawnSync(binary, args, { input, encoding: 'utf8', timeout, maxBuffer: 64 * 1024 * 1024 });
   if (result.status !== 0) throw Error(`${binary} ${args[0]} failed`); // never echo ambient auth or stderr
   return result.stdout.trim();
 }
@@ -140,6 +141,11 @@ export function readConfig(path, home = homedir()) {
   if (!value || !validPath(value.localOutbox) || !validHost(value.sshHost) || !validPath(value.remoteInbox)
     || (value.escalate && (!validRoute(value.escalate) || value.escalate.name !== 'orc'))
     || (value.owner && (!validRoute(value.owner) || !validRoute(value.escalate)))) throw Error('invalid config');
+  if (value.redMain !== undefined && (!value.redMain || !value.escalate ||
+    !['shared', ...repositories].every(key => {
+      const route = value.redMain[key];
+      return typeof route?.name === 'string' && validRoute(route);
+    }))) throw Error('invalid config');
   Object.defineProperty(value, 'configPath', { value: path });
   return value;
 }
@@ -158,9 +164,10 @@ function routingFor(settings) {
 }
 
 export function executeRelay({ path, now = Date.now(), config = readConfig, fetch = () => run('git', ['fetch', 'origin', 'master']),
-  collect: gather = collect, ssh, outbox, dry = false }) {
+  collect: gather = collect, ssh, outbox, dry = false, scheduled = false,
+  api = endpoint => JSON.parse(run('gh', ['api', endpoint], undefined, 10000)) }) {
   mkdirSync(dirname(path), { recursive: true });
-  let lock; let recovered = false; let state = {}; let stage = 'state read failed';
+  let lock; let recovered = false; let state = {}; let stage = 'state read failed'; let due = true;
   const save = value => { writeFileSync(`${path}.new`, JSON.stringify(value), { mode: 0o600 }); renameSync(`${path}.new`, path); };
   try {
     if (!dry) {
@@ -173,6 +180,8 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     }
     try { state = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
     state.pending ??= [];
+    due = !scheduled || state.lastRatchet === undefined || now - state.lastRatchet >= HOUR;
+    if (scheduled && due && !dry) state.lastRatchet = now;
     stage = 'config missing or invalid'; const settings = config();
     const deliver = (body, route, local = true) => {
       stage = 'SSH delivery failed';
@@ -199,6 +208,27 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       state.routing = state.routingChange.routing;
       delete state.routingChange; stage = 'state write failed'; save(state);
     };
+    let watcherFailed = false;
+    if (settings.redMain) watchBranches(state, settings, now, api, repo.split('/')[0]);
+    const drainBranches = () => {
+      if (!state.branchQueue?.length) return;
+      if (dry) { console.log(pendingText(state.branchQueue)); return; }
+      const blocked = new Set();
+      for (const item of [...state.branchQueue]) {
+        const destination = JSON.stringify([item.route.host, item.route.inbox]);
+        if (blocked.has(destination)) continue;
+        try { deliver(item.text, item.route); }
+        catch { blocked.add(destination); watcherFailed = true; continue; }
+        state.branchQueue.splice(state.branchQueue.indexOf(item), 1);
+        stage = 'state write failed'; save(state);
+      }
+    };
+    if (!due && recovered) state.recoveredLock = true;
+    if (!dry && (settings.redMain || state.recoveredLock)) { stage = 'state write failed'; save(state); }
+    if (!due) {
+      if (!state.routingChange) drainBranches();
+      return Number(watcherFailed);
+    }
     // Finish the previous transaction at its pinned destinations even if config changed again.
     if (!dry) drainRouting();
     const routing = routingFor(settings);
@@ -216,11 +246,15 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
         stage = 'state write failed'; save(state); drainRouting();
       }
     }
+    drainBranches();
     const queueHealth = text => {
       const body = healthPost(now, text, settings.owner);
       state.pending.push(settings.owner ? { target: 'owner', text: body } : body);
     };
-    if (recovered) queueHealth('RELAY stale lock recovered (older than 90 minutes)');
+    if (recovered || state.recoveredLock) {
+      queueHealth('RELAY stale lock recovered (older than 90 minutes)');
+      delete state.recoveredLock;
+    }
     if (!settings.owner && !state.ownerUnconfiguredNoted) {
       queueHealth('RELAY owner is not configured; using legacy orc inbox'); state.ownerUnconfiguredNoted = true;
     }
@@ -248,10 +282,11 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       deliver(body, route, typeof item !== 'string');
       state.pending.splice(0, count); stage = 'state write failed'; save(state);
     }
-    delete state.failures; state.pending = []; stage = 'state write failed'; save(state); return 0;
+    delete state.failures; state.pending = []; stage = 'state write failed'; save(state); return Number(watcherFailed);
   } catch {
     if (!dry) {
-      state.failures = { count: (state.failures?.count ?? 0) + 1, since: state.failures?.since ?? new Date(now).toISOString(), reason: stage };
+      if (due)
+        state.failures = { count: (state.failures?.count ?? 0) + 1, since: state.failures?.since ?? new Date(now).toISOString(), reason: stage };
       save(state);
     }
     console.error(`ratchet inbox relay: ${stage}; configure ~/.golems/ratchet/relay.json; pending state retained`);
@@ -265,8 +300,8 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
   }
 }
 export function main(argv) {
-  if (argv.some(a => a !== '--dry-run')) throw Error('usage: ratchet-inbox-relay.mjs [--dry-run]');
-  return executeRelay({ path: `${homedir()}/.golems/ratchet/inbox-relay-state.json`, dry: argv.includes('--dry-run') });
+  if (argv.some(a => !['--dry-run', '--scheduled'].includes(a))) throw Error('usage: ratchet-inbox-relay.mjs [--dry-run] [--scheduled]');
+  return executeRelay({ path: `${homedir()}/.golems/ratchet/inbox-relay-state.json`, dry: argv.includes('--dry-run'), scheduled: argv.includes('--scheduled') });
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try { process.exitCode = main(process.argv.slice(2)); } catch { console.error('ratchet inbox relay failed; pending state retained; inspect source/state (no credentials logged)'); process.exitCode = 1; }

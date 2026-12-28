@@ -80,6 +80,62 @@ Requires /opt/homebrew/bin/node, authenticated gh, and an ssh host configured in
 Run offline checks with
 `node --test scripts/fleet/ratchet-inbox-relay.test.mjs`.
 
+## Default-branch alerts
+
+The template wakes the relay every 15 minutes with `--scheduled`. A saved
+timestamp keeps the original ratchet work hourly. Manual invocations still
+check the ratchet immediately. To enable push alerts, add this field to the
+private relay config alongside the existing `escalate` route for orc.
+Omit it to make zero watcher requests. All five routes are required.
+
+```json
+{
+  "redMain": {
+    "shared":     { "name": "fleet", "host": "relay.example", "inbox": "/srv/fleet.md" },
+    "golems":     { "name": "oak",   "host": "local", "inbox": "/srv/oak.md" },
+    "brainlayer": { "name": "elm",   "host": "local", "inbox": "/srv/elm.md" },
+    "voicelayer": { "name": "ash",   "host": "local", "inbox": "/srv/ash.md" },
+    "tokenlayer": { "name": "yew",   "host": "local", "inbox": "/srv/yew.md" }
+  }
+}
+```
+
+The newest completed push with a decisive result wins per workflow ID.
+Timeouts, startup failures and action-required results count as failures
+because the check could not finish successfully without intervention or a
+retry. Running, cancelled, skipped and neutral runs leave the result alone.
+The lead and shared inbox each get one RED and one GREEN per observed spell.
+At two hours orc gets one STILL RED. Example lines, with shortened fields here:
+
+```text
+### red-main → @oak — golems RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
+### red-main → @orc — golems STILL RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
+### red-main → @oak — golems GREEN Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/11
+```
+
+The first visible bad run supplies the time, commit and up to eight failed
+job names from its first 100 jobs. GREEN links to the success. Names are
+limited to 80 characters. The watcher never requests logs. Two consecutive
+failed reads send orc one `READ FAILED twice` line until a good read resets
+the count. A partial read discards all changes for that repository. Watcher
+posts have their own durable queue with pinned destinations. A failed append
+holds later posts for that destination and retries next tick.
+
+Watcher cost in read-only `gh api` calls, separate from hourly ratchet work:
+eight for four green repositories (metadata and completed pushes), twelve
+when one workflow per repository first goes red, then eight while unchanged.
+Each newly red workflow adds one jobs call. A full 100-run page adds one
+workflow list plus one history request per listed workflow lacking a visible
+success, so a quiet workflow can still be found. Each list is bounded at 100.
+With at most 100 listed workflows and 100 other IDs on the repository page,
+the upper bound is 303 calls per repository. Reads have a 60-second budget
+per repository plus the last in-flight request (10 seconds). More than 100
+listed workflows fails the read. A spell extending beyond the history window
+uses the earliest visible failure until cleared. A failure that starts and
+clears entirely between polls can go unseen.
+
+Offline replay: `node --test scripts/fleet/red-main.test.mjs`.
+
 ## Disk keeper
 
 `disk-keeper.py` is the one job that watches free space, the same on both Macs. It needs
