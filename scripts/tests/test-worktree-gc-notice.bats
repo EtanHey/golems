@@ -23,6 +23,15 @@ night() {
   [ "$status" -eq "${2:-0}" ]
 }
 
+@test "nightly logs both verdicts without writing a manual inventory" {
+  candidate
+  echo dirty > "$tree/local.txt"
+  night 0
+  logs="$HOME/Gits/golems/docs.local"
+  [ "$(grep -hF " · $tree · topic · " "$logs"/worktree-gc-*.log | grep -c KEEP-dirty)" -eq 2 ]
+  if compgen -G "$logs/worktree-gc-*.log.plan.tsv"; then return 1; fi
+}
+
 @test "nightly posts once then reports the actual archive after 24 hours" {
   candidate
   printf 'docs.local/\n' >> "$repo/.git/info/exclude"

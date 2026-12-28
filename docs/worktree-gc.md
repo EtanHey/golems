@@ -211,7 +211,8 @@ Notice files live under `~/.local/state/golems/worktree-gc/`
 The nightly finishes inside its time limit (`WORKTREE_GC_NIGHTLY_TIMEOUT`, default
 3600 s) by budgeting rather than relying on the kill. Its soft budget
 (`WORKTREE_GC_NIGHTLY_BUDGET`, default three quarters of the timeout, never more than
-the timeout) is split: the list-only `--prune-plan` must stop by the first third, and
+the timeout) is split. Nightly uses `--prune-plan --verdicts-only` to log decisions
+without the manual TSV inventory. The plan must stop by the first third, and
 `--apply` by the end. Each pass gets its deadline as `WORKTREE_GC_DEADLINE`. A budgeted
 pass judges linked worktrees in sorted repository/path order. Before it starts each
 worktree it checks the deadline. Once the deadline has passed it finishes the
