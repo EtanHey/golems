@@ -355,6 +355,17 @@ describe("upsertComment", () => {
 });
 
 describe("baseRowsAt", () => {
+  test("base lookup errors cannot authorize bootstrap", () => {
+    const lookup = (listing, failed) => baseRowsAt("rows.json", MAIN, (_git, [, , op, arg]) => {
+      if (op === "cat-file" || op === failed || arg === failed) return { status: 1, stderr: "read error" };
+      return { status: 0, stdout: op === "ls-tree" ? listing : op === "diff" && listing ? "M\trows.json\n" : "" };
+    });
+    expect(() => lookup("rows.json\0")).toThrow(/cannot read/);
+    for (const failed of ["ls-tree", "--show-prefix", "diff"]) {
+      expect(() => lookup("", failed)).toThrow(/cannot read/);
+    }
+    expect(lookup("")).toBeNull();
+  });
   test("reads the row file as committed at the base ref, not the working copy", () => {
     const repo = dir();
     const git = (...args) => execFileSync("git", ["-C", repo, ...args], { stdio: "pipe" });

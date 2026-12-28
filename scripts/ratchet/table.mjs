@@ -421,9 +421,15 @@ export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
   if (run(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]).status !== 0) throw new Error(`--base-ref ${baseRef} is not a commit in this repository`);
   const spec = `${baseRef}:./${basename(rowsPath)}`;
   if (run(["cat-file", "-e", spec]).status !== 0) {
+    // An object read error is not evidence of absence. Check the directory entry.
+    const listing = run(["ls-tree", "-z", "--name-only", baseRef, "--", basename(rowsPath)]);
+    if (listing.status !== 0 || listing.stdout !== "") throw new Error(`cannot read ${basename(rowsPath)} at base ${baseRef}`);
     // Absent at base is a bootstrap only if the file did not arrive by rename/copy from a base path.
-    const rel = `${run(["rev-parse", "--show-prefix"]).stdout.trim()}${basename(rowsPath)}`;
+    const prefix = run(["rev-parse", "--show-prefix"]);
+    if (prefix.status !== 0) throw new Error("cannot read row file prefix");
+    const rel = `${prefix.stdout.trim()}${basename(rowsPath)}`;
     const diff = run(["diff", "--find-renames", "--find-copies", "--name-status", baseRef]);
+    if (diff.status !== 0) throw new Error(`cannot read row file changes since ${baseRef}`);
     for (const line of String(diff.stdout ?? "").split("\n")) {
       const [status, from, to] = line.split("\t");
       if (/^[RC]/.test(status ?? "") && to === rel) throw new Error(`${rel} was renamed from ${from} vs base ${baseRef}: a moved row file is FAIL, never a bootstrap`);
