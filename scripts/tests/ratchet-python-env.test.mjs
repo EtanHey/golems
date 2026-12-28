@@ -148,6 +148,36 @@ describe("resolvePython", () => {
 const row = (id, command, extra = {}) => ({ id, metric: id, kind: "unit", runner: "ci", direction: "pass", ceiling: true, command, ...extra });
 
 describe("runRows with the resolver", () => {
+  function mixedRows(home, cwd) {
+    const rows = join(home, "rows.json"), out = join(home, "out.json");
+    writeFileSync(rows, JSON.stringify({ schema: 1, rows: [row("py", "python3 run"), row("plain", "true")] }));
+    const run = spawnSync(Bun.which("node"), [resolve(import.meta.dir, "../ratchet/run-rows.mjs"),
+      "--rows", rows, "--head", HEAD, "--cwd", cwd, "--out", out], {
+      cwd: home, encoding: "utf8", env: { HOME: home, PATH: "bin:/bin", PYTHON_BIN: "python3" },
+    });
+    expect(run.status, run.stderr).toBe(0);
+    return JSON.parse(readFileSync(out, "utf8")).results;
+  }
+
+  test("relative PATH keeps the probed interpreter across row directories", () => {
+    const home = dir(), cwd = dir();
+    bin(home, { python3: '#!/bin/sh\nif [ "$1" = -c ]; then echo "ratchet-probe={}"; else echo A > ran; fi\n' });
+    bin(cwd, { python3: "#!/bin/sh\necho B > ran\n" });
+    expect(mixedRows(home, cwd).py.value).toBe(true);
+    expect(readFileSync(join(cwd, "ran"), "utf8")).toBe("A\n");
+  });
+
+  test("a file at the Python state directory leaves ordinary rows runnable", () => {
+    const home = dir(), state = join(home, ".local/state/golems/ratchet-python");
+    mkdirSync(dirname(state), { recursive: true });
+    writeFileSync(state, "keep");
+    const results = mixedRows(home, home);
+    expect(results.py.cannot_run).toBe("ratchet-python-state");
+    expect(results.py.detail).toContain(state);
+    expect(results.plain.value).toBe(true);
+    expect(readFileSync(state, "utf8")).toBe("keep");
+  });
+
   test("a Python row that cannot run is not started and names the tool; other rows still run", () => {
     const cwd = dir();
     const python = { cannot_run: "pytest", detail: "fixture: no pytest; fix: install uv" };
