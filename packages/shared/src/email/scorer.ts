@@ -88,6 +88,25 @@ const AUTO_CATEGORIZE: Record<string, { category: EmailCategory; score: number }
   "noreply@deepsource.io": { category: "tech-update", score: 4 },
 };
 
+const REPOSITORY_ALERTS = [
+  /^(?:new |a )?(?:security|vulnerability|dependabot|secret scanning) alerts?\b/i,
+  /^(?:a |new |possible valid )?(?:secrets?|(?:security )?vulnerabilit(?:y|ies)) (?:(?:was|were|has been|have been) )?(?:found|detected)\b/i,
+  /^(?:GitHub )?(?:found|detected) (?:a )?secret\b/i,
+  /^Your repository has dependencies with security vulnerabilities\b/i,
+];
+
+function isPriorityGitHubNotice(subject: string): boolean {
+  // Unknown account wording should reach the briefing.
+  const account = subject.match(/^\[(?:GitHub|ACTION REQUIRED)\]\s*(.*)$/i);
+  if (account) {
+    return !/^(?:your )?(?:GitHub )?(?:payment receipt|receipt|invitation|you(?: were| have been|'ve been) invited|app installation request|(?:please )?verify your email address|welcome)\b/i.test(account[1]);
+  }
+
+  const repo = subject.match(/^(?:Re:\s*)?\[[^\]/]+\/[^\]]+\]\s*(.*)$/i);
+  return !!repo && !/\(#\d+\)/.test(repo[1])
+    && REPOSITORY_ALERTS.some(pattern => pattern.test(repo[1]));
+}
+
 // Known subscription services for quick extraction
 const KNOWN_SERVICES: Record<string, string> = {
   "netflix.com": "Netflix",
@@ -249,11 +268,14 @@ export async function scoreEmail(email: EmailInput): Promise<ScoredEmail> {
   const fromDomain = sender.split("@")[1] || "";
   const autoRule = AUTO_CATEGORIZE[sender] ?? AUTO_CATEGORIZE[fromDomain];
   if (autoRule) {
+    const notice = sender === "noreply@github.com" && isPriorityGitHubNotice(email.subject);
     return {
       ...email,
-      score: autoRule.score,
+      score: notice ? 9 : autoRule.score,
       category: autoRule.category,
-      reason: `Auto-categorized: known sender (${fromDomain})`,
+      reason: notice
+        ? "GitHub account security or priority alert"
+        : `Auto-categorized: known sender (${fromDomain})`,
       subscription: null,
       scoredAt: new Date().toISOString(),
     };
