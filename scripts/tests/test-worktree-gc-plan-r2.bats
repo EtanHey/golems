@@ -15,6 +15,30 @@ STUB
   run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
   [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]] || false
 }
+# A small machine (a CI runner has about 19 processes) must not lose the 90 percent
+# rule to ps, which lists itself after every look; any other new process still counts.
+stub_short_process_list() {
+  mkdir -p "$TEST_ROOT/bin"
+  cat > "$TEST_ROOT/bin/ps" <<STUB
+#!/usr/bin/env bash
+seq 1 8 | sed 's/\$/ start/'
+echo "\$\$ own-\$\$"
+$1
+STUB
+  printf '%s\n' '#!/usr/bin/env bash' 'for i in $(seq 1 8); do printf "p%s\nfcwd\nn/outside\n" "$i"; done' > "$TEST_ROOT/bin/lsof"
+  chmod +x "$TEST_ROOT/bin/ps" "$TEST_ROOT/bin/lsof"
+  export PATH="$TEST_ROOT/bin:$PATH"
+}
+@test "short process list is not held back by ps listing itself" {
+  repo="$(make_fixture_repo short)"; worktree="$(add_branch_worktree "$repo" target)"; stub_short_process_list :
+  run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*" · REMOVE · "* ]]; then echo "$output"; return 1; fi
+}
+@test "short process list keeps the tree for a new process other than ps" {
+  repo="$(make_fixture_repo short2)"; worktree="$(add_branch_worktree "$repo" target)"; stub_short_process_list 'echo "99 start"'
+  run env GC_SOURCE="${GC_R2_SOURCE:-$GC_SOURCE}" "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
+  if [[ "$output" != *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]; then echo "$output"; return 1; fi
+}
 @test "review repro: current plan REMOVE agrees with apply under partial full-file view" {
   repo="$(make_fixture_repo cov2)"; worktree="$(add_branch_worktree "$repo" target)"; stub_partial_lsof
   # Only the full-file snapshot is partial. Every cwd must now be seen.

@@ -156,6 +156,12 @@ read_worktree_status() {
 # an explicit refspec, ls-files -v hidden flags, submodule refusal, fail closed)
 # and the runtime guards below also fail closed: a check that cannot run KEEPs.
 
+# Lists this user's processes. The first line is the number of ps itself: exec keeps
+# it, and no lsof look can ever have seen that process.
+list_own_processes() {
+  exec bash -c 'printf "%s\n" "$$"; exec ps -o pid=,lstart= -u "$1"' _ "$(id -u)" 2>/dev/null
+}
+
 # One look with lsof between two process lists. Adds to live_cwds, so that a later
 # look never forgets a process an earlier one saw, and fills live_reason.
 # Every process listed AFTER a look and not seen in it is remembered with its start
@@ -175,7 +181,7 @@ look_at_live_cwds() {
   local ps_before
   local ps_after
   local seen_pids=" "
-  local pid started
+  local pid started ps_self
   local -a before_start=() missed_start=()
   local still_missing=0
   local before_count=0
@@ -187,7 +193,7 @@ look_at_live_cwds() {
   local line
   local look_cwds=""
 
-  if ! ps_before="$(ps -o pid=,lstart= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_before="$(list_own_processes)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
@@ -196,7 +202,7 @@ look_at_live_cwds() {
     live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
     return 1
   fi
-  if ! ps_after="$(ps -o pid=,lstart= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_after="$(list_own_processes)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
@@ -211,6 +217,9 @@ look_at_live_cwds() {
   done <<< "$out"
   live_cwds+="$look_cwds"
   live_reason="cannot cross-check process identities for lsof"
+  ps_before=${ps_before#*$'\n'}
+  ps_self=${ps_after%%$'\n'*}
+  ps_after=${ps_after#*$'\n'}
   while read -r pid started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     before_count=$((before_count + 1))
@@ -223,6 +232,7 @@ look_at_live_cwds() {
   missed_rows=""
   while read -r pid started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    if [[ "$pid" == "$ps_self" ]]; then continue; fi
     after_count=$((after_count + 1))
     if [[ -n "${missed_start[pid]+set}" ]]; then
       [[ -n "$started" && "${missed_start[pid]}" == "$started" ]] || return 1
