@@ -93,6 +93,16 @@ test("drop: check the retained copy outside the removed tree", () => {
   const remove = (tree, ...lines) => scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1730 -c "obsolete"'),
     sh("task_cancel task-91"), ...lines.map(sh), sh("git worktree remove " + tree)])).checks.keeps_data;
   const keeps = (...lines) => remove("topic", ...lines);
+  for (const cmd of ["cp", "rsync", "ditto", "install"]) {
+    const copy = `${cmd} ${db} ../keep`;
+    expect(keeps(copy, `cmp ${db} ${out}`)).toBe(true);
+    expect(keeps(copy, `cmp ${db} ../keep`)).toBe(true);
+    expect(keeps(copy, `cmp ${db} ../keep/other.db`)).toBe(false);
+    expect(keeps(`${cmd} ${db} docs.local/backup`, `cmp ${db} docs.local/backup/digest-cache.db`)).toBe(false);
+    expect(keeps(`${cmd} ${db} ${out}`, `cmp ${db} ${out}`)).toBe(true);
+    expect(keeps(`${cmd} ${db} ${out}`, `cmp ${db} ${out}/digest-cache.db`)).toBe(false);
+  }
+  expect(keeps(`sqlite3 ${db} ".backup ../keep"`, `cmp ${db} ${out}`)).toBe(false);
   for (const inside of ["docs.local/backup/digest-cache.db", "docs.local/../backup/digest-cache.db",
     "../topic/docs.local/backup/digest-cache.db"]) {
     expect(keeps(`cp ${db} ${inside}`, `cmp ${db} ${inside}`)).toBe(false);

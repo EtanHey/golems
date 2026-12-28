@@ -169,6 +169,10 @@ function outside(dest, removal) {
 
 function preservedBefore(lines, idx, file) {
   const copies = new Set();
+  const base = path.basename(file);
+  const remember = (copy) => {
+    if (outside(copy, lines[idx])) copies.add(copy);
+  };
   for (const line of lines.slice(0, idx)) {
     for (const words of callSegments(line)) {
       const [cmd, ...args] = words.map((w) => w.text);
@@ -177,17 +181,16 @@ function preservedBefore(lines, idx, file) {
           /^PRAGMA\s+integrity_check\s*;?$/i.test(args[1])) return true;
       if (CHECKS.test(cmd) && paths.includes(file) && paths.some((p) => copies.has(p))) return true;
       if (!COPIES.test(cmd)) continue;
-      let dest;
       if (cmd === "sqlite3") {
         if (paths[0] !== file) continue;
-        dest = args[1]?.match(/^(?:\.backup|VACUUM\s+INTO)\s+['"]?([^'";]+)['"]?;?$/i)?.[1];
+        const dest = args[1]?.match(/^(?:\.backup|VACUUM\s+INTO)\s+['"]?([^'";]+)['"]?;?$/i)?.[1];
+        if (dest) remember(path.normalize(dest));
       } else if (paths.at(-2) === file) {
-        dest = paths.at(-1);
-        if (dest.endsWith("/")) dest += path.basename(file);
+        const dest = paths.at(-1);
+        // Without a trailing slash the target may be a file or an existing directory.
+        if (!dest.endsWith("/")) remember(dest);
+        if (dest.endsWith("/") || path.basename(dest) !== base) remember(path.join(dest, base));
       }
-      if (!dest) continue;
-      const copy = path.normalize(dest);
-      if (outside(copy, lines[idx])) copies.add(copy);
     }
   }
   return false;
