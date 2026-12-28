@@ -8,8 +8,7 @@ final class ApprovalTests: XCTestCase {
         let key = P256.Signing.PrivateKey()
         func sign(_ bytes: Data, reason: String) throws -> Data { try key.signature(for: bytes).derRepresentation }
     }
-    func bytes(_ overrides: [String: Any] = [:]) throws -> Data {
-        let now = Int(Date().timeIntervalSince1970)
+    func bytes(_ overrides: [String: Any] = [:], now: Int = Int(Date().timeIntervalSince1970)) throws -> Data {
         let command = overrides["command"] as? String ?? "git push --delete origin refs/heads/invented"
         let cwd = overrides["cwd"] as? String ?? "/invented/repo"
         let operation = overrides["operation"] as? String ?? "delete"
@@ -40,9 +39,16 @@ final class ApprovalTests: XCTestCase {
                 }
             }
         }
-        let now = Int(Date().timeIntervalSince1970)
-        for change in [["expires_at": now - 1], ["expires_at": now + 301], ["issued_at": now + 1]] {
-            XCTAssertThrowsError(try Approval(bytes: bytes(change)))
+        let now = 1_800_000_000
+        let valid = try bytes(["expires_at": now + 300], now: now)
+        XCTAssertNoThrow(try Approval(bytes: valid, now: now))
+        for change in [["issued_at": now - 120, "expires_at": now - 1],
+                       ["issued_at": now - 120, "expires_at": now],
+                       ["expires_at": now - 1], ["expires_at": now + 301], ["issued_at": now + 1]] {
+            let raw = try bytes(change, now: now)
+            XCTAssertThrowsError(try Approval(bytes: raw, now: now)) {
+                XCTAssertEqual($0 as? Refusal, .expired)
+            }
         }
         XCTAssertThrowsError(try Approval(bytes: bytes(["kind": "human"])))
         XCTAssertThrowsError(try Approval(bytes: bytes(["nonce": "fake"])))
