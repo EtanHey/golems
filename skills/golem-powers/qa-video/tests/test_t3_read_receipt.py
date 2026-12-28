@@ -297,6 +297,29 @@ def test_t3_state_earns_a_receipt_and_saves_the_scripts_own_read(tmp_path):
     assert ledger['verified_reads'] == 1 and ledger['windows'][0]['status'] == 'verified'
 
 
+@pytest.mark.parametrize('stale', [False, True])
+def test_finalize_requires_ledger_replacement(tmp_path, monkeypatch, stale):
+    record(tmp_path, fixture(tmp_path))
+    ledger = tmp_path/'visual/verified-reads.json'
+    if stale:
+        ledger.write_text('{"verified_reads": 99}')
+    replace = Path.replace
+
+    def fail_ledger(path, target):
+        if target == ledger:
+            raise OSError('cannot replace verified-reads.json')
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, 'replace', fail_ledger)
+    with pytest.raises(OSError, match='cannot replace verified-reads.json'):
+        check(tmp_path)
+    assert json.loads(ledger.with_suffix('.new').read_text())['verified_reads'] == 1
+    if stale:
+        assert json.loads(ledger.read_text()) == {'verified_reads': 99}
+    else:
+        assert not ledger.exists()
+
+
 def test_production_reader_reads_the_cli_and_the_state_database(tmp_path, monkeypatch):
     window = fixture(tmp_path)
     fake = FakeT3(tmp_path)

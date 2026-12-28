@@ -466,10 +466,7 @@ def check(work, transcript, *, t3=None):
                 entry['reason'] = str(error)[:300]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    try:
-        save(work/'visual/verified-reads.json', ledger)
-    except OSError:
-        pass
+    save(work/'visual/verified-reads.json', ledger)
     if not ledger['verified_reads']:
         raise ValueError(NO_READS)
     return ledger
