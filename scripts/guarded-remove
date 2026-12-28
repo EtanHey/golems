@@ -34,6 +34,7 @@ import posixpath
 import pwd
 import re
 import shlex
+import signal
 import socket
 import sqlite3
 import ssl
@@ -7262,12 +7263,14 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                        hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
                                        drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),
                                        plain_swift=result.get('plain_swift', False), entries=entries)
-                note, size = outcome or ('', result['bytes'])
-                result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
-            except Exception as error:
+                # Once removal returns, defer Ctrl-C only until the terminal row is durable.
+                previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+            except (Exception, KeyboardInterrupt) as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
-                if isinstance(error, RemovalUncertain):
+                if isinstance(error, (RemovalUncertain, KeyboardInterrupt)):
                     result['removal_uncertain'] = True
+                    if isinstance(error, KeyboardInterrupt):
+                        result.update(bytes=None, why='KeyboardInterrupt: removal may have completed. Inspect the path.')
                 if result['kind'] == 'hub-model':
                     hub = result.get('hub') or {}
                     result['bytes'] = hub['bytes'] + hub['shared_removed_bytes'] if 'shared_removed_bytes' in hub else None
@@ -7277,7 +7280,12 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 print(f'FAILED\t{result["path"]}\t{result["why"]}', file=sys.stderr)
                 print('stopped at the first failure; later entries were not touched', file=sys.stderr)
                 return 1
-            Receipts.write(log, row('apply', entry, result, preview_id))
+            try:
+                note, size = outcome or ('', result['bytes'])
+                result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
+                Receipts.write(log, row('apply', entry, result, preview_id))
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             print(f'REMOVED\t{result["path"]}\t{result["bytes"]}')
     return status
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
@@ -201,6 +202,61 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(receipt['drive_id'], 'file_1')
         self.assertEqual(receipt['md5'], entry['md5'])
         self.assertEqual(receipt['ruling_sha256'], hashlib.sha256(ruling.read_bytes()).hexdigest())
+
+    def test_interrupt_after_file_unlink_leaves_apply_receipt(self):
+        target, _, entry = self.raw_fixture()
+        unlink = os.unlink
+
+        def interrupted(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == target.name and 'dir_fd' in kwargs:
+                raise KeyboardInterrupt
+
+        with contextlib.suppress(KeyboardInterrupt):
+            self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', interrupted)])
+        self.assertFalse(target.exists())
+        end = self.receipts()[-1]
+        self.assertEqual((end['mode'], end['path'], end['verdict']), ('apply', str(target), 'FAILED'))
+        self.assertTrue(end['removal_uncertain'])
+        self.assertIn('KeyboardInterrupt', end['why'])
+
+    def test_interrupt_after_folder_removal_stops_before_next_entry(self):
+        first, second = self.build_output(), self.build_output('other/dist')
+        remove = self.module.remove_entry
+
+        def interrupted(*args, **kwargs):
+            remove(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with contextlib.suppress(KeyboardInterrupt):
+            self.apply_with([self.entry(first), self.entry(second)],
+                            patches=[mock.patch.object(self.module, 'remove_entry', interrupted)])
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        end = self.receipts()[-1]
+        self.assertEqual((end['mode'], end['path'], end['verdict']), ('apply', str(first), 'FAILED'))
+        self.assertTrue(end['removal_uncertain'])
+
+    def test_ctrl_c_during_final_row_waits_for_sync(self):
+        target, _, entry = self.raw_fixture()
+        row, sync = self.module.row, os.fsync
+        synced = []
+
+        def interrupt(mode, entry, result, preview_id):
+            if result['verdict'] == 'REMOVED':
+                signal.raise_signal(signal.SIGINT)
+            return row(mode, entry, result, preview_id)
+
+        def record(fd):
+            sync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1]['verdict'])
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply_with([entry], patches=[mock.patch.object(self.module, 'row', interrupt),
+                                              mock.patch.object(os, 'fsync', record)])
+        self.assertFalse(target.exists())
+        self.assertEqual(synced, ['REMOVED'])
 
     def test_drive_raw_remote_refusals(self):
         target, _, entry = self.raw_fixture()
