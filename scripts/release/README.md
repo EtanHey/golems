@@ -153,7 +153,8 @@ Register the pin before starting an update and remove it once the client no
 longer needs the release. The installer warns about stale or invalid pins and
 ignores them. Valid pins appear with their reasons on `keep` rows in the prune
 plan. On a retry, the installer honors those rows and checks current pins before
-replaying a pending deletion.
+replaying a pending deletion. If a pin lookup fails, replay stops before deleting
+any release and keeps the plan for the next attempt.
 If the current release predates pin support, use the bootstrap command above
 for the first pin-aware update. `golems-cli update` runs the installer bundled
 in the current release.
