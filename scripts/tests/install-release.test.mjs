@@ -486,6 +486,109 @@ done
   expect(existsSync(join(prefix, 'release-prune-plan'))).toBe(false);
   expect(existsSync(join(prefix, 'current/scripts/release/install.sh'))).toBe(true);
 });
+// Small real releases keep the install sequences independent of the size of the full catalog.
+const generations = [];
+function generation(index) {
+  const repo = join(root, 'small-repo'), env = { HOME: root, PATH: process.env.PATH };
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.com', ...args], { env });
+  if (!generations.length) {
+    mkdirSync(join(repo, 'scripts/release'), { recursive: true });
+    copyFileSync(installer, join(repo, 'scripts/release/install.sh'));
+    mkdirSync(join(repo, 'skills/golem-powers/demo'), { recursive: true });
+    writeFileSync(join(repo, 'skills/catalog.json'), JSON.stringify({ schema: 1, roots: { claude: ['demo'], agents: ['demo'] } }));
+    git('init', '-q');
+  }
+  while (generations.length <= index) {
+    writeFileSync(join(repo, 'skills/golem-powers/demo/SKILL.md'), String(generations.length));
+    git('add', '.');
+    git('commit', '-qm', 'fixture release');
+    generations.push(buildRelease({ repo, out: join(root, `small-${generations.length}`) }));
+  }
+  return generations[index];
+}
+
+function installGeneration(dir, next, script = installer, env = { HOME: dir, PATH: minimal }) {
+  return spawnSync('/bin/sh', [script, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
+    { env, encoding: 'utf8' });
+}
+
+function pinHistory(pending) {
+  const dir = home(), prefix = join(dir, '.golems'), releases = join(prefix, 'releases');
+  const history = join(prefix, 'release-history'), plan = join(prefix, 'release-prune-plan');
+  const pin = join(prefix, 'release-pins/client.pin');
+  const initial = [0, 1, 2, 3].map(generation);
+  for (const item of initial) {
+    const target = join(releases, item.version);
+    mkdirSync(target, { recursive: true });
+    execFileSync('tar', ['-xzf', item.tarball, '-C', target], { env: { HOME: dir, PATH: minimal } });
+  }
+  symlinkSync(`releases/${initial[0].version}`, join(prefix, 'current'));
+  writeFileSync(history, initial.map(item => item.version + '\n').join(''));
+  if (pending) writeFileSync(plan, initial.map((item, i) => `${i < 3 ? 'keep' : 'prune'}\t${item.version}\n`).join(''));
+  mkdirSync(dirname(pin));
+  writeFileSync(pin, 'incomplete');
+  return { dir, prefix, releases, history, plan, pin, initial };
+}
+
+for (const pending of [false, true]) test(`rollback followed by reactivation cancels stale pruning (pending: ${pending})`, () => {
+  const { dir, releases, history, pin, initial } = pinHistory(pending);
+  const [first, , , rollback] = initial, next = generation(4);
+  for (const item of [next, rollback, next]) expect(installGeneration(dir, item).status).toBe(0);
+  rmSync(pin);
+  ok(installGeneration(dir, next));
+  for (const item of [rollback, next, first]) expect(existsSync(join(releases, item.version))).toBe(true);
+  expect(readFileSync(history, 'utf8').split('\n').slice(0, 3)).toEqual([next.version, rollback.version, first.version]);
+});
+
+// Exercise every nonempty sequence up to length three. Use an older
+// installer's own path on the final run so it needs independent protection.
+function pinSequences(prefix = []) {
+  if (prefix.length === 3) return;
+  for (const action of ['new', 'old', 'same']) {
+    const actions = [...prefix, action];
+    test(`pin recovery preserves recent and running releases after ${actions.join(' ')}`, () => {
+      const { dir, releases, history, plan, pin, initial } = pinHistory(false);
+      let recent = initial;
+      for (const [i, step] of actions.entries()) {
+        const item = step === 'new' ? generation(4 + i) : step === 'old' ? recent.at(-1) : recent[0];
+        const result = installGeneration(dir, item);
+        expect(result.status, result.stderr).toBe(0);
+        recent = [item, ...recent.filter(entry => entry !== item)];
+        expect(existsSync(plan)).toBe(false);
+        expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(recent.map(entry => entry.version));
+        expect(readdirSync(releases).sort()).toEqual(recent.map(entry => entry.version).sort());
+      }
+      rmSync(pin);
+      const next = generation(7), running = recent.at(-1);
+      ok(installGeneration(dir, next, join(releases, running.version, 'scripts/release/install.sh')));
+      const kept = [next, recent[0], recent[1], running].map(entry => entry.version);
+      expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+      expect(readdirSync(releases).sort()).toEqual(kept.sort());
+    });
+    pinSequences(actions);
+  }
+}
+pinSequences();
+
+test('interrupted plan cancellation saves all surviving releases before removing the plan', () => {
+  const { dir, releases, history, plan, pin, initial } = pinHistory(true);
+  // The journal alone knows the most recent and the oldest release. Another
+  // planned release was already removed before the original interruption.
+  const [current, previous, older, last] = initial, missing = '2026.01.01-aaaaaaa';
+  writeFileSync(history, `${previous.version}\n${older.version}\n${missing}\n`);
+  writeFileSync(plan, readFileSync(plan, 'utf8') + `prune\t${missing}\n`);
+  const env = failingTool(dir, 'rm', 'if [ "$1" = "$HOME/.golems/release-prune-plan" ]; then exit 77; fi');
+  expect(installGeneration(dir, current, installer, env).status).toBe(77);
+  expect(existsSync(plan)).toBe(true);
+  const kept = [current, previous, older, last].map(item => item.version);
+  expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+  rmSync(pin);
+  ok(installGeneration(dir, current));
+  expect(existsSync(plan)).toBe(false);
+  expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+  expect(readdirSync(releases).sort()).toEqual(kept.sort());
+});
+
 const brokenPins = [
   ['unreadable folder', 'release-pins directory is unreadable'],
   ['linked folder', 'release-pins must be a directory'],
@@ -530,7 +633,8 @@ for (const phase of ['new plan', 'retry']) for (const [fault, warning] of broken
     expect(readlinkSync(join(prefix, 'current'))).toBe(`releases/${release.version}`);
     expect(readdirSync(releases).sort()).toEqual([release.version, ...old].sort());
     expect(result.stderr.split('old releases kept because release pins could not be read')).toHaveLength(2);
-    if (phase === 'retry') expect(readFileSync(plan, 'utf8')).toBe(pending);
+    expect(existsSync(plan)).toBe(false);
+    expect(readFileSync(history, 'utf8')).toBe([release.version, ...old].join('\n') + '\n');
     if (fault === 'linked folder' || fault === 'file as folder') {
       rmSync(pins);
       mkdirSync(pins);
@@ -538,7 +642,10 @@ for (const phase of ['new plan', 'retry']) for (const [fault, warning] of broken
     if (fault === 'linked pin') rmSync(pin);
     writeFileSync(pin, valid);
     ok(run());
-    const retained = [release.version, old[0], old[1], old[3]];
+    expect(readdirSync(releases).sort()).toEqual([release.version, ...old].sort());
+    const next = generation(4);
+    ok(installGeneration(dir, next));
+    const retained = [next.version, release.version, old[0], old[3]];
     expect(readFileSync(history, 'utf8')).toBe(retained.join('\n') + '\n');
     expect(readdirSync(releases).sort()).toEqual(retained.sort());
     expect(existsSync(plan)).toBe(false);
