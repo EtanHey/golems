@@ -49,6 +49,40 @@ test('injected gh reads marker incident and log without network', async () => {
   assert.equal(calls.length, 4);
 });
 
+test('unreadable relay state survives a read failure and drains on retry', async t => {
+  const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const root = fs.mkdtempSync(join(tmpdir(), 'relay-read-'));
+  const path = join(root, 'state');
+  const saved = JSON.stringify({ pending: ['waiting'], ownerUnconfiguredNoted: true });
+  fs.writeFileSync(path, saved);
+  const posts = [];
+  const options = { path, now, collect: () => ({ rows: [] }), fetch: () => {},
+    config: () => ({ sshHost: 'relay.example', remoteInbox: join(root, 'inbox') }),
+    ssh: text => posts.push(text), outbox: () => {} };
+  const errors = t.mock.method(console, 'error', () => {});
+  const realRead = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === path) throw Object.assign(Error('read failed'), { code: 'EIO' });
+    return realRead(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.equal(executeRelay(options), 1); }
+  finally { read.mock.restore(); syncBuiltinESMExports(); }
+  assert.match(errors.mock.calls[0].arguments[0], /state read failed/);
+  assert.equal(fs.readFileSync(path, 'utf8'), saved);
+  assert.deepEqual(posts, []);
+  fs.writeFileSync(path, '{');
+  assert.equal(executeRelay(options), 1);
+  assert.equal(fs.readFileSync(path, 'utf8'), '{');
+  fs.writeFileSync(path, saved);
+  assert.equal(executeRelay(options), 0);
+  assert.equal(posts.at(-1), 'waiting');
+  fs.unlinkSync(path);
+  fs.rmdirSync(root);
+});
+
 test('stale lock recovery, young lock skip, and consecutive failure recovery', async () => {
   const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
   const { mkdtempSync, writeFileSync, utimesSync, readFileSync, existsSync, rmSync } = await import('node:fs');

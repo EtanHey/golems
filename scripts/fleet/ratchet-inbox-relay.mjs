@@ -167,7 +167,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
   collect: gather = collect, ssh, outbox, dry = false, scheduled = false,
   api = endpoint => JSON.parse(run('gh', ['api', endpoint], undefined, 10000)) }) {
   mkdirSync(dirname(path), { recursive: true });
-  let lock; let recovered = false; let state = {}; let stage = 'state read failed'; let due = true;
+  let lock; let recovered = false; let state; let stage = 'state read failed'; let due = true;
   const save = value => { writeFileSync(`${path}.new`, JSON.stringify(value), { mode: 0o600 }); renameSync(`${path}.new`, path); };
   try {
     if (!dry) {
@@ -178,7 +178,14 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
         unlinkSync(`${path}.lock`); lock = openSync(`${path}.lock`, 'wx'); recovered = true;
       }
     }
-    try { state = JSON.parse(readFileSync(path, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try {
+      const saved = JSON.parse(readFileSync(path, 'utf8'));
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) throw Error('invalid relay state');
+      state = saved;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+      state = {};
+    }
     state.pending ??= [];
     due = !scheduled || state.lastRatchet === undefined || now - state.lastRatchet >= 55 * 60000;
     if (scheduled && due && !dry) state.lastRatchet = now;
@@ -291,7 +298,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     }
     delete state.failures; state.pending = []; stage = 'state write failed'; save(state); return Number(watcherFailed);
   } catch {
-    if (!dry) {
+    if (!dry && state) {
       if (due)
         state.failures = { count: (state.failures?.count ?? 0) + 1, since: state.failures?.since ?? new Date(now).toISOString(), reason: stage };
       save(state);
