@@ -120,7 +120,7 @@ STUB
   # disagree as concurrent GC children exit, legitimately producing KEEP rows.
   mkdir "$TEST_ROOT/bin"
   printf '#!/bin/sh\nprintf "4242\\n"\n' > "$TEST_ROOT/bin/ps"
-  printf '#!/bin/sh\nprintf "p4242\\nn%s\\n" "$GC_FIXTURE_ROOT"\n' > "$TEST_ROOT/bin/lsof"
+  printf '#!/bin/sh\nprintf "p4242\\nn%%s\\n" "$GC_FIXTURE_ROOT"\n' > "$TEST_ROOT/bin/lsof"
   chmod +x "$TEST_ROOT/bin/ps" "$TEST_ROOT/bin/lsof"
   mkdir "$TEST_ROOT/gits"
   for i in 1 2 3 4 5; do
