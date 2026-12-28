@@ -1528,7 +1528,10 @@ Preview evaluates every entry and prints `verdict, bytes, kind, path, why`. It w
 the host, the sha256 of the remover script's own bytes (`script_sha256`), and for each
 eligible entry the root directory's device and inode plus a digest of its tree identity (the
 root's device, and every entry's inode, mtime, size and mode). The id is a hash of that
-record. A preview from an earlier version of the tool is refused.
+record. At startup the remover reads its script once and checks that it compiles to the running
+code. If it cannot verify that match, it refuses before evaluating any entry. Preview and apply
+use that startup hash and look up helper files in the same release directory throughout the run.
+A preview from an earlier version of the tool is refused.
 
 The previews and receipts live in the home, not in a release, so a `~/.golems/current` flip
 leaves them in place. A preview made by one copy of the remover applies only with a copy

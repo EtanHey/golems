@@ -7314,6 +7314,119 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         record = json.loads((self.home / f'.golems/guarded-remove/previews/{preview_id}.json').read_text())
         self.assertEqual(record['script_sha256'], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
 
+    def script_pair(self):
+        current = self.base / 'current'
+        first, second = self.base / 'one', self.base / 'two'
+        for release, tail in ((first, b''), (second, b'\n# second release\n')):
+            release.mkdir()
+            (release / 'guarded-remove').write_bytes(SCRIPT.read_bytes() + tail)
+            (release / 'lib').mkdir()
+            (release / 'lib/trim-build-output-names.txt').write_text('dist\n')
+            (release / 'lib/kept-models.txt').write_text(f'fixture/{release.name}\n')
+        current.symlink_to(first)
+
+        def switch():
+            current.unlink()
+            current.symlink_to(second)
+
+        return current / 'guarded-remove', switch
+
+    def test_preview_uses_the_script_loaded_before_evaluation(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        script, switch = self.script_pair()
+        self.module = load_module(script)
+        evaluate = self.module.evaluate
+
+        def during_evaluation(*args, **kwargs):
+            switch()
+            return evaluate(*args, **kwargs)
+
+        preview = self.run_tool(manifest, patches=(mock.patch.object(self.module, 'evaluate', during_evaluation),))
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        self.assertEqual(self.module.kept_models(), {'fixture/one'})
+        preview_id = self.preview_id(preview)
+        record = json.loads((self.home / f'.golems/guarded-remove/previews/{preview_id}.json').read_text())
+        self.assertEqual(record['script_sha256'], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        self.module = load_module(script)
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('preview was made by a different guarded-remove', applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_apply_uses_the_loaded_script_before_reading_the_preview(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        script, switch = self.script_pair()
+        self.module = load_module(self.base / 'two/guarded-remove')
+        preview_id = self.preview_id(self.run_tool(manifest))
+        self.module = load_module(script)
+        load = self.module.load_manifest
+
+        def during_load(path):
+            switch()
+            return load(path)
+
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id,
+                                patches=(mock.patch.object(self.module, 'load_manifest', during_load),))
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('preview was made by a different guarded-remove', applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_matching_preview_still_refuses_if_apply_path_changes(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        script, switch = self.script_pair()
+        self.module = load_module(script)
+        preview_id = self.preview_id(self.run_tool(manifest))
+        switch()
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_changed_release_during_startup_refuses_before_evaluation(self):
+        script, switch = self.script_pair()
+        read = Path.read_text
+
+        def after_list(path, *args, **kwargs):
+            data = read(path, *args, **kwargs)
+            if path.name == 'trim-build-output-names.txt':
+                switch()
+            return data
+
+        with mock.patch.object(Path, 'read_text', after_list):
+            self.module = load_module(script)
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        with mock.patch.object(self.module, 'evaluate', wraps=self.module.evaluate) as evaluate:
+            preview = self.run_tool([self.entry(self.build_output())])
+        self.assertEqual(preview.returncode, 2, preview.stdout + preview.stderr)
+        self.assertIn('cannot verify', preview.stderr)
+        evaluate.assert_not_called()
+
+    def test_unproven_script_refuses_before_evaluation(self):
+        script, switch = self.script_pair()
+        with open(self.base / 'two/guarded-remove', 'ab') as out:
+            out.write(b'\nPREVIEW_VERSION = 999\n')
+        get_code = importlib.machinery.SourceFileLoader.get_code
+
+        def after_compile(loader, fullname):
+            code = get_code(loader, fullname)
+            if loader.path == str(script):
+                switch()
+            return code
+
+        with mock.patch.object(importlib.machinery.SourceFileLoader, 'get_code', after_compile):
+            self.module = load_module(script)
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        with mock.patch.object(self.module, 'evaluate', wraps=self.module.evaluate) as evaluate:
+            preview = self.run_tool([self.entry(self.build_output())])
+        self.assertEqual(preview.returncode, 2, preview.stdout + preview.stderr)
+        self.assertIn('cannot verify', preview.stderr)
+        evaluate.assert_not_called()
+        self.assertFalse((self.home / '.golems/guarded-remove/previews').exists())
+
     def test_preview_from_a_different_script_is_refused(self):
         for index, other in enumerate(('0' * 64, None)):
             with self.subTest(script_sha256=other):
