@@ -442,28 +442,33 @@ archive_ignored() {
   if [[ "$archive_detail" == "no archive needed "* ]]; then archive_dir=""; fi
 }
 
+check_live_cwds() {
+  local worktree_path="$1" branch_display="$2"
+  if ! refresh_live_cwds; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-undetermined" "$live_reason"
+    return 1
+  fi
+  if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
+      path_has_cwd_in "$worktree_path" "$live_cwds"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-live" "a running process has its cwd inside the worktree"
+    return 1
+  fi
+  if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
+    return 1
+  fi
+}
+
 apply_removal() {
   local worktree_path="$1"
   local branch_display="$2"
   local head_sha
 
   if [[ "$archive_only" -eq 0 ]]; then
-    if ! refresh_live_cwds; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-undetermined" "$live_reason"
-      return 0
-    fi
-    if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
-        path_has_cwd_in "$worktree_path" "$live_cwds"; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-live" "a running process has its cwd inside the worktree"
-      return 0
-    fi
-    if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
-      return 0
-    fi
+    check_live_cwds "$worktree_path" "$branch_display" || return 0
   fi
   if ! head_sha="$(git -C "$worktree_path" rev-parse HEAD)"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
@@ -617,6 +622,7 @@ archive_and_remove() {
   # A durable intent must succeed before the destructive call (nightly crash evidence).
   check_keep_marker "$worktree_path" "$branch_display" || return 0
   notice_gate "$worktree_path" "$branch_display" "$head_sha" final || return 0
+  check_live_cwds "$worktree_path" "$branch_display" || return 0
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVING" "$archive_detail"
   # Git's own clean check does not cover ignored files. Keep this last.
   if ! verify_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" verify "$worktree_path" "$archive_dir" 2>&1)"; then
