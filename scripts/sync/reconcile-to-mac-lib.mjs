@@ -108,6 +108,7 @@ export function buildStandaloneSkillInstallCommands({ sourceRef, target, install
     'stage="${dest}.stage-$ts"',
     'backup="${dest}.backup-$ts"',
     'link_backup="${link}.backup-$ts"',
+    'for candidate in "$stage" "$backup" "$link_backup"; do test ! -e "$candidate"; test ! -L "$candidate"; done',
     'mkdir -p "$stage" "$(dirname "$dest")" "$(dirname "$link")"',
     `tar -xf - -C "$stage" --strip-components=${stripComponents}`,
     'test ! -L "$stage"',
@@ -115,8 +116,13 @@ export function buildStandaloneSkillInstallCommands({ sourceRef, target, install
     'if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$backup"; fi',
     'mv "$stage" "$dest"',
     'if [ -e "$link" ] || [ -L "$link" ]; then mv "$link" "$link_backup"; fi',
-    'ln -s "$dest" "$link"',
-  ].join("; ");
+    'if ! ln -s "$dest" "$link"; then',
+    '  mv "$dest" "$stage"',
+    '  if [ -e "$backup" ] || [ -L "$backup" ]; then mv "$backup" "$dest"; fi',
+    '  if [ -e "$link_backup" ] || [ -L "$link_backup" ]; then mv "$link_backup" "$link"; fi',
+    '  exit 1',
+    'fi',
+  ].join("\n");
 
   return {
     archive,
