@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
+const bunLane = 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json';
 const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });
 function fixture(t, paths, options = {}) {
@@ -15,6 +16,7 @@ function fixture(t, paths, options = {}) {
   for (const name of ['prepush-touched.sh', 'prepush-touched.mjs', 'run-bats-suites.mjs', 'run-lanes.mjs'])
     cpSync(join(source, 'scripts/ci', name), join(root, 'scripts/ci', name));
   writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ run: ['test-example.bats'], skip: {} }));
+  writeFileSync(join(root, 'scripts/ci/bun-suites.json'), '{"units":[]}');
   writeFileSync(join(root, 'scripts/tests/test-example.bats'), '# scripts/example.sh skills/golem-powers/example/');
   writeFileSync(join(root, 'scripts/tests/example.test.mjs'), "// scripts/example.sh\n");
   writeFileSync(join(root, 'scripts/tests/other.test.mjs'), '// other');
@@ -22,6 +24,7 @@ function fixture(t, paths, options = {}) {
   writeFileSync(join(root, '.github/workflows/golem-powers-skill-tests.yml'), `jobs:
   script-tests:
     steps:
+      - run: ${bunLane}
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
       ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
       - run: ${debt.join(' ')}
@@ -222,6 +225,33 @@ test('Bun lane discovery keeps individual paths and offline flags', t => {
     assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
 });
 
+test('Bun lane discovery reads command words across whitespace and quoting changes', t => {
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml': `jobs:
+  script-tests:
+    steps:
+      - run: |
+          node   "./scripts/ci/run-lanes.mjs"   'scripts/ci/bun-suites.json' # lanes
+`,
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: [
+      { command: ['bun', '--no-install', 'test', './scripts/tests/offline.test.ts'] },
+    ] }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).suites.some(s => s.command.join(' ') === 'bun --no-install test ./scripts/tests/offline.test.ts'));
+});
+
+test('Bun lane discovery stops when the workflow command is missing or unsupported', t => {
+  for (const command of ['echo skipped', 'echo ' + bunLane, bunLane + ' --unknown']) {
+    const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+      '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: ' + command + '\n',
+    } });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /script-tests.*expected node scripts\/ci\/run-lanes\.mjs scripts\/ci\/bun-suites\.json/);
+    assert.equal(r.stdout, '');
+  }
+});
+
 test('Python lane discovery keeps the legacy interpreter and explicit pytest command', t => {
   const commands = [
     'python3.9 -B -m unittest discover -s scripts/tests -p test_sync.py',
@@ -229,7 +259,7 @@ test('Python lane discovery keeps the legacy interpreter and explicit pytest com
   ].map(line => line.split(' '));
   const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
     '.github/workflows/golem-powers-skill-tests.yml':
-      'jobs:\n  script-tests:\n    steps:\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json\n',
+      `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json\n`,
     'scripts/ci/python-suites-1.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
   } });
   assert.equal(r.status, 0, r.stderr);
@@ -480,7 +510,7 @@ test('early Python row check runs once for ratchet changes regardless of budget'
   });
   assert.equal(blocked.status, 7, blocked.stderr);
   const r = fixture(t, ['scripts/ratchet/rows.json'], { GOLEMS_PREPUSH_BUDGET_SECONDS: '0', files: {
-    '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: bun test ./' + path + '\n',
+    '.github/workflows/golem-powers-skill-tests.yml': `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: bun test ./${path}\n`,
     [path]: '// scripts/ratchet/rows.json',
   } });
   assert.equal(r.status, 0, r.stderr);
