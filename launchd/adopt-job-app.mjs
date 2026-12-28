@@ -552,10 +552,9 @@ function verifiedJobApp(app, id, host) {
   return Boolean(info?.verified && info.id === id && info.program && (host === undefined || hostFits(info, host)));
 }
 /** Re-point ProgramArguments[0] only (the bundle id, so the association, is unchanged). */
-function repointedPlist(c, launcher) {
-  let text = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', c.plist]);
+function repointedPlist(c, launcher, { bytes, args, associations }) {
+  let text = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', '-'], { input: bytes });
   // `-replace ProgramArguments.0` inserts into an array instead of replacing: replace the whole array.
-  const { args, associations } = readJob(c.plist);
   text = command('/usr/bin/plutil', ['-replace', 'ProgramArguments', '-json', JSON.stringify([launcher, ...args.slice(1)]), '-o', '-', '--', '-'], { input: text });
   if (!associations.includes(c.id)) text = command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify([...associations, c.id]), '-o', '-', '--', '-'], { input: text });
   return text;
@@ -695,9 +694,9 @@ function relocateLocked(c, options, log) {
   if (state === 'build') log(buildApp(c, program, icon, options));
   registerApp(c);
   if (state !== 'already-relocated') {
-    const start = readFileSync(c.plist);
-    const patched = repointedPlist(c, c.launcher);
-    const backup = saveCopy(c, 'backup', start);
+    if (!readFileSync(c.plist).equals(current.bytes)) throw conflict(`${c.plist} changed during relocation; the newer file was left in place`);
+    const patched = repointedPlist(c, c.launcher, current);
+    const backup = saveCopy(c, 'backup', current.bytes);
     log(`backup: ${backup}`);
     const candidate = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.candidate.plist`);
     writePrivate(candidate, patched);
