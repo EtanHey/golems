@@ -513,6 +513,90 @@ test('prune replay honors a client pin registered after the plan was written', (
   expect(existsSync(join(prefix, 'releases', old))).toBe(true);
   expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${release.version}\n${old}\n`);
 });
+function failingTool(dir, name, body) {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, name), `#!/bin/sh
+${body}
+exec "${join(minimal, name)}" "$@"
+`, { mode: 0o755 });
+  return { HOME: dir, PATH: `${bin}:${minimal}` };
+}
+
+test('a failed pin lookup leaves every planned release and the journal intact', () => {
+  const dir = home(), prefix = join(dir, '.golems');
+  const first = '2026.01.01-aaaaaaa', pinned = '2026.01.01-bbbbbbb';
+  for (const version of [first, pinned]) mkdirSync(join(prefix, 'releases', version), { recursive: true });
+  const plan = join(prefix, 'release-prune-plan'), rows = `prune\t${first}\nprune\t${pinned}\n`;
+  writeFileSync(plan, rows);
+  writeFileSync(join(prefix, 'release-history'), `${first}\n${pinned}\n`);
+  mkdirSync(join(prefix, 'release-pins'));
+  writeFileSync(join(prefix, 'release-pins/client.pin'), `${pinned}\tclient\tLate pin\n`);
+  const env = failingTool(dir, 'awk', `case "$*" in *"version=${pinned}"*"/release-pins") exit 74 ;; esac`);
+  const result = spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+    { env, encoding: 'utf8' });
+  expect(readdirSync(join(prefix, 'releases')).sort()).toEqual([first, pinned]);
+  expect(readFileSync(plan, 'utf8')).toBe(rows);
+  expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${first}\n${pinned}\n`);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`cannot check release pins for ${pinned}`);
+});
+
+test('a failed pin lookup while planning reports the release and publishes no plan', () => {
+  const dir = home(), prefix = join(dir, '.golems');
+  const env = failingTool(dir, 'awk', 'case "$*" in *"/release-pins") exit 74 ;; esac');
+  const result = spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+    { env, encoding: 'utf8' });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`cannot check release pins for ${release.version}`);
+  expect(existsSync(join(prefix, 'release-prune-plan'))).toBe(false);
+});
+
+for (const tool of ['find', 'readlink']) test(`a failed ${tool} check prevents pruning`, () => {
+  const dir = home(), prefix = join(dir, '.golems'), old = '2026.01.01-aaaaaaa';
+  const target = join(prefix, 'releases', old), plan = join(prefix, 'release-prune-plan');
+  mkdirSync(target, { recursive: true });
+  symlinkSync('releases/previous', join(prefix, 'current'));
+  writeFileSync(plan, `prune\t${old}\n`);
+  const env = failingTool(dir, tool, 'exit 74');
+  const result = spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+    { env, encoding: 'utf8' });
+  expect(existsSync(target)).toBe(true);
+  expect(existsSync(plan)).toBe(true);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(tool === 'find' ? 'cannot check release for symlinks' : 'cannot read current release link');
+});
+
+for (const client of ['.agents', '.codex']) test(`a failed catalog lookup keeps the ${client} skill link`, () => {
+  const dir = home(), prefix = join(dir, '.golems'), work = join(dir, 'work');
+  mkdirSync(work);
+  writeFileSync(join(work, 'catalog'), 'agents\tactive\n');
+  const link = join(dir, client, 'skills/active');
+  const target = client === '.agents' ? join(prefix, 'releases/previous/active') : join(dir, '.agents/skills/active');
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(target, link);
+  const env = failingTool(dir, 'awk', `case "$*" in *"name=active"*"/client-catalog") exit 74 ;; esac`);
+  const result = spawnSync('/bin/sh', [installer, prefix, work, 'false'],
+    { env: { ...env, GOLEMS_INSTALL_PHASE: 'reconcile-skills' }, encoding: 'utf8' });
+  expect(readlinkSync(link)).toBe(target);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('cannot check skill catalog');
+});
+
+test('a failed link lookup keeps a retired skill even with partial output', () => {
+  const dir = home(), prefix = join(dir, '.golems'), work = join(dir, 'work');
+  mkdirSync(work);
+  writeFileSync(join(work, 'catalog'), '');
+  const link = join(dir, '.codex/skills/old'), target = join(dir, '.agents/skills/old');
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(target, link);
+  const env = failingTool(dir, 'readlink', `echo "${target}"; exit 74`);
+  const result = spawnSync('/bin/sh', [installer, prefix, work, 'false'],
+    { env: { ...env, GOLEMS_INSTALL_PHASE: 'reconcile-skills' }, encoding: 'utf8' });
+  ok(result);
+  expect(readlinkSync(link)).toBe(target);
+});
+
 test('pruning retains the installed generation and the generation running this installer', () => {
   const dir = home(), prefix = join(dir, '.golems');
   const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc', 'ddddddd', 'eeeeeee'].map(sha => `2026.01.01-${sha}`);
