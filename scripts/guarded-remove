@@ -4832,6 +4832,19 @@ class StoreRemovalFailed(Refused):
     """Removal began, so some of the checked files may already be gone."""
 
 
+def store_birth_ns(info):
+    if hasattr(info, 'st_birthtime_ns'):
+        return info.st_birthtime_ns
+    if hasattr(info, 'st_birthtime'):
+        return int(info.st_birthtime * 1_000_000_000)
+    return None
+
+
+def same_store_birth(start, birth):
+    # An explicit null means the system had no birth time. Older rows lack the field.
+    return 'root_birth_ns' in start and type(start['root_birth_ns']) is type(birth) and start['root_birth_ns'] == birth
+
+
 def check_store_size(live, largest):
     if live.st_size * 10 < largest[0] * 9:
         raise Refused(f'live_store is smaller than 90% of {largest[1]}')
@@ -4901,8 +4914,11 @@ def recheck_store_files(entry, bound, entries, files, largest, retry):
 def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=None, retry=False):
     target = validate_entry(entry, home)
     with check_path(target, home, store_copy=True) as initial:
+        birth = store_birth_ns(initial.info)
         if plan is None:
             require_bound_as_checked(initial, idents, index)
+            if store_birth_ns(idents[index]) != birth:
+                raise Refused('store-work-copy: birth time changed after the manifest conflict check')
         before = unlink_key(initial.info)
         initial_files = store_copy_files(entry, initial, entries)
     # Close our own directory descriptors for lsof. Only the backup must be finished.
@@ -4913,7 +4929,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
     unused(target)
     check_no_process(target, 'work copy')
     with check_path(target, home, store_copy=True) as bound:
-        if unlink_key(bound.info) != before:
+        if unlink_key(bound.info) != before or store_birth_ns(bound.info) != birth:
             raise Refused('store-work-copy: target changed during the busy check')
         files = store_copy_files(entry, bound, entries)
         if entry_id(files['live_store']) != entry_id(initial_files['live_store']):
@@ -4922,7 +4938,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
             raise Refused(f'backup changed during the busy check: {entry["backup"]}')
         keys, ids, blocks, count, logical, largest = store_copy_listing(
             bound, files['live_store'], files['backup'], retry=retry)
-        digest = sha256_bytes(canonical_json(keys))
+        digest = sha256_bytes(canonical_json([birth, keys]))
         if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
             raise Refused('store-work-copy: listing changed since preview')
         ruling = check_eval_ruling(entry, bound)
@@ -4941,7 +4957,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
     unused(target)
     check_no_process(target, 'work copy')
     with check_path(target, home, store_copy=True) as final:
-        if unlink_key(final.info) != keys['.']:
+        if unlink_key(final.info) != keys['.'] or store_birth_ns(final.info) != birth:
             raise Refused('store-work-copy: target changed during the final busy check')
         recheck_store_files(entry, final, entries, files, largest, retry)
         yield final, blocks, digest, ids, ruling, count, logical
@@ -5726,10 +5742,15 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 start = (store_starts or {}).get(entry['path'])
                 info = idents[index]
                 if start and info and start.get('root') == [info.st_dev, info.st_ino]:
-                    result['retry_of'] = start['preview']
+                    if same_store_birth(start, store_birth_ns(info)):
+                        result['retry_of'] = start['preview']
+                    else:
+                        result['retry_denied'] = ('retry refused because the receipt lacks a matching folder '
+                                                  'birth time. All database checks are required')
                 with proven_store_copy(entry, home, entries, idents=idents, index=index, retry='retry_of' in result) as (
                         bound, size, digest, _, ruling, count, logical):
                     result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling, root=bound.root_id(),
+                                  root_birth_ns=store_birth_ns(bound.info),
                                   verdict='ELIGIBLE', why=f"{count_of(count, 'file', 'files')}, "
                                   f'{logical} bytes by name, {size} bytes allocated')
                 continue
@@ -7003,7 +7024,7 @@ def row(mode, entry, result, preview_id):
     if result.get('kind') == 'moved-aside-app':
         ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
     if result.get('kind') == 'store-work-copy':
-        ruling.update(root=result.get('root'), retry_of=result.get('retry_of'))
+        ruling.update(root=result.get('root'), root_birth_ns=result.get('root_birth_ns'), retry_of=result.get('retry_of'))
         if result['verdict'] == 'FAILED':
             ruling['during_removal'] = result.get('during_removal', False)
     if result.get('kind') == 'released-clone':
@@ -7058,6 +7079,8 @@ def preview(raw, entries, home, state, drive_host=None):
     results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True,
                        store_starts=receipts.store_starts(entries))
     for result in results:
+        if result.get('retry_denied'):
+            result['why'] += f"; {result['retry_denied']}"
         if result.get('retry_of'):
             prefix = 'continues an ' if result['verdict'] == 'ELIGIBLE' else ''
             result['why'] += f"; {prefix}unfinished removal from preview {result['retry_of']}"
@@ -7154,7 +7177,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
             pending = receipts.unfinished_removals(log, retries, 'store-work-copy')
             for path, result in retries.items():
                 start = pending.get(path, {})
-                if start.get('preview') != result['retry_of'] or start.get('root') != result['root']:
+                if (start.get('preview') != result['retry_of'] or start.get('root') != result['root']
+                        or not same_store_birth(start, result['root_birth_ns'])):
                     raise Refused(f'unfinished removal changed since preview: {path}')
         if drift:
             ruled_reasons = []

@@ -1109,8 +1109,11 @@ The preview ID binds the relative names, sizes, modification and change times an
 file identities. Apply repeats the checks and writes a synced `STARTED` receipt before
 the final checks and removal in place. It records `REMOVED` or `FAILED` afterwards.
 If the run stops, inspect the remaining files and preview again. The `STARTED` row
-records the directory's device and inode. Only that same directory at the same path
-on the same host can continue an unfinished removal. A stop during deletion can
+records the directory's device, inode and birth time where available. Only that same
+directory at the same path on the same host can continue an unfinished removal.
+An older receipt without the birth time field requires all the usual database checks.
+On systems without a birth time, new receipts record an explicit `null` and the
+device and inode must still match. A stop during deletion can
 leave just `STARTED` or a `FAILED` row marked `during_removal`. A failed check before
 deletion cannot start a retry. A `REMOVED` row closes it.
 

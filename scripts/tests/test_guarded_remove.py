@@ -2185,6 +2185,69 @@ class GuardedRemoveTests(unittest.TestCase):
         original.rename(self.copy)
         self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
 
+    def test_receipt_store_birth(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        start = self.receipts()[-1]
+        info = self.copy.stat()
+        birth = getattr(info, 'st_birthtime_ns', None)
+        if birth is None and hasattr(info, 'st_birthtime'):
+            birth = int(info.st_birthtime * 1_000_000_000)
+        self.assertIn('root_birth_ns', start)
+        self.assertEqual(start['root_birth_ns'], birth)
+        for value in ('missing', (birth or 0) + 1):
+            with self.subTest(value=value):
+                prior = dict(start, root_birth_ns=value)
+                if value == 'missing':
+                    del prior['root_birth_ns']
+                with self.receipts_path().open('a+') as log:
+                    self.module.Receipts.write(log, prior)
+                refused = self.assert_refused(entry, 'birth time')
+                self.assertNotIn('continues an unfinished removal', refused.stdout)
+
+    def test_receipt_store_birth_rebind(self):
+        entry = self.store_copy()
+        original = self.module.check_path
+        # Apply binds twice during evaluation and three times during the last proof.
+        for changed, message in (((1,), 'birth time changed after the manifest'),
+                                 ((2,), 'target changed during the busy check'),
+                                 ((5,), 'target changed during the final busy check'),
+                                 ((3, 4, 5), 'listing changed since preview')):
+            calls = 0
+
+            def rebind(*args, **kwargs):
+                nonlocal calls
+                bound = original(*args, **kwargs)
+                if kwargs.get('store_copy'):
+                    calls += 1
+                    if calls in changed:
+                        fields = {k: getattr(bound.info, k) for k in dir(bound.info) if k.startswith('st_')}
+                        bound.info = types.SimpleNamespace(**dict(fields, st_birthtime_ns=-1))
+                return bound
+
+            result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'check_path', rebind)])
+            self.assertIn(message, result.stderr)
+            self.assertTrue(self.db.exists())
+
+    def test_receipt_store_birth_under_lock(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        preview = self.preview_id(self.run_tool([entry]))
+        start = self.receipts()[-2]
+        original = self.module.evaluate
+
+        def replace(*args, **kwargs):
+            results = original(*args, **kwargs)
+            with self.receipts_path().open('a+') as log:
+                self.module.Receipts.write(log, dict(start, root_birth_ns=-1))
+            return results
+
+        result = self.run_tool([entry], '--apply', '--preview', preview,
+                               patches=[mock.patch.object(self.module, 'evaluate', replace)])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('unfinished removal changed', result.stderr)
+        self.assertTrue(self.copy.exists())
+
     def test_store_copy_r1_retry_checks_backup(self):
         entry = self.store_copy()
         log = self.copy / 'remaining.log'
