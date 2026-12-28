@@ -1081,6 +1081,8 @@ outside all removal targets.
 - Set `live_store` to the original database. It may be open. The remover reads only its
   first 16 bytes to check the SQLite signature. Its size must be at least 90% of the
   largest regular `*.db` file anywhere in the copy. A first removal requires such a file.
+  Writes to the same live store are allowed. The remover checks its latest size again
+  and refuses a different file at that path during verification.
 - Set `backup` to a finished backup. It must be nonempty, closed, and have a modification
   time strictly later than every file and symlink in the copy, including sidecars.
   These checks cannot establish whether a backup will restore successfully.

@@ -4814,6 +4814,11 @@ class StoreRemovalFailed(Refused):
     """Removal began, so some of the checked files may already be gone."""
 
 
+def check_store_size(live, largest):
+    if live.st_size * 10 < largest[0] * 9:
+        raise Refused(f'live_store is smaller than 90% of {largest[1]}')
+
+
 def store_copy_listing(bound, live, backup, *, retry):
     """Metadata only. Keep the same stat keys for the preview, the last walk and each unlink."""
     keys, ids = {'.': unlink_key(bound.info)}, {}
@@ -4857,11 +4862,21 @@ def store_copy_listing(bound, live, backup, *, retry):
     if not retry:
         if largest is None:
             raise Refused('store-work-copy: no regular *.db file to compare')
-        if live.st_size * 10 < largest[0] * 9:
-            raise Refused(f'live_store is smaller than 90% of {largest[1]}')
+        check_store_size(live, largest)
     if newest is not None and backup.st_mtime_ns <= newest[0]:
         raise Refused(f'backup must be newer than {newest[1]}')
-    return keys, ids, blocks, count, logical
+    return keys, ids, blocks, count, logical, largest
+
+
+def recheck_store_files(entry, bound, entries, files, largest, retry):
+    current = store_copy_files(entry, bound, entries)
+    for field, info in files.items():
+        # A live database can be checkpointed while the copy is being checked.
+        key = entry_id if field == 'live_store' else unlink_key
+        if key(current[field]) != key(info):
+            raise Refused(f'{field} changed during verification: {entry[field]}')
+    if not retry:
+        check_store_size(current['live_store'], largest)
 
 
 @contextmanager
@@ -4871,7 +4886,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         if plan is None:
             require_bound_as_checked(initial, idents, index)
         before = unlink_key(initial.info)
-        backup = store_copy_files(entry, initial, entries)['backup']
+        initial_files = store_copy_files(entry, initial, entries)
     # Close our own directory descriptors for lsof. Only the backup must be finished.
     try:
         check_lsof(['--', entry['backup']])
@@ -4883,9 +4898,12 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         if unlink_key(bound.info) != before:
             raise Refused('store-work-copy: target changed during the busy check')
         files = store_copy_files(entry, bound, entries)
-        if unlink_key(files['backup']) != unlink_key(backup):
+        if entry_id(files['live_store']) != entry_id(initial_files['live_store']):
+            raise Refused(f'live_store changed during the busy check: {entry["live_store"]}')
+        if unlink_key(files['backup']) != unlink_key(initial_files['backup']):
             raise Refused(f'backup changed during the busy check: {entry["backup"]}')
-        keys, ids, blocks, count, logical = store_copy_listing(bound, files['live_store'], files['backup'], retry=retry)
+        keys, ids, blocks, count, logical, largest = store_copy_listing(
+            bound, files['live_store'], files['backup'], retry=retry)
         digest = sha256_bytes(canonical_json(keys))
         if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
             raise Refused('store-work-copy: listing changed since preview')
@@ -4893,10 +4911,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         if plan is not None and ruling != plan['ruling_sha256']:
             raise Refused('store-work-copy: ruling_file changed since preview')
         check_live_header(Path(entry['live_store']), files['live_store'])
-        current = store_copy_files(entry, bound, entries)
-        for field, info in files.items():
-            if unlink_key(current[field]) != unlink_key(info):
-                raise Refused(f'{field} changed during verification: {entry[field]}')
+        recheck_store_files(entry, bound, entries, files, largest, retry)
         if entry_keys(bound) != keys:
             raise Refused('store-work-copy: listing changed during verification')
         confirm_root(bound)

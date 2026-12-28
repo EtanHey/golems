@@ -2190,6 +2190,46 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('continues an ' + note, ready.stdout)
         self.assertIn(note, self.receipts()[-1]['why'])
 
+    def store_header_hook(self, action):
+        real = self.module.check_live_header
+
+        def change(*args):
+            real(*args)
+            action()
+
+        return mock.patch.object(self.module, 'check_live_header', change)
+
+    def test_store_copy_r1_live_grows(self):
+        entry = self.store_copy()
+
+        def grow():
+            with self.live.open('ab') as handle:
+                handle.write(b'x' * 4096)
+
+        result = self.apply_with([entry], patches=[self.store_header_hook(grow)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_live_shrinks(self):
+        entry = self.store_copy()
+
+        def shrink():
+            with self.live.open('r+b') as handle:
+                handle.truncate(4096)
+
+        with self.store_header_hook(shrink):
+            self.assert_refused(entry, 'live_store is smaller than 90%')
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_r1_live_swapped(self):
+        entry = self.store_copy()
+        replacement = self.home / 'replacement.db'
+        shutil.copyfile(self.live, replacement)
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: replacement.replace(self.live))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('live_store changed during the busy check', result.stderr)
+        self.assertTrue(self.db.exists())
+
     def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
         target = self.home / relative
         target.mkdir(parents=True, exist_ok=True)
