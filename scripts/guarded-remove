@@ -1381,9 +1381,27 @@ class Bound:
     def __init__(self, target, parent_fd, root_fd, info):
         self.target, self.name = target, target.name
         self.parent_fd, self.root_fd, self.info = parent_fd, root_fd, info
+        self.removed_any = False
 
     def root_id(self):
         return [self.info.st_dev, self.info.st_ino]
+
+    def remove_name(self, operation, name, fd):
+        try:
+            operation(name, dir_fd=fd)
+            self.removed_any = True
+        except FileNotFoundError:
+            raise  # The name was already gone.
+        except (OSError, KeyboardInterrupt, SystemExit):
+            # An interruption can land after the syscall but before it returns to Python.
+            if not self.removed_any:
+                try:
+                    os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    self.removed_any = True
+                except OSError:
+                    pass  # No evidence for a retry. Report the original failure.
+            raise
 
     def close(self):
         for fd in (self.root_fd, self.parent_fd):
@@ -5940,7 +5958,7 @@ def require_checked(ids, rel, info, fd=None, name=None, unlinked=None, digest_fi
         raise drift(rel)
 
 
-def remove_contents(fd, prefix, ids, unlinked=None, digest_file=store_digest):
+def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
     """Empty the open directory fd, accepting only entries in ids (the checked tree).
 
     Each entry is stat'ed through fd and must be the checked entry at that relative path, or the
@@ -5954,7 +5972,7 @@ def remove_contents(fd, prefix, ids, unlinked=None, digest_file=store_digest):
         rel = prefix + name
         require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False), fd, name, unlinked, digest_file)
         if ids[rel][2] != stat.S_IFDIR:
-            os.unlink(name, dir_fd=fd)
+            remove_name(os.unlink, name, fd)
             if unlinked and ids[rel][:2] in unlinked:
                 unlinked[ids[rel][:2]] += 1
             continue
@@ -5964,11 +5982,11 @@ def remove_contents(fd, prefix, ids, unlinked=None, digest_file=store_digest):
             raise drift(rel) from None
         try:
             require_checked(ids, rel, os.fstat(child))
-            remove_contents(child, rel + '/', ids, unlinked, digest_file)
+            remove_contents(child, rel + '/', ids, unlinked, digest_file, remove_name)
             now = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not os.path.samestat(now, os.fstat(child)):
                 raise drift(rel)
-            os.rmdir(name, dir_fd=fd)
+            remove_name(os.rmdir, name, fd)
         finally:
             os.close(child)
 
@@ -5996,12 +6014,12 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
             raise Refused(f'{rel} shares its inode with another name in the store and the content proof did not '
                           'hash it; nothing removed')
     confirm_root(bound)
-    remove_contents(bound.root_fd, '', ids, unlinked, digest_file)
+    remove_contents(bound.root_fd, '', ids, unlinked, digest_file, bound.remove_name)
     now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
                       'the directory now at the path was not touched')
-    os.rmdir(bound.name, dir_fd=bound.parent_fd)
+    bound.remove_name(os.rmdir, bound.name, bound.parent_fd)
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
@@ -6026,7 +6044,11 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                 raise Refused(f'{type(error).__name__} during final checks, nothing removed') from error
             try:
                 remove_bound(bound, ids)
-            except (Exception, KeyboardInterrupt) as error:
+            except (Exception, KeyboardInterrupt, SystemExit) as error:
+                if not bound.removed_any:
+                    raise Refused(f'{type(error).__name__}: {error}, nothing removed') from error
+                if isinstance(error, SystemExit):
+                    raise
                 failure = StoreRemovalFailed if entry['kind'] == 'store-work-copy' else Refused
                 raise failure(f'removal stopped in place at {bound.target}. Any remaining files stay there. '
                               f'{type(error).__name__}: {error}') from error

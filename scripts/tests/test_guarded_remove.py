@@ -2032,6 +2032,27 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertTrue(self.db.exists())
         self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
 
+    def test_receipt_store_refusal_before_unlink(self):
+        entry = self.store_copy()
+        for step in ('confirm_root', 'require_checked', 'unlink'):
+            with self.subTest(step=step):
+                real = self.module.remove_bound
+
+                def refuse(*args):
+                    owner = os if step == 'unlink' else self.module
+                    error = PermissionError if step == 'unlink' else self.module.Refused
+                    with mock.patch.object(owner, step, side_effect=error('fixture refusal')):
+                        return real(*args)
+
+                result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'remove_bound', refuse)])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(self.db.exists())
+                end = self.receipts()[-1]
+                self.assertEqual(end['verdict'], 'FAILED')
+                self.assertFalse(end['during_removal'])
+                self.assertIn('nothing removed', end['why'])
+                self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
     def test_store_copy_final_checks(self):
         entry = self.store_copy()
         for action, why in (
