@@ -13,12 +13,11 @@ _stalker_decode_transcription() {
         python3 -c '
 import json, sys
 data = json.load(sys.stdin)
-for key in ("text", "transcription", "result"):
-    if isinstance(data.get(key), str):
-        print(data[key])
-        break
-else:
+fields = [data.get(key) for key in ("text", "transcription", "result")]
+strings = [field for field in fields if isinstance(field, str)]
+if not strings:
     sys.exit("missing transcription text")
+print(next((field for field in strings if field), ""))
 ' <<< "$1"
     else
         printf '%s\n' "$1"
