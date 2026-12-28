@@ -4810,7 +4810,11 @@ def check_live_header(path, expected):
         os.close(parent)
 
 
-def store_copy_listing(bound, live, backup):
+class StoreRemovalFailed(Refused):
+    """Removal began, so some of the checked files may already be gone."""
+
+
+def store_copy_listing(bound, live, backup, *, retry):
     """Metadata only. Keep the same stat keys for the preview, the last walk and each unlink."""
     keys, ids = {'.': unlink_key(bound.info)}, {}
     blocks = bound.info.st_blocks * 512
@@ -4850,17 +4854,18 @@ def store_copy_listing(bound, live, backup):
         blocks += info.st_blocks * 512
         keys[rel] = unlink_key(info)
         ids[rel] = (*entry_id(info), (keys[rel], None))
-    if largest is None:
-        raise Refused('store-work-copy: no regular *.db file to compare')
-    if live.st_size * 10 < largest[0] * 9:
-        raise Refused(f'live_store is smaller than 90% of {largest[1]}')
-    if backup.st_mtime_ns <= newest[0]:
+    if not retry:
+        if largest is None:
+            raise Refused('store-work-copy: no regular *.db file to compare')
+        if live.st_size * 10 < largest[0] * 9:
+            raise Refused(f'live_store is smaller than 90% of {largest[1]}')
+    if newest is not None and backup.st_mtime_ns <= newest[0]:
         raise Refused(f'backup must be newer than {newest[1]}')
     return keys, ids, blocks, count, logical
 
 
 @contextmanager
-def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=None):
+def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=None, retry=False):
     target = validate_entry(entry, home)
     with check_path(target, home, store_copy=True) as initial:
         if plan is None:
@@ -4880,7 +4885,7 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         files = store_copy_files(entry, bound, entries)
         if unlink_key(files['backup']) != unlink_key(backup):
             raise Refused(f'backup changed during the busy check: {entry["backup"]}')
-        keys, ids, blocks, count, logical = store_copy_listing(bound, files['live_store'], files['backup'])
+        keys, ids, blocks, count, logical = store_copy_listing(bound, files['live_store'], files['backup'], retry=retry)
         digest = sha256_bytes(canonical_json(keys))
         if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
             raise Refused('store-work-copy: listing changed since preview')
@@ -5645,7 +5650,7 @@ def require_bound_as_checked(bound, idents, index):
         raise Refused('path changed after the manifest conflict check')
 
 
-def evaluate(entries, home, releases, drive_host=None, *, progress=False, applying=False):
+def evaluate(entries, home, releases, drive_host=None, *, progress=False, applying=False, store_starts=None):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets, drive = [], {}, DriveLookups(drive_host)
     archive_cache, files = {}, []
@@ -5674,11 +5679,17 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
         entry, target = entries[index], Path(targets[index])
         try:
             if entry['kind'] == 'store-work-copy':
-                with proven_store_copy(entry, home, entries, idents=idents, index=index) as (
+                start = (store_starts or {}).get(entry['path'])
+                info = idents[index]
+                if start and info and start.get('root') == [info.st_dev, info.st_ino]:
+                    result['retry_of'] = start['preview']
+                with proven_store_copy(entry, home, entries, idents=idents, index=index, retry='retry_of' in result) as (
                         bound, size, digest, _, ruling, count, logical):
                     result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"{count_of(count, 'file', 'files')}, "
                                   f'{logical} bytes by name, {size} bytes allocated')
+                    if 'retry_of' in result:
+                        result['why'] += '; continues an unfinished removal'
                 continue
             if entry['kind'] == 'released-clone':
                 receipt = result['clone'] = {}
@@ -5981,14 +5992,15 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     Return a note and final byte count when the last check can keep part of the planned removal."""
     if entry['kind'] in ('released-clone', 'store-work-copy'):
         if entry['kind'] == 'store-work-copy':
-            proof = proven_store_copy(entry, home, entries, plan=plan)
+            proof = proven_store_copy(entry, home, entries, plan=plan, retry=bool(plan.get('retry_of')))
         else:
             proof = proven_clone(entry, home, {}, plan=plan)
         with proof as (bound, _, _, ids, *_):
             try:
                 remove_bound(bound, ids)
             except (Exception, KeyboardInterrupt) as error:
-                raise Refused(f'removal stopped in place at {bound.target}. Any remaining files stay there. '
+                failure = StoreRemovalFailed if entry['kind'] == 'store-work-copy' else Refused
+                raise failure(f'removal stopped in place at {bound.target}. Any remaining files stay there. '
                               f'{type(error).__name__}: {error}') from error
         return
     if entry['kind'] == 'drive-verified-raw':
@@ -6874,7 +6886,7 @@ class Receipts:
         return handle
 
     @staticmethod
-    def unfinished_clones(handle, paths):
+    def unfinished_removals(handle, paths, kind):
         pending = {}
         host = socket.gethostname()
         handle.seek(0)
@@ -6884,16 +6896,31 @@ class Receipts:
             except (ValueError, RecursionError):
                 continue  # a power cut can leave a partial last row
             if (not isinstance(item, dict) or item.get('host') != host or item.get('mode') != 'apply'
-                    or item.get('kind') != 'released-clone'):
+                    or item.get('kind') != kind):
                 continue
             path, preview = item.get('path'), item.get('preview')
             if not isinstance(path, str) or path not in paths or not isinstance(preview, str):
                 continue
             if item.get('verdict') == 'STARTED' and re.fullmatch('[0-9a-f]{32}', preview):
-                pending[path] = preview
-            elif item.get('verdict') in ('REMOVED', 'FAILED') and pending.get(path) == preview:
+                pending[path] = item
+            elif item.get('verdict') in ('REMOVED', 'FAILED') and path in pending:
+                if kind == 'store-work-copy':
+                    # A failed final check cannot create a retry, or erase a previous partial removal.
+                    if item['verdict'] == 'FAILED' and pending[path]['preview'] == preview and (
+                            item.get('during_removal') is True or pending[path].get('retry_of')):
+                        continue
+                elif pending[path]['preview'] != preview:
+                    continue
                 del pending[path]
         return pending
+
+    def store_starts(self, entries):
+        paths = {e['path'] for e in entries if isinstance(e, dict) and e.get('kind') == 'store-work-copy'
+                 and isinstance(e.get('path'), str)}
+        if not paths or not (self.root / 'receipts.jsonl').exists():
+            return {}
+        with self.open(read=True) as log:
+            return self.unfinished_removals(log, paths, 'store-work-copy')
 
     @staticmethod
     def write(handle, row):
@@ -6918,6 +6945,10 @@ def row(mode, entry, result, preview_id):
         ruling.update(drive_host=result['drive_host'])
     if result.get('kind') == 'moved-aside-app':
         ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
+    if result.get('kind') == 'store-work-copy':
+        ruling.update(root=result.get('root'), retry_of=result.get('retry_of'))
+        if result['verdict'] == 'FAILED':
+            ruling['during_removal'] = result.get('during_removal', False)
     if result.get('kind') == 'released-clone':
         ruling.update(result.get('clone', {}))
         ruling['authority_checked'] = result.get('authority_checked', 'unverified')
@@ -6966,7 +6997,9 @@ def print_results(results):
 
 
 def preview(raw, entries, home, state, drive_host=None):
-    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True)
+    receipts = Receipts(state)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True,
+                       store_starts=receipts.store_starts(entries))
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
               'drive_host': drive_host,
@@ -6976,18 +7009,19 @@ def preview(raw, entries, home, state, drive_host=None):
                            'authority_sha256': r.get('authority_sha256'),
                            'proof_sha256': r.get('proof_sha256'),
                            **r.get('clone', {}),
+                           **({'retry_of': r['retry_of']} if 'retry_of' in r else {}),
                            **({'route': r.get('route')} if r['kind'] == 'moved-aside-app' else {}),
                            **({'ruling_sha256': r.get('ruling_sha256')} if r['kind'] in RULING_KINDS else {})}
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
-    receipts = Receipts(state)
     clones = {r['path'] for r in results if r['kind'] == 'released-clone' and isinstance(r['path'], str)}
     with receipts.open(read=bool(clones)) as log:
         if clones:
-            pending = receipts.unfinished_clones(log, clones)
+            pending = receipts.unfinished_removals(log, clones, 'released-clone')
             for result in results:
                 if result['kind'] == 'released-clone' and isinstance(result['path'], str) and result['path'] in pending:
-                    result['why'] += f"; unfinished removal from preview {pending[result['path']]}, inspect the clone"
+                    prior = pending[result['path']]['preview']
+                    result['why'] += f"; unfinished removal from preview {prior}, inspect the clone"
         previews = state / 'previews'
         previews.mkdir(mode=0o700, exist_ok=True)
         if previews.is_symlink():
@@ -7038,17 +7072,27 @@ def load_preview(state, preview_id, raw, count, drive_host=None):
 
 def apply(raw, entries, home, state, preview_id, drive_host=None):
     planned = load_preview(state, preview_id, raw, len(entries), drive_host)
-    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, applying=True)
+    receipts = Receipts(state)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, applying=True,
+                       store_starts=receipts.store_starts(entries))
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')
+                                                    or r.get('retry_of') != p.get('retry_of')
                                                     or r.get('authority_sha256') != p.get('authority_sha256')
                                                     or r.get('proof_sha256') != p.get('proof_sha256')
                                                     or r.get('route') != p.get('route')
                                                     or r.get('ruling_sha256') != p.get('ruling_sha256'))]
-    receipts = Receipts(state)
     status = 0
-    with receipts.open() as log:
+    retries = {r['path']: r for r in results if r.get('retry_of') and r['verdict'] == 'ELIGIBLE'}
+    with receipts.open(read=bool(retries)) as log:
+        if retries:
+            # Recheck under the same lock as STARTED, before this run can create any new start.
+            pending = receipts.unfinished_removals(log, retries, 'store-work-copy')
+            for path, result in retries.items():
+                start = pending.get(path, {})
+                if start.get('preview') != result['retry_of'] or start.get('root') != result['root']:
+                    raise Refused(f'unfinished removal changed since preview: {path}')
         if drift:
             ruled_reasons = []
             for entry, result, plan in zip(entries, results, planned):
@@ -7091,6 +7135,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
+                if result['kind'] == 'store-work-copy':
+                    result['during_removal'] = isinstance(error, StoreRemovalFailed)
                 Receipts.write(log, row('apply', entry, result, preview_id))
                 print(f'FAILED\t{result["path"]}\t{result["why"]}', file=sys.stderr)
                 print('stopped at the first failure; later entries were not touched', file=sys.stderr)

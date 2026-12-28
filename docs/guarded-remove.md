@@ -1080,7 +1080,7 @@ outside all removal targets.
   [ruled-folder](#ruled-folder). The preview binds the ruling's SHA-256.
 - Set `live_store` to the original database. It may be open. The remover reads only its
   first 16 bytes to check the SQLite signature. Its size must be at least 90% of the
-  largest regular `*.db` file anywhere in the copy. There must be such a file.
+  largest regular `*.db` file anywhere in the copy. A first removal requires such a file.
 - Set `backup` to a finished backup. It must be nonempty, closed, and have a modification
   time strictly later than every file and symlink in the copy, including sidecars.
   These checks cannot establish whether a backup will restore successfully.
@@ -1100,8 +1100,15 @@ the space actually recovered.
 The preview ID binds the relative names, sizes, modification and change times and
 file identities. Apply repeats the checks and writes a synced `STARTED` receipt before
 the final checks and removal in place. It records `REMOVED` or `FAILED` afterwards.
-If a run stops with only `STARTED`, inspect the original directory for remaining files
-and preview again before retrying.
+If the run stops, inspect the remaining files and preview again. The `STARTED` row
+records the directory's device and inode. Only that same directory at the same path
+on the same host can continue an unfinished removal. A stop during deletion can
+leave just `STARTED` or a `FAILED` row marked `during_removal`. A failed check before
+deletion cannot start a retry. A `REMOVED` row closes it.
+
+On a retry the last database may already be gone. The remover skips the requirement
+for a regular `*.db` and the 90% comparison. It still checks the live header, the
+backup against every remaining file, the new preview's listing and all other conditions.
 
 ## `hub-model`: a downloaded Hugging Face model
 

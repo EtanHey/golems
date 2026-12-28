@@ -2085,6 +2085,99 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertTrue(self.copy.is_dir())
         self.assertFalse(self.db.exists())
 
+    def interrupt_store_copy(self, entry, *, failure=False):
+        unlink = os.unlink
+
+        def after_database(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == self.db.name and 'dir_fd' in kwargs:
+                if failure:
+                    raise OSError('fixture stopped during removal')
+                raise SystemExit(99)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', after_database)])
+        self.assertEqual(result.returncode, 1 if failure else 99, result.stdout + result.stderr)
+        self.assertFalse(self.db.exists())
+        self.assertTrue(self.copy.is_dir())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED' if failure else 'STARTED')
+        return self.receipts()[-1]['preview']
+
+    def test_store_copy_r1_retry_interrupted(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'REMOVED')
+        self.assertTrue(self.live.exists() and self.saved.exists())
+
+    def test_store_copy_r1_retry_failed(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry, failure=True)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_retry_remaining_database(self):
+        entry = self.store_copy()
+        remaining = self.copy / 'remaining.db'
+        shutil.copyfile(self.db, remaining)
+        os.utime(remaining, (100, 100))
+        self.interrupt_store_copy(entry)
+        with self.live.open('r+b') as handle:
+            handle.truncate(4096)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_retry_requires_start(self):
+        entry = self.store_copy()
+        held = self.db.rename(self.home / 'held')
+        self.assert_refused(entry, 'no regular *.db file to compare')
+        held.rename(self.db)
+        self.interrupt_store_copy(entry)
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+
+    def test_store_copy_r1_retry_same_directory(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        original = self.copy.rename(self.home / 'original')
+        self.copy.mkdir(mode=0o700)
+        self.assert_refused(entry, 'no regular *.db file to compare')
+        self.copy.rename(self.home / 'replacement')
+        original.rename(self.copy)
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+
+    def test_store_copy_r1_retry_checks_backup(self):
+        entry = self.store_copy()
+        log = self.copy / 'remaining.log'
+        log.touch()
+        os.utime(log, (100, 100))
+        self.interrupt_store_copy(entry)
+        os.utime(self.saved, (99, 99))
+        self.assert_refused(entry, 'backup must be newer than remaining.log')
+        self.assertTrue(log.exists())
+
+    def test_store_copy_r1_retry_closed(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        start = self.receipts()[-1]
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+        with self.receipts_path().open('a') as handle:
+            self.module.Receipts.write(handle, dict(start, verdict='REMOVED'))
+        self.assert_refused(entry, 'no regular *.db file to compare')
+
+    def test_store_copy_r1_retry_after_failed_check(self):
+        entry = self.store_copy()
+        held = self.home / 'held'
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: self.db.rename(held))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+        self.assert_refused(entry, 'no regular *.db file to compare')
+        held.rename(self.db)
+        self.interrupt_store_copy(entry)
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+
     def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
         target = self.home / relative
         target.mkdir(parents=True, exist_ok=True)
