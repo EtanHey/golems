@@ -901,7 +901,7 @@ os.read(control, 1)
                     incomplete_memory |= failure is not None
                     peak = max(peak or 0, total)
                 if total > limit_gb * 1024**3:
-                    if failure is not None: readings.failed(failure)  # The partial reading's failure is recorded too.
+                    if failure is not None: readings.failed(failure, over_limit=True)
                     result = watchdog.log_limit(lane, total, memory, child.pid, log_file)
                     reason = "memory-limit"
                     break
