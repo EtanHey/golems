@@ -3692,6 +3692,33 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertEqual(self.tracked.read_text(), 'first\n')
         self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
 
+    def test_receipt_clone_check_interrupt(self):
+        entry = self.released_clone()
+        for stop in (KeyboardInterrupt(), SystemExit(99)):
+            with self.subTest(stop=type(stop).__name__):
+                with contextlib.suppress(KeyboardInterrupt):
+                    self.apply_with([entry], patches=[mock.patch.object(
+                        self.module, 'check_clone_borrowers', side_effect=stop)])
+                start, end = self.receipts()[-2:]
+                self.assertEqual([start['verdict'], end['verdict']], ['STARTED', 'FAILED'])
+                self.assertEqual(end['preview'], start['preview'])
+                self.assertIn('nothing removed', end['why'])
+                self.assertEqual(self.tracked.read_text(), 'first\n')
+                self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_receipt_store_check_interrupt(self):
+        entry = self.store_copy()
+
+        def stop():
+            raise SystemExit(99)
+
+        self.apply_with([entry], patches=[self.unused_hook(2, stop)])
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+        self.assertFalse(self.receipts()[-1]['during_removal'])
+        self.assertIn('nothing removed', self.receipts()[-1]['why'])
+        self.assertTrue(self.db.exists())
+        self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
     def test_clone_released(self):
         entry = dict(self.released_clone(), release_tags=['ready'])
         self.repo_git('branch', 'topic/ready')

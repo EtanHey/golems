@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 import base64
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import csv
 import ctypes
 from datetime import datetime
@@ -6019,7 +6019,11 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             proof = proven_store_copy(entry, home, entries, plan=plan, retry=bool(plan.get('retry_of')))
         else:
             proof = proven_clone(entry, home, {}, plan=plan)
-        with proof as (bound, _, _, ids, *_):
+        with ExitStack() as checks:
+            try:
+                bound, _, _, ids, *_ = checks.enter_context(proof)
+            except (KeyboardInterrupt, SystemExit) as error:
+                raise Refused(f'{type(error).__name__} during final checks, nothing removed') from error
             try:
                 remove_bound(bound, ids)
             except (Exception, KeyboardInterrupt) as error:
