@@ -17,6 +17,17 @@ setDefaultTimeout(15_000);
 
 // --- CLI Routing Tests ---
 
+test("skill directory values never become uninstall targets", async () => {
+  const { parseArgs } = await import("../index");
+  for (const flag of ["--skills-dir", "--commands-dir"]) {
+    const prefix = ["bun", "cli", "skills", "uninstall"];
+    for (const args of [[flag, "local", "sample"], ["sample", flag, "local"]]) {
+      expect(parseArgs([...prefix, ...args])).toMatchObject({ commandsDir: "local", skill: "sample" });
+    }
+    expect(parseArgs([...prefix, flag, "local"]).skill).toBeUndefined();
+  }
+});
+
 describe("golems-cli update — routing", () => {
   test("'update' is listed in help text", async () => {
     const { stdout } = await run("--help");

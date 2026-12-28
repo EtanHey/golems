@@ -228,12 +228,17 @@ def close_lane(args):
         receipt, manifest = destination / "receipt.json", destination / "manifest.json"
         state = None
         retire_code = None
+        removed = False
         try:
             if destination.exists() or destination.is_symlink():
                 state = read_close_state(destination, record)
                 if (state.get("close_token") not in (None, token)
                         and state["stage"] != "retained"):
                     raise ValueError("close-state token differs from closing lease")
+                if (state["stage"] == "retained" and state.get("close_token") != token
+                        and receipt.exists() and lease.read_json(receipt).get("disposition") == "RETAINED"):
+                    # Preserve the refusal without replaying it as this attempt's result.
+                    receipt.rename(destination / f"retained-{uuid.uuid4().hex}.json")
                 state["close_token"] = token
             if not receipt.exists():
                 lease.require_open(record)
@@ -274,6 +279,7 @@ def close_lane(args):
                 if retire_code not in (None, 0):
                     raise ValueError("retire reported REMOVED with a nonzero exit; recovery required")
                 verify_removed(record, repo, path, evidence)
+                removed = True
                 verify_close_archive(record, path, destination, state, source_present=False)
             summary.update(disposition=evidence["disposition"], reason=evidence["reason"],
                            generation_check=evidence.get("generation_check", generation.LEGACY),
@@ -281,6 +287,11 @@ def close_lane(args):
             state.update(stage="retired", summary=summary)
             write_close_state(destination, state)
         except (OSError, ValueError) as error:
+            if removed:
+                # Leave the token in closing so recovery can replay the verified receipt.
+                summary.update(disposition="REMOVED", receipt=str(receipt),
+                               reason=f"removed, close recovery required: {error}")
+                return summary, 1
             summary.update(disposition="RETAINED", reason=str(error))
             if isinstance(error, generation.Mismatch):
                 summary["generation_check"] = "mismatch"
