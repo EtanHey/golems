@@ -109,6 +109,15 @@ describe("Email Scorer - Score Thresholds", () => {
   });
 });
 
+function expectScoringPrompt(email: EmailInput) {
+  expect(mockOllamaJSON).toHaveBeenCalledTimes(1);
+  for (const value of [email.subject, email.from, email.snippet, email.receivedAt]) {
+    expect(mockOllamaJSON).toHaveBeenCalledWith(
+      expect.stringContaining(value), expect.anything(), "email-golem",
+    );
+  }
+}
+
 describe("Email Scorer - Interview Detection (Score 10)", () => {
   beforeEach(() => {
     mockOllamaJSON.mockReset();
@@ -131,6 +140,7 @@ describe("Email Scorer - Interview Detection (Score 10)", () => {
       receivedAt: fixture.receivedAt,
     });
 
+    expectScoringPrompt(fixture);
     expect(result.score).toBe(fixture.expectedScore);
     expect(result.category).toBe(fixture.expectedCategory);
   });
@@ -152,6 +162,7 @@ describe("Email Scorer - Interview Detection (Score 10)", () => {
       receivedAt: fixture.receivedAt,
     });
 
+    expectScoringPrompt(fixture);
     expect(result.score).toBe(fixture.expectedScore);
     expect(result.category).toBe(fixture.expectedCategory);
   });
@@ -179,6 +190,7 @@ describe("Email Scorer - Job Updates (Score 7-9)", () => {
       receivedAt: fixture.receivedAt,
     });
 
+    expectScoringPrompt(fixture);
     expect(result.score).toBe(fixture.expectedScore);
     expect(result.category).toBe(fixture.expectedCategory);
   });
