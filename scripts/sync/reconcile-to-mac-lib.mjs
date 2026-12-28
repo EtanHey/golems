@@ -144,6 +144,8 @@ export function buildStandaloneSkillVerifyCommand({ installRoot, linkRoot, skill
     `test "$(cat "$dest/.golems-source-commit")" = "${sourceCommit}"`,
     'test -L "$link"',
     'test "$(readlink "$link")" = "$dest"',
+    'cd "$dest"',
+    'find . ! -type d ! -path "./.golems-source-commit" -print0 | while IFS= read -r -d "" file; do test -f "$file" && test ! -L "$file" || exit 1; hash=$(git hash-object --no-filters -- "$file"); printf "%s\\t%s\\0" "${file#./}" "$hash"; done',
   ].join("; ");
 }
 
