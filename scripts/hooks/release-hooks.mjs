@@ -188,6 +188,7 @@ export function runReleaseHooks(o, helpers) {
       // step runs the candidate link phase after disarming rollback.
       const lock = path.join(ctx.home, '.golems/.install-lock');
       if (!process.env.GOLEMS_FIRECRAWL_EXIT && existsSync(lock)) {
+        // The link phase consumes only these empty files before reconciling skills.
         try { writeFileSync(path.join(lock, uncertain ? 'firecrawl-unconfirmed' : 'firecrawl-down'), '', { flag: 'wx' }); }
         catch (error) { if (error.code !== 'EEXIST') throw error; }
         return 0;

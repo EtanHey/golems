@@ -302,14 +302,19 @@ function buildHookEntries(sourceRoot, hooksDir, runCommand, reportErrors) {
       path: sourcePath,
       repoRoot: sourceRoot,
       commit: commit.stdout.trim(),
-      sha256: sha256File(sourcePath),
+      sha256: null,
     };
+    const errors = [];
+    try {
+      trackedSource.sha256 = sha256File(sourcePath);
+    } catch (error) {
+      errors.push(inspectionError("tracked-hook", sourcePath, error));
+    }
     const deployedPath = join(hooksDir, basename(sourcePath));
     if (!existsSync(deployedPath) && !isDanglingSymlink(deployedPath)) {
-      entries.push(buildHookEntry({ name: basename(sourcePath), trackedSource }));
+      entries.push(buildHookEntry({ name: basename(sourcePath), trackedSource, inspectionErrors: errors }));
       continue;
     }
-    const errors = [];
     try {
       const stat = lstatSync(deployedPath);
       const linkMode = stat.isSymbolicLink() ? "symlink" : "copy";

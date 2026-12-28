@@ -206,6 +206,15 @@ def test_empty_quoted_argument_still_blocks(tmp_path, _run):
             assert json.loads(result.stdout)["decision"] == "block", (command, result.stdout)
 
 
+def test_numeric_branch_before_redirection(tmp_path, _run):
+    main = _repo(tmp_path, "main")
+    for tail, named in (("123 >out", True), ("2\t>>out", True), ("2>out", False), ("123>>out", False)):
+        result = _run(main, "Bash", {"command": f"git push origin {tail}"})
+        assert result.returncode == 2
+        reason = json.loads(result.stdout)["reason"]
+        assert reason.startswith(NAME_THE_BRANCH) == (not named), (tail, reason)
+
+
 def test_push_with_no_branch_named_says_name_the_branch(tmp_path, _run):
     # W67, 20 Dec: a bare push from a detached HEAD was refused with a message
     # about main/master and AUTONOMOUS=1. Keep the refusal; say what to type.

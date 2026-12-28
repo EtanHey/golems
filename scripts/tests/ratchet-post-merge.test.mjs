@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { test, expect } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -48,7 +49,7 @@ else process.exit(9);
     for (const name of ['git', 'gh', 'bash', 'python3']) writeFileSync(join(dir, 'bin', name), fake, { mode: 0o755 });
     writeFileSync(join(dir, 'scripts/ratchet/live-freshness.mjs'), `export { batchDeclaration } from ${JSON.stringify(new URL('../ratchet/live-freshness.mjs', import.meta.url).href)}; if(process.argv[1].endsWith('/live-freshness.mjs')) console.log('freshness PASS');`);
     const run = (extra = {}, args = []) => spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
-      { encoding: 'utf8', env: { ...process.env, PATH: join(dir, 'bin') + ':' + process.env.PATH,
+      { encoding: 'utf8', env: { PATH: join(dir, 'bin') + ':' + nodePath,
         HOME: home, EXPECT_PATH: home + '/.t3/worktrees/golems/valid', ...extra } });
     // Never auto-pick (#1007; FV3 TLA+ LiveReceiptIsolated): no --lease-pr fails closed with the fix in the message.
     const unpinned = run();
@@ -142,7 +143,7 @@ else process.exit(9);
   const run = (env = {}, args = ['--lease-pr', '7']) => {
     writeFileSync(log, ''); rmSync(log + '.posted', { force: true }); rmSync(log + '.looked', { force: true });
     const r = spawnSync('node', [join(dir, 'scripts/ratchet/post-merge-live.mjs'), '--merged-pr', '42', ...args],
-      { encoding: 'utf8', env: { ...process.env, HOME: home, PATH: join(dir, 'bin') + ':' + process.env.PATH, CALL_LOG: log, ...env } });
+      { encoding: 'utf8', env: { HOME: home, PATH: join(dir, 'bin') + ':' + nodePath, CALL_LOG: log, ...env } });
     return { ...r, calls: readFileSync(log, 'utf8') };
   };
   return { dir, run };

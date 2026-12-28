@@ -740,6 +740,12 @@ def test_scripts_take_no_slot_without_a_line(line, lane, script, args, code):
         assert status == code and line.took() == [] and "SUITE START" not in out, out
 
 
+def test_line_identifies_unnamed_suite(line):
+    for flags, label in [([], "unnamed-suite"), (["--lane", "build"], "build")]:
+        status, out = line.run([*HEAVY, "--in-line", *flags, "--", *HEAVY, "--lane-slots", "--line"])
+        assert status == 0 and f"Slot 1 {label}," in out, out
+
+
 def test_a_job_in_the_line_goes_on_past_its_limits(line):
     # The job itself waits until both limits are passed and reported, then still does its last step.
     job = "until grep -q 'runs longer' job.log && grep -q 'more than' job.log; do sleep .05; done; sleep 3; touch last; exit 7"

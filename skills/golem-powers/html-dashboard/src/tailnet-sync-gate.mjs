@@ -65,17 +65,26 @@ const PUBLISH_TOOL_RE = /(publish_dashboard|publish_html|publish_modules)/i;
 // ── HTTP-200 evidence ───────────────────────────────────────────────────────
 // The tailnet host is deployment-specific and must come from gitignored env.
 // A missing value fails closed: no probe can satisfy the gate accidentally.
-function configuredTailnetHostRegex() {
+function pageProbe(command, page) {
   const host = process.env.TAILNET_HUB_HOST?.trim();
-  if (!host) return null;
-  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|https?://)${escaped}([/:]|$)`, "i");
+  if (!host || !/^\s*(?:curl|wget|httpie|http)\s/.test(command) || /[;&|\n]/.test(command)) return false;
+  const urls = command.match(/https?:\/\/[^\s'"]+/gi) ?? [];
+  if (urls.length !== 1) return false;
+  try {
+    const url = new URL(urls[0].replace(/\$\{TAILNET_HUB_HOST\}|\$TAILNET_HUB_HOST\b/, () => host));
+    return url.host.toLowerCase() === host.toLowerCase() && url.pathname.endsWith("/" + page);
+  } catch {
+    return false;
+  }
 }
-const TAILNET_HOST_ENV_RE = /\$TAILNET_HUB_HOST\b|\$\{TAILNET_HUB_HOST\}/;
-const HTTP_PROBE_RE = /(http[_ ]?code|status[_ ]?code|\bcurl\b|\bwget\b|\bhttpie\b|http get|\bfetch\b)/i;
-// A 200 status as a standalone token in OUTPUT, or an inline "→ 200 / returns 200".
-const STATUS_200_RE = /(^|[\s:=>"'])200(\b|$)/m;
-const STATUS_200_INLINE_RE = /(\b200 ok\b|→\s*200\b|returns? 200\b|http.?code[\s\S]{0,40}\b200\b|status[\s\S]{0,20}\b200\b)/i;
+
+function successful(result) {
+  if (!result || result.is_error) return false;
+  const text = result.text.trim();
+  if (text === "200") return true;
+  const statuses = text.split(/\r?\n/).filter(line => /^HTTP\/\S+\s/i.test(line));
+  return statuses.length === 1 && /^HTTP\/\S+\s+200(?:\s|$)/i.test(statuses[0]);
+}
 
 // Normalize an MCP tool name to its base
 // (`mcp__agent-html-publisher__publish_dashboard` → `publish_dashboard`).
@@ -96,30 +105,20 @@ function pathFromWrite(input) {
 // Build the same-turn evidence from REAL execution only:
 //   cmd  = tool NAMES + Bash COMMAND strings + Write target paths (executed
 //          probes/mirrors)
-//   out  = tool_result OUTPUTS (what probes returned)
 //   writePaths = file_path of every Write tool this turn (mirror-target detection)
-//   httpCmds = HTTP-probe COMMAND strings (so a 200 in the OUTPUT can only clear
-//              the gate if the curl actually targeted the tailnet host)
 // Assistant narrative is EXCLUDED, so prose cannot fake a mirror or a 200.
 function buildEvidence(turn) {
   const cmd = [];
-  const out = [];
   const toolNames = [];
   const writePaths = [];
-  const httpCmds = [];
-  let hasBash = false;
   for (const ev of turn) {
-    if (ev.role === "tool" && ev.text) out.push(ev.text);
     for (const t of ev.tools ?? []) {
       const name = t.name ?? "";
       const base = baseName(name);
       toolNames.push(base);
       cmd.push(name);
       if (base === "Bash" && typeof t.input?.command === "string") {
-        const c = t.input.command;
-        cmd.push(c);
-        hasBash = true;
-        if (HTTP_PROBE_RE.test(c)) httpCmds.push(c);
+        cmd.push(t.input.command);
       }
       if (base === "Write" || base === "MultiEdit" || base === "Edit") {
         const p = pathFromWrite(t.input);
@@ -130,17 +129,7 @@ function buildEvidence(turn) {
       }
     }
   }
-  const cmdBlob = cmd.join("\n");
-  const outBlob = out.join("\n");
-  return {
-    cmd: cmdBlob,
-    out: outBlob,
-    all: `${cmdBlob}\n${outBlob}`,
-    hasBash,
-    toolNames,
-    writePaths,
-    httpCmds: httpCmds.join("\n"),
-  };
+  return { cmd: cmd.join("\n"), toolNames, writePaths };
 }
 
 // Did the turn perform a real dashboard Write? (Write/Edit tool → .html under a
@@ -170,13 +159,40 @@ function mirrored(ev) {
 // COMMAND must (a) actually be a curl/wget/http call, (b) target the tailnet
 // host, and (c) its OUTPUT must show a 200 status. A 200 in some passive Read,
 // or a 200 with no host in the command, does NOT clear the gate.
-function checked200(ev) {
-  const hostRegex = configuredTailnetHostRegex();
-  const probeHitsHost =
-    Boolean(hostRegex && ev.httpCmds) &&
-    (hostRegex.test(ev.httpCmds) || TAILNET_HOST_ENV_RE.test(ev.httpCmds));
-  if (!probeHitsHost) return false;
-  return STATUS_200_RE.test(ev.out) || STATUS_200_INLINE_RE.test(ev.out);
+function checked200(turn, writePath) {
+  const page = writePath.split("/").pop();
+  const calls = turn.flatMap(e => e.tools);
+  let verified = false;
+  for (const [index, event] of turn.entries()) {
+    const tools = event.tools;
+    for (const tool of tools) {
+      if (baseName(tool.name) !== "Bash" || !pageProbe(tool.input.command, page)) continue;
+      // Raw transcripts carry IDs, even when parallel results arrive out of order.
+      const results = [];
+      for (let i = index + 1; i < turn.length; i++) {
+        const next = turn[i];
+        if (tool.id) {
+          if (next.role === "tool" && next.tool_use_id === tool.id) results.push(next);
+        } else {
+          if (next.role !== "tool") break;
+          results.push(next);
+        }
+      }
+      if (tool.id) {
+        verified = calls.filter(t => t.id === tool.id).length === 1 &&
+          results.length === 1 && successful(results[0]);
+      } else {
+        // Ordered fixtures omit Write acknowledgements. Only accept a complete
+        // sequence with one probe, at the end of the batch.
+        const outputs = tools.filter(t => baseName(t.name) !== "Write");
+        verified = outputs.at(-1) === tool && outputs.length === results.length &&
+          outputs.every(t => !t.id) && results.every(r => !r.tool_use_id) &&
+          outputs.filter(t => /https?:\/\//i.test(t.input.command ?? "")).length === 1 &&
+          successful(results.at(-1));
+      }
+    }
+  }
+  return verified;
 }
 
 // ── The detector ────────────────────────────────────────────────────────────
@@ -220,7 +236,7 @@ export function detectTailnetSync(transcript) {
         "dashboard Write + publish claim without a same-turn mirror to the canonical serve path (a Write/cp/rsync to dashboards-serve/dashboards/, a publish_dashboard tool, or a run of sync-tailnet-dashboards.mjs) — a local docs.local/*.html that never reaches the hub orphans the dashboard.",
     });
   }
-  if (!checked200(ev)) {
+  if (!checked200(turn, writePath)) {
     violations.push({
       code: "DASHBOARD_NOT_200",
       evidence:

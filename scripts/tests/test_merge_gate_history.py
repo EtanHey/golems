@@ -18,6 +18,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from node_home import node_path
+
 REPO = Path(__file__).resolve().parents[2]
 REVIEW_HEAD = REPO / 'scripts/ci/review-head.mjs'
 GIT = shutil.which('git')
@@ -67,7 +70,7 @@ class HistoryTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.home, self.bare, self.seat = self.root / 'home', self.root / 'golems', self.root / 'other-Mac'
-        self.env = {'HOME': str(self.home), 'PATH': f'{self.root / "bin"}:{os.environ["PATH"]}',
+        self.env = {'HOME': str(self.home), 'PATH': f'{self.root / "bin"}:{node_path()}',
                     'FAKE_GH_STATE': str(self.root / 'state.json')}
         (self.root / 'bin').mkdir()
         (self.home / '.golems').mkdir(parents=True)
@@ -119,6 +122,7 @@ class HistoryTests(unittest.TestCase):
                   for i, (workflow, name) in enumerate(SECURITY)]
         verdict = f'Review-verdict: APPROVE head={self.reviewed} reviewer=claude/model round=1'
         api = {
+            '/branches/master/protection': dict(required_status_checks=None),
             '/rules/branches/master': [dict(type='required_status_checks', parameters=dict(
                 strict_required_status_checks_policy=True, required_status_checks=[dict(context=SECURITY[0][1])]))],
             f'/commits/{self.head}/check-runs': {'check_runs': checks},
@@ -299,10 +303,21 @@ class HistoryTests(unittest.TestCase):
         """Takes the gate's real 40 s: a shorter limit of our own would answer first."""
         online = self.root / 'online'
         self.addCleanup(online.touch)
-        self.git_shim('fetch', f'while [ ! -e "{online}" ]; do sleep .2; done')
+        stalled = self.root / 'stalled'
+        self.git_shim('fetch', f'echo "$$ $PPID" > "{stalled}"\nwhile [ ! -e "{online}" ]; do sleep .2; done')
         reason = self.gate()
         self.assertIn('Blocked: merge-preflight did not finish within 40 s', reason)
         self.assertIn(f'run ~/.golems/current/scripts/merge-preflight EtanHey/golems 5 --head {self.head} and retry', reason)
+        # The fetch and review process must disappear before we unblock the
+        # fixture. Allow the system to reap children orphaned by the group kill.
+        end = time.monotonic() + 10
+        for pid in map(int, stalled.read_text().split()):
+            with self.assertRaises(ProcessLookupError, msg=f'{pid} survived the gate timeout'):
+                while True:
+                    os.kill(pid, 0)
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(.05)
         threading.Timer(1, online.touch).start()
         proc = self.preflight()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

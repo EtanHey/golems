@@ -20,6 +20,7 @@ case "$*" in
   "test $REST") side=rest ;;
   *) exit 98 ;;
 esac
+[[ -d "$HOME" && -d "$TMPDIR" ]] || exit 97
 echo "$*" >> "$side.calls"
 echo "$HOME|$TMPDIR" >> "$side.paths"
 if [[ ! -f "$side.started" ]]; then
@@ -38,9 +39,11 @@ def bun_step(tmp_path):
     data = json.loads((ROOT / manifest).read_text())
     assert data["ownHome"] is True and data["timeoutSeconds"] == 900
     data["units"] = sorted(data["units"], key=lambda u: -u["seconds"])[:2]
-    for path in (runner, manifest, HOOKS, REST):
+    helper = "scripts/tests/lib/node-home.mjs"
+    for path in (runner, helper, manifest, HOOKS, REST):
         (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(ROOT / runner, tmp_path / runner)
+    for path in (runner, helper):
+        shutil.copyfile(ROOT / path, tmp_path / path)
     for path in (HOOKS, REST):
         (tmp_path / path).touch()
     (tmp_path / manifest).write_text(json.dumps(data))
@@ -76,7 +79,8 @@ if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
         locations = set((tmp_path / f"{side}.paths").read_text().splitlines())
         pair, = locations
         paths.extend(pair.split("|"))
-    assert len(set(paths)) == 4 and all(Path(p).is_dir() and tmp_path in Path(p).parents for p in paths)
+    assert len(set(paths)) == 4 and all(tmp_path in Path(p).parents for p in paths)
+    assert not [p for p in paths if Path(p).exists()], "the runner clears its own folders"
     assert (tmp_path / "hooks.calls").read_text().splitlines() == ["test " + HOOKS]
     assert (tmp_path / "rest.calls").read_text().splitlines() == ["test " + REST]
 

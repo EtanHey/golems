@@ -263,12 +263,20 @@ async function main() {
 
   const inventory = [];
   const security = parse(readFileSync('.github/workflows/security.yml', 'utf8'));
-  const steps = [...workflow.jobs['script-tests'].steps, ...Object.values(security.jobs).flatMap(job => job.steps || [])];
+  const scriptSteps = workflow.jobs['script-tests']?.steps ?? [];
+  const steps = [...scriptSteps, ...Object.values(security.jobs).flatMap(job => job.steps || [])];
+  const bunLane = ['node', 'scripts/ci/run-lanes.mjs', 'scripts/ci/bun-suites.json'];
+  let foundBunLane = false;
   for (const step of steps) {
     const lines = (step.run || '').replace(/\\\n\s*/g, ' ').split('\n');
     for (const line of lines.flatMap(line => {
-      if (line.trim() !== 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json') return [line];
-      return JSON.parse(readFileSync('scripts/ci/bun-suites.json', 'utf8')).units.map(u => u.command.join(' '));
+      // Only simple literal words. A wrapper or extra arguments may change the selection.
+      const words = line.replace(/\s+#.*$/, '').trim().split(/\s+/)
+        .map(word => word.replace(/^(['"])(.*)\1$/, '$2'));
+      if (words.length !== bunLane.length || !bunLane.every((word, i) =>
+        word === words[i] || (i > 0 && './' + word === words[i]))) return [line];
+      if (scriptSteps.includes(step)) foundBunLane = true;
+      return JSON.parse(readFileSync(bunLane[2], 'utf8')).units.map(u => u.command.join(' '));
     })) {
       const tokens = line.trim().split(/\s+/);
       if (/^node scripts\/ci\/run-lanes\.mjs scripts\/ci\/python-suites-[12]\.json$/.test(line.trim())) {
@@ -297,6 +305,7 @@ async function main() {
       }
     }
   }
+  if (!foundBunLane) throw new Error(`Cannot select Bun suites from script-tests: expected ${bunLane.join(' ')}`);
   // run-skill-tests also collects scripts/tests pytest files, beyond named steps.
   const scripts = allScripts ?? walk('scripts');
   for (const path of scripts.filter(p => p.startsWith('scripts/tests/') && /\/(?:test_[^/]*|[^/]*_test)\.py$/.test(p)))
@@ -371,13 +380,21 @@ async function main() {
   }
   const owns = (test, file) => {
     if (workspaceMatch(test, file)) return true;
-    if (test.split('/')[1] !== file.split('/')[1]) return false;
-    if (test.endsWith('.py')) return text(test).includes(basename(file));
-    if (stem(test).replace(/[._-](test|spec)$/, '').replace('/__tests__/', '/') === stem(file)) return true;
+    // Relative paths can reach sibling packages, including paths built at runtime.
     for (const [, spec] of text(test).matchAll(/['"](\.\.?\/[^'"\n]+)['"]/g)) {
-      const target = stem(join(dirname(test), spec));
-      if (target === stem(file) || target + '/index' === stem(file)) return true;
+      if (pointsTo(join(dirname(test), spec), file)) return true;
     }
+    if (test.split('/')[1] !== file.split('/')[1]) return false;
+    if (test.endsWith('.py')) {
+      if (text(test).includes(basename(file))) return true;
+      if (!file.endsWith('.py')) return false;
+      const module = basename(file, '.py');
+      const name = basename(test, '.py');
+      // Keep whole module names in dotted imports, aliases and multiline lists.
+      return name === 'test_' + module || name === module + '_test' ||
+        text(test).split(/[^\p{ID_Continue}]+/u).includes(module);
+    }
+    if (stem(test).replace(/[._-](test|spec)$/, '').replace('/__tests__/', '/') === stem(file)) return true;
     return text(test).includes(file);
   };
   // Keep existing workflow commands. Discover additional tests from tracked files only.

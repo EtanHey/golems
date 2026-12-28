@@ -207,17 +207,39 @@ load lib/worktree-gc-fixtures
     [ -d "$worktree" ]
 }
 
-@test "writes each output row to a durable docs local log" {
+check_logged_rows() {
+  mkdir "$TEST_ROOT/bin"
+  printf '#!/bin/sh\necho 101\n' > "$TEST_ROOT/bin/ps"
+  printf '#!/bin/sh\necho p%s\necho fcwd\necho n/outside\n' "$1" > "$TEST_ROOT/bin/lsof"
+  chmod +x "$TEST_ROOT/bin/"{ps,lsof}
   repo="$(make_fixture_repo logged-repo)"
   worktree="$(add_branch_worktree "$repo" logged-branch)"
+  other="$(add_branch_worktree "$repo" second-branch)"
+  echo dirty > "$other/local.txt"
 
-  run "$WORKTREE_GC" --repo "$repo"
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    WORKTREE_GC_CMUX_REGISTRY="$WORKTREE_GC_CMUX_REGISTRY" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+    "$WORKTREE_GC" --repo "$repo"
   [ "$status" -eq 0 ]
+  [[ "$output" == *" · $worktree · "* && "$output" == *" · $other · "* ]] || false
 
   log_paths="$(rg -l -F -- "$worktree" "$REPO_ROOT"/docs.local/worktree-gc-*.log)"
 
-  [ "$(printf '%s\n' "$log_paths" | sed '/^$/d' | wc -l | tr -d ' ')" -eq 1 ] &&
-    [ "$(sed -n '1p' "$log_paths")" = "$output" ]
+  [ "$(printf '%s\n' "$log_paths" | wc -l | tr -d ' ')" -eq 1 ]
+  diff -u <(printf '%s\n' "$output" | LC_ALL=C sort) \
+    <(grep -F ' · dirty=' "$log_paths" | LC_ALL=C sort)
+}
+
+@test "writes each output row to a durable docs local log in any order" {
+  check_logged_rows 101
+  if grep -Fx 'partial open-file process coverage' "$log_paths"; then return 1; fi
+}
+
+@test "writes each output row after a partial open-file coverage warning" {
+  check_logged_rows 102
+  grep -Fx 'partial open-file process coverage' "$log_paths"
 }
 
 @test "prunes deleted remote base refs before deciding a detached worktree is represented" {
@@ -519,6 +541,72 @@ load lib/worktree-gc-fixtures
     [ ! -e "$worktree" ]
 }
 
+late_save() {
+  local save="$1"
+  repo="$(make_fixture_repo late-save)"
+  printf 'docs.local/\nnotes.txt\n' >> "$repo/.git/info/exclude"
+  mkdir "$TEST_ROOT/bin"
+  printf '%s\n' '#!/bin/bash' \
+    'if [[ "$1" == */worktree-gc-state.py && "$2" == live-symlink && -z "$WORKTREE_GC_SYMLINK_SNAPSHOT" ]]; then' \
+    '  case "$SAVE" in' \
+    '    edit) printf newer > "$3/docs.local/note" ;;' \
+    '    create) printf newer > "$3/notes.txt" ;;' \
+    '    archive) printf newer > "$COPY/docs.local/note" ;;' \
+    '    receipt) printf newer > "$COPY/RECEIPT.tsv" ;;' \
+    '  esac' \
+    'fi' 'exec "$PYTHON" "$@"' > "$TEST_ROOT/bin/python3"
+  chmod +x "$TEST_ROOT/bin/python3"
+  worktree="$(add_branch_worktree "$repo" "$save")"
+  dest="$repo/docs.local/worktree-archive/$save-worktree"
+  if [[ "$save" != create ]]; then
+    mkdir "$worktree/docs.local"
+    printf first > "$worktree/docs.local/note"
+    printf other > "$worktree/notes.txt"
+  fi
+  if [[ "$save" == unchanged ]]; then
+    mkdir -p "$dest"
+    dest="$dest-$(git -C "$worktree" rev-parse --short=12 HEAD)"
+  fi
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    PYTHON="$(command -v python3)" SAVE="$save" COPY="$dest" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+    WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$TEST_ROOT" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" GC_SOURCE="$GC_SOURCE" "$WORKTREE_GC" --apply --idle-hours 0 --path "$worktree"
+  [ "$status" -eq 0 ]
+  if [[ "$save" == unchanged ]]; then
+    [ ! -e "$worktree" ]
+    [ "$(cat "$dest/docs.local/note")" = first ]
+  else
+    [ -d "$worktree" ]
+    [[ "$output" == *KEEP-undetermined* ]] || false
+    case "$save" in
+      edit) [ "$(cat "$worktree/docs.local/note")" = newer ] ;;
+      create) [ "$(cat "$worktree/notes.txt")" = newer ] ;;
+      archive) [ "$(cat "$dest/docs.local/note")" = newer ] ;;
+      receipt) [ "$(cat "$dest/RECEIPT.tsv")" = newer ] ;;
+    esac
+  fi
+}
+
+@test "apply rechecks late saves to an earlier ignored root" {
+  late_save edit
+}
+
+@test "apply rechecks late saves when no archive was needed" {
+  late_save create
+}
+
+@test "apply rechecks late saves to the archived copy" {
+  late_save archive
+}
+
+@test "apply rechecks late saves to the archive receipt" {
+  late_save receipt
+}
+
+@test "apply rechecks late saves against the fallback archive" {
+  late_save unchanged
+}
+
 @test "apply keeps the worktree when both archive destinations already exist" {
   repo="$(make_fixture_repo archive-clash-repo)"
   worktree="$(add_branch_worktree "$repo" archive-clash-branch)"
@@ -540,11 +628,9 @@ load lib/worktree-gc-fixtures
   repo="$(make_fixture_repo live-cwd-repo)"
   worktree="$(add_branch_worktree "$repo" live-cwd-branch)"
   mkdir -p "$worktree/sub"
-  (cd "$worktree/sub" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$worktree/sub"
 
   run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  kill "$holder" 2>/dev/null || true
 
   [ "$status" -eq 0 ] &&
     [[ "$output" == *" · $worktree · live-cwd-branch · "*"KEEP-live"* ]] &&
@@ -897,15 +983,13 @@ STUB
 @test "M3: an lsof that exits 0 but sees only a fraction of this user's processes fails closed" {
   repo="$(make_fixture_repo blind-ok-lsof-repo)"
   worktree="$(add_branch_worktree "$repo" blind-ok-lsof-branch)"
-  (cd "$worktree" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$worktree"
   wrapper_dir="$TEST_ROOT/blind-ok-lsof"
   mkdir -p "$wrapper_dir"
   printf '#!/usr/bin/env bash\nprintf "p1\\nn/\\n"\nexit 0\n' > "$wrapper_dir/lsof"
   chmod +x "$wrapper_dir/lsof"
 
   run env PATH="$wrapper_dir:$PATH" "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  kill "$holder" 2>/dev/null || true
 
   [ "$status" -eq 0 ] &&
     [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw"* ]] &&
@@ -915,6 +999,8 @@ STUB
 # $1 and $2: process lists before and after lsof looks; $3: the ones lsof shows.
 # $4, if given: all three from the second look on. $5: one at work in the worktree.
 # $6: the ones lsof shows from the second look on. $7: --apply instead of the plan.
+# $8: a PID with a different start time on the next look.
+# $9: after list from the second look. $10: a complete third look.
 plan_with_process_lists() {
   repo="$(make_fixture_repo process-lists)"
   worktree="$(add_branch_worktree "$repo" process-lists-branch)"
@@ -926,15 +1012,36 @@ plan_with_process_lists() {
   echo "${4:-}" > "$lists/later"
   printf '%s\n%s\n' "${5:-none}" "$worktree" > "$lists/inside"
   echo "${6:-${4:-}}" > "$lists/later-seen"
+  echo "${8:-none}" > "$lists/reused"
+  echo "${9:-${4:-}}" > "$lists/later-after"
+  echo "${10:-}" > "$lists/third"
   cat > "$lists/ps" <<'SHIM'
 #!/bin/sh
 cd "${0%/*}" || exit 1
+snapshot() {
+  case "$*" in
+    *lstart=*)
+      read -r replacement < reused
+      while read -r pid; do
+        day=10
+        if [ -e retry ] && [ "$pid" = "$replacement" ]; then day=11; fi
+        printf '%s S Mon Aug %s 12:00:00 2026\n' "$pid" "$day"
+      done ;;
+    *) cat ;;
+  esac
+}
 if [ -e looked ]; then
   rm looked
-  cat after
-  if [ -s later ] && [ "$(cat later)" ]; then cp later before; cp later after; cp later-seen seen; fi
+  snapshot "$@" < after
+  echo look >> looks
+  if [ -e retry ] && [ "$(cat third)" ]; then
+    cp third before; cp third after; cp third seen
+  elif [ "$(cat later)" ]; then
+    cp later before; cp later-after after; cp later-seen seen
+  fi
+  : > retry
 else
-  cat before
+  snapshot "$@" < before
 fi
 SHIM
   cat > "$lists/lsof" <<'SHIM'
@@ -944,6 +1051,7 @@ list=before
 case "$*" in *"-d cwd"*) : > looked; list=seen ;; esac # not the look for open files
 { read -r worker; read -r tree; } < inside
 while read -r pid; do
+  case "$pid" in *:unknown) echo "p${pid%:unknown}"; continue ;; esac
   if [ "$pid" = "$worker" ]; then dir=$tree; else dir=/outside; fi
   printf 'p%s\nfcwd\nn%s\n' "$pid" "$dir"
 done < "$list"
@@ -982,18 +1090,89 @@ SHIM
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]]
 }
 
+@test "cwd retry keeps the tree when the same worker is still missing" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  [ -d "$worktree" ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw 9 of 10"* ]]
+}
+
+@test "cwd retry keeps a worker born during the first look and missed again" {
+  plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" 12 "$(seq 1 11)" --apply
+  [ -d "$worktree" ]
+  [ "$(wc -l < "$lists/looks")" -eq 8 ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
+}
+
+@test "cwd retry settles new workers seen outside on the second look" {
+  plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply
+  [ "$(wc -l < "$lists/looks")" -eq 3 ] # two to settle, one more right before removal
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry remembers an unseen arrival even if it is absent from the next before list" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 10)" 12 "$(seq 1 10)" --apply none "$(seq 1 10; echo 12)"
+  [ -d "$worktree" ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
+}
+
+@test "cwd retry keeps the tree at 90 percent steady coverage" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  [ -d "$worktree" ]
+  [ "$(wc -l < "$lists/looks")" -eq 8 ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"1 unresolved"* ]]
+}
+
+@test "cwd retry at 90 percent removes only after the second look sees all steady processes" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
+  [ "$(wc -l < "$lists/looks")" -eq 3 ] # two to settle, one more right before removal
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry allows fresh arrivals during each look of an idle tree" {
+  plan_with_process_lists "$(seq 1 10)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply none "$(seq 1 13)"
+  [ "$(wc -l < "$lists/looks")" -eq 3 ] # two to settle, one more right before removal
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry removes the idle tree after seeing the missing process" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry removes the idle tree after the missing process exits" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 9)" 10 "$(seq 1 9)" --apply
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
+  [ ! -e "$worktree" ]
+}
+
+@test "cwd retry keeps the tree when a process number was reused" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply 10
+  [ -d "$worktree" ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"* ]]
+}
+
+@test "cwd retry needs a directory for the missing process" {
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10 "$(seq 1 9; echo 10:unknown)" --apply
+  [ -d "$worktree" ]
+  [[ "$output" == *" · $worktree · "*"KEEP-undetermined"* ]]
+}
+
 @test "M3: a missed process at work in the worktree is found by the next look" {
   plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" 10
   [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }
 
 @test "M3: a later look does not forget a process that an earlier one saw in the worktree" {
-  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)"
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --prune-plan none "" "$(seq 1 9)"
   [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }
 
 @test "M3: apply keeps a worktree whose process only the first look saw" {
-  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply
+  plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 2 10)" "$(seq 1 10)" 10 "$(seq 1 9)" --apply none "" "$(seq 1 9)"
   [ -d "$worktree" ]
   [[ "$output" == *" · $worktree · "*"KEEP-live"* ]]
 }

@@ -387,6 +387,11 @@ test('git mode: base...head diff decides, body from a file; deletions and Swift 
     writeFileSync(join(repo, 'brain-bar/Store.swift'), MODEL_SOURCE);
     git('add', '.'); git('commit', '-qm', 'docs and a model');
     const quietHead = git('rev-parse', 'HEAD');
+    git('config', 'core.quotePath', 'true');
+    writeFileSync(join(repo, 'שלום.tsx'), 'export {}\n');
+    git('add', '.'); git('commit', '-qm', 'add a component');
+    const unicodeHead = git('rev-parse', 'HEAD');
+    git('rm', '-q', 'שלום.tsx');
     writeFileSync(join(repo, 'brain-bar/BrainBarDriveRetention.swift'), SWIFTUI_SOURCE);
     git('add', '.'); git('commit', '-qm', 'swiftui view');
     const swiftHead = git('rev-parse', 'HEAD');
@@ -396,11 +401,15 @@ test('git mode: base...head diff decides, body from a file; deletions and Swift 
     const both = join(repo, 'both.md');
     writeFileSync(empty, 'no section\n');
     writeFileSync(both, BOTH.replaceAll('Panel.tsx', 'BrainBarDriveRetention.swift'));
-    const run = (head, file) => spawnSync(process.execPath, [CHECKER, '--base', base, '--head', head, '--body-file', file], { cwd: repo, encoding: 'utf8' });
+    const run = (head, file, from = base) => spawnSync(process.execPath, [CHECKER, '--base', from, '--head', head, '--body-file', file], { cwd: repo, encoding: 'utf8' });
     assert.equal(run(quietHead, empty).status, 0);
+    assert.equal(run(unicodeHead, empty).status, 1);
     assert.equal(run(lostHead, empty).status, 1, run(lostHead, empty).stdout);
     assert.equal(run(swiftHead, empty).status, 1);
     assert.equal(run(uiHead, empty).status, 1);
+    const deletion = run(uiHead, empty, swiftHead);
+    assert.equal(deletion.status, 1);
+    assert.match(deletion.stderr, /missing a "## Design skills" section/);
     assert.equal(run(uiHead, both).status, 0, run(uiHead, both).stderr);
   } finally {
     rmSync(repo, { recursive: true, force: true });

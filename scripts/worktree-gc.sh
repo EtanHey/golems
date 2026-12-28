@@ -156,17 +156,34 @@ read_worktree_status() {
 # an explicit refspec, ls-files -v hidden flags, submodule refusal, fail closed)
 # and the runtime guards below also fail closed: a check that cannot run KEEPs.
 
+# Lists this user's processes. The first line is the number of ps itself: exec keeps
+# it, and no lsof look can ever have seen that process.
+list_own_processes() {
+  exec bash -c 'printf "%s\n" "$$"; exec ps -o pid=,stat=,lstart= -u "$1"' _ "$(id -u)" 2>/dev/null
+}
+
 # One look with lsof between two process lists. Adds to live_cwds, so that a later
 # look never forgets a process an earlier one saw, and fills live_reason.
-# Returns 1 when lsof really saw too little, 2 when another look may settle it:
-# processes came and went, or it missed at most a tenth of those that stayed.
+# Every process listed AFTER a look and not seen in it is remembered with its start
+# time, whether it was there before the look or not, when that look asks for another one.
+# A remembered process is settled only when a later look sees it (same start time)
+# with its folder, or when it is gone.
+# A look passes only when nothing remembered is open AND it saw every process that
+# was there both before and after it. This now holds for the FIRST look too: one
+# missed steady process asks for another look instead of passing on 90 percent.
+# Processes born during the passing look itself are judged by today's 90 percent
+# rule; that small remainder cannot be closed with these tools.
+# After the last look anything open means undetermined and the tree stays, with
+# the count in the reason. Return 2 to retry and 1 for a failed or blind probe.
 look_at_live_cwds() {
   local out
   local rc=0
   local ps_before
   local ps_after
   local seen_pids=" "
-  local pid
+  local pid state started ps_self
+  local -a before_start=() missed_start=()
+  local still_missing=0
   local before_count=0
   local lsof_count=0
   local after_count=0
@@ -176,7 +193,7 @@ look_at_live_cwds() {
   local line
   local look_cwds=""
 
-  if ! ps_before="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_before="$(list_own_processes)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
@@ -185,40 +202,68 @@ look_at_live_cwds() {
     live_reason="lsof exited $rc (partial view); refusing to treat that as idle"
     return 1
   fi
-  if ! ps_after="$(ps -o pid= -u "$(id -u)" 2>/dev/null)"; then
+  if ! ps_after="$(list_own_processes)"; then
     live_reason="ps failed; cannot cross-check lsof coverage"
     return 1
   fi
   while IFS= read -r line; do
     case "$line" in
-      p*) lsof_count=$((lsof_count + 1)); seen_pids+="${line#p} " ;;
-      n*) look_cwds+="${line#n}"$'\n' ;;
+      p*) pid=${line#p} ;;
+      n?*) look_cwds+="${line#n}"$'\n'
+           if [[ -n "${pid:-}" ]]; then
+             lsof_count=$((lsof_count + 1)); seen_pids+="$pid "; pid=""
+           fi ;;
     esac
   done <<< "$out"
   live_cwds+="$look_cwds"
-  while read -r pid; do
-    if [[ -n "$pid" ]]; then before_count=$((before_count + 1)); fi
+  live_reason="cannot cross-check process identities for lsof"
+  ps_before=${ps_before#*$'\n'}
+  ps_self=${ps_after%%$'\n'*}
+  ps_after=${ps_after#*$'\n'}
+  while read -r pid state started; do
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    before_count=$((before_count + 1))
+    before_start[pid]="$started"
   done <<< "$ps_before"
-  ps_before=" ${ps_before//$'\n'/ } "
-  while read -r pid; do
-    [[ -n "$pid" ]] || continue
+  # Rebuild the list on each look so processes that exited drop out.
+  while read -r pid started; do
+    if [[ -n "$pid" ]]; then missed_start[pid]="$started"; fi
+  done <<< "$missed_rows"
+  missed_rows=""
+  while read -r pid state started; do
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    if [[ "$pid" == "$ps_self" ]]; then continue; fi
+    # A dead process its parent has not collected yet has no folder and does no work.
+    # Linux shows Zl when only the main thread ended: the other threads still work.
+    if [[ "$seen_pids" != *" $pid "* && "$state" == Z* && "$state" != *l* ]]; then continue; fi
     after_count=$((after_count + 1))
-    if [[ "$ps_before" == *" $pid "* ]]; then
+    if [[ -n "${missed_start[pid]+set}" ]]; then
+      [[ -n "$started" && "${missed_start[pid]}" == "$started" ]] || return 1
+      if [[ "$seen_pids" == *" $pid "* ]]; then
+        [[ "${before_start[pid]:-}" == "$started" ]] || return 1
+      else
+        still_missing=$((still_missing + 1))
+      fi
+    fi
+    if [[ -n "${before_start[pid]+set}" ]]; then
+      [[ "${before_start[pid]}" == "$started" ]] || return 1
       steady_count=$((steady_count + 1))
       if [[ "$seen_pids" == *" $pid "* ]]; then steady_seen=$((steady_seen + 1)); fi
     fi
-    if [[ "$seen_pids" == *" $pid "* ]]; then after_seen=$((after_seen + 1)); fi
+    if [[ "$seen_pids" == *" $pid "* ]]; then
+      after_seen=$((after_seen + 1))
+    else
+      missed_rows+="$pid $started"$'\n'
+    fi
   done <<< "$ps_after"
   if [[ -z "$look_cwds" ]]; then
     live_reason="lsof listed no process cwd; refusing to treat that as idle"
     return 1
   fi
   # A sandboxed or blind lsof exits 0 yet sees almost nothing (#703 R1 3i).
-  live_reason="lsof saw $lsof_count of $before_count processes, $steady_seen of the $steady_count that stayed, $after_seen of the $after_count there afterwards (partial view); refusing to treat that as idle"
+  live_reason="lsof saw $lsof_count of $before_count processes, $steady_seen of the $steady_count that stayed, $after_seen of the $after_count there afterwards ($((after_count - after_seen)) unresolved); refusing to treat that as idle"
   if (( steady_count == 0 || steady_seen * 10 < steady_count * 9 )); then return 1; fi
-  if (( lsof_count * 10 >= before_count * 9 )); then return 0; fi
-  # Processes ended meanwhile: go on only if every one that stayed was seen, and
-  # nearly all of those there now. An unseen new one could be at work in the tree.
+  if (( still_missing )); then return 2; fi
   if (( steady_seen < steady_count )); then return 2; fi
   if (( after_seen * 10 < after_count * 9 )); then return 2; fi
 }
@@ -229,6 +274,7 @@ look_at_live_cwds() {
 refresh_live_cwds() {
   local look
   local rc
+  local missed_rows=""
 
   if [[ "$apply" -eq 0 && "${live_snapshot_loaded:-0}" -eq 1 ]]; then
     return "${live_snapshot_rc:-1}"
@@ -239,12 +285,19 @@ refresh_live_cwds() {
     live_reason="lsof unavailable; cannot prove no process uses the worktree"
     return 1
   fi
-  for look in 1 2 3; do
+  # On a small busy machine every look can meet new processes; one look takes 0.1 s.
+  for look in 1 2 3 4 5 6 7 8; do
     rc=0
     look_at_live_cwds || rc=$?
     [[ "$rc" -eq 2 ]] || break
   done
-  if [[ "$rc" -ne 0 ]]; then return 1; fi
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ -n "$missed_rows" ]]; then
+      look="$(ps -o pid=,stat=,ucomm= -p "$(awk 'NF && NR <= 3 {printf "%s%s", s, $1; s = ","}' <<< "$missed_rows")" 2>/dev/null | tr -s ' \n' ' ')" || true
+      live_reason+="; not seen: ${look:-gone since}"
+    fi
+    return 1
+  fi
   if [[ "$registry_required" -eq 1 || -e "$cmux_registry" || -L "$cmux_registry" ]]; then
     if [[ ! -f "$cmux_registry" || ! -r "$cmux_registry" ]] ||
         ! agent_cwds="$(python3 "$SCRIPT_DIR/lib/worktree-registry-cwds.py" "$cmux_registry")"; then
@@ -380,11 +433,33 @@ check_fresh() {
 archive_ignored() {
   local worktree_path="$1"
   local head_sha="$2"
-  local dest
+  archive_dir="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
+  if [[ -e "$archive_dir" || -L "$archive_dir" ]]; then
+    archive_dir+="-${head_sha:0:12}"
+  fi
+  archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" "$archive_dir")" || return 1
+  # No copy was made for cache-only trees. Never credit a previous run's copy.
+  if [[ "$archive_detail" == "no archive needed "* ]]; then archive_dir=""; fi
+}
 
-  dest="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
-  archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" \
-    "$dest" "$dest-${head_sha:0:12}")"
+check_live_cwds() {
+  local worktree_path="$1" branch_display="$2"
+  if ! refresh_live_cwds; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-undetermined" "$live_reason"
+    return 1
+  fi
+  if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
+      path_has_cwd_in "$worktree_path" "$live_cwds"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-live" "a running process has its cwd inside the worktree"
+    return 1
+  fi
+  if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
+    return 1
+  fi
 }
 
 apply_removal() {
@@ -393,22 +468,7 @@ apply_removal() {
   local head_sha
 
   if [[ "$archive_only" -eq 0 ]]; then
-    if ! refresh_live_cwds; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-undetermined" "$live_reason"
-      return 0
-    fi
-    if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
-        path_has_cwd_in "$worktree_path" "$live_cwds"; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-live" "a running process has its cwd inside the worktree"
-      return 0
-    fi
-    if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
-      return 0
-    fi
+    check_live_cwds "$worktree_path" "$branch_display" || return 0
   fi
   if ! head_sha="$(git -C "$worktree_path" rev-parse HEAD)"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
@@ -527,6 +587,7 @@ notice_gate() {
 
 archive_and_remove() {
   local worktree_path="$1" branch_display="$2" head_sha="$3" removed_detail
+  local archive_dir verify_detail
   # AIDEV-NOTE: the first-pass classification may read the run-start symlink
   # snapshot (it costs seconds per call to walk ~/.codex live). The guard just
   # before removal never does: this runs in a subshell, so the unset stays local.
@@ -561,7 +622,13 @@ archive_and_remove() {
   # A durable intent must succeed before the destructive call (nightly crash evidence).
   check_keep_marker "$worktree_path" "$branch_display" || return 0
   notice_gate "$worktree_path" "$branch_display" "$head_sha" final || return 0
+  check_live_cwds "$worktree_path" "$branch_display" || return 0
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVING" "$archive_detail"
+  # Git's own clean check does not cover ignored files. Keep this last.
+  if ! verify_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" verify "$worktree_path" "$archive_dir" 2>&1)"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-undetermined "${verify_detail:-archive recheck failed}"
+    return 0
+  fi
   # Never --force: git itself refuses a tree that became unclean meanwhile.
   if ! git -C "$repo_root" worktree remove "$worktree_path"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
@@ -1165,7 +1232,14 @@ while [[ $# -gt 0 ]]; do
         usage >&2
         exit 2
       fi
-      idle_hours="$2"
+      # Strip leading zeros before Bash arithmetic (octal) and bound the
+      # conversion to seconds to a signed 64-bit result.
+      idle_hours="${2#"${2%%[!0]*}"}"
+      idle_hours="${idle_hours:-0}"
+      if (( ${#idle_hours} > 16 || idle_hours > 9223372036854775807 / 3600 )); then
+        printf 'Idle window too large\n' >&2
+        exit 2
+      fi
       shift 2
       ;;
     --path)
@@ -1220,6 +1294,10 @@ fi
 
 if [[ "$verdicts_only" -eq 1 && "$prune_plan" -ne 1 ]]; then
   usage >&2
+  exit 2
+fi
+if [[ "$apply" -eq 1 && "$dry_requested" -eq 1 ]]; then
+  printf 'Choose --apply or --dry-run\n' >&2
   exit 2
 fi
 if [[ "$apply" -eq 1 && "$prune_plan" -eq 1 ]]; then
@@ -1286,14 +1364,6 @@ if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" && "$scoped_sweep" -
   fi
   budgeted=1
   gc_deadline="$WORKTREE_GC_DEADLINE"
-  if [[ -f "$cursor_file" ]]; then
-    { IFS= read -r cursor_version; IFS= read -r cursor_repo; IFS= read -r cursor_path; } < "$cursor_file" || true
-    if [[ "${cursor_version:-}" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
-      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
-      cursor_repo=""
-      cursor_path=""
-    fi
-  fi
 fi
 
 write_cursor() {
@@ -1301,8 +1371,12 @@ write_cursor() {
   dir="$(dirname "$cursor_file")"
   mkdir -p "$dir" && chmod 700 "$dir" || return 1
   stage="$cursor_file.$$"
-  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") &&
-    mv -f "$stage" "$cursor_file"
+  # Checkpoint the owner rows and position in the same atomic replacement.
+  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") || return 1
+  if [[ "$publish_report" == 1 ]]; then
+    { printf 'owner-rows-v1\n' && cat "$REPORT_JOURNAL"; } >> "$stage" || return 1
+  fi
+  mv -f "$stage" "$cursor_file"
 }
 default_log_dir="$SCRIPT_DIR/../docs.local"
 if [[ "$close_mode" -eq 1 && -n "$explicit_repo" ]]; then default_log_dir="$explicit_repo/docs.local"; fi
@@ -1323,6 +1397,27 @@ fi
 publish_report=0
 if [[ -z "$explicit_repo" && -z "$only_worktree" && "$prune_plan" -eq 0 && "$scoped_sweep" -eq 0 ]]; then
   publish_report=1
+fi
+if [[ "$budgeted" == 1 && -f "$cursor_file" ]]; then
+  {
+    IFS= read -r cursor_version || true
+    IFS= read -r cursor_repo || true
+    IFS= read -r cursor_path || true
+    if [[ "$cursor_version" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
+      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
+      cursor_repo=""
+      cursor_path=""
+    elif [[ "$publish_report" == 1 ]]; then
+      if IFS= read -r marker && [[ "$marker" == owner-rows-v1 ]]; then
+        cat >> "$REPORT_JOURNAL"
+      else
+        # A legacy or scoped cursor cannot attest to the skipped prefix.
+        publish_report=0
+        python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+          "$(basename "$cursor_repo")" "$cursor_repo" - ERROR "earlier owner rows unavailable" resume
+      fi
+    fi
+  } < "$cursor_file"
 fi
 finish_run() {
   local rc=$?
@@ -1414,12 +1509,6 @@ fi
 t3_roots="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" roots)"
 found_unpushed=0
 repo_error=0
-for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
-  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
-  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
-    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
-  repo_error=2
-done
 budget_total=0
 if [[ "$budgeted" -eq 1 ]]; then
   cursor_live=0
@@ -1431,6 +1520,10 @@ if [[ "$budgeted" -eq 1 ]]; then
   # A cursor past every remaining repository (one was deleted) starts a new cycle now.
   if [[ -n "$cursor_repo" && "$cursor_live" -eq 0 ]]; then
     printf 'Resume cursor %s is past every repository; starting a new cycle\n' "$cursor_repo" | tee -a "$LOG_FILE"
+    if [[ -z "$explicit_repo" && "$prune_plan" == 0 ]]; then
+      : > "$REPORT_JOURNAL"
+      publish_report=1
+    fi
     cursor_repo=""
     cursor_path=""
   fi
@@ -1438,6 +1531,12 @@ if [[ "$budgeted" -eq 1 ]]; then
     printf 'Resuming budgeted cycle at %s %s\n' "$cursor_repo" "${cursor_path:-(start)}" | tee -a "$LOG_FILE"
   fi
 fi
+for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
+  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
+  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
+  repo_error=2
+done
 for repo in "${repos[@]}"; do
   repo_name="$(basename "$repo")"
   if [[ "$budgeted" -eq 1 ]]; then

@@ -343,7 +343,12 @@ function refusesReprogram(t, program, reason) {
     assert.match(r.stderr, reason);
     const after = snapshot(t.home); delete after.calls;
     // The lock lives in the backups folder, so a first real run may create that (empty) folder.
-    if (!lockDir) for (const key of Object.keys(after).filter(k => !(k in before) && after[k].startsWith('dir'))) delete after[key];
+    if (!lockDir && !extra.includes('--dry-run')) {
+      for (let dir = t.backups; dir !== t.home; dir = path.dirname(dir)) {
+        const key = path.relative(t.home, dir);
+        if (!(key in before) && after[key]?.startsWith('dir ')) delete after[key];
+      }
+    }
     assert.deepEqual(after, before, `${program}: nothing changed`);
     assert.equal(existsSync(t.calls) ? t.log().filter(l => /^(bootout|bootstrap|lsregister) /.test(l)).length : 0, changes);
   }
@@ -909,6 +914,19 @@ test('relocate: new app at appsDir with the manifest name, plist re-pointed and 
   assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', o.oldApp]).status, 0, 'old app back in place, signature intact');
   assert.deepEqual(readdirSync(retiredDir(t)), []);
   assert.ok(t.isLoaded());
+});
+
+test('relocate preserves a replacement program installed during registration', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const old = oldLayout(t);
+  writeFileSync(t.newer, JSON.stringify({ ...t.original, ProgramArguments: [t.other] }));
+  const replacement = readFileSync(t.newer);
+  const result = t.run(['--relocate', '--adhoc-for-test'], { FAKE_REWRITE_ON_REGISTER: t.newer });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /conflict:/);
+  assert.deepEqual(readFileSync(t.plist), replacement);
+  assert.ok(existsSync(old.oldLauncher));
+  assert.ok(!t.log().some(line => line.startsWith('bootout ')));
 });
 
 test('relocate: a failed reload restores the old plist, keeps the old app where it was and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {

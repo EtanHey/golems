@@ -60,6 +60,8 @@ class SwiftTests(unittest.TestCase):
         self.push = dict(self.run, id=70, event='push', created_at=self.stamp(2), conclusion='failure')
         self.jobs = [dict(name='Analyze (swift)', status='completed', conclusion='success')]
         self.extra = []
+        self.rules = []
+        self.classic = None
 
     def stamp(self, days):
         return (self.now - timedelta(days=days)).strftime('%Y-%m-%dT%H:%M:%SZ')
@@ -76,6 +78,8 @@ class SwiftTests(unittest.TestCase):
             if argv[0] == 'pr':
                 return next(views)
             endpoint = argv[1]
+            if endpoint == root + '/branches/main/protection':
+                return dict(required_status_checks=self.classic)
             self.extra.append(endpoint)
             if endpoint == root:
                 return dict(default_branch='main')
@@ -91,6 +95,8 @@ class SwiftTests(unittest.TestCase):
             self.fail(endpoint)
 
         def rows(endpoint, key, deadline):
+            if endpoint == root + '/rules/branches/main':
+                return self.rules
             if endpoint == root + '/pulls/19/files':
                 return next(files)
             self.assertEqual(endpoint, root + '/actions/runs/71/jobs?filter=latest')
@@ -99,8 +105,8 @@ class SwiftTests(unittest.TestCase):
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {'HOME': home}), \
                 patch('sys.argv', ['merge-preflight', self.repo, '19', '--head', HEAD]), \
-                patch.dict(watch, dict(gh_json=read, api_list=rows, read_checks=lambda *a: self.checks,
-                                       read_required_policy=lambda *a: ([], False))), redirect_stdout(out):
+                patch.dict(watch['read_required_policy'].__globals__, gh_json=read, api_list=rows), \
+                patch.dict(watch, gh_json=read, api_list=rows, read_checks=lambda *a: self.checks), redirect_stdout(out):
             rc = main()
         return rc, out.getvalue()
 
@@ -113,6 +119,18 @@ class SwiftTests(unittest.TestCase):
 
     def test_accept(self):
         self.accepted()
+
+    def test_classic_required_scan_is_never_excused(self):
+        self.rules = [dict(type='required_status_checks', parameters=dict(
+            required_status_checks=[dict(context=self.other['name'])], strict_required_status_checks_policy=True))]
+        for row in (self.swift, self.code):
+            with self.subTest(name=row['name']):
+                self.classic = dict(contexts=[row['name']])
+                rc, out = self.gate()
+                self.assertEqual(rc, 1, out)
+                self.assertIn(f"NOT-OK {row['name']} app=None", out)
+                self.assertNotIn('OK security Analyze (swift) and CodeQL', out)
+                self.assertIn('NOT READY', out)
 
     def refused(self, point=None):
         rc, out = self.gate()

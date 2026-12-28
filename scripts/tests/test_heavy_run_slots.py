@@ -198,6 +198,38 @@ class LaneTests(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline, f'fixture process group {group} did not exit')
             time.sleep(.01)
 
+    def test_dead_marker_names_each_process(self):
+        import heavy_lane as lane
+        snapshot = lane.proc.ChildrenSnapshot()
+        for pid in (42, 41):
+            snapshot[pid] = (pid - 10, 20, (100, pid), os.geteuid(), os.getuid())
+
+        def short_name(args, **kwargs):
+            self.assertEqual(args, ['/bin/ps', '-p', args[2], '-o', 'lstart=', '-o', 'ucomm='])
+            return f'Mon Dec 28 02:00:00 2026 job {args[2]}\n'
+
+        with patch.object(lane.heavy_queue, 'process_identity_status', return_value='reused'), \
+                patch.object(lane.proc, 'children_snapshot', return_value=snapshot), \
+                patch.object(lane.proc, 'owned', return_value=lane.proc.Unknown('ambiguous')), \
+                patch.object(lane.proc, 'start_token', side_effect=lambda p: lane.proc.birth_token((100, p))), \
+                patch.object(subprocess, 'check_output', side_effect=short_name), \
+                self.assertRaises(lane.RetryLater) as refusal:
+            lane.workload_exited(dict(pgid=10, suite_id='a' * 32, slot='.m4-heavy.lock'), (100, 0),
+                                 '2026-12-28T01:00:00+00:00')
+        message = str(refusal.exception)
+        self.assertEqual(message.count('job start=2026-12-28T01:00:00+00:00'), 1)
+        self.assertIn('ps -o command= -p <pid>', message)
+        for pid in (41, 42):
+            self.assertIn(f"pid {pid}, ambiguous, ucomm='job {pid}', ppid={pid - 10}, "
+                          "start=Mon Dec 28 02:00:00 2026", message)
+        self.assertIn('--release-dead .m4-heavy.lock --ignore-pids 41,42@', message)
+
+    def test_dead_marker_name_lookup_failure(self):
+        import heavy_lane as lane
+        with patch.object(subprocess, 'check_output', side_effect=OSError):
+            description = lane.process_description(41, 1, (100, 41), 'ambiguous')
+        self.assertIn("ucomm='unknown', ppid=1, start=v2:darwin:100.000041", description)
+
     def test_dead_slot_alarm_and_release(self):
         inbox = self.home / 'inbox.md'
         inbox.touch()

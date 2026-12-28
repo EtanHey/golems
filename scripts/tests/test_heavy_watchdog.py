@@ -2,6 +2,7 @@
 import errno
 import importlib.util
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -43,27 +44,34 @@ class WatchdogTests(unittest.TestCase):
 
     def test_session_join_regression(self):
         for isolated in (False, True):
-            read, write = os.pipe()
+            parent, child = socket.socketpair()
+            parent.settimeout(15)
+            child.settimeout(15)
             leader = os.fork()
             if leader == 0:
-                os.close(read)
+                parent.close()
                 os.setsid() if isolated else os.setpgid(0, 0)
-                os.write(write, b'1')
-                os.close(write)
-                time.sleep(.5)
-                os._exit(0)
-            os.close(write)
-            os.read(read, 1)
-            os.close(read)
-            sibling = os.fork()
-            if sibling == 0:
+                child.sendall(b'1')
                 try:
-                    os.setpgid(0, leader)
-                    os._exit(1 if isolated else 0)
-                except OSError as error:
-                    os._exit(0 if isolated and error.errno == errno.EPERM else 2)
-            _, status = os.waitpid(sibling, 0)
-            os.waitpid(leader, 0)
+                    os._exit(0 if child.recv(1) == b'' else 1)
+                except OSError:
+                    os._exit(2)
+            child.close()
+            try:
+                self.assertEqual(parent.recv(1), b'1')
+                sibling = os.fork()
+                if sibling == 0:
+                    parent.close()
+                    try:
+                        os.setpgid(0, leader)
+                        os._exit(1 if isolated else 0)
+                    except OSError as error:
+                        os._exit(0 if isolated and error.errno == errno.EPERM else 2)
+                _, status = os.waitpid(sibling, 0)
+            finally:
+                parent.close()
+                _, leader_status = os.waitpid(leader, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(leader_status), 0)
             self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
     def run_case(self, source, expected, limit='.2', asked=False, absent=False, non_darwin=False):
@@ -598,6 +606,38 @@ time.sleep(10)
         self.assertIn('MEMORY_READING_FAILED failures=1 ', lines[0])
         self.assertIn('error=PermissionError(errno=EPERM)', lines[0])
         self.assertIn('MEMORY_LIMIT', lines[1])
+
+    def test_partial_limit_wins_at_unreadable_deadline(self):
+        from functools import partial
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('partial_limit_suite', HOOKS/'heavy-suite.py')
+        suite = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(suite)
+        now = 0
+
+        def advance(delay):
+            nonlocal now
+            if delay == .02:  # Only a sampling tick advances the fixture clock.
+                now += 5
+            else:
+                time.sleep(delay)  # Preserve process identity retries.
+
+        def sample(tree):
+            size = (9 if now >= 10 else 1) * 1024**3
+            raise watchdog.ReadingFailed(OSError(), size, [(tree.leader, size, 'fixture', 'rss')])
+
+        with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory, \
+             patch.dict(os.environ, {'HOME': directory, 'PATH': os.defpath}, clear=True), \
+             patch.object(suite, 'time', wraps=time) as clock, patch.object(suite, 'runtime_wait', advance), \
+             patch.object(watchdog, 'ReadingGuard', partial(watchdog.ReadingGuard, clock=lambda: now)), \
+             patch.object(watchdog, 'measure', sample):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(suite.run_command([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                               grace=.05, limit_gb=8), 125)
+            log = watchdog.log_path(directory).read_text()
+        self.assertIn('MEMORY_READING_FAILED failures=3 seconds_without_good=10.0', log)
+        self.assertIn('MEMORY_LIMIT', log)
+        self.assertNotIn('STOP exit=70', log)
 
     def test_leader_reaped_after_signals(self):
         from unittest.mock import patch

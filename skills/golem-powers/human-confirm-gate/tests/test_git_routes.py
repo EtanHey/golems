@@ -4,9 +4,8 @@ import unittest
 import test_gate
 
 
-class GitRoutes(unittest.TestCase):
+class GitRoutes(test_gate.GateFixture):
     setUp = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     token = test_gate.Gate.token
     run_hook = test_gate.Gate.run_hook
     unlock = test_gate.Gate.unlock

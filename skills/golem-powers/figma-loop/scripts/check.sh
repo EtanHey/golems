@@ -42,13 +42,16 @@ EOF
     ;;
 
   fail)
-    REASON="${1:-unspecified}"
+    REASON="${1-unspecified}"
     if [ ! -f "$STATE_FILE" ]; then
       echo "No active session. Run: check.sh init <component>"
       exit 1
     fi
-    TOTAL=$(jq ".totalChecks + 1" "$STATE_FILE")
-    jq ".passes = 0 | .totalChecks = ${TOTAL} | .checks += [{\"result\":\"fail\",\"reason\":\"${REASON}\",\"time\":\"$(date -Iseconds)\"}]" "$STATE_FILE" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "$STATE_FILE"
+    jq --arg reason "$REASON" --arg time "$(date -Iseconds)" '
+      .passes = 0 | .totalChecks += 1 |
+      .checks += [{result:"fail", reason:$reason, time:$time}]
+    ' "$STATE_FILE" > "${STATE_FILE}.tmp"
+    mv "${STATE_FILE}.tmp" "$STATE_FILE"
     echo "FAIL — counter reset to 0/3"
     echo "Reason: ${REASON}"
     ;;

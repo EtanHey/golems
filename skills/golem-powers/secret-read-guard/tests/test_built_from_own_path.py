@@ -179,6 +179,25 @@ def test_more_paths_built_from_an_allowed_file_are_refused(results, command, tar
 
 
 @HOSTS
+@pytest.mark.parametrize("search", ["grep -- -l", "grep -in -- --with-filename", "grep -F -- -H"])
+def test_grep_literal_pattern_after_separator(results, codex, search):
+    proc = bash(results, 'test -n "$(' + search + ' {res})"', codex=codex)
+    assert proc.returncode == 0 and verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@HOSTS
+@pytest.mark.parametrize("search", [
+    "grep -l -- -l {res}", "grep --with-filename -- x {res}",
+    "grep -e -- -l {res}", "grep -ie -- -H {res}",
+    "grep -- -l {repo}/README.md {res}", "grep -e x -- -l {res}",
+    "grep -- -l {other_res}", "grep -- -l* {res}", "strings -- -f {res}",
+])
+def test_grep_separator_keeps_name_and_path_checks(results, codex, search):
+    proc = bash(results, 'test -n "$(' + search + ')"', codex=codex)
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+
+
+@HOSTS
 @FILES
 @pytest.mark.parametrize("reader", ["awk", "gawk", "nawk", "mawk"])
 def test_awk_family_first_line_only(results, target, codex, reader):

@@ -268,11 +268,12 @@ def _removal_reason(directory, arguments, variables):
         unclear = not target or not complete or any(c in target for c in "$`*?[]{}")
         if not unclear:
             candidate = Path(directory) / target
-            # Git accepts a unique trailing path as well as a physical path.
+            # Git accepts a unique trailing path, but ./ pins the checkout
+            # relative to this directory. Path.parts loses that prefix.
             suffix = Path(target).parts
             wanted = identity(candidate) if candidate.exists() else None
             parents = [p for name, p in linked.items()
-                       if name.parts[-len(suffix):] == suffix or identity(p) == wanted]
+                       if identity(p) == wanted or (not target.startswith("./") and name.parts[-len(suffix):] == suffix)]
         else:
             parents = linked.values()
         identities = {identity(p) for p in parents}

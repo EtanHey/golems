@@ -211,8 +211,37 @@ def ignored_roots(root):
     return [e for e in entries if not any(e.startswith(o + "/") for o in entries if o != e)]
 
 
+def archive_paths(root):
+    return [leaf for e in ignored_roots(root) for leaf in expand(root, e)]
+
+
+def receipt_line(row):
+    return "\t".join(escape_field(x) for x in row) + "\n"
+
+
+def verify_archive(root, dest):
+    # Rediscover roots even if the first pass found only disposable caches.
+    keep = archive_paths(root)
+    if not keep and not dest:
+        return 0
+    if not dest or not os.path.isdir(dest) or os.path.islink(dest):
+        raise ValueError("ignored files without a verified archive")
+    rows = []
+    for rel in keep:
+        dst = os.path.join(dest, rel)
+        saved = manifest(dest, rel) if os.path.lexists(dst) else []
+        current = manifest(root, rel)
+        if saved != [row for row in current if row[1] != "special"]:
+            raise ValueError("ignored data or archive changed: " + rel)
+        rows.extend(current)
+    receipt = Path(dest) / "RECEIPT.tsv"
+    if not stat.S_ISREG(receipt.lstat().st_mode) or receipt.read_text() != "".join(map(receipt_line, rows)):
+        raise ValueError("ignored file list or archive receipt changed")
+    return 0
+
+
 def archive(root, dests):
-    keep = [leaf for e in ignored_roots(root) for leaf in expand(root, e)]
+    keep = archive_paths(root)
     if not keep:
         print("no archive needed (only regenerable caches ignored)")
         return 0
@@ -232,9 +261,10 @@ def archive(root, dests):
             print("copy unverified for " + rel + " in " + dest)
             return 1
         rows.extend(want)
-    with open(os.path.join(dest, "RECEIPT.tsv"), "w") as fh:
+    # An ignored root entry may already own the receipt name.
+    with open(os.path.join(dest, "RECEIPT.tsv"), "x") as fh:
         for row in rows:
-            fh.write("\t".join(escape_field(x) for x in row) + "\n")
+            fh.write(receipt_line(row))
     print(f"archived {len(keep)} path(s), {len(rows)} file(s) to {dest} (receipt {dest}/RECEIPT.tsv)")
     return 0
 
@@ -570,6 +600,8 @@ def main(argv):
             return nested_git(argv[1])
         if len(argv) >= 3 and argv[0] == "archive":
             return archive(argv[1], argv[2:])
+        if len(argv) == 3 and argv[0] == "verify":
+            return verify_archive(argv[1], argv[2])
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as err:
         print(f"worktree-archive failed: {err}")
         return 1

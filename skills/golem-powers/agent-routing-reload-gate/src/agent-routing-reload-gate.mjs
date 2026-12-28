@@ -152,6 +152,7 @@ export function scanTranscript(file, opts = {}) {
     let compacted = false;
     let pending = false; // a load whose tool_result is not in the transcript yet
     let sawScope = !agentNeedle;
+    let loadAwaitingScope = false;
     const results = new Map(); // tool_use_id -> succeeded
 
     const ambiguous = (reason) => ({ status: "ambiguous", reason, compacted });
@@ -170,6 +171,7 @@ export function scanTranscript(file, opts = {}) {
           // An unreadable row establishes nothing; a candidate row is judged below.
         }
       }
+      if (loadAwaitingScope && sawScope) return { status: "loaded", compacted };
       if (preserved?.headNeedle && line.includes(preserved.headNeedle)) preserved.passedHead = true;
       const next = () => (preserved?.passedHead ? finish() : null);
       if (line.length > MAX_PARSE_LINE_BYTES) {
@@ -198,12 +200,14 @@ export function scanTranscript(file, opts = {}) {
       }
       // A load: inside a compaction only the preserved segment still counts.
       if (preserved && !preserved.set.has(obj.uuid)) return next();
-      if (c.kind === "command") return { status: "loaded", compacted };
-      for (const id of c.ids) {
+      // Scanning backwards, a child's identifying row may precede the load.
+      if (c.kind === "command") loadAwaitingScope = true;
+      for (const id of c.ids ?? []) {
         const ok = id ? results.get(id) : undefined;
-        if (ok === true) return { status: "loaded", compacted };
+        if (ok === true) loadAwaitingScope = true;
         if (ok === undefined) pending = true; // a failed call (ok === false) is skipped
       }
+      if (loadAwaitingScope && sawScope) return { status: "loaded", compacted };
       return next();
     };
 

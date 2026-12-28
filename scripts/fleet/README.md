@@ -102,8 +102,10 @@ work line or 10 minutes have passed:
    10 minutes go to looking.
 3. It takes the ELIGIBLE rows, largest first. Each row gets a second manifest of its own,
    a preview, and an apply with that preview's id. One row at a time, because apply
-   refuses its whole manifest when one row changed. A worktree's lock and KEEP marker are read
-   once more right before the apply.
+   refuses its whole manifest when one row changed. Right before applying a build-output row,
+   the keeper repeats the worktree checks below, including the walk, and checks the lock and
+   KEEP marker again after the walk and merge lookup. It logs the seconds spent per row.
+   These checks share the original 10-minute limit.
 
 Nothing new starts after the 10 minutes, and every `git`, `gh` and preview gets only the time that
 is left. A run that ran out of time says so in its log and names what it did not get to.
@@ -138,7 +140,8 @@ The remover decides what goes. The job offers only kinds `cache` and `build-outp
 
 It sends one inbox line when a run freed 1 GiB or more, or when free space is below the
 alarm line after the run. The alarm repeats after 6 hours, or when another 5 GiB is
-gone. It starts afresh once free space was at least 2 GiB above the alarm line at any point in a run. The line names the
+gone. A cleanup report between alarms leaves the alarm time and free-space reading unchanged.
+The alarm starts afresh once free space was at least 2 GiB above the alarm line at any point in a run. The line names the
 Mac, free space before and after, what was freed, swap in use and the five largest folders
 of the home. Those folders get 45 seconds in all, and a size reads "at least" when it was cut
 off or left something out. Folders that make macOS ask for access (Desktop, Documents,
