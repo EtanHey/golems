@@ -3,7 +3,9 @@ const bad = new Set(['failure', 'timed_out', 'startup_failure', 'action_required
 
 function label(value) {
   if (typeof value !== 'string') throw Error('missing name');
-  return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').replaceAll('@', '＠').trim()].slice(0, 80).join('');
+  return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
+    .replace(/[@|`[\]<>#]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0xfee0))
+    .trim()].slice(0, 80).join('');
 }
 
 function snapshot(slug, previous, now, api, post) {

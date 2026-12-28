@@ -189,6 +189,18 @@ test('same name workflows carry distinct file paths without further requests', t
   for (const id of [1, 2]) assert.ok(f.lines('shared')[id - 1].includes(`Build (.github/workflows/${id}.yml)`));
 });
 
+test('Markdown punctuation in names and paths cannot shape the alert', t => {
+  const f = fixture(t);
+  const name = '# [link](url) | `code` <tag>';
+  f.runs.golems = [{ ...run(1), name, path: name }];
+  f.tick(0, { api: endpoint => endpoint.includes('/jobs?') ?
+    { jobs: [{ name, conclusion: 'failure' }] } : f.options.api(endpoint) });
+  const body = f.lines('shared')[0].split('golems RED ')[1];
+  assert.equal(body.split('|').length, 5);
+  assert.doesNotMatch(body, /[#`[\]<>]/);
+  assert.match(body, /link/);
+});
+
 test('workflow and job names cannot add lines, mentions or unbounded text', t => {
   const f = fixture(t);
   const hostile = 'abc\n### @fake\r\x1b\u2028\u202e' + 'x'.repeat(500);
