@@ -1254,6 +1254,20 @@ OPERATION_RULES = {
 }
 
 
+# Only fixed diagnostics may select these messages. Never echo an operand.
+OPERATION_GUIDANCE = {
+    "Dangerous command: Git verification hooks must run. Remove the verification skip flag.":
+        "Blocked: skipping Git verification disables required checks. Remove the verification skip flag and retry.",
+    "Dangerous command: Trash move cannot be verified as a fresh reversible entry":
+        "Blocked: the guard cannot verify that this move to Trash is reversible. "
+        "Use one existing source and an unused name in Trash, or ask the lead.",
+    "Dangerous command: path creation option cannot be resolved safely":
+        "Blocked: a copy, move or link option is incomplete. Supply the missing option value and retry.",
+    "Dangerous command: deletion target affected by earlier path creation cannot be evaluated safely":
+        "Blocked: an earlier step changes the deletion target. Inspect the new path before requesting deletion separately.",
+}
+
+
 def block(reason, rule=None):
     cancel_policy_evaluation_deadline()
     operation = 'a destructive operation'
@@ -1336,6 +1350,7 @@ def block(reason, rule=None):
     elif (reason or '').startswith(branch.ALIAS_REASON):
         rule = 'gg.unparseable'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Ask the lead.'
+    result_reason = OPERATION_GUIDANCE.get(reason, result_reason)
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     _record_refusal(given or rule)
     sys.exit(2)

@@ -129,6 +129,10 @@ def approval_reason(ops):
     if op['class'] == 'delete' and op.get('local'): action = 'deleting a local branch'
     target = str(op.get('target', '')).casefold()
     if op['class'] == 'settings':
+        if op.get('method') == 'PATCH' and re.fullmatch(
+                r'(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/code-scanning/alerts/[0-9]+', target):
+            return ("Blocked: this alert change requires owner approval. Only the owner may dismiss a code-scanning alert. "
+                    "Ask the lead to route the request to the owner.")
         if any(word in target for word in ('secret', 'ssh-key', 'gpg-key', '/keys')):
             action = 'changing GitHub secrets or keys'
         elif 'workflow' in target:
