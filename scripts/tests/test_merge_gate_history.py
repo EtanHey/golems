@@ -119,6 +119,7 @@ class HistoryTests(unittest.TestCase):
                   for i, (workflow, name) in enumerate(SECURITY)]
         verdict = f'Review-verdict: APPROVE head={self.reviewed} reviewer=claude/model round=1'
         api = {
+            '/branches/master/protection': dict(required_status_checks=None),
             '/rules/branches/master': [dict(type='required_status_checks', parameters=dict(
                 strict_required_status_checks_policy=True, required_status_checks=[dict(context=SECURITY[0][1])]))],
             f'/commits/{self.head}/check-runs': {'check_runs': checks},

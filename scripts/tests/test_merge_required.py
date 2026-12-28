@@ -218,17 +218,22 @@ class AdvisoryPreflightTests(unittest.TestCase):
         argv = ['merge-preflight', repo, '1', '--head', head]
         if ruling is not None:
             argv.extend(['--advisory-ruling', ruling])
-        def read_policy(*a):
+        def rules(endpoint, key, deadline):
+            self.assertEqual(endpoint, f'repos/{repo}/rules/branches/master')
             if policy == 'unreadable':
                 raise ns['watch']['GhCommandError']('policy unavailable')
-            return policy
+            contexts, strict = policy
+            return [dict(type='required_status_checks', parameters=dict(
+                required_status_checks=[dict(context=name, integration_id=app) for name, app in contexts],
+                strict_required_status_checks_policy=strict))]
 
         checks = [self.check('suite', required), *extra] if rows is None else rows
         # The golems-only hook and review gates need live data; stub them so only check rules decide.
         golems = {name: lambda *a: True for name in ('codex_hooks_gate', 'review_head_gate')
                   } if repo.lower() == 'etanhey/golems' else {}
-        with patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
-                'read_required_policy': read_policy, 'read_checks': read_checks or (lambda *a: checks)}), \
+        with patch.dict(ns['watch']['read_required_policy'].__globals__, api_list=rules, gh_json=gh_json), \
+                patch.dict(ns['watch'], {**NO_FILES, 'gh_json': gh_json,
+                           'read_checks': read_checks or (lambda *a: checks)}), \
                 patch.dict(ns['main'].__globals__, golems), \
                 patch('sys.argv', argv), patch.dict(os.environ, {'HOME': str(self.home)}), \
                 redirect_stdout(out), redirect_stderr(err):
@@ -335,7 +340,7 @@ class AdvisoryPreflightTests(unittest.TestCase):
             with self.subTest(optional_red=bool(extra)):
                 rc, lines, err = self.gate(extra, threads=[self.page()], policy='unreadable')
                 self.assertEqual(rc, 2, (lines, err))
-                self.assertIn('NOT READY', err)
+                self.assertIn('NOT READY: ruleset unreadable', err)
                 self.assertFalse(any(line.startswith(('READY', 'MERGE-READY')) for line in lines), lines)
 
     def test_optional_red_cannot_hide_a_second_required_source(self):
@@ -378,6 +383,34 @@ class AdvisoryPreflightTests(unittest.TestCase):
                 rc, lines, err = self.gate([self.check('docs preview', result)], threads=[self.page()])
                 self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE docs preview'), (lines, err))
 
+    def test_missing_classic_without_advisory(self):
+        rc, lines, err = self.gate(classic=dict(contexts=['classic'], checks=[]))
+        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
+        self.assertIn('NOT-OK classic app=None: MISSING', lines)
+
+    def test_each_policy_must_be_readable(self):
+        for classic in ('unreadable', {}, dict(contexts=['']), dict(contexts=[], checks=[dict(context='a', app_id='x')])):
+            with self.subTest(classic=classic):
+                rc, lines, err = self.gate(classic=classic)
+                self.assertEqual(rc, 2, (lines, err))
+                self.assertIn('NOT READY: classic branch protection unreadable', err)
+                self.assertEqual(self.receipt()['verdict'], 'NOT READY')
+        rc, lines, err = self.gate(policy='unreadable', classic='unreadable')
+        self.assertEqual(rc, 2, (lines, err))
+        self.assertIn('ruleset unreadable', err)
+        self.assertIn('classic branch protection unreadable', err)
+
+    def test_classic_app_and_optional_skip(self):
+        classic = dict(contexts=[], checks=[dict(context='build', app_id=7)])
+        for policy in [([], False), ([('suite', None)], False), ([('suite', None)], True)]:
+            for app, state, expected in [(7, 'skipped', 1), (7, 'neutral', 1), (7, None, 1),
+                                         (8, 'success', 1), (7, 'success', 0)]:
+                with self.subTest(policy=policy, app=app, state=state):
+                    rc, lines, err = self.gate([self.check('build', state, app={'id': app}),
+                                                self.check('optional', 'skipped')], policy=policy, classic=classic)
+                    self.assertEqual(rc, expected, (lines, err))
+                    self.assertIn(('NOT-OK' if expected else 'OK') + ' build app=7', '\n'.join(lines))
+
     def test_classic_protection_requirements_still_block(self):
         policy = ([('suite', None)], True)
         for label, rows in [('red', [self.check('classic', 'failure')]),
@@ -392,8 +425,8 @@ class AdvisoryPreflightTests(unittest.TestCase):
                                    policy=policy, classic=dict(contexts=['classic'], checks=[]))
         self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
         rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()], classic='unreadable')
-        self.assertEqual((rc, lines[-1]), (1, 'NOT READY'), (lines, err))
-        self.assertIn('NOT-OK classic branch protection unreadable, red checks block', lines)
+        self.assertEqual(rc, 2, (lines, err))
+        self.assertIn('NOT READY: classic branch protection unreadable', err)
         rc, lines, err = self.gate([self.ADVISORY], threads=[self.page()], classic=None)
         self.assertEqual((rc, lines[-1]), (0, 'READY-WITH-NOTE Example Analyzer'), (lines, err))
 
@@ -838,8 +871,10 @@ class PolicyAndWorkflowTests(unittest.TestCase):
             with self.subTest(ruleset=ruleset_strict, classic=classic_strict, contexts=ruleset_contexts), patch.dict(read.__globals__, {
                     'api_list': lambda *a: rules, 'gh_json': lambda *a, **kw: protection}):
                 contexts, strict = read(args, 'master', 100)
+                watched = WATCH['read_required_checks'](args, 'master', 100)
             self.assertEqual(strict, expected)
-            self.assertEqual(contexts, [('suite' if ruleset_contexts else 'classic', None)])
+            self.assertEqual(contexts, [('classic', None)] + ([('suite', None)] if ruleset_contexts else []))
+            self.assertEqual(watched, [('suite' if ruleset_contexts else 'classic', None)])
 
     def test_same_display_name_workflow_files_remain_distinct(self):
         import copy
