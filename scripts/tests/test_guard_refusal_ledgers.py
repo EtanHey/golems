@@ -556,6 +556,50 @@ def test_fixed_values_only(home, monkeypatch):
     assert got == [("other", "claude", "mcp"), ("bdc.browser", "other", "other"), ("bdc.browser", "codex", "other")]
 
 
+def counter_total(cwd, env, *args):
+    run = subprocess.run(["node", str(ROOT / "scripts/guards/refusal-count.mjs"), "--total", *args],
+                         cwd=cwd, env=env, capture_output=True, text=True, check=True)
+    return run.stdout
+
+
+@pytest.mark.parametrize("guard", sorted(GUARDS))
+def test_counter_reads_home_override(guard, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    g = GUARDS[guard]
+    env = environment(home, **{g["env"]: "~/counts.jsonl"})
+    monkeypatch.setenv("HOME", env["HOME"])
+    monkeypatch.setenv(g["env"], env[g["env"]])
+    load_ledger_module().record(guard, g["rule"], None, "")
+    assert [json.loads(line)["rule"] for line in lines(home / "counts.jsonl")] == [g["rule"]]
+
+    assert counter_total(tmp_path, env) == "1 incomplete\n"
+
+
+def test_counter_keeps_legacy_home_override_literal(tmp_path):
+    literal = tmp_path / "~"
+    literal.mkdir()
+    (literal / "counts.jsonl").write_text('{"ts":"2026-12-22","rule":"parse-error"}\n')
+    env = environment(tmp_path, HEREDOC_GUARD_LEDGER="~/counts.jsonl")
+    assert counter_total(tmp_path, env) == "1 incomplete\n"
+
+
+def test_counter_keeps_explicit_home_override_dir_literal(tmp_path):
+    literal = tmp_path / "~" / "logs"
+    literal.mkdir(parents=True)
+    (literal / "git-guardian-ledger.jsonl").touch()
+    env = environment(tmp_path, GIT_GUARDIAN_LEDGER="~/counts.jsonl")
+    assert counter_total(tmp_path, env, "--dir", "~/logs") == "0 incomplete\n"
+
+
+def test_counter_keeps_tilde_filename_literal(tmp_path):
+    (tmp_path / "~counts.jsonl").touch()
+    env = environment(tmp_path, GIT_GUARDIAN_LEDGER="~counts.jsonl")
+    assert counter_total(tmp_path, env) == "0 incomplete\n"
+
+
 def test_counter_rule_lists_match_the_writer():
     ledger = load_ledger_module()
     script = ("import('./scripts/guards/refusal-count.mjs').then(m => console.log(JSON.stringify("

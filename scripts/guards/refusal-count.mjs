@@ -133,7 +133,12 @@ export function readLedgers({ dir, env = process.env, account }) {
   const status = [];
   let bad = 0;
   for (const ledger of LEDGERS) {
-    const file = dir ? path.join(dir, ledger.file) : (env[ledger.env] || path.join(homedir(), ".claude/logs", ledger.file));
+    let file = dir ? path.join(dir, ledger.file) : env[ledger.env];
+    // Match the shared writer's ~/ expansion without normalizing .. across symlinks.
+    if (!dir && ledger.schema === 1 && file?.startsWith("~/")) {
+      file = (env.HOME ?? homedir()).replace(/\/+$/, "") + file.slice(1);
+    }
+    file ||= path.join(homedir(), ".claude/logs", ledger.file);
     const opened = openLedger(file);
     if (opened.missing) { status.push({ guard: ledger.guard, count: null, note: `no record (looked for ${file})` }); continue; }
     if (opened.unavailable) { status.push({ guard: ledger.guard, count: null, note: `unavailable: ${opened.unavailable} (${file})` }); continue; }
