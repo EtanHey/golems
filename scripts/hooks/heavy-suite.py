@@ -731,7 +731,7 @@ def verified_nested_admission():
 
 
 def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRACE_SECONDS, slot=None, limit_gb=None, lane="heavy-suite", keep=None,
-                record_required=False, job=None, only_watch=False):
+                record_required=False, job=None, only_watch=False, whole_mac=False):
     # AIDEV-NOTE: `only_watch` (--in-line): the job may be in the middle of an install, and it had no limits before it
     # took a slot. So a limit, or a look at its processes that fails, is one warning line and never stops it.
     # AIDEV-NOTE: `record_required` (heavy-run): once a job has left a lane slot dead, only this run record lets
@@ -804,7 +804,8 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
     child, pending, tree, path = None, [], None, None
     gate_read = gate_write = status_read = status_write = None
     suite_id = os.environ.get("GOLEMS_HEAVY_SUITE_ID", "")
-    nested = re.fullmatch(r"[0-9a-f]{32}", suite_id) is not None
+    # A whole-Mac command is always the outer job and must save its own receipt.
+    nested = not whole_mac and re.fullmatch(r"[0-9a-f]{32}", suite_id) is not None
     suite_id = suite_id if nested else uuid.uuid4().hex
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     previous = {sig: signal.signal(sig, lambda sig, frame: pending.append(sig)) for sig in signals}
@@ -817,6 +818,8 @@ def run_command(command, timeout=DEFAULT_TIMEOUT_SECONDS, grace=DEFAULT_KILL_GRA
         record = dict(suite_id=suite_id, slot=slot, owner_pid=owner.pid, owner_birth=owner.start, wrapper_pid=wrapper.pid,
             wrapper_birth=wrapper.start, leader_pid=None, leader_birth=None, pgid=None, wall_limit_s=timeout,
             cmd_sha256=hashlib.sha256(os.fsencode(" ".join(command))).hexdigest(), cwd=os.getcwd(), started_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        if whole_mac:
+            record["whole_mac"] = True  # Keep the primary slot scalar for older nested callers.
         if not nested:
             directory = Path.home() / ".local/state/golems/runs"
             def prepare_directory():
@@ -858,7 +861,7 @@ os.read(control, 1)
         leader = proc.identity(child.pid)
         if leader is None: raise proc.ProcIdentityUnavailable("leader unavailable")
         tree = SuiteTree(leader, suite_id, nested)
-        if keep is not None: keep(job_hold(tree, child, suite_id), final=False)  # Before the job itself may start.
+        if keep is not None and not whole_mac: keep(job_hold(tree, child, suite_id), final=False)
         record.update(leader_pid=child.pid, leader_birth=leader.start if leader else None, pgid=child.pid)
         if path and unsaved():
             reason = "start-refused"
@@ -866,6 +869,9 @@ os.read(control, 1)
             child.wait()
             settle(True)
             return 75
+        if whole_mac:
+            # Remove provisional holds only with the receipt on disk and the launch gate shut.
+            keep(job_hold(tree, child, suite_id), final=False)
         deadline = time.monotonic() + timeout
         # AIDEV-NOTE: a job cancelled before this check never runs: the gate stays shut, and the loop below reports
         # the cancel and cleans up the waiting child. The signals are held across the check and the write, so no
@@ -1010,6 +1016,7 @@ def main(argv=None):
     for flag, default in (("timeout-seconds", str(DEFAULT_TIMEOUT_SECONDS)), ("kill-grace-seconds", str(DEFAULT_KILL_GRACE_SECONDS))):
         parser.add_argument("--" + flag, default=os.environ.get("GOLEMS_HEAVY_" + flag.upper().replace("-", "_"), default))
     parser.add_argument("--lane-slots", action="store_true", help="use one lane mkdir slot instead of flock admission")
+    parser.add_argument("--whole-mac", action="store_true", help="wait in FIFO order for all local lane slots together")
     parser.add_argument("--in-line", action="store_true", help="hold one heavy-run slot for the command where this machine has "
                         "the line; without a command: exit 0 if none is needed here (no line, or already inside a slot)")
     parser.add_argument("--release-dead", metavar="SLOT", help="release a verified dead lane slot (heavy-run) or a held slot number (heavy-suite.py)")
@@ -1030,6 +1037,8 @@ def main(argv=None):
     if args.max_wait_seconds is None:
         args.max_wait_seconds = DEFAULT_MAX_WAIT_SECONDS
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if args.whole_mac and (not args.lane_slots or args.in_line or not command):
+        parser.error("use heavy-run --whole-mac with a command, outside --in-line")
     if args.lane is None:
         args.lane = "unnamed-suite" if command else "heavy-suite"
     if args.line or args.json:
@@ -1105,7 +1114,7 @@ def main(argv=None):
         with (cleanup_kept_out(args.poll_seconds, time.monotonic() + args.max_wait_seconds) if args.in_line
               else nullcontext()):
             return run_command(command, args.timeout_seconds, args.kill_grace_seconds, slot, args.limit_gb, args.lane, keep,
-                               record_required=args.lane_slots, job=job, only_watch=args.in_line)
+                               record_required=args.lane_slots, job=job, only_watch=args.in_line, whole_mac=args.whole_mac)
     if (os.environ.get("GOLEMS_HEAVY_PRE_PUSH") == "1"
             and sys.stdin is not None and not sys.stdin.isatty()):
         updates = [line.split() for line in sys.stdin.buffer]
@@ -1133,7 +1142,7 @@ def main(argv=None):
             return 75
         return run()
     plan = heavy_queue.WaitPlan(args.timeout_seconds + args.kill_grace_seconds,
-                                DEFAULT_MAX_WAIT_SECONDS, explicit_wait, notice)
+                                DEFAULT_MAX_WAIT_SECONDS, explicit_wait, notice, whole_mac=args.whole_mac)
     deadline = time.monotonic() + args.max_wait_seconds
     if args.lane_slots:
         import heavy_lane

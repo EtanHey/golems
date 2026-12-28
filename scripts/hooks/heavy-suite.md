@@ -306,6 +306,37 @@ Non-Darwin uses the conservative one-slot M1 layout in HOME.
 One FIFO queue per host (`~/.m1-heavy.queue` or `~/.m4-heavy.queue`) serves
 all its slots. A registered waiter retains its place during pressure checks.
 
+### Whole Mac tickets
+
+`heavy-run --whole-mac --lane timing -- command` uses the same queue and limits.
+It reserves every lane slot, one on M1 and two on M4. The queue has four states
+for this job.
+
+1. **Waiting.** One ordinary empty ticket, no slot. Only the oldest live
+   waiter tries. Expiry or cancellation removes the ticket. The next waiter
+   reaps a killed waiter by PID and birth.
+2. **Claiming.** Under the FIFO guard, try primary then secondary without
+   waiting for a holder. Roll back before retrying. Each directory appears
+   with its owner and a provisional hold for the wrapper. After a kill here
+   the next waiter can clear that hold. Backup and quiet checks still apply.
+3. **Running.** Leave the queue with all slots. Save one receipt naming the
+   primary, remove provisional holds, then open the command gate. Nested
+   line checks use the primary. No running job waits for another lane slot.
+4. **Finished.** Release each slot independently or keep the same survivor
+   evidence in each. A killed holder needs the usual manual release per slot.
+
+There is no cycle. Waiters hold no slots between attempts, the guard never
+waits for a slot to open, and holders need no turn in this queue to finish.
+An unresolved workload can keep slots occupied, but each wait still expires.
+
+Older FIFO waiters ignore the `.whole` file beside the ticket. They still wait
+behind it, then see two occupied directories with ordinary owners and ignore
+the extra `whole_mac=1` field. Their wait estimate can be short. An old release
+command cannot match the secondary to the primary receipt and refuses it.
+Use the updated command for both.
+
+### Lane admission and cleanup
+
 **Never run `heavy-run` while holding a lane mkdir lock yourself; `heavy-run` IS
 the lane lock now.** Wrapping it in your own lock takes both M4 slots or waits
 until `--max-wait` expires on M1.
