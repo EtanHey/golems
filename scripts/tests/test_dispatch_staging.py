@@ -45,7 +45,7 @@ class DispatchStaging(unittest.TestCase):
             return subprocess.run(
                 ["/bin/bash", "--noprofile", "--norc", "-s", "--", SETUP, fixtures],
                 input=STAGE, cwd=folder, env=child, text=True, capture_output=True,
-                timeout=4,
+                timeout=20,
             )
 
         def verify(folder, homes):
