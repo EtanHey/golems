@@ -300,10 +300,21 @@ class HistoryTests(unittest.TestCase):
         """Takes the gate's real 40 s: a shorter limit of our own would answer first."""
         online = self.root / 'online'
         self.addCleanup(online.touch)
-        self.git_shim('fetch', f'while [ ! -e "{online}" ]; do sleep .2; done')
+        stalled = self.root / 'stalled'
+        self.git_shim('fetch', f'echo "$$ $PPID" > "{stalled}"\nwhile [ ! -e "{online}" ]; do sleep .2; done')
         reason = self.gate()
         self.assertIn('Blocked: merge-preflight did not finish within 40 s', reason)
         self.assertIn(f'run ~/.golems/current/scripts/merge-preflight EtanHey/golems 5 --head {self.head} and retry', reason)
+        # The fetch and review process must disappear before we unblock the
+        # fixture. Allow the system to reap children orphaned by the group kill.
+        end = time.monotonic() + 10
+        for pid in map(int, stalled.read_text().split()):
+            with self.assertRaises(ProcessLookupError, msg=f'{pid} survived the gate timeout'):
+                while True:
+                    os.kill(pid, 0)
+                    if time.monotonic() >= end:
+                        break
+                    time.sleep(.05)
         threading.Timer(1, online.touch).start()
         proc = self.preflight()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

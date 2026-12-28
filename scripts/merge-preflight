@@ -698,6 +698,8 @@ def review_head_gate(repo, pr, before, deadline):
         print('NOT READY: Could not read the PR address from GitHub, so retry.')
         return False
     history = dict(dir=str(Path.home() / '.golems' / 'review-history.git'), url=url[:-len(suffix)],
+                   gateGroup=(os.environ.get('GOLEMS_MERGE_GATE_PID') == str(os.getppid())
+                              and os.getsid(0) == os.getpid()),
                    seconds=max(.001, deadline - time.monotonic() - RESERVE_SECONDS))
     payload = dict(body=before.get('body'), comments=comments, history=history,
                    base=before.get('baseRefOid'), head=before.get('headRefOid'))
