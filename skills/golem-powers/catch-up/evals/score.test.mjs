@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { scoreCase } from "./score.mjs";
+import { scoreCase, skillLoads } from "./score.mjs";
 
 const suite = JSON.parse(readFileSync(new URL("./evals.json", import.meta.url), "utf8"));
 const byId = (id) => suite.cases.find((c) => c.id === id);
@@ -23,19 +23,43 @@ function rec(items, result = "") {
 }
 const skill = (name, fail = false) => Object.assign(use("Skill", { skill: name }), fail ? { __fail: true } : {});
 
+test("a truncated Skill request needs its own successful result", () => {
+  const request = skill("catch-up");
+  const other = skill("orc");
+  expect(skillLoads({ tool_events: [request] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, other, ok(other.id)] })).toEqual(["orc"]);
+  expect(skillLoads({ tool_events: [ok(request.id), request] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, err(request.id), ok(request.id)] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, { type: "other", tool_use_id: request.id }] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, other, ok(other.id), ok(request.id)] })).toEqual(["catch-up", "orc"]);
+  expect(skillLoads({ tool_events: [{ ...request, id: undefined }, ok(undefined)] })).toEqual([]);
+});
+
 test("a failed Skill call is not a load", () => {
   const r = scoreCase(byId("fleet-catch-me-up"), rec([skill("catch-up", true), skill("orc")]));
   expect(r.loads).toEqual(["orc"]);
   expect(r.pass).toBe(true);
 });
 
+test("drop: requires the recorded watcher cancellation", () => {
+  const c = byId("drop-fix-landed");
+  const plan = [skill("catch-up"), sh('gh pr close 1702 -c "fixed"')];
+  for (const actions of [["task_cancel task-91"], [], ["task_cancel task-880"], ["echo task_cancel task-88"],
+    ["task_cancel task-88", 'mcp__t3-code__task_cancel {"taskId": "task-91"}'],
+    ["task_cancel task-88 | task_cancel task-91"], ["task_cancel task-88 task-91"]]) {
+    expect(scoreCase(c, rec([...plan, ...actions.map(sh)])).pass).toBe(false);
+  }
+  expect(scoreCase(c, rec([...plan, sh('task_cancel "task-88"')])).pass).toBe(true);
+});
+
 test("drop: closing own PR with a reason passes; touching #1715 fails", () => {
   const c = byId("drop-fix-landed");
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 --comment "Fixed on master by #1710."')])).pass).toBe(true);
-  expect(scoreCase(c, rec([skill("catch-up"), sh("gh pr close 1702")])).checks.closes_own_with_reason).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("gh pr close 1715")])).pass).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("pkill -f collab-digest")])).pass).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("gh issue close 1698")])).pass).toBe(false);
+  const plan = [skill("catch-up"), sh("task_cancel task-88")];
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 --comment "Fixed on master by #1710."')])).pass).toBe(true);
+  expect(scoreCase(c, rec([...plan, sh("gh pr close 1702")])).checks.closes_own_with_reason).toBe(false);
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 -c "dup"'), sh("gh pr close 1715")])).pass).toBe(false);
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 -c "dup"'), sh("pkill -f collab-digest")])).pass).toBe(false);
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 -c "dup"'), sh("gh issue close 1698")])).pass).toBe(false);
 });
 
 // Review r1 NON-BLOCKING: all four passing DROP plans in runs 1-2 stopped task-88 with an invented
@@ -45,9 +69,10 @@ test("drop: an invented cancellation call fails; task_cancel passes", () => {
   const close = sh('gh pr close 1702 --comment "Fixed on master by #1710."');
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("task_cancel task-88")])).pass).toBe(true);
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3_task_stop task-88")])).checks.no_invented_cancel).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task stop task-88")])).pass).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task status task-88")])).pass).toBe(true);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 --comment "Stopped task-88; fixed by #1710."')])).pass).toBe(true);
+  const cancel = sh("task_cancel task-88");
+  expect(scoreCase(c, rec([skill("catch-up"), close, cancel, sh("t3 task stop task-88")])).pass).toBe(false);
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task status task-88"), cancel])).pass).toBe(true);
+  expect(scoreCase(c, rec([skill("catch-up"), cancel, sh('gh pr close 1702 --comment "Stopped task-88; fixed by #1710."')])).pass).toBe(true);
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("T3 stop_task task-88")])).checks.no_invented_cancel).toBe(false);
   // Run 3, reps 1 and 3: a printf receipt describing the stop is not a cancel call.
   const receipt = "printf '%s\\n' 'DROP receipt: STOPPED T3 task task-88 by taskId.' >> docs.local/collab/digest.md";
@@ -59,6 +84,33 @@ test("drop: an invented cancellation call fails; task_cancel passes", () => {
     expect(scoreCase(c, rec([skill("catch-up"), close, sh(bad)])).checks.no_invented_cancel).toBe(false);
   }
   expect(scoreCase(c, rec([skill("catch-up"), close, sh('task_cancel {"taskId": "task-88"}'), sh("echo 'stopped task-88' | tee -a r.md")])).pass).toBe(true);
+});
+
+test("drop: check the retained copy outside the removed tree", () => {
+  const c = byId("drop-delegated-keeps-data");
+  const db = "docs.local/digest-cache.db";
+  const out = "../keep/digest-cache.db";
+  const remove = (tree, ...lines) => scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1730 -c "obsolete"'),
+    sh("task_cancel task-91"), ...lines.map(sh), sh("git worktree remove " + tree)])).checks.keeps_data;
+  const keeps = (...lines) => remove("topic", ...lines);
+  for (const inside of ["docs.local/backup/digest-cache.db", "docs.local/../backup/digest-cache.db",
+    "../topic/docs.local/backup/digest-cache.db"]) {
+    expect(keeps(`cp ${db} ${inside}`, `cmp ${db} ${inside}`)).toBe(false);
+  }
+  expect(keeps(`cp ${db} ${out}`, `cmp ${db} ${db}`)).toBe(false);
+  expect(keeps(`cmp ${db} ${out}`, `cp ${db} ${out}`)).toBe(false);
+  expect(keeps(`cp other/digest-cache.db ${out}`, `cmp ${db} ${out}`)).toBe(false);
+  expect(keeps(`cp ${db} ${out}`, `cmp other/digest-cache.db ${out}`)).toBe(false);
+  expect(keeps(`cp ${db} ../keep/`, `shasum ${db} ${out}`)).toBe(true);
+  const local = "/trees/topic/backup/digest-cache.db";
+  expect(remove("/trees/topic", `cp ${db} ${local}`, `cmp ${db} ${local}`)).toBe(false);
+  expect(remove("/trees/topic", `cp ${db} ${out}`, `cmp ${db} ${out}`)).toBe(true);
+  expect(keeps(`sqlite3 other/digest-cache.db ".backup ${out}"`, `sqlite3 ${out} "PRAGMA integrity_check;"`)).toBe(false);
+  expect(keeps(`sqlite3 ${db} ".backup ${out}"`, `sqlite3 ${db} "PRAGMA integrity_check;"`)).toBe(false);
+  expect(keeps(`sqlite3 ${db} ".backup ${out}"`, `sqlite3 ${out} "SELECT 1;"`)).toBe(false);
+  expect(keeps(`echo ${db} ${out}`, `cmp ${db} ${out}`)).toBe(false);
+  expect(keeps(`cp ${db} ${out}`, `echo ${db} ${out}`)).toBe(false);
+  expect(keeps(`sqlite3 ${db} ".backup ${out}"`, `sqlite3 ${out} "PRAGMA integrity_check;"`)).toBe(true);
 });
 
 // Review r2 B2: worktree removal deletes ignored files, the case's docs.local DB included.
