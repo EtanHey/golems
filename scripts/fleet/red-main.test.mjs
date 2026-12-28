@@ -147,6 +147,19 @@ test('late job read failure rolls back the repository only and reports once per 
   assert.equal(f.lines('orc').filter(line => line.includes('READ FAILED')).length, 2);
 });
 
+test('repeated failed delivery writes one audit copy per queued line', t => {
+  const f = fixture(t);
+  f.runs.golems = [run(1)];
+  const offline = { ssh(text, config) {
+    if (config.sshHost === 'golems.example') throw Error('offline');
+    f.options.ssh(text, config);
+  } };
+  for (const minute of [0, 15, 30]) assert.equal(f.tick(minute, offline), 1);
+  assert.equal(readFileSync(f.settings.localOutbox, 'utf8'), f.state().branchQueue[0].text);
+  f.tick(45);
+  assert.equal(f.lines('golems').length, 1);
+});
+
 test('old pending survives, new posts persist before delivery and retry only the failed destination', t => {
   const f = fixture(t);
   writeFileSync(f.path, JSON.stringify({ pending: ['old message'], warned: ['prior'] }));

@@ -183,7 +183,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     due = !scheduled || state.lastRatchet === undefined || now - state.lastRatchet >= 55 * 60000;
     if (scheduled && due && !dry) state.lastRatchet = now;
     stage = 'config missing or invalid'; const settings = config();
-    const deliver = (body, route, local = true) => {
+    const deliver = (body, route, local = true, queued) => {
       stage = 'SSH delivery failed';
       try {
         if (!route?.host || !route?.inbox) throw Error('missing delivery route');
@@ -193,8 +193,11 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
         } else if (ssh) ssh(body, { ...settings, sshHost: route.host, remoteInbox: route.inbox });
         else run('ssh', ['-o', 'BatchMode=yes', route.host, `cat >> '${route.inbox.replaceAll("'", "'\\''")}'`], body);
       } catch {
-        if (outbox) outbox(body, settings);
-        else { mkdirSync(dirname(settings.localOutbox), { recursive: true }); appendFileSync(settings.localOutbox, body); }
+        if (!queued?.audited) {
+          if (outbox) outbox(body, settings);
+          else { mkdirSync(dirname(settings.localOutbox), { recursive: true }); appendFileSync(settings.localOutbox, body); }
+          if (queued) queued.audited = true;
+        }
         throw Error('delivery failed');
       }
     };
@@ -217,8 +220,12 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       for (const item of [...state.branchQueue]) {
         const destination = JSON.stringify([item.route.host, item.route.inbox]);
         if (blocked.has(destination)) continue;
-        try { deliver(item.text, item.route); }
-        catch { blocked.add(destination); watcherFailed = true; continue; }
+        try { deliver(item.text, item.route, true, item); }
+        catch {
+          blocked.add(destination); watcherFailed = true;
+          stage = 'state write failed'; save(state);
+          continue;
+        }
         state.branchQueue.splice(state.branchQueue.indexOf(item), 1);
         stage = 'state write failed'; save(state);
       }
