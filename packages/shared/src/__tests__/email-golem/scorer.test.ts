@@ -400,19 +400,75 @@ describe("Email Scorer - Auto-Categorize Known Senders", () => {
     expect(mockOllamaJSON).not.toHaveBeenCalled();
   });
 
-  it("should auto-categorize GitHub notification emails", async () => {
-    const result = await scoreEmail({
+  function githubMail(subject: string) {
+    return scoreEmail({
       id: "gh-1",
-      subject: "Re: [fixture/sample] new feature (#85)",
+      subject,
       from: "noreply@github.com",
-      snippet: "merged this pull request",
+      snippet: "",
       receivedAt: new Date().toISOString(),
     });
+  }
 
-    expect(result.score).toBeDefined();
-    expect(result.score).toBe(4);
-    expect(result.category).toBe("tech-update");
-    expect(mockOllamaJSON).not.toHaveBeenCalled();
+  it("raises GitHub account security notices into the briefing", async () => {
+    for (const subject of [
+      "[GitHub] New sign-in to your account",
+      "[GitHub] Please verify your device",
+      "[GitHub] Sign in from an unknown device",
+      "[GitHub] A new SSH key was added to your account",
+      "[GitHub] New GPG key added",
+      "[GitHub] Deploy key added",
+      "[GitHub] Personal access token created",
+      "[GitHub] Your personal access token was regenerated",
+      "[GitHub] Your personal access token is about to expire",
+      "[GitHub] A new GitHub App was authorized",
+      "[GitHub] Third-party OAuth application authorized",
+      "[GitHub] App access added",
+      "[GitHub] Your password has changed",
+      "[GitHub] Reset your password",
+      "[GitHub] Two-factor authentication enabled",
+      "[GitHub] Two-factor authentication disabled",
+      "[github] 2FA settings changed",
+      "[GitHub] A recovery code was used",
+      "[GitHub] Your recovery codes were viewed",
+      "[GitHub] Primary email address changed",
+      "[GitHub] New e-mail address added",
+      "[GitHub] Your primary email was changed",
+      "[GitHub] Security alert for your account",
+      "[GitHub] A new security alert for your repository",
+      "[fixture/sample] Security vulnerabilities found in a dependency",
+      "[fixture/sample] GitHub detected a secret",
+      "[fixture/sample] Vulnerability alert in a dependency",
+      "[fixture/sample] Security alert for a dependency",
+      "[fixture/sample] A secret was found in your repository",
+      "[GitHub] Secret scanning alert",
+    ]) {
+      const result = await githubMail(subject);
+      expect(result.score, subject).toBe(9);
+      expect(result.category).toBe("tech-update");
+      expect(result.reason).toMatch(/account.security/i);
+      expect(mockOllamaJSON).not.toHaveBeenCalled();
+    }
+  });
+
+  it("keeps GitHub issue titles and routine mail out of the briefing", async () => {
+    for (const subject of [
+      "Re: [fixture/sample] new feature (#85)",
+      "Re: [fixture/sample] Fix password reset (#12)",
+      "[fixture/password-tools] Build completed",
+      "[fixture/sample] Document SSH key setup (#23)",
+      "[fixture/sample] Security alert display (#24)",
+      "[fixture/sample] Fix secret scanning alert text",
+      "[GitHub] Your receipt",
+      "[GitHub] Verify your email address",
+      "[GitHub] GitHub App installation request",
+      "[GitHub] Invitation to join an organization",
+    ]) {
+      const result = await githubMail(subject);
+      expect(result.score, subject).toBe(4);
+      expect(result.category).toBe("tech-update");
+      expect(mockOllamaJSON).not.toHaveBeenCalled();
+    }
   });
 
   it("should still use Ollama for unknown senders", async () => {

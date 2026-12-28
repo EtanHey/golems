@@ -88,6 +88,17 @@ const AUTO_CATEGORIZE: Record<string, { category: EmailCategory; score: number }
   "noreply@deepsource.io": { category: "tech-update", score: 4 },
 };
 
+// Repository titles are user-written. Only standalone alert phrases apply there.
+const GITHUB_SECURITY = [
+  /^(?:\[[^\]]+\]\s*)?(?:new |a )?(?:security|vulnerability|dependabot|secret scanning) alerts?\b/i,
+  /^(?:\[[^\]]+\]\s*)?(?:a |new )?(?:secrets?|(?:security )?vulnerabilit(?:y|ies)) (?:(?:was|were|has been|have been) )?(?:found|detected)\b/i,
+  /^(?:\[[^\]]+\]\s*)?(?:GitHub )?(?:found|detected) (?:a )?secret\b/i,
+  /^\[GitHub\].*\b(?:sign[ -]?in|log[ -]?in|(?:new|unknown|unrecognized) device|verify your device)\b/i,
+  /^\[GitHub\].*\b(?:(?:SSH|GPG|deploy|public) key|personal access token|OAuth|app access|(?:app|application) (?:was |has been )?(?:added|authorized|installed))\b/i,
+  /^\[GitHub\].*\b(?:password|two[ -]factor authentication|2FA|recovery codes?|security alert|vulnerability alert|secret scanning alert)\b/i,
+  /^\[GitHub\].*\b(?:(?:new|added|changed) (?:primary )?e-?mail|e-?mail(?: address)? .*?(?:changed|added))\b/i,
+];
+
 // Known subscription services for quick extraction
 const KNOWN_SERVICES: Record<string, string> = {
   "netflix.com": "Netflix",
@@ -249,11 +260,16 @@ export async function scoreEmail(email: EmailInput): Promise<ScoredEmail> {
   const fromDomain = sender.split("@")[1] || "";
   const autoRule = AUTO_CATEGORIZE[sender] ?? AUTO_CATEGORIZE[fromDomain];
   if (autoRule) {
+    const security = sender === "noreply@github.com"
+      && !/\(#\d+\)/.test(email.subject)
+      && GITHUB_SECURITY.some(pattern => pattern.test(email.subject));
     return {
       ...email,
-      score: autoRule.score,
+      score: security ? 9 : autoRule.score,
       category: autoRule.category,
-      reason: `Auto-categorized: known sender (${fromDomain})`,
+      reason: security
+        ? "GitHub account security notice"
+        : `Auto-categorized: known sender (${fromDomain})`,
       subscription: null,
       scoredAt: new Date().toISOString(),
     };
