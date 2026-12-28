@@ -9,13 +9,13 @@ Grounding: `$ORCHESTRATOR_ROOT/docs.local/research/2026-09-14-codex-model-effort
 
 ## Model Roles
 
-Codex seat limits (short seats, no waiting inside a turn, no task that is only reading or running
-scripts or tests, effort caps, the daily count) live in SKILL.md § Codex seats; they win over anything below.
+Codex seat limits (what a Codex seat may lead, how long and how many, no waiting inside a turn,
+effort caps, the daily count) live in SKILL.md § Codex seats; they win over anything below.
 
 Workers use `codex.implement`. Effort is chosen per `/large-plan` phase, recorded as
 `role · effort · why`, and passed explicitly at dispatch. Resume retains the selected
 session model and effort unless explicitly overridden. Verify launcher defaults against the role
-config rather than assuming a bare launch is current. Coordination belongs to `claude.judgment`.
+config rather than assuming a bare launch is current. Coordination: item 5 below.
 
 `codex.subagent.mechanical` is **CANDIDATE: bench before use**. Read its `status` and `gate`
 from the config. Exception: Etan's 2026-10-04 ruling authorises this role for Codex-internal
@@ -49,10 +49,10 @@ Read the seat's actual `info.model_context_window` from its session. Handoff tim
 2. **Phase effort:** choose effort per `/large-plan` phase and pass it explicitly at dispatch.
    Record the acceptance boundary, ambiguity, or specific blocker that justifies the choice.
 3. **Evaluation:** task importance alone does not establish the value of more reasoning.
-4. **Reading-only tasks:** never a Codex child (SKILL.md § Codex seats, rule C); a Codex builder or
-   reviewer still reads what its own task needs. A read-only lane
-   routes per SKILL.md § Gathering (easy work: the 2026-11-02 Flash-high rule). The mechanical candidate cannot bypass its gate.
-5. **Coordination:** use `claude.judgment` under `/agent-routing`, not a separate literal Codex lead tier.
+4. **Reading-only tasks:** route per SKILL.md § Gathering; a Codex builder or
+   reviewer still reads what its own task needs. The mechanical candidate cannot bypass its gate.
+5. **Coordination:** for the model of a repo's lead, see SKILL.md § Lead Topology. A Codex seat leads only a bounded mission orc
+   names (SKILL.md § Codex seats, owner ruling 28 Dec 2026).
 
 Every brief names the role, phase effort, and one-line reason, then passes that effort
 explicitly at dispatch. Quota changes concurrency, never acceptance;
@@ -75,7 +75,7 @@ For the effort rungs, see `/large-plan` § "Choosing effort per phase".
 | Bounded or routine implementation | `codex.implement` | Record acceptance boundary and chosen phase effort. |
 | Open-ended implementation or review | `codex.implement` | Record ambiguity and chosen phase effort. |
 | One hard blocker | `codex.implement` | Name the blocker and why the chosen phase effort helps. |
-| Reading-only task | not Codex | Withdrawn 2026-11-13 (SKILL.md § Codex seats, rule C). |
+| Reading-only task | SKILL.md § Gathering | Use the model and effort that section names. |
 | Internal mechanical child | `codex.subagent.mechanical` | Named `packet`; Etan-authorised internal use only, verify runtime. |
 
 ## Dispatch and Verification

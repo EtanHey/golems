@@ -61,27 +61,20 @@ A non-core PR is docs, tests or small tools. Every core-path PR (daemon, engine,
 
 ### Gathering
 
-**Standing gather route (2026-11-27).** This ruling replaces the gather row and supersedes older gather defaults, including Codex seats C and its fallbacks:
+**Standing gather route (2026-11-27).** This ruling replaces the gather row and supersedes older gather defaults:
 
 > "Gathers, recons and audits: Codex Terra at low or medium (Codex is the pool to lean on). Pure file lookups: a Haiku child."
 
 Use Codex Terra at low or medium for gathers, recons and audits; use a Haiku child for pure file lookups (2026-11-27 21:09 ruling). Keep gatherers read-only: no implementation, review or decisions. A deletion/test-edit decision still follows decision rule 2. Pin the explicitly ruled model; do not substitute an old gather role's model.
 
-**The one exception: the weekly weave's readers** use the role `claude.weave.reader`, not Codex Terra (owner ruling, 23 Dec 2026). That role lands in `standards/model-roles.json` with PR #1715; until then, it is not resolvable on a checkout without that PR.
+Two exceptions:
+
+- **The weekly weave's readers** use the role `claude.weave.reader`, not Codex Terra (owner ruling, 23 Dec 2026). That role lands in `standards/model-roles.json` with PR #1715; until then, it is not resolvable on a checkout without that PR.
+- **Under a Codex-led seat** (§ Codex seats), Terra or Luna children read (owner ruling, 28 Dec 2026).
 
 The `gemini.gather.text` and `gemini.gather.visual` roles in `standards/model-roles.json` are not gather routes: their `use_only` limits them to the first three Antigravity uses (§ Antigravity (Neon/Gemini)), and none of the six is gathering. A dedicated role for this gather ruling is still a follow-up; until then, this dated ruling owns gather selection.
 
-**Historical gathering guidance below is superseded for gather selection by the 2026-11-27 21:09 ruling.** Retain its quotes and measured evidence as provenance, not current dispatch instructions.
-
-**Antigravity is an underused pool (2026-11-08, Etan, via orc; corrected ruling).**
-
-> "we gotta be using agy much more, … y'all arent doing what I asked for."
->
-> "ummm I never said all these need to go there??"
->
-> "claude usage through agy is now natively supported in t3 code, so we can use this too. we now have 2 percent of it left for the next 15 hours so we should deplete it but also from now on we can utilize it (and maybe bench it against normal claude? to see if its on par with normal claude code same models?)"
-
-Superseded by § Antigravity (Neon/Gemini) (owner ruling 2026-12-01): Antigravity now has six uses only, and gathering is not one of them. The quotes above are dated history.
+**History:** the 2026-11-08 ruling to use Antigravity much more is superseded by § Antigravity (Neon/Gemini) (owner ruling 2026-12-01): it now has six uses only, and gathering is not one of them.
 
 ### Execution capability
 
@@ -118,7 +111,7 @@ Nothing else, for any lead: **no code review, no build, no council seat, no lead
 | Build (holistic or narrow) | The table in § Implementation and review (a speed-up may first get Neon's throwaway proof, use 6; the real build still follows the table) |
 | Gather, recon, audit, one-shot verifier | § Gathering (2026-11-27 21:09 ruling); one-shot verifiers per § Cheap sub-agents |
 | `/plan-council` seat | R1–R3; the R4 seat is vacant (`/plan-council` § 1 Seats) |
-| Lead seat | Claude (§ Lead Topology) |
+| Lead seat | Claude (§ Lead Topology); Codex for a bounded mission orc names (§ Codex seats) |
 | Deletion or test-edit decision | `claude.judgment` (decision rule 2) |
 
 **A Claude-built PR waits for an eligible other-vendor reviewer.** The standing route is Codex. Grok Build is eligible only for non-core review, and its role is expired now (§ Grok Build). Neon and Gemini are ineligible for it; Neon's design review (use 4) and its hold (use 5) run beside it and never fill it.
@@ -141,10 +134,10 @@ Historical quote (superseded by the 2026-10-28 default):
 - Historical metrics remain: "Track it in your STATUS: PRs merged per day, hours from open to merge, defects caught after merge. We compare at the end." (Etan 2026-10-18, via orc collab)
 Etan (2026-10-28, via orc/PHX): use Sol/Terra/Luna for more of the work so the Claude 5-hour window survives; not all work needs Claude.
 
-- Default implementers (2026-10-29, replaces the 2026-10-28 Sol/Terra default; Etan, via fleet control: Claude quality is generally higher on holistic work, Codex stays heavy on recon): holistic/product work (skill and doc text, UX/UI, product behaviour, multi-file feature work, anything where judgment and coherence matter) → `claude.build` implements, at medium by default (owner ruling, 27 Dec 2026). Sonnet/Haiku never implement; they are sub-agents only for trivial edits (changing some words). Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump) → Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14). Claude also holds the leads. Codex workers keep fresh context and a bounded lifetime (§ Codex seats, 2026-11-13; it supersedes the recon note above), explicit effort and `serviceTier:"default"`.
+- Default implementers (2026-10-29, replaces the 2026-10-28 Sol/Terra default; Etan, via fleet control: Claude quality is generally higher on holistic work, Codex stays heavy on recon): holistic/product work (skill and doc text, UX/UI, product behaviour, multi-file feature work, anything where judgment and coherence matter) → `claude.build` implements, at medium by default (owner ruling, 27 Dec 2026). Sonnet/Haiku never implement; they are sub-agents only for trivial edits (changing some words). Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump) → Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14). Claude also holds the repo leads. Codex workers keep fresh context and a bounded lifetime (§ Codex seats), explicit effort and `serviceTier:"default"`.
 - Reviewers (2026-10-29) are always the other vendor: Codex (`codex.implement`) reviews a Claude implementation, `claude.judgment` reviews a Codex implementation, with no exception. No Neon, Gemini or other Antigravity model is the code reviewer, at any size (§ Antigravity (Neon/Gemini), owner ruling 2026-12-01): a Claude-built PR waits for an eligible reviewer (§ Antigravity (Neon/Gemini)). Neon's design review for the public websites sprint (use 4) and its hold on a PR that matters (use 5) run beside that reviewer and never count as it.
 - UI/UX (2026-10-28): `claude.build` designs and implements, a fresh `claude.judgment` reviews taste; Codex handles only mechanical parts. A fresh taste reviewer and the other-vendor reviewer remain required.
-- Leads are Claude only (2026-10-28); no Neon or other Gemini thread holds a lead seat (owner ruling 2026-12-01; orc's shadow seats are orc's, § Antigravity (Neon/Gemini)). Codex never holds a lead seat or long context: the owner ruled on 2026-10-28 that Codex threads are workers only.
+- Repo leads are Claude only. A Codex seat may lead a bounded mission orc names (§ Codex seats, 28 Dec 2026; before that, Codex only did worker tasks). No Neon or other Gemini thread holds a lead seat (owner ruling 2026-12-01; orc's shadow seats are orc's, § Antigravity (Neon/Gemini)).
 - Historical, superseded by § Gathering (2026-11-27 21:09) and § Antigravity (Neon/Gemini) (owner ruling 2026-12-01): the 2026-11-02 rule sent easy work (gathers, reads, greps, inventories, simple read-only checks) to Antigravity Flash-high, and the 2026-11-01 rule sent other gathers to Antigravity Claude when Gemini Argon was out. Neither routes anything now: easy work and gathers go to § Gathering, and Flash-High's 0/3 on deletion hazards (§ Evidence: deletion reachability) still shows why no gatherer decides a deletion.
 - Luna/Terra/Haiku (2026-10-28): the tier for mechanical edits at any time; Sonnet 5.5 is a valid worker tier between Haiku and Opus.
 - Keep the Claude 5h window alive (2026-10-28). Never fast/priority: explicitly pass `fastMode:false` (only where the model's catalog offers `fastMode`) / `serviceTier:"default"`. This supersedes the dated budget-pacing note; it does not revert at a window reset.
@@ -154,7 +147,7 @@ Etan (2026-10-28, via orc/PHX): use Sol/Terra/Luna for more of the work so the C
 | UX/UI | `claude.build` at medium | Codex (`codex.implement`) | — |
 | Security | `codex.security` at effort `high` | `claude.judgment` | a `codex-security` deep scan per security PR |
 | Holistic/product work (skill and doc text, product behaviour, multi-file features, anything where judgment and coherence matter) | `claude.build` at medium (Opus; Sonnet/Haiku only as sub-agents for trivial wording edits), 2026-10-29 | Codex Astra (`codex.implement`) | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
-| Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
+| Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, performance work, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
 | Ratchets and TLC/TLA+ specs (ratchet rows, budgets, runners and attestation; formal models and their invariants) | `claude.build` at medium (Opus) designs and builds, 2026-10-29 (Etan, via orc: highest quality, thought through). Tiny exception: Codex may build a mechanical edit to an existing Opus-designed threshold or row (no new runner, attestation, model or invariant design) | Codex Astra (`codex.implement`) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance | this row wins over "CI script" above; any other Codex-built ratchet or model gets a `claude.judgment` design-conformance review and rework before merge; a lead self-edit also stays inside the Lead Topology cap |
 
 The reviewer is always the other vendor. Claude and Codex are the standing review vendors. Grok Build is a third vendor, restricted to eligible non-core reviews, and its role is expired now (§ Grok Build). No Neon or Gemini model fills an Implements or Reviews cell (§ Antigravity (Neon/Gemini), owner ruling 2026-12-01); Neon's public websites design review is an extra read-only review beside the cell, never in it, and a Neon hold (use 5) is not a review at all.
@@ -179,7 +172,7 @@ When Daybreak Blue returns, evaluate its first security PRs: if they show more r
 
 - The implementer goes first. The reviewer is spawned or briefed only after the implementer reports done: its DONE marker or report line, or for a cloud implementer, PR head stable ≥10 min with checks finished.
 - A reviewer never reads a half-finished diff. The implementer may push and open the PR as a **draft** at any point, so the work is visible and linked. They iterate until both are happy; then the implementer marks the draft ready (`gh pr ready <N>`) and runs the rest of `/pr-loop`. Merge follows the lane's merge authority after the PR loop is happy.
-- The LEAD routes the reviewer; a worker never starts its own. No reviewer pane means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
+- The LEAD routes the reviewer; a worker never starts its own. The repo's Claude lead starts the reviewer. A Codex seat that leads a mission hands the finished report to that lead. No reviewer pane means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
 
 This inner-loop pair review happens while the PR is a draft, before it is marked ready. `/pr-loop` bot and PR reviewers are separate and start at the ready flip. Pane mechanics live in `/collab-monitor` section "Completion -> Reviewer Handoff".
 
@@ -229,27 +222,35 @@ and disclose unknown identity before using a run in a model comparison.
 
 ### Codex seats (2026-11-13)
 
-Every Codex dispatch follows this section. It is the only home of these rules; other skills point here.
+Every Codex dispatch follows this section. It is the only home of these rules.
 
-Etan (2026-11-12, via orc): "I want y'all to start being a little more conservative with codex or finding the way to optimize it because I barely use codex or the chat GPT sub outside of T3 code and I want it to last longer."
+**Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).** Codex is used hard: Astra builds, Codex reads, and a Codex seat may orchestrate.
 
-Evidence (orc's Codex usage audit, 6–12 Nov 2026, both Macs, 1,321 sessions): 13.3 billion tokens in 6.5 days, 98% of it cached input, the same big context re-read on every model call. So the burn is turn count times context size, not effort level alone. Sessions of 2 hours or more were 52% of everything; reading, searching and running scripts were 31%; review was 7%. One xhigh Codex lead seat (470 turns) was 6.4% by itself. Source: orc's 2026-11-13 03:05 post in `orchestrator/docs.local/collab/CONVERGENCE.SYNCED.md`; report `orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`.
+- **What a Codex seat may lead:** one engine's performance work, or another bounded mission orc names. Only orc names a mission; no lead opens a Codex seat without one. It runs on Astra at high effort, reads with Terra or Luna children and builds with Astra children in worktrees, at most four builders at once.
+- **Who owns the seat (owner, 29 Dec 2026):** the repo's Claude lead, not orc. The lead starts it and each successor as its own delegate child, answers its mail, wakes it when its builders finish and takes its reports; orc gets only blockers the lead cannot decide.
+- **What stays with that lead:** the review by the other vendor, the merge, installs and releases. A Codex seat never starts a reviewer, never merges and never changes a guard.
+- **How long:** about 100 turns or 6 hours, then a five-line handoff and a fresh seat. Every other Codex child keeps the short limit: about 2 hours or 40 turns.
+- **How many per Claude lead:** four Codex builders at once, up to eight Codex children while the others only read.
+- **Who builds:** narrow and performance work goes to Astra. Design, product text, skill text and UI stay with Claude, and so does the review of what Codex built.
+- **Unchanged:** never fast; xhigh only on orc's word; nobody waits inside a turn; the heavy line on each Mac; the daily Codex count in the plan.
+- **Look back:** Sun 3 Jan 2027. orc then decides whether the 100-turn limit is right.
 
-The rules, verbatim (orc, 2026-11-13 03:05; they replace rule 3 of orc's 02:46 post):
+Evidence for the limits (orc's Codex usage audit, 6–12 Nov 2026, both Macs, 1,321 sessions): 13.3 billion tokens in 6.5 days, 98% of it cached input, the same big context re-read on every model call. So the burn is turn count times context size, not effort level alone. Sessions of 2 hours or more were 52% of everything; reading, searching and running scripts were 31%; review was 7%. Report: `orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`.
 
-- **A.** Codex seats are short. One task, one fresh child, done. No Codex lead seats. No Codex thread is resumed for a new task: start a fresh child with a short brief file instead (a resumed thread re-reads everything it ever saw on every call). A child that passes about 2 hours or 40 turns writes a five-line handoff and stops; a fresh child continues from the handoff.
-- **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (B as written by orc, 2026-11-13.)
-- **C. Superseded for gathers by the 2026-11-27 21:09 ruling in § Gathering.** Historical rule: "Nothing that is only reading, searching, tabulating, running scripts or tests goes to Codex (that was 31% of the week)." Current gathers, recons and audits use Codex Terra at low or medium; pure file lookups use a Haiku child.
-- **D.** Effort: Astra at medium is the default builder; Astra at high needs one line of why in the brief (model swapped from Sol by the owner ruling of 2026-12-14); xhigh needs orc's word in the inbox first; test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs.
+The rules for every Codex child (orc, 2026-11-13; A and C changed since):
+
+- **A.** Codex children are short. One task, one fresh child, done. Only a Codex-led seat (above) runs longer. No Codex thread is resumed for a new task: start a fresh child with a short brief file instead. A child past the short limit above, a same-PR fix round included, writes a five-line handoff and stops; a fresh child continues.
+- **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (orc, 2026-11-13)
+- **C.** Gathers, recons and audits follow § Gathering (2026-11-27; it lifted the 2026-11-13 ban on reading). Running tests and tabulating the failures goes to Terra at low effort (D). Any other job that only runs scripts, above all one that changes state, does not go to Codex; a child's own assigned checks are part of its task.
+- **D.** Effort: Astra at medium is the default builder; Astra at high needs one line of why in the brief, except a Codex-led seat, which runs at high; xhigh needs orc's word in the inbox first; test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs.
 - **E.** Review stays on Codex untouched: it was 7% and it is what the subscription is for.
-- **F.** Keep the one-line daily count in your plan (turns dispatched to Codex, by purpose). orc reruns this audit next Thursday and names the lanes that did not change.
+- **F.** Keep the one-line daily count in your plan (turns dispatched to Codex, by purpose).
 
 How they bind the rest of this skill:
 
-- **Task-scoped precedence (orc, 2026-11-17):** Explicit models named in a lead's or orc's brief win over routing defaults for that task, including C; model-permission, effort, execution and role/review safeguards still apply. If the named model is unavailable, report to the lead rather than silently substitute. The old Gemini/Antigravity → Sonnet → Haiku gather fallback is superseded by § Gathering (2026-11-27 21:09): Codex Terra low/medium; a Haiku child for pure file lookups. If the ruled model is unavailable, report to the lead rather than silently revive the old fallback.
-- A tightens § Lead Topology #5: a same-PR fix round may reuse a Codex child only while it is under both caps (one PR, about 2 h or 40 turns); past either cap, the five-line handoff goes to a fresh child.
-- C and its old Sonnet/Haiku gather fallbacks are superseded for gathers by § Gathering (2026-11-27 21:09). Codex builders/reviewers still read and run checks within their assigned work; long-running work follows B. Gathers, recons and audits now use Terra low/medium; pure file lookups use a Haiku child.
-- D wins over `/large-plan` § Choosing effort per phase for every Codex brief, and replaces the 02:46 "Terra at low or medium for bounded and mechanical work" line: the Codex builder is Astra at medium, bounded work included. A small diff is size XS or S; its Codex review runs on Terra at medium (allowed in § Model pins and dispatch). Larger reviews keep the table's reviewer, and a high effort carries its one line of why. Security implementation keeps its `high` (§ Implementation and review); its why line names the security route.
+- **Task-scoped precedence (orc, 2026-11-17):** Explicit models named in a lead's or orc's brief win over routing defaults for that task, including C; model-permission, effort, execution and role/review safeguards still apply. If the named model is unavailable, report to the lead rather than silently substitute or revive the old Gemini/Antigravity → Sonnet → Haiku gather fallback.
+- Codex builders/reviewers still read and run checks within their assigned work; long-running work follows B.
+- D wins over `/large-plan` § Choosing effort per phase for every Codex brief: the Codex builder is Astra at medium, bounded work included. A small diff is size XS or S; its Codex review runs on Terra at medium (allowed in § Model pins and dispatch). Larger reviews keep the table's reviewer, and a high effort carries its one line of why. Security implementation keeps its `high` (§ Implementation and review); its why line names the security route.
 - F's line goes in the plan's STATUS.md, one per day, for example `Codex 2026-11-13: 6 turns (review 4, build 2)`.
 
 ## Model roles
@@ -282,7 +283,7 @@ Read every reference triggered by the mission before dispatch. The live referenc
 
 | Tool | Role | Does | Never does |
 |---|---|---|---|
-| **`codex.implement`** | Implement / review | Narrow technical implementation (Astra at medium by default, § Codex seats D) and cross-vendor review per SSOT (2026-10-29) | Research, data gathering, orchestration; a task that is only reading, searching, tabulating or running scripts or tests (§ Codex seats C). The reading and checks inside its own build or review task are part of that task |
+| **`codex.implement`** | Implement / review | Narrow technical implementation (Astra at medium by default, § Codex seats D) and cross-vendor review per SSOT (2026-10-29); leads a bounded mission orc names (§ Codex seats). Reading: § Gathering | Holding a repo's lead seat; a job that only runs scripts (§ Codex seats C); from a Codex-led seat: starting a reviewer, merging, installing, releasing or changing a guard |
 | **`codex.security`** | Implement (security) | Security implementation per SSOT | Gathering, orchestration, reviewing its own work |
 | **`gemini.judgment`, `gemini.gather.text`, `gemini.gather.visual`** (Gemini 4 Neon and every other Gemini on `antigravity`, plain or Orchestrator) | The six Antigravity uses only (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026) | orc's shadow seats; narration script writing (audio-dashboard, narrationlayer); design help on the tokenlayer dashboard's UI, at most two children; Neon only: the read-only design review for the public websites sprint, beside the routed code reviewer, a hold-only third voice on a PR that matters, and a throwaway proof of a speed-up that is never pushed or merged; every brief carries the hard rules (§ Antigravity (Neon/Gemini)) | Code review or the required other-vendor review, build (use 6's throwaway proof is the one exception), a council seat, a lead seat, gather, recon, verifying, deciding; anything outside the six uses |
 | **`claude.judgment`** | Orchestrate / judgment | Coordinates, talks to users, decides, synthesizes, monitors, queries BrainLayer; reviews Codex-built work, decides deletions and test edits, and judges UX/UI taste per SSOT | Bulk reads/SQL; building (`claude.build` or Codex) |
@@ -290,10 +291,10 @@ Read every reference triggered by the mission before dispatch. The live referenc
 
 Decision rules:
 
-1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child. This supersedes the older Antigravity-first rule and gather fallbacks. Decision-grade deletion/test-edit work stays under rule 2.
+1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child; its two exceptions are listed there. This supersedes the older Antigravity-first rule and gather fallbacks. Decision-grade deletion/test-edit work stays under rule 2.
 2. Anything that decides a code deletion or a test edit (callers=0, dispatch sites, tool→test maps, "safe to delete") -> `claude.judgment` (never Neon or another Gemini, owner ruling 2026-12-01; the 2026-11-24 Neon bench in § Evidence: deletion reachability is history and routes nothing). A gatherer's grep may feed it; the gatherer never concludes it.
 3. Code or file changes follow the Routing rules (SSOT) table: UX/UI -> `claude.build`; security -> `codex.security`; holistic/product work (skill and doc text, product behaviour, multi-file features) -> `claude.build` (Sonnet/Haiku only as sub-agents for trivial wording edits); narrow technical work (bounded fix, parser/guard/CI script, mechanical refactor, dependency bump) -> Codex Astra at medium by default (§ Codex seats D); ratchets and TLC/TLA+ specs -> `claude.build` designs and builds (the table's ratchet row owns the tiny exception); the reviewer is always the other vendor (2026-10-29). No Neon or other Gemini model builds or is the code reviewer (§ Antigravity (Neon/Gemini), owner ruling 2026-12-01); Neon's public websites design review (use 4) and its hold (use 5) are extra, and its throwaway proof of a speed-up (use 6) is never the build: the real build follows this rule.
-4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; pane mechanics and bounded verifiers follow the cheap sub-agent rule below.
+4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; the one exception is the coordination of a mission orc named, which its Codex-led seat does (§ Codex seats). Judgment decisions (deletions, test edits, design) stay with `claude.judgment`. Pane mechanics and bounded verifiers follow the cheap sub-agent rule below.
 5. Mixed gather + implement work -> select the gatherer from § Gathering and the implementer from the standing work table. The gatherer returns read-only findings, the lead records them under `docs.local/`, and the implementer builds from that handoff. A deletion or test edit gets its judgment-tier decision (rule 2) before implementation.
 6. Independent parallel units -> § Fan-out engine chooses the engine.
 7. For video extraction/processing that runs commands, select the execution profile under § Execution capability first. Video QA, debrief or review -> `/qa-video` (2026-11-12, Etan, via orc): the requesting seat dispatches ONE `claude.judgment` judge as a delegate child (never a top-level thread) on the machine that holds the recording; the judge runs the extraction scripts, sends the frame windows to `visual-batch.py` (its Codex or Claude image helpers), else TOOLING FAILURE, judges their text over time and spot-checks ≤2 frames per reported finding; missing measurements become a script row, never eyeballing. No Antigravity or Gemini frame reader (owner ruling 2026-12-01). Standalone frame OCR or bulk screenshot reads outside that pipeline -> `visual-batch.py` or the § Gathering route, never a `gemini.gather.visual` gatherer.
@@ -364,7 +365,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. The l
 
 1. **Discover:** call `orchestrator_capabilities` first; pin provider, model and effort in `target` from its live catalog (canon #5).
    For ordinary Codex implementers, recon and reviewers, explicitly name `target.providerInstanceId: "codex-worker"` every time.
-   `codex` stays for: security (implementers + scans), UI / computer-use recorders, browser / web-QA workers and Etan (Codex has no lead seats).
+   `codex` stays for: security (implementers + scans), UI / computer-use recorders, browser / web-QA workers and Etan.
    A Codex child inherits its parent's Codex instance. A Claude lead naming only the codex driver gets whichever codex instance T3 lists first; always name the instance.
    Remember: the role picks the model, the work type picks the instance. Codex reviewers on security or full-panel PRs stay on `codex`; ordinary Codex reviewers use `codex-worker`.
    Otherwise each Codex worker thread starts codex-security, computer-history, node_repl and cua_repl (~24.5 MiB, 4 processes), which T3 keeps until settle/idle release.
@@ -425,10 +426,10 @@ Domain leads are orchestrators one tier below orc:
 3. A lead is a managed `agent_id` with `role:"orchestrator"` and left-column placement.
 4. Tiny lead self-edits are capped at <=20 changed lines, one single-purpose change, and zero new files. They require an isolated worktree plus same-post collab disclosure of what changed, why urgent, and line count. Urgency alone never qualifies; everything else follows Routing rules (SSOT).
 5. **One PR = one fresh implementer.** A new PR gets a new implementer (a new `delegate_task` or a new pane, fresh context), even when a healthy idle worker exists in the same repo/workspace/role. Only that PR's own fixes (its review rounds) may reuse it. Dependent stacks are no exception: each stack layer is its own PR, so it gets its own implementer, handed a compact checkpoint; the 2026-10-18 rules supersede R6's dependent-stack exception. Why: "it re-uses workers instead of settling and opening new ones, like that ship 2246 chat that had 25 prs, 24 merged" (Etan 2026-10-18, via orc collab).
-   - **Lifetime cap:** "No Codex session lives past one PR, or ~100 turns. After that, start a fresh delegate with a short brief and a compact checkpoint. Never re-inject full plans or logs." (Etan 2026-10-18, via orc collab) Tightened 2026-11-13: about 2 h or 40 turns (§ Codex seats, rule A).
+   - **Lifetime cap:** a Codex child ends at one PR, or about 2 h or 40 turns; a Codex-led seat at about 100 turns or 6 h (§ Codex seats). Then a five-line handoff and a fresh one. Never re-inject full plans or logs.
    - **Reviewers:** "reviewers fresh per implementer (same PR may reuse them)" (Etan 2026-10-18, via orc collab).
-   - **Concurrency:** "at most 4 Codex workers running at once per lead" (Etan 2026-10-18, via orc collab). A fifth queues until one settles; the Claude dispatch cap in § Model pins and dispatch is separate.
-   - **Claude Opus workers, dated override (owner ruling, 23 Dec 2026).** <!-- dated-override start=2026-12-23T21:35:00+02:00 expires=2027-01-04T02:00:00+02:00 --> *Authority:* the owner. *Affects:* fleet canon #5's Claude worker caps. *Scope:* every Claude lead. *Start:* Wed 23 Dec 2026 21:35 Jerusalem time. *Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time. Until then there is no limit of two or four Claude Opus workers and no shared ceiling of seven: each Claude lead runs as many Opus workers as its queue can use properly and its Mac can carry. Unchanged: the heavy-job rules on each Mac (§ Dispatch Boundaries › Two Macs), one fresh builder per PR (above), the other-vendor reviewer, never fast or priority (§ Service tier and placement), and the four-Codex-workers-per-lead cap (above). The aim is work done properly, so that the fleet learns from it. *Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves, with no new ruling needed.
+   - **Concurrency:** at most four Codex builders at once per lead, and up to eight Codex children while the others only read (§ Codex seats, 28 Dec 2026; before that, four in all). A fifth builder queues until one settles; the Claude dispatch cap in § Model pins and dispatch is separate.
+   - **Claude Opus workers, dated override (owner ruling, 23 Dec 2026).** <!-- dated-override start=2026-12-23T21:35:00+02:00 expires=2027-01-04T02:00:00+02:00 --> *Authority:* the owner. *Affects:* fleet canon #5's Claude worker caps. *Scope:* every Claude lead. *Start:* Wed 23 Dec 2026 21:35 Jerusalem time. *Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time. Until then there is no limit of two or four Claude Opus workers and no shared ceiling of seven: each Claude lead runs as many Opus workers as its queue can use properly and its Mac can carry. Unchanged: the heavy-job rules on each Mac (§ Dispatch Boundaries › Two Macs), one fresh builder per PR (above), the other-vendor reviewer, never fast or priority (§ Service tier and placement), and the Codex concurrency cap (above). The aim is work done properly, so that the fleet learns from it. *Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves, with no new ruling needed.
    - **Settle, then open new:** keep the implementer through its own PR's review rounds, not past them. At the PR's terminal state (merged or handed off, artifacts harvested) settle it, never at its first DONE; the next PR opens a new one.
    - **cmux adapter:** canon #7's "minimize pane churn" is cmux fd-leak hygiene. It means no needless pane open/close, never keeping one worker across PRs.
 
