@@ -108,9 +108,13 @@ def drop_derived(row):
     return row
 
 
-def load_findings(find_dir: str):
-    rows, malformed, files, empty = [], 0, 0, 0
+def load_findings(find_dir: str, allowed=None):
+    rows, malformed, files, empty, excluded = [], 0, 0, 0, 0
     for fp in sorted(glob.glob(os.path.join(find_dir, "*.jsonl"))):
+        if allowed is not None and os.path.basename(fp) not in allowed:
+            with open(fp, errors="replace") as fh:
+                excluded += sum(1 for line in fh if line.strip())
+            continue
         files += 1
         had_content = False
         with open(fp, errors="replace") as fh:
@@ -135,7 +139,7 @@ def load_findings(find_dir: str):
                 rows.append(drop_derived(o))
         if not had_content:
             empty += 1
-    return rows, malformed, files, empty
+    return rows, malformed, files, empty, excluded
 
 
 def dedup(rows):
@@ -323,8 +327,8 @@ def audit_dispositions(findings):
     return violations
 
 
-def build(find_dir, out_dir, title, tokens, strict):
-    rows, malformed, files, empty = load_findings(find_dir)
+def build(find_dir, out_dir, title, tokens, strict, allowed=None):
+    rows, malformed, files, empty, excluded = load_findings(find_dir, allowed)
     findings = dedup(rows)
 
     by_track = collections.Counter(r["track"] for r in findings)
@@ -363,6 +367,7 @@ def build(find_dir, out_dir, title, tokens, strict):
         "raw": len(rows),
         "deduped": len(findings),
         "malformed": malformed,
+        "outside_corpus": excluded,
         "files": files,
         "empty_sessions": empty,
         "by_track": dict(by_track),
@@ -404,6 +409,8 @@ def build(find_dir, out_dir, title, tokens, strict):
         f"> {len(findings)} deduped findings ({len(rows)} raw, {malformed} malformed "
         f"lines skipped) from {files} session findings-files ({empty} empty).\n"
     )
+    if excluded:
+        L.append(f"> Left out rows from sessions outside the present corpus: {excluded}.\n")
     L.append("## Conversion-to-change (the only metric that matters)\n")
     L.append(
         f"- **Conversion-to-change (spec §4, ÷ total): {pct_strict}** — {converged} of "
