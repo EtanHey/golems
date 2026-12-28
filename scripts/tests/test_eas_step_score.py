@@ -3,7 +3,7 @@ import runpy
 import unittest
 
 
-score = runpy.run_path(str(Path(__file__).resolve().parents[1] / "evals/run_eval_harness.py"))["score_assertion"]
+score = runpy.run_path(str(Path(__file__).resolve().parents[2] / "skills/golem-powers/eas-prebuild-check/evals/run_eval_harness.py"))["score_assertion"]
 
 
 class StepScore(unittest.TestCase):
