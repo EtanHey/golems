@@ -3048,9 +3048,24 @@ class GuardedRemoveTests(unittest.TestCase):
         self.repo_git('config', 'user.email', 'fixture@example.org')
         self.tracked = self.repo / 'file'
         self.tip = self.repo_git('rev-parse', 'HEAD').strip().decode()
-        # Only the fixture Git transport changes. Even a wrong URL cannot reach the network.
-        self.stub('git', f'GIT_ALLOW_PROTOCOL=file exec "{shutil.which("git")}" '
-                         f'-c "url.{self.remote}.insteadOf={self.origin}" "$@"')
+        # The CLI fixture lists real bare refs one per page. No Git network transport is available.
+        self.stub('git', f'GIT_ALLOW_PROTOCOL=file exec "{shutil.which("git")}" "$@"')
+        self.stub('gh', f'''
+test "$1 $2 $3 $4" = "api graphql --hostname github.com" || exit 2
+test "$8" = owner=Fixture && test "${{10}}" = name=sample || exit 3
+git -C "{self.remote}" for-each-ref --format="%(refname) %(objectname)" > "{self.base}/refs" || exit 4
+exec python3 -c '
+import json, sys
+prefix = sys.argv[1].removeprefix("prefix=")
+assert prefix in ("refs/heads/", "refs/tags/")
+start = int(sys.argv[2].removeprefix("after=") or "0")
+nodes = [dict(name=ref[len(prefix):], target=dict(oid=oid)) for ref, oid in
+         (line.split() for line in sys.stdin) if ref.startswith(prefix)]
+page = dict(totalCount=len(nodes), nodes=nodes[start:start+1],
+            pageInfo=dict(hasNextPage=start+1 < len(nodes), endCursor=str(start+1)))
+print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", refs=page)))))
+' "${{12}}" "${{14}}" < "{self.base}/refs"
+''')
         return self.entry(self.repo, 'released-clone', authority='Fixture decision: "Release the finished clone."')
 
     def test_clone_released(self):
@@ -3195,20 +3210,31 @@ class GuardedRemoveTests(unittest.TestCase):
     def test_clone_offline(self):
         entry = self.released_clone()
         self.remote.rename(self.base / 'offline')
-        self.assert_refused(entry, 'git ls-remote')
+        self.assert_refused(entry, 'Sign in to gh')
 
     def test_clone_unknown_answer(self):
         entry = self.released_clone()
-        self.stub('git', f'''
-for arg in "$@"; do
-  if [ "$arg" = ls-remote ]; then
-    printf '%s\\trefs/heads/main\\nunreadable\\n' "{self.tip}"
-    exit 0
-  fi
-done
-GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
-''')
-        self.assert_refused(entry, 'unknown origin advertisement')
+        node = dict(name='main', target=dict(oid=self.tip))
+        page = dict(nodes=[node], totalCount=1, pageInfo=dict(hasNextPage=False, endCursor='end'))
+        for bad in (dict(page, totalCount=2), dict(page, nodes=[dict(name='no target')]),
+                    dict(page, pageInfo=dict(hasNextPage=True, endCursor=None)),
+                    dict(page, nodes=[node, node], totalCount=2)):
+            answer = dict(data=dict(repository=dict(nameWithOwner='Fixture/sample', refs=bad)))
+            with mock.patch.object(self.module, 'gh', return_value=json.dumps(answer)):
+                self.assert_refused(entry, 'Sign in to gh')
+        self.stub('gh', 'echo unreadable')
+        self.assert_refused(entry, 'Sign in to gh')
+
+    def test_clone_origin_pages(self):
+        entry = self.released_clone()
+        self.repo_git('tag', 'a')
+        self.new_tip()
+        self.repo_git('tag', '-a', 'z', '-m', 'last page')
+        self.repo_git('push', str(self.remote), '--tags')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/tags/z')
+        self.assert_refused(entry, 'not proven on origin')
 
     def test_clone_remote_change(self):
         entry = self.released_clone()
@@ -3218,7 +3244,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/heads/main')
         result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn('not proven on origin', result.stderr)
+        self.assertIn('Sign in to gh', result.stderr)
         self.assertEqual(self.repo_git('rev-parse', 'origin/main').strip().decode(), self.tip)
 
     def test_clone_changes(self):
@@ -3277,7 +3303,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
 
         result = self.apply_with([entry], patches=[self.unused_hook(2, withdraw)])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('not proven on origin', result.stderr)
+        self.assertIn('Sign in to gh', result.stderr)
         self.assertTrue(self.tracked.exists())
 
     def test_clone_changed_during_proof(self):

@@ -4856,17 +4856,11 @@ def check_checkout_metadata(bound, *, clone=False):
                         raise Refused(f'unsafe Git attributes in {rel}')
 
 
-def remote_commits(repo, remotes, *, origin_only=False):
+def remote_commits(repo, remotes):
     tips = set()
     for _, url in sorted(remotes):
-        flags = ('--heads', '--tags') if origin_only else ()
-        for line in retirement_git('/', 'ls-remote', '--refs', *flags, url).splitlines():
-            oid, separator, name = line.partition(b'\t')
-            if origin_only and (not re.fullmatch(rb'refs/(heads|tags)/[^\s]+', name)
-                                or not re.fullmatch(b'[0-9a-f]{40}', oid)):
-                raise Refused('unknown origin advertisement')
-            if not separator:
-                raise Refused('invalid remote advertisement')
+        for line in retirement_git('/', 'ls-remote', '--refs', url).splitlines():
+            oid, name = line.split(b'\t', 1)
             if name.startswith(b'refs/') and re.fullmatch(b'[0-9a-f]{40}', oid):
                 tips.add(oid)
     # Missing objects are normal: an upstream may have advanced since the last fetch.
@@ -5030,11 +5024,76 @@ def check_clone_borrowers(bound, home):
                     check_store(store / os.fsdecode(raw), alternate)
 
 
+CLONE_REFS = """query($owner:String!, $name:String!, $prefix:String!, $after:String) {
+  repository(owner:$owner, name:$name) {
+    nameWithOwner
+    refs(refPrefix:$prefix, first:100, after:$after) {
+      totalCount nodes { name target { oid } } pageInfo { hasNextPage endCursor }
+    }
+  }
+}"""
+
+
+def origin_refs(slug):
+    """Only GitHub's complete branch and tag listings for the checked origin. Never echo gh errors."""
+    owner, name = slug.split('/')
+    refs = {}
+    try:
+        for prefix in ('refs/heads/', 'refs/tags/'):
+            after, total, seen, received = None, None, set(), 0
+            while True:
+                args = ['api', 'graphql', '--hostname', 'github.com', '-f', 'query=' + CLONE_REFS,
+                        '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'prefix=' + prefix]
+                if after:
+                    args.extend(['-f', 'after=' + after])
+                result = json.loads(gh(args), object_pairs_hook=unique_object)
+                repo = result['data']['repository']
+                page = repo['refs']
+                rows, info = page['nodes'], page['pageInfo']
+                count, more, cursor = page['totalCount'], info['hasNextPage'], info['endCursor']
+                if (result.get('errors') or repo['nameWithOwner'].casefold() != slug.casefold()
+                        or type(count) is not int or count < 0 or (total is not None and total != count)
+                        or not isinstance(rows, list) or len(rows) > 100 or type(more) is not bool):
+                    raise ValueError
+                total = count
+                for row in rows:
+                    ref, oid = prefix + row['name'], row['target']['oid']
+                    if not row['name'] or ref in refs or not re.fullmatch('[0-9a-f]{40}', oid):
+                        raise ValueError
+                    refs[ref] = oid
+                received += len(rows)
+                if received > total or more != (received < total):
+                    raise ValueError
+                if not more:
+                    break
+                if not rows or not isinstance(cursor, str) or not cursor or cursor in seen:
+                    raise ValueError
+                seen.add(cursor)
+                after = cursor
+        if not refs:
+            raise ValueError
+    except (Refused, ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise Refused('Cannot verify all origin branches and tags. Sign in to gh with access to the repository '
+                      'and try again.') from None
+    return refs
+
+
+def origin_objects(repo, remote):
+    # Supply only locally held objects to rev-list. Git walks annotated tags through their targets.
+    tips = b''.join(oid.encode() + b'\n' for oid in set(remote.values()))
+    types = retirement_git(repo, 'cat-file', '--batch-check=%(objectname) %(objecttype)', data=tips)
+    held = b''.join(row.split()[0] + b'\n' for row in types.splitlines() if row.endswith((b' commit', b' tag')))
+    if not held:
+        return set()
+    return set(retirement_git(repo, 'rev-list', '--objects', '--no-object-names', '--stdin', data=held).splitlines())
+
+
 def clone_history(repo, origin, url, entry):
     refs = checkout_refs(repo)
     for index, oid in enumerate(retirement_git(repo, 'stash', 'list', '--format=%H').splitlines()):
         refs[f'stash@{{{index}}}'] = oid
-    covered = remote_commits(repo, {origin}, origin_only=True)
+    remote = origin_refs(origin[0])
+    covered = origin_objects(repo, remote)
     for name, oid in refs.items():
         if oid not in covered:
             raise Refused(f'{name} is not proven on origin')

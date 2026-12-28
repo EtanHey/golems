@@ -746,8 +746,10 @@ wrote it and that it releases this clone.
   the borrowing object directory. A read error or an alternate it cannot resolve refuses.
   This cannot see every repository on the Mac. It does not descend through symlinked folders,
   search other roots or inspect object paths supplied to other processes in their environment.
-- **History on origin.** Each check asks origin for its current branch and tag tips over HTTPS.
-  Only tips whose ancestry Git can walk locally count. A failed or unreadable answer refuses.
+- **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
+  for the checked origin, public or private. Sign in to `gh` with access to that repository.
+  An empty repository, a missing page or a failed or unreadable answer refuses. Only tips
+  the clone holds count. Git follows an annotated tag from its local object to its commit.
   Every ref, including tags and tracking refs, HEAD even when detached, and every stash entry
   must lead to a commit in that history. A tracking ref alone proves nothing. The preview
   counts unpublished commits reachable only through reflogs. To release those too, give that
