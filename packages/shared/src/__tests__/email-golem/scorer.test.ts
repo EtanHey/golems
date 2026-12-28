@@ -391,16 +391,16 @@ describe("Email Scorer - Auto-Categorize Known Senders", () => {
   it("should auto-categorize GitHub notification emails", async () => {
     const result = await scoreEmail({
       id: "gh-1",
-      subject: "Re: [EtanHey/golems] feat: new feature (#85)",
-      from: "notifications@noreply@github.com",
+      subject: "Re: [fixture/sample] new feature (#85)",
+      from: "noreply@github.com",
       snippet: "merged this pull request",
       receivedAt: new Date().toISOString(),
     });
 
-    // noreply@github.com should match
-    // Note: "notifications@noreply@github.com" has domain "noreply@github.com" which won't match
-    // Only exact domain matches work
     expect(result.score).toBeDefined();
+    expect(result.score).toBe(4);
+    expect(result.category).toBe("tech-update");
+    expect(mockOllamaJSON).not.toHaveBeenCalled();
   });
 
   it("should still use Ollama for unknown senders", async () => {
