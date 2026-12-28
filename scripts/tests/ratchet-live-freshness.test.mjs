@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync, existsSync } from 'node:fs';
@@ -180,7 +181,7 @@ else if (a[0] === 'show' && a[1] === e.FIXTURE_BASE + ':scripts/ratchet/rows.jso
       rmSync(join(cwd, 'baseline.json'), { force: true });
       writeFileSync(join(cwd, 'fixture-rows.json'), text);
       return spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', timeout: 20000, env: { HOME: cwd,
-        PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: cwd, BASE_SHA: base, FIXTURE_BASE: base } });
+        PATH: `${bin}:${nodePath}`, RUNNER_TEMP: cwd, BASE_SHA: base, FIXTURE_BASE: base } });
     };
     const shell = run(JSON.stringify(rows));
     expect(shell.stderr).toContain('ratchet row base-environment: exit 0');
@@ -259,7 +260,7 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
       return [key, values[expression]];
     }));
     // Exclude inherited real credentials/scope: this test never invokes gh auth or live APIs.
-    const env = { PATH: process.env.PATH, HOME: cwd };
+    const env = { PATH: nodePath, HOME: cwd };
     const run = (receipt, extra = {}) => {
       rmSync(join(cwd, 'live.json'), { force: true });
       const shell = spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', timeout: 20000, env: { ...env, ...stepEnv,

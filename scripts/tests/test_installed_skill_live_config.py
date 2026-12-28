@@ -1,6 +1,7 @@
 """Owned temporary fixture hosts; real documented shell/producer, stubbed identities/issuers."""
 import hashlib
 import json
+from node_home import real_node
 import os
 import shutil
 import subprocess
@@ -62,10 +63,8 @@ class LiveConfig(unittest.TestCase):
         self.command('gh', "Path(%r).touch(); print('a'*40+' class-branch' if 'pr' in sys.argv else 'class-owner')" % str(self.gh_marker))
         self.ssh_stdin = self.home / 'class-ssh-stdin.py'
         self.command('ssh', "Path(%r).write_text(json.dumps(sys.argv[1:])); Path(%r).write_text(sys.stdin.read()); print(Path(%r).read_text())" % (str(self.ssh_args), str(self.ssh_stdin), str(self.remote)))
-        real_node = shutil.which('node')
-        if not real_node: self.fail('node required; no capability skip')
-        self.real_node = real_node
-        self.command('node', "os.execv(%r, [%r]+sys.argv[1:]) if sys.argv[1].endswith('run-rows.mjs') else print('class-table-publication-stub')" % (real_node, real_node))
+        self.real_node = real_node()
+        self.command('node', "os.execv(%r, [%r]+sys.argv[1:]) if sys.argv[1].endswith('run-rows.mjs') else print('class-table-publication-stub')" % (self.real_node, self.real_node))
         # The ratchet's Python resolver (python-env.mjs) probes this stub with `-c`; it answers
         # that every pin imports, so the row runs on the stub as the explicit PYTHON_BIN.
         self.command('python3', '''args=sys.argv[1:]

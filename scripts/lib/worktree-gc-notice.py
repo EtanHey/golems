@@ -177,8 +177,8 @@ def finish(start, stop, only):
             lines.append("- Tomorrow · " + describe(path, row["branch"], row["head"]))
         for detail in removed:
             lines.append(f"- Removed · {detail}")
-        lines.append("Keep one with golems-keep.json or add its path or branch to "
-                     "~/.config/golems/worktree-gc-pins.txt.")
+        lines.append("For .worktrees/ use golems-keep.json in the worktree Git admin directory. "
+                     'For T3 use git worktree lock --reason "why" <path>.')
         check_or_append(inbox, "\n" + "\n".join(lines) + "\n")
         if removed:
             queue.unlink()

@@ -148,6 +148,8 @@
     ],
     "shell-skill-tests": [
       "node --test scripts/tests/run-lanes.test.mjs",
+      "node scripts/ci/check-node-homes.mjs",
+      "node --test scripts/tests/node-homes.test.mjs",
       "node scripts/ci/run-bats-suites.mjs --check",
       "node scripts/ci/check-bats-bash32.mjs",
       "node --test scripts/tests/check-bats-bash32.test.mjs",

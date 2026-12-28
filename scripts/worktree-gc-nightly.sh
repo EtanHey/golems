@@ -415,7 +415,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e "$group_wait" -e '
   exit $rc;
 ' "$LOCK" "$LIMIT" /bin/bash -c '
   script=$1 plan_deadline=$2 apply_deadline=$3; shift 3
-  WORKTREE_GC_DEADLINE=$plan_deadline /bin/bash "$script" --prune-plan "$@"
+  WORKTREE_GC_DEADLINE=$plan_deadline /bin/bash "$script" --prune-plan --verdicts-only "$@"
   plan_rc=$?
   [[ "$plan_rc" == 0 || "$plan_rc" == 3 || "$plan_rc" == 4 ]] || exit "$plan_rc"
   WORKTREE_GC_NIGHTLY_NOTICE=1 WORKTREE_GC_DEADLINE=$apply_deadline exec /bin/bash "$script" --apply "$@"
