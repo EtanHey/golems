@@ -1232,7 +1232,14 @@ while [[ $# -gt 0 ]]; do
         usage >&2
         exit 2
       fi
-      idle_hours="$2"
+      # Strip leading zeros before Bash arithmetic (octal) and bound the
+      # conversion to seconds to a signed 64-bit result.
+      idle_hours="${2#"${2%%[!0]*}"}"
+      idle_hours="${idle_hours:-0}"
+      if (( ${#idle_hours} > 16 || idle_hours > 9223372036854775807 / 3600 )); then
+        printf 'Idle window too large\n' >&2
+        exit 2
+      fi
       shift 2
       ;;
     --path)

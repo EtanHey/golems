@@ -14,11 +14,12 @@ fixture() {
 
 # Backdate the tree and its admin dir, as if created and last touched 7h ago.
 age_worktree() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" "${2:-7}" <<'PY'
 import os, subprocess, sys, time
 root = sys.argv[1]
-admin = subprocess.check_output(['git', '-C', root, 'rev-parse', '--absolute-git-dir'], text=True).strip()
-old = time.time() - 7 * 3600
+admin = subprocess.check_output(['git', '-C', root, 'rev-parse', '--absolute-git-dir'], text=True,
+                                env={'PATH': os.environ['PATH'], 'HOME': os.environ['HOME']}).strip()
+old = time.time() - int(sys.argv[2]) * 3600
 for base in (root, admin):
     for here, dirs, files in os.walk(base):
         for name in dirs + files:
@@ -28,6 +29,21 @@ PY
 }
 
 row_for() { grep -F "$worktree · " <<< "$output"; }
+
+@test "idle hours use decimal even with a leading zero and reject overflow" {
+  fixture
+  age_worktree "$worktree" 9
+  for hours in 010 2562047788015216 999999999999999999999 8; do
+    run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+      "$GC_SOURCE" --apply --idle-hours "$hours" --repo "$repo"
+    case "$hours" in
+      010) [ "$status" -eq 0 ]; [[ "$output" == *KEEP-active* ]] || false; [ -d "$worktree" ] ;;
+      8) [ "$status" -eq 0 ]; [ ! -e "$worktree" ] ;;
+      *) [ "$status" -eq 2 ]; [ -d "$worktree" ] ;;
+    esac
+  done
+}
 
 @test "fresh commit-less worktree: dry run says KEEP-active, never REMOVE" {
   fixture
