@@ -108,7 +108,13 @@ export async function runLanes(manifest, requested = []) {
   const timings = [];
   function stop() {
     interrupted = true;
-    for (const pid of active) stopGroup(pid);
+    for (const pid of active) {
+      try {
+        stopGroup(pid);
+      } catch (error) {
+        console.error(`Failed to stop process group ${pid}: ${error.message}`);
+      }
+    }
   }
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const signal of signals) process.on(signal, stop);

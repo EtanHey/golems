@@ -178,6 +178,33 @@ test('all failures reach the summary including a hanging process group', () => {
   assert.match(r.stderr, /hang: timed out/);
 });
 
+test('cancellation reports a stop error and still tries the next group', { skip: lanes < 2 }, () => {
+  const r = run([unit('first', 'exit 0'), unit('second', 'exit 0')], [], `
+    process.on('newListener', signal => {
+      if (signal !== 'SIGHUP') return;
+      // Both workers start synchronously before the first await yields.
+      queueMicrotask(() => {
+        const kill = process.kill;
+        const groups = new Set();
+        process.kill = (pid, signal) => {
+          if (pid < 0 && signal === 'SIGKILL') groups.add(pid);
+          if (groups.size === 1) throw new Error('fixture stop error');
+          return true;
+        };
+        try { process.emit('SIGTERM'); }
+        finally {
+          process.kill = kill;
+          console.error('groups attempted=' + groups.size);
+        }
+      });
+    });
+  `);
+  assert.equal(r.status, 1, r.stderr);
+  assert.match(r.stderr, /Failed to stop process group \d+: fixture stop error/);
+  assert.match(r.stderr, /groups attempted=2/);
+  assert.match(r.stdout, /checks: units=2/);
+});
+
 test('cancellation kills every active group and starts no more units', () => {
   const units = Array.from({ length: lanes }, (_, i) => unit(String(i + 1), `
     cd "$DIR" || exit 1
