@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import signal
@@ -58,6 +59,21 @@ def launch(home, code):
     return subprocess.Popen([sys.executable, str(SCRIPT), "--", sys.executable, "-c", code], env=env(home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def wait_for_blocker(proc, blocker):
+    # A FIFO guard notice can precede the matching blocker by one 30s notice interval.
+    deadline = time.monotonic() + 40
+    output = b""
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        assert select.select([proc.stderr], [], [], remaining)[0], output
+        chunk = os.read(proc.stderr.fileno(), 4096)
+        assert chunk, output
+        output += chunk
+        assert b"SUITE START" not in output, output
+        if f"heavy-suite: WAIT {blocker}".encode() in output:
+            return
+
+
 def test_two_holders_serialize(tmp_path):
     first, second, release = [tmp_path / x for x in ("first", "second", "release")]
     a = launch(tmp_path, f"from pathlib import Path; import time; Path({str(first)!r}).touch();\nwhile not Path({str(release)!r}).exists(): time.sleep(.01)")
@@ -65,7 +81,7 @@ def test_two_holders_serialize(tmp_path):
     try:
         wait_for(first)
         b = launch(tmp_path, f"from pathlib import Path; Path({str(second)!r}).touch()")
-        time.sleep(0.15)
+        wait_for_blocker(b, "slot=0:")
         assert not second.exists(), "second suite entered while first held the lock"
         release.touch()
         assert a.wait(timeout=5) == 0
@@ -307,7 +323,7 @@ def test_default_three_holders_and_fourth_waits(tmp_path):
             code = f"from pathlib import Path; import time; Path({str(marker)!r}).touch();\nwhile not Path({str(release)!r}).exists(): time.sleep(.01)"
             procs.append(subprocess.Popen([sys.executable, str(SCRIPT), "--", sys.executable, "-c", code], env=parallel_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
             if i < 3: wait_for(marker)
-        time.sleep(.15)
+        wait_for_blocker(procs[3], "slot=0:")
         assert not (tmp_path / "3").exists(), "fourth suite exceeded N=3"
         release.touch()
         for proc in procs: assert proc.wait(timeout=5) == 0
@@ -413,7 +429,7 @@ def test_old_exclusive_holder_blocks_new_suite(tmp_path):
         fcntl.flock(old, fcntl.LOCK_EX)
         try:
             proc = launch(tmp_path, f"from pathlib import Path; Path({str(marker)!r}).touch()")
-            time.sleep(.15)
+            wait_for_blocker(proc, "legacy:")
             assert not marker.exists(), "new suite overlapped old exclusive holder"
             fcntl.flock(old, fcntl.LOCK_UN)
             assert proc.wait(timeout=5) == 0

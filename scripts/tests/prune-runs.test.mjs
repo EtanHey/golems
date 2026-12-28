@@ -1,4 +1,5 @@
-import { test } from 'node:test';
+import { beforeEach, test } from 'node:test';
+import { nodePath } from './lib/node-home.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,6 +11,19 @@ const planRuns = (root, options) => rawPlanRuns(root, { states: {1: {state:'OPEN
 
 // A fresh checkout (hosted CI) has no docs.local/ yet.
 const scratch = () => { fs.mkdirSync('docs.local', { recursive: true }); return fs.mkdtempSync(path.resolve('docs.local/retention-test-')); };
+
+beforeEach(t => {
+  const { HOME, PATH } = process.env;
+  const home = scratch();
+  process.env.HOME = home;
+  process.env.PATH = nodePath;
+  t.after(() => {
+    if (HOME === undefined) delete process.env.HOME;
+    else process.env.HOME = HOME;
+    process.env.PATH = PATH;
+    fs.rmSync(home, { recursive: true });
+  });
+});
 
 test('size row counts symlinks by lstat without following cycle, absolute, relative or dangling targets', () => {
   const root = scratch();
@@ -235,7 +249,7 @@ test('CLI fixture --apply uses script main checkout from foreign cwd, aborts on 
 if(process.env.FAKE_GH_FAIL==='1')process.exit(1);
 console.log(JSON.stringify(process.argv.at(-1).includes('/pulls?')?[[{number:7,state:'closed',body:null,closed_at:'2020-01-01',merged_at:null}]]:[[]]));
 `);fs.chmodSync(path.join(bin,'gh'),0o755);
- const env={...process.env,PATH:bin+path.delimiter+process.env.PATH};
+ const env={HOME:process.env.HOME,PATH:bin+path.delimiter+nodePath};
  const invoke=(args,extra={})=>spawnSync('node',[script,...args],{cwd:root,env:{...env,...extra},encoding:'utf8'});
  assert.equal(invoke([]).status,0);assert.ok(fs.existsSync(run));
  assert.match(invoke([],{GOLEMS_RATCHET_RUNS_KEEP:'9'}).stderr,/GOLEMS_RATCHET_RUNS_KEEP.*ignored/);
@@ -319,18 +333,26 @@ if(process.argv.includes('graphql')){
 });
 
 test('lane allowlist, UTC procedure names, and procedure lock keep data',()=>{
- const root=scratch(), lstat=fs.lstatSync, previousTZ=process.env.TZ;
+ const root=scratch(), previousTZ=process.env.TZ;
  try{
   process.env.TZ='Asia/Jerusalem';
-  const names=['m1-procedure-aaaaaaa-20260101T010000','m1-procedure-bbbbbbb-20260102T010000','m1-procedure-ccccccc-20260103T010000','m1-procedure-ddddddd-20260104T010000','mac-pr12-aaaaaaa-20260101T010000','pr-aaaaaaa-20260101T010000'];
+  const runs = lane => ['a','b','c','d'].map((letter,i) =>
+    `${lane}-${letter.repeat(7)}-2026010${i+1}T010000`);
+  const aliases = [...runs('mac-pr12'), ...runs('pr')];
+  const names = [...runs('m1-procedure'), ...aliases];
   for(const n of names){fs.mkdirSync(path.join(root,n));fs.utimesSync(path.join(root,n),new Date(0),new Date(0));}
   const options={citations:'',nonPrEvidenceComplete:true};
   let rows=rawPlanRuns(root,options);
   assert.equal(rows.find(r=>r.name===names[0]).time,Date.UTC(2026,0,1,1));
-  assert.ok(rows.filter(r=>names.slice(4).includes(r.name)).every(r=>r.action==='keep'));
+  assert.equal(rows.find(r=>r.name===names[0]).action,'delete');
+  for (const name of aliases) {
+    const row = rows.find(r=>r.name===name);
+    assert.equal(row.nonPr, false, name);
+    assert.equal(row.action, 'keep', name);
+  }
   const plan=rows;
-  fs.lstatSync=(p,...args)=>String(p).endsWith('/.golems/m1-procedure.lock')?{}:lstat(p,...args);
+  fs.mkdirSync(path.join(process.env.HOME,'.golems/m1-procedure.lock'),{recursive:true});
   rows=rawPlanRuns(root,options);assert.ok(rows.every(r=>r.action==='keep'));
   assert.throws(()=>applyPlan(root,plan),/active procedure/);
- }finally{fs.lstatSync=lstat;if(previousTZ===undefined)delete process.env.TZ;else process.env.TZ=previousTZ;fs.rmSync(root,{recursive:true});}
+ }finally{if(previousTZ===undefined)delete process.env.TZ;else process.env.TZ=previousTZ;fs.rmSync(root,{recursive:true});}
 });
