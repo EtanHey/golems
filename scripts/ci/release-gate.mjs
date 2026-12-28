@@ -104,7 +104,7 @@ function commitCounts(repo, tag, remoteRef, ignorePaths, runCommand, includeAge 
   const raw = Number.parseInt(checked("git", ["-C", repo, "rev-list", "--count", `${tag}..${remoteRef}`], { runCommand }), 10);
   const ignoredBy = ignorePaths.map((pattern) => globRegex(pattern));
   const shippable = shas.filter((sha) => {
-    const paths = checked("git", ["-C", repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", sha], { runCommand });
+    const paths = checked("git", ["-C", repo, "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "--diff-merges=first-parent", sha], { runCommand });
     return [...new Set(paths.split(/\r?\n/).filter(Boolean))].some((path) => !ignoredBy.some((matcher) => matcher.test(path)));
   });
   const counts = { raw, shippable: shippable.length };

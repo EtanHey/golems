@@ -35,6 +35,7 @@ function fixture({
   callback = false,
   postTagDate = null,
   mergeTopic = false,
+  branchBeforeTag = false,
   recentCommit = false,
   releaseConclusion = "success",
 } = {}) {
@@ -51,6 +52,11 @@ function fixture({
   writeFileSync(join(repo, "src/index.js"), "export const released = true;\n");
   run("git", ["add", "src/index.js"], repo);
   run("git", ["commit", "-m", "release baseline"], repo);
+  if (branchBeforeTag) {
+    run("git", ["branch", "topic"], repo);
+    writeFileSync(join(repo, "src/index.js"), "export const version = 2;\n");
+    run("git", ["commit", "-am", "release code"], repo);
+  }
   const releasedSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repo, encoding: "utf8" }).trim();
   if (tagRelease) run("git", annotatedTag ? ["tag", "--annotate", releaseTag, "--message", "release"] : ["tag", releaseTag], repo);
   if (unrelatedTagConflict) run("git", ["tag", "pre-rename"], repo);
@@ -58,7 +64,7 @@ function fixture({
   run("git", ["push", "-u", "origin", "main", "--tags"], repo);
   run("git", ["--git-dir", remote, "symbolic-ref", "HEAD", "refs/heads/main"], root);
   run("git", ["remote", "set-head", "origin", "main"], repo);
-  if (mergeTopic) run("git", ["switch", "-c", "topic"], repo);
+  if (mergeTopic) run("git", branchBeforeTag ? ["switch", "topic"] : ["switch", "-c", "topic"], repo);
   if (postTagPath) {
     const target = join(repo, postTagPath);
     mkdirSync(resolve(target, ".."), { recursive: true });
@@ -496,6 +502,12 @@ test("an old topic merged now gets a fresh integration grace period", () => {
   expect(result.stderr).toContain("::warning::");
 });
 
+
+test("a topic branched before the tag counts only newly integrated paths", () => {
+  const options = { releaseOnly: true, callback: true, mergeTopic: true, branchBeforeTag: true };
+  expect(fixture({ ...options, postTagPath: "README.md" }).report.verdict).toBe("CLEAN");
+  expect(fixture({ ...options, postTagPath: "src/new.js" }).report.verdict).toBe("MERGED_UNRELEASED");
+});
 
 test("old docs-only lag stays clean in callback mode", () => {
   const result = fixture({ postTagPath: "README.md", releaseOnly: true, callback: true,
