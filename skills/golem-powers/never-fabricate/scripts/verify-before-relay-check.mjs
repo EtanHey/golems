@@ -141,7 +141,7 @@ const ARTIFACT_PROBE_CMD_RE = /(\bls\b|\bcat\b|\bstat\b|\bcurl\b|\bwget\b|\bhead
 // ── (e) dispatch-research-without-ls-siblings ───────────────────────────────
 // A research/agent dispatch this turn (Task/spawn/dispatch/cursor-agent) with NO
 // `ls` of a sibling results/ dir preceding it in the turn.
-const DISPATCH_TOOL_RE = /^(Task|spawn_agent|dispatch_to_agent|new_split|new_worktree_split|send_to_agent)$/;
+const DISPATCH_TOOL_RE = /^(Task|spawn_agent|delegate_task|dispatch_to_agent|new_split|new_worktree_split|send_to_agent)$/;
 const DISPATCH_CMD_RE = /(cursor-agent|codex exec|claude -p|night-shift|ralph\.zsh|repogolem|spawn_agent|dispatch_to_agent)/i;
 const LS_SIBLINGS_RE = /(\bls\b[\s\S]{0,80}results\/|\bls\b[\s\S]{0,80}results\b|results\/[\s\S]{0,40}\bls\b|find [\s\S]{0,40}results\/)/i;
 

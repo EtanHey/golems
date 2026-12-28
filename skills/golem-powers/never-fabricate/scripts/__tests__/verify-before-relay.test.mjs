@@ -69,6 +69,40 @@ test("requires independent successful results for resolution", () => {
   expect(check("one", false)).toBe("FLAG");
 });
 
+test("a repeated read or two failed probes cannot confirm resolution", () => {
+  const check = (command, result) => detectVerifyBeforeRelay([
+    { role: "assistant", tools: [command, command].map(command => ({ name: "Bash", input: { command } })) },
+    { role: "tool", ...result }, { role: "tool", ...result },
+    { role: "assistant", text: "Resolved" },
+  ]).violations.map(v => v.code);
+  expect(check("cat report.md", { text: "done" })).toEqual(["VBR_RESOLVED_WITHOUT_PROBE"]);
+  expect(check("stat item", { is_error: true })).toEqual(["VBR_RESOLVED_WITHOUT_PROBE"]);
+});
+
+test("resolution still needs a successful artifact check and corroboration", () => {
+  const check = (...results) => detectVerifyBeforeRelay([
+    { role: "assistant", tools: [
+      { name: "Read", input: { file_path: "item" } },
+      { name: "Bash", input: { command: "grep yes index" } },
+    ] },
+    ...results.map(text => ({ role: "tool", text })),
+    { role: "assistant", text: "Resolved" },
+  ]).verdict;
+  expect(check("done")).toBe("FLAG");
+  expect(check("No such file or directory", "yes")).toBe("FLAG");
+  expect(check("done", "yes")).toBe("PASS");
+});
+
+test("research delegation requires a prior sibling lookup", () => {
+  const dispatch = { type: "tool_use", name: "mcp__t3_code__delegate_task", input: { role: "research" } };
+  const lookup = { type: "tool_use", name: "Bash", input: { command: "ls results/" } };
+  const check = (...content) => detectVerifyBeforeRelay([{ type: "assistant", message: { content } }])
+    .violations.map(v => v.code);
+  expect(check(dispatch)).toEqual(["VBR_DISPATCH_WITHOUT_LS_SIBLINGS"]);
+  expect(check(dispatch, lookup)).toEqual(["VBR_DISPATCH_WITHOUT_LS_SIBLINGS"]);
+  expect(check(lookup, dispatch)).toEqual([]);
+});
+
 test("fixture coverage: 5 RED specimens + >=2 GREEN + >=5 evasion REDs present", () => {
   expect(reds.length).toBe(5);
   expect(greens.length).toBeGreaterThanOrEqual(2);
