@@ -279,6 +279,8 @@ A hold ends in one of three ways:
   --ignore-pids 123,456` with the full paths, every PID still there and, where one is set, `GOLEMS_HEAVY_LOCK`.
   Paste it as printed. It refuses until every PID still there is named, and then prints the command again
   with the new ones. A lane release writes the ignored PIDs to the heavy log.
+  For a dead lane with no hold, use the stamped list printed by the receipt
+  check below. A plain PID list works only for a hold.
 
 A long-lived server started inside a heavy job is stopped with the job, so start it outside.
 
@@ -386,6 +388,15 @@ command can start; without it the command does not start ([Held slots](#held-slo
 again, then writes the owner record to the heavy log before freeing the slot.
 Release is manual because the killed wrapper's workload can keep running.
 A process that left the session and hides its marker cannot be seen.
+
+When the only remaining doubt is unreadable markers, the refusal shows each
+PID, reason, short name (`ucomm`), parent PID, start time and whether it is
+older than the job. If the name lookup fails, it shows `unknown` and the
+native birth token. Check every process before pasting the printed command
+with `--ignore-pids 123,456@stamp`. Keep the entire suffix. It ties the list
+to this run and these process births. The check runs again and refuses any
+extra or missing PID, changed birth, live job marker, group or session.
+Waiting and retrying without the list is always an option.
 
 Memory is summed about every two seconds from observed descendants, retaining
 birth identities across reparenting. Darwin uses `proc_pid_rusage` with

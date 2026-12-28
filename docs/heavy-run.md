@@ -138,6 +138,13 @@ kinds. The command writes the full owner
 record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
 
+If only unreadable workload markers block release, the refusal lists each PID,
+short name (`ucomm`), parent PID, start time and whether it predates the job.
+Check every process. If all are unrelated, paste the printed release command,
+including the `@stamp` after `--ignore-pids 123,456`. It identifies the run
+and the processes by start time. A changed list, reused PID or readable job
+marker stops release. Inspect the new refusal before trying again.
+
 When a job ends but something of it cannot be stopped or verified, its slot stays held and a `HELD` line names
 the PIDs. The next waiter takes the slot by itself once they are gone. If they are not the job's, paste the
 release command that the `HELD` and `WAIT` lines print. See

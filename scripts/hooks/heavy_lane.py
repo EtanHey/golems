@@ -243,7 +243,7 @@ def matching_receipt(home, name, owner):
     return receipt, receipt_birth(receipt.get('leader_birth'))
 
 
-def verify_dead_workload(home, name, owner, ignore=()):
+def verify_dead_workload(home, name, owner, ignore=(), stamp=''):
     """Refuse unless the owner's workload has exited.
 
     A held slot says itself which processes that means; any other dead slot needs its run receipt.
@@ -260,23 +260,42 @@ def verify_dead_workload(home, name, owner, ignore=()):
     with heavy_queue.open_fd(home / name, os.O_RDONLY | os.O_DIRECTORY) as directory:
         try: held = heavy_queue.read_held(directory, HELD)
         except heavy_queue.UnreadableHold as error:
+            if stamp:
+                raise RetryLater('slot now has an unreadable hold') from error
             if error.damaged: return  # Nothing in it can be checked: the person who runs the release gives it up.
             raise RetryLater(str(error)) from error
     if held is not None:
+        if stamp:
+            raise RetryLater('slot now has a hold')
         running = heavy_queue.still_running(held, heavy_queue.release_command('heavy-run', name), ignore)
         if running:
             raise RetryLater(f'its job is not fully gone: {running}')
         return
-    if ignore:
-        raise ValueError('--ignore-pids applies only to a slot held for processes its job left running')
     receipt, birth = matching_receipt(home, name, owner)
     try:
-        workload_exited(receipt, birth)
+        workload_exited(receipt, birth, ignore, stamp)
     except (OSError, proc.ProcIdentityUnavailable) as error:
         raise RetryLater(f'cannot verify workload processes: {error}') from error
 
 
-def workload_exited(receipt, birth):
+def process_description(pid, parent, started, birth, reason):
+    # Request only the short executable name and start time, never arguments.
+    try:
+        row = subprocess.check_output(
+            ['/bin/ps', '-p', str(pid), '-o', 'lstart=', '-o', 'ucomm='],
+            env={'LC_ALL': 'C'}, stderr=subprocess.DEVNULL, timeout=2,
+            text=True, errors='replace').strip()
+        *date, name = row.split(None, 5)
+        if len(date) != 5:
+            raise ValueError
+        when = ' '.join(date)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        name, when = 'unknown', proc.birth_token(started)
+    return (f'pid {pid}, {reason}, ucomm={ascii(name)}, ppid={parent}, start={when}, '
+            f'older than job={"yes" if started < birth else "no"}')
+
+
+def workload_exited(receipt, birth, ignore=(), stamp=''):
     pgid = receipt['pgid']
     leader = heavy_queue.process_identity_status(pgid, proc.birth_token(birth))
     if leader not in ('gone', 'reused'):
@@ -285,6 +304,7 @@ def workload_exited(receipt, birth):
     # SID and PGID were both set to the trampoline PID by start_new_session.
     # Check the whole session, including processes that started their own group.
     snapshot = proc.children_snapshot()
+    unreadable = {}
     for pid in sorted(set(snapshot) | set(snapshot.unavailable)):
         # The kernel cannot reuse a PID while its old group or session still exists.
         if leader == 'gone':
@@ -299,21 +319,42 @@ def workload_exited(receipt, birth):
             if snapshot.unavailable[pid].reason == 'gone':
                 continue
             raise RetryLater(f'cannot verify process identity (pid {pid})')
-        _, _, started, uid, _ = snapshot[pid]
+        parent, _, started, uid, _ = snapshot[pid]
         if uid != os.geteuid() or started < birth:
             continue
         marker = proc.owned(pid, b'GOLEMS_HEAVY_SUITE_ID', receipt['suite_id'].encode())
         if marker is True:
             raise RetryLater(f'live workload marker (pid {pid})')
         if isinstance(marker, proc.Unknown) and marker.reason not in ('hidden', 'permission', 'other-uid'):
-            raise RetryLater(f'cannot verify workload marker (pid {pid}, {marker.reason})')
-    if leader == 'reused':
+            if marker.reason == 'changed':
+                raise RetryLater(f'cannot verify workload marker (pid {pid}, changed)')
+            unreadable[pid] = (parent, started, marker.reason)
+    if leader == 'gone':
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            pass
+        else:
+            raise RetryLater('workload process group is live')
+    if not unreadable:
+        if ignore:
+            raise RetryLater('no unreadable workload markers remain')
         return
-    try:
-        os.killpg(pgid, 0)
-    except ProcessLookupError:
-        return
-    raise RetryLater('workload process group is live')
+
+    # Bind the pasted command to this run and these exact process births across invocations.
+    births = [(pid, proc.birth_token(start)) for pid, (_, start, _) in unreadable.items()]
+    expected = hashlib.sha256(json.dumps([receipt['suite_id'], births]).encode()).hexdigest()
+    approved = set(ignore) == unreadable.keys() and stamp == expected
+    if not approved:
+        details = '; '.join(process_description(pid, parent, start, birth, reason)
+                            for pid, (parent, start, reason) in unreadable.items())
+    for pid, token in births:
+        if proc.start_token(pid) != token:
+            raise RetryLater(f'cannot verify process identity (pid {pid}, changed)')
+    if not approved:
+        command = heavy_queue.release_command('heavy-run', receipt['slot'])
+        raise RetryLater(f'cannot verify workload marker ({details}). '
+                         f'{heavy_queue.way_out(command, unreadable)}@{expected}')
 
 
 def retry_hint(name):
@@ -388,7 +429,7 @@ def post_alarm(inbox, text, alarm_id, state, token, path):
         os.close(entry)
 
 
-def free_dead(path, host, notice, ignore=()):
+def free_dead(path, host, notice, ignore=(), stamp=''):
     """Free a slot whose job is proven gone. Raises RetryLater or ValueError and leaves it alone otherwise."""
     home, name = path.parent, path.name
     with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
@@ -403,7 +444,7 @@ def free_dead(path, host, notice, ignore=()):
         confirmed, data = slot_owner(directory)
         if confirmed != owner or not os.path.samestat(path.lstat(), os.fstat(directory)):
             raise ValueError('slot owner changed during claim')
-        verify_dead_workload(home, name, confirmed, ignore)
+        verify_dead_workload(home, name, confirmed, ignore, stamp)
         files = os.listdir(directory)
         if not {'owner'} <= set(files) <= {'owner', HELD, HELD_NEW}:
             raise ValueError('slot contains unexpected files')
@@ -424,13 +465,13 @@ def free_dead(path, host, notice, ignore=()):
     notice(f'released dead slot {name}')
 
 
-def release_dead(name, notice, ignore=()):
+def release_dead(name, notice, ignore=(), stamp=''):
     try:
         home, host = Path.home(), watchdog.lane_host()
         path = next((p for p in slot_paths(home, host) if p.name == name), None)
         if path is None:
             raise ValueError('expected a local slot name, without a path')
-        free_dead(path, host, notice, ignore)
+        free_dead(path, host, notice, ignore, stamp)
         return 0
     except RetryLater as error:
         notice(f'release refused: {error}; {retry_hint(name)}')

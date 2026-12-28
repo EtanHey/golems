@@ -275,6 +275,76 @@ def load_suite(name):
     return suite
 
 
+def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
+    import heavy_lane
+    import shlex
+
+    suite = load_suite('dead_marker')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setattr(heavy_watchdog, 'lane_host', lambda: 'm4')
+    path = tmp_path / '.m4-heavy.lock'
+    path.mkdir()
+    (path / 'owner').write_text('pid=99\npid_start=v2:darwin:100.000000\ntoken=' + 'a' * 32 + '\n')
+    receipt = dict(pgid=50, suite_id='b' * 32, slot=path.name)
+    monkeypatch.setattr(heavy_lane, 'matching_receipt', lambda *_: (receipt, (100, 0)))
+    monkeypatch.setattr(heavy_queue, 'process_identity_status', lambda *_: 'gone')
+    monkeypatch.setattr(os, 'getsid', lambda _: 10)
+    monkeypatch.setattr(os, 'getpgid', lambda _: 10)
+
+    def gone(*_):
+        raise ProcessLookupError
+
+    monkeypatch.setattr(os, 'killpg', gone)
+    snapshot = proc.ChildrenSnapshot()
+    markers = {pid: proc.Unknown('ambiguous') for pid in (41, 42)}
+    for pid in markers:
+        snapshot[pid] = (1, 10, (100, pid), os.geteuid(), os.getuid())
+    monkeypatch.setattr(proc, 'children_snapshot', lambda: snapshot)
+    monkeypatch.setattr(proc, 'owned', lambda pid, *_: markers[pid])
+    monkeypatch.setattr(proc, 'start_token', lambda pid: proc.birth_token(snapshot[pid][2]))
+    monkeypatch.setattr(subprocess, 'check_output', lambda *_a, **_k: 'Mon Dec 28 02:00:00 2026 job')
+
+    def refused(args):
+        assert suite.main(['--lane-slots', *args]) == 75
+        assert path.exists()
+        return capsys.readouterr().err
+
+    message = refused(['--release-dead', path.name])
+    command = shlex.split(message.split('give the slot up: ')[1].split('; try again later:')[0])
+    assert command[:2] == [sys.executable, str(HOOKS.resolve() / 'heavy-run')]
+    args = command[2:]
+    refused([*args[:-1], '41,42'])
+    refused([*args[:-1], args[-1].replace('41,42', '41')])
+    refused([*args[:-1], args[-1].replace('41,42', '41,42,43')])
+    original = snapshot[41]
+    snapshot[41] = (1, 10, (100, 99), os.geteuid(), os.getuid())
+    refused(args)
+    snapshot[41] = original
+    with monkeypatch.context() as change:
+        change.setattr(proc, 'start_token', lambda _: proc.birth_token((100, 99)))
+        assert 'changed' in refused(args)
+    with monkeypatch.context() as change:
+        change.setattr(os, 'getsid', lambda _: 50)
+        assert 'live workload process group' in refused(args)
+    markers[42] = True
+    assert 'live workload marker' in refused(args)
+    markers[42] = proc.Unknown('changed')
+    assert 'give the slot up' not in refused(args)
+    markers[42] = markers[41] = False
+    refused(args)
+    markers[42] = markers[41] = proc.Unknown('ambiguous')
+    receipt['suite_id'] = 'c' * 32
+    refused(args)
+    receipt['suite_id'] = 'b' * 32
+    for hold in ('broken', '{"processes": []}'):
+        (path / 'held').write_text(hold)
+        refused(args)
+    (path / 'held').unlink()
+    assert suite.main(['--lane-slots', *args]) == 0
+    assert not path.exists()
+    assert 'ignored pids: 41,42' in (tmp_path / '.m4-heavy.log').read_text()
+
+
 @pytest.fixture(params=['lane', 'flock'])
 def tool(request, tmp_path):
     tool = Tool(tmp_path, request.param)

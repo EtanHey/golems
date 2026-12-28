@@ -1013,7 +1013,7 @@ def main(argv=None):
     parser.add_argument("--in-line", action="store_true", help="hold one heavy-run slot for the command where this machine has "
                         "the line; without a command: exit 0 if none is needed here (no line, or already inside a slot)")
     parser.add_argument("--release-dead", metavar="SLOT", help="release a verified dead lane slot (heavy-run) or a held slot number (heavy-suite.py)")
-    parser.add_argument("--ignore-pids", metavar="PID,PID", help="with --release-dead: give a held slot up although these processes still run")
+    parser.add_argument("--ignore-pids", metavar="PID,PID[@STAMP]", help="with --release-dead: paste the list printed after inspecting the processes")
     parser.add_argument("--limit-gb", type=float)
     parser.add_argument("--max-wait", dest="max_wait_seconds", type=float, default=argparse.SUPPRESS)
     parser.add_argument("--lane", default="heavy-suite")
@@ -1058,16 +1058,18 @@ def main(argv=None):
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             parser.error(str(error))
         return 0
+    pids, separator, stamp = (args.ignore_pids or "").partition("@")
     if args.ignore_pids is not None and (args.release_dead is None or
-                                         not re.fullmatch(r"[0-9]{1,10}(,[0-9]{1,10})*", args.ignore_pids)):
+                                         not re.fullmatch(r"[0-9]{1,10}(,[0-9]{1,10})*", pids) or
+                                         separator and not (args.lane_slots and re.fullmatch(r"[a-f0-9]{64}", stamp))):
         parser.error("--ignore-pids takes PIDs separated by commas, and only with --release-dead")
     if args.release_dead is not None:
         if command or not (args.lane_slots or re.fullmatch(r"[0-7]", args.release_dead)):
             parser.error("--release-dead accepts only a slot name (heavy-run) or a slot number 0-7 (heavy-suite.py)")
-        ignore = frozenset(map(int, (args.ignore_pids or "").split(","))) if args.ignore_pids else frozenset()
+        ignore = frozenset(map(int, pids.split(","))) if pids else frozenset()
         if not args.lane_slots: return release_held(int(args.release_dead), ignore)
         import heavy_lane
-        return heavy_lane.release_dead(args.release_dead, notice, ignore)
+        return heavy_lane.release_dead(args.release_dead, notice, ignore, stamp)
     if args.in_line:
         import heavy_lane
         go_on = not heavy_lane.has_line()  # First: without a line, nesting is what it was before there was one.
