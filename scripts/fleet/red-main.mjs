@@ -16,12 +16,19 @@ function snapshot(slug, previous, now, api, post) {
     return runs;
   };
   let runs = readRuns();
+  let inventory;
+  const workflowsById = () => {
+    if (inventory) return inventory;
+    const { workflows, total_count } = api(`${root}/actions/workflows?per_page=100`);
+    if (!Array.isArray(workflows) || workflows.length > 100 || total_count !== workflows.length ||
+        workflows.some(w => !Number.isSafeInteger(w.id) || typeof w.state !== 'string')) throw Error('incomplete workflow list');
+    inventory = new Map(workflows.map(w => [w.id, w]));
+    if (inventory.size !== total_count) throw Error('duplicate workflow');
+    return inventory;
+  };
   // Busy workflows can crowd a less frequent one off the repository page.
   if (runs.length === 100) {
-    const { workflows, total_count } = api(`${root}/actions/workflows?per_page=100`);
-    if (!Array.isArray(workflows) || workflows.length > 100 || total_count > workflows.length) throw Error('incomplete workflow list');
-    for (const { id } of workflows) {
-      if (!Number.isSafeInteger(id)) throw Error('invalid workflow');
+    for (const { id } of workflowsById().values()) {
       if (!runs.some(r => r.workflow_id === id && r.conclusion === 'success')) {
         const history = readRuns(`workflows/${id}/`);
         if (history.some(r => r.workflow_id !== id)) throw Error('wrong workflow');
@@ -40,6 +47,16 @@ function snapshot(slug, previous, now, api, post) {
     groups.get(run.workflow_id).push(run);
   }
   const active = previous?.branch === branch ? structuredClone(previous.active) : {};
+  const removed = id => {
+    const workflow = workflowsById().get(Number(id));
+    return !workflow || workflow.state === 'deleted' || workflow.state.startsWith('disabled_');
+  };
+  for (const [id, spell] of Object.entries(active)) {
+    if (removed(id)) {
+      post('CLOSED: workflow removed', spell, spell.id);
+      delete active[id];
+    }
+  }
   for (const [id, history] of groups) {
     history.sort((a, b) => b.id - a.id);
     const latest = history[0];
@@ -49,6 +66,7 @@ function snapshot(slug, previous, now, api, post) {
       delete active[id];
     }
     if (!active[id] && bad.has(latest.conclusion)) {
+      if (removed(id)) continue; // Old runs remain visible after removal.
       const first = success ? history[history.indexOf(success) - 1] : history.at(-1);
       const { jobs } = api(`${root}/actions/runs/${first.id}/jobs?per_page=100`);
       if (!Array.isArray(jobs)) throw Error('invalid jobs');

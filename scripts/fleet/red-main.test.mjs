@@ -32,6 +32,7 @@ function fixture(t) {
       calls.push(endpoint);
       const name = endpoint.split('/')[2];
       if (endpoint.endsWith('/' + name)) return { default_branch: 'stable/v1' };
+      if (endpoint.endsWith('/workflows?per_page=100')) return { total_count: 2, workflows: [1, 2].map(id => ({ id, state: 'active' })) };
       if (endpoint.includes('/jobs?')) return { jobs: [{ name: 'tests', conclusion: 'failure' }, { name: 'ok', conclusion: 'success' }] };
       if (!endpoint.endsWith('/actions/runs?event=push&branch=stable%2Fv1&status=completed&per_page=100')) throw Error('wrong filter');
       return { workflow_runs: runs[name] ?? [] };
@@ -58,7 +59,7 @@ test('ten failures open one spell and one success clears it at both destinations
     assert.match(lines[0], /runs\/1\n$/);
     assert.match(lines[1], /GREEN .*runs\/11\n$/);
   }
-  assert.equal(f.calls.length, 8 * 12 + 1);
+  assert.equal(f.calls.length, 8 * 12 + 11 + 1);
 });
 
 test('older rerun passing cannot clear a newer failure or restart escalation', t => {
@@ -192,9 +193,9 @@ test('quarter-hour template polls all four and leaves ratchet hourly', t => {
   assert.match(plist, /<string>--scheduled<\/string>/);
   const f = fixture(t);
   for (const name of names) f.runs[name] = [run(1)];
-  f.tick(); assert.equal(f.calls.length, 12);
+  f.tick(); assert.equal(f.calls.length, 16);
   for (const minute of [15, 30, 45, 60]) f.tick(minute);
-  assert.equal(f.calls.length, 44);
+  assert.equal(f.calls.length, 64);
   assert.equal(f.ratchet.length, 2);
   assert.equal(f.lines('shared').length, 4);
 });
@@ -212,11 +213,33 @@ test('watch config requires every safe lead, shared and escalation route', t => 
   }
 });
 
+test('removed or disabled workflow closes once only after a complete inventory', t => {
+  for (const workflows of [[], [{ id: 1, state: 'disabled_manually' }]]) {
+    const f = fixture(t);
+    f.tick(); assert.equal(f.calls.length, 8);
+    f.runs.golems = [run(1)]; f.tick(15);
+    const list = result => ({ api(endpoint) {
+      if (!endpoint.includes('/workflows?')) return f.options.api(endpoint);
+      if (!result) throw Error('offline');
+      return result;
+    } });
+    f.tick(30, list(null));
+    f.tick(45, list({ total_count: 1, workflows: [] }));
+    assert.equal(f.lines('golems').length, 1);
+    const complete = list({ total_count: workflows.length, workflows });
+    f.tick(60, complete); f.tick(180, complete);
+    for (const host of ['shared', 'golems']) {
+      assert.equal(f.lines(host).length, 2);
+      assert.match(f.lines(host)[1], /CLOSED: workflow removed/);
+    }
+    assert.deepEqual(f.state().branches.golems.active, {});
+  }
+});
+
 test('a full repository page still finds an infrequent workflow already red', t => {
   const f = fixture(t);
   f.runs.golems = Array.from({ length: 100 }, (_, i) => run(i + 2, 'success'));
   f.tick(0, { api(endpoint) {
-    if (endpoint.endsWith('/workflows?per_page=100')) return { workflows: [{ id: 1 }, { id: 2 }] };
     if (endpoint.includes('workflows/2/runs?')) return { workflow_runs: [run(1, 'failure', 2)] };
     return f.options.api(endpoint);
   } });
