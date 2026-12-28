@@ -47,6 +47,10 @@ class RetryLater(ValueError):
     """The workload check refused for now; the same command may succeed later."""
 
 
+class InspectProcesses(RetryLater):
+    """An alarm needs human inspection before the next release attempt."""
+
+
 def interrupted(signum, frame):
     raise Cancelled(signum)
 
@@ -352,8 +356,7 @@ def workload_exited(receipt, birth, job_start, ignore=(), stamp='', *, alarm=Fal
             raise RetryLater(f'cannot verify process identity (pid {pid}, changed)')
     if not approved:
         if alarm:
-            raise RetryLater(f'cannot verify workload marker ({details}). A person should inspect these '
-                             'processes, then run the command below to get the release command')
+            raise InspectProcesses(f'cannot verify workload marker ({details})')
         command = heavy_queue.release_command('heavy-run', receipt['slot'])
         raise RetryLater(f'cannot verify workload marker (job start={job_start}; {details}). '
                          'Inspect each process in your own terminal with ps -o command= -p <pid>. '
@@ -548,6 +551,8 @@ def alarm_dead(path, owner, state, notice):
     command = f'heavy-run --release-dead {path.name}'
     try:
         verify_dead_workload(path.parent, path.name, owner, alarm=True)
+    except InspectProcesses as error:
+        command = f'{error}. A person should inspect these processes, then run: {command}'
     except RetryLater as error:
         command = f'not releasable now ({error}); {retry_hint(path.name)}'
     except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:

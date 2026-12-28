@@ -136,14 +136,15 @@ claiming the same slot) ends with `try again later: heavy-run --release-dead <sl
 run that command again in a few minutes. A refusal about the stored record itself
 has no hint and will not clear by waiting: a missing, unreadable, duplicated or
 invalid run receipt, an owner record that is missing, unreadable or changed, or
-a wrong slot name. Ask the golems lead about those. The alarm uses the same two
-kinds. The command writes the full owner
+a wrong slot name. Ask the golems lead about those. The alarm gives a separate
+instruction for unreadable markers below. The command writes the full owner
 record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
 
 If only unreadable workload markers block release, the refusal lists each PID,
 short name (`ucomm`), parent PID and start time alongside the job start time.
-The alarm asks a person to inspect them and run the plain release command.
+The alarm says “A person should inspect these processes, then run: `heavy-run --release-dead <slot>`”.
+This command prints the next step in the terminal.
 Check each PID in your own terminal with `ps -o command= -p <pid>`.
 If all are unrelated, paste the release command printed in the terminal,
 including the `@stamp` after `--ignore-pids 123,456`. It identifies the run

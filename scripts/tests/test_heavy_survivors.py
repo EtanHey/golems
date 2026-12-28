@@ -325,6 +325,8 @@ def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
         heavy_lane.alarm_dead(path, heavy_lane.read_owner(stream), fd, alarms.append)
     alarm, = alarms
     assert 'pid 41' in alarm and 'pid 42' in alarm and 'person should inspect' in alarm
+    assert f'inspect these processes, then run: heavy-run --release-dead {path.name}\n' in alarm
+    assert 'try again later' not in alarm
     assert f'heavy-run --release-dead {path.name}' in alarm and '--ignore-pids' not in alarm
     message = refused(['--release-dead', path.name])
     command = shlex.split(message.split('give the slot up: ')[1].split('; try again later:')[0])
