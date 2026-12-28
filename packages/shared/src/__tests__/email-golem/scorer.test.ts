@@ -412,6 +412,15 @@ describe("Email Scorer - Auto-Categorize Known Senders", () => {
 
   it("raises GitHub account security notices into the briefing", async () => {
     for (const subject of [
+      "[GitHub] A security key was added to your account",
+      "[ACTION REQUIRED] Your GitHub account, sample, will soon require 2FA",
+      "[GitHub] Your Dependabot alerts for the week of Dec 28 - Jan 4",
+      "[fixture/sample] Your repository has dependencies with security vulnerabilities",
+      "[fixture/sample] Possible valid secrets detected",
+      "Re: [fixture/sample] Possible valid secrets detected",
+      "[GitHub] A passkey was added (#17)",
+      "[GitHub] Your payment failed",
+      "[GitHub] Your lantern has changed color",
       "[GitHub] New sign-in to your account",
       "[GitHub] Please verify your device",
       "[GitHub] Sign in from an unknown device",
@@ -459,6 +468,12 @@ describe("Email Scorer - Auto-Categorize Known Senders", () => {
       "[fixture/sample] Document SSH key setup (#23)",
       "[fixture/sample] Security alert display (#24)",
       "[fixture/sample] Fix secret scanning alert text",
+      "Re: [fixture/sample] Possible valid secrets detected (#18)",
+      "[GitHub] Welcome to GitHub",
+      "[GitHub] Your payment receipt",
+      "[GitHub] You have been invited to join a team",
+      "[GitHub] Please verify your email address",
+      "[ACTION REQUIRED] Verify your email address",
       "[GitHub] Your receipt",
       "[GitHub] Verify your email address",
       "[GitHub] GitHub App installation request",
