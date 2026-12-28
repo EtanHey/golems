@@ -71,7 +71,9 @@ function snapshot(slug, previous, now, api, post) {
       const { jobs } = api(`${root}/actions/runs/${first.id}/jobs?per_page=100`);
       if (!Array.isArray(jobs)) throw Error('invalid jobs');
       const names = jobs.filter(job => bad.has(job.conclusion)).slice(0, 8).map(job => label(job.name));
-      active[id] = { id: first.id, name: label(first.name), jobs: names.join(', ') || '—',
+      const path = latest.path ?? workflowsById().get(id)?.path;
+      const name = label(first.name) + (path ? ` (${label(path)})` : '');
+      active[id] = { id: first.id, name, jobs: names.join(', ') || '—',
         since: new Date(first.updated_at).toISOString(), sha: first.head_sha };
       post('RED', active[id], first.id);
     }

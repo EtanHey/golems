@@ -168,6 +168,14 @@ test('old pending survives, new posts persist before delivery and retry only the
   assert.deepEqual(f.state().branchQueue, []);
 });
 
+test('same name workflows carry distinct file paths without further requests', t => {
+  const f = fixture(t);
+  f.runs.golems = [1, 2].map(id => ({ ...run(id, 'failure', id), name: 'Build', path: `.github/workflows/${id}.yml` }));
+  f.tick();
+  assert.equal(f.calls.length, 11);
+  for (const id of [1, 2]) assert.ok(f.lines('shared')[id - 1].includes(`Build (.github/workflows/${id}.yml)`));
+});
+
 test('workflow and job names cannot add lines, mentions or unbounded text', t => {
   const f = fixture(t);
   const hostile = 'abc\n### @fake\r\x1b\u2028\u202e' + 'x'.repeat(500);
