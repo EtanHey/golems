@@ -244,6 +244,35 @@ def test_cancel_holder(line, tmp_path):
     assert not owners(tmp_path)
 
 
+@pytest.mark.parametrize('failed_slot', [PRIMARY, SECOND])
+def test_failed_hold_unlink_releases_both(tmp_path, monkeypatch, failed_slot):
+    monkeypatch.syspath_prepend(str(HOOKS))
+    monkeypatch.setenv('HOME', str(tmp_path))
+    import heavy_lane as lane
+    import heavy_queue as queue
+    monkeypatch.setattr(lane.watchdog, 'lane_host', lambda: 'm4')
+    monkeypatch.setattr(lane, 'primary_withhold_reason', lambda *_: None)
+    failures = []
+    unlink = os.unlink
+
+    def fail_once(name, *, dir_fd=None):
+        if name == lane.HELD and not failures and os.path.samestat(os.fstat(dir_fd), (tmp_path / failed_slot).stat()):
+            failures.append(failed_slot)
+            raise PermissionError('cannot remove provisional hold')
+        return unlink(name, dir_fd=dir_fd)
+
+    def before_launch(slot, keep):
+        monkeypatch.setattr(os, 'unlink', fail_once)
+        keep(dict(suite_id='1' * 32, processes=[]), final=False)
+        pytest.fail('the launch gate must stay closed')
+
+    plan = queue.WaitPlan(90, 3900, 60, print, whole_mac=True)
+    assert lane.run('both', ['fixture'], 1, time.monotonic()+60, before_launch, print, plan) == 75
+    assert failures == [failed_slot]
+    assert not (tmp_path / PRIMARY).exists()
+    assert not (tmp_path / SECOND).exists()
+
+
 def test_unverified_workload_keeps_both_slots(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(HOOKS))
     monkeypatch.setenv('HOME', str(tmp_path))

@@ -1122,14 +1122,15 @@ class LaneSlot:
 
     def keep(self, held, final=True):
         """What the job left running, or None. The job's runner calls this while a cancel can only wait."""
-        if self.peer: self.peer.keep(held, final)
+        # Clear both provisional notes before either slot commits to keeping a
+        # workload. If either unlink fails, release() can still roll both back.
         if self.provisional and not final:
             os.unlink(HELD, dir_fd=self.fd)  # A failure here must keep the launch gate shut.
             self.provisional = False
+        if self.peer: self.peer.keep(held, final)
         self.left = held  # From here on no release frees the slot, stored or not: `owner` keeps it.
-        if held is None:
+        if held is None and not self.provisional:
             with suppress(OSError): os.unlink(HELD, dir_fd=self.fd)
-            self.provisional = False
         if held is None or not final: return
         command = heavy_queue.release_command('heavy-run', self.path.name)
         try: heavy_queue.write_held(self.fd, HELD, held)
