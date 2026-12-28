@@ -5,7 +5,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
 
 
 PARALLEL = {
@@ -15,6 +15,23 @@ PARALLEL = {
     "skills/golem-powers/pr-loop/evals/run_suite.py",
     "skills/golem-powers/qa-video/evals/run_suite.py",
 }
+
+
+def stop_group(child):
+    try:
+        os.killpg(child.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):  # macOS may report EPERM for an empty group
+        pass
+
+
+def finished(child):
+    # Leave the session leader unreaped until its helpers have been stopped.
+    # Even an exited leader then reserves its PID, so the PGID cannot be reused.
+    if not os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+        return False
+    stop_group(child)
+    child.wait()
+    return True
 
 
 def main(python, shard, collection_seconds, count, *paths):
@@ -44,12 +61,12 @@ def main(python, shard, collection_seconds, count, *paths):
             while tests or pending or suite:
                 if stopped:
                     return 1
-                if tests and tests.poll() is not None:
+                if tests and finished(tests):
                     pytest_seconds = monotonic() - started
                     if tests.returncode:
                         failed.append(f"pytest ({tests.returncode})")
                     tests = None
-                if suite and suite.poll() is not None:
+                if suite and finished(suite):
                     eval_seconds += monotonic() - suite_start
                     if suite.returncode:
                         failed.append(f"{path} ({suite.returncode})")
@@ -61,19 +78,13 @@ def main(python, shard, collection_seconds, count, *paths):
                     suite_start = monotonic()
                     suite = subprocess.Popen([python, path], stdout=output,
                                              stderr=subprocess.STDOUT, start_new_session=True)
-                active = suite or tests
-                if active:
-                    try:
-                        active.wait(timeout=0.1)
-                    except subprocess.TimeoutExpired:
-                        pass
+                if suite or tests:
+                    # Popen.wait(timeout=...) would reap before group cleanup.
+                    sleep(0.02)
         finally:
-            running = [child for child in (tests, suite) if child]
+            running = [child for child in (tests, suite) if child and child.returncode is None]
             for child in running:
-                try:
-                    os.killpg(child.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):  # macOS says EPERM for a group that has just ended
-                    pass
+                stop_group(child)
             for child in running:
                 child.wait()
             output.seek(0)

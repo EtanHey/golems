@@ -2393,13 +2393,84 @@ def session_file(name, data):
 
 
 def opaque(name, data):
-    if data.startswith((b'SQLite format 3', b'PK', b'%PDF')):
+    # The two scan fixtures are fragments. Keep the media exclusions in
+    # machine_file and also rule out recognizable containers and databases.
+    if (data.startswith((b'bplist', b'%PDF', b'PK', b'!<arch>\n', b'Rar!\x1a\x07', b'7z\xbc\xaf\x27\x1c',
+                         b'070701', b'070702', b'070707', b'xar!', b'MSCF', b'\x1f\x8b', b'BZh', b'\xfd7zXZ\0',
+                         b'\x28\xb5\x2f\xfd', b'\x04\x22\x4d\x18', b'MThd', b'.snd', b'wvpk', b'MAC ',
+                         b'\0\0\1\0', b'\0\0\2\0', b'8B64', b'\x76\x2f\x31\x01', b'\0\0\0\x0cjP  ',
+                         b'PAR1', b'PARE', b'\x93NUMPY', b'\0asm',
+                         b'wOFF', b'wOF2', b'\0\1\0\0', b'true', b'typ1', b'ttcf', b'OTTO',
+                         b'SQLite format 3', b'\x37\x7f\x06\x82', b'\x37\x7f\x06\x83',
+                         b'\xd9\xd5\x05\xf9\x20\xa1\x63\xd7', b'\x89HDF\r\n\x1a\n'))
+            or (len(data) >= 2 and data[0] == 0x80 and data[1] >= 2)  # pickle protocol header
+            or data[257:262] == b'ustar' or data[8:12] == b'DUCK'
+            or data[12:16] in (b'\x62\x31\x05\0', b'\0\x05\x31\x62', b'\x61\x15\x06\0', b'\0\x06\x15\x61')
+            or re.match(rb'[\x50-\x5f]\x2a\x4d\x18', data)):  # skippable zstd frames
         return False
     try:
         data.decode('utf-8')
         return b'\0' in data
     except UnicodeDecodeError:
         return True
+
+
+def build_messagepack(name, data):
+    """A nonempty array, followed only in task stores by more complete values."""
+    if not opaque(name, data) or not (0x91 <= data[0] <= 0x9f or data[0] in (0xdc, 0xdd)):
+        return False
+    stream = io.BytesIO(data)
+
+    def take(size):
+        chunk = stream.read(size)
+        if len(chunk) != size:
+            raise ValueError
+        return chunk
+
+    def length(width):
+        return int.from_bytes(take(width), 'big')
+
+    try:
+        tag = length(1)
+        pending = tag - 0x90 if tag < 0xa0 else length(2 if tag == 0xdc else 4)
+        if not pending:
+            return False
+        while pending or (name == 'task-store.msgpack' and stream.tell() < len(data)):
+            if pending == 0:
+                pending = 1  # Start another top-level value in the task store.
+            if pending > len(data) - stream.tell():
+                return False
+            pending -= 1
+            tag = length(1)
+            if tag < 0x80 or tag >= 0xe0 or tag in (0xc0, 0xc2, 0xc3):
+                continue
+            if tag < 0x90:
+                pending += 2 * (tag - 0x80)
+            elif tag < 0xa0:
+                pending += tag - 0x90
+            elif tag < 0xc0:
+                take(tag - 0xa0).decode('utf-8')
+            elif tag == 0xc1:  # reserved
+                return False
+            elif tag <= 0xc6:  # binary
+                take(length(1 << (tag - 0xc4)))
+            elif tag <= 0xc9:  # extension type byte and payload
+                take(1 + length(1 << (tag - 0xc7)))
+            elif tag <= 0xcb:
+                take(4 if tag == 0xca else 8)
+            elif tag <= 0xd3:
+                take(1 << ((tag - 0xcc) % 4))
+            elif tag <= 0xd8:
+                take(1 + (1 << (tag - 0xd4)))
+            elif tag <= 0xdb:
+                take(length(1 << (tag - 0xd9))).decode('utf-8')
+            elif tag <= 0xdd:
+                pending += length(2 if tag == 0xdc else 4)
+            else:
+                pending += 2 * length(2 if tag == 0xde else 4)
+        return stream.tell() == len(data)
+    except ValueError:  # truncated payload or invalid UTF-8
+        return False
 
 
 def file_list(name, data):
@@ -2520,7 +2591,7 @@ BUILD_FILES = tuple((re.compile(place), re.compile(name), check) for place, name
     (XC, r'prior-build-descriptions\.txt', prior_builds),
     (DESCRIPTION, r'manifest\.json', json_file(keys('client', 'targets', 'nodes', 'commands'))),
     (DESCRIPTION, r'build-request\.json', json_file(keys('buildCommand', 'configuredTargets', 'parameters'))),
-    (DESCRIPTION, r'(?:task-store|description)\.msgpack', opaque),
+    (DESCRIPTION, r'(?:task-store|description)\.msgpack', build_messagepack),
     (DESCRIPTION, r'target-graph\.txt', target_graph),
     (DESCRIPTION + '/attachments', HEX_ID, attachment),
     (PRECOMPILED, HASHED + r'\.d', module_deps),

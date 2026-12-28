@@ -167,6 +167,7 @@ if [[ "$scope" == "skills" || "$scope" == "all" ]]; then
 fi
 
 if [[ "$scope" == "skills" || "$scope" == "all" ]]; then
+    [[ -f "$script_dir/check-skill-coupling.py" ]] || die "Cannot sync skills because check-skill-coupling.py is missing."
     python3 "$script_dir/check-skill-coupling.py" "$skills_source" "$allowlist_file" >> "$offenders"
 fi
 transport_files=("$helper")

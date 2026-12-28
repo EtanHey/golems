@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
+const bunLane = 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json';
 const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });
 function fixture(t, paths, options = {}) {
@@ -15,6 +16,7 @@ function fixture(t, paths, options = {}) {
   for (const name of ['prepush-touched.sh', 'prepush-touched.mjs', 'run-bats-suites.mjs', 'run-lanes.mjs'])
     cpSync(join(source, 'scripts/ci', name), join(root, 'scripts/ci', name));
   writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ run: ['test-example.bats'], skip: {} }));
+  writeFileSync(join(root, 'scripts/ci/bun-suites.json'), '{"units":[]}');
   writeFileSync(join(root, 'scripts/tests/test-example.bats'), '# scripts/example.sh skills/golem-powers/example/');
   writeFileSync(join(root, 'scripts/tests/example.test.mjs'), "// scripts/example.sh\n");
   writeFileSync(join(root, 'scripts/tests/other.test.mjs'), '// other');
@@ -22,6 +24,7 @@ function fixture(t, paths, options = {}) {
   writeFileSync(join(root, '.github/workflows/golem-powers-skill-tests.yml'), `jobs:
   script-tests:
     steps:
+      - run: ${bunLane}
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
       ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
       - run: ${debt.join(' ')}
@@ -222,6 +225,33 @@ test('Bun lane discovery keeps individual paths and offline flags', t => {
     assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
 });
 
+test('Bun lane discovery reads command words across whitespace and quoting changes', t => {
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml': `jobs:
+  script-tests:
+    steps:
+      - run: |
+          node   "./scripts/ci/run-lanes.mjs"   'scripts/ci/bun-suites.json' # lanes
+`,
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: [
+      { command: ['bun', '--no-install', 'test', './scripts/tests/offline.test.ts'] },
+    ] }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).suites.some(s => s.command.join(' ') === 'bun --no-install test ./scripts/tests/offline.test.ts'));
+});
+
+test('Bun lane discovery stops when the workflow command is missing or unsupported', t => {
+  for (const command of ['echo skipped', 'echo ' + bunLane, bunLane + ' --unknown']) {
+    const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+      '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: ' + command + '\n',
+    } });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /script-tests.*expected node scripts\/ci\/run-lanes\.mjs scripts\/ci\/bun-suites\.json/);
+    assert.equal(r.stdout, '');
+  }
+});
+
 test('Python lane discovery keeps the legacy interpreter and explicit pytest command', t => {
   const commands = [
     'python3.9 -B -m unittest discover -s scripts/tests -p test_sync.py',
@@ -229,7 +259,7 @@ test('Python lane discovery keeps the legacy interpreter and explicit pytest com
   ].map(line => line.split(' '));
   const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
     '.github/workflows/golem-powers-skill-tests.yml':
-      'jobs:\n  script-tests:\n    steps:\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json\n',
+      `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json\n`,
     'scripts/ci/python-suites-1.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
   } });
   assert.equal(r.status, 0, r.stderr);
@@ -279,6 +309,31 @@ test('package source selects its own tests and changed tests run themselves', t 
   for (const path of Object.keys(files).slice(0, 3)) assert.ok(r.log.includes('./' + path), r.log);
   assert.doesNotMatch(r.log, /other.test.ts/);
 });
+test('Python module imports select pytest without a literal source filename', t => {
+  const files = {
+    'packages/demo/src/test_widget.py': 'from widget import fn',
+    'packages/demo/src/test_client.py': 'import widget as w',
+    'packages/demo/src/test_nested.py': 'from .lib.widget import fn',
+    'packages/demo/src/test_other.py': 'from widget_tools import fn',
+    'packages/other/src/test_client.py': 'import widget',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const commands = JSON.parse(r.stdout).suites.map(s => s.command.join(' ')).sort();
+  assert.deepEqual(commands, Object.keys(files).slice(0, 3).map(p => 'python -m pytest ' + p + ' -q').sort());
+});
+
+test('Python test names select their module even without an import', t => {
+  const files = {
+    'packages/demo/tests/test_widget.py': '',
+    'packages/demo/tests/widget_test.py': '',
+    'packages/demo/tests/test_widgets.py': '',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
 test('package Python tests use pytest for both a source reference and a changed test', t => {
   const files = {
     'packages/demo/src/__tests__/test_widget.py': 'source = "widget.py"',
@@ -309,6 +364,27 @@ test('workspace consumers follow exact and wildcard exports, bare barrels and un
   assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(),
     Object.keys(files).filter(p => p.startsWith('packages/client/') && !p.endsWith('other.test.ts')).sort());
 });
+test('a relative path selects the runtime test in a sibling package', t => {
+  const path = 'packages/green-invoice-mcp/src/api.ts';
+  const suite = 'packages/services/src/__tests__/runtime-env.test.ts';
+  const files = { [suite]: readFileSync(suite, 'utf8') };
+  const r = fixture(t, [path], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.command),
+    [['bun', 'test', '--no-env-file', './' + suite]]);
+});
+
+test('relative imports across packages resolve extensions and directory indexes', t => {
+  const files = {
+    'packages/client/alias.test.ts': "import { run } from '../demo/src/api/index.js'",
+    'packages/client/folder.test.ts': "require('../demo/src/api')",
+    'packages/client/local.test.ts': "import './src/api/index.js'",
+  };
+  const r = fixture(t, ['packages/demo/src/api/index.ts'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
 test('real shared state-store import selects its test', t => {
   const path = 'packages/shared/src/lib/state-store.ts';
   const suite = 'packages/shared/src/__tests__/state-store.test.ts';
@@ -480,7 +556,7 @@ test('early Python row check runs once for ratchet changes regardless of budget'
   });
   assert.equal(blocked.status, 7, blocked.stderr);
   const r = fixture(t, ['scripts/ratchet/rows.json'], { GOLEMS_PREPUSH_BUDGET_SECONDS: '0', files: {
-    '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: bun test ./' + path + '\n',
+    '.github/workflows/golem-powers-skill-tests.yml': `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: bun test ./${path}\n`,
     [path]: '// scripts/ratchet/rows.json',
   } });
   assert.equal(r.status, 0, r.stderr);

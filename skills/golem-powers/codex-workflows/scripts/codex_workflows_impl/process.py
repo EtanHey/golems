@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -109,6 +110,11 @@ def process_identity_alive(identity: dict[str, Any]) -> bool:
                 raise CodexWorkflowError(
                     f"malformed process identity for PID {pid}: missing or invalid {field}. {recovery}"
                 )
+        # Compare only the unpadded ASCII decimal form emitted by /proc.
+        if kind == "linux-start-ticks-v1" and not re.fullmatch(r"0|[1-9][0-9]*", identity["start_time"]):
+            raise CodexWorkflowError(
+                f"malformed process identity for PID {pid}: invalid Linux start_time ticks. {recovery}"
+            )
     try:
         current = capture_process_identity(pid)
     except _ProcessNotObservable:
