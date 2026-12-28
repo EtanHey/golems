@@ -266,14 +266,17 @@ while IFS="$(printf '\t')" read -r client name; do
   [ -f "$payload/skills/golem-powers/$name/SKILL.md" ] || fail "skill catalog entry has no SKILL.md: $name"
 done < "$work/catalog"
 load_release_pins() {
+  pins_complete=true
   pins_dir=$prefix/release-pins
   : > "$work/release-pins"
   if [ -L "$pins_dir" ] || { [ -e "$pins_dir" ] && [ ! -d "$pins_dir" ]; }; then
     printf 'golems install: warning: release-pins must be a directory\n' >&2
+    pins_complete=false
     return
   fi
   if [ -d "$pins_dir" ] && ! { [ -r "$pins_dir" ] && [ -x "$pins_dir" ]; }; then
     printf 'golems install: warning: release-pins directory is unreadable\n' >&2
+    pins_complete=false
     return
   fi
   for pin in "$pins_dir"/*.pin; do
@@ -286,6 +289,7 @@ load_release_pins() {
       END {if(NR!=1) exit 1}
     ' "$pin" 2>/dev/null); then
       printf 'golems install: warning: invalid release pin %s\n' "$pin_name" >&2
+      pins_complete=false
       continue
     fi
     pin_version=${pin_entry%%"$(printf '\t')"*}
@@ -309,6 +313,7 @@ replay_prune() {
     $2 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || seen[$2]++ {exit 1}
     END {if(!NR) exit 1}
   ' "$prefix/release-prune-plan" || fail 'invalid release prune plan'
+  [ "$pins_complete" = true ] || return 0
   prune_hook_source=''
   if [ -f "$HOME/.claude/hooks/golems-hooks-release.json" ]; then
     json_fields "$HOME/.claude/hooks/golems-hooks-release.json" "$work/prune-hooks.tsv"
@@ -316,6 +321,12 @@ replay_prune() {
   fi
   active_release=$(CDPATH='' cd -P "$prefix/current" 2>/dev/null && pwd) || active_release=''
   : > "$work/release-history"
+  # A newer release may have been installed while this journal was on hold.
+  # Keep those history entries in front of the generations covered by the plan.
+  if [ -f "$prefix/release-history" ]; then
+    awk -F '\t' 'NR==FNR {planned[$2]=1; next} !($0 in planned)' \
+      "$prefix/release-prune-plan" "$prefix/release-history" > "$work/release-history"
+  fi
   # Resolve all pins before the first removal. A later lookup can fail too.
   : > "$work/prune"
   while IFS="$(printf '\t')" read -r action old reason; do
@@ -343,6 +354,9 @@ replay_prune() {
 }
 # Recovery is independent of activation and runs on already-current retries too.
 load_release_pins
+if [ "$pins_complete" = false ]; then
+  printf 'golems install: old releases kept because release pins could not be read\n' >&2
+fi
 replay_prune
 destination=$prefix/releases/$version
 if [ -e "$destination" ] || [ -L "$destination" ]; then
@@ -471,8 +485,13 @@ if [ "$already" = false ] || [ "$finish_update" = true ]; then
       printf 'prune\t%s\n' "$old" >> "$work/release-prune-plan"
     fi
   done < "$work/history"
-  atomic_move "$work/release-prune-plan" "$prefix/release-prune-plan"
-  replay_prune
+  if [ -f "$prefix/release-prune-plan" ]; then
+    # Leave the pending decisions intact and record this activation for replay.
+    atomic_move "$work/history" "$prefix/release-history"
+  else
+    atomic_move "$work/release-prune-plan" "$prefix/release-prune-plan"
+    replay_prune
+  fi
 fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
