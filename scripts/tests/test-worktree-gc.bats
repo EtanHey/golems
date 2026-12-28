@@ -540,11 +540,9 @@ load lib/worktree-gc-fixtures
   repo="$(make_fixture_repo live-cwd-repo)"
   worktree="$(add_branch_worktree "$repo" live-cwd-branch)"
   mkdir -p "$worktree/sub"
-  (cd "$worktree/sub" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$worktree/sub"
 
   run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  kill "$holder" 2>/dev/null || true
 
   [ "$status" -eq 0 ] &&
     [[ "$output" == *" · $worktree · live-cwd-branch · "*"KEEP-live"* ]] &&
@@ -897,15 +895,13 @@ STUB
 @test "M3: an lsof that exits 0 but sees only a fraction of this user's processes fails closed" {
   repo="$(make_fixture_repo blind-ok-lsof-repo)"
   worktree="$(add_branch_worktree "$repo" blind-ok-lsof-branch)"
-  (cd "$worktree" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$worktree"
   wrapper_dir="$TEST_ROOT/blind-ok-lsof"
   mkdir -p "$wrapper_dir"
   printf '#!/usr/bin/env bash\nprintf "p1\\nn/\\n"\nexit 0\n' > "$wrapper_dir/lsof"
   chmod +x "$wrapper_dir/lsof"
 
   run env PATH="$wrapper_dir:$PATH" "$WORKTREE_GC" --apply --idle-hours 0 --repo "$repo"
-  kill "$holder" 2>/dev/null || true
 
   [ "$status" -eq 0 ] &&
     [[ "$output" == *" · $worktree · "*"KEEP-undetermined"*"lsof saw"* ]] &&

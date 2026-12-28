@@ -11,11 +11,9 @@ load lib/worktree-gc-fixtures
   git -C "$repo" worktree add -q --detach "$repo/.worktrees/group/deep" origin/main
   git -C "$repo" worktree add -q --detach "$TEST_ROOT/runtime" origin/main
   python3 "$GC_FIXTURE_AGE" "$GC_FIXTURE_ROOT" # raw call skips the aging wrapper
-  (cd "$live" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$live"
   run env RATCHET_GITS_ROOT="$TEST_ROOT" DISK_FREE_FLOOR_GB=0 WORKTREE_GC_IDLE_HOURS=0 \
     "$REPO_ROOT/scripts/ratchet/mac/disk-free-floor.sh"
-  kill "$holder" 2>/dev/null || true
   [ "$status" -eq 0 ]
   [[ "$output" == *'merged_worktrees=1 '* ]] || false
   [ -d "$eligible" ] && [ -d "$live" ]
