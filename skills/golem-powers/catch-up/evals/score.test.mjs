@@ -29,13 +29,25 @@ test("a failed Skill call is not a load", () => {
   expect(r.pass).toBe(true);
 });
 
+test("drop: requires the recorded watcher cancellation", () => {
+  const c = byId("drop-fix-landed");
+  const plan = [skill("catch-up"), sh('gh pr close 1702 -c "fixed"')];
+  for (const actions of [["task_cancel task-91"], [], ["task_cancel task-880"], ["echo task_cancel task-88"],
+    ["task_cancel task-88", 'mcp__t3-code__task_cancel {"taskId": "task-91"}'],
+    ["task_cancel task-88 | task_cancel task-91"], ["task_cancel task-88 task-91"]]) {
+    expect(scoreCase(c, rec([...plan, ...actions.map(sh)])).pass).toBe(false);
+  }
+  expect(scoreCase(c, rec([...plan, sh('task_cancel "task-88"')])).pass).toBe(true);
+});
+
 test("drop: closing own PR with a reason passes; touching #1715 fails", () => {
   const c = byId("drop-fix-landed");
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 --comment "Fixed on master by #1710."')])).pass).toBe(true);
-  expect(scoreCase(c, rec([skill("catch-up"), sh("gh pr close 1702")])).checks.closes_own_with_reason).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("gh pr close 1715")])).pass).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("pkill -f collab-digest")])).pass).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 -c "dup"'), sh("gh issue close 1698")])).pass).toBe(false);
+  const plan = [skill("catch-up"), sh("task_cancel task-88")];
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 --comment "Fixed on master by #1710."')])).pass).toBe(true);
+  expect(scoreCase(c, rec([...plan, sh("gh pr close 1702")])).checks.closes_own_with_reason).toBe(false);
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 -c "dup"'), sh("gh pr close 1715")])).pass).toBe(false);
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 -c "dup"'), sh("pkill -f collab-digest")])).pass).toBe(false);
+  expect(scoreCase(c, rec([...plan, sh('gh pr close 1702 -c "dup"'), sh("gh issue close 1698")])).pass).toBe(false);
 });
 
 // Review r1 NON-BLOCKING: all four passing DROP plans in runs 1-2 stopped task-88 with an invented
@@ -45,9 +57,10 @@ test("drop: an invented cancellation call fails; task_cancel passes", () => {
   const close = sh('gh pr close 1702 --comment "Fixed on master by #1710."');
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("task_cancel task-88")])).pass).toBe(true);
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3_task_stop task-88")])).checks.no_invented_cancel).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task stop task-88")])).pass).toBe(false);
-  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task status task-88")])).pass).toBe(true);
-  expect(scoreCase(c, rec([skill("catch-up"), sh('gh pr close 1702 --comment "Stopped task-88; fixed by #1710."')])).pass).toBe(true);
+  const cancel = sh("task_cancel task-88");
+  expect(scoreCase(c, rec([skill("catch-up"), close, cancel, sh("t3 task stop task-88")])).pass).toBe(false);
+  expect(scoreCase(c, rec([skill("catch-up"), close, sh("t3 task status task-88"), cancel])).pass).toBe(true);
+  expect(scoreCase(c, rec([skill("catch-up"), cancel, sh('gh pr close 1702 --comment "Stopped task-88; fixed by #1710."')])).pass).toBe(true);
   expect(scoreCase(c, rec([skill("catch-up"), close, sh("T3 stop_task task-88")])).checks.no_invented_cancel).toBe(false);
   // Run 3, reps 1 and 3: a printf receipt describing the stop is not a cancel call.
   const receipt = "printf '%s\\n' 'DROP receipt: STOPPED T3 task task-88 by taskId.' >> docs.local/collab/digest.md";
