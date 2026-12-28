@@ -2230,6 +2230,31 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('live_store changed during the busy check', result.stderr)
         self.assertTrue(self.db.exists())
 
+    def test_store_copy_r1_open_after_walk(self):
+        entry = self.store_copy()
+        real = self.module.entry_keys
+        walks = []
+
+        def opened(bound):
+            keys = real(bound)
+            walks.append(True)
+            if len(walks) == 2:
+                self.stub('lsof', 'if [ "$2" = "+D" ]; then exit 0; fi; exit 1')
+            return keys
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'entry_keys', opened)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('a process has a file open', result.stderr)
+        self.assertTrue(self.db.exists())
+        self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
+
+    def test_store_copy_r1_final_busy_rebind(self):
+        entry = self.store_copy()
+        result = self.apply_with([entry], patches=[self.unused_hook(3, lambda: (self.copy / 'late').touch())])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('target changed during the final busy check', result.stderr)
+        self.assertTrue(self.db.exists())
+
     def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
         target = self.home / relative
         target.mkdir(parents=True, exist_ok=True)

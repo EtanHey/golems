@@ -1091,7 +1091,8 @@ The directory must belong to the current user, have mode `0700` and be on the ho
 volume. The path may contain no symlink. Inside, symlinks must resolve within the
 directory. Mounts, Git metadata, bare repositories, special files and extra hard links
 are refused. The remover checks for open files and running programs and refuses if it
-cannot inspect a process.
+cannot inspect a process. Apply repeats the process checks after the last listing,
+then reopens the same directory and rechecks the external files before removal.
 
 The remover never reads the contents of files in this directory. Only this kind permits
 database and secret names together without a content scan. The backup, model and

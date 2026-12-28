@@ -4915,7 +4915,18 @@ def proven_store_copy(entry, home, entries, *, plan=None, idents=None, index=Non
         if entry_keys(bound) != keys:
             raise Refused('store-work-copy: listing changed during verification')
         confirm_root(bound)
-        yield bound, blocks, digest, ids, ruling, count, logical
+        if plan is None:
+            yield bound, blocks, digest, ids, ruling, count, logical
+            return
+    # Do not let lsof see our own directory descriptor. Rebind the checked root and
+    # keep the original per-entry stat keys for remove_bound's checks at each unlink.
+    unused(target)
+    check_no_process(target, 'work copy')
+    with check_path(target, home, store_copy=True) as final:
+        if unlink_key(final.info) != keys['.']:
+            raise Refused('store-work-copy: target changed during the final busy check')
+        recheck_store_files(entry, final, entries, files, largest, retry)
+        yield final, blocks, digest, ids, ruling, count, logical
 
 
 def archive_stamp(path, bound):
