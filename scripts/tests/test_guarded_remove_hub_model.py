@@ -947,6 +947,19 @@ class HubModelTests(unittest.TestCase):
             self.assertFalse(first.exists() or second.exists())
             self.assertFalse(os.path.lexists(path))
 
+    def test_preview_names_each_shared_file_with_its_removal_row(self):
+        files = {'a.safetensors': WEIGHTS, 'b.safetensors': VOICE}
+        first, _ = self.model(name='first', files=files, shared=tuple(files))
+        second, _ = self.model(name='second', files={'a.safetensors': WEIGHTS}, shared=('a.safetensors',))
+        third, _ = self.model(name='third', files={'b.safetensors': VOICE}, shared=('b.safetensors',))
+        manifest = [self.entry(folder) for folder in (first, second, third)]
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * 3, preview.stdout + preview.stderr)
+        why = self.rows(preview)[0][4]
+        self.assertIn(f'1 shared file go with row 1 ({xet_hash(WEIGHTS)})', why)
+        self.assertIn(f'1 shared file go with row 2 ({xet_hash(VOICE)})', why)
+        self.assertNotIn('2 shared files go with row 2', why)
+
     def test_a_shared_file_is_hashed_once_per_run(self):
         first, _ = self.model(name='one', shared=('model.safetensors',))
         second, _ = self.model(name='two', files={'w.safetensors': WEIGHTS}, shared=('w.safetensors',))

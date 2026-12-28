@@ -1210,7 +1210,8 @@ The row is eligible only when all of these hold. Anything the tool cannot judge 
    outside this manifest's `hub-model` rows links it and it has one link. If another folder uses it, it
    STAYS and the row is still eligible; the reason says how many shared files and bytes stay and for whom.
    When two rows in one manifest share a file, it goes with the last of them, and only when every one of
-   them is eligible (and, at apply, removed first). Its `.lock` and `.refs` go with it.
+   them is eligible (and, at apply, removed first). The preview lists each deferred file by its Xet hash
+   beside the row that will remove it. Its `.lock` and `.refs` go with it.
    The same scan resolves each link from another folder name by name, as the kernel does (each link met
    spliced in, `..` taken from the real folder reached): a link whose chain passes this model's folder or
    any name in it (a folder, a link, a file: `snapshots/<commit>`, `refs/main`, a blob, the folder itself)

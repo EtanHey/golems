@@ -6797,7 +6797,7 @@ def settle_hub_shares(results, entries, targets, hub_rows, home):
     for i in hub_rows:
         result, hub = results[i], results[i]['hub']
         own = fold(hub['folder'])
-        go, later, stay = {}, [], []
+        go, later, stay = {}, {}, []
         for shared, proof in sorted(hub['shared'].items()):
             others = sorted(folder for folder in users[proof['id']] if fold(folder) != own)
             outside = [folder for folder in others if fold(folder) not in manifest]
@@ -6808,7 +6808,7 @@ def settle_hub_shares(results, entries, targets, hub_rows, home):
             if outside:
                 stay.append((shared, proof, outside))
             elif rows and rows[-1] > i:
-                later.append(rows[-1])
+                later.setdefault(rows[-1], []).append(shared)
             else:
                 go[shared] = proof
         hub['go'] = go
@@ -6823,8 +6823,9 @@ def settle_hub_shares(results, entries, targets, hub_rows, home):
                + (f' ({", ".join(c[:12] for c in commits)})' if commits else '')
                + ', every file downloadable with no login',
                f'{count_of(len(go), "shared file", "shared files")} ({go_bytes} bytes) go with this row']
-        if later:
-            why.append(f'{count_of(len(later), "shared file", "shared files")} go with row {max(later)}')
+        for row_index, files in sorted(later.items()):
+            why.append(f'{count_of(len(files), "shared file", "shared files")} go with row {row_index} '
+                       f'({", ".join(files)})')
         if stay:
             kept = sum(proof['bytes'] for _, proof, _ in stay)
             names = sorted({user for _, _, users_of in stay for user in users_of})
