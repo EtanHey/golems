@@ -30,6 +30,30 @@ transcribe() {
     grep -q 'segment 1 transcription failed' transcription-failures.log
 }
 
+@test "filled speech wins over an empty first field" {
+    run transcribe '{"text":"","transcription":"spoken","result":"later"}' unused
+    [ "$status" -eq 0 ]
+    [ "$output" = spoken ]
+    [ "$(cat calls)" = server ]
+}
+
+@test "only strings supply speech and all empty strings mean silence" {
+    run transcribe '{"text":42,"transcription":{},"result":"spoken"}' unused
+    [ "$status" -eq 0 ]
+    [ "$output" = spoken ]
+    run transcribe '{"text":"","transcription":"","result":""}' unused
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    [ "$(cat calls)" = $'server\nserver' ]
+}
+
+@test "blank speech yields to a filled alternative" {
+    run transcribe '{"text":"  ","transcription":"spoken"}' unused
+    [ "$status" -eq 0 ]
+    [ "$output" = spoken ]
+    [ "$(cat calls)" = server ]
+}
+
 @test "an empty speech field is a successful transcription" {
     run transcribe '{"text":""}' unused
     [ "$status" -eq 0 ]

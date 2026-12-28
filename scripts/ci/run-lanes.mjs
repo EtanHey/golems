@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -49,14 +49,29 @@ export function stopGroup(pid) {
   }
 }
 
+function stopUnit(name, pid) {
+  if (!pid) return;
+  try {
+    stopGroup(pid);
+  } catch (error) {
+    console.error(`${name}: Failed to stop process group ${pid}: ${error.message}`);
+  }
+}
+
 function execute({ name, command }, { timeoutSeconds, ownHome }, active) {
+  const owned = [];
+  function directory(prefix) {
+    const path = mkdtempSync(join(tmpdir(), prefix));
+    owned.push(path);
+    return path;
+  }
   return new Promise(resolve => {
-    const env = { ...process.env, TMPDIR: mkdtempSync(join(tmpdir(), 'checks-')) };
-    if (ownHome) env.HOME = mkdtempSync(join(tmpdir(), 'home-'));
+    const env = { ...process.env, TMPDIR: directory('checks-') };
+    if (ownHome) env.HOME = directory('home-');
     const child = spawn(command[0], command.slice(1), {
       cwd: root, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    if (child.pid) active.add(child.pid);
+    if (child.pid) active.set(child.pid, name);
     const output = [];
     for (const stream of [child.stdout, child.stderr]) {
       stream.on('data', chunk => output.push(chunk));
@@ -66,13 +81,13 @@ function execute({ name, command }, { timeoutSeconds, ownHome }, active) {
     let outputHeldOpen = false;
     const timer = setTimeout(() => {
       problem = `timed out after ${timeoutSeconds}s`;
-      stopGroup(child.pid);
+      stopUnit(name, child.pid);
     }, timeoutSeconds * 1000);
     child.on('error', error => { problem = error.message; });
     child.on('exit', () => {
       clearTimeout(timer);
       active.delete(child.pid);
-      stopGroup(child.pid);
+      stopUnit(name, child.pid);
       // A helper outside this group can keep a pipe open after Bats exits.
       drainTimer = setTimeout(() => {
         outputHeldOpen = true;
@@ -88,6 +103,14 @@ function execute({ name, command }, { timeoutSeconds, ownHome }, active) {
       if (outputHeldOpen) console.error(`${name}: a leftover child kept the output open`);
       resolve(problem ?? (code === 0 ? null : `exit ${code}, signal ${signal}`));
     });
+  }).finally(() => {
+    for (const path of owned) {
+      try {
+        rmSync(path, { recursive: true, force: true });
+      } catch (error) {
+        console.error(`${name}: cannot remove ${path}: ${error.message}`.replace(/[\r\n]+/g, ' '));
+      }
+    }
   });
 }
 
@@ -100,7 +123,7 @@ export async function runLanes(manifest, requested = []) {
   const quietLimit = manifest.quietLanes === undefined ? 2
     : Math.max(1, Math.min(manifest.quietLanes, lanes - 1));
   const start = performance.now();
-  const active = new Set();
+  const active = new Map();
   const missing = new Set(units.map(u => u.name));
   const failures = [];
   let interrupted = false;
@@ -108,7 +131,7 @@ export async function runLanes(manifest, requested = []) {
   const timings = [];
   function stop() {
     interrupted = true;
-    for (const pid of active) stopGroup(pid);
+    for (const [pid, name] of active) stopUnit(name, pid);
   }
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
   for (const signal of signals) process.on(signal, stop);

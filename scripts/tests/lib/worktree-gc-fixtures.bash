@@ -1,5 +1,6 @@
 # Fixture-only destructive GC harness. Never inherit TMPDIR inside a repository.
 setup() {
+  cwd_holder_pid=
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
   export GC_ENV_SCRUB="$REPO_ROOT/scripts/lib/worktree-git-env.sh"
   source "$GC_ENV_SCRUB"
@@ -74,7 +75,29 @@ NIGHTLY
   chmod +x "$WORKTREE_GC_NIGHTLY"
 }
 
+hold_fixture_cwd() {
+  local ready="$TEST_ROOT/cwd-ready" deadline=$((SECONDS + 20))
+  (cd "$1" && : > "$ready" && exec sleep 60) &
+  cwd_holder_pid=$!
+  until [[ -f "$ready" ]]; do
+    if (( SECONDS >= deadline )) || ! kill -0 "$cwd_holder_pid" 2>/dev/null; then
+      echo "Child did not enter $1" >&2
+      return 1
+    fi
+    sleep 0.05
+  done
+}
+
+release_fixture_cwd() {
+  if [[ -n "${cwd_holder_pid:-}" ]]; then
+    kill "$cwd_holder_pid" 2>/dev/null || true
+    wait "$cwd_holder_pid" 2>/dev/null || true
+    cwd_holder_pid=
+  fi
+}
+
 teardown() {
+  release_fixture_cwd
   python3 - "$fixture_parent" "$TEST_ROOT" <<'CLEANUP'
 import pathlib, shutil, sys
 parent, root = map(pathlib.Path, sys.argv[1:])

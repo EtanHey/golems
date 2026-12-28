@@ -20,6 +20,7 @@ case "$*" in
   "test $REST") side=rest ;;
   *) exit 98 ;;
 esac
+[[ -d "$HOME" && -d "$TMPDIR" ]] || exit 97
 echo "$*" >> "$side.calls"
 echo "$HOME|$TMPDIR" >> "$side.paths"
 if [[ ! -f "$side.started" ]]; then
@@ -76,7 +77,8 @@ if [[ $FAILURE == {side} || $FAILURE == both ]]; then exit 17; fi
         locations = set((tmp_path / f"{side}.paths").read_text().splitlines())
         pair, = locations
         paths.extend(pair.split("|"))
-    assert len(set(paths)) == 4 and all(Path(p).is_dir() and tmp_path in Path(p).parents for p in paths)
+    assert len(set(paths)) == 4 and all(tmp_path in Path(p).parents for p in paths)
+    assert not [p for p in paths if Path(p).exists()], "the runner clears its own folders"
     assert (tmp_path / "hooks.calls").read_text().splitlines() == ["test " + HOOKS]
     assert (tmp_path / "rest.calls").read_text().splitlines() == ["test " + REST]
 

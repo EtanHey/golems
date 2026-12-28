@@ -44,6 +44,10 @@ to declare a finite nonnegative allowance for the whole run. This returns
 `bounded_incomplete` with exit 0 and a conditional upper USD rate computed
 from the recorded sum plus the allowance. The caller must justify the bound.
 No missing tokens are estimated. USD amounts are decimal strings.
+The allowance can have up to 100 integer digits and 100 fractional places
+after applying any exponent, including trailing fractional zeros. This leaves
+room for fractions of a microdollar while keeping fixed-point output small
+even for scientific notation. Excess precision or size gives exit 2.
 
 Exit 1 withholds rates for incomplete runs, unbounded missing attempts or
 zero held finds. Exit 2 rejects malformed inputs including missing phase

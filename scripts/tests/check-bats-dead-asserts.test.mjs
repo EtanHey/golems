@@ -1,6 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deadAssertions, parts } from '../ci/check-bats-dead-asserts.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const entries = [
+  ['scripts/ci/check-bats-dead-asserts.mjs', 1, /bats-suites\.json/],
+  ['scripts/ci/check-skill-evals.mjs', 2, /usage: check-skill-evals/],
+  ['skills/golem-powers/gemini-research/scripts/prompt-preflight.mjs', 2, /usage: prompt-preflight/],
+];
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+test('checks import quietly when the starting script is missing', () => {
+  for (const [path] of entries) {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      'await import(process.argv[2])', 'missing/entry.mjs', join(root, path)],
+    { cwd: root, env: {}, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, '');
+  }
+});
+
+test('checks run through a preserved checkout link', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'linked-checks-'));
+  const link = join(dir, 'checkout');
+  symlinkSync(root, link, 'dir');
+  t.after(() => { unlinkSync(link); rmdirSync(dir); });
+  for (const [path, status, diagnostic] of entries) {
+    const result = spawnSync(process.execPath, ['--preserve-symlinks-main', join(link, path), '--invalid', '--invalid'],
+      { cwd: dir, env: {}, encoding: 'utf8' });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stderr, diagnostic);
+  }
+});
 
 const block = body => '@test "example" {\n' + body + '\n}\n';
 
@@ -92,6 +127,21 @@ test('ignore outside commands, escaped text and quoted continuations', () => {
   assert.deepEqual(deadAssertions(block("! grep foo <<<text\ntrue")), [2]);
   assert.deepEqual(deadAssertions(block("a && b || recover\ntrue")), []);
   assert.deepEqual(deadAssertions(block("check &&\n next\ntrue")), [2]);
+});
+
+test('arithmetic shifts leave subsequent checks visible', () => {
+  const source = block('n=$((1 << 2))\n! true\ntrue') + block('! later\ntrue');
+  assert.deepEqual(deadAssertions(source), [3, 7]);
+});
+
+test('multiline shifts end before a real here-document', () => {
+  const body = '(( n = (1 + 2)\n << bits ))\ncat <<2\n! ignored\n2\n! visible\ntrue';
+  assert.deepEqual(deadAssertions(block(body)), [7]);
+});
+
+test('unbalanced parentheses cannot hide later checks', () => {
+  assert.deepEqual(deadAssertions(block('echo ${x//((/}\ncat <<END\n}\nEND\n! visible\ntrue')), [6]);
+  assert.deepEqual(deadAssertions(block('(( incomplete') + block('cat <<END\n}\nEND\n! visible\ntrue')), [8]);
 });
 
 test('literal split suite loads', () => {

@@ -67,6 +67,17 @@ run_fixture_sync() {
     return 0
 }
 
+@test "missing coupling helper names the file and refuses skill payloads" {
+    make_fixture_repo
+    mv "$FIXTURE_REPO/scripts/sync/check-skill-coupling.py" "$BATS_TEST_TMPDIR/"
+    for scope in skills all; do
+        run env -i PATH="$PATH" HOME="$BATS_TEST_TMPDIR" HOST_SHELL=local HOST_ROOT="$HOST_ROOT" \
+            "$FIXTURE_REPO/scripts/sync/golems-sync.sh" local --allow-dirty --dry-run --only "$scope"
+        [ "$status" -eq 1 ]
+        [ "${lines[${#lines[@]}-1]}" = "ERROR: Cannot sync skills because check-skill-coupling.py is missing." ]
+    done
+}
+
 make_tracked_worktree_skills() {
     TRACKED_SKILLS_ROOT="$BATS_TEST_TMPDIR/tracked-worktree"
     mkdir -p "$TRACKED_SKILLS_ROOT"
