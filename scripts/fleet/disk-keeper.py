@@ -613,7 +613,7 @@ def inbox_line(home, steps, before, after, alarm, freed, removed, now):
              f'swap in use {steps.run("swap", swap_used, default="unknown")}',
              'largest folders: ' + (', '.join(steps.run('largest folders', largest_folders, home, default=[]))
                                     or 'unknown')]
-    if after < alarm:
+    if alarm is not None:
         parts.insert(0, f'BELOW THE ALARM LINE ({gib(alarm)})')
     return headed('; '.join(parts), now)
 
@@ -784,12 +784,14 @@ def run(home, folder, dry_run, lock):
     if max(readings) >= alarm + ALARM_CLEAR:
         state.pop('alarm', None)  # recovered: the next time below the alarm line is a new alarm
     pending = state.get('pending', [])
-    if (after < alarm and due(state.get('alarm'), after, now)) or freed >= POST_FREED:
-        text = inbox_line(home, steps, progress['before'], after, alarm, freed, progress['removed'], now)
+    alarm_due = after < alarm and due(state.get('alarm'), after, now)
+    if alarm_due or freed >= POST_FREED:
+        text = inbox_line(home, steps, progress['before'], after, alarm if alarm_due else None,
+                          freed, progress['removed'], now)
         log('inbox line: ' + text.strip())
         if routed(settings):
             pending = [*pending, text][-KEEP_PENDING:]
-        if after < alarm and 'config' not in steps.failed:
+        if alarm_due and 'config' not in steps.failed:
             state['alarm'] = {'time': now, 'free': after}
     state['pending'] = pending
     steps.run('state', save, state_file, state)

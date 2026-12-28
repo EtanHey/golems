@@ -666,6 +666,25 @@ echo '[{{"headRefOid": "{head}"}}]'""")
         self.keep()
         self.assertEqual(len(self.posts()), 1)
 
+    def test_cleanup_below_the_line_preserves_a_recent_alarm(self):
+        self.constants(FOLDER_SECONDS=1)
+        state = self.home / '.golems/fleet/disk-keeper.json'
+        state.parent.mkdir(parents=True)
+        alarm = {'time': time.time() - 1800, 'free': 39 * 1024 ** 3}
+        state.write_text(json.dumps({'alarm': alarm}))
+        self.free(37, gains={self.cache(): 1})
+        self.keep()
+        (line,) = self.posts()
+        self.assertIn('free 37.0 GiB before, 38.0 GiB after', line)
+        self.assertIn('freed 1.0 GiB', line)
+        self.assertNotIn('ALARM', line)
+        self.assertEqual(json.loads(state.read_text())['alarm'], alarm)
+        self.free(33, gains={self.cache(): 1})
+        self.keep()
+        self.assertEqual(len(self.posts()), 2)
+        self.assertIn('BELOW THE ALARM LINE', self.posts()[1])
+        self.assertEqual(json.loads(state.read_text())['alarm']['free'], 34 * 1024 ** 3)
+
     def test_an_alarm_after_a_recovery_in_the_same_run_is_a_new_one(self):
         self.constants(FOLDER_SECONDS=1)
         self.free(39)

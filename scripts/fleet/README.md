@@ -140,7 +140,8 @@ The remover decides what goes. The job offers only kinds `cache` and `build-outp
 
 It sends one inbox line when a run freed 1 GiB or more, or when free space is below the
 alarm line after the run. The alarm repeats after 6 hours, or when another 5 GiB is
-gone. It starts afresh once free space was at least 2 GiB above the alarm line at any point in a run. The line names the
+gone. A cleanup report between alarms leaves the alarm time and free-space reading unchanged.
+The alarm starts afresh once free space was at least 2 GiB above the alarm line at any point in a run. The line names the
 Mac, free space before and after, what was freed, swap in use and the five largest folders
 of the home. Those folders get 45 seconds in all, and a size reads "at least" when it was cut
 off or left something out. Folders that make macOS ask for access (Desktop, Documents,
