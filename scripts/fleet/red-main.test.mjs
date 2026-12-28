@@ -61,7 +61,19 @@ test('ten failures open one spell and one success clears it at both destinations
   assert.equal(f.calls.length, 8 * 12 + 1);
 });
 
-test('two simultaneous failures clear independently and a second spell can start between polls', t => {
+test('older rerun passing cannot clear a newer failure or restart escalation', t => {
+  const f = fixture(t);
+  f.runs.golems = [run(3), run(2), run(1, 'success')];
+  f.tick(3);
+  f.runs.golems[1] = run(2, 'success');
+  f.tick(15);
+  assert.equal(f.lines('golems').length, 1);
+  assert.equal(f.lines('shared').length, 1);
+  f.tick(121);
+  assert.match(f.lines('orc')[0], /STILL RED .*runs\/2\n$/);
+});
+
+test('two simultaneous failures clear independently only on the newest result', t => {
   const f = fixture(t);
   f.runs.brainlayer = [run(3, 'timed_out'), run(2, 'startup_failure', 2), run(1, 'action_required')];
   f.tick(3);
@@ -69,8 +81,10 @@ test('two simultaneous failures clear independently and a second spell can start
   assert.match(f.lines('brainlayer')[0], /runs\/1\n$/);
   f.runs.brainlayer.unshift(run(4, 'success', 2), run(5, 'failure', 2));
   f.tick(6);
+  assert.equal(f.lines('brainlayer').length, 2);
+  f.runs.brainlayer.unshift(run(6, 'success', 2));
+  f.tick(7);
   assert.match(f.lines('brainlayer')[2], /GREEN build-2/);
-  assert.match(f.lines('brainlayer')[3], /RED build-2/);
   assert.equal(f.lines('golems').length, 0);
 });
 

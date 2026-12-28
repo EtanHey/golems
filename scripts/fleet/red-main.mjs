@@ -44,7 +44,7 @@ function snapshot(slug, previous, now, api, post) {
     history.sort((a, b) => b.id - a.id);
     const latest = history[0];
     const success = history.find(run => run.conclusion === 'success');
-    if (active[id] && success && success.id >= active[id].id) {
+    if (active[id] && latest.conclusion === 'success' && success.id >= active[id].id) {
       post('GREEN', active[id], success.id);
       delete active[id];
     }
