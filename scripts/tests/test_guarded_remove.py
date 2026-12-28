@@ -3162,6 +3162,42 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         (self.repo / '.git/objects/info/alternates').write_text('')
         self.assert_refused(entry, 'shared object store')
 
+    def test_clone_metadata_link(self):
+        entry = self.released_clone()
+        (self.repo / '.git/objects/info/link').symlink_to(self.tracked)
+        self.assert_refused(entry, 'link in Git metadata (.git/objects/info/link)')
+
+    def test_clone_metadata_names(self):
+        entry = self.released_clone()
+        for name in ('clip.wav', 'session.txt'):
+            path = self.repo / '.git/objects/info' / name
+            path.write_text('fixture')
+            self.assert_refused(entry, f'(.git/objects/info/{name})')
+            path.unlink()
+
+    def test_clone_peer_identity(self):
+        entry = self.released_clone()
+        # Simulate two filesystem spellings resolving to the same real directory.
+        with mock.patch.object(self.module, 'clone_peer', return_value=self.repo, create=True):
+            self.assert_refused(entry, 'expected a separate main checkout')
+
+    def test_clone_peer_root(self):
+        entry = self.released_clone()
+        real = self.module.retirement_git
+
+        def different_root(repo, *args, **kwargs):
+            if repo == self.peer and args == ('rev-parse', '--show-toplevel'):
+                return os.fsencode(self.peer.parent) + b'\n'
+            return real(repo, *args, **kwargs)
+
+        with mock.patch.object(self.module, 'retirement_git', different_root):
+            self.assert_refused(entry, 'expected a main checkout at the sibling path')
+
+    def test_clone_core_worktree(self):
+        entry = self.released_clone()
+        self.repo_git('config', 'core.worktree', str(self.repo))
+        self.assert_refused(entry, 'unsafe Git config')
+
     def test_clone_origin_config(self):
         entry = self.released_clone()
         self.repo_git('config', '--add', 'remote.origin.url', self.origin)
@@ -3401,6 +3437,33 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         for message in (row['why'], result.stderr):
             self.assertIn(f'removal stopped in place at {self.repo}', message)
             self.assertIn('remaining files stay there', message)
+
+    def test_clone_origin_race(self):
+        entry = self.released_clone()
+        real = self.module.gh
+
+        def changed(args):
+            answer = real(args)
+            self.tracked.write_text('edit during lookup')
+            return answer
+
+        with mock.patch.object(self.module, 'gh', changed):
+            self.assert_refused(entry, 'clone changed during the origin check')
+        self.assertEqual(self.tracked.read_text(), 'edit during lookup')
+
+    def test_clone_final_identity(self):
+        entry = self.released_clone()
+        real = self.module.remove_entry
+
+        def changed(*args, **kwargs):
+            # Still eligible by itself. Only the preview digest distinguishes this tree.
+            self.put_tree(self.repo, {'dist/later': 'new'})
+            return real(*args, **kwargs)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'remove_entry', changed)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('clone changed since preview', result.stderr)
+        self.assertEqual((self.repo / 'dist/later').read_text(), 'new')
 
     def retired(self, *, stash=False, edits=False):
         self.driver_marker = self.base / 'driver-called'
