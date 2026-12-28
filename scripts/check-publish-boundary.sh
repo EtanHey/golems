@@ -866,12 +866,17 @@ elif [[ $history_mode == single-root ]]; then
   fi
 fi
 
+sorted_violations="$scratch_dir/sorted-violations.txt"
+if [[ ${PUBLISH_BOUNDARY_PRINT_DIGESTS:-} == 1 || -f $baseline_manifest ]]; then
+  LC_ALL=C sort -u "$violations_file" > "$sorted_violations" || fail_config "cannot sort violations"
+fi
+
 if [[ ${PUBLISH_BOUNDARY_PRINT_DIGESTS:-} == 1 ]]; then
   # Baseline maintenance: `<digest>  [class] path` per current violation.
   while IFS= read -r violation_line; do
     [[ -n $violation_line ]] || continue
     printf '%s  %s\n' "$(violation_digest "$violation_line")" "$violation_line"
-  done < <(LC_ALL=C sort -u "$violations_file")
+  done < "$sorted_violations"
   exit 0
 fi
 
@@ -888,7 +893,7 @@ if [[ -f $baseline_manifest ]]; then
       else
         printf '%s\n' "$violation_line" >> "$new_violations_file"
       fi
-    done < <(LC_ALL=C sort -u "$violations_file")
+    done < "$sorted_violations"
   fi
   burned_down_count=$((baseline_violation_count - known_violation_count))
   new_violation_count=$(wc -l < "$new_violations_file" | tr -d ' ')
