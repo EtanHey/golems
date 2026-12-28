@@ -3089,6 +3089,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
             self.assertEqual(row['branches'], {'main': self.tip, 'topic/ready': self.tip})
             self.assertEqual(row['reflog_only'], 0)
             self.assertEqual(row['authority'], entry['authority'])
+            self.assertEqual(row['authority_checked'], 'quotation-present')
 
     def test_clone_loss_report(self):
         entry = self.released_clone()

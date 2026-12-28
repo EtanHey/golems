@@ -5473,6 +5473,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                   'drive_host': drive_host}
         try:
             targets[index] = str(validate_entry(entry, home))
+            if entry['kind'] == 'released-clone':
+                result['authority_checked'] = 'quotation-present'
         except Refused as error:
             result.update(verdict='REFUSED', why=str(error))
         results.append(result)
@@ -6701,6 +6703,7 @@ def row(mode, entry, result, preview_id):
         ruling.update(route=result.get('route'), ds_store=result.get('ds_store'))
     if result.get('kind') == 'released-clone':
         ruling.update(result.get('clone', {}))
+        ruling['authority_checked'] = result.get('authority_checked', 'unverified')
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'kind': result.get('kind'), 'reason': entry.get('reason'), 'authority': entry.get('authority'),

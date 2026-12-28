@@ -731,8 +731,9 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
 
 One row names one finished clone. Give the absolute path to `Gits/<repo>-worktrees/<name>` under
 the home. In `authority`, quote the owner's written release between double quotation marks.
-The tool checks for a nonempty quotation and keeps it in the receipt. The caller checks who
-wrote it and that it releases this clone.
+The receipt records the quotation and `authority_checked: quotation-present` when the
+manifest row passes validation. This checks only for a nonempty quotation. The caller checks
+who wrote it and that it releases this clone.
 
 - **Two checkouts.** The clone and `Gits/<repo>` must be separate real folders with real
   `.git` directories and the same single GitHub origin. SSH and HTTPS spellings of the same
