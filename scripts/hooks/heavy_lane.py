@@ -1,5 +1,6 @@
 """Interoperate with lane mkdir slots. Never reclaim a foreign directory."""
 from contextlib import contextmanager, suppress
+import ctypes
 from datetime import datetime, timedelta, timezone
 import fcntl
 import hashlib
@@ -152,6 +153,19 @@ def slot_paths(home, host):
     return (primary, home / '.m4-heavy-2.lock') if host == 'm4' else (primary,)
 
 
+def publish_claim(staged, path):
+    """Publish owner and provisional hold together. Plain rename could replace an empty foreign slot."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(staged), os.fsencode(path)
+    if os.uname().sysname == 'Darwin':
+        result = libc.renamex_np(source, target, 4)  # RENAME_EXCL
+    else:  # Two-slot fixtures on Linux. Real non-Mac hosts use only one slot.
+        result = libc.renameat2(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
 def regular_read(directory, name, limit, *, since=None, own=False):
     with heavy_queue.open_fd(name, os.O_RDONLY | os.O_NONBLOCK, dir_fd=directory) as fd:
         info = os.fstat(fd)
@@ -224,9 +238,11 @@ def matching_receipt(home, name, owner):
                     record = json.loads(regular_read(directory, file, 8 * 1024 * 1024, since=earliest))
                     if not isinstance(record, dict) or record.get('suite_id') != file[:-5]:
                         raise ValueError('invalid suite identity')
-                    if record.get('wrapper_pid') == int(owner['pid']) and record.get('slot') == name:
+                    paired = (name == '.m4-heavy-2.lock' and owner.get('whole_mac') == '1'
+                              and record.get('whole_mac') is True and record.get('slot') == '.m4-heavy.lock')
+                    if record.get('wrapper_pid') == int(owner['pid']) and (record.get('slot') == name or paired):
                         if proc.birth_token(receipt_birth(record.get('wrapper_birth'))) == owner['pid_start']:
-                            matches.append(record)
+                            matches.append(dict(record, slot=name))  # Release hints must name the slot being checked.
                 except (OSError, ValueError, TypeError, RecursionError):
                     skipped += 1
                     if len(skipped_names) < 5:
@@ -743,15 +759,17 @@ LINE_WAIT = ('Waited for the heavy line of this machine; heavy-run --line shows 
 
 
 class LaneSlot:
-    def __init__(self, lane, command, notice):
+    def __init__(self, lane, command, notice, *, host=None):
         self.lane, self.command, self.notice = lane, command, notice
         self.path = self.fd = self.identity = self.owner_identity = None
         self.record_written = False
+        self.peer = None
+        self.provisional = False
         self.plan = None
         self.left = None
         self.token = uuid.uuid4().hex
         self.pid_start = None
-        self.host = watchdog.lane_host()
+        self.host = host or watchdog.lane_host()
         self.log = Path.home() / f'.{self.host}-heavy.log'
         self.queued_at = None
         self.wait_expired = False
@@ -788,6 +806,9 @@ class LaneSlot:
             self.queued_at = time.time()
             self.pid_start = queue.pid_start
             if self.plan:
+                if self.plan.whole_mac and len(paths) > 1:
+                    self.peer = LaneSlot(self.lane, self.command, self.notice, host=self.host)
+                    self.peer.plan, self.peer.pid_start = self.plan, self.pid_start
                 deadline = self.plan.joined(queue, deadline, f" lane-slots={self.host}")
             while True:
                 now = time.monotonic()
@@ -808,15 +829,19 @@ class LaneSlot:
                             if blocker is not None:
                                 detail = str(blocker)
                             else:
+                                detail = None
                                 withheld = None
-                                for path in paths:
+                                for path in paths[:1] if self.peer else paths:
                                     check_primary = self.host == 'm4' and path == primary
                                     if check_primary:
                                         withheld = primary_withhold_reason(deadline, home)
                                         if withheld is not None:
                                             continue
-                                    if not self.take(path) and not (self.clear_held(path) and self.take(path)):
+                                    if not self.try_take(path):
                                         continue
+                                    if self.peer and not self.peer.try_take(paths[1]):
+                                        self.release()
+                                        break
                                     if check_primary:
                                         withheld = primary_withhold_reason(deadline, home)
                                         if withheld is not None:
@@ -828,15 +853,20 @@ class LaneSlot:
                                         self.release()
                                         reason, detail = 'load', quiet
                                         break
+                                    if self.peer and time.monotonic() >= deadline:
+                                        self.release()
+                                        detail = 'wait expired while claiming all slots'
+                                        break
                                     queue.leave()
                                     break
-                                if self.path is None and reason == 'slot':
+                                if self.path is None and detail is None:
                                     holders = [f'{path.name}: {holder_status(path)}' for path in paths]
                                     detail = '; '.join([withheld, *holders] if withheld else holders)
                     # A slow inbox must not hold the queue lock that every waiter needs.
                     self.deliver(due, queue.directory)
                     if self.path is not None:
                         self.log_event('took')
+                        if self.peer: self.peer.log_event('took')
                         return self.path.name
                 else:
                     detail = self.pressure_detail
@@ -886,7 +916,7 @@ class LaneSlot:
 
     def deliver(self, due, state):
         for path, owner in due:
-            if path == self.path:
+            if path == self.path or self.peer and path == self.peer.path:
                 continue  # We reclaimed this slot after the sweep.
             try:
                 alarm_dead(path, owner, state, self.notice)
@@ -1011,9 +1041,19 @@ class LaneSlot:
         except (OSError, ValueError, proc.ProcIdentityUnavailable):
             return False  # The WAIT line and the dead-slot alarm say what holds it.
 
+    def try_take(self, path):
+        return self.take(path) or (self.clear_held(path) and self.take(path))
+
     def take(self, path):
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
+            target = path
+            paired = self.plan and self.plan.whole_mac and self.host == 'm4'
+            if paired:
+                try: target.lstat()
+                except FileNotFoundError: pass
+                else: return False
+                path = target.with_name(f'{target.name}.claim-{uuid.uuid4().hex}')
             try:
                 path.mkdir(mode=0o700)
             except FileExistsError:
@@ -1029,21 +1069,38 @@ class LaneSlot:
                           cmd=shlex.join(self.command), pid_start=self.pid_start)
             if self.plan:
                 record['run_seconds'] = self.plan.run
+                if self.plan.whole_mac: record['whole_mac'] = 1
             fd = os.open('owner', os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=self.fd)
             info = os.fstat(fd)
             self.owner_identity = (info.st_dev, info.st_ino)
             with os.fdopen(fd, 'w', encoding='utf-8') as stream:
                 write_owner(stream, record)
             self.record_written = True
+            if paired:
+                # Even an old waiter can clear a half-claim after SIGKILL. Until both
+                # notes are removed, the wrapper is the only process allowed to run.
+                heavy_queue.write_held(self.fd, HELD, dict(processes=[dict(pid=os.getpid(), birth=self.pid_start)]))
+                self.provisional = True
+                try:
+                    publish_claim(path, target)
+                except FileExistsError:
+                    self.release()
+                    return False
+                self.path = target
             return True
         finally:
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
     def keep(self, held, final=True):
         """What the job left running, or None. The job's runner calls this while a cancel can only wait."""
+        if self.peer: self.peer.keep(held, final)
+        if self.provisional and not final:
+            os.unlink(HELD, dir_fd=self.fd)  # A failure here must keep the launch gate shut.
+            self.provisional = False
         self.left = held  # From here on no release frees the slot, stored or not: `owner` keeps it.
         if held is None:
             with suppress(OSError): os.unlink(HELD, dir_fd=self.fd)
+            self.provisional = False
         if held is None or not final: return
         command = heavy_queue.release_command('heavy-run', self.path.name)
         try: heavy_queue.write_held(self.fd, HELD, held)
@@ -1056,6 +1113,7 @@ class LaneSlot:
 
     def release(self):
         """Free the slot, unless the job left something running."""
+        if self.peer: self.peer.release()
         if self.path is None: return
         mask = signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
         try:
@@ -1073,9 +1131,18 @@ class LaneSlot:
                                             or record.get('pid_start') != self.pid_start):
                     self.notice('WARNING foreign lane owner; refusing release'); return
                 if self.left is not None: return
+                if self.provisional:
+                    # Roll back before dismantling the note. A kill must never expose
+                    # an ownerless slot or a dead pre-launch owner with no proof.
+                    if set(os.listdir(self.fd)) != {'owner', HELD}:
+                        self.notice('WARNING provisional lane contents changed; refusing release'); return
+                    retired = self.path.with_name(f'{self.path.name}.released-{uuid.uuid4().hex}')
+                    self.path.rename(retired)
+                    self.path = retired
+                    os.unlink(HELD, dir_fd=self.fd)
                 os.unlink('owner', dir_fd=self.fd)
             self.path.rmdir()  # Never recursive: unknown files keep the directory in place.
-            self.log_event('released')
+            if not self.provisional: self.log_event('released')
         except (OSError, ValueError) as error:
             self.notice(f'WARNING lane release refused: {error}')
         finally:
@@ -1086,6 +1153,7 @@ class LaneSlot:
             self.fd = None; self.path = None
             self.identity = self.owner_identity = None
             self.record_written = False
+            self.provisional = False
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
 
 

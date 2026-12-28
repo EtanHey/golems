@@ -258,6 +258,15 @@ def blocking_hold(directory, name):
     return held is not None and bool(still_running(held, ""))
 
 
+def whole_ticket(directory, name):
+    """Advisory only. Even a waiter that cannot read this marker obeys FIFO."""
+    try:
+        return stat.S_ISREG(os.stat(Path(name).with_suffix(".whole"), dir_fd=directory,
+                                    follow_symlinks=False).st_mode)
+    except OSError:
+        return False
+
+
 def ticket_budget(directory, name):
     # Keep ticket directories empty: older waiters reap them with rmdir.
     try:
@@ -272,13 +281,15 @@ def ticket_budget(directory, name):
 
 
 class WaitPlan:
-    def __init__(self, run, floor, explicit, notice):
+    def __init__(self, run, floor, explicit, notice, *, whole_mac=False):
         self.run, self.floor, self.explicit, self.notice = run, floor, explicit, notice
+        self.whole_mac = whole_mac
 
     def snapshot(self, queue):
         # Each holder already has a slot. Assign subsequent jobs in FIFO order
         # to the first slot that would finish, up to our own turn.
-        slots = [value for value in self.holders() if value is not None]
+        holders = self.holders()
+        slots = [value for value in holders if value is not None]
         count = sum(value > 0 for value in slots)
         for name, _, pid, start in queue.tickets():
             if name == queue.ticket:
@@ -287,8 +298,16 @@ class WaitPlan:
                 count += 1
                 if not slots:
                     continue
-                first = slots.index(min(slots))
-                slots[first] = min(sys.float_info.max, slots[first] + ticket_budget(queue.directory, name))
+                run = ticket_budget(queue.directory, name)
+                if whole_ticket(queue.directory, name):
+                    # A hold on even one slot makes this barrier's finish unknown.
+                    slots = ([min(sys.float_info.max, max(slots) + run)] * len(slots)
+                             if len(slots) == len(holders) else [])
+                else:
+                    first = slots.index(min(slots))
+                    slots[first] = min(sys.float_info.max, slots[first] + run)
+        if self.whole_mac:
+            return count, max(slots, default=None) if len(slots) == len(holders) else None
         return count, min(slots, default=None)
 
     def joined(self, queue, deadline, label=""):
@@ -368,7 +387,7 @@ class Queue:
             raise ValueError(f"FIFO tickets unavailable; refusing START: {error}") from error
         for name in sorted(names):
             # Older wrappers can reap a ticket without knowing about its budget.
-            if sweep and name.endswith((".budget", ".lane")):
+            if sweep and name.endswith((".budget", ".lane", ".whole")):
                 ticket = name.rsplit(".", 1)[0] + ".ticket"
                 if TICKET.fullmatch(ticket) and ticket not in names:
                     with suppress(OSError):
@@ -388,6 +407,10 @@ class Queue:
                     self.ticket = f"{last + 1:020d}-{self.pid}-{self.pid_start}-{uuid.uuid4().hex}.ticket"
                     os.mkdir(self.ticket, 0o700, dir_fd=self.directory)
                     if plan is not None:
+                        if plan.whole_mac:
+                            with open_fd(Path(self.ticket).with_suffix(".whole"), os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                                         dir_fd=self.directory):
+                                pass
                         with suppress(OSError):
                             with open_fd(Path(self.ticket).with_suffix(".budget"), os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                                          dir_fd=self.directory) as fd:
@@ -421,7 +444,7 @@ class Queue:
             pass  # A cancelled waiter may already have removed its own ticket.
         except OSError as error:
             raise ValueError(f"FIFO ticket removal failed: {error}") from error
-        for suffix in (".budget", ".lane"):
+        for suffix in (".budget", ".lane", ".whole"):
             with suppress(OSError):
                 os.unlink(Path(name).with_suffix(suffix), dir_fd=self.directory)
 
