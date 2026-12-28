@@ -3195,6 +3195,37 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('worktree', 'add', '--detach', str(self.base / 'linked'))
         self.assert_refused(entry, 'linked worktree')
 
+    def test_clone_walk_scope(self):
+        entry = self.released_clone()
+        for path in ('node_modules/pkg', '.build-cache', '.git/logs'):
+            self.put_tree(self.peer / path, {'objects/info/alternates': str(self.repo / '.git/objects')})
+        with mock.patch.object(self.module, 'check_clone_borrowers', create=True,
+                               wraps=getattr(self.module, 'check_clone_borrowers', None)) as walk:
+            result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(walk.call_count, 2)
+
+    def test_clone_walk_errors(self):
+        entry = self.released_clone()
+        scan = os.scandir
+        problem = FileNotFoundError(2, 'gone')
+
+        def changed(path):
+            if not isinstance(path, int) and Path(path) == self.peer:
+                raise problem
+            return scan(path)
+
+        with mock.patch.object(self.module.os, 'scandir', changed):
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            problem = PermissionError(13, 'fixture read failure')
+            self.assert_refused(entry, 'fixture read failure')
+
+    def test_clone_quoted_alternate(self):
+        entry = self.released_clone()
+        self.put_tree(self.peer / '.git/modules/nested', {'objects/info/alternates': '"unresolved"'})
+        self.assert_refused(entry, 'cannot verify quoted alternate')
+
     def test_clone_operation(self):
         entry = self.released_clone()
         (self.repo / '.git/MERGE_HEAD').write_text(self.tip + '\n')

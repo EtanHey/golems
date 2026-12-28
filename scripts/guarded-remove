@@ -5001,30 +5001,47 @@ def check_clone_peer(bound, origin):
 def check_clone_borrowers(bound, home):
     """Look for object directories, including bare stores and submodules. Relative alternates start at objects/."""
     def fail(error):
-        raise error
+        if not isinstance(error, FileNotFoundError):
+            raise error
 
     def check_store(path, source):
         if inside_by_identity(os.path.join(path, 'info'), bound.info):
             raise Refused(f'another repository borrows this clone’s objects ({source})')
 
     for root in (home / 'Gits', home / '.t3/worktrees'):
-        if present(root) is None:
-            continue
         for folder, dirs, _ in os.walk(root, onerror=fail):
             path = Path(folder)
             if path == bound.target:
                 dirs.clear()
                 continue
-            if 'objects' not in dirs:
+            # Check objects/info at the parent. Never list the object fan-out in Git metadata.
+            has_objects = 'objects' in dirs
+            if fold(path.name) == '.git':
+                dirs[:] = [d for d in dirs if fold(d) in ('modules', 'worktrees')]
+            else:
+                dirs[:] = [d for d in dirs if fold(d) != 'node_modules' and not fold(d).startswith('.build')]
+            if not has_objects:
                 continue
             store = path / 'objects'
-            check_store(store, store)
             alternate = store / 'info/alternates'
             try:
+                check_store(store, store)
+            except Refused:
+                try:
+                    os.lstat(store)
+                except FileNotFoundError:
+                    continue
+                raise
+            try:
                 os.lstat(alternate)
+                try:
+                    data = read_bound_file(alternate, stable=True)
+                except Refused:
+                    os.lstat(alternate)  # did its folder disappear during the no-follow open?
+                    raise
             except FileNotFoundError:
                 continue
-            for raw in read_bound_file(alternate, stable=True).split(b'\n'):
+            for raw in data.split(b'\n'):
                 if raw and not raw.startswith(b'#'):
                     if raw.startswith(b'"'):
                         raise Refused(f'cannot verify quoted alternate ({alternate})')
@@ -5198,7 +5215,7 @@ def clone_files(bound, keys, *, removing):
 
 
 @contextmanager
-def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None):
+def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None, check_borrowers=True):
     target = validate_entry(entry, home)
     with check_path(target, home, released=True) as bound:
         if plan is None:
@@ -5211,7 +5228,8 @@ def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None):
         standalone_checkout(target)
         check_clone_peer(bound, origin)
         ids = clone_files(bound, keys, removing=plan is not None)
-        check_clone_borrowers(bound, home)
+        if check_borrowers:
+            check_clone_borrowers(bound, home)
         confirm_root(bound)
     unused(target)
     with check_path(target, home, released=True) as bound:
@@ -5444,7 +5462,7 @@ def require_bound_as_checked(bound, idents, index):
         raise Refused('path changed after the manifest conflict check')
 
 
-def evaluate(entries, home, releases, drive_host=None, *, progress=False):
+def evaluate(entries, home, releases, drive_host=None, *, progress=False, applying=False):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets, drive = [], {}, DriveLookups(drive_host)
     archive_cache, files = {}, []
@@ -5472,7 +5490,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False):
         try:
             if entry['kind'] == 'released-clone':
                 receipt = result['clone'] = {}
-                with proven_clone(entry, home, receipt, idents=idents, index=index) as (bound, size, digest, _):
+                with proven_clone(entry, home, receipt, idents=idents, index=index,
+                                  check_borrowers=not applying) as (bound, size, digest, _):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
                 continue
@@ -6788,7 +6807,7 @@ def load_preview(state, preview_id, raw, count, drive_host=None):
 
 def apply(raw, entries, home, state, preview_id, drive_host=None):
     planned = load_preview(state, preview_id, raw, len(entries), drive_host)
-    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host)
+    results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, applying=True)
     drift = [r['path'] for r, p in zip(results, planned)
              if p.get('verdict') == 'ELIGIBLE' and (r['verdict'] != 'ELIGIBLE' or r.get('tree_sha256') != p.get('tree_sha256')
                                                     or r.get('root') != p.get('root')

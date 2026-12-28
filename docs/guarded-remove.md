@@ -743,8 +743,11 @@ wrote it and that it releases this clone.
 - **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
   `objects` directories, including bare repositories. It checks the directory itself and
   each path in `objects/info/alternates` by folder identity, resolving relative names from
-  the borrowing object directory. A read error or an alternate it cannot resolve refuses.
-  This cannot see every repository on the Mac. It does not descend through symlinked folders,
+  the borrowing object directory. The walk skips folders that disappear. Other read errors
+  and unresolved alternates refuse. Each row walks both roots once in preview and once just
+  before removal. Time grows with the number of folders, even for a small clone. It skips
+  `node_modules`, `.build*` and everything in `.git` except the object store check and
+  `modules` and `worktrees`. It does not descend through symlinked folders,
   search other roots or inspect object paths supplied to other processes in their environment.
 - **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
   for the checked origin, public or private. Sign in to `gh` with access to that repository.
@@ -770,7 +773,8 @@ wrote it and that it releases this clone.
   the common deny lists. Recordings, archives, certificates and session files also refuse by
   name. An open file or a process running from the clone refuses it.
 
-Preview, apply's first pass and the last check before removal each repeat the proof.
+Except for the borrower walk, preview, apply's first pass and the last check before removal
+each repeat the proof.
 The receipt records `origin`, `head`, `branches` (each local branch name and commit),
 `reflog_only` and allocated `bytes`. As for other rows, snapshots can reduce the space recovered.
 
