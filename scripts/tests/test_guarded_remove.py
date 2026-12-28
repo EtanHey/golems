@@ -1755,6 +1755,22 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertTrue(all(p.exists() for p in (self.live, self.saved, self.ruling, sibling)))
         self.assertEqual([r['verdict'] for r in self.receipts()], ['ELIGIBLE', 'STARTED', 'REMOVED'])
 
+    def test_receipt_cut_tail(self):
+        log = self.receipts_path()
+        log.parent.mkdir(parents=True)
+        tail = b'{"why":"cut \xe2'
+        log.write_bytes(tail)
+        entry = self.entry(self.build_output())
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = log.read_bytes().splitlines()
+        self.assertEqual(len(lines), 2)
+        before, after = lines
+        self.assertEqual(before, tail)
+        self.assertEqual(json.loads(after)['preview'], self.preview_id(result))
+        self.assertEqual(self.run_tool([entry]).returncode, 0)
+        self.assertEqual(len(log.read_bytes().splitlines()), 3)
+
     def test_store_copy_closed_list(self):
         self.assert_refused(self.store_copy('brainlayer-mask5'), 'not on scripts/lib/store-work-copies.txt')
 
@@ -2163,7 +2179,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.interrupt_store_copy(entry)
         start = self.receipts()[-1]
         self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
-        with self.receipts_path().open('a') as handle:
+        with self.receipts_path().open('a+') as handle:
             self.module.Receipts.write(handle, dict(start, verdict='REMOVED'))
         self.assert_refused(entry, 'no regular *.db file to compare')
 

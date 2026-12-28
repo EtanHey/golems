@@ -6900,12 +6900,11 @@ class Receipts:
         outside_every_repo(self.root)
         os.chmod(self.root, 0o700)
 
-    def open(self, *, read=False):
+    def open(self):
         self.prepare()
-        access = os.O_RDWR if read else os.O_WRONLY
-        fd = os.open(self.root / 'receipts.jsonl', access | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        fd = os.open(self.root / 'receipts.jsonl', os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         os.fchmod(fd, 0o600)
-        handle = os.fdopen(fd, 'a+' if read else 'a')
+        handle = os.fdopen(fd, 'a+')
         fcntl.flock(handle, fcntl.LOCK_EX)
         return handle
 
@@ -6943,12 +6942,16 @@ class Receipts:
                  and isinstance(e.get('path'), str)}
         if not paths or not (self.root / 'receipts.jsonl').exists():
             return {}
-        with self.open(read=True) as log:
+        with self.open() as log:
             return self.unfinished_removals(log, paths, 'store-work-copy')
 
     @staticmethod
     def write(handle, row):
-        handle.write(json.dumps(row, sort_keys=True, ensure_ascii=False) + '\n')
+        # Under the append lock, leave a torn row intact and start on a fresh line.
+        fd = handle.fileno()
+        size = os.fstat(fd).st_size
+        prefix = '\n' if size and os.pread(fd, 1, size - 1) != b'\n' else ''
+        handle.write(prefix + json.dumps(row, sort_keys=True, ensure_ascii=False) + '\n')
         handle.flush()
         os.fsync(handle.fileno())
 
@@ -7043,7 +7046,7 @@ def preview(raw, entries, home, state, drive_host=None):
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     clones = {r['path'] for r in results if r['kind'] == 'released-clone' and isinstance(r['path'], str)}
-    with receipts.open(read=bool(clones)) as log:
+    with receipts.open() as log:
         if clones:
             pending = receipts.unfinished_removals(log, clones, 'released-clone')
             for result in results:
@@ -7113,7 +7116,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                                     or r.get('ruling_sha256') != p.get('ruling_sha256'))]
     status = 0
     retries = {r['path']: r for r in results if r.get('retry_of') and r['verdict'] == 'ELIGIBLE'}
-    with receipts.open(read=bool(retries)) as log:
+    with receipts.open() as log:
         if retries:
             # Recheck under the same lock as STARTED, before this run can create any new start.
             pending = receipts.unfinished_removals(log, retries, 'store-work-copy')
