@@ -1364,14 +1364,6 @@ if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" && "$scoped_sweep" -
   fi
   budgeted=1
   gc_deadline="$WORKTREE_GC_DEADLINE"
-  if [[ -f "$cursor_file" ]]; then
-    { IFS= read -r cursor_version; IFS= read -r cursor_repo; IFS= read -r cursor_path; } < "$cursor_file" || true
-    if [[ "${cursor_version:-}" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
-      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
-      cursor_repo=""
-      cursor_path=""
-    fi
-  fi
 fi
 
 write_cursor() {
@@ -1379,8 +1371,12 @@ write_cursor() {
   dir="$(dirname "$cursor_file")"
   mkdir -p "$dir" && chmod 700 "$dir" || return 1
   stage="$cursor_file.$$"
-  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") &&
-    mv -f "$stage" "$cursor_file"
+  # Checkpoint the owner rows and position in the same atomic replacement.
+  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") || return 1
+  if [[ "$publish_report" == 1 ]]; then
+    { printf 'owner-rows-v1\n' && cat "$REPORT_JOURNAL"; } >> "$stage" || return 1
+  fi
+  mv -f "$stage" "$cursor_file"
 }
 default_log_dir="$SCRIPT_DIR/../docs.local"
 if [[ "$close_mode" -eq 1 && -n "$explicit_repo" ]]; then default_log_dir="$explicit_repo/docs.local"; fi
@@ -1401,6 +1397,27 @@ fi
 publish_report=0
 if [[ -z "$explicit_repo" && -z "$only_worktree" && "$prune_plan" -eq 0 && "$scoped_sweep" -eq 0 ]]; then
   publish_report=1
+fi
+if [[ "$budgeted" == 1 && -f "$cursor_file" ]]; then
+  {
+    IFS= read -r cursor_version || true
+    IFS= read -r cursor_repo || true
+    IFS= read -r cursor_path || true
+    if [[ "$cursor_version" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
+      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
+      cursor_repo=""
+      cursor_path=""
+    elif [[ "$publish_report" == 1 ]]; then
+      if IFS= read -r marker && [[ "$marker" == owner-rows-v1 ]]; then
+        cat >> "$REPORT_JOURNAL"
+      else
+        # A legacy or scoped cursor cannot attest to the skipped prefix.
+        publish_report=0
+        python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+          "$(basename "$cursor_repo")" "$cursor_repo" - ERROR "earlier owner rows unavailable" resume
+      fi
+    fi
+  } < "$cursor_file"
 fi
 finish_run() {
   local rc=$?
@@ -1492,12 +1509,6 @@ fi
 t3_roots="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" roots)"
 found_unpushed=0
 repo_error=0
-for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
-  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
-  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
-    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
-  repo_error=2
-done
 budget_total=0
 if [[ "$budgeted" -eq 1 ]]; then
   cursor_live=0
@@ -1509,6 +1520,10 @@ if [[ "$budgeted" -eq 1 ]]; then
   # A cursor past every remaining repository (one was deleted) starts a new cycle now.
   if [[ -n "$cursor_repo" && "$cursor_live" -eq 0 ]]; then
     printf 'Resume cursor %s is past every repository; starting a new cycle\n' "$cursor_repo" | tee -a "$LOG_FILE"
+    if [[ -z "$explicit_repo" && "$prune_plan" == 0 ]]; then
+      : > "$REPORT_JOURNAL"
+      publish_report=1
+    fi
     cursor_repo=""
     cursor_path=""
   fi
@@ -1516,6 +1531,12 @@ if [[ "$budgeted" -eq 1 ]]; then
     printf 'Resuming budgeted cycle at %s %s\n' "$cursor_repo" "${cursor_path:-(start)}" | tee -a "$LOG_FILE"
   fi
 fi
+for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
+  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
+  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
+  repo_error=2
+done
 for repo in "${repos[@]}"; do
   repo_name="$(basename "$repo")"
   if [[ "$budgeted" -eq 1 ]]; then
