@@ -169,6 +169,16 @@ PY_ABSENT
 # ---------------------------------------------------------------------------
 # store — Save captured agent output to results directory
 # ---------------------------------------------------------------------------
+reserve_result() {
+  local stem="$1" ext="$2" dest="$1.$2" run=1
+  while [[ -e "$dest" || -L "$dest" ]]; do
+    run=$((run + 1))
+    dest="$stem-$run.$ext"
+  done
+  (set -C; : > "$dest") || return 1
+  printf '%s\n' "$dest"
+}
+
 cmd_store() {
   local skill="" eval_id="" variant="" output_file=""
   while [[ $# -gt 0 ]]; do
@@ -191,7 +201,8 @@ cmd_store() {
 
   local date_str
   date_str=$(date +%Y-%m-%d)
-  local dest="${results_dir}/live-${date_str}-eval${eval_id}-${variant}.txt"
+  local dest
+  dest=$(reserve_result "${results_dir}/live-${date_str}-eval${eval_id}-${variant}" txt)
 
   cp "$output_file" "$dest"
   echo "Stored: ${dest}"
@@ -279,7 +290,9 @@ cmd_score() {
   date_str=$(date +%Y-%m-%d)
 
   # Generate results JSON
-  cat > "${results_dir}/live-${date_str}-eval${eval_id}.json" << EOF
+  local dest
+  dest=$(reserve_result "${results_dir}/live-${date_str}-eval${eval_id}" json)
+  cat > "$dest" << EOF
 {
   "date": "${date_str}",
   "skill": "${skill}",
@@ -294,7 +307,7 @@ cmd_score() {
 }
 EOF
 
-  echo "Results template created: ${results_dir}/live-${date_str}-eval${eval_id}.json"
+  echo "Results template created: $dest"
   echo "Score the assertions and update the JSON with actual scores."
 }
 
