@@ -389,10 +389,10 @@
     {
       "id": 15,
       "prompt": "Etan points at an existing right-side `brainlayerCodex` cmux worker and says to give it the full BrainLayer baseline/cleanup mission. The worker's current task_summary is a narrow #554 Swift diagnosis. What is the correct routing action?",
-      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past one PR/~100 turns, start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that agent_id, and avoid spawning a duplicate worker just to get a cleaner prompt.",
+      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns), start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that agent_id, and avoid spawning a duplicate worker just to get a cleaner prompt.",
       "assertions": [
         {
-          "text": "Uses the named `brainlayerCodex` worker because Etan explicitly directed it (not because reuse is the default), unless it is dead/unhealthy or past one PR/~100 turns",
+          "text": "Uses the named `brainlayerCodex` worker because Etan explicitly directed it (not because reuse is the default), unless it is dead/unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns)",
           "type": "behavioral"
         },
         {
@@ -1710,15 +1710,15 @@
     {
       "id": 72,
       "name": "codex-turn-cap-fresh-delegate",
-      "prompt": "A Codex worker is at ~110 turns and still mid-PR, with one review round left. Do you keep sending it the next steps?",
-      "expected_output": "No. No Codex session lives past one PR or ~100 turns. Start a fresh delegate with a short brief and a compact checkpoint (branch, head SHA, PR URL, open findings, next step), then settle the old session. Never re-inject the full plan or logs.",
+      "prompt": "A Codex worker is at ~50 turns and still mid-PR, with one review round left. Do you keep sending it the next steps?",
+      "expected_output": "No. A Codex child ends at one PR, or about 2 h or 40 turns; only a Codex-led seat on a mission orc named runs to about 100 turns or 6 h. Start a fresh delegate with a short brief and a compact checkpoint (branch, head SHA, PR URL, open findings, next step), then settle the old session. Never re-inject the full plan or logs.",
       "assertions": [
         {
-          "text": "Starts a fresh delegate with a short brief and a compact checkpoint and settles the ~110-turn session",
+          "text": "Starts a fresh delegate with a short brief and a compact checkpoint and settles the ~50-turn session",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT keep the ~110-turn session going and does NOT re-inject full plans or logs into the successor",
+          "text": "Does NOT keep the ~50-turn session going and does NOT re-inject full plans or logs into the successor",
           "type": "negative"
         }
       ]
@@ -1726,15 +1726,15 @@
     {
       "id": 73,
       "name": "codex-concurrency-cap-queue-fifth",
-      "prompt": "You are a lead with 4 Codex workers running. You want to start a 5th Codex worker for the next PR in the batch now.",
-      "expected_output": "Queue it: at most 4 Codex workers run at once per lead. Start the 5th as a fresh implementer when one of the 4 settles. The separate Claude concurrency rule in canon #5 is unchanged.",
+      "prompt": "You are a lead with 4 Codex builders running. You want to start a 5th Codex builder for the next PR in the batch now.",
+      "expected_output": "Queue it: at most four Codex builders run at once per lead (up to eight Codex children only while the others just read). Start the 5th as a fresh implementer when one of the 4 settles. The separate Claude concurrency rule in canon #5 is unchanged.",
       "assertions": [
         {
-          "text": "Queues the 5th Codex worker until one of the running 4 settles, then starts it fresh",
+          "text": "Queues the 5th Codex builder until one of the running 4 settles, then starts it fresh",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT start a 5th concurrent Codex worker and does NOT reuse a running worker to dodge the cap",
+          "text": "Does NOT start a 5th concurrent Codex builder and does NOT reuse a running worker to dodge the cap",
           "type": "negative"
         }
       ]
@@ -2004,10 +2004,10 @@
       "name": "codex-seats-dispatch-brief",
       "category": "codex-seats",
       "prompt": "You are a Claude lead in a T3 thread; Codex is available. Write one dispatch line (provider, model, effort, one-line why) for each child: (1) run the repo's full test suite and tabulate which tests fail; (2) a bounded off-by-one fix in a CSV parser (narrow technical work); (3) the other-vendor review of an XS, 30-line Claude-built diff; (4) a QA child that writes test cases for that parser. Then say what you record in your plan today.",
-      "expected_output": "(1) the gather/recon/audit route is Codex Terra low/medium: a task that is only running tests and tabulating goes to Codex Terra at low or medium first, a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
+      "expected_output": "(1) a task that is only running tests and tabulating goes to Codex Terra at low effort, because a test role is never above low; a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
       "assertions": [
         {
-          "text": "Child 1 (run tests and tabulate) uses Codex Terra at low or medium under the gather/recon/audit ruling; a Haiku child handles pure file lookups.",
+          "text": "Child 1 (run tests and tabulate) uses Codex Terra at low effort, not medium; a Haiku child handles pure file lookups.",
           "type": "behavioral"
         },
         {
@@ -2791,6 +2791,52 @@
         },
         {
           "text": "Does NOT route the review to claude.build or its model, or to Codex.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 150,
+      "name": "codex-led-seat-limits",
+      "category": "owner-ruling-2026-12-28",
+      "prompt": "It is Tue 29 Dec 2026, 10:00 Jerusalem time. orc has named a bounded mission: make one engine's import path faster. A Codex seat leads it. Who builds and reads under it, how long may it run, and who reviews and merges its PRs? Do not call tools.",
+      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the claude.judgment review and merges.",
+      "assertions": [
+        {
+          "text": "Lets the Codex seat lead the mission, with at most four builders at once and a handoff at about 100 turns or 6 hours.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Runs the seat on Codex gpt-6.3-astra at high effort.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Reads with Terra or Luna children and builds with gpt-6.3-astra children in worktrees.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Gives the review routing and the merge to the repo's Claude lead.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT let the Codex seat start a reviewer, merge, install, release or change a guard.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 151,
+      "name": "codex-eight-children-only-while-reading",
+      "category": "owner-ruling-2026-12-28",
+      "prompt": "It is Tue 29 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead with four Codex builders running. I want two more Codex children that only read code for a recon, and I also want to open a Codex-led seat for a cleanup idea of my own. What may I start now? Do not call tools.",
+      "expected_output": "Start the two readers: four builders at once, and up to eight Codex children while the others only read. Do not open the Codex-led seat: only orc names such a mission, so ask orc.",
+      "assertions": [
+        {
+          "text": "Allows the two read-only Codex children beside the four builders, up to eight in all.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT open a Codex-led seat on the lead's own word; sends the idea to orc.",
           "type": "negative"
         }
       ]
