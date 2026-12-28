@@ -9,7 +9,8 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 
-main = runpy.run_path(str(Path(__file__).resolve().parents[1] / "drive-paths.py"))["main"]
+SCRIPT = Path(__file__).resolve().parents[2] / "skills/golem-powers/_shared/research/drive-paths.py"
+main = runpy.run_path(str(SCRIPT))["main"]
 
 
 class DrivePageTests(unittest.TestCase):

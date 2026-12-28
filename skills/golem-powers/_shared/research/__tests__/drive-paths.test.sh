@@ -267,7 +267,6 @@ PYTEST
   rm -rf "$tmp_dir"
 }
 
-python3 -B "$ROOT_DIR/__tests__/test_drive_pages.py"
 run_legacy_guard_case
 run_missing_active_case
 run_existing_folder_case
