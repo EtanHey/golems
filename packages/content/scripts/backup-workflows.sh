@@ -17,8 +17,8 @@ mkdir -p "$WORKFLOWS_DIR"
 echo "Backing up workflows from $N8N_URL..."
 
 # Get all workflows
-WORKFLOWS=$(curl -s "$N8N_URL/api/v1/workflows" \
-  -H "Content-Type: application/json" 2>/dev/null)
+WORKFLOWS=$(curl -fsS "$N8N_URL/api/v1/workflows" \
+  -H "Content-Type: application/json")
 
 if [ -z "$WORKFLOWS" ]; then
   echo "Error: Could not connect to n8n at $N8N_URL"
@@ -30,7 +30,9 @@ echo "$WORKFLOWS" | python3 -c "
 import json, sys, re
 
 data = json.load(sys.stdin)
-workflows = data.get('data', [])
+workflows = data.get('data')
+if not isinstance(workflows, list):
+    sys.exit('Expected a workflow list')
 
 for wf in workflows:
     wf_id = wf.get('id', 'unknown')

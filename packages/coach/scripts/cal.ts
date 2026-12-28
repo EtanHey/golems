@@ -15,12 +15,13 @@
 
 import "@golems/shared/lib/load-env";
 import {
+  getDayEvents,
   getEvents,
   createEvent,
   deleteEvent,
   type NewEvent,
 } from "../src/calendar-client";
-import { getTimeContext, formatTimeContext } from "../src/schedule-engine";
+import { getTimeContext, formatTimeContext, getIsraelDateStr, getIsraelTimeStr } from "../src/schedule-engine";
 import { loadProtocol } from "../src/protocol";
 
 const TIMEZONE = "Asia/Jerusalem";
@@ -176,16 +177,20 @@ switch (cmd) {
 
   case "clear-after": {
     const afterTime = args[0];
-    if (!afterTime) {
+    if (!/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(afterTime ?? "")) {
       console.error("Usage: bun scripts/cal.ts clear-after 16:00");
       process.exit(1);
     }
-    const date = todayDate();
-    const cutoff = new Date(`${date}T${afterTime}:00+02:00`);
-    const events = await getDateEvents(date);
+    const today = new Date();
+    const date = getIsraelDateStr(today);
+    const events = await getDayEvents(today);
     let deleted = 0;
     for (const e of events) {
-      if (e.start >= cutoff) {
+      if (
+        !e.allDay &&
+        getIsraelDateStr(e.start) === date &&
+        getIsraelTimeStr(e.start) >= afterTime
+      ) {
         await deleteEvent(e.id);
         console.log(`Deleted: ${formatTime(e.start)} | ${e.summary}`);
         deleted++;
