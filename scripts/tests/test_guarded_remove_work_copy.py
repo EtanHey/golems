@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+from node_home import node_path
 import os
 from pathlib import Path
 import shutil
@@ -53,7 +54,7 @@ class WorkCopyTests(unittest.TestCase):
         for name in ('rm', 'trash', 'mv', 'rmdir'):
             self.stub(name, f'echo {name} >> "{self.marker}"; exit 99')
         self.module = load_module()
-        scrubbed = mock.patch.dict(os.environ, {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8',
+        scrubbed = mock.patch.dict(os.environ, {'PATH': node_path(), 'LANG': 'C.UTF-8',
                                                 'HOME': str(self.base), 'TMPDIR': str(self.base)}, clear=True)
         scrubbed.start()
         self.addCleanup(scrubbed.stop)

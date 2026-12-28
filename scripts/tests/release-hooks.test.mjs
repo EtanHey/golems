@@ -1,3 +1,4 @@
+import { realNode } from './lib/node-home.mjs';
 import { afterAll, afterEach, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -42,7 +43,7 @@ function fixture() {
   command('tar', ['-xzf', release.tarball, '-C', source]);
   // The installer gets only node/python/sh on PATH; neither git nor scutil is available.
   const bin = path.join(root, 'bin'); mkdirSync(bin);
-  for (const name of ['node', 'python3', 'sh']) symlinkSync(command('sh', ['-c', `command -v ${name}`]), path.join(bin, name));
+  for (const name of ['node', 'python3', 'sh']) symlinkSync(name === 'node' ? realNode : command('sh', ['-c', `command -v ${name}`]), path.join(bin, name));
   const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: bin, TMP_BLOCK_LEDGER: path.join(root, 'ledger.jsonl') };
   return { root, source, home, env, release };
 }
