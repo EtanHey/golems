@@ -333,19 +333,45 @@ test('a missing base number leaves the table free to judge the repair and ordina
   }
 });
 
-test('Mac post chooses the final job only with both successful measurements', () => {
+function macRetry(runs, jobs) {
   const script = readFileSync('scripts/ratchet/local-run.sh', 'utf8').split('# A comment does not re-trigger')[1].split('\n').slice(1).join('\n').split('\nfi\n')[0];
+  return run(`gh() {
+    case "$1 $2" in
+      'run list') echo 88 ;;
+      'api repos/org/repo/actions/workflows/ratchet.yml/runs?event=pull_request&head_sha=h'*) echo "$RUNS" ;;
+      'run view') if [ -n "$JOBS" ]; then echo "$JOBS"; else
+        printf '{"jobs":[{"name":"ratchet-head","conclusion":"success"},{"name":"ratchet-base","conclusion":"success"},{"name":"ratchet","databaseId":%s}]}' "$3"
+        fi ;;
+      'run rerun') echo "$*" ;;
+      *) return 1 ;;
+    esac
+  }
+  ${script}`, { PR: '31', HEAD: 'h', REPO_SLUG: 'org/repo', RUNS: JSON.stringify({ workflow_runs: runs }),
+    JOBS: jobs ? JSON.stringify({ jobs }) : '' });
+}
+const measurement = (id, ...numbers) => ({ id, event: 'pull_request', head_sha: 'h', pull_requests: numbers.map(number => ({ number })) });
+
+test('Mac post retries only the measured PR sharing a head', () => {
+  const out = macRetry([measurement(88, 30), { ...measurement(89, 31), head_sha: 'previous' },
+    { ...measurement(90, 31), event: 'push' }, measurement(91, 31), measurement(92, 31)]);
+  assert.equal(out.status, 0, out.stderr);
+  assert.equal(out.stdout.trim(), 'run rerun --job 91 --repo org/repo');
+});
+
+test('Mac post skips a shared head without an unambiguous PR', () => {
+  for (const row of [measurement(88, 30, 31), measurement(88), measurement(88, 30)]) {
+    const out = macRetry([row]);
+    assert.equal(out.status, 0, out.stderr);
+    assert.doesNotMatch(out.stdout, /run rerun/);
+    assert.match(out.stderr, /PR #31.*skipping/i);
+  }
+});
+
+test('Mac post chooses the final job only with both successful measurements', () => {
   const jobs = ['ratchet-head', 'ratchet-base', 'ratchet'].map((name, i) => ({ name, databaseId: 90 + i, conclusion: 'success' }));
   for (const [list, partial] of [[jobs, true], [jobs.slice(1), false], [jobs.slice(0, 2), false],
     [jobs.map((j, i) => i === 1 ? { ...j, conclusion: 'failure' } : j), false]]) {
-    const out = run(`gh() {
-      case "$2" in
-        list) [[ " $* " == *" --event pull_request "* ]] && echo 88 ;;
-        view) echo "$JOBS" ;;
-        rerun) echo "$*" ;;
-      esac
-    }
-    ${script}`, { JOBS: JSON.stringify({ jobs: list }), REPO_SLUG: 'org/repo', HEAD: 'h' });
+    const out = macRetry([measurement(88, 31)], list);
     assert.equal(out.status, 0, out.stderr);
     assert.match(out.stdout, /run rerun/);
     assert.equal(out.stdout.includes('--job 92'), partial);

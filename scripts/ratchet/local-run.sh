@@ -249,8 +249,12 @@ status=0
 [ -z "$BATCH_TIP" ] || echo "<!-- ratchet-table-end: golems-ratchet-mac -->"
 if [ "$POST" = 1 ] && [ -z "$PUSH_HEAD" ]; then
   # A comment does not re-trigger pull_request; re-run this head's ratchet check so it reads it.
-  run_id="$(gh run list --repo "$REPO_SLUG" --workflow ratchet.yml --event pull_request --commit "$HEAD" --json databaseId -q '.[0].databaseId' || true)"
-  if [ -n "$run_id" ]; then
+  # Several PRs can share a head. Only a run associated with this PR alone can read its table.
+  if run_id="$(gh api "repos/$REPO_SLUG/actions/workflows/ratchet.yml/runs?event=pull_request&head_sha=$HEAD&per_page=100" |
+      jq -r --arg head "$HEAD" --arg pr "$PR" '
+        first(.workflow_runs[] | select(.event == "pull_request" and .head_sha == $head)
+          | select([.pull_requests[]?.number] == [($pr | tonumber)]) | .id | numbers)')" &&
+      [[ "$run_id" =~ ^[0-9]+$ ]]; then
     job_id="$(gh run view "$run_id" --repo "$REPO_SLUG" --json jobs | jq -er '
       def job($name): [.jobs[] | select(.name == $name)] | select(length == 1) | .[0];
       select(job("ratchet-head").conclusion == "success" and job("ratchet-base").conclusion == "success")
@@ -258,6 +262,8 @@ if [ "$POST" = 1 ] && [ -z "$PUSH_HEAD" ]; then
     rerun=("$run_id")
     if [[ "$job_id" =~ ^[0-9]+$ ]]; then rerun=(--job "$job_id"); fi
     gh run rerun "${rerun[@]}" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"
+  else
+    echo "local-run: cannot identify a ratchet run for PR #$PR alone at $HEAD, skipping automatic rerun" >&2
   fi
 fi
 exit "$status"

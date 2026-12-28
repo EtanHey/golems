@@ -166,7 +166,7 @@ describe("local-run.sh PR body forwarding", () => {
           if [ "$BODY_FETCH_FAIL" = 1 ]; then echo 'body fetch failed' >&2; exit 1; fi
           cat "$FIXTURE/fetched-body.md" ;;
         'api user') echo EtanHey ;;
-        'run list') ;;
+        'api repos/'*'/actions/workflows/ratchet.yml/runs?'*) echo '{"workflow_runs":[]}' ;;
         *) echo "unexpected gh: $*" >&2; exit 1 ;;
       esac`);
     stub("ssh-keygen", `
@@ -299,7 +299,7 @@ exec "$FIXTURE/native node/node" "$@"
     expect(out.status).toBe(2);
     expect(out.stderr).toContain("refusing to post");
     expect(existsSync(join(f.path, "table-args"))).toBe(false);
-    expect(readFileSync(join(f.path, "gh-calls"), "utf8")).not.toContain("run list");
+    expect(readFileSync(join(f.path, "gh-calls"), "utf8")).not.toMatch(/run list|ratchet\.yml\/runs/);
   });
 
   for (const args of [["--no-post"], ["--install", "a".repeat(40)]]) {
@@ -369,7 +369,7 @@ exec "$FIXTURE/native node/node" "$@"
     expect(args).toContain('--pr');
     expect(readFileSync(join(f.path, 'lease-head'), 'utf8').trim()).toBe(H);
     expect(readFileSync(join(f.path, 'git-worktree'), 'utf8')).toEndWith(` ${H}\n`);
-    expect(readFileSync(join(f.path, 'gh-calls'), 'utf8')).not.toContain('run list');
+    expect(readFileSync(join(f.path, 'gh-calls'), 'utf8')).not.toMatch(/run list|ratchet\.yml\/runs/);
     // R14 incident: pre-push runs a CANDIDATE's local-run.sh, so it must never prune (retention runs in post-merge-live).
     expect(existsSync(join(f.path, 'prune-calls'))).toBe(false);
   });
