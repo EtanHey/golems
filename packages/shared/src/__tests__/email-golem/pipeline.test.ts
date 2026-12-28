@@ -57,6 +57,7 @@ describe("email triage without delivery", () => {
 
   it("dry-run keeps scoring and returns without writes or a delivery promise", () => {
     const { effects, output } = runPipeline("dry-run");
+    expect(effects.routed).toEqual([]);
     expect(effects.saved).toEqual([]);
     expect(effects.state).toEqual({});
     expect(effects.writes).toEqual([]);
