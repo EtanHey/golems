@@ -217,11 +217,44 @@ class Gate(GateFixture):
             with self.subTest(command=command):
                 self.command = command; self.token(nonce=uuid.uuid4().hex)
                 self.assertEqual(self.run_hook()[0], 0)
-        self.token(nonce=uuid.uuid4().hex)
+        from concurrent.futures import ThreadPoolExecutor
+        import socket
+        import sys
+        token = self.token(nonce=uuid.uuid4().hex)
         value = json.dumps(dict(tool_name='Bash', cwd=str(self.repo), session_id='worker', tool_input=dict(command=self.command)))
-        calls = [subprocess.Popen(['python3', str(self.hook)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  text=True, env=dict(os.environ, HOME=str(self.home))) for _ in range(2)]
-        for call in calls: call.communicate(value)
+        # Both hooks must finish validation before either attempts the real open.
+        # Make only the fixture's post-claim cleanup idempotent so a second
+        # successful claim cannot look like a denial due to a missing file.
+        runner = """
+import os, runpy, socket, sys
+from pathlib import Path
+peer = socket.socket(fileno=int(sys.argv.pop()))
+peer.settimeout(15)
+token = Path(sys.argv.pop())
+real_open, real_unlink = os.open, Path.unlink
+def synchronized_open(path, *args, **kwargs):
+    if path == token.with_suffix('.spent'):
+        peer.sendall(b'!')
+        if peer.recv(1) != b'!':
+            raise RuntimeError('missing peer')
+        print('ready', file=sys.__stderr__, flush=True)
+    return real_open(path, *args, **kwargs)
+def cleanup(path, missing_ok=False):
+    return real_unlink(path, missing_ok=missing_ok or path in (token, token.with_suffix('.json.sig')))
+os.open, Path.unlink = synchronized_open, cleanup
+runpy.run_path(sys.argv[1], run_name='__main__')
+"""
+        def invoke(peer):
+            return subprocess.run(
+                [sys.executable, '-c', runner, str(self.hook), str(token), str(peer.fileno())],
+                input=value, pass_fds=(peer.fileno(),), text=True, capture_output=True, timeout=30,
+                env={'HOME': str(self.home), 'PATH': os.environ['PATH'], 'SSH_AUTH_SOCK': str(self.home / 'no-agent.sock')})
+
+        left, right = socket.socketpair()
+        with left, right, ThreadPoolExecutor(max_workers=2) as pool:
+            calls = list(pool.map(invoke, (left, right)))
+        for call in calls:
+            self.assertIn('ready', call.stderr.splitlines(), call.stderr)
         self.assertEqual(sorted(call.returncode for call in calls), [0, 2])
 
     def test_lead_live_metadata_adapter(self):
