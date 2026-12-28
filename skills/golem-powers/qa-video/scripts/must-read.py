@@ -155,6 +155,9 @@ def check(work, report, transcript=None):
             if frame not in reads and crop['frame'] not in reads:
                 raise ValueError('strong cue lacks image-read tool call in judge transcript: '+frame)
 
+def failed_result(value):
+    return value.get('is_error') or value.get('success') is False
+
 def holds_image(content, kind):
     """True when a tool result's content has an image item of `kind`; wording never counts."""
     if isinstance(content, str):
@@ -163,10 +166,11 @@ def holds_image(content, kind):
         except ValueError:
             return False
     if isinstance(content, dict):
-        if content.get('success') is False:
+        if failed_result(content):
             return False
         content = content.get('content', [content])
-    return isinstance(content, list) and any(isinstance(i, dict) and i.get('type') == kind for i in content)
+    return isinstance(content, list) and any(
+        isinstance(i, dict) and i.get('type') == kind and not failed_result(i) for i in content)
 
 def image_reads(path, successful=False):
     """Read calls in Claude JSONL and view_image calls in Codex JSONL; no prose/shell matches.
@@ -174,12 +178,14 @@ def image_reads(path, successful=False):
     reads, calls, done = set(), [], set()
     def walk(value):
         if isinstance(value, dict):
+            if successful and failed_result(value):
+                return
             kind = value.get('type')
             name = value.get('name', '')
             args = value.get('input', value.get('arguments', {}))
-            if kind == 'tool_result' and not value.get('is_error') and holds_image(value.get('content'), 'image'):
+            if kind == 'tool_result' and holds_image(value.get('content'), 'image'):
                 done.add(value.get('tool_use_id'))
-            if kind == 'function_call_output' and not value.get('is_error') and holds_image(value.get('output'), 'input_image'):
+            if kind == 'function_call_output' and holds_image(value.get('output'), 'input_image'):
                 done.add(value.get('call_id'))
             if kind in ('tool_use', 'function_call') and (name == 'Read' or name.endswith('view_image')):
                 if isinstance(args, str):
