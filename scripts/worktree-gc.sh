@@ -233,6 +233,8 @@ look_at_live_cwds() {
   while read -r pid started; do
     [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
     if [[ "$pid" == "$ps_self" ]]; then continue; fi
+    # A dead process its parent has not collected yet has no folder and does no work.
+    if [[ "$seen_pids" != *" $pid "* && "$(ps -o stat= -p "$pid" 2>/dev/null)" == Z* ]]; then continue; fi
     after_count=$((after_count + 1))
     if [[ -n "${missed_start[pid]+set}" ]]; then
       [[ -n "$started" && "${missed_start[pid]}" == "$started" ]] || return 1
@@ -287,7 +289,13 @@ refresh_live_cwds() {
     look_at_live_cwds || rc=$?
     [[ "$rc" -eq 2 ]] || break
   done
-  if [[ "$rc" -ne 0 ]]; then return 1; fi
+  if [[ "$rc" -ne 0 ]]; then
+    if [[ -n "$missed_rows" ]]; then
+      look="$(ps -o pid=,stat=,ucomm= -p "$(awk 'NR <= 3 {printf "%s%s", s, $1; s = ","}' <<< "$missed_rows")" 2>/dev/null | tr -s ' \n' ' ')" || true
+      live_reason+="; not seen: ${look:-gone since}"
+    fi
+    return 1
+  fi
   if [[ "$registry_required" -eq 1 || -e "$cmux_registry" || -L "$cmux_registry" ]]; then
     if [[ ! -f "$cmux_registry" || ! -r "$cmux_registry" ]] ||
         ! agent_cwds="$(python3 "$SCRIPT_DIR/lib/worktree-registry-cwds.py" "$cmux_registry")"; then
