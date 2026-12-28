@@ -12,7 +12,6 @@ const reason = /(?:#|\/\/)\s*node-home:\s*\S/;
 
 // Existing calls owned by concurrent repairs. Match only that call, never a whole file.
 const pending = new Map([
-  ['scripts/tests/build-release.test.mjs', "const decide = target => JSON.parse(execFileSync('node',"], // node-home: release fixture owned by the removal repair
   ['scripts/tests/test_merge_gate_history.py', "proc = subprocess.Popen(['node', str(REVIEW_HEAD)],"], // node-home: history fixture owned by the guard repair
 ]);
 

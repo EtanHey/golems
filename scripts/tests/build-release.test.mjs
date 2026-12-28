@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildRelease, createManifest, shipped } from '../release/build-release.mjs';
 import { closureViolations, scriptReferences } from './release-closure.mjs';
+import { realNode } from './lib/node-home.mjs';
 
 test('installed commands named by skills and docs are shipped', () => {
   const repo = new URL('../../', import.meta.url);
@@ -46,7 +47,7 @@ test('the released spawn gate knows which models take no effort option', () => {
       mkdirSync(join(release, file, '..'), { recursive: true });
       writeFileSync(join(release, file), readFileSync(new URL(file, repo)));
     }
-    const decide = target => JSON.parse(execFileSync('node',
+    const decide = target => JSON.parse(execFileSync(realNode,
       [join(release, 'skills/golem-powers/model-pin-gate/scripts/model-pin-gate-hook.mjs')], {
         encoding: 'utf8', env: { PATH: process.env.PATH, HOME: release, T3CODE_THREAD_ID: '' },
         input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'mcp__t3-code__delegate_task',
