@@ -7016,7 +7016,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                     self.assertTrue(matches(data))
                     for end in range(len(data)):
                         self.assertFalse(matches(data[:end]), end)
-                    self.assertFalse(matches(data + b'\x00'))
+                    self.assertEqual(matches(data + b'\x00'), name == 'task-store.msgpack')
+                    self.assertFalse(matches(data + b'\xc1'))
             for data in (b'\xc0', b'\x80', b'\x81\x01\x02', b'\xc4\x01\x00', b'\xdb\0\0\0\1x',
                          b'\x90', b'\xdc\0\0', b'\xdd\0\0\0\0', b'\x91\xc1', b'\x91\xd9\1\xff',
                          b'\x91\xa1\xff', b'\x91\xde\0\1\x01', b'\x91\xc7\x01\x00', b'\x91\xd4\x00',
@@ -7025,6 +7026,25 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                     self.assertFalse(matches(data))
             self.assertTrue(matches(b'\x94\xd9\x01x\xde\0\1\xc2\xc3\xc7\x01\x00x\xd4\x00x'))
             self.assertTrue(matches(b'\x93\xca' + bytes(4) + b'\xcb' + bytes(8) + b'\xcf' + bytes(8)))
+
+    def test_closed_output_binary_task_stream(self):
+        target = self.archived_output()
+        desc = target / 'out/Intermediates.noindex/XCBuildData' / ('a' * 32 + '.xcbuilddata')
+        desc.mkdir()
+        store = desc / 'task-store.msgpack'
+        description = desc / 'description.msgpack'
+        first = b'\xdc\0\1\x92\x01\xa1x'
+        stream = first + b'\x81\xa1k\x92\xc0\xc3' + b'\xc4\x02\0\xff' + b'\x01'
+        description.write_bytes(first)
+        for tail in (b'\xc1', b'\xc4\x02x', b'\x92\x01', b'\xde\0\1\xa1k', b'\xd9\x01\xff'):
+            with self.subTest(tail=tail):
+                store.write_bytes(stream + tail)
+                self.assert_refused(self.entry(target), store.name)
+        store.write_bytes(stream)
+        description.write_bytes(stream)
+        self.assert_refused(self.entry(target), description.name)
+        description.write_bytes(first)
+        self.removed_output(target)
 
     def test_closed_output_binary_scans(self):
         for path in ('out/Intermediates.noindex/ExplicitPrecompiledModules/Core-123ABC456DEF.scan',

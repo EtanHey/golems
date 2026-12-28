@@ -2304,7 +2304,7 @@ def opaque(name, data):
 
 
 def build_messagepack(name, data):
-    """One nonempty MessagePack array. Count child values without building a tree."""
+    """A nonempty array, followed only in task stores by more complete values."""
     if not opaque(name, data) or not (0x91 <= data[0] <= 0x9f or data[0] in (0xdc, 0xdd)):
         return False
     stream = io.BytesIO(data)
@@ -2323,7 +2323,9 @@ def build_messagepack(name, data):
         pending = tag - 0x90 if tag < 0xa0 else length(2 if tag == 0xdc else 4)
         if not pending:
             return False
-        while pending:
+        while pending or (name == 'task-store.msgpack' and stream.tell() < len(data)):
+            if pending == 0:
+                pending = 1  # Start another top-level value in the task store.
             if pending > len(data) - stream.tell():
                 return False
             pending -= 1
