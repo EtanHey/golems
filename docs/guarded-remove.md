@@ -740,7 +740,8 @@ who wrote it and that it releases this clone.
   repository agree. The clone must stand outside every other checkout. The metadata and
   configuration checks for a [retired checkout](#retired-checkout) apply. A linked worktree,
   a submodule, an unfinished operation, a link inside Git metadata or even an empty
-  `.git/objects/info/alternates` refuses it.
+  `.git/objects/info/alternates` refuses it. For a symlink under `.git/hooks`, the refusal
+  shows the hook path and the link text without opening its target.
 - **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
   `objects` directories, including bare repositories. It checks the directory itself and
   each path in `objects/info/alternates` by folder identity, resolving relative names from

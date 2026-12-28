@@ -3201,6 +3201,17 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         (self.repo / '.git/objects/info/alternates').write_text('')
         self.assert_refused(entry, 'shared object store')
 
+    def test_clone_hook_link_report(self):
+        entry = self.released_clone()
+        hook = self.repo / '.git/hooks/pre-commit'
+        hook.parent.mkdir(exist_ok=True)
+        target = '../missing-hook'
+        hook.symlink_to(target)
+        result = self.assert_refused(entry, 'link in Git metadata (.git/hooks/pre-commit)')
+        self.assertIn(target, result.stdout)
+        self.assertIn(target, self.receipts()[-1]['why'])
+        self.assertTrue(hook.is_symlink())
+
     def test_clone_metadata_link(self):
         entry = self.released_clone()
         (self.repo / '.git/objects/info/link').symlink_to(self.tracked)

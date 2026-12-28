@@ -4849,6 +4849,9 @@ def check_checkout_metadata(bound, *, clone=False):
             if fold(rel) == '.git/objects/info/alternates':
                 raise Refused(f'shared object store ({rel})')
             if rel.startswith('.git/') and stat.S_ISLNK(info.st_mode):
+                if rel.startswith('.git/hooks/'):
+                    target = os.readlink(name, dir_fd=fd)
+                    raise Refused(f'link in Git metadata ({rel}) points to {json.dumps(target)}')
                 raise Refused(f'link in Git metadata ({rel})')
             if not stat.S_ISDIR(info.st_mode) and (ruled_extra_name(name) or name.casefold().endswith(CLONE_MEDIA)):
                 raise Refused(f'recording, archive, certificate or session file ({rel})')
