@@ -56,14 +56,30 @@ test("rule 1: agents prepare one curated folder, the owner attaches it with Driv
 
 // The retired rule: the researcher grounds by reading a folder through Drive. Only the
 // agent-only Drive route note may describe a Drive read; sentences saying Drive can NOT do it pass.
+function retiredRead(sentence) {
+  // Check each verb separately. A denial of one action can precede a positive instruction.
+  const action = /\b(reads?|lists?|browses?|pulls?|opens?)\b(?=[^.]*\b(through|via|from)\b[^.]*\bDrive\b)/gi;
+  for (const match of sentence.matchAll(action)) {
+    const before = sentence.slice(0, match.index);
+    if (/\b(Gemini|researcher|Deep Research|the run)\b[^.]*$/i.test(before) &&
+        !/\b(cannot|never|not|no)\s+$/i.test(before)) return true;
+  }
+  return false;
+}
+
 test("retired: no skill grounds by having the researcher read a folder through Drive", () => {
-  const driveRead =
-    /\b(Gemini|researcher|Deep Research|the run)\b[^.]*\b(reads?|lists?|browses?|pulls?|opens?)\b[^.]*\b(through|via|from)\b[^.]*\bDrive\b/i;
-  const negated = /\b(cannot|can ?not|never|not|no)\b/i;
   const withoutNote = gemini().replace(/### Drive route[\s\S]*?(?=\n## )/, "");
   for (const [name, text] of [["gemini-research", withoutNote], ["drive-filing", drive()], ["research-lifecycle", lifecycle()]])
     for (const sentence of flat(text).split(/(?<=[.!?])\s+/))
-      if (driveRead.test(sentence) && !negated.test(sentence)) assert.fail(`${name}: ${sentence}`);
+      if (retiredRead(sentence)) assert.fail(`${name}: ${sentence}`);
+});
+
+test("a negative in another clause leaves a positive folder read visible", () => {
+  assert.ok(retiredRead("The researcher reads the folder through Drive and no upload is needed."));
+  assert.ok(retiredRead("No upload is needed, so the researcher opens the folder via Drive."));
+  assert.ok(retiredRead("The researcher cannot list files but reads the folder from Drive."));
+  assert.equal(retiredRead("The researcher cannot read the folder through Drive."), false);
+  assert.equal(retiredRead("The researcher never opens the folder via Drive."), false);
 });
 
 test("one hand-off: the owner gets a single attach block, the Drive route stays agent-only", () => {
