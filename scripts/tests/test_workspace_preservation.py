@@ -1,6 +1,7 @@
 """W1c preservation gates against disposable, real Git worktrees."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -104,6 +105,34 @@ def test_bad_archive_retains(tree, archive_root, bad):
     finally:
         if bad == "unreadable":
             archived.chmod(0o600)
+
+
+@pytest.mark.parametrize("location", ["admin", "external"])
+def test_retire_requires_archive_outside_linked_git_directory(tree, archive_root, location):
+    # Both choices must be on persistent storage to exercise the Git lifetime check.
+    repo, target = archive_root / "repo", archive_root / "target"
+    git(archive_root, "clone", "-q", str(tree[0]), str(repo))
+    git(repo, "worktree", "add", "-qb", "candidate", str(target))
+    admin = Path(git(target, "rev-parse", "--absolute-git-dir"))
+    dest = (admin if location == "admin" else archive_root) / "backup"
+    dest.mkdir()
+    data = b"only copy"
+    (target / "ignored").write_bytes(data)
+    (dest / "copy").write_bytes(data)
+    path = archive_root / "manifest.json"
+    path.write_text(json.dumps(dict(archive_root=str(dest), entries=[
+        dict(path="ignored", archived_to="copy", size=len(data), sha256=hashlib.sha256(data).hexdigest())])))
+    result = subprocess.run(command((repo, target, tree[2]), "--archive-manifest", path),
+                            env=dict(PATH=os.environ["PATH"], HOME=str(archive_root),
+                                     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+                            capture_output=True, text=True)
+    receipt = json.loads(result.stdout)
+    if location == "admin":
+        assert result.returncode == 2 and receipt["move_rc"] is None
+        assert "inside retiring path" in receipt["reason"] and target.is_dir()
+    else:
+        assert result.returncode == 0 and receipt["disposition"] == "REMOVED"
+    assert (dest / "copy").read_bytes() == data
 
 
 @pytest.mark.parametrize("location", ["inside", "tmp", "tmp-alias"])

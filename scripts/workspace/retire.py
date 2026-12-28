@@ -135,8 +135,12 @@ def verified_archive(receipt, path, manifest, *, source_present=True):
     excluded = [Path(receipt["path"]), path]
     excluded.extend(Path(receipt[key]) for key in ("quarantine_path", "quarantine_container")
                     if receipt[key] is not None)
+    # Git removes this directory too. Compare identity for case-insensitive volumes.
+    admin = receipt.get("worktree_git_dir")
     def surviving(candidate, label="archive evidence"):
-        if any(candidate.resolve().is_relative_to(root) for root in excluded):
+        resolved = candidate.resolve()
+        if (any(resolved.is_relative_to(root) for root in excluded) or
+                (admin and any(parent.samefile(admin) for parent in (resolved, *resolved.parents)))):
             raise ValueError(label + " is inside retiring path: " + str(candidate))
     def protect_receipt(candidate):
         if receipt["receipt_out"] and Path(receipt["receipt_out"]).resolve() == candidate.resolve():
@@ -609,6 +613,7 @@ def retire(args):
         administrative = Path(git_dir.stdout.rstrip("\n")).resolve()
         if administrative.parent != repo / "worktrees":
             raise ValueError("worktree administrative identity outside repo")
+        receipt["worktree_git_dir"] = str(administrative)
         before = inventory(receipt, path)
         scan_handles(receipt, path, "before_move")
         if inventory(receipt, path) != before:
