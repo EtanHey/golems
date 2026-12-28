@@ -10,11 +10,6 @@ const home = /\bHOME\b['"]?\s*[:=]\s*(?!\s|process\.env\.HOME|os\.environ|env\.H
 const resolved = /\b(?:nodePath|node_path|realNode|real_node|fixture_node)\b/;
 const reason = /(?:#|\/\/)\s*node-home:\s*\S/;
 
-// Existing calls owned by concurrent repairs. Match only that call, never a whole file.
-const pending = new Map([
-  ['scripts/tests/test_merge_gate_history.py', "proc = subprocess.Popen(['node', str(REVIEW_HEAD)],"], // node-home: history fixture owned by the guard repair
-]);
-
 export function findings(source, file, isNodeScript = () => false) {
   const lines = source.split('\n');
   const hits = [];
@@ -22,7 +17,7 @@ export function findings(source, file, isNodeScript = () => false) {
   const variables = new Map();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    if (/^\s*(?:#|\/\/)/.test(line) || (pending.has(file) && line.trim().startsWith(pending.get(file)))) continue;
+    if (/^\s*(?:#|\/\/)/.test(line)) continue;
     const assignment = line.match(/^\s*(?:(?:const|let|var)\s+)?([\w.]+)\s*=\s*[{]/);
     if (assignment) variables.set(assignment[1], line.slice(line.indexOf('{')));
     if (shell) {

@@ -8,6 +8,7 @@ import { acquireLock, HOST_INTERPRETER_INSPECTION, INDIRECT_PYTHON_ROWS, INVOKES
 import { NOT_EXECUTED_EDGES, pythonReach, unlistedPythonRows } from "../ratchet/python-reach.mjs";
 import { pythonFor, runRows } from "../ratchet/run-rows.mjs";
 import { evaluate, renderTable } from "../ratchet/table.mjs";
+import { realNode } from "./lib/node-home.mjs";
 
 const HEAD = "c".repeat(40);
 const scratch = [];
@@ -151,7 +152,7 @@ describe("runRows with the resolver", () => {
   function mixedRows(home, cwd) {
     const rows = join(home, "rows.json"), out = join(home, "out.json");
     writeFileSync(rows, JSON.stringify({ schema: 1, rows: [row("py", "python3 run"), row("plain", "true")] }));
-    const run = spawnSync(Bun.which("node"), [resolve(import.meta.dir, "../ratchet/run-rows.mjs"),
+    const run = spawnSync(realNode, [resolve(import.meta.dir, "../ratchet/run-rows.mjs"),
       "--rows", rows, "--head", HEAD, "--cwd", cwd, "--out", out], {
       cwd: home, encoding: "utf8", env: { HOME: home, PATH: "bin:/bin", PYTHON_BIN: "python3" },
     });
