@@ -50,6 +50,15 @@ if sys.argv[0].endswith('heavy-suite.py'):
                 latch('claim')
             return ok
         lane.LaneSlot.pressure_ok, lane.LaneSlot.take = poll, claim
+        if os.environ['LATCH'] == 'publish':
+            publish = lane.publish_claim
+            def before_rename(staged, target):
+                if target.name != '.m4-heavy-2.lock':
+                    return publish(staged, target)
+                latch('publish')
+                try: return publish(staged, target)
+                finally: latch('attempted')
+            lane.publish_claim = before_rename
 """
 
 
@@ -170,6 +179,38 @@ def test_between_claims(line, tmp_path, how):
     later.advance('running')
     assert owners(tmp_path) == {PRIMARY: 'later', SECOND: 'later'}
     later.finish()
+
+
+def test_slot_appears_at_publish(line, tmp_path):
+    job = line('both', latch='publish')
+    job.advance('publish')
+    foreign = tmp_path / SECOND
+    foreign.mkdir()
+    original = foreign.stat()
+    job.advance('attempted')
+    assert os.path.samestat(original, foreign.stat()) and not list(foreign.iterdir())
+    job.advance('poll')
+    assert not (tmp_path / PRIMARY).exists()
+    foreign.rmdir()
+    job.advance('publish')
+    job.advance('attempted')
+    job.advance('running')
+    job.finish()
+
+
+def test_old_waiter_reclaims_half_claim(line, tmp_path):
+    if 'WHOLE_BASE_HOOKS' not in os.environ:
+        pytest.skip('requires the archived base hooks')
+    first = line('first', latch='claim')
+    old = line('old', whole=False, hooks=Path(os.environ['WHOLE_BASE_HOOKS']))
+    first.advance('claim')
+    assert owners(tmp_path) == {PRIMARY: 'first'}
+    first.child.kill()
+    first.finish(-signal.SIGKILL)
+    old.advance('running')
+    assert owners(tmp_path) == {PRIMARY: 'old'}  # Taking the spare slot would hide a stranded claim.
+    old.finish()
+    assert not (tmp_path / PRIMARY).exists()
 
 
 def test_killed_holder(line, tmp_path):
