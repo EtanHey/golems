@@ -214,18 +214,18 @@ def _push_names_branch(command):
         # the first shell operator, redirection or comment.
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        words = list(lexer)[2:]
+        # shlex reads the character ending each word, including a redirect
+        # it will return next. Keep its position before whitespace is lost.
+        words = [(word, command[lexer.instream.tell() - 1] in "<>") for word in lexer][2:]
     except ValueError:
         return False
-    positional, remote, i = [], False, 0
+    positional, remote, i = 0, False, 0
     while i < len(words):
-        word = words[i]
+        word, touches_redirect = words[i]
         if not word:  # an empty quoted argument ("") would crash word[0]
             i += 1
             continue
         if not word.strip(lexer.punctuation_chars):
-            if word[0] in "<>" and positional and positional[-1].isdigit():
-                positional.pop()  # the 2 of 2>&1 is a file descriptor
             break
         if word in _PUSH_VALUE_OPTIONS:
             remote |= word == "--repo"
@@ -233,10 +233,10 @@ def _push_names_branch(command):
             continue
         if word.startswith("--repo="):
             remote = True
-        elif not word.startswith("-"):
-            positional.append(word)
+        elif not word.startswith("-") and not (word.isdigit() and touches_redirect):
+            positional += 1
         i += 1
-    return len(positional) >= (1 if remote else 2)
+    return positional >= (1 if remote else 2)
 
 
 def check_bash(command, cwd=None):
