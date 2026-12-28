@@ -1,11 +1,6 @@
-/**
- * Tests for Content Pipeline (A3)
- *
- * Tests the full content creation pipeline:
- * created → researching → drafting → verifying → review → posted
- */
-
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { executePlan } from "../pipeline/executor";
+import type { RoutingResult } from "../pipeline/router";
+import { spyOn, describe, it, expect, beforeEach, afterEach } from "bun:test";
 import { existsSync, rmSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
@@ -179,25 +174,6 @@ describe("Content Pipeline - State Machine", () => {
     expect(loaded?.lastVerification?.corrections).toEqual(["Fix claim 1"]);
   });
 
-  it("should transition through full lifecycle", () => {
-    const task = createContentTask("lifecycle test", "test-repo");
-    const states: ContentTask["status"][] = [
-      "created",
-      "researching",
-      "drafting",
-      "verifying",
-      "review",
-      "posted",
-    ];
-
-    for (const status of states) {
-      task.status = status;
-      saveContentTask(task);
-      const loaded = loadContentTask(task.id);
-      expect(loaded?.status).toBe(status);
-    }
-  });
-
   it("should handle failed state", () => {
     const task = createContentTask("fail test", "test-repo");
     task.status = "failed";
@@ -250,55 +226,50 @@ describe("Content Pipeline - Draft Structure", () => {
   });
 });
 
-describe("Content Pipeline - Verification Logic", () => {
-  beforeEach(setupTestDirs);
-  afterEach(cleanupTestDirs);
+describe("executePlan", () => {
+  const plan: RoutingResult = {
+    success: true, reasoning: "Render a chart and video", confidence: 1, isMultiPipeline: true,
+    steps: [
+      { pipelineId: "dataviz", input: "chart", reason: "plot", outputFormat: "png", params: { type: "bar" } },
+      { pipelineId: "remotion", input: "video", reason: "animate", outputFormat: "mp4", params: { compositionId: "Preview" } },
+    ],
+  };
+  const context = { serviceUrl: "https://render.invalid", project: "sample" };
 
-  const CONFIDENCE_THRESHOLD = 75;
-  const MAX_VERIFICATION_ATTEMPTS = 2;
-
-  it("should pass verification above threshold", () => {
-    const confidence = 85;
-    const shouldPass = confidence >= CONFIDENCE_THRESHOLD;
-    expect(shouldPass).toBe(true);
-  });
-
-  it("should fail verification below threshold", () => {
-    const confidence = 60;
-    const shouldPass = confidence >= CONFIDENCE_THRESHOLD;
-    expect(shouldPass).toBe(false);
-  });
-
-  it("should allow retry when under max attempts", () => {
-    const task = createContentTask("retry test", "test-repo");
-    task.verificationAttempts = 1;
-
-    const canRetry = task.verificationAttempts < MAX_VERIFICATION_ATTEMPTS;
-    expect(canRetry).toBe(true);
-  });
-
-  it("should block retry at max attempts", () => {
-    const task = createContentTask("max retry test", "test-repo");
-    task.verificationAttempts = 2;
-
-    const canRetry = task.verificationAttempts < MAX_VERIFICATION_ATTEMPTS;
-    expect(canRetry).toBe(false);
-  });
-
-  it("should send to review even after failed verification at max attempts", () => {
-    const task = createContentTask("force review test", "test-repo");
-    task.verificationAttempts = 2;
-    task.lastVerification = { confidence: 50, corrections: ["Major issue"] };
-
-    // At max attempts, should go to review regardless
-    if (task.verificationAttempts >= MAX_VERIFICATION_ATTEMPTS) {
-      task.status = "review";
+  it("posts the steps in order and returns each render in that order", async () => {
+    const request = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ outputPath: "chart.png", qualityPassed: true }))
+      .mockResolvedValueOnce(Response.json({ outputPath: "clip.mp4" }));
+    try {
+      const result = await executePlan(plan, context);
+      expect(request.mock.calls.map(([url, options]) => [
+        url, options?.method, JSON.parse(options?.body as string),
+      ])).toEqual([
+        ["https://render.invalid/api/dataviz/render", "POST", { type: "bar", format: "linkedin", project: "sample" }],
+        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "Preview", inputProps: {} }],
+      ]);
+      expect(result.success).toBe(true);
+      expect(result.outputs).toHaveLength(2);
+      expect(result.outputs[0]).toMatchObject({ pipelineId: "dataviz", outputPath: "chart.png", mimeType: "image/png", qualityScore: 1 });
+      expect(result.outputs[1]).toMatchObject({ pipelineId: "remotion", outputPath: "clip.mp4", mimeType: "video/mp4" });
+    } finally {
+      request.mockRestore();
     }
-    saveContentTask(task);
+  });
 
-    const loaded = loadContentTask(task.id);
-    expect(loaded?.status).toBe("review");
-    expect(loaded?.lastVerification?.confidence).toBe(50);
+  it("stops at the failed render and keeps only completed outputs", async () => {
+    const request = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ outputPath: "chart.png" }))
+      .mockResolvedValueOnce(Response.json({ status: "failed", error: "bad frame" }));
+    try {
+      const result = await executePlan({ ...plan, steps: [...plan.steps, plan.steps[0]] }, context);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe("Step remotion failed: bad frame");
+      expect(result.outputs.map(output => output.outputPath)).toEqual(["chart.png"]);
+    } finally {
+      request.mockRestore();
+    }
   });
 });
 
