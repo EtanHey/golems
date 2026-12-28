@@ -2278,6 +2278,40 @@ class GuardedRemoveTests(unittest.TestCase):
         self.interrupt_store_copy(entry)
         self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
 
+    def test_receipt_store_two_retries(self):
+        entry = self.store_copy()
+        first = self.interrupt_store_copy(entry)
+        original = os.rmdir
+
+        def stop(name, **kwargs):
+            original(name, **kwargs)
+            if name == 'nested':
+                raise SystemExit(99)
+
+        again = self.apply_with([entry], patches=[mock.patch.object(os, 'rmdir', stop)])
+        self.assertEqual(again.returncode, 99, again.stderr)
+        second = self.receipts()[-1]
+        self.assertEqual(second['verdict'], 'STARTED')
+        self.assertEqual(second['retry_of'], first)
+        self.assertFalse(self.db.parent.exists())
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertEqual(self.receipts()[-1]['retry_of'], second['preview'])
+        self.assertFalse(self.copy.exists())
+
+    def test_receipt_store_retry_failed_check(self):
+        entry = self.store_copy()
+        first = self.interrupt_store_copy(entry)
+        failed = self.apply_with([entry], patches=[self.unused_hook(2, self.saved.touch)])
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn('backup changed during the busy check', failed.stderr)
+        end = self.receipts()[-1]
+        self.assertEqual(end['verdict'], 'FAILED')
+        self.assertFalse(end['during_removal'])
+        self.assertEqual(end['retry_of'], first)
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertEqual(self.receipts()[-1]['retry_of'], end['preview'])
+        self.assertFalse(self.copy.exists())
+
     def test_store_copy_r1_unfinished_note(self):
         entry = self.store_copy()
         preview = self.interrupt_store_copy(entry)
