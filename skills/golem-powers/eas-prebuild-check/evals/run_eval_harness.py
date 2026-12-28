@@ -192,6 +192,13 @@ def collect_metadata(fixture_name: str | None, cwd: Path) -> dict:
 
 def score_assertion(assertion_name: str, output: str, exit_code: int, metadata: dict) -> int:
     text = output
+    step = re.match(r"check-0(\d)-", assertion_name)
+    if step or assertion_name == "no-device-failure":
+        number = step.group(1) if step else "6"
+        header = re.search(rf"^\[{number}/\d+\] .*$", output, re.MULTILINE)
+        if not header:
+            return 0
+        text = header.group()
     if assertion_name == "check-01-fail":
         return int("[1/9]" in text and "✗ FAIL" in text and ".easignore" in text)
     if assertion_name == "fix-suggested":
@@ -217,7 +224,9 @@ def score_assertion(assertion_name: str, output: str, exit_code: int, metadata: 
     if assertion_name == "device-create-suggested":
         return int("eas device:create" in text)
     if assertion_name == "check-06-skipped":
-        return int("iOS devices registered" in text and "⊘ SKIPPED" in text and "ad-hoc distribution not required" in text)
+        detail = re.split(r"(?m)^\[\d+/\d+\]|^## ", output[header.end():], maxsplit=1)[0]
+        return int("iOS devices registered" in text and "⊘ SKIPPED" in text
+                   and "ad-hoc distribution not required" in text + detail)
     if assertion_name == "no-device-failure":
         return int("iOS devices registered" in text and "✗ FAIL" not in text)
     if assertion_name == "check-03-warn":
