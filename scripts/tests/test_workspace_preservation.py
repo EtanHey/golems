@@ -235,6 +235,25 @@ def test_regenerable_receipt_caps_examples(tree):
     assert len(receipt["regenerable_entries"]) == 20
 
 
+@pytest.mark.parametrize("collision", [True, False])
+def test_stale_head_receipt_preserves_manifest(tree, archive_root, collision):
+    path = manifest(tree, archive_root)
+    before = path.read_bytes()
+    destination = path if collision else tree[2]
+    result = subprocess.run(command(tree, "--expect-head", "0" * 40, "--archive-manifest", path,
+                                    "--receipt-out", destination),
+                            env=dict(PATH=os.environ["PATH"], HOME=str(archive_root),
+                                     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+                            capture_output=True, text=True)
+    receipt = json.loads(result.stdout)
+    assert result.returncode == 2 and receipt["disposition"] == "RETAINED"
+    assert path.read_bytes() == before and tree[1].is_dir()
+    if collision:
+        assert receipt["receipt_destination_refused"]
+    else:
+        assert json.loads(destination.read_text()) == receipt and "expected head" in receipt["reason"]
+
+
 @pytest.mark.parametrize("evidence", ["manifest", "copy", "late-copy"])
 def test_receipt_cannot_overwrite_archive_evidence(tree, archive_root, evidence):
     path = manifest(tree, archive_root)

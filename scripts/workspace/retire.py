@@ -581,6 +581,13 @@ def retire(args):
     custody_verified = False
     quarantine = container = administrative = None
     try:
+        # A refusal can write a receipt before the first inventory runs.
+        if manifest and args.receipt_out:
+            destination = Path(args.receipt_out)
+            if (destination.resolve() == Path(manifest).resolve() or
+                    (destination.exists() and Path(manifest).exists() and destination.samefile(manifest))):
+                receipt["receipt_destination_refused"] = True
+                raise ValueError("receipt destination would overwrite archive evidence: " + str(manifest))
         common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if common.returncode:
             raise ValueError("repo identity unavailable: " + common.stderr)
