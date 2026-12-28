@@ -988,6 +988,15 @@ class CodexReceipt(Base):
         self.fx.receipt(base_commit=None)
         self.refused('older base commit')
 
+    def test_live_preflight_needs_separate_calls_for_one_default_branch(self):
+        repo = self.fx.state['cwd_repo']
+        self.fx.state['prs'][f'{repo}#8'] = {'base': 'master', 'head': OTHER, 'base_oid': BASE_OID}
+        second = f'gh pr merge 8 --merge --match-head-commit {OTHER}'
+        self.assertDenied(self.claude(command=f'{self.MERGE} && {second}'),
+                          'first merge moves', 'Merge one PR per call', '#8')
+        self.assertInstalledPreflight(repo, '5', '--head', HEAD)
+        self.assertAllowed(self.claude(command=second))
+
     def test_two_merges_into_one_default_branch_need_two_calls(self):
         """The first merge moves the branch, so the second one's receipt is for a commit that is gone."""
         self.fx.state['prs']['EtanHey/golems#8'] = {'base': 'master', 'head': OTHER, 'base_oid': BASE_OID}

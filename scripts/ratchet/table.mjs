@@ -17,6 +17,7 @@ const BYTES_METRICS = new Set(["payload_bytes", "db_bytes"]);
 // Higher is better only for throughput; every other perf metric is a ceiling, so its direction is fixed.
 const MIN_METRICS = new Set(["throughput_mbps"]);
 const MAX_REPEATS = 25; // bounds a row's wall time to repeats × timeout_s
+export const DEFAULT_TIMEOUT_S = 900;
 export const perfRepeats = (row) => row.repeats ?? 7;
 // A row that could not start for want of a tool (python-env.mjs): its result is
 // {cannot_run: <tool>}. Never a PASS; a row that ran and failed stays FAIL, and a result whose
@@ -179,7 +180,7 @@ function loosening(before, after) {
   if (before.direction === "min" && after.ceiling < before.ceiling) return `ceiling ${before.ceiling} → ${after.ceiling}`;
   for (const field of ["command", "metric"]) if (before[field] !== after[field]) return `${field} changed`;
   // More time to pass is a looser row; no timeout means the producer's default.
-  if (before.timeout_s !== undefined && (after.timeout_s === undefined || after.timeout_s > before.timeout_s)) return `timeout_s ${before.timeout_s} → ${after.timeout_s ?? "default"}`;
+  if ((after.timeout_s ?? DEFAULT_TIMEOUT_S) > (before.timeout_s ?? DEFAULT_TIMEOUT_S)) return `timeout_s ${before.timeout_s ?? "default"} → ${after.timeout_s ?? "default"}`;
   return null;
 }
 
@@ -421,9 +422,15 @@ export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
   if (run(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]).status !== 0) throw new Error(`--base-ref ${baseRef} is not a commit in this repository`);
   const spec = `${baseRef}:./${basename(rowsPath)}`;
   if (run(["cat-file", "-e", spec]).status !== 0) {
+    // An object read error is not evidence of absence. Check the directory entry.
+    const listing = run(["ls-tree", "-z", "--name-only", baseRef, "--", basename(rowsPath)]);
+    if (listing.status !== 0 || listing.stdout !== "") throw new Error(`cannot read ${basename(rowsPath)} at base ${baseRef}`);
     // Absent at base is a bootstrap only if the file did not arrive by rename/copy from a base path.
-    const rel = `${run(["rev-parse", "--show-prefix"]).stdout.trim()}${basename(rowsPath)}`;
+    const prefix = run(["rev-parse", "--show-prefix"]);
+    if (prefix.status !== 0) throw new Error("cannot read row file prefix");
+    const rel = `${prefix.stdout.trim()}${basename(rowsPath)}`;
     const diff = run(["diff", "--find-renames", "--find-copies", "--name-status", baseRef]);
+    if (diff.status !== 0) throw new Error(`cannot read row file changes since ${baseRef}`);
     for (const line of String(diff.stdout ?? "").split("\n")) {
       const [status, from, to] = line.split("\t");
       if (/^[RC]/.test(status ?? "") && to === rel) throw new Error(`${rel} was renamed from ${from} vs base ${baseRef}: a moved row file is FAIL, never a bootstrap`);

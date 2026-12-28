@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -510,6 +510,43 @@ function generation(index) {
 function installGeneration(dir, next, script = installer, env = { HOME: dir, PATH: minimal }) {
   return spawnSync('/bin/sh', [script, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
     { env, encoding: 'utf8' });
+}
+
+for (const interrupted of ['release.json', 'release-prune-plan']) {
+  test(`hook-free retry finishes interrupted ${interrupted} publication`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), first = generation(0), next = generation(1);
+    ok(installGeneration(dir, first));
+    const env = failingTool(dir, 'mv', `if [ "$3" = "$HOME/.golems/${interrupted}" ]; then exit 73; fi`);
+    expect(installGeneration(dir, next, installer, env).status).toBe(73);
+    expect(readlinkSync(join(prefix, 'current'))).toBe('releases/' + next.version);
+    ok(installGeneration(dir, next));
+    const receipt = readFileSync(join(prefix, 'release.json'), 'utf8');
+    expect(JSON.parse(receipt).version).toBe(next.version);
+    expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(next.version + '\n' + first.version + '\n');
+    const retry = installGeneration(dir, next);
+    ok(retry);
+    expect(retry.stdout).toContain('already current');
+    expect(readFileSync(join(prefix, 'release.json'), 'utf8')).toBe(receipt);
+  });
+}
+
+for (const fault of ['CLI path', 'activation']) {
+  test(`failed upgrade keeps retired links until activation passes (${fault})`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), first = generation(0), next = generation(1);
+    ok(installGeneration(dir, first));
+    const link = join(dir, '.agents/skills/old'), cli = join(prefix, 'bin/pr-watch');
+    symlinkSync(join(prefix, 'current/skills/golem-powers/demo'), link);
+    const env = failingTool(dir, 'mv', 'if [ "$3" = "$HOME/.golems/current" ]; then exit 73; fi');
+    if (fault === 'CLI path') { rmSync(cli); mkdirSync(cli); }
+    const failed = installGeneration(dir, next, installer, env);
+    if (fault === 'CLI path') expect(failed.stderr).toContain('invalid CLI path');
+    else expect(failed.status).toBe(73);
+    expect(readlinkSync(join(prefix, 'current'))).toBe('releases/' + first.version);
+    expect(readFileSync(join(link, 'SKILL.md'), 'utf8')).toBe('0');
+    if (fault === 'CLI path') renameSync(cli, join(dir, 'obstruction'));
+    ok(installGeneration(dir, next));
+    expect(readdirSync(dirname(link))).not.toContain('old');
+  });
 }
 
 function pinHistory(pending) {
