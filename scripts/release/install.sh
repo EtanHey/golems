@@ -568,14 +568,22 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   set -eu
   prefix=$1 work=$2 replace=$3
   select_atomic_move
+  # The older parent can only rmdir an empty lock. Consume the hook's
+  # empty markers before any link operation can exit under set -e.
+  outage=''
+  for name in firecrawl-down firecrawl-unconfirmed; do
+    marker=$prefix/.install-lock/$name
+    if [ ! -L "$marker" ] && [ -f "$marker" ] && [ ! -s "$marker" ]; then
+      rm "$marker"
+      outage=$name
+    fi
+  done
   reconcile_skills
-  if [ -f "$prefix/.install-lock/firecrawl-unconfirmed" ]; then
-    rm -f "$prefix/.install-lock/firecrawl-unconfirmed"
+  if [ "$outage" = firecrawl-unconfirmed ]; then
     printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
     exit 79
   fi
-  if [ -f "$prefix/.install-lock/firecrawl-down" ]; then
-    rm -f "$prefix/.install-lock/firecrawl-down"
+  if [ "$outage" = firecrawl-down ]; then
     printf '%s\n' 'installed, but Firecrawl is down' >&2
     exit 78
   fi

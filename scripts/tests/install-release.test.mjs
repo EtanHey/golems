@@ -890,6 +890,43 @@ function outageFixture() {
 // The historical installer is a Git object absent from depth-one CI.
 const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'],
   { cwd: repo, env: { PATH: process.env.PATH, HOME: root }, encoding: 'utf8' }).trim() === 'true';
+test.skipIf(shallow)('legacy outage releases its lock even when a skill move fails', () => {
+  const { dir, env } = outageFixture();
+  const legacy = join(dir, 'legacy.sh');
+  writeFileSync(legacy, execFileSync('git', ['show', 'fce109c5ee116e67b7198db660362e94b53bf89a:scripts/release/install.sh'],
+    { cwd: repo, env: { PATH: process.env.PATH, HOME: dir } }));
+  const next = upgrade(), fault = join(dir, 'fault');
+  mkdirSync(fault);
+  rmSync(join(dir, '.claude/skills/pr-loop'));
+  writeFileSync(join(fault, 'mv'), `#!/bin/sh
+case "$2" in */skill-link) echo "skill move failed" >&2; exit 43 ;; esac
+exec "$REAL_MV" "$@"
+`, { mode: 0o755 });
+  const result = spawnSync('/bin/sh', [legacy, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
+    { encoding: 'utf8', env: { ...env, PATH: fault + ':' + env.PATH, REAL_MV: join(minimal, 'mv') } });
+  expect(result.stderr).toContain('skill move failed');
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(dir, '.golems/.install-lock'))).toBe(false);
+  expect(update(dir, { ...env, OTHER_HOST: '1' }, next).status).toBe(0);
+}, 120_000);
+test('link phase consumes only its outage markers before a failed reconciliation', () => {
+  const dir = home(), lock = join(dir, '.install-lock'), work = join(dir, 'work');
+  mkdirSync(lock);
+  mkdirSync(work);
+  writeFileSync(join(lock, 'other'), 'keep');
+  writeFileSync(join(lock, 'firecrawl-unconfirmed'), '');
+  writeFileSync(join(lock, 'firecrawl-down'), 'keep');
+  const reconcile = () => spawnSync('/bin/sh', [installer, dir, work, 'false'], {
+    env: { HOME: dir, PATH: minimal, GOLEMS_INSTALL_PHASE: 'reconcile-skills' }, encoding: 'utf8',
+  });
+  expect(reconcile().status).not.toBe(0); // No catalog in the work directory.
+  expect(existsSync(join(lock, 'firecrawl-unconfirmed'))).toBe(false);
+  for (const name of ['other', 'firecrawl-down']) expect(readFileSync(join(lock, name), 'utf8')).toBe('keep');
+  writeFileSync(join(dir, 'empty'), '');
+  symlinkSync(join(dir, 'empty'), join(lock, 'firecrawl-unconfirmed'));
+  expect(reconcile().status).not.toBe(0);
+  expect(readlinkSync(join(lock, 'firecrawl-unconfirmed'))).toBe(join(dir, 'empty'));
+});
 for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the first update keeps hooks and resumes publication (stale marker: ${stale})`, () => {
   const { dir, env } = outageFixture();
   const legacy = join(dir, 'legacy.sh');
