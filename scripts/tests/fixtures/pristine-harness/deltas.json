@@ -47,11 +47,11 @@
   {
     "authority": "golems#1863",
     "candidate_sha256": {
-      "darwin": "60da9515ef01eb9aa1977b0dc30dfd6621e4b2cc4f7829326e79b17539107471",
-      "linux": "60da9515ef01eb9aa1977b0dc30dfd6621e4b2cc4f7829326e79b17539107471"
+      "darwin": "646e86899cab63389b19314e894792f12193a67a05c2b22aac13d5e0b06a55f1",
+      "linux": "646e86899cab63389b19314e894792f12193a67a05c2b22aac13d5e0b06a55f1"
     },
     "case": "git-guardian-015",
-    "reason": "A commit that skips the verification hooks is refused, like a push that does."
+    "reason": "A commit that skips the verification hooks is refused, like a push that does.; message text now names the check and the next step"
   },
   {
     "authority": "golems#1048",
