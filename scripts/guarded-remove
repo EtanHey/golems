@@ -7052,7 +7052,9 @@ def preview(raw, entries, home, state, drive_host=None):
             for result in results:
                 if result['kind'] == 'released-clone' and isinstance(result['path'], str) and result['path'] in pending:
                     prior = pending[result['path']]['preview']
-                    result['why'] += f"; unfinished removal from preview {prior}, inspect the clone"
+                    result['why'] += (f"; unfinished removal from preview {prior}. Inspect the clone before retrying. "
+                                      "If checks still refuse, save any needed files and finish cleanup by hand. "
+                                      "A successful removal of this path by this tool clears the warning.")
         previews = state / 'previews'
         previews.mkdir(mode=0o700, exist_ok=True)
         if previews.is_symlink():

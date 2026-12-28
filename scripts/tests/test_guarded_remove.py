@@ -3666,6 +3666,21 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertIn(preview, again.stdout)
         self.assertIn('unfinished removal', self.receipts()[-1]['why'])
 
+    def test_receipt_clone_warning(self):
+        entry = self.released_clone()
+        preview = self.preview_id(self.run_tool([entry]))
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(self.receipts()[-1], mode='apply', verdict='STARTED'))
+        self.tracked.write_text('changed')
+        warning = self.run_tool([entry])
+        self.assertEqual(warning.returncode, 1, warning.stdout)
+        self.assertIn(f'unfinished removal from preview {preview}', warning.stdout)
+        self.assertIn('by hand', warning.stdout)
+        self.assertIn('successful removal of this path by this tool clears', warning.stdout)
+        self.tracked.write_text('first\n')
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
     def test_clone_start_write_failure(self):
         entry = self.released_clone()
         preview = self.preview_id(self.run_tool([entry]))

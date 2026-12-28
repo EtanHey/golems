@@ -791,6 +791,10 @@ Apply flushes a `STARTED` receipt to disk before the final checks and removal. I
 fails, the clone stays put. If a run stops without a matching `REMOVED` or `FAILED` row,
 the next preview of that path flags the unfinished removal and names the earlier preview.
 Inspect the clone before retrying. The interruption may have happened before any file was removed.
+If the remaining clone cannot pass the checks, save any files you need and finish cleanup
+by hand. Manual cleanup leaves the receipt history unchanged. A later successful removal
+of the same path by this tool on this host clears the warning. Its new `STARTED` replaces
+the earlier one and its `REMOVED` closes it.
 
 Apply removes files in place through the same checked directory descriptors as the other
 directory kinds. It needs no space for a second copy. If removal stops partway, the error
