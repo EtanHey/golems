@@ -17,6 +17,7 @@ const BYTES_METRICS = new Set(["payload_bytes", "db_bytes"]);
 // Higher is better only for throughput; every other perf metric is a ceiling, so its direction is fixed.
 const MIN_METRICS = new Set(["throughput_mbps"]);
 const MAX_REPEATS = 25; // bounds a row's wall time to repeats × timeout_s
+export const DEFAULT_TIMEOUT_S = 900;
 export const perfRepeats = (row) => row.repeats ?? 7;
 // A row that could not start for want of a tool (python-env.mjs): its result is
 // {cannot_run: <tool>}. Never a PASS; a row that ran and failed stays FAIL, and a result whose
@@ -179,7 +180,7 @@ function loosening(before, after) {
   if (before.direction === "min" && after.ceiling < before.ceiling) return `ceiling ${before.ceiling} → ${after.ceiling}`;
   for (const field of ["command", "metric"]) if (before[field] !== after[field]) return `${field} changed`;
   // More time to pass is a looser row; no timeout means the producer's default.
-  if (before.timeout_s !== undefined && (after.timeout_s === undefined || after.timeout_s > before.timeout_s)) return `timeout_s ${before.timeout_s} → ${after.timeout_s ?? "default"}`;
+  if ((after.timeout_s ?? DEFAULT_TIMEOUT_S) > (before.timeout_s ?? DEFAULT_TIMEOUT_S)) return `timeout_s ${before.timeout_s ?? "default"} → ${after.timeout_s ?? "default"}`;
   return null;
 }
 

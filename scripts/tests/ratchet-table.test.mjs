@@ -223,6 +223,16 @@ describe("ratchet direction (rule 5)", () => {
     expect(evaluate({ rows: parseRows(rowsFile([promoted])), baseRows: unitBase, results: results({ "unit-hook": true }), head: HEAD }).loosened).toEqual([]);
   });
 
+  test("row timeouts compare the effective default in both directions", () => {
+    const rows = timeout_s => parseRows(rowsFile([{ ...drift, runner: "ci", timeout_s }]));
+    const compare = (a, b) => evaluate({ rows: rows(b), baseRows: rows(a), results: results({ drift: 0 }), head: HEAD });
+    expect(compare(undefined, 1800).ok).toBe(false);
+    expect(compare(undefined, 1800).loosened).toEqual([{ id: "drift", reason: "timeout_s default → 1800", ruled: false }]);
+    for (const [a, b] of [[900, undefined], [undefined, 900], [1800, undefined], [undefined, 60]]) {
+      expect(compare(a, b).ok).toBe(true);
+    }
+  });
+
   test("raising a row's timeout is loosening; lowering it is a tightening", () => {
     const slowBase = parseRows(rowsFile([{ ...drift, timeout_s: 60 }]));
     const at = (timeout_s) => evaluate({ rows: parseRows(rowsFile([{ ...drift, timeout_s }])), baseRows: slowBase, results: results({ drift: 0 }), head: HEAD });
