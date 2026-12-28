@@ -279,6 +279,17 @@ class DefectClass(unittest.TestCase):
                 patch = f'@@ -0,0 +1,{len(lines)} @@\n+' + '\n+'.join(lines)
                 self.assertReady(body=SECTION, branch='fix/thing', files=[dict(filename=path, patch=patch)])
 
+    def test_tsx_split_on_greater_than(self):
+        self.assert_tsx_expression('s.split(/>/)')
+
+    def test_tsx_match_inside_attribute(self):
+        self.assert_tsx_expression('const view = <Item label={s.toMatch(/>Hi</)} />')
+
+    def assert_tsx_expression(self, expression):
+        patch = (f"@@ -0,0 +1,3 @@\n+test('test_second_caller', fn);\n+{expression};\n"
+                 "+it('test_empty_input', fn);")
+        self.assertReady(body=SECTION, branch='fix/thing', files=[dict(filename='view.test.tsx', patch=patch)])
+
     def test_jsx_examples_are_not_variants(self):
         for opening, closing in [('/*', '*/'), ('const view = <pre>', '</pre>;'),
                                  ('const view = <p>https://example.org</p>; /*', '*/'),
@@ -290,7 +301,8 @@ class DefectClass(unittest.TestCase):
                                    body=SECTION, branch='fix/thing', files=[dict(filename='view.test.tsx', patch=patch)])
 
     def test_unclear_jsx_names_file_and_line(self):
-        for markup, number in [('const view = <p>', 1), ('const view = <p>\n</div>;', 2)]:
+        for markup, number in [('const view = <p>', 1), ('const view = <p>\n</div>;', 2),
+                               ('const view = <p>\n/>;', 2)]:
             with self.subTest(markup=markup):
                 lines = [*markup.splitlines(), "test('test_second_caller', fn);", "it('test_empty_input', fn);"]
                 patch = f'@@ -0,0 +1,{len(lines)} @@\n+' + '\n+'.join(lines)
