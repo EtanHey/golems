@@ -1313,6 +1313,26 @@ class Domain(unittest.TestCase):
         except parser.UnsupportedShellSyntax as exc:
             return ["adjudicate"], {"unsupported_shell_syntax": exc.args[0]}
 
+    def test_python_c_redirect_at_executable(self):
+        for launcher, name in (("python3", "python3"), ("./python3.13", "python3.13"),
+                               ("uv run python3", "uv")):
+            for redirect in (" >out", ">out", ">>logs/out", "> out"):
+                with self.subTest(launcher=launcher, redirect=redirect):
+                    command = f"{launcher}{redirect} -c 'print(1)'"
+                    self.assertEqual(self.python_operations(command),
+                                     (["adjudicate"], {"unknown_shell_wrapper": name}))
+
+    def test_python_redirect_literals_are_not_launches(self):
+        for command in (["python3>out", "-c", "print(1)"], "'python3>out' -c 'print(1)'",
+                        r"python3\>out -c 'print(1)'", "python3>out -m demo -c x"):
+            with self.subTest(command=command):
+                self.assertEqual(self.python_operations(command), ([], {}))
+
+    def test_python_redirect_before_command_separator(self):
+        command = "env MODE=test python3>log#1 -c 'print(1)'; echo done"
+        self.assertEqual(self.python_operations(command),
+                         (["adjudicate"], {"unknown_shell_wrapper": "python3"}))
+
     def test_python_c_formerly_cleared_holds(self):
         # W70: the static decider cleared these at 7a6920e5. With it removed, each holds with
         # master's reason for python3 -c "a b": unknown_shell_wrapper and the launcher's class.
