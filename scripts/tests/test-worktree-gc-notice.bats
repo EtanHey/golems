@@ -18,9 +18,37 @@ night() {
     fixture_env+=("$key=${!key:-}")
   done
   run env -i "${fixture_env[@]}" WORKTREE_GC_NOTICE_NOW="$((1700000000 + $1 * 3600))" \
-    "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo"
+    "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo" "${@:3}"
   printf '%s\n' "$output"
   [ "$status" -eq "${2:-0}" ]
+}
+
+@test "nightly preview leaves an announced checkout and skips marketplace cleanup" {
+  candidate
+  night 0
+  [[ "$output" == *KEEP-announced* ]] || false
+  night 24 0 --dry-run
+  [ -d "$tree" ]
+  [[ "$output" == *" · REMOVE · "* && "$output" != *"marketplace-backups:"* ]] || false
+  night 24
+  [ ! -e "$tree" ]
+}
+
+@test "ordinary preview refuses apply in either order" {
+  candidate
+  python3 "$GC_FIXTURE_AGE" "$GC_FIXTURE_ROOT"
+  for flags in '--dry-run --apply' '--apply --dry-run' '--dry-run'; do
+    run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+      "$GC_SOURCE" --repo "$repo" --idle-hours 0 $flags
+    if [[ "$flags" == --dry-run ]]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *" · REMOVE · "* ]] || false
+    else
+      [ "$status" -eq 2 ]
+    fi
+    [ -d "$tree" ]
+  done
 }
 
 @test "nightly logs both verdicts without writing a manual inventory" {

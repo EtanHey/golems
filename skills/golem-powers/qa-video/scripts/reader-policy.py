@@ -287,8 +287,9 @@ def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
             if price is not None:
                 price = max(price, old.get('price_per_sheet_usd', price))
             images = list(dict.fromkeys(old.get('sheets', []) + images))
-    row = {**run, 'sheets': images, 'status': 'PENDING'}
+    row = {**run, **auth, 'sheets': images, 'status': 'PENDING'}
     try:
+        ceiling = authorization(auth)
         if not images:
             raise ValueError('COST_PENDING: no sheets yet; extract then admit the whole index')
         # Explicit prices are only used by the legacy evaluation adapter.
@@ -315,8 +316,7 @@ def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
             if tokens is not None:
                 subscription_cost(row)
         else:
-            ceiling = authorization(auth)
-            row.update(auth, ceiling_usd=ceiling)
+            row.update(ceiling_usd=ceiling)
             if fallback:
                 price = FALLBACK_USD_PER_STILL
                 label = ('tokenlayer route unknown' if fallback == 'route unknown'

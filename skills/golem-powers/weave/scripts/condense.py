@@ -887,6 +887,8 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors, redacti
         base.update(ts=(string(record.get("timestamp")) if record else None),
                     raw_path=str(path), raw_line=number)
         if error:
+            if error == "source_shrank":
+                raise ValueError(error)
             row = dict(base, kind="error", tool=None, size_bytes=raw_bytes, text=error, outcome=error)
             emit(rows, row)
             emit(errors, row)
