@@ -391,8 +391,9 @@ if awk '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {found=1} END {exit !found}' "$destin
 else
   reconcile_skills
 fi
-if [ "$already" = true ] && [ -f "$hook_receipt" ] && command -v node >/dev/null 2>&1 &&
+if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
     [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
+  command -v node >/dev/null 2>&1 || fail 'Firecrawl readiness check requires node on PATH'
   node "$destination/scripts/hooks/firecrawl-services.mjs" || {
     status=$?
     if [ "$status" = 78 ]; then

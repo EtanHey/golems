@@ -911,6 +911,14 @@ for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the
   expect(readFileSync(history, 'utf8').split('\n')[0]).toBe(next.version);
   expect(retry.stdout).toContain('skills-sync receipt:');
 }, 120_000);
+test('current client retry requires Node for readiness', () => {
+  const { dir, env } = outageFixture();
+  expect(readFileSync(join(dir, '.golems/release-history'), 'utf8').split('\n')[0]).toBe(release.version);
+  const result = update(dir, { ...env, PATH: minimal }, release);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toMatch(/readiness.*node/i);
+  expect(result.stdout).not.toContain('already current');
+});
 test('Firecrawl retry distinguishes a failed check and skips unmanaged hosts', () => {
   const { dir, env } = outageFixture();
   const failed = update(dir, { ...env, CHECK_EXIT: '1' }, release);
