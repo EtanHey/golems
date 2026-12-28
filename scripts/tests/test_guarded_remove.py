@@ -3282,6 +3282,57 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('worktree', 'add', '--detach', str(self.base / 'linked'))
         self.assert_refused(entry, 'linked worktree')
 
+    def test_clone_borrower_during_final_lookup(self):
+        entry = self.released_clone()
+        real = self.module.origin_refs
+        events = []
+
+        def lookup(slug):
+            refs = real(slug)
+            events.append('lookup')
+            if len(events) == 2:  # apply's repeat check and final proof
+                self.put_tree(self.peer, {'.git/objects/info/alternates': str(self.repo / '.git/objects')})
+            return refs
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'origin_refs', lookup)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('borrows this clone', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_busy_after_borrower_walk(self):
+        entry = self.released_clone()
+        real = self.module.check_clone_borrowers
+        lookup = self.module.origin_refs
+        seen = []
+
+        def record(slug):
+            seen.append(slug)
+            return lookup(slug)
+
+        def walk(bound, home):
+            real(bound, home)
+            if len(seen) == 2:
+                self.stub('lsof', 'echo busy; exit 0')
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'origin_refs', record),
+                                                   mock.patch.object(self.module, 'check_clone_borrowers', walk)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('busy: a process', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_parent_changed_during_last_open_check(self):
+        entry = self.released_clone()
+
+        def replace_parent():
+            old = self.repo.parent.rename(self.home / 'old-parent')
+            self.repo.parent.mkdir()
+            (old / self.repo.name).rename(self.repo)
+
+        result = self.apply_with([entry], patches=[self.unused_hook(3, replace_parent)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('parent changed', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
     def test_clone_walk_scope(self):
         entry = self.released_clone()
         for path in ('node_modules/pkg', '.build-cache', '.git/logs'):

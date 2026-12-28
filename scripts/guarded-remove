@@ -5256,7 +5256,7 @@ def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None, ch
         standalone_checkout(target)
         check_clone_peer(bound, origin)
         ids = clone_files(bound, keys, removing=plan is not None)
-        if check_borrowers:
+        if check_borrowers and plan is None:
             check_clone_borrowers(bound, home)
         confirm_root(bound)
     unused(target)
@@ -5264,6 +5264,16 @@ def proven_clone(entry, home, receipt, *, plan=None, idents=None, index=None, ch
         if entry_keys(bound) != keys:
             raise Refused('clone changed during verification')
         clone_history(target, origin, url, entry, keys, receipt)
+        if plan is not None:
+            check_clone_borrowers(bound, home)
+        confirm_root(bound)
+        parent = os.fstat(bound.parent_fd)
+    # Close our own descriptors before the last lsof, then rebind and compare the whole tree.
+    if plan is not None:
+        unused(target)
+    with check_path(target, home, released=True) as bound:
+        if not os.path.samestat(parent, os.fstat(bound.parent_fd)):
+            raise Refused('clone parent changed during the origin check')
         check_clone_peer(bound, origin)
         check_no_process(target, 'clone')
         digest = sha256_bytes(canonical_json([tree, keys, receipt]))

@@ -747,7 +747,8 @@ who wrote it and that it releases this clone.
   each path in `objects/info/alternates` by folder identity, resolving relative names from
   the borrowing object directory. The walk skips folders that disappear. Other read errors
   and unresolved alternates refuse. Each row walks both roots once in preview and once just
-  before removal. Time grows with the number of folders, even for a small clone. It skips
+  before removal, after the final GitHub lookup and before the final open-file check.
+  Time grows with the number of folders, even for a small clone. It skips
   `node_modules`, `.build*` and everything in `.git` except the object store check and
   `modules` and `worktrees`. It does not descend through symlinked folders,
   search other roots or inspect object paths supplied to other processes in their environment.
