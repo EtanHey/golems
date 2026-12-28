@@ -556,14 +556,22 @@ def test_fixed_values_only(home, monkeypatch):
     assert got == [("other", "claude", "mcp"), ("bdc.browser", "other", "other"), ("bdc.browser", "codex", "other")]
 
 
-def counter_total(cwd, env, *args):
-    run = subprocess.run(["node", str(ROOT / "scripts/guards/refusal-count.mjs"), "--total", *args],
-                         cwd=cwd, env=env, capture_output=True, text=True, check=True)
-    return run.stdout
+@pytest.fixture(scope="module")
+def counter_total():
+    # Resolve PATH shims before any test changes HOME so they don't install Node in each fixture.
+    node = subprocess.run(["node", "-p", "process.execPath"], cwd=ROOT, env=environment(Path.home()),
+                          capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def total(cwd, env, *args):
+        run = subprocess.run([node, str(ROOT / "scripts/guards/refusal-count.mjs"), "--total", *args],
+                             cwd=cwd, env=env, capture_output=True, text=True, check=True)
+        return run.stdout
+
+    return total
 
 
 @pytest.mark.parametrize("guard", sorted(GUARDS))
-def test_counter_reads_home_override(guard, tmp_path, monkeypatch):
+def test_counter_reads_home_override(guard, tmp_path, monkeypatch, counter_total):
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.chdir(tmp_path)
@@ -578,7 +586,7 @@ def test_counter_reads_home_override(guard, tmp_path, monkeypatch):
     assert counter_total(tmp_path, env) == "1 incomplete\n"
 
 
-def test_counter_keeps_legacy_home_override_literal(tmp_path):
+def test_counter_keeps_legacy_home_override_literal(tmp_path, counter_total):
     literal = tmp_path / "~"
     literal.mkdir()
     (literal / "counts.jsonl").write_text('{"ts":"2026-12-22","rule":"parse-error"}\n')
@@ -586,7 +594,7 @@ def test_counter_keeps_legacy_home_override_literal(tmp_path):
     assert counter_total(tmp_path, env) == "1 incomplete\n"
 
 
-def test_counter_keeps_explicit_home_override_dir_literal(tmp_path):
+def test_counter_keeps_explicit_home_override_dir_literal(tmp_path, counter_total):
     literal = tmp_path / "~" / "logs"
     literal.mkdir(parents=True)
     (literal / "git-guardian-ledger.jsonl").touch()
@@ -594,7 +602,7 @@ def test_counter_keeps_explicit_home_override_dir_literal(tmp_path):
     assert counter_total(tmp_path, env, "--dir", "~/logs") == "0 incomplete\n"
 
 
-def test_counter_keeps_tilde_filename_literal(tmp_path):
+def test_counter_keeps_tilde_filename_literal(tmp_path, counter_total):
     (tmp_path / "~counts.jsonl").touch()
     env = environment(tmp_path, GIT_GUARDIAN_LEDGER="~counts.jsonl")
     assert counter_total(tmp_path, env) == "0 incomplete\n"
