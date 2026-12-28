@@ -102,7 +102,13 @@ def holder_status(path):
         if status != 'live' and held is not None:
             running = heavy_queue.still_running(held, command)
             return f"held, its last job is not fully gone: {running or 'clearing now'}"
-        return f'pid={pid} lane={label(record.get("lane", ""))}' if status == 'live' else f'{status} owner'
+        if status != 'live': return f'{status} owner'
+        return f'pid={pid} lane={label(record.get("lane", ""))}' + (' (whole Mac)' if record.get('whole_mac') == '1' else '')
+    except FileNotFoundError:
+        try: path.lstat()
+        except FileNotFoundError: return 'free'
+        except OSError: pass
+        return 'unverified owner'
     except (OSError, ValueError):
         return 'unverified owner'
 
@@ -114,7 +120,10 @@ def slot_budget(path):
                 return None
             try:
                 owner, _ = slot_owner(directory)
-                return heavy_queue.budget(owner.get('run_seconds'))
+                seconds = heavy_queue.budget(owner.get('run_seconds'))
+                if owner.get('whole_mac') == '1':
+                    return heavy_queue.SharedBudget(owner['pid'], owner.get('pid_start', ''), seconds)
+                return seconds
             except (OSError, ValueError):
                 return heavy_queue.budget(None)
     except FileNotFoundError:
@@ -692,6 +701,7 @@ def line_snapshot(deadline):
             with heavy_queue.open_fd(path, os.O_RDONLY | os.O_DIRECTORY) as directory:
                 owner = read_owner(io.StringIO(regular_read(directory, 'owner', OWNER_BYTES, own=True).decode()))
             row.update(lane=label(owner['lane']))
+            if owner.get('whole_mac') == '1': row['whole_mac'] = True
             started = datetime.fromisoformat(owner['start']).timestamp()
             row.update(minutes=max(0, int((now-started)/60)))
             limit = float(owner['run_seconds'])
@@ -699,6 +709,7 @@ def line_snapshot(deadline):
                 row.update(limit_seconds=limit)
     with suppress(FileNotFoundError):
         with heavy_queue.open_fd(paths[0].with_suffix('.queue'), os.O_RDONLY | os.O_DIRECTORY) as directory:
+            barrier = None
             for name, _, pid, birth in heavy_queue.Queue(directory, None).tickets():
                 lane, minutes = 'lane not known', None
                 with suppress(OSError, ValueError):
@@ -708,8 +719,13 @@ def line_snapshot(deadline):
                         data = regular_read(directory, Path(name).with_suffix('.lane'), 129, own=True)
                         if data.endswith(b'\n'):
                             lane = label(data[:-1].decode())
-                waiters.append(dict(place=len(waiters)+1, lane=lane, minutes=minutes,
-                                    status=heavy_queue.identity_status(pid, birth)))
+                row = dict(place=len(waiters)+1, lane=lane, minutes=minutes,
+                           status=heavy_queue.identity_status(pid, birth))
+                if heavy_queue.whole_ticket(directory, name): row['whole_mac'] = True
+                if row['status'] != 'stale':
+                    if barrier is not None: row['behind_whole_mac'] = barrier
+                    elif row.get('whole_mac'): barrier = row['place']
+                waiters.append(row)
     withheld = None
     if probe.host == 'm4' and slots[0]['state'] == 'free':
         withheld = primary_withhold_reason(deadline, home)
@@ -717,10 +733,16 @@ def line_snapshot(deadline):
             slots[0].update(state='withheld', reason=withheld)
     reason = 'Nobody waits.'
     if waiters:
+        head = next((w for w in waiters if w['status'] != 'stale'), None)
         if not probe.pressure_ok(home/'.local/bin/m4-heavy-gate', deadline, view=True):
             reason = probe.pressure_detail if probe.pressure_detail.startswith('quiet until ') else 'Pressure gate closed.'
-        elif all(w['status'] == 'stale' for w in waiters):
+        elif head is None:
             reason = 'No waiter is still alive.'
+        elif head.get('whole_mac'):
+            reason = f"Whole Mac ticket #{head['place']} needs all slots. "
+            if withheld: reason += withheld
+            elif all(s['state'] == 'free' for s in slots): reason += 'All are free for its next check.'
+            else: reason += 'Later tickets wait for it.'
         elif any(s['state'] == 'free' for s in slots):
             reason = 'A slot is free, the first waiter starts at its next look.'
         else:
@@ -746,11 +768,15 @@ def show_line(as_json):
     if as_json:
         print(json.dumps(report))
     else:
+        for row in report['slots'] + report['waiters']:
+            if row.get('whole_mac'): row['lane'] += ' (whole Mac)'
         for i, row in enumerate(report['slots'], 1):
             print(f'Slot {i}', row.get('reason', 'free') if row['state'] != 'occupied' else
                   '{lane}, {minutes} min, limit {limit_seconds} s'.format(**row))
         for row in report['waiters']:
-            print("#{place} {lane}, waiting {minutes} min, {status}".format(**row))
+            behind = row.get('behind_whole_mac')
+            print("#{place} {lane}, waiting {minutes} min, {status}".format(**row)
+                  + (f', behind whole Mac ticket #{behind}' if behind else ''))
         print(report['reason'])
 
 
@@ -828,6 +854,8 @@ class LaneSlot:
                             blocker = queue.blocking_ticket()
                             if blocker is not None:
                                 detail = str(blocker)
+                                if heavy_queue.whole_ticket(queue.directory, blocker.name):
+                                    detail += ' (whole Mac, needs all slots)'
                             else:
                                 detail = None
                                 withheld = None
@@ -862,6 +890,7 @@ class LaneSlot:
                                 if self.path is None and detail is None:
                                     holders = [f'{path.name}: {holder_status(path)}' for path in paths]
                                     detail = '; '.join([withheld, *holders] if withheld else holders)
+                                    if self.peer: detail = 'whole Mac needs all slots: ' + detail
                     # A slow inbox must not hold the queue lock that every waiter needs.
                     self.deliver(due, queue.directory)
                     if self.path is not None:

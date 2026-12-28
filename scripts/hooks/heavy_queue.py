@@ -280,6 +280,12 @@ def ticket_budget(directory, name):
     return budget(None)
 
 
+class SharedBudget(NamedTuple):
+    pid: str
+    start: str
+    seconds: float
+
+
 class WaitPlan:
     def __init__(self, run, floor, explicit, notice, *, whole_mac=False):
         self.run, self.floor, self.explicit, self.notice = run, floor, explicit, notice
@@ -289,8 +295,10 @@ class WaitPlan:
         # Each holder already has a slot. Assign subsequent jobs in FIFO order
         # to the first slot that would finish, up to our own turn.
         holders = self.holders()
-        slots = [value for value in holders if value is not None]
-        count = sum(value > 0 for value in slots)
+        # A whole-Mac holder occupies both timelines but counts as only one job ahead.
+        slots = [h.seconds if isinstance(h, SharedBudget) else h for h in holders if h is not None]
+        shared = [h for h in holders if isinstance(h, SharedBudget)]
+        count = sum(value > 0 for value in slots) - len(shared) + len(set(shared))
         for name, _, pid, start in queue.tickets():
             if name == queue.ticket:
                 break
@@ -318,7 +326,7 @@ class WaitPlan:
         if self.explicit is None and wait > 7200:
             self.notice("WARNING default wait exceeds two hours. Agent background commands end after two hours.")
         if seconds is None:
-            self.notice("WARNING all slots held, release time unknown")
+            self.notice("WARNING required slots held, release time unknown")
         elif wait < seconds:
             self.notice(f"WARNING ahead={count} could take up to {seconds:.12g}s, try --max-wait {math.ceil(recommended)}")
         return deadline + (wait - self.floor) if self.explicit is None else deadline
@@ -330,7 +338,7 @@ class WaitPlan:
         if reason == "load":
             return context
         if seconds is None:
-            return f"{context} all slots held at registration, release time unknown"
+            return f"{context} required slots held at registration, release time unknown"
         return f"{context} queue budget --max-wait {math.ceil(self.floor + seconds)} (gates may take longer)"
 
 

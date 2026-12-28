@@ -268,6 +268,52 @@ def test_old_waiter(line, tmp_path):
     old.finish()
 
 
+def test_line_and_wait(line, tmp_path):
+    (tmp_path / SECOND).mkdir()
+    head = line('timed')
+    later = line('next', whole=False)
+    later.advance('poll')
+    assert any('WAIT behind ticket' in s and 'whole Mac' in s for s in later.lines), later.lines
+
+    def snapshot():
+        result = line(None, flags=['--line', '--json'])
+        assert result.returncode == 0, result
+        return json.loads(result.stdout)
+
+    report = snapshot()
+    assert report['slots'][0]['state'] == 'free'
+    assert report['waiters'][0]['whole_mac']
+    assert report['waiters'][1]['behind_whole_mac'] == 1
+    assert 'all slots' in report['reason'] and 'starts' not in report['reason']
+    view = line(None, flags=['--line']).stdout
+    assert '#1 timed (whole Mac)' in view and 'behind whole Mac ticket #1' in view
+    (tmp_path / SECOND).rmdir()
+    head.advance('running')
+    assert all(row['whole_mac'] for row in snapshot()['slots'])
+    assert line(None, flags=['--line']).stdout.count('timed (whole Mac)') == 2
+    last = line('last', whole=False)
+    assert any('ahead=2' in s for s in last.lines), last.lines
+    head.finish()
+    assert 'behind_whole_mac' not in snapshot()['waiters'][0]
+    later.advance('running')
+    later.finish()
+    last.advance('running')
+    last.finish()
+
+
+def test_stale_whole_marker(line, tmp_path):
+    head = line('stale')
+    later = line('next', whole=False)
+    head.child.kill()
+    head.finish(-signal.SIGKILL)
+    report = json.loads(line(None, flags=['--line', '--json']).stdout)
+    assert report['waiters'][0]['status'] == 'stale'
+    assert 'behind_whole_mac' not in report['waiters'][1]
+    later.advance('running')
+    assert not list((tmp_path / '.m4-heavy.queue').glob('*.whole'))
+    later.finish()
+
+
 def test_reservation_quiet_and_pressure(line, tmp_path):
     gate = tmp_path / '.local/bin/m4-heavy-gate'
     gate.parent.mkdir(parents=True)
