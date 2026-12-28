@@ -385,9 +385,21 @@ class Remover:
             preview, checked = self.preview('remove', [row], until)
             if checked[0]['verdict'] != 'ELIGIBLE':
                 raise Kept(checked[0]['why'])
-            why = held(row['tree'], until) if row.get('tree') else ''  # last: somebody may have claimed it since
-            if why:
-                raise Kept(f'its worktree {why}')
+            if tree := row.get('tree'):
+                began = time.monotonic()
+                try:
+                    branch = git(until, tree, 'branch', '--show-current').strip()
+                    if not branch:
+                        raise Kept('its worktree is no longer on a branch')
+                    found, why = worktree_outputs(tree, branch, until)
+                    if row['path'] not in found:
+                        raise Kept(f'its worktree {why or "no longer lists this output"}')
+                    # A claim can arrive during the walk or the merged pull request lookup.
+                    why = held(tree, until)
+                    if why:
+                        raise Kept(f'its worktree {why}')
+                finally:
+                    log(f'worktree recheck for {row["path"]}: {time.monotonic() - began:.3f} s')
             left(until)
             start = self.receipts.end()
             starting(preview)
@@ -601,7 +613,7 @@ def inbox_line(home, steps, before, after, alarm, freed, removed, now):
              f'swap in use {steps.run("swap", swap_used, default="unknown")}',
              'largest folders: ' + (', '.join(steps.run('largest folders', largest_folders, home, default=[]))
                                     or 'unknown')]
-    if after < alarm:
+    if alarm is not None:
         parts.insert(0, f'BELOW THE ALARM LINE ({gib(alarm)})')
     return headed('; '.join(parts), now)
 
@@ -772,12 +784,14 @@ def run(home, folder, dry_run, lock):
     if max(readings) >= alarm + ALARM_CLEAR:
         state.pop('alarm', None)  # recovered: the next time below the alarm line is a new alarm
     pending = state.get('pending', [])
-    if (after < alarm and due(state.get('alarm'), after, now)) or freed >= POST_FREED:
-        text = inbox_line(home, steps, progress['before'], after, alarm, freed, progress['removed'], now)
+    alarm_due = after < alarm and due(state.get('alarm'), after, now)
+    if alarm_due or freed >= POST_FREED:
+        text = inbox_line(home, steps, progress['before'], after, alarm if alarm_due else None,
+                          freed, progress['removed'], now)
         log('inbox line: ' + text.strip())
         if routed(settings):
             pending = [*pending, text][-KEEP_PENDING:]
-        if after < alarm and 'config' not in steps.failed:
+        if alarm_due and 'config' not in steps.failed:
             state['alarm'] = {'time': now, 'free': after}
     state['pending'] = pending
     steps.run('state', save, state_file, state)

@@ -25,6 +25,9 @@ Run cheap checks such as the publication check and lint before joining the queue
 Use `heavy-run --line` (or `--line --json`) for a read-only snapshot of
 slots, run limits including stop grace, and tickets in order. Places include
 stale tickets until admission clears them. Older tickets show “lane not known”.
+Jobs started without `--lane` appear as `unnamed-suite`.
+On M4 the primary slot shows as `withheld` when reserved for a backup or
+when the reservation check fails. The second slot can still take a job.
 The last line explains a quiet window, pressure check or slot availability.
 
 Use `heavy-run --records --since 24` for jobs that ended in the last day.
@@ -51,13 +54,28 @@ pages can count more than once. Any incomplete reading makes the peak null.
 
 ## Admission
 
-The watchdog takes exactly one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
+The watchdog normally takes one lane mkdir slot. M1 uses `~/.m1-heavy.lock`.
 M4 tries `~/.m4-heavy.lock`, then `~/.m4-heavy-2.lock`. Each host has one FIFO
 queue for all its lane slots. The oldest waiter can take any available slot,
 and a returning caller joins at the tail. Before each slot
 sweep on M4 it runs `~/.local/bin/m4-heavy-gate --quiet` if present; only exit 0
 admits. A missing M4 gate is recorded in the heavy log and stderr. Linux uses
 the single-slot queue without a pressure check.
+
+For a timed job that needs every lane slot, run
+`heavy-run --whole-mac --lane timing --timeout-seconds 900 -- your-command`.
+It joins at the tail. At the front it waits for running jobs to finish and for
+all slots to be available together. A backup reservation on the primary also
+keeps it waiting.
+Later tickets wait even if one slot is free. The usual pressure check, quiet
+window, wait limit (exit 75) and watchdog still apply. It never changes the
+quiet window. On a one-slot host it takes the usual slot. Programs outside
+the lane queue can still run.
+
+`--line` marks the ticket and both owners. In JSON look for `whole_mac: true`
+and, on later tickets, `behind_whole_mac` with its place. `--records` counts one
+job. After a killed wrapper, check each dead slot separately with the updated
+`--release-dead` command below.
 
 On M1, heavy-run checks for normal memory pressure (level 1), one-minute
 load below 20 and fewer than 1000 swapped-out pages per 30 seconds. It
@@ -133,10 +151,20 @@ claiming the same slot) ends with `try again later: heavy-run --release-dead <sl
 run that command again in a few minutes. A refusal about the stored record itself
 has no hint and will not clear by waiting: a missing, unreadable, duplicated or
 invalid run receipt, an owner record that is missing, unreadable or changed, or
-a wrong slot name. Ask the golems lead about those. The alarm uses the same two
-kinds. The command writes the full owner
+a wrong slot name. Ask the golems lead about those. The alarm gives a separate
+instruction for unreadable markers below. The command writes the full owner
 record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
+
+If only unreadable workload markers block release, the refusal lists each PID,
+short name (`ucomm`), parent PID and start time alongside the job start time.
+The alarm says “A person should inspect these processes, then run: `heavy-run --release-dead <slot>`”.
+This command prints the next step in the terminal.
+Check each PID in your own terminal with `ps -o command= -p <pid>`.
+If all are unrelated, paste the release command printed in the terminal,
+including the `@stamp` after `--ignore-pids 123,456`. It identifies the run
+and the processes by start time. A changed list, reused PID or readable job
+marker stops release. Inspect the new refusal before trying again.
 
 When a job ends but something of it cannot be stopped or verified, its slot stays held and a `HELD` line names
 the PIDs. The next waiter takes the slot by itself once they are gone. If they are not the job's, paste the

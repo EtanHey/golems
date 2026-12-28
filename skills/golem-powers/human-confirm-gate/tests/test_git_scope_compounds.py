@@ -1,12 +1,11 @@
 """Review regressions: broad deny-only scope, narrow plain-push invocation scope."""
 import shlex
-import unittest
+import test_gate
 import test_git_env_prefix as fixtures
 
 
-class CompoundScope(unittest.TestCase):
+class CompoundScope(test_gate.GateFixture):
     setUp = fixtures.GitEnvironmentPrefix.setUp
-    tearDown = fixtures.GitEnvironmentPrefix.tearDown
     run_hook = fixtures.GitEnvironmentPrefix.run_hook
     unlock = fixtures.GitEnvironmentPrefix.unlock
     commit_pins = fixtures.GitEnvironmentPrefix.commit_pins

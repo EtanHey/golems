@@ -599,6 +599,38 @@ time.sleep(10)
         self.assertIn('error=PermissionError(errno=EPERM)', lines[0])
         self.assertIn('MEMORY_LIMIT', lines[1])
 
+    def test_partial_limit_wins_at_unreadable_deadline(self):
+        from functools import partial
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('partial_limit_suite', HOOKS/'heavy-suite.py')
+        suite = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(suite)
+        now = 0
+
+        def advance(delay):
+            nonlocal now
+            if delay == .02:  # Only a sampling tick advances the fixture clock.
+                now += 5
+            else:
+                time.sleep(delay)  # Preserve process identity retries.
+
+        def sample(tree):
+            size = (9 if now >= 10 else 1) * 1024**3
+            raise watchdog.ReadingFailed(OSError(), size, [(tree.leader, size, 'fixture', 'rss')])
+
+        with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory, \
+             patch.dict(os.environ, {'HOME': directory, 'PATH': os.defpath}, clear=True), \
+             patch.object(suite, 'time', wraps=time) as clock, patch.object(suite, 'runtime_wait', advance), \
+             patch.object(watchdog, 'ReadingGuard', partial(watchdog.ReadingGuard, clock=lambda: now)), \
+             patch.object(watchdog, 'measure', sample):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(suite.run_command([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                               grace=.05, limit_gb=8), 125)
+            log = watchdog.log_path(directory).read_text()
+        self.assertIn('MEMORY_READING_FAILED failures=3 seconds_without_good=10.0', log)
+        self.assertIn('MEMORY_LIMIT', log)
+        self.assertNotIn('STOP exit=70', log)
+
     def test_leader_reaped_after_signals(self):
         from unittest.mock import patch
         events=[]

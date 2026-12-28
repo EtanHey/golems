@@ -13,7 +13,17 @@ from test_commands import ROOT
 HOOK = ROOT / 'hooks' / 'human-confirm-pretooluse.py'
 
 
-class Gate(unittest.TestCase):
+class GateFixture(unittest.TestCase):
+    def run(self, result=None):
+        try:
+            return super().run(result)
+        except KeyboardInterrupt:
+            # unittest re-raises Ctrl-C before tearDown and doCleanups.
+            self.doCleanups()
+            raise
+
+
+class Gate(GateFixture):
     def setUp(self):
         if not callable(getattr(os, 'chflags', None)):
             self.skipTest('immutable-anchor runtime fixtures require macOS; token validation fails closed elsewhere')
@@ -21,6 +31,8 @@ class Gate(unittest.TestCase):
         scratch_root.mkdir(parents=True, exist_ok=True)
         self.scratch = tempfile.TemporaryDirectory(dir=scratch_root)
         self.home = Path(self.scratch.name)
+        self.lock_targets = {}
+        self.addCleanup(Gate.clean_home, self, self.home.lstat())
         from unittest.mock import patch
         isolated = patch.dict(os.environ, dict(HOME=str(self.home), SSH_AUTH_SOCK=str(self.home / 'no-agent.sock')))
         isolated.start(); self.addCleanup(isolated.stop)
@@ -34,6 +46,8 @@ class Gate(unittest.TestCase):
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', str(self.lead_key)], check=True)
         self.policy.write_text('human ' + self.key.with_suffix('.pub').read_text() + 'lead ' + self.lead_key.with_suffix('.pub').read_text())
         self.policy.chmod(0o600)
+        for path in (self.policy.parent, self.policy):
+            self.lock_targets[path] = path.lstat()
         from tokens import pin_anchor
         fingerprint = pin_anchor(self.home, confirm=lambda lines: True)
         # The pin rides the pinned hook tree, never the policy dir: run a copy.
@@ -71,8 +85,31 @@ class Gate(unittest.TestCase):
         for path in (self.policy, self.policy.parent):
             os.chflags(path, stat.UF_IMMUTABLE)
 
-    def tearDown(self):
-        Gate.unlock(self)  # borrowed by Issue/Anchor
+    def clean_home(self, original):
+        home = Path(self.scratch.name)
+        try:
+            same = os.path.samestat(original, home.lstat())
+        except FileNotFoundError:
+            same = False
+        if not same:
+            # TemporaryDirectory would otherwise delete a replacement by name.
+            self.scratch._finalizer.detach()
+            raise RuntimeError('fixture directory replaced')
+        first_error = None
+        for path, created in self.lock_targets.items():
+            try:
+                try:
+                    current = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(created, current) and current.st_flags & stat.UF_IMMUTABLE:
+                    os.chflags(path, current.st_flags & ~stat.UF_IMMUTABLE, follow_symlinks=False)
+            except OSError as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            self.scratch._finalizer.detach()
+            raise first_error
         self.scratch.cleanup()
 
     def token(self, kind='human', **updates):

@@ -263,6 +263,46 @@ class DiskKeeperTests(unittest.TestCase):
                 self.assertIn(f'its worktree {why}', out)
                 self.assertTrue((tree / 'node_modules').exists())
 
+    def check_worktree_change(self, change, why):
+        tree = self.worktree()
+        second = self.home / '.golems/fleet/disk-keeper.remove.json'
+        self.stub('lsof', f"""if [ -e '{second}' ]; then
+  cd '{tree}' || exit 2
+  {change}
+fi
+exit 1""")
+        out = self.keep()
+        self.assertIn('ELIGIBLE', out)
+        self.assertIn(f'kept {tree / "node_modules"}: its worktree {why}', out)
+        self.assertTrue((tree / 'node_modules/index.js').exists())
+        receipts = self.home / '.golems/guarded-remove/receipts.jsonl'
+        self.assertFalse(any(json.loads(line)['mode'] == 'apply' for line in receipts.read_text().splitlines()))
+
+    def test_tracked_edit_after_discovery_keeps_output(self):
+        self.check_worktree_change('echo work > feat.txt', 'not clean')
+
+    def test_hidden_file_after_discovery_keeps_output(self):
+        self.check_worktree_change('git update-index --assume-unchanged feat.txt', 'hides files from git status')
+
+    def test_recent_activity_after_discovery_keeps_output(self):
+        self.check_worktree_change('touch feat.txt', 'changed in the last 24 hours')
+
+    def test_lost_merge_after_discovery_keeps_output(self):
+        self.check_worktree_change('git update-ref refs/remotes/origin/main HEAD^', 'branch not merged')
+
+    def test_detached_after_discovery_keeps_output(self):
+        self.check_worktree_change('git update-ref --no-deref HEAD HEAD', 'is no longer on a branch')
+
+    def test_lock_during_the_second_merge_lookup_keeps_output(self):
+        tree = self.worktree(merge=False)
+        second = self.home / '.golems/fleet/disk-keeper.remove.json'
+        head = self.git(tree, 'rev-parse', 'HEAD').strip()
+        self.stub('gh', f"""[ ! -e '{second}' ] || git worktree lock '{tree}' || exit 2
+echo '[{{"headRefOid": "{head}"}}]'""")
+        out = self.keep()
+        self.assertIn('its worktree is locked', out)
+        self.assertTrue((tree / 'node_modules/index.js').exists())
+
     def test_apply_without_a_final_receipt_fails_the_job(self):
         cache = self.cache()
         (self.base / 'receipt-error').write_text('before')
@@ -625,6 +665,25 @@ class DiskKeeperTests(unittest.TestCase):
         self.free(50, gains={self.cache(): 0.9})
         self.keep()
         self.assertEqual(len(self.posts()), 1)
+
+    def test_cleanup_below_the_line_preserves_a_recent_alarm(self):
+        self.constants(FOLDER_SECONDS=1)
+        state = self.home / '.golems/fleet/disk-keeper.json'
+        state.parent.mkdir(parents=True)
+        alarm = {'time': time.time() - 1800, 'free': 39 * 1024 ** 3}
+        state.write_text(json.dumps({'alarm': alarm}))
+        self.free(37, gains={self.cache(): 1})
+        self.keep()
+        (line,) = self.posts()
+        self.assertIn('free 37.0 GiB before, 38.0 GiB after', line)
+        self.assertIn('freed 1.0 GiB', line)
+        self.assertNotIn('ALARM', line)
+        self.assertEqual(json.loads(state.read_text())['alarm'], alarm)
+        self.free(33, gains={self.cache(): 1})
+        self.keep()
+        self.assertEqual(len(self.posts()), 2)
+        self.assertIn('BELOW THE ALARM LINE', self.posts()[1])
+        self.assertEqual(json.loads(state.read_text())['alarm']['free'], 34 * 1024 ** 3)
 
     def test_an_alarm_after_a_recovery_in_the_same_run_is_a_new_one(self):
         self.constants(FOLDER_SECONDS=1)
