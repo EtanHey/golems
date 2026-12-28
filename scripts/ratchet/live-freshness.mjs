@@ -55,12 +55,15 @@ export function loadBatchMembers(pr, guardedAt, api) {
   }
   return members;
 }
+function liveSticky(comments) {
+  return findSticky(comments, 'golems-ratchet-live', ['EtanHey']);
+}
 export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads = [guardedHead], expectedReportOnly = [], now = Date.now(), prior, prScope = false, candidateBody = '', batchMembers = [], expectedMacReal = 0, expectedMacReportOnly = [], usedBatchIds = [], candidateGuarded = true }) {
   const pr = pulls.find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === guardedHead);
   if (!pr) return { ok: false, reason: 'latest guarded commit has no merged master PR' };
   if (!Number.isSafeInteger(expectedReal) || expectedReal < 1) return { ok: false, reason: 'master has no real live rows' };
   const validate = (receiptComments, heads) => {
-    const receipt = readVerdict(findSticky(receiptComments, 'golems-ratchet-live', ['EtanHey'])?.body ?? '', 'golems-ratchet-live');
+    const receipt = readVerdict(liveSticky(receiptComments)?.body ?? '', 'golems-ratchet-live');
     if (!receipt || !heads.includes(receipt.head)) return { ok: false, reason: 'missing or stale live receipt for latest guarded master merge' };
     return checkVerdict({ comments: receiptComments, marker: 'golems-ratchet-live', head: receipt.head,
       expectedReal, expectedReportOnly, now, authors: ['EtanHey'], baseHasRows: true });
@@ -118,7 +121,7 @@ export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal,
   if (result.ok) return result;
   if (prScope) return { ...result, reason: `${result.reason}; PR scope: no grace, nothing merges until PR #${pr.number}'s receipt passes: ${postMergeCommand(pr.number)}` };
   const age = (now - Date.parse(pr.merged_at)) / 60000;
-  if (prior && age >= 0 && age <= GRACE_MINUTES
+  if (prior && !liveSticky(comments) && age >= 0 && age <= GRACE_MINUTES
     && prior.pulls.some(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === prior.guardedHead)) {
     const previous = validate(prior.comments, prior.allowedHeads ?? [prior.guardedHead]);
     if (previous.ok) return { ok: true, grace: true, reason: `${guardedHead.slice(0, 8)} merged ${Math.floor(age)} min ago, no receipt yet; accepted ${prior.guardedHead.slice(0, 8)} receipt; one command: ${postMergeCommand(pr.number)}; or manually: ${recoveryCommand(pr.number)}` };
@@ -173,7 +176,7 @@ export function main() {
     let result = checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads,
       expectedReportOnly: expectedReporting(rows, 'live'), prScope, batchMembers, candidateBody, usedBatchIds, candidateGuarded, expectedMacReal, expectedMacReportOnly: expectedReporting(rows, 'mac') });
     const age = (Date.now() - Date.parse(pr?.merged_at)) / 60000;
-    if (!batchMembers.length && !prScope && !result.ok && age >= 0 && age <= GRACE_MINUTES) {
+    if (!batchMembers.length && !prScope && !result.ok && !liveSticky(comments) && age >= 0 && age <= GRACE_MINUTES) {
       const previousHead = guardedAt(`${guardedHead}^1`);
       if (previousHead) {
         const previousPulls = api(`commits/${previousHead}/pulls`);
