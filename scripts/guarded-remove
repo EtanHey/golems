@@ -1407,23 +1407,27 @@ class Bound:
         self.target, self.name = target, target.name
         self.parent_fd, self.root_fd, self.info = parent_fd, root_fd, info
         self.removed_any = False
+        self.removed_bytes = None  # hub-model opts into counting allocated blocks as names go
 
     def root_id(self):
         return [self.info.st_dev, self.info.st_ino]
 
-    def remove_name(self, operation, name, fd):
+    def remove_name(self, operation, name, fd, info):
+        after = self.removed_bytes
+        if after is not None and (stat.S_ISDIR(info.st_mode) or info.st_nlink == 1):
+            after += info.st_blocks * 512
         try:
             operation(name, dir_fd=fd)
-            self.removed_any = True
+            self.removed_any, self.removed_bytes = True, after
         except FileNotFoundError:
             raise  # The name was already gone.
         except (OSError, KeyboardInterrupt, SystemExit):
             # An interruption can land after the syscall but before it returns to Python.
-            if not self.removed_any:
+            if not self.removed_any or after != self.removed_bytes:
                 try:
                     os.stat(name, dir_fd=fd, follow_symlinks=False)
                 except FileNotFoundError:
-                    self.removed_any = True
+                    self.removed_any, self.removed_bytes = True, after
                 except (KeyboardInterrupt, SystemExit) as error:
                     raise RemovalUncertain(f'removal stopped in place at {self.target}. A name may have been removed '
                                            'before the check was interrupted.') from error
@@ -6022,9 +6026,10 @@ def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
     """
     for name in sorted(os.listdir(fd)):
         rel = prefix + name
-        require_checked(ids, rel, os.stat(name, dir_fd=fd, follow_symlinks=False), fd, name, unlinked, digest_file)
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        require_checked(ids, rel, info, fd, name, unlinked, digest_file)
         if ids[rel][2] != stat.S_IFDIR:
-            remove_name(os.unlink, name, fd)
+            remove_name(os.unlink, name, fd, info)
             if unlinked and ids[rel][:2] in unlinked:
                 unlinked[ids[rel][:2]] += 1
             continue
@@ -6038,7 +6043,7 @@ def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
             now = os.stat(name, dir_fd=fd, follow_symlinks=False)
             if not os.path.samestat(now, os.fstat(child)):
                 raise drift(rel)
-            remove_name(os.rmdir, name, fd)
+            remove_name(os.rmdir, name, fd, now)
         finally:
             os.close(child)
 
@@ -6071,7 +6076,7 @@ def remove_bound(bound, ids, *, digest_file=store_digest):
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
                       'the directory now at the path was not touched')
-    bound.remove_name(os.rmdir, bound.name, bound.parent_fd)
+    bound.remove_name(os.rmdir, bound.name, bound.parent_fd, now)
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
@@ -6890,7 +6895,11 @@ def remove_hub_model(entry, home, plan, hub):
             raise Refused('tree changed right before deletion')
         keys = hub['unlink_keys']  # a regular file the proof did not read gets None, which no stat matches
         ids = {rel: ident + (keys.get(rel),) if ident[2] == stat.S_IFREG else ident for rel, ident in ids.items()}
-        remove_bound(bound, ids)
+        bound.removed_bytes = 0
+        try:
+            remove_bound(bound, ids)
+        finally:
+            hub['folder_removed_bytes'] = bound.removed_bytes
         note, shared_bytes = remove_hub_shared(bound.parent_fd, hub)
         return note, hub['bytes'] + shared_bytes
 
@@ -7273,7 +7282,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                         result.update(bytes=None, why='KeyboardInterrupt: removal may have completed. Inspect the path.')
                 if result['kind'] == 'hub-model':
                     hub = result.get('hub') or {}
-                    result['bytes'] = hub['bytes'] + hub['shared_removed_bytes'] if 'shared_removed_bytes' in hub else None
+                    result['bytes'] = (hub['bytes'] + hub['shared_removed_bytes'] if 'shared_removed_bytes' in hub
+                                       else hub.get('folder_removed_bytes'))
                 if result['kind'] == 'store-work-copy':
                     result['during_removal'] = isinstance(error, StoreRemovalFailed)
                 Receipts.write(log, row('apply', entry, result, preview_id))

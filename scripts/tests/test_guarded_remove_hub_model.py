@@ -389,6 +389,45 @@ class HubModelTests(unittest.TestCase):
         self.assertEqual([r['verdict'] for r in receipts], ['ELIGIBLE', 'REMOVED'])
         self.assertTrue(all(r['ruling_sha256'] for r in receipts))
 
+    def test_failed_folder_credits_only_unlinked_blobs(self):
+        folder, _ = self.model()
+        first, second, _ = sorted((folder / 'blobs').iterdir())
+        expected = first.stat().st_blocks * 512
+        unlink = os.unlink
+
+        def stop(name, **kwargs):
+            if name == second.name:
+                raise OSError('fixture second blob')
+            unlink(name, **kwargs)
+
+        _, result = self.apply([self.entry(folder)], patches=[mock.patch.object(os, 'unlink', stop)])
+        self.assertIn('fixture second blob', result.stderr)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        end = json.loads((self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1])
+        self.assertEqual((end['verdict'], end['bytes']), ('FAILED', expected))
+
+    def test_failed_folder_excludes_blobs_still_linked_elsewhere(self):
+        folder, _ = self.model()
+        blobs = folder / 'blobs'
+        retained = blobs / sha256(WEIGHTS)
+        outside = self.base / 'retained'
+        os.link(retained, outside)
+        expected = sum(path.stat().st_blocks * 512 for path in blobs.iterdir() if path != retained)
+        rmdir = os.rmdir
+
+        def stop(name, **kwargs):
+            if name == 'blobs':
+                raise OSError('fixture folder still present')
+            rmdir(name, **kwargs)
+
+        _, result = self.apply([self.entry(folder)], patches=[mock.patch.object(os, 'rmdir', stop)])
+        self.assertIn('fixture folder still present', result.stderr)
+        self.assertEqual(list(blobs.iterdir()), [])
+        self.assertEqual(outside.read_bytes(), WEIGHTS)
+        end = json.loads((self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1])
+        self.assertEqual((end['verdict'], end['bytes']), ('FAILED', expected))
+
     def test_a_model_with_plain_blobs_only_is_eligible(self):
         folder, _ = self.model()
         preview, applied = self.apply([self.entry(folder)])
