@@ -1700,6 +1700,391 @@ class GuardedRemoveTests(unittest.TestCase):
         self.scratch.mkdir()
         (self.scratch / 'note').write_text('synthetic scratch')
 
+    def store_copy(self, name='brainlayer-mask3'):
+        self.copy = self.home / 'Library/Caches' / name
+        self.copy.mkdir(mode=0o700, parents=True)
+        self.live, self.saved = self.home / 'live.db', self.home / 'saved.db'
+        self.db = self.copy / 'nested/copy.db'
+        self.db.parent.mkdir()
+        for path in (self.live, self.saved, self.db):
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                db.execute('CREATE TABLE IF NOT EXISTS fixture (name TEXT)')
+        self.ruling = self.home / 'ruling.txt'
+        self.ruling.write_text(f'{self.copy}\n')
+        os.utime(self.db, (100, 100))
+        os.utime(self.saved, (200, 200))
+        return self.entry(self.copy, 'store-work-copy', ruling_file=str(self.ruling),
+                          live_store=str(self.live), backup=str(self.saved))
+
+    def test_store_copy_preview_and_remove_without_reading_members(self):
+        entry = self.store_copy('brainlayer-mask4')
+        marker = self.copy / 'fixture.key'
+        marker.write_bytes(b'fixture only')
+        (self.copy / 'link').symlink_to('nested/copy.db')
+        os.utime(self.saved, (time.time() + 60,) * 2)
+        sibling = self.copy.with_name('brainlayer-mask3')
+        sibling.mkdir()
+        paths = [self.copy, self.db.parent, self.db, marker, self.copy / 'link']
+        blocks = sum(p.lstat().st_blocks * 512 for p in paths)
+        size = self.db.stat().st_size + marker.stat().st_size
+        opened, reads = [], []
+        real_open, real_read = os.open, os.read
+        live, members = self.live.stat(), [p.stat() for p in (self.db, marker, self.saved)]
+
+        def observe_open(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            if any(os.path.samestat(os.fstat(fd), member) for member in members):
+                opened.append(args[0])
+            return fd
+
+        def observe_read(fd, amount):
+            if os.path.samestat(os.fstat(fd), live):
+                reads.append(amount)
+            return real_read(fd, amount)
+
+        self.processes = [(7, str(self.live))]
+        with mock.patch.object(os, 'open', observe_open), mock.patch.object(os, 'read', observe_read):
+            preview = self.run_tool([entry])
+            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+            self.assertIn(f'2 files, {size} bytes by name, {blocks} bytes allocated', preview.stdout)
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(opened, [])
+        self.assertEqual(reads, [16, 16, 16])
+        self.assertFalse(self.copy.exists())
+        self.assertTrue(all(p.exists() for p in (self.live, self.saved, self.ruling, sibling)))
+        self.assertEqual([r['verdict'] for r in self.receipts()], ['ELIGIBLE', 'STARTED', 'REMOVED'])
+
+    def test_store_copy_closed_list(self):
+        self.assert_refused(self.store_copy('brainlayer-mask5'), 'not on scripts/lib/store-work-copies.txt')
+
+    def test_store_copy_direct_child_only(self):
+        self.assert_refused(self.store_copy('sub/brainlayer-mask4'), 'directly under Library/Caches')
+
+    def test_store_copy_requires_proof_paths(self):
+        entry = self.store_copy()
+        for field in ('ruling_file', 'live_store', 'backup'):
+            with self.subTest(field=field):
+                self.assert_refused({k: v for k, v in entry.items() if k != field}, field)
+                self.assert_refused(dict(entry, **{field: 'relative'}), f'{field} must be an absolute')
+
+    def test_store_copy_exact_ruling(self):
+        entry = self.store_copy()
+        self.ruling.write_text(f'approved {self.copy}\n')
+        self.assert_refused(entry, 'exact target on its own line')
+
+    def test_store_copy_proofs_outside_before_read(self):
+        entry = self.store_copy()
+        with mock.patch.object(self.module, 'read_bound_file', side_effect=AssertionError), \
+                mock.patch.object(self.module, 'check_live_header', side_effect=AssertionError, create=True):
+            for field in ('ruling_file', 'live_store', 'backup'):
+                with self.subTest(field=field):
+                    self.assert_refused(dict(entry, **{field: str(self.db)}), f'{field} is inside')
+
+    def test_store_copy_requires_directory(self):
+        entry = self.store_copy()
+        self.copy.rename(self.home / 'original')
+        self.copy.touch()
+        self.assert_refused(entry, 'not a directory')
+
+    def test_store_copy_linked_root(self):
+        entry = self.store_copy()
+        self.copy.symlink_to(self.copy.rename(self.home / 'original'))
+        self.assert_refused(entry, 'symlink')
+
+    def test_store_copy_linked_ancestor(self):
+        entry = self.store_copy()
+        parent = self.copy.parent
+        parent.symlink_to(parent.rename(self.home / 'original'))
+        self.assert_refused(entry, 'symlink')
+
+    def test_store_copy_owner(self):
+        entry = self.store_copy()
+        with mock.patch.object(os, 'getuid', return_value=self.copy.stat().st_uid + 1), \
+                mock.patch.object(self.module, 'caller', return_value='fixture'):
+            self.assert_refused(entry, 'other owner')
+
+    def test_store_copy_private_mode(self):
+        entry = self.store_copy()
+        self.copy.chmod(0o750)
+        self.assert_refused(entry, 'mode 0700')
+
+    def test_store_copy_home_volume(self):
+        entry = self.store_copy()
+        home, real = self.home.stat(), os.fstat
+
+        def different_volume(fd):
+            info = real(fd)
+            if os.path.samestat(info, home):
+                return types.SimpleNamespace(st_dev=info.st_dev + 1, st_ino=info.st_ino)
+            return info
+
+        with mock.patch.object(os, 'fstat', different_volume):
+            self.assert_refused(entry, 'crosses a mount point')
+
+    def test_store_copy_nested_mount(self):
+        entry = self.store_copy()
+        other = types.SimpleNamespace(st_dev=self.copy.stat().st_dev + 1, st_mode=stat.S_IFDIR)
+        with mock.patch.object(self.module, 'walk_fd', return_value=[('nested', other, None, 'nested')]):
+            self.assert_refused(entry, 'mount point: nested')
+
+    def test_store_copy_git(self):
+        entry = self.store_copy()
+        (self.db.parent / '.git').touch()
+        self.assert_refused(entry, 'Git metadata: nested/.git')
+
+    def test_store_copy_bare_git(self):
+        entry = self.store_copy()
+        self.fixture_git('init', '-q', '--bare', self.db.parent / 'repo')
+        self.assert_refused(entry, 'bare Git repository: nested/repo')
+
+    def test_store_copy_special_files(self):
+        entry = self.store_copy()
+        for mode in (stat.S_IFSOCK, stat.S_IFCHR, stat.S_IFBLK, stat.S_IFIFO):
+            special = types.SimpleNamespace(st_dev=self.copy.stat().st_dev, st_mode=mode)
+            with self.subTest(mode=mode), mock.patch.object(
+                    self.module, 'walk_fd', return_value=[('device', special, None, 'device')]):
+                self.assert_refused(entry, 'special file: device')
+
+    def test_store_copy_hard_link(self):
+        entry = self.store_copy()
+        os.link(self.db, self.home / 'other')
+        self.assert_refused(entry, 'hard link: nested/copy.db')
+
+    def test_store_copy_live_hard_link(self):
+        entry = self.store_copy()
+        os.link(self.live, self.copy / 'alias')
+        self.assert_refused(entry, 'hard link with live_store: alias')
+
+    def test_store_copy_external_symlink(self):
+        entry = self.store_copy()
+        (self.copy / 'alias').symlink_to(self.live)
+        self.assert_refused(entry, 'symlink leaves the work copy (alias)')
+
+    def test_store_copy_preserves_other_name_denials(self):
+        entry = self.store_copy()
+        for name, reason in (('first.bak', 'backup'), ('weights.gguf', 'model'), ('sessions/x.jsonl', 'session history')):
+            with self.subTest(name=name):
+                path = self.copy / name
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+                self.assert_refused(entry, f'contains {reason}: {name}')
+                path.unlink()
+
+    def test_store_copy_requires_regular_files(self):
+        entry = self.store_copy()
+        alias = self.home / 'alias'
+        alias.symlink_to(self.live)
+        for field in ('live_store', 'backup'):
+            for path in (self.home, alias, self.home / 'missing'):
+                with self.subTest(field=field, path=path):
+                    self.assert_refused(dict(entry, **{field: str(path)}), f'{field} must be a regular file')
+
+    def test_store_copy_nonempty_files(self):
+        entry = self.store_copy()
+        empty = self.home / 'empty'
+        empty.touch()
+        for field in ('live_store', 'backup'):
+            with self.subTest(field=field):
+                self.assert_refused(dict(entry, **{field: str(empty)}), f'{field} is empty')
+
+    def test_store_copy_separate_backup(self):
+        entry = self.store_copy()
+        self.assert_refused(dict(entry, backup=str(self.live)), 'backup is the same file as live_store')
+
+    def test_store_copy_manifest_proofs(self):
+        entry = self.store_copy()
+        other = self.home / '.cache/pip'
+        other.mkdir(parents=True)
+        proof = other / 'proof'
+        proof.touch()
+        for field in ('live_store', 'backup', 'ruling_file'):
+            with self.subTest(field=field):
+                result = self.run_tool([dict(entry, **{field: str(proof)}), self.entry(other, 'cache')])
+                self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+                self.assertIn('manifest conflict', result.stdout)
+                self.assertIn(str(proof), result.stdout)
+
+    def test_store_copy_live_outside_even_invalid_row(self):
+        entry = self.store_copy()
+        other = self.home / 'other'
+        other.mkdir()
+        self.live.rename(other / 'live.db')
+        result = self.run_tool([dict(entry, live_store=str(other / 'live.db')), self.entry(other, 'cache')])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('live_store overlaps another manifest target', result.stdout)
+
+    def test_store_copy_live_header(self):
+        entry = self.store_copy()
+        self.live.write_bytes(b'x' * self.live.stat().st_size)
+        self.assert_refused(entry, 'live_store has no SQLite header')
+
+    def test_store_copy_size_boundary(self):
+        entry = self.store_copy()
+        (self.copy / 'small.db').touch()
+        os.utime(self.copy / 'small.db', (100, 100))
+        with self.db.open('ab') as handle:
+            handle.truncate(10000)
+        os.utime(self.db, (100, 100))
+        with self.live.open('ab') as handle:
+            handle.truncate(8999)
+            self.assert_refused(entry, 'smaller than 90% of nested/copy.db')
+            handle.truncate(9000)
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_store_copy_requires_database(self):
+        entry = self.store_copy()
+        self.db.rename(self.copy / 'other')
+        self.assert_refused(entry, 'no regular *.db')
+
+    def test_store_copy_newest_file(self):
+        entry = self.store_copy()
+        sidecar = self.db.parent / 'copy.db-wal'
+        sidecar.touch()
+        for stamp in (200, 201):
+            with self.subTest(stamp=stamp):
+                os.utime(sidecar, (stamp, stamp))
+                self.assert_refused(entry, 'backup must be newer than nested/copy.db-wal')
+
+    def test_store_copy_unfinished_backup(self):
+        entry = self.store_copy()
+        self.stub('lsof', 'if [ "$2" = "--" ]; then exit 0; fi; exit 1')
+        self.assert_refused(entry, 'cannot prove backup finished')
+
+    def test_store_copy_open_member(self):
+        entry = self.store_copy()
+        self.stub('lsof', 'if [ "$2" = "+D" ]; then exit 0; fi; exit 1')
+        self.assert_refused(entry, 'a process has a file open')
+
+    def test_store_copy_lsof_failure(self):
+        entry = self.store_copy()
+        self.stub('lsof', 'if [ "$2" = "+D" ]; then echo unreadable >&2; fi; exit 1')
+        self.assert_refused(entry, 'lsof error')
+
+    def test_store_copy_running_process(self):
+        entry = self.store_copy()
+        self.processes = [(81, str(self.copy / 'program'))]
+        self.assert_refused(entry, 'process 81 runs')
+
+    def test_store_copy_unreadable_process(self):
+        entry = self.store_copy()
+        with mock.patch.object(self.module, 'process_executables',
+                               side_effect=self.module.Refused('cannot read the executable of process 82')):
+            self.assert_refused(entry, 'cannot read the executable of process 82')
+
+    def test_store_copy_listing_drift(self):
+        entry = self.store_copy()
+        for change in ('size', 'time', 'rename'):
+            with self.subTest(change=change):
+                preview = self.preview_id(self.run_tool([entry]))
+                if change == 'size':
+                    with self.db.open('ab') as handle:
+                        handle.write(b'x')
+                    os.utime(self.db, (100, 100))
+                elif change == 'time':
+                    os.utime(self.db, (101, 101))
+                else:
+                    self.db.rename(self.db.parent / 'different.db')
+                result = self.run_tool([entry], '--apply', '--preview', preview)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('tree changed since the preview', result.stderr)
+                self.assertTrue(self.copy.exists())
+
+    def test_store_copy_restored_mtime(self):
+        entry = self.store_copy()
+        preview = self.preview_id(self.run_tool([entry]))
+        before = self.db.stat()
+        with self.db.open('r+b') as handle:
+            handle.write(b'x')
+        os.utime(self.db, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('tree changed since the preview', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_unlink_rechecks_member(self):
+        entry = self.store_copy()
+        remove = self.module.remove_bound
+
+        def change(*args):
+            os.link(self.db, self.home / 'another')
+            return remove(*args)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'remove_bound', change)])
+        self.assertIn('tree changed during removal: nested/copy.db', result.stderr)
+        self.assertTrue(self.db.exists())
+        self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
+
+    def test_store_copy_final_checks(self):
+        entry = self.store_copy()
+        for action, why in (
+                (lambda: self.ruling.write_text(f'{self.copy}\nchanged\n'), 'ruling_file changed'),
+                (lambda: os.utime(self.db, (102, 102)), 'listing changed since preview'),
+                (lambda: self.saved.touch(), 'backup changed during the busy check'),
+                (lambda: self.live.write_bytes(b'x' * self.live.stat().st_size), 'SQLite header')):
+            with self.subTest(why=why):
+                result = self.apply_with([entry], patches=[self.unused_hook(2, action)])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(why, result.stderr)
+                self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
+                self.assertTrue(self.db.exists())
+
+    def test_store_copy_busy_check_change(self):
+        entry = self.store_copy()
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: (self.copy / 'new').touch())])
+        self.assertIn('target changed during the busy check', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_external_file_change(self):
+        entry = self.store_copy()
+        real = getattr(self.module, 'check_live_header', None)
+
+        def change(*args):
+            real(*args)
+            self.saved.touch()
+
+        with mock.patch.object(self.module, 'check_live_header', change, create=True):
+            self.assert_refused(entry, 'backup changed during verification')
+
+    def test_store_copy_last_listing(self):
+        entry = self.store_copy()
+        real = getattr(self.module, 'check_live_header', None)
+        calls = []
+
+        def change(*args):
+            real(*args)
+            calls.append(True)
+            if len(calls) == 2:
+                (self.db.parent / 'late').touch()
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'check_live_header', change)])
+        self.assertIn('listing changed during verification', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_interrupted(self):
+        entry = self.store_copy()
+        synced = []
+        fsync, unlink = os.fsync, os.unlink
+
+        def record(fd):
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1]['verdict'])
+
+        def interrupt(name, **kwargs):
+            unlink(name, **kwargs)
+            if 'dir_fd' in kwargs:
+                raise SystemExit(99)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'fsync', record),
+                                                   mock.patch.object(os, 'unlink', interrupt)])
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertEqual(synced, ['STARTED'])
+        self.assertEqual(self.receipts()[-1]['verdict'], 'STARTED')
+        self.assertTrue(self.copy.is_dir())
+        self.assertFalse(self.db.exists())
+
     def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
         target = self.home / relative
         target.mkdir(parents=True, exist_ok=True)
