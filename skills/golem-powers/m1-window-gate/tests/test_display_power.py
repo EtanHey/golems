@@ -73,6 +73,15 @@ ALLOW = (
 
 
 class DisplayPower(unittest.TestCase):
+    def test_literal_dialog_sentence(self):
+        import runpy
+
+        action = runpy.run_path(str(HOOK))["power_action"]
+        dialog = 'display dialog "Read then sleep well"'
+        self.assertFalse(action('osascript', ['-e', dialog], 0, ''))
+        self.assertTrue(action('osascript', ['-e', dialog, '-e', 'if true then sleep'], 0, ''))
+        self.assertTrue(action('osascript', ['-e', 'if true then sleep'], 0, ''))
+
     def test_returned_sentence(self):
         import runpy
 

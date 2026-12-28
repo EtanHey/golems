@@ -266,11 +266,12 @@ class ReadingGuard:
             self._event(f'MEMORY_READING_RECOVERED after_failures={self.failures}')
         self.failures, self.last_good = 0, self.clock()
 
-    def failed(self, error):
-        """Record one failed reading; True means stop the job now."""
+    def failed(self, error, *, over_limit=False):
+        """Record a failure. A known overrun already has its own stop reason."""
         self.failures += 1
         unseen = self.clock() - self.last_good
-        stop = self.failures >= FAILED_READINGS_TO_STOP and unseen >= SECONDS_WITHOUT_GOOD_READING_TO_STOP
+        stop = (not over_limit and self.failures >= FAILED_READINGS_TO_STOP
+                and unseen >= SECONDS_WITHOUT_GOOD_READING_TO_STOP)
         text = (f'MEMORY_READING_FAILED failures={self.failures} seconds_without_good={unseen:.1f} '
                 f'error={describe(error)}')
         self._event(f'{text} STOP exit=70' if stop else text, always=stop)

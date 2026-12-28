@@ -120,3 +120,14 @@ def test_unclear_removal_without_nested_worktrees(tmp_path_factory, command):
 
 def test_known_parent(repo):
     assert 'outer/child' in check(repo, 'git worktree remove outer')
+
+
+def test_explicit_checkout_with_same_basename(tmp_path_factory):
+    project = make_repo(tmp_path_factory, nested=True)
+    root, env = project
+    for name in ('A/topic', 'B/topic', 'B/topic/child'):
+        subprocess.run(['git', 'worktree', 'add', '--detach', name], cwd=root, env=env,
+                       capture_output=True, check=True)
+    assert not check(project, 'git -C A worktree remove ./topic')
+    assert 'B/topic/child' in check(project, 'git -C B worktree remove ./topic')
+    assert 'B/topic/child' in check(project, 'git worktree remove B/topic')

@@ -45,6 +45,7 @@ import importlib.util  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
 import re  # noqa: E402
+import signal  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
 from contextlib import redirect_stderr, redirect_stdout  # noqa: E402
@@ -969,15 +970,26 @@ def run_preflight(repo, number, sha, env, deadline):
     if remaining <= 1:
         raise Refuse('Blocked: the merge check ran out of time before preflight could run. A merge can wait a minute: retry it.')
     try:
-        proc = subprocess.run([sys.executable, '-B', str(preflight), repo, str(number), '--head', sha, *extra],
-                              cwd=scratch, capture_output=True, text=True, timeout=remaining)
+        command = [sys.executable, '-B', str(preflight), repo, str(number), '--head', sha, *extra]
+        with subprocess.Popen(command, cwd=scratch, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True, env={**os.environ, 'GOLEMS_MERGE_GATE_PID': str(os.getpid())}) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                # Signal our private group before reaping its leader, while
+                # the child's PID still reserves the group ID.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
     except subprocess.TimeoutExpired:
         raise Refuse(f'Blocked: merge-preflight did not finish within {BUDGET_SECONDS:.0f} s (a busy machine, no network, '
                      f'or GitHub is slow). A merge can wait a minute: run {PREFLIGHT_HINT} {repo} {number} --head {sha} '
                      'and retry the merge.')
     except OSError as exc:
         raise Refuse(f'Blocked: merge-preflight could not run ({exc.strerror or exc}). Ask the lead to reinstall golems.')
-    return proc.returncode, (proc.stdout + '\n' + proc.stderr).splitlines()
+    return proc.returncode, (stdout + '\n' + stderr).splitlines()
 
 
 def decide_branch(merge, deadline, event_cwd):
