@@ -7053,6 +7053,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                            bytes(257) + b'ustar', b'070701', b'\x1f\x8b', b'BZh', b'\xfd7zXZ\0', b'\x28\xb5\x2f\xfd',
                            b'\x50\x2a\x4d\x18', b'\x04\x22\x4d\x18', b'\x89PNG', b'GIF89a', b'RIFF', b'ID3',
                            b'OggS', b'MThd', b'.snd', b'SQLite format 3', b'\x37\x7f\x06\x82', bytes(8) + b'DUCK',
+                           b'PAR1', b'PARE', b'\x93NUMPY', b'\x80\x02', b'\x80\x04', b'\x80\x05', b'\x80\x06',
+                           b'wOFF', b'wOF2', b'\0\1\0\0', b'true', b'typ1', b'ttcf', b'OTTO', b'\0asm',
                            bytes(12) + b'\x62\x31\x05\0', b'\x89HDF\r\n\x1a\n'):
                 with self.subTest(path, header=header):
                     data = header + b'\0payload'

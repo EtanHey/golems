@@ -2290,8 +2290,11 @@ def opaque(name, data):
                          b'070701', b'070702', b'070707', b'xar!', b'MSCF', b'\x1f\x8b', b'BZh', b'\xfd7zXZ\0',
                          b'\x28\xb5\x2f\xfd', b'\x04\x22\x4d\x18', b'MThd', b'.snd', b'wvpk', b'MAC ',
                          b'\0\0\1\0', b'\0\0\2\0', b'8B64', b'\x76\x2f\x31\x01', b'\0\0\0\x0cjP  ',
+                         b'PAR1', b'PARE', b'\x93NUMPY', b'\0asm',
+                         b'wOFF', b'wOF2', b'\0\1\0\0', b'true', b'typ1', b'ttcf', b'OTTO',
                          b'SQLite format 3', b'\x37\x7f\x06\x82', b'\x37\x7f\x06\x83',
                          b'\xd9\xd5\x05\xf9\x20\xa1\x63\xd7', b'\x89HDF\r\n\x1a\n'))
+            or (len(data) >= 2 and data[0] == 0x80 and data[1] >= 2)  # pickle protocol header
             or data[257:262] == b'ustar' or data[8:12] == b'DUCK'
             or data[12:16] in (b'\x62\x31\x05\0', b'\0\x05\x31\x62', b'\x61\x15\x06\0', b'\0\x06\x15\x61')
             or re.match(rb'[\x50-\x5f]\x2a\x4d\x18', data)):  # skippable zstd frames
