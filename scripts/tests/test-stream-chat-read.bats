@@ -30,6 +30,37 @@ setup() {
     [ "${lines[2]}" = "remaining chat: <>" ]
 }
 
+@test "partial conversion cannot supply chat on either rerun" {
+    source "$BATS_TEST_DIRNAME/../stalker/process/inputs.sh"
+    log() { :; }
+    stalker_resolve_command() { echo stub; }
+    OUT_DIR="$BATS_TEST_TMPDIR/output"
+    mkdir "$OUT_DIR"
+    STALKER_FORCE_RESCORE=0
+    GEMS_FILE="$OUT_DIR/gems.md"
+    input="$BATS_TEST_TMPDIR/messages.json"
+    echo '[{"user":"a","message":"first"},{"message":"broken"}]' > "$input"
+    for retry in "$input" ""; do
+        CHAT_LOG="$input"
+        CHAT_IS_JSON=true
+        prepare_stream_inputs
+        [ -z "$CHAT_LOG" ]
+        CHAT_LOG="$retry"
+        preflight_stream
+        prepare_stream_inputs
+        [ -z "$CHAT_LOG" ]
+        [ -z "$(ls -A "$OUT_DIR")" ]
+    done
+    echo '[{"user":"a","message":"complete"}]' > "$input"
+    CHAT_LOG="$input"
+    prepare_stream_inputs
+    [ "$(cat "$CHAT_LOG")" = "[00:00:00] a: complete" ]
+    echo invalid > "$input"
+    CHAT_LOG="$input"
+    prepare_stream_inputs
+    [ "$(cat "$CHAT_LOG")" = "[00:00:00] a: complete" ]
+}
+
 @test "unreadable chat is absent for the remaining stream stages" {
     source "$BATS_TEST_DIRNAME/../stalker/process/inputs.sh"
     log() { :; }
