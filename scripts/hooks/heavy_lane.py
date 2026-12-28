@@ -689,6 +689,11 @@ def line_snapshot(deadline):
                             lane = label(data[:-1].decode())
                 waiters.append(dict(place=len(waiters)+1, lane=lane, minutes=minutes,
                                     status=heavy_queue.identity_status(pid, birth)))
+    withheld = None
+    if probe.host == 'm4' and slots[0]['state'] == 'free':
+        withheld = primary_withhold_reason(deadline, home)
+        if withheld:
+            slots[0].update(state='withheld', reason=withheld)
     reason = 'Nobody waits.'
     if waiters:
         if not probe.pressure_ok(home/'.local/bin/m4-heavy-gate', deadline, view=True):
@@ -698,7 +703,7 @@ def line_snapshot(deadline):
         elif any(s['state'] == 'free' for s in slots):
             reason = 'A slot is free, the first waiter starts at its next look.'
         else:
-            reason = 'All slots are occupied.'
+            reason = withheld or 'All slots are occupied.'
     return dict(slots=slots, waiters=waiters, reason=reason)
 
 
@@ -721,7 +726,7 @@ def show_line(as_json):
         print(json.dumps(report))
     else:
         for i, row in enumerate(report['slots'], 1):
-            print(f'Slot {i}', 'free' if row['state'] == 'free' else
+            print(f'Slot {i}', row.get('reason', 'free') if row['state'] != 'occupied' else
                   '{lane}, {minutes} min, limit {limit_seconds} s'.format(**row))
         for row in report['waiters']:
             print("#{place} {lane}, waiting {minutes} min, {status}".format(**row))
