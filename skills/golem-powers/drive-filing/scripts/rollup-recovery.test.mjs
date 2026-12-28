@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync, readdirSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { realNode } from "../../../../scripts/tests/lib/node-home.mjs";
 import { fixture, ROLLUP, NOW, uploadPaths, listFiles, rollup } from "./rollup-test-parts/common.mjs";
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const intents = (repo) => {
@@ -30,7 +31,7 @@ test("a late monthly destination preserves both files", () => {
     };
     syncBuiltinESMExports();
   `);
-  const result = spawnSync("node", ["--import", hook, ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply"],
+  const result = spawnSync(realNode, ["--import", hook, ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply"],
     { encoding: "utf8", env: { PATH: process.env.PATH, HOME: repo } });
   expect(result.status).not.toBe(0);
   expect(result.stderr).toMatch(/EEXIST|destination exists/);
