@@ -339,6 +339,27 @@ test('workspace consumers follow exact and wildcard exports, bare barrels and un
   assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(),
     Object.keys(files).filter(p => p.startsWith('packages/client/') && !p.endsWith('other.test.ts')).sort());
 });
+test('a relative path selects the runtime test in a sibling package', t => {
+  const path = 'packages/green-invoice-mcp/src/api.ts';
+  const suite = 'packages/services/src/__tests__/runtime-env.test.ts';
+  const files = { [suite]: readFileSync(suite, 'utf8') };
+  const r = fixture(t, [path], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.command),
+    [['bun', 'test', '--no-env-file', './' + suite]]);
+});
+
+test('relative imports across packages resolve extensions and directory indexes', t => {
+  const files = {
+    'packages/client/alias.test.ts': "import { run } from '../demo/src/api/index.js'",
+    'packages/client/folder.test.ts': "require('../demo/src/api')",
+    'packages/client/local.test.ts': "import './src/api/index.js'",
+  };
+  const r = fixture(t, ['packages/demo/src/api/index.ts'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
 test('real shared state-store import selects its test', t => {
   const path = 'packages/shared/src/lib/state-store.ts';
   const suite = 'packages/shared/src/__tests__/state-store.test.ts';

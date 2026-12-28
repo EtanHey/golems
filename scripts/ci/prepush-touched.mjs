@@ -380,13 +380,13 @@ async function main() {
   }
   const owns = (test, file) => {
     if (workspaceMatch(test, file)) return true;
+    // Relative paths can reach sibling packages, including paths built at runtime.
+    for (const [, spec] of text(test).matchAll(/['"](\.\.?\/[^'"\n]+)['"]/g)) {
+      if (pointsTo(join(dirname(test), spec), file)) return true;
+    }
     if (test.split('/')[1] !== file.split('/')[1]) return false;
     if (test.endsWith('.py')) return text(test).includes(basename(file));
     if (stem(test).replace(/[._-](test|spec)$/, '').replace('/__tests__/', '/') === stem(file)) return true;
-    for (const [, spec] of text(test).matchAll(/['"](\.\.?\/[^'"\n]+)['"]/g)) {
-      const target = stem(join(dirname(test), spec));
-      if (target === stem(file) || target + '/index' === stem(file)) return true;
-    }
     return text(test).includes(file);
   };
   // Keep existing workflow commands. Discover additional tests from tracked files only.
