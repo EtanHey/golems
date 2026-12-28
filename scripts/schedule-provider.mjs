@@ -142,7 +142,10 @@ export function mergeUsage(...maps) {
   for (const map of maps) {
     for (const [key, entry] of Object.entries(map ?? {})) {
       const prev = out[key];
-      out[key] = combineEntry(prev, entry);
+      const combined = combineEntry(prev, entry);
+      // An override can block a stale reading, but its expiry cannot refresh it.
+      const unknown = [prev, entry].find(item => item?.state === 'unknown') ?? prev?.afterReset ?? entry.afterReset;
+      out[key] = combined.state === 'exhausted' && unknown ? { ...combined, afterReset: unknown } : combined;
     }
   }
   return out;
@@ -155,7 +158,7 @@ function assess(usage, candidate, atMs) {
   // Expiry applies to each scope separately. An elapsed provider block cannot erase a
   // live model block, or turn an unknown model reading into verified room (and vice versa).
   const current = entries.map(entry => entry.state === 'exhausted' && entry.resets_at
-    && ms(entry.resets_at, 'resets_at') <= atMs ? { state: 'ok' } : entry);
+    && ms(entry.resets_at, 'resets_at') <= atMs ? entry.afterReset ?? { state: 'ok' } : entry);
   const worst = current.reduce(combineEntry);
   if (worst.state === 'ok') return { usable: true, verified: true };
   if (worst.state === 'unknown') return { usable: true, verified: false, entry: worst };
