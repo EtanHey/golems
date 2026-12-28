@@ -1,6 +1,6 @@
 import { boundaryFiles } from "../ci/boundary-clones.mjs";
 import { Database } from "bun:sqlite";
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -33,6 +33,10 @@ function copyInstallerSupport(destinationRoot) {
 }
 
 const dirs = [];
+let seedRoot;
+afterAll(() => {
+  if (seedRoot) rmSync(seedRoot, { recursive: true, force: true });
+});
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const git = (cwd, ...args) => {
@@ -182,16 +186,9 @@ function fakePython(fx, name, version) {
   return at;
 }
 
-function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
-  const scratch = path.join(here, "../../docs.local/install-hooks-fixtures");
-  mkdirSync(scratch, { recursive: true });
-  const root = realpathSync(mkdtempSync(path.join(scratch, "install-hooks-")));
-  dirs.push(root);
+function buildSeed(root) {
   const origin = path.join(root, "origin.git");
-  const home = path.join(root, "home");
-  // ownerLayout: the repo sits at ~/Gits/golems, where the recovery hint points.
-  const repo = ownerLayout ? path.join(home, "Gits/golems") : path.join(root, "golems");
-  mkdirSync(path.dirname(repo), { recursive: true });
+  const repo = path.join(root, "golems");
   git(root, "init", "-q", "--bare", "-b", "master", origin);
   git(root, "clone", "-q", origin, repo);
   mkdirSync(path.join(repo, "skills/golem-powers/demo-gate/hooks"), { recursive: true });
@@ -217,6 +214,30 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "seed");
   git(repo, "push", "-q", "origin", "HEAD:master");
+}
+
+function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
+  const scratch = path.join(here, "../../docs.local/install-hooks-fixtures");
+  mkdirSync(scratch, { recursive: true });
+  if (!seedRoot) {
+    const seed = realpathSync(mkdtempSync(path.join(scratch, "seed-")));
+    // A failed build belongs to this test. Only keep a complete seed until afterAll.
+    dirs.push(seed);
+    buildSeed(seed);
+    dirs.pop();
+    seedRoot = seed;
+  }
+  const root = realpathSync(mkdtempSync(path.join(scratch, "install-hooks-")));
+  dirs.push(root);
+  const origin = path.join(root, "origin.git");
+  const home = path.join(root, "home");
+  // ownerLayout: the repo sits at ~/Gits/golems, where the recovery hint points.
+  const repo = ownerLayout ? path.join(home, "Gits/golems") : path.join(root, "golems");
+  mkdirSync(path.dirname(repo), { recursive: true });
+  // Copy both object stores independently. A local clone can hardlink objects.
+  cpSync(path.join(seedRoot, "origin.git"), origin, { recursive: true });
+  cpSync(path.join(seedRoot, "golems"), repo, { recursive: true });
+  git(repo, "remote", "set-url", "origin", origin);
   mkdirSync(path.join(home, ".claude/hooks"), { recursive: true });
   const text = settings ?? `${JSON.stringify({ ...UNRELATED, hooks: { SessionStart: [{ hooks: [EXTERNAL] }] } }, null, 2)}\n`;
   writeFileSync(path.join(home, ".claude/settings.json"), text);
@@ -231,6 +252,42 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   }
   return { root, repo, home, manifest, settingsPath: path.join(home, ".claude/settings.json") };
 }
+
+test("installer fixtures reuse one seed with independent files and origins", () => {
+  const a = fixture();
+  const seed = seedRoot;
+  expect(seed).toBeDefined();
+  const b = fixture({ ownerLayout: true });
+  expect(seedRoot).toBe(seed);
+  const catalog = "skills/catalog.json";
+  const file = fx => path.join(fx.repo, catalog);
+  const original = readFileSync(file(a), "utf8");
+  const initial = git(a.repo, "rev-parse", "HEAD");
+  function origin(fx) {
+    const bare = path.join(fx.root, "origin.git");
+    expect(realpathSync(bare)).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--all", "origin")).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--push", "--all", "origin")).toBe(bare);
+    return bare;
+  }
+  const remote = origin(a);
+  writeFileSync(file(a), "{}\n");
+  git(a.repo, "commit", "-qm", "only A", "--", catalog);
+  git(a.repo, "push", "-q", "origin", "HEAD:master");
+  expect(git(remote, "show", "master:" + catalog)).toBe("{}");
+
+  const c = fixture({ privateSuite: false });
+  expect(seedRoot).toBe(seed);
+  expect(new Set([a, b, c].map(fx => statSync(file(fx)).ino)).size).toBe(3);
+  for (const fx of [b, c]) {
+    expect(readFileSync(file(fx), "utf8")).toBe(original);
+    expect(git(fx.repo, "rev-parse", "HEAD")).toBe(initial);
+    expect(git(origin(fx), "rev-parse", "master")).toBe(initial);
+  }
+  writeFileSync(file(b), "only B");
+  expect(readFileSync(file(a), "utf8")).toBe("{}\n");
+  expect(readFileSync(file(c), "utf8")).toBe(original);
+});
 
 function run(fx, ...args) {
   const env = fixtureEnv(fx);
