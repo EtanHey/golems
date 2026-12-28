@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { availableParallelism, tmpdir } from 'node:os';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -25,6 +25,63 @@ function run(units, args = [], preload = '', quietLanes) {
   });
   assert.ifError(result.error);
   return { ...result, dir };
+}
+
+for (const [mode, action] of Object.entries({
+  success: 'exit 0', failure: 'exit 7', cancel: 'kill -TERM "$PPID"; sleep 30',
+  timeout: 'sleep 30',
+})) {
+  test('unit directories disappear after ' + mode, () => {
+    const r = run([unit(mode, `
+      printf '%s\\n' "$TMPDIR" "$HOME" > "$DIR/paths"
+      echo evidence
+      echo data > "$TMPDIR/file"
+      echo data > "$HOME/file"
+      ${action}
+    `)], [], mode === 'timeout' ? `
+      const real = setTimeout;
+      globalThis.setTimeout = (fn, ms) => real(fn, ms === 30000 ? 10000 : ms);
+    ` : '');
+    assert.equal(r.status, mode === 'success' ? 0 : 1, r.stderr);
+    assert.match(r.stdout, /evidence/);
+    if (mode === 'timeout') assert.match(r.stderr, /timed out/);
+    const paths = readFileSync(join(r.dir, 'paths'), 'utf8').trim().split('\n');
+    assert.equal(paths.length, 2);
+    assert.deepEqual(paths.filter(path => existsSync(path)), []);
+  });
+}
+
+test('unit cleanup warns once and continues after a removal error', () => {
+  const r = run([unit('sample', 'echo "$HOME" > "$DIR/home"')], [], `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const remove = fs.rmSync;
+    fs.rmSync = (path, options) => {
+      if (path.includes('/checks-')) throw new Error('fixture removal error');
+      remove(path, options);
+    };
+    syncBuiltinESMExports();
+  `);
+  assert.equal(r.status, 0);
+  assert.match(r.stderr.trim(), /^sample: .*fixture removal error$/);
+  assert.ok(!existsSync(readFileSync(join(r.dir, 'home'), 'utf8').trim()));
+});
+
+for (const phase of ['exit', 'timeout']) {
+  test('unit stop error on ' + phase + ' keeps the summary', () => {
+    const r = run([unit('sample', 'true')], [], `
+      process.kill = () => { throw new Error('fixture stop error'); };
+      if ('${phase}' === 'timeout') {
+        const real = setTimeout;
+        globalThis.setTimeout = (fn, ms) => ms === 30000 ? queueMicrotask(fn) : real(fn, ms);
+      }
+    `);
+    assert.equal(r.status, phase === 'timeout' ? 1 : 0, r.stderr);
+    assert.match(r.stderr, /sample: Failed to stop process group \d+: fixture stop error/);
+    assert.equal(r.stderr.match(/fixture stop error/g).length, phase === 'timeout' ? 2 : 1);
+    if (phase === 'timeout') assert.match(r.stderr, /timed out/);
+    assert.match(r.stdout, /checks: units=1/);
+  });
 }
 
 test('longest units meet at a barrier, output stays whole and exclusive work runs last', () => {
@@ -200,7 +257,7 @@ test('cancellation reports a stop error and still tries the next group', { skip:
     });
   `);
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stderr, /Failed to stop process group \d+: fixture stop error/);
+  assert.match(r.stderr, /first: Failed to stop process group \d+: fixture stop error/);
   assert.match(r.stderr, /groups attempted=2/);
   assert.match(r.stdout, /checks: units=2/);
 });
