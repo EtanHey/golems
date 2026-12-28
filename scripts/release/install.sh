@@ -396,9 +396,9 @@ else
   mv "$work/payload" "$destination"
 fi
 [ -f "$destination/scripts/release/install.sh" ] || fail 'release payload is missing scripts/release/install.sh'
-already=false
-read_current
-[ "$previous_current" != "releases/$version" ] || already=true
+# A switch can stop between publishing current and its receipt. Only
+# use_current verified both. Otherwise finish activation from the payload.
+already=$reuse_current
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
 firecrawl_down=false
@@ -468,10 +468,10 @@ if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
     fi
   fi
 fi
-# An older wrapper can stop after link reconciliation, before recording history.
+# Publication can stop after the receipt, even on hosts without client hooks.
 finish_update=false
-if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
-    ! awk -v v="$version" '$0==v {seen=1} END {exit !seen}' "$prefix/release-history" 2>/dev/null; then
+if [ "$already" = true ] &&
+    ! awk -v v="$version" 'NR==1 {seen=($0==v)} END {exit !seen}' "$prefix/release-history" 2>/dev/null; then
   finish_update=true
 fi
 if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false ]; then

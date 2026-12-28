@@ -512,6 +512,24 @@ function installGeneration(dir, next, script = installer, env = { HOME: dir, PAT
     { env, encoding: 'utf8' });
 }
 
+for (const interrupted of ['release.json', 'release-prune-plan']) {
+  test(`hook-free retry finishes interrupted ${interrupted} publication`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), first = generation(0), next = generation(1);
+    ok(installGeneration(dir, first));
+    const env = failingTool(dir, 'mv', `if [ "$3" = "$HOME/.golems/${interrupted}" ]; then exit 73; fi`);
+    expect(installGeneration(dir, next, installer, env).status).toBe(73);
+    expect(readlinkSync(join(prefix, 'current'))).toBe('releases/' + next.version);
+    ok(installGeneration(dir, next));
+    const receipt = readFileSync(join(prefix, 'release.json'), 'utf8');
+    expect(JSON.parse(receipt).version).toBe(next.version);
+    expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(next.version + '\n' + first.version + '\n');
+    const retry = installGeneration(dir, next);
+    ok(retry);
+    expect(retry.stdout).toContain('already current');
+    expect(readFileSync(join(prefix, 'release.json'), 'utf8')).toBe(receipt);
+  });
+}
+
 function pinHistory(pending) {
   const dir = home(), prefix = join(dir, '.golems'), releases = join(prefix, 'releases');
   const history = join(prefix, 'release-history'), plan = join(prefix, 'release-prune-plan');
