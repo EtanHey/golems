@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 function run(extra: string[] = [], apply = true, environment = {}) {
-  const r = Bun.spawnSync([process.execPath, cli, 'install', '--config', config, ...(apply && !extra.includes('--dry-run') ? ['--apply'] : []), ...extra], { env: isolatedBunTestEnv({ ...process.env, HOME: home, REPOGOLEM_OP_BIN: '/does/not/exist', ...environment }), stdout: 'pipe', stderr: 'pipe' });
+  const r = Bun.spawnSync([process.execPath, cli, 'install', '--config', config, ...(apply && !extra.includes('--dry-run') ? ['--apply'] : []), ...extra], { env: isolatedBunTestEnv({ PATH: process.env.PATH, HOME: home, REPOGOLEM_OP_BIN: '/does/not/exist', ...environment }), stdout: 'pipe', stderr: 'pipe' });
   return { code: r.exitCode, text: r.stdout.toString() + r.stderr.toString() };
 }
 test('dry run leaves zshrc, seats and installation untouched', () => {
@@ -66,6 +66,30 @@ test('selects the matching machine seat view and preserves that machine settings
   expect(run(['--host', 'fixture-host']).code).toBe(0);
   expect(run(['--rollback']).code).toBe(0);
   expect(readFileSync(join(home, '.golems/config.yaml'), 'utf8')).toBe(m1);
+});
+
+test('machine reinstall reuses an identical view after rollback', () => {
+  const seat = readFileSync(config, 'utf8');
+  const args = ['--host', 'fixture'];
+  writeFileSync(config, 'machineSeatConfigs:\n  fixture: |\n' + seat.replace(/^./gm, '    $&'));
+  expect(run(args).code).toBe(0);
+  expect(run(['--rollback']).code).toBe(0);
+  const target = join(home, '.config/repogolem/machine-config.yaml');
+  expect(readFileSync(target, 'utf8')).toBe(seat);
+  expect(run([...args, '--dry-run']).code).toBe(0);
+  expect(run(args).code).toBe(0);
+  expect(readlinkSync(join(home, '.golems/config.yaml'))).toBe(target);
+});
+
+test('machine reinstall leaves a different unowned view alone', () => {
+  const seat = readFileSync(config, 'utf8');
+  writeFileSync(config, 'machineSeatConfigs:\n  fixture: |\n' + seat.replace(/^./gm, '    $&'));
+  const root = join(home, '.config/repogolem');
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'machine-config.yaml'), seat + '# local\n');
+  const before = treeSnapshot();
+  expect(run(['--host', 'fixture']).text).toContain('unmanaged machine seat view');
+  expect(treeSnapshot()).toEqual(before);
 });
 
 test('install and rollback default to dry run', () => {

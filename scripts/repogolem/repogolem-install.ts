@@ -200,7 +200,10 @@ export function runInstall(argv: string[]): number {
   if (!previous && (clean.includes(start) || clean.includes(end))) throw new Error('unmanaged installer block; nothing written');
   const after = clean.split('\n').filter(line => !legacy.test(line)).join('\n').replace(/\n*$/, '\n') + managedBlock(config);
   if (!previous) {
-    if (seatTarget !== config && existsSync(seatTarget)) throw new Error('unmanaged machine seat view exists; nothing written');
+    if (seatTarget !== config && existsSync(seatTarget) &&
+        (!lstatSync(seatTarget).isFile() || !readFileSync(seatTarget).equals(Buffer.from(seatText)))) {
+      throw new Error('unmanaged machine seat view exists; nothing written');
+    }
     safePath(home, seats);
   }
   const oldText = previous ? (previous.hadSeats ? readFileSync(join(root, 'seats.before'), 'utf8') : '') : existsSync(seats) ? readFileSync(seats, 'utf8') : '';
