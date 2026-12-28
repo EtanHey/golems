@@ -13,13 +13,43 @@ const intents = (repo) => {
 const apply = (repo, ...nodeArgs) => spawnSync("node", [
   ...nodeArgs, ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply", "--json",
 ], { encoding: "utf8" });
-// Exit the real CLI after rename, before its journal write.
+test("a late monthly destination preserves both files", () => {
+  const repo = fixture({ "2026-01-01-a.md": "original" });
+  const source = join(repo, "docs.local/2026-01-01-a.md");
+  const target = join(repo, "docs.local/2026-01/2026-01-01-a.md");
+  const hook = join(repo, "writer.mjs");
+  writeFileSync(hook, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      rename(from, to);
+      if (to.includes("rollup-progress-") && JSON.parse(fs.readFileSync(to)).moves[0].state === "moving") {
+        fs.writeFileSync(${JSON.stringify(target)}, "other", { flag: "wx" });
+      }
+    };
+    syncBuiltinESMExports();
+  `);
+  const result = spawnSync("node", ["--import", hook, ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply"],
+    { encoding: "utf8", env: { PATH: process.env.PATH, HOME: repo } });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/EEXIST|destination exists/);
+  expect(readFileSync(target, "utf8")).toBe("other");
+  expect(readFileSync(source, "utf8")).toBe("original");
+});
+
+// Exit the real CLI after a move, before its journal write.
 function interrupt(repo, after) {
   writeFileSync(join(repo, "interrupt.mjs"), `
     import fs from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     const rename = fs.renameSync;
     let moves = 0;
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (from) => {
+      unlink(from);
+      if (++moves === ${after}) process.exit(86);
+    };
     fs.renameSync = (from, to) => {
       rename(from, to);
       if (String(from).includes('/docs.local/') && !String(from).includes('/_drive-filing/') && ++moves === ${after}) process.exit(86);
