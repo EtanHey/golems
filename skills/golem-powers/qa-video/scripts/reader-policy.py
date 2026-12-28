@@ -437,6 +437,7 @@ def check(work, transcript, *, t3=None):
         reader = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(reader)
         allowed = set(admission['sheets'])
+        seen_evidence = set()
         for path in sorted(work.rglob('helper-receipts/*.json')):
             entry = {'receipt': str(path.relative_to(work)), 'status': 'unread', 'reads': 0}
             ledger['windows'].append(entry)
@@ -450,6 +451,11 @@ def check(work, transcript, *, t3=None):
                 if any(row.get(k) != verified[k] for k in verified):
                     entry['reason'] = 'receipt differs from its T3 derivation'
                     continue
+                evidence = verified['evidence_sha256']
+                if evidence in seen_evidence:
+                    entry['reason'] = 'duplicate verified evidence'
+                    continue
+                seen_evidence.add(evidence)
                 images = [image for image in verified['image_sha256']
                           if image in allowed and Path(image).is_relative_to(work)
                           and 'must-read' not in Path(image).relative_to(work).parts]
