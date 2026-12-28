@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -670,7 +671,7 @@ test("hooks-live CLI uses the selected manifest for both hosts despite invoking-
       fixtures:[{path:file,sha256:createHash("sha256").update(readFileSync(file)).digest("hex")}],dependencies:[] }));
     // Hook definitions ignore invoking-manifest drift; skills still use the checkout catalog.
     writeFileSync(path.join(repo, "scripts/hooks/manifest.json"), "uncommitted invoking drift");
-    const env = { ...process.env, HOME: path.join(f.root, "home"), CODEX_HOME: f.codexHome,
+    const env = { HOME: path.join(f.root, "home"), CODEX_HOME: f.codexHome,
       RATCHET_SKILL_CONFIG: path.join(f.root, "fixture-parity-not-configured.json"),
       GOLEMS_HEAVY_LOCK: path.join(f.root, "fixture-heavy.lock"), GOLEMS_HEAVY_MIN_FREE_GB: "0", GOLEMS_WORKTREE_MIN_FREE_GB: "0" };
     const bin = path.join(f.root, "machine-bin"); mkdirSync(bin);
@@ -680,7 +681,7 @@ cp.spawnSync=function(file,args,options){if(file===process.execPath&&args.includ
 require('node:module').syncBuiltinESMExports();\n`);
     env.NODE_OPTIONS = [process.env.NODE_OPTIONS, `--require=${preload}`].filter(Boolean).join(" ");
     writeFileSync(path.join(bin, "scutil"), `#!/bin/sh\nprintf '%s\\n' '${host === "mbp" ? "MacBook-Pro" : "Locals-MacBook-Pro"}'\n`, { mode: 0o755 });
-    env.PATH = `${bin}:${env.PATH}`;
+    env.PATH = `${bin}:${nodePath}`;
     delete env.GOLEMS_HEAVY_SUITE_HELD;
     const invoke = (...args) => spawnSync("node", [path.resolve(import.meta.dir, "../hooks/install-hooks.mjs"),
       "--host", host, "--repo", repo, ...args], { env, encoding: "utf8" });
