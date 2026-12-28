@@ -263,10 +263,14 @@ class Release:
 
 
 def helper_pid(path):
+    """pid of the process that listens on `path`, or None."""
     try:
         with socket.socket(socket.AF_UNIX) as probe:
             probe.connect(str(path))
-            raw = probe.getsockopt(0, 2, 4)  # LOCAL_PEERPID
+            if sys.platform == "darwin":
+                raw = probe.getsockopt(0, 2, 4)  # SOL_LOCAL, LOCAL_PEERPID
+            else:  # struct ucred {pid_t pid; uid_t uid; gid_t gid} of the process that listens
+                raw = probe.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)[:4]
             return int.from_bytes(raw, sys.byteorder)
     except OSError:
         return None
