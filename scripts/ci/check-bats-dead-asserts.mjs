@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Conventional Bats blocks and helpers with a closing brace at column zero.
 // Only inspect top-level lists. Nested shell programs and case arms are opaque.
-import { readFileSync, realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export function parts(source) {
   return Array.from(source.matchAll(/^load ['"]?([\w-]+-parts\/[\w.-]+\.bash)['"]?\s*$/gm), m => m[1]);
@@ -108,7 +108,7 @@ export function deadAssertions(source) {
   return [...hits];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const { run, skip } = JSON.parse(readFileSync('scripts/ci/bats-suites.json', 'utf8'));
   const files = new Set([...run, ...Object.keys(skip)]);
   for (const file of files) {

@@ -1,6 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { deadAssertions, parts } from '../ci/check-bats-dead-asserts.mjs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const entries = [
+  ['scripts/ci/check-bats-dead-asserts.mjs', 1, /bats-suites\.json/],
+  ['scripts/ci/check-skill-evals.mjs', 2, /usage: check-skill-evals/],
+  ['skills/golem-powers/gemini-research/scripts/prompt-preflight.mjs', 2, /usage: prompt-preflight/],
+];
+const root = fileURLToPath(new URL('../../', import.meta.url));
+
+test('checks import quietly when the starting script is missing', () => {
+  for (const [path] of entries) {
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+      'await import(process.argv[2])', 'missing/entry.mjs', join(root, path)],
+    { cwd: root, env: {}, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout + result.stderr, '');
+  }
+});
+
+test('checks run through a preserved checkout link', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'linked-checks-'));
+  const link = join(dir, 'checkout');
+  symlinkSync(root, link, 'dir');
+  t.after(() => { unlinkSync(link); rmdirSync(dir); });
+  for (const [path, status, diagnostic] of entries) {
+    const result = spawnSync(process.execPath, ['--preserve-symlinks-main', join(link, path), '--invalid', '--invalid'],
+      { cwd: dir, env: {}, encoding: 'utf8' });
+    assert.equal(result.status, status, result.stderr);
+    assert.match(result.stderr, diagnostic);
+  }
+});
 
 const block = body => '@test "example" {\n' + body + '\n}\n';
 
