@@ -196,7 +196,8 @@ RED_SQL_REGEXES = [
 # and plain paths. In particular, -E takes a value in rg but not in git grep.
 _SEARCH_PATH = r"[ \t]+[a-zA-Z0-9_./][a-zA-Z0-9_./{},-]*"
 _LITERAL_SEARCH = re.compile(
-    r"(?:git[ \t]+grep(?:[ \t]+-[niwFEIP]+)*|rg(?:[ \t]+-[niwFIP]+)*)"
+    r"(?:(?:git[ \t]+)?grep(?:[ \t]+-[niwFEIP]+)*|rg(?:[ \t]+-[niwFIP]+)*"
+    r"|(?:ag|ack)(?:[ \t]+-[niw]+)*)"
     r"(?:[ \t]+-e)?[ \t]+"
     r"""(?P<pattern>'(?!-)[^'\r\n]+'|"(?!-)[^"$`\\\r\n]+")"""
     r"(?:[ \t]+--)?"
@@ -207,21 +208,37 @@ _PRINT_LINES = re.compile(
     r"sed[ \t]+-n[ \t]+'(?:[0-9]+(?:,[0-9]+)?p;)*[0-9]+(?:,[0-9]+)?p'"
     rf"(?:{_SEARCH_PATH})+"
 )
+_APPEND_NOTE = re.compile(
+    r"[ \t]*printf[ \t]+'%s\\n'[ \t]+'[^'\r\n]*'[ \t]*>>[ \t]*[a-zA-Z0-9_./-]+[ \t]*[;\n]"
+)
+_READ_END = re.compile(r"[ \t]*(?:[;\n]|\Z)[ \t\n]*")
 
 
-def sql_scan_text(command):
-    """Mask only pattern spans. Never treat a line in an unknown shell context as argv."""
-    lines = []
-    for line in command.split("\n"):
-        line = line.strip(" \t")
-        match = _LITERAL_SEARCH.fullmatch(line)
-        if match:
-            start, end = match.span("pattern")
-            line = line[:start] + "''" + line[end:]
-        elif line and not _PRINT_LINES.fullmatch(line):
+def sql_scan_text(raw, command):
+    """Mask only patterns in a complete batch of literal, independent reads."""
+    # The data parser can blank printf's quoted arguments. Keep its verdict
+    # on the note and require the entire following batch to be unchanged.
+    note = _APPEND_NOTE.match(raw)
+    batch = raw[note.end():] if note else raw
+    if not batch or (raw != command and (not note or not command.endswith(batch))):
+        return command
+    parts = [command[:-len(batch)]]
+    pos = len(batch) - len(batch.lstrip(" \t\n"))
+    kept = 0
+    while pos < len(batch):
+        search = _LITERAL_SEARCH.match(batch, pos)
+        read = search or _PRINT_LINES.match(batch, pos)
+        # Consume a whole quoted pattern or sed program before looking for
+        # a separator. Pipes, extra options and unknown commands cancel all masks.
+        end = read and _READ_END.match(batch, read.end())
+        if not end:
             return command
-        lines.append(line)
-    return "\n".join(lines)
+        if search:
+            start, stop = search.span("pattern")
+            parts.extend((batch[kept:start], "''"))
+            kept = stop
+        pos = end.end()
+    return "".join(parts) + batch[kept:]
 
 
 # RED: file access patterns — matched as file paths, not substrings.
@@ -1186,8 +1203,7 @@ def classify_tool(tool_name, tool_input):
                 else f"Dangerous command: {guardian_reason}"
             )
             return "RED", reason
-        # Never infer argument boundaries from a rewritten heredoc.
-        sql_text = sql_scan_text(command) if command == raw_command else command
+        sql_text = sql_scan_text(raw_command, command)
         for sql_re, label in RED_SQL_REGEXES:
             if re.search(sql_re, sql_text, re.IGNORECASE):
                 return "RED", f"Dangerous command: {label}"
