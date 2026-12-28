@@ -43,6 +43,23 @@ test("splits a block into commands, joining continuations, compounds and heredoc
   ]);
 });
 
+test("a final do argument leaves the next command on its own line", () => {
+  const [block] = shellBlocks("```bash\necho do\npwd\n```");
+  expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([[2, "echo do"], [3, "pwd"]]);
+});
+
+test("then and else arguments do not join recipes but compound commands stay together", () => {
+  const loop = "for x in a b; do\n  echo \"$x\"\ndone";
+  const branch = "if true; then\n  echo yes\nelse\n  echo no\nfi";
+  const lines = ["printf then", "echo else # advice", "echo to-do", "echo do do", loop, branch, "pwd"];
+  expect(commandsOf(["```sh", ...lines, "```"].join("\n"))).toEqual(lines);
+});
+
+test("a loop following a shell operator stays together through done", () => {
+  const loop = "true && for x in a b; do\n  echo \"$x\"\ndone";
+  expect(commandsOf(["```bash", loop, "pwd", "```"].join("\n"))).toEqual([loop, "pwd"]);
+});
+
 test("a here-string leaves the next recipe on its own line", () => {
   const [block] = shellBlocks("```bash\ncat <<< sample\necho next\n```");
   expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([
