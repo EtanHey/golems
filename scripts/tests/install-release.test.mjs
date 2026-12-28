@@ -1093,10 +1093,30 @@ for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the
 test('current client retry requires Node for readiness', () => {
   const { dir, env } = outageFixture();
   expect(readFileSync(join(dir, '.golems/release-history'), 'utf8').split('\n')[0]).toBe(release.version);
+  const agents = join(dir, 'Library/LaunchAgents');
+  mkdirSync(agents, { recursive: true });
+  const link = join(dir, '.claude/skills/pr-loop');
+  for (const job of ['serve', 'mcp', 'watch']) {
+    const plist = join(agents, `com.golems.firecrawl-${job}.plist`);
+    writeFileSync(plist, '');
+    rmSync(link);
+    const result = update(dir, { ...env, PATH: minimal }, release);
+    expect(readlinkSync(link)).toBe(join(dir, '.golems/current/skills/golem-powers/pr-loop'));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/readiness.*node/i);
+    expect(result.stdout).not.toContain('already current');
+    rmSync(plist);
+  }
+});
+test('current client retry without a Firecrawl job needs no Node', () => {
+  const { dir, env } = outageFixture();
+  const agents = join(dir, 'Library/LaunchAgents');
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, 'com.golems.firecrawl-other.plist'), '');
   const result = update(dir, { ...env, PATH: minimal }, release);
-  expect(result.status).toBe(1);
-  expect(result.stderr).toMatch(/readiness.*node/i);
-  expect(result.stdout).not.toContain('already current');
+  ok(result);
+  expect(result.stdout).toContain('already current');
+  expect(result.stdout).not.toContain('Firecrawl');
 });
 test('Firecrawl retry distinguishes a failed check and skips unmanaged hosts', () => {
   const { dir, env } = outageFixture();

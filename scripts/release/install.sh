@@ -426,8 +426,14 @@ else
 fi
 if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
     [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
-  command -v node >/dev/null 2>&1 || fail 'Firecrawl readiness check requires node on PATH'
-  node "$destination/scripts/hooks/firecrawl-services.mjs" || {
+  if ! command -v node >/dev/null 2>&1; then
+    # A hook receipt alone does not imply a Firecrawl install. Match firecrawlLayout's job names.
+    for job in serve mcp watch; do
+      [ ! -f "$HOME/Library/LaunchAgents/com.golems.firecrawl-$job.plist" ] || fail 'Firecrawl readiness check requires node on PATH'
+    done
+  elif node "$destination/scripts/hooks/firecrawl-services.mjs"; then
+    :
+  else
     status=$?
     if [ "$status" = 78 ]; then
       firecrawl_down=true
@@ -435,7 +441,7 @@ if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
       printf 'installed, but readiness check failed (exit %s)\n' "$status" >&2
       exit "$status"
     fi
-  }
+  fi
 fi
 # An older wrapper can stop after link reconciliation, before recording history.
 finish_update=false
