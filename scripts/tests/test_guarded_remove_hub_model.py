@@ -386,8 +386,47 @@ class HubModelTests(unittest.TestCase):
                 self.assertEqual(headers.get('Range'), 'bytes=0-0', path)
         receipts = [json.loads(line) for line in
                     (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
-        self.assertEqual([r['verdict'] for r in receipts], ['ELIGIBLE', 'REMOVED'])
+        self.assertEqual([r['verdict'] for r in receipts], ['ELIGIBLE', 'STARTED', 'REMOVED'])
         self.assertTrue(all(r['ruling_sha256'] for r in receipts))
+
+    def test_failed_folder_credits_only_unlinked_blobs(self):
+        folder, _ = self.model()
+        first, second, _ = sorted((folder / 'blobs').iterdir())
+        expected = first.stat().st_blocks * 512
+        unlink = os.unlink
+
+        def stop(name, **kwargs):
+            if name == second.name:
+                raise OSError('fixture second blob')
+            unlink(name, **kwargs)
+
+        _, result = self.apply([self.entry(folder)], patches=[mock.patch.object(os, 'unlink', stop)])
+        self.assertIn('fixture second blob', result.stderr)
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        end = json.loads((self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1])
+        self.assertEqual((end['verdict'], end['bytes']), ('FAILED', expected))
+
+    def test_failed_folder_excludes_blobs_still_linked_elsewhere(self):
+        folder, _ = self.model()
+        blobs = folder / 'blobs'
+        retained = blobs / sha256(WEIGHTS)
+        outside = self.base / 'retained'
+        os.link(retained, outside)
+        expected = sum(path.stat().st_blocks * 512 for path in blobs.iterdir() if path != retained)
+        rmdir = os.rmdir
+
+        def stop(name, **kwargs):
+            if name == 'blobs':
+                raise OSError('fixture folder still present')
+            rmdir(name, **kwargs)
+
+        _, result = self.apply([self.entry(folder)], patches=[mock.patch.object(os, 'rmdir', stop)])
+        self.assertIn('fixture folder still present', result.stderr)
+        self.assertEqual(list(blobs.iterdir()), [])
+        self.assertEqual(outside.read_bytes(), WEIGHTS)
+        end = json.loads((self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1])
+        self.assertEqual((end['verdict'], end['bytes']), ('FAILED', expected))
 
     def test_a_model_with_plain_blobs_only_is_eligible(self):
         folder, _ = self.model()
@@ -947,6 +986,19 @@ class HubModelTests(unittest.TestCase):
             self.assertFalse(first.exists() or second.exists())
             self.assertFalse(os.path.lexists(path))
 
+    def test_preview_names_each_shared_file_with_its_removal_row(self):
+        files = {'a.safetensors': WEIGHTS, 'b.safetensors': VOICE}
+        first, _ = self.model(name='first', files=files, shared=tuple(files))
+        second, _ = self.model(name='second', files={'a.safetensors': WEIGHTS}, shared=('a.safetensors',))
+        third, _ = self.model(name='third', files={'b.safetensors': VOICE}, shared=('b.safetensors',))
+        manifest = [self.entry(folder) for folder in (first, second, third)]
+        preview = self.run_tool(manifest)
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'] * 3, preview.stdout + preview.stderr)
+        why = self.rows(preview)[0][4]
+        self.assertIn(f'1 shared file go with row 1 ({xet_hash(WEIGHTS)})', why)
+        self.assertIn(f'1 shared file go with row 2 ({xet_hash(VOICE)})', why)
+        self.assertNotIn('2 shared files go with row 2', why)
+
     def test_a_shared_file_is_hashed_once_per_run(self):
         first, _ = self.model(name='one', shared=('model.safetensors',))
         second, _ = self.model(name='two', files={'w.safetensors': WEIGHTS}, shared=('w.safetensors',))
@@ -961,6 +1013,51 @@ class HubModelTests(unittest.TestCase):
             preview = self.run_tool([self.entry(first), self.entry(second)])
         self.assertEqual(self.verdicts(preview), ['ELIGIBLE', 'ELIGIBLE'], preview.stdout)
         self.assertEqual([name for name, _ in reads].count(xet_hash(WEIGHTS)), 1)
+
+    def apply_between_shared_files(self, after_first):
+        files = {'model.safetensors': WEIGHTS, 'voice.safetensors': VOICE}
+        folder, _ = self.model(files=files, shared=tuple(files))
+        first, second = sorted(files.values(), key=xet_hash)
+        removed = self.shared_path(first)
+        expected = self.own_bytes(folder) + sum(os.stat(str(removed) + suffix).st_blocks * 512
+                                               for suffix in ('', '.lock', '.refs'))
+        real = os.unlink
+        calls = []
+
+        def unlink(name, **kwargs):
+            real(name, **kwargs)
+            if name == removed.name:
+                calls.append(name)
+                after_first(second)
+
+        preview, applied = self.apply([self.entry(folder)], patches=(mock.patch.object(os, 'unlink', unlink),))
+        self.assertEqual(calls, [removed.name], applied.stdout + applied.stderr)
+        self.assertGreater(int(self.rows(preview)[0][1]), expected)
+        receipt = (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()[-1]
+        return applied, json.loads(receipt), expected, second
+
+    def test_each_shared_file_checks_for_late_users(self):
+        applied, receipt, expected, second = self.apply_between_shared_files(self.user_of)
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        link = self.hub / 'models--other--user/blobs' / sha256(second)
+        self.assertTrue(link.is_file())
+        self.assertEqual(link.read_bytes(), second)
+        for suffix in ('.lock', '.refs'):
+            self.assertTrue(self.shared_path(second).with_suffix(suffix).exists())
+        self.assertIn('now used by models--other--user', receipt['why'])
+        self.assertEqual(receipt['bytes'], expected)
+        self.assertIn(f'\t{expected}\n', applied.stdout)
+
+    def test_failed_second_scan_credits_only_removed_files(self):
+        def unknown_users(_):
+            (self.hub / 'datasets--other--new').symlink_to('missing')
+
+        applied, receipt, expected, second = self.apply_between_shared_files(unknown_users)
+        self.assertEqual(applied.returncode, 1, applied.stdout + applied.stderr)
+        self.assertEqual(receipt['verdict'], 'FAILED')
+        self.assertIn('is a symlink', receipt['why'])
+        self.assertEqual(receipt['bytes'], expected)
+        self.assertTrue(self.shared_path(second).is_file())
 
     def test_final_bytes_exclude_a_shared_file_with_a_late_user(self):
         files = {'model.safetensors': WEIGHTS, 'voice.safetensors': VOICE}
