@@ -1539,8 +1539,15 @@ def _prints_name(cmd, words, program):
     """Can this reader print the name of a file operand?"""
     if cmd == "wc":
         return True
-    for word in words[1:]:
+    for i, word in enumerate(words[1:], 1):
         word = str(word)
+        # Trust the separator after simple grep flags only. An option that
+        # takes a value (even in a cluster) could consume it instead. Keep
+        # checking patterns that could expand into several shell words.
+        if (word == "--" and cmd in ("grep", "egrep", "fgrep")
+                and all(re.fullmatch(r"-[EFGabchinoqsvwx]+", str(flag)) for flag in words[1:i])
+                and re.fullmatch(r"-[\w./:=+@,-]+", program or "")):
+            break
         if word.startswith("--") or word in _NAME_LONG:
             if word.split("=", 1)[0] in _NAME_LONG:
                 return True
