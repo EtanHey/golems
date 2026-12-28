@@ -4588,6 +4588,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.published = 'chunks/token.js'
         rows = ['# chunks 1.2.3', f'{hashlib.sha256(self.example).hexdigest()}  {self.published}',
                 f'{hashlib.sha256(self.example + b".").hexdigest()}  chunks/plain.js']
+        # Also valid under the old eight-row parser, to isolate what starts a scan.
         for i in range(6):
             rows.append(f'{hashlib.sha256(bytes([i])).hexdigest()}  chunks/file{i}.js')
         self.list_file = release / 'lib/published-package-files.txt'
@@ -4631,17 +4632,26 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         (modules / self.published).write_bytes(self.example[:-1] + b'y')
         self.assert_refused(entry, 'PEM private key')
 
-    def test_clone_published_plain(self):
+    def test_clone_published_plain_build(self):
         self.published_release()
         modules = self.js_checkout('plain')
-        self.put_tree(modules, {'chunks/package.json': '{}', 'chunks/plain.js': self.example + b'.',
+        self.put_tree(modules, {'chunks/package.json': '{}', 'chunks/plain.js': self.example + b'!',
                                 'lib/published-package-files.txt': 'not the release list'})
-        entry = self.entry(modules)
-        result = self.eligible(entry)
+        result = self.eligible(self.entry(modules))
         preview = self.home / f'.golems/guarded-remove/previews/{self.preview_id(result)}.json'
-        self.assertTrue(json.loads(preview.read_text())['entries'][0]['proof_sha256'])
-        (modules / 'chunks/plain.js').write_bytes(self.example + b'!')
-        self.assert_refused(entry, 'PEM private key')
+        self.assertIsNone(json.loads(preview.read_text())['entries'][0]['proof_sha256'])
+        # A name that does require a scan still needs no exception when the bytes are clean.
+        (modules / self.published).write_text('export {}')
+        with self.module.check_path(modules, self.home) as bound, mock.patch.object(
+                self.module, 'published_files', create=True) as lookup:
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output')
+            lookup.assert_not_called()
+
+    def test_clone_published_plain_clone(self):
+        self.published_release()
+        entry = self.released_clone()
+        self.put_tree(self.repo / 'node_modules', {'chunks/package.json': '{}', 'chunks/plain.js': self.example + b'!'})
+        self.eligible(entry)
 
     def test_clone_published_path(self):
         entry, modules = self.published_install()
@@ -4686,11 +4696,31 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         with mock.patch.object(self.module, 'cleared_credential', change):
             self.assert_refused(entry, 'file changed while it was read')
 
+    def test_clone_published_empty(self):
+        self.published_release()
+        entry = self.entry(self.build_output())
+        self.list_file.write_text('')
+        self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('empty lib/published-package-files.txt', result.stderr)
+
+    def test_clone_published_sizes(self):
+        self.published_release()
+        rows = self.list_file.read_text().splitlines()
+        entry = self.entry(self.build_output())
+        for count in (1, 2):
+            with self.subTest(count=count):
+                self.list_file.write_text('\n'.join(rows[:count + 1]) + '\n')
+                self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+                self.eligible(entry)
+
     def test_clone_published_invalid(self):
         self.published_release()
         rows = self.list_file.read_text().splitlines()
         entry = self.entry(self.build_output())
-        for bad in (None, [], rows[:-1], rows + ['bad'], rows + [rows[1]], rows[:-1] + [rows[1]], rows[1:],
+        for bad in (None, rows[:1], rows + ['bad'], rows + [rows[1]], rows[:-1] + [rows[1]], rows[1:],
+                    rows + [rows[0]], rows + ['# other 1.0.0'],
                     rows[:-1] + ['bad  chunks/a.js'], rows[:-1] + ['a' * 64 + '  chunks/../a.js']):
             with self.subTest(last=bad and bad[-1]):
                 if bad is None:
@@ -4706,11 +4736,11 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         path = SCRIPT.parent / 'lib/published-package-files.txt'
         self.assertTrue(path.is_file())
         rows = path.read_text().splitlines()
-        self.assertEqual(sum(row.startswith('# ') for row in rows), 4)
-        for row in rows:
-            self.assertRegex(row, r'^(?:# [a-z0-9-]+ \d+\.\d+\.\d+|[0-9a-f]{64}  [a-z0-9-]+/[\w./-]+)$')
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], '# bun-types 1.3.11')
+        self.assertRegex(rows[1], r'^[0-9a-f]{64}  bun-types/docs/runtime/secrets\.mdx$')
         self.assertIn('lib/published-package-files.txt', self.module.INPUT_FILES)
-        self.assertEqual(len(self.module.published_files()), 8)
+        self.assertEqual(self.module.published_files(), {'bun-types/docs/runtime/secrets.mdx': rows[1][:64]})
 
     def publish_media(self, files):
         self.put_tree(self.repo, files)

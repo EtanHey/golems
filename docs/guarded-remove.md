@@ -441,11 +441,12 @@ and no other kind changes.
   also masks `glpat-`, `sb_secret_`, `AIza`, `pk_` keys, JWTs (`eyJ…`) and long random words; those shapes live in
   that skill's script, which the remover does not ship, and JWT and random-word shapes match ordinary minified code
   and test fixtures, so they are not added.
-- **Published examples.** In a proven ignored `node_modules` of a `build-output` or `released-clone` row,
-  a regular file such as `bun-types/docs/runtime/secrets.mdx` can pass a credential hit only if its exact
-  path after the last `node_modules/` and the SHA-256 of all bytes read during the scan match one of the
-  eight entries in the remover's own `lib/published-package-files.txt`. The scan reads through the end even
-  after a hit. A missing, malformed or duplicate entry refuses the run. The preview and unlink checks still apply.
+- **Published example.** The remover's `lib/published-package-files.txt` never starts a scan. When the
+  credential scan already finds a hit in a proven ignored `node_modules` of a `build-output` or
+  `released-clone` row, the remover reads to the end and checks the regular file's exact path after the
+  last `node_modules/` and its whole-file SHA-256. Only the published `bun-types` 1.3.11 page at
+  `bun-types/docs/runtime/secrets.mdx` is listed. Preview and unlink checks still apply. A missing or
+  empty list, a malformed line or a duplicate refuses the run.
 - **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
   cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
   cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
