@@ -6670,13 +6670,36 @@ class Receipts:
         outside_every_repo(self.root)
         os.chmod(self.root, 0o700)
 
-    def open(self):
+    def open(self, *, read=False):
         self.prepare()
-        fd = os.open(self.root / 'receipts.jsonl', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        access = os.O_RDWR if read else os.O_WRONLY
+        fd = os.open(self.root / 'receipts.jsonl', access | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         os.fchmod(fd, 0o600)
-        handle = os.fdopen(fd, 'a')
+        handle = os.fdopen(fd, 'a+' if read else 'a')
         fcntl.flock(handle, fcntl.LOCK_EX)
         return handle
+
+    @staticmethod
+    def unfinished_clones(handle, paths):
+        pending = {}
+        host = socket.gethostname()
+        handle.seek(0)
+        for line in handle.buffer:
+            try:
+                item = json.loads(line)
+            except (ValueError, RecursionError):
+                continue  # a power cut can leave a partial last row
+            if (not isinstance(item, dict) or item.get('host') != host or item.get('mode') != 'apply'
+                    or item.get('kind') != 'released-clone'):
+                continue
+            path, preview = item.get('path'), item.get('preview')
+            if not isinstance(path, str) or path not in paths or not isinstance(preview, str):
+                continue
+            if item.get('verdict') == 'STARTED' and re.fullmatch('[0-9a-f]{32}', preview):
+                pending[path] = preview
+            elif item.get('verdict') in ('REMOVED', 'FAILED') and pending.get(path) == preview:
+                del pending[path]
+        return pending
 
     @staticmethod
     def write(handle, row):
@@ -6759,7 +6782,13 @@ def preview(raw, entries, home, state, drive_host=None):
                           for r in results]}
     preview_id = sha256_bytes(canonical_json(record))[:32]
     receipts = Receipts(state)
-    with receipts.open() as log:
+    clones = {r['path'] for r in results if r['kind'] == 'released-clone' and isinstance(r['path'], str)}
+    with receipts.open(read=bool(clones)) as log:
+        if clones:
+            pending = receipts.unfinished_clones(log, clones)
+            for result in results:
+                if result['kind'] == 'released-clone' and isinstance(result['path'], str) and result['path'] in pending:
+                    result['why'] += f"; unfinished removal from preview {pending[result['path']]}, inspect the clone"
         previews = state / 'previews'
         previews.mkdir(mode=0o700, exist_ok=True)
         if previews.is_symlink():
@@ -6852,6 +6881,9 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 status = 1
                 continue
             try:
+                if result['kind'] == 'released-clone':
+                    started = dict(result, verdict='STARTED', why='starting final checks and removal in place')
+                    Receipts.write(log, row('apply', entry, started, preview_id))
                 outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                        hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
                                        drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),

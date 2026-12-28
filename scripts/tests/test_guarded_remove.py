@@ -3068,6 +3068,44 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 ''')
         return self.entry(self.repo, 'released-clone', authority='Fixture decision: "Release the finished clone."')
 
+    def test_clone_interrupted_receipt(self):
+        entry = self.released_clone()
+        preview = self.preview_id(self.run_tool([entry]))
+        synced = []
+        fsync, unlink = os.fsync, os.unlink
+
+        def record(fd):
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1])
+
+        def power_loss(name, **kwargs):
+            unlink(name, **kwargs)
+            if 'dir_fd' in kwargs:
+                raise SystemExit(99)  # no chance to write FAILED
+
+        result = self.run_tool([entry], '--apply', '--preview', preview, patches=[
+            mock.patch.object(os, 'fsync', record), mock.patch.object(os, 'unlink', power_loss)])
+        self.assertEqual(result.returncode, 99, result.stderr)
+        self.assertEqual([r['verdict'] for r in synced], ['STARTED'])
+        self.assertEqual(synced[0]['preview'], preview)
+        self.assertEqual(synced[0]['path'], str(self.repo))
+        again = self.run_tool([entry])
+        self.assertIn('unfinished removal', again.stdout)
+        self.assertIn(preview, again.stdout)
+        self.assertIn('unfinished removal', self.receipts()[-1]['why'])
+
+    def test_clone_start_write_failure(self):
+        entry = self.released_clone()
+        preview = self.preview_id(self.run_tool([entry]))
+        with mock.patch.object(os, 'fsync', side_effect=OSError('fixture disk full')):
+            result = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('fixture disk full', result.stderr)
+        self.assertTrue(self.tracked.exists())
+        self.assertEqual(self.tracked.read_text(), 'first\n')
+        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
+
     def test_clone_released(self):
         entry = dict(self.released_clone(), release_tags=['ready'])
         self.repo_git('branch', 'topic/ready')
@@ -3079,11 +3117,12 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertFalse(self.repo.exists())
         self.assertEqual(list(self.repo.parent.iterdir()), [])
         self.assertEqual((self.peer / 'file').read_text(), 'first\n')
-        preview, applied = self.receipts()
+        preview, started, applied = self.receipts()
+        self.assertEqual(started['verdict'], 'STARTED')
         self.assertEqual(applied['verdict'], 'REMOVED')
         self.assertGreater(applied['bytes'], 0)
         self.assertEqual(applied['bytes'], preview['bytes'])
-        for row in (preview, applied):
+        for row in (preview, started, applied):
             self.assertEqual(row['origin'], self.origin)
             self.assertEqual(row['head'], self.tip)
             self.assertEqual(row['branches'], {'main': self.tip, 'topic/ready': self.tip})
@@ -3434,6 +3473,8 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.assertEqual(self.tracked.read_text(), 'first\n')
         row = self.receipts()[-1]
         self.assertEqual(row['verdict'], 'FAILED')
+        self.assertEqual(self.receipts()[-2]['verdict'], 'STARTED')
+        self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
         for message in (row['why'], result.stderr):
             self.assertIn(f'removal stopped in place at {self.repo}', message)
             self.assertIn('remaining files stay there', message)

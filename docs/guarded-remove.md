@@ -779,6 +779,11 @@ each repeat the proof.
 The receipt records `origin`, `head`, `branches` (each local branch name and commit),
 `reflog_only` and allocated `bytes`. As for other rows, snapshots can reduce the space recovered.
 
+Apply flushes a `STARTED` receipt to disk before the final checks and removal. If that write
+fails, the clone stays put. If a run stops without a matching `REMOVED` or `FAILED` row,
+the next preview of that path flags the unfinished removal and names the earlier preview.
+Inspect the clone before retrying. The interruption may have happened before any file was removed.
+
 Apply removes files in place through the same checked directory descriptors as the other
 directory kinds. It needs no space for a second copy. If removal stops partway, the error
 and receipt name the original path. What remains stays there, including any surviving Git
@@ -1515,7 +1520,8 @@ directory must be outside every repository: the tool runs `git rev-parse` there 
 `GIT_*` variable removed and the C locale, and only git's own answer that neither the folder nor
 any folder above it is a repository (exit 128) counts. Any other exit or output refuses, such as
 the one for a `.git` file that leads nowhere, and so does a work tree, a bare
-repository or Git metadata at or above the directory. One JSON row per entry per run,
+repository or Git metadata at or above the directory. One JSON row per entry per run
+(plus a `STARTED` row when applying an eligible `released-clone`),
 previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
 parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
