@@ -227,7 +227,7 @@ Every Codex dispatch follows this section. It is the only home of these rules.
 **Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).** Codex is used hard: Astra builds, Codex reads, and a Codex seat may orchestrate.
 
 - **What a Codex seat may lead:** one engine's performance work, or another bounded mission orc names. Only orc names a mission; no lead opens a Codex seat without one. It runs on Astra at high effort, reads with Terra or Luna children and builds with Astra children in worktrees, at most four builders at once.
-- **Who owns the seat (owner ruling, 29 Dec 2026):** the repo's Claude lead, not orc. The lead starts it and each successor as its own delegate child, answers its mail, wakes it and takes its reports; orc gets only a blocker the lead cannot decide.
+- **Who owns the seat (owner, 29 Dec 2026):** the repo's Claude lead, not orc. The lead starts it and each successor as its own delegate child, answers its mail, wakes it when its builders finish and takes its reports; orc gets only blockers the lead cannot decide.
 - **What stays with that lead:** the review by the other vendor, the merge, installs and releases. A Codex seat never starts a reviewer, never merges and never changes a guard.
 - **How long:** about 100 turns or 6 hours, then a five-line handoff and a fresh seat. Every other Codex child keeps the short limit: about 2 hours or 40 turns.
 - **How many per Claude lead:** four Codex builders at once, up to eight Codex children while the others only read.
