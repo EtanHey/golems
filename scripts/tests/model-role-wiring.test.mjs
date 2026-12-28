@@ -868,7 +868,7 @@ test('Codex-led seats carry the 28 Dec 2026 ruling and no lifted rule stays besi
   const seats = skill.split('### Codex seats (2026-11-13)')[1]?.split('\n## ')[0];
   assert.ok(seats, '§ Codex seats is required');
   for (const rule of [
-    '**Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).**', 'Only orc names a mission',
+    '**Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).**', 'Only orc names a mission', 'The lead starts it and each successor as its own delegate child',
     'A Codex seat never starts a reviewer, never merges and never changes a guard.', 'the merge, installs and releases',
     'about 100 turns or 6 hours', 'about 2 hours or 40 turns', 'four Codex builders at once, up to eight Codex children while the others only read',
     'never fast; xhigh only on orc\'s word; nobody waits inside a turn', 'Sun 3 Jan 2027',

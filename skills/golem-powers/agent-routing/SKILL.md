@@ -226,20 +226,21 @@ Every Codex dispatch follows this section. It is the only home of these rules; o
 
 **Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).** Codex is used hard: Astra builds, Codex reads, and a Codex seat may orchestrate.
 
-- **What a Codex seat may lead:** one engine's performance work, or another bounded mission orc names. Only orc names a mission; a lead does not open a Codex seat by itself. It runs on Astra at high effort, reads with Terra or Luna children and builds with Astra children in worktrees, at most four builders at once.
-- **What stays with the repo's Claude lead:** the review by the other vendor, the merge, installs and releases. A Codex seat never starts a reviewer, never merges and never changes a guard.
+- **What a Codex seat may lead:** one engine's performance work, or another bounded mission orc names. Only orc names a mission; no lead opens a Codex seat without one. It runs on Astra at high effort, reads with Terra or Luna children and builds with Astra children in worktrees, at most four builders at once.
+- **Who owns the seat (owner ruling, 29 Dec 2026):** the repo's Claude lead, not orc. The lead starts it and each successor as its own delegate child, answers its mail, wakes it and takes its reports; orc gets only a blocker the lead cannot decide.
+- **What stays with that lead:** the review by the other vendor, the merge, installs and releases. A Codex seat never starts a reviewer, never merges and never changes a guard.
 - **How long:** about 100 turns or 6 hours, then a five-line handoff and a fresh seat. Every other Codex child keeps the short limit: about 2 hours or 40 turns.
 - **How many per Claude lead:** four Codex builders at once, up to eight Codex children while the others only read.
 - **Who builds:** narrow and performance work goes to Astra. Design, product text, skill text and UI stay with Claude, and so does the review of what Codex built.
 - **Unchanged:** never fast; xhigh only on orc's word; nobody waits inside a turn; the heavy line on each Mac; the daily Codex count in the plan.
 - **Look back:** Sun 3 Jan 2027. orc then decides whether the 100-turn limit is right.
 
-Evidence for the limits (orc's Codex usage audit, 6–12 Nov 2026, both Macs, 1,321 sessions): 13.3 billion tokens in 6.5 days, 98% of it cached input, the same big context re-read on every model call. So the burn is turn count times context size, not effort level alone. Sessions of 2 hours or more were 52% of everything; reading, searching and running scripts were 31%; review was 7%. One xhigh Codex lead seat (470 turns) was 6.4% by itself. Report: `orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`.
+Evidence for the limits (orc's Codex usage audit, 6–12 Nov 2026, both Macs, 1,321 sessions): 13.3 billion tokens in 6.5 days, 98% of it cached input, the same big context re-read on every model call. So the burn is turn count times context size, not effort level alone. Sessions of 2 hours or more were 52% of everything; reading, searching and running scripts were 31%; review was 7%. Report: `orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`.
 
 The rules for every Codex child (orc, 2026-11-13; A and C changed since):
 
-- **A.** Codex children are short. One task, one fresh child, done. Only a Codex-led seat (above) runs longer. No Codex thread is resumed for a new task: start a fresh child with a short brief file instead (a resumed thread re-reads everything it ever saw on every call). A child past the short limit above, a same-PR fix round included, writes a five-line handoff and stops; a fresh child continues.
-- **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (B as written by orc, 2026-11-13.)
+- **A.** Codex children are short. One task, one fresh child, done. Only a Codex-led seat (above) runs longer. No Codex thread is resumed for a new task: start a fresh child with a short brief file instead. A child past the short limit above, a same-PR fix round included, writes a five-line handoff and stops; a fresh child continues.
+- **B.** A Codex child never waits inside a turn: no sitting through a test suite, a hook run, a build, an install or CI. It starts the long command in the background, writes where the result will land, and ends its turn; a script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result.
 - **C.** Gathers, recons and audits follow § Gathering (2026-11-27; it lifted the 2026-11-13 ban on reading). Running tests and tabulating the failures goes to Terra at low effort (D). Any other job that only runs scripts, above all one that changes state, does not go to Codex; a child's own assigned checks are part of its task.
 - **D.** Effort: Astra at medium is the default builder; Astra at high needs one line of why in the brief, except a Codex-led seat, which runs at high; xhigh needs orc's word in the inbox first; test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs.
 - **E.** Review stays on Codex untouched: it was 7% and it is what the subscription is for.
