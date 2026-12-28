@@ -60,6 +60,25 @@ def run(tree, *extra):
     return result, receipt
 
 
+@pytest.mark.parametrize("writable", [False, True])
+def test_receipt_write_failure_preserves_removed_disposition(tree, writable):
+    destination = tree[2]
+    if not writable:
+        destination.touch()
+        destination = destination / "receipt"
+    result = subprocess.run(command(tree, "--receipt-out", destination),
+                            env=dict(PATH=os.environ["PATH"], HOME=str(tree[2].parent),
+                                     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+                            capture_output=True, text=True)
+    receipt = json.loads(result.stdout)
+    assert receipt["remove_rc"] == 0 and not tree[1].exists()
+    assert receipt["disposition"] == "REMOVED"
+    if writable:
+        assert result.returncode == 0 and json.loads(destination.read_text()) == receipt
+    else:
+        assert result.returncode == 1 and "receipt write failed" in receipt["reason"]
+
+
 def shim(tree, monkeypatch, mode):
     root = tree[2].parent
     bin_dir = root / "bin"

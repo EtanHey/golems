@@ -761,7 +761,6 @@ def main():
                 raise ValueError("receipt destination refused by preservation checks")
             write_receipt(args.receipt_out, payload)
         except (OSError, ValueError) as error:
-            receipt["disposition"] = "RETAINED"
             receipt["reason"] += "; receipt write failed: " + str(error)
             payload = json.dumps(receipt, ensure_ascii=True) + "\n"
             code = code or 1
