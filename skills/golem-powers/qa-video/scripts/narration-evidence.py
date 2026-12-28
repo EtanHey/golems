@@ -135,11 +135,13 @@ def check_crop(work, rec):
             raise ValueError('crop must be cut from an unchanged recorded full-size frame: '+rec['frame'])
 
 def first_pointer(work, item):
-    text, _, items, _ = source(work)
+    _, segments, items, _ = source(work)
     owner = next((i for i in items if i['id'] == item), None)
     if not owner:
         raise ValueError('unknown narrated item')
-    cues = [c for c in load_module('must-read').required(work) if owner['start_s'] <= float(c[0]) <= owner['end_s']]
+    indices = {s['index'] for s in segments
+               if owner['start_s'] <= s['start_s'] and s['end_s'] <= owner['end_s']}
+    cues = [c for c in load_module('must-read').required(work) if c[4] in indices]
     return min(cues, key=lambda c: float(c[0])) if cues else None
 
 def validate_reference(work, item, crop):
