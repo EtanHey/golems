@@ -5688,8 +5688,6 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                     result.update(bytes=size, tree_sha256=digest, ruling_sha256=ruling, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"{count_of(count, 'file', 'files')}, "
                                   f'{logical} bytes by name, {size} bytes allocated')
-                    if 'retry_of' in result:
-                        result['why'] += '; continues an unfinished removal'
                 continue
             if entry['kind'] == 'released-clone':
                 receipt = result['clone'] = {}
@@ -7000,6 +6998,10 @@ def preview(raw, entries, home, state, drive_host=None):
     receipts = Receipts(state)
     results = evaluate(entries, home, ReleaseCache(state / 'work'), drive_host, progress=True,
                        store_starts=receipts.store_starts(entries))
+    for result in results:
+        if result.get('retry_of'):
+            prefix = 'continues an ' if result['verdict'] == 'ELIGIBLE' else ''
+            result['why'] += f"; {prefix}unfinished removal from preview {result['retry_of']}"
     manifest_sha = sha256_bytes(raw)
     record = {'version': PREVIEW_VERSION, 'created': time.time(), 'host': socket.gethostname(),
               'drive_host': drive_host,

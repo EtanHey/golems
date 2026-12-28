@@ -2178,6 +2178,18 @@ class GuardedRemoveTests(unittest.TestCase):
         self.interrupt_store_copy(entry)
         self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
 
+    def test_store_copy_r1_unfinished_note(self):
+        entry = self.store_copy()
+        preview = self.interrupt_store_copy(entry)
+        note = f'unfinished removal from preview {preview}'
+        self.stub('lsof', 'if [ "$2" = "+D" ]; then exit 0; fi; exit 1')
+        blocked = self.assert_refused(entry, 'a process has a file open')
+        self.assertIn(note, blocked.stdout)
+        self.stub('lsof', 'exit 1')
+        ready = self.run_tool([entry])
+        self.assertIn('continues an ' + note, ready.stdout)
+        self.assertIn(note, self.receipts()[-1]['why'])
+
     def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
         target = self.home / relative
         target.mkdir(parents=True, exist_ok=True)

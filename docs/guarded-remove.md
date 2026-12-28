@@ -1106,7 +1106,9 @@ on the same host can continue an unfinished removal. A stop during deletion can
 leave just `STARTED` or a `FAILED` row marked `during_removal`. A failed check before
 deletion cannot start a retry. A `REMOVED` row closes it.
 
-On a retry the last database may already be gone. The remover skips the requirement
+The next preview names the unfinished removal by its earlier preview ID, even if
+an open file still blocks it. On a retry the last database may already be gone.
+The remover skips the requirement
 for a regular `*.db` and the 90% comparison. It still checks the live header, the
 backup against every remaining file, the new preview's listing and all other conditions.
 
