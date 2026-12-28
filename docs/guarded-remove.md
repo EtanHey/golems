@@ -1246,9 +1246,11 @@ model that turned gated or private after the preview) or its proof, or the set o
 it, changed: a new user of a shared file that appeared after the preview keeps it. Then, per row: the busy
 check, the bound folder against the preview (root, ruling hash, the hub folder's identity, the tree
 identity), the folder's removal with each regular file unlinked only while its stat still equals the one
-the proof hashed, then one more scan for users. A shared file that a folder started to link, that has a new
-hard link or that changed since its proof stays, and the receipt says so (`1 shared file kept: ...`).
-Each shared file and its `.lock` and `.refs` are unlinked through held descriptors.
+the proof hashed, then a fresh scan for users before each shared file. The tool keeps a shared file if
+any of those scans finds a user, if it has a new hard link or if it changed since its proof. The receipt
+says so (`1 shared file kept: ...`).
+Each shared file and its `.lock` and `.refs` are unlinked through held descriptors. If a later scan fails,
+the receipt counts the folder and only the shared files and sidecars already removed.
 
 Cost: every file is read once per run, in 8 MiB blocks, and a shared file used by two rows is hashed once.
 The download proof is one ranged GET per hop (two for most files), one file at a time. On the M4 (23 Dec

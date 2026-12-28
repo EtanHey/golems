@@ -6862,18 +6862,19 @@ def remove_hub_model(entry, home, plan, hub):
 
 
 def remove_hub_shared(hub_fd, hub):
-    """Unlink each shared file planned to go (and its .lock and .refs) through held descriptors, after one more
-    scan for users: a folder that started to link it, a new hard link or a rewrite since the proof keeps it.
-    Returns a note for the receipt and allocated bytes of just the names unlinked."""
+    """Scan for users before each shared file. Keep any file seen in use on this or an earlier scan.
+    Unlink through held descriptors and credit only the names actually removed."""
     go = hub.get('go') or {}
+    # The folder is gone. Keep a running total even if a later scan stops this row.
+    hub['shared_removed_bytes'] = 0
     if not go:
         return '', 0
     users = {proof['id']: set() for proof in go.values()}
-    hub_scan(hub_fd, users)
-    kept, removed, removed_bytes = [], 0, 0
+    kept, removed = [], 0
     blobs_fd = os.open('blobs', DIR_FLAGS, dir_fd=hub_fd)
     try:
         for shared, proof in sorted(go.items()):
+            hub_scan(hub_fd, users)
             if users[proof['id']]:
                 kept.append(f'{shared[:12]} (now used by {listing(sorted(users[proof["id"]]))})')
                 continue
@@ -6889,7 +6890,7 @@ def remove_hub_shared(hub_fd, hub):
                     continue
                 os.unlink(shared, dir_fd=bucket)
                 removed += 1
-                removed_bytes += now.st_blocks * 512
+                hub['shared_removed_bytes'] += now.st_blocks * 512
                 for suffix, (key, _) in proof['sidecars'].items():
                     try:
                         side = os.stat(shared + suffix, dir_fd=bucket, follow_symlinks=False)
@@ -6897,7 +6898,7 @@ def remove_hub_shared(hub_fd, hub):
                         continue
                     if unlink_key(side) == key:
                         os.unlink(shared + suffix, dir_fd=bucket)
-                        removed_bytes += side.st_blocks * 512
+                        hub['shared_removed_bytes'] += side.st_blocks * 512
             finally:
                 os.close(bucket)
     finally:
@@ -6905,7 +6906,7 @@ def remove_hub_shared(hub_fd, hub):
     note = f'; {count_of(removed, "shared file", "shared files")} removed'
     if kept:
         note += f'; {count_of(len(kept), "shared file", "shared files")} kept: {listing(kept)}'
-    return note, removed_bytes
+    return note, hub['shared_removed_bytes']
 
 
 # ---------------------------------------------------------------- receipts
@@ -7222,6 +7223,9 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 result = dict(result, verdict='REMOVED', bytes=size, why='removed after preview and repeat checks' + note)
             except Exception as error:
                 result = dict(result, verdict='FAILED', why=f'{type(error).__name__}: {error}')
+                if result['kind'] == 'hub-model':
+                    hub = result.get('hub') or {}
+                    result['bytes'] = hub['bytes'] + hub['shared_removed_bytes'] if 'shared_removed_bytes' in hub else None
                 if result['kind'] == 'store-work-copy':
                     result['during_removal'] = isinstance(error, StoreRemovalFailed)
                 Receipts.write(log, row('apply', entry, result, preview_id))
