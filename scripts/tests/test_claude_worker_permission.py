@@ -141,6 +141,12 @@ class WorkerPermissionHook(unittest.TestCase):
     def test_db_is_opened_read_only(self):
         before = self.db.read_bytes()
         self.assert_denies("launched-worker")
+        self.assertEqual(self.db.read_bytes(), before)
+        self.assertFalse(Path(f"{self.db}-wal").exists())
+        self.assertFalse(Path(f"{self.db}-journal").exists())
+
+    def test_db_is_opened_read_only_even_for_a_write_attempt(self):
+        before = self.db.read_bytes()
         thread_row = runpy.run_path(str(HOOK))["thread_row"]
         connect = sqlite3.connect
 
