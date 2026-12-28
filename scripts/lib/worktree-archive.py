@@ -261,7 +261,8 @@ def archive(root, dests):
             print("copy unverified for " + rel + " in " + dest)
             return 1
         rows.extend(want)
-    with open(os.path.join(dest, "RECEIPT.tsv"), "w") as fh:
+    # An ignored root entry may already own the receipt name.
+    with open(os.path.join(dest, "RECEIPT.tsv"), "x") as fh:
         for row in rows:
             fh.write(receipt_line(row))
     print(f"archived {len(keep)} path(s), {len(rows)} file(s) to {dest} (receipt {dest}/RECEIPT.tsv)")
