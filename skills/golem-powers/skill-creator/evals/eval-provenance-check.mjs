@@ -93,7 +93,7 @@ function isScoreClaimKey(normalizedKey) {
 }
 
 function collectJsonClaims(value, location = "record", claims = emptyClaims()) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return claims;
+  if (!value || typeof value !== "object") return claims;
 
   for (const [key, child] of Object.entries(value)) {
     if (key === "provenance") continue;
@@ -156,6 +156,7 @@ function parseMarkdownProvenance(content) {
   const lines = content.split(/\r?\n/);
   let inFence = false;
   let inProvenanceSection = false;
+  let arms;
   let aliasOnly = false;
   let date = "";
   const claims = emptyClaims();
@@ -169,6 +170,7 @@ function parseMarkdownProvenance(content) {
     if (inFence) continue;
 
     collectMarkdownClaims(trimmed, index + 1, claims);
+    if (arms) continue;
 
     const dateMatch = trimmed.match(/^date\s*:\s*(\d{4}-\d{2}-\d{2})\s*$/i);
     if (dateMatch) date = dateMatch[1];
@@ -192,10 +194,11 @@ function parseMarkdownProvenance(content) {
     const separator = lines[index + 1] ?? "";
     if (!/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/.test(separator)) continue;
 
-    const arms = [];
+    arms = [];
     for (let rowIndex = index + 2; rowIndex < lines.length; rowIndex += 1) {
       const row = lines[rowIndex];
       if (!row.trim().startsWith("|")) break;
+      index = rowIndex;
 
       const cells = markdownCells(row);
       if (cells.every((cell) => cell === "")) continue;
@@ -207,10 +210,9 @@ function parseMarkdownProvenance(content) {
       );
     }
 
-    return { arms, aliasOnly, date, record: null, ...claims };
   }
 
-  return { arms: [], aliasOnly, date, record: null, ...claims };
+  return { arms: arms ?? [], aliasOnly, date, record: null, ...claims };
 }
 
 function parseJsonProvenance(content) {
@@ -383,7 +385,7 @@ function validateTopLevelRuntime(record, arms) {
   const variant = String(record.variant ?? "").trim();
   const selectedArm =
     arms.find((arm) => String(arm.agent_or_arm ?? "").trim() === variant) ??
-    (arms.length === 1 ? arms[0] : null);
+    (!variant && arms.length === 1 ? arms[0] : null);
   if (!selectedArm) {
     return [
       {

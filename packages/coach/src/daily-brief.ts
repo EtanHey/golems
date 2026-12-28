@@ -228,9 +228,9 @@ function callout(heading: RegExp): RegExp {
   );
 }
 
-const morningBlock = callout(/> \[!question\][- ]* Morning Check-in/);
-const reflectionBlock = callout(/> \[!note\][- ]* Reflections/);
-const debriefBlock = callout(/> \[!warning\][- ]* Evening Debrief/);
+const morningBlock = callout(/> \[!question\][-+ ]* Morning Check-in/);
+const reflectionBlock = callout(/> \[!note\][-+ ]* Reflections/);
+const debriefBlock = callout(/> \[!warning\][-+ ]* Evening Debrief/);
 
 /**
  * Extract user-filled content from existing daily note.

@@ -603,13 +603,27 @@ const earlier = '2026-11-19T18:00:00.000Z';
 const later = '2026-11-19T23:00:00.000Z';
 const exhausted = resets_at => ({ state: 'exhausted', resets_at });
 
+test('a manual reset cannot certify stale or missing caller usage', () => {
+  for (const reset of [earlier, later]) {
+    const extra = { [codex.provider]: exhausted(reset) };
+    for (const usage of [null, withVendors({ codex: vendor({ stale: true }) })]) {
+      const result = sp.checkScheduleCaller(usage, codex, FIRE, extra);
+      assert.equal(result.decision, 'refuse');
+      assert.match(result.reason, /^unknown:/);
+    }
+    const healthy = sp.checkScheduleCaller(withVendors({ codex: vendor() }), codex, FIRE, extra);
+    assert.equal(healthy.decision, reset === earlier ? 'schedule-now' : 'schedule-after-reset');
+  }
+});
+
 test('provider and model exhaustions retain every block in either order', () => {
   for (const [providerReset, modelReset] of [[earlier, later], [later, earlier], [earlier, null], [null, earlier]]) {
     const usage = { 'codex-worker': exhausted(providerReset), 'codex-worker/gpt-6.1-sol': exhausted(modelReset) };
     const r = pickScheduleProvider(usage, [codex], FIRE);
     assert.equal(r.ok, false);
     assert.equal(r.retry_after, providerReset === null || modelReset === null ? null : later);
-    const caller = sp.checkScheduleCaller(null, codex, FIRE, usage);
+    const caller = sp.checkScheduleCaller(withVendors({ codex: vendor() }), codex, FIRE, usage);
+    assert.equal(sp.checkScheduleCaller(null, codex, FIRE, usage).decision, 'refuse');
     assert.equal(caller.decision, providerReset === null || modelReset === null ? 'refuse' : 'schedule-after-reset');
     if (caller.decision === 'schedule-after-reset') assert.equal(caller.run_at, later);
   }

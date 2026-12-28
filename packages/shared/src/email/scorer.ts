@@ -151,9 +151,9 @@ export function extractSubscriptionInfo(
 
   // Extract amount
   let amount: number | null = null;
-  const amountMatch = text.match(/\$(\d+(?:\.\d{2})?)/);
+  const amountMatch = text.match(/\$((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?)(?!\d|[,.]\d)/);
   if (amountMatch) {
-    amount = parseFloat(amountMatch[1]);
+    amount = Number(amountMatch[1].replaceAll(",", ""));
   }
 
   // Determine frequency

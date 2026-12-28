@@ -3,7 +3,7 @@
 #
 # Usage: bash scripts/restore-workflows.sh [n8n-url]
 #
-# Imports all JSON workflow files back into n8n.
+# Import the newest export per workflow ID and each standalone template.
 
 set -euo pipefail
 
@@ -12,16 +12,60 @@ WORKFLOWS_DIR="$(dirname "$0")/../workflows"
 
 echo "Restoring workflows to $N8N_URL..."
 
-COUNT=0
-for file in "$WORKFLOWS_DIR"/*.json; do
-  [ -f "$file" ] || continue
+files=("$WORKFLOWS_DIR"/*.json)
+# Return only array indices so paths never need shell parsing.
+selected=$(python3 -c '
+import json, os, sys
 
-  NAME=$(python3 -c "import json; print(json.load(open('$file')).get('name', 'unknown'))")
+from datetime import datetime
+
+def updated_at(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        return stamp if stamp.tzinfo else None
+    except ValueError:
+        return None
+
+groups = {}
+for index, path in enumerate(sys.argv[1:]):
+    if not os.path.isfile(path):
+        continue
+    with open(path) as source:
+        workflow = json.load(source)
+    workflow_id = workflow.get("id")
+    key = ("file", index) if workflow_id is None else ("id", str(workflow_id))
+    groups.setdefault(key, []).append((updated_at(workflow.get("updatedAt")), os.stat(path).st_mtime_ns, index))
+
+indices = []
+for exports in groups.values():
+    field = 0 if all(row[0] is not None for row in exports) else 1
+    newest = max(row[field] for row in exports)
+    winners = [row[2] for row in exports if row[field] == newest]
+    if len(winners) != 1:
+        sys.exit("Cannot identify the newest export for a duplicate workflow ID")
+    indices.extend(winners)
+print(*sorted(indices))
+' "${files[@]}")
+
+COUNT=0
+for index in $selected; do
+  file=${files[$index]}
+
+  NAME=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("name", "unknown"))' "$file")
   echo "  Importing: $NAME"
 
-  curl -s -X POST "$N8N_URL/api/v1/workflows" \
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$N8N_URL/api/v1/workflows" \
     -H "Content-Type: application/json" \
-    -d "@$file" > /dev/null 2>&1
+    -d "@$file") || {
+    echo "Restore failed (connection error) after $COUNT workflows" >&2
+    exit 1
+  }
+  if [[ "$code" != 2?? ]]; then
+    echo "Restore failed (HTTP $code) after $COUNT workflows" >&2
+    exit 1
+  fi
 
   COUNT=$((COUNT + 1))
 done

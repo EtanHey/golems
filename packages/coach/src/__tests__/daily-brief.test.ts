@@ -287,6 +287,19 @@ describe("extractUserSections", () => {
 });
 
 describe("daily note round trips", () => {
+  test("expanded callouts retain all three answers on refresh", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    for (const marker of ["+", "-"]) {
+      const edited = fresh
+        .replaceAll("]- ", "]" + marker + " ")
+        .replace("Mood (1-5):", "Mood (1-5): 4")
+        .replace("**What was hard:**", "**What was hard:**\n> The climb")
+        .replace("**Biggest struggle:**", "**Biggest struggle:** Wind");
+      expect(mergeUserSections(fresh, extractUserSections(edited))).toBe(edited);
+    }
+  });
+
   test("leaves a blank debrief unfilled", () => {
     const data = makeDailyData();
     const fresh = generateDailyNote(data, data.timeCtx.now);

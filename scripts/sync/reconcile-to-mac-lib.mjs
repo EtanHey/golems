@@ -108,21 +108,41 @@ export function buildStandaloneSkillInstallCommands({ sourceRef, target, install
     'stage="${dest}.stage-$ts"',
     'backup="${dest}.backup-$ts"',
     'link_backup="${link}.backup-$ts"',
+    'for candidate in "$stage" "$backup" "$link_backup"; do test ! -e "$candidate"; test ! -L "$candidate"; done',
     'mkdir -p "$stage" "$(dirname "$dest")" "$(dirname "$link")"',
     `tar -xf - -C "$stage" --strip-components=${stripComponents}`,
     'test ! -L "$stage"',
     'test -f "$stage/.golems-source-commit"',
     'if [ -e "$dest" ] || [ -L "$dest" ]; then mv "$dest" "$backup"; fi',
-    'mv "$stage" "$dest"',
+    'if ! mv "$stage" "$dest"; then',
+    '  if [ -e "$backup" ] || [ -L "$backup" ]; then mv "$backup" "$dest"; fi',
+    '  exit 1',
+    'fi',
     'if [ -e "$link" ] || [ -L "$link" ]; then mv "$link" "$link_backup"; fi',
-    'ln -s "$dest" "$link"',
-  ].join("; ");
+    'if ! ln -s "$dest" "$link"; then',
+    '  mv "$dest" "$stage"',
+    '  if [ -e "$backup" ] || [ -L "$backup" ]; then mv "$backup" "$dest"; fi',
+    '  if [ -e "$link_backup" ] || [ -L "$link_backup" ]; then mv "$link_backup" "$link"; fi',
+    '  exit 1',
+    'fi',
+  ].join("\n");
 
   return {
     archive,
     remote,
     pipeline: `${archive} | ssh ${target} ${shellQuote(remote)}`,
   };
+}
+
+export function matchesStandaloneTree(committed, installed) {
+  // Match full path-and-hash records first. A tracked cache file must match too.
+  const remaining = new Set(committed.split("\0").filter(Boolean));
+  for (const record of installed.split("\0")) {
+    if (!record || remaining.delete(record)) continue;
+    const path = record.slice(0, record.lastIndexOf("\t"));
+    if (!/(?:^|\/)(?:__pycache__\/|\.DS_Store$)|\.pyc$/.test(path)) return false;
+  }
+  return remaining.size === 0;
 }
 
 export function buildStandaloneSkillVerifyCommand({ installRoot, linkRoot, skillName, sourceCommit }) {
@@ -144,6 +164,8 @@ export function buildStandaloneSkillVerifyCommand({ installRoot, linkRoot, skill
     `test "$(cat "$dest/.golems-source-commit")" = "${sourceCommit}"`,
     'test -L "$link"',
     'test "$(readlink "$link")" = "$dest"',
+    'cd "$dest"',
+    'find . ! -type d ! -path "./.golems-source-commit" -print0 | while IFS= read -r -d "" file; do test -f "$file" && test ! -L "$file" || exit 1; hash=$(git hash-object --no-filters -- "$file"); printf "%s\\t%s\\0" "${file#./}" "$hash"; done',
   ].join("; ");
 }
 
