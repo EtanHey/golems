@@ -314,9 +314,8 @@ class LeadKeygen(unittest.TestCase):
                 self.assertFalse(target.exists())
 
 
-class LeadTokenThroughTheGate(unittest.TestCase):
+class LeadTokenThroughTheGate(test_gate.GateFixture):
     """The issued token is accepted by the gate's own authorize() exactly once, and by nothing broader."""
-    tearDown = test_gate.Gate.tearDown
     lock = test_gate.Gate.lock
     unlock = test_gate.Gate.unlock
     commit_pins = test_gate.Gate.commit_pins

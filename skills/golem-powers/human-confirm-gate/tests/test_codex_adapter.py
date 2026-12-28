@@ -18,9 +18,8 @@ MERGE_GATE = ROOT.parents[2] / 'hooks/merge-gate.py'
 SESSION = '019a0000-0000-7000-8000-00000000c0de'  # a Codex root thread id
 
 
-class CodexAdapter(unittest.TestCase):
+class CodexAdapter(test_gate.GateFixture):
     setUp_gate = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     token = test_gate.Gate.token
     commit_pins = test_gate.Gate.commit_pins
     unlock = test_gate.Gate.unlock
