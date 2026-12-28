@@ -261,6 +261,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       }
     }
     drainBranches();
+    const backlog = state.pending.length;
     const queueHealth = text => {
       const body = healthPost(now, text, settings.owner);
       state.pending.push(settings.owner ? { target: 'owner', text: body } : body);
@@ -283,20 +284,32 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     const text = pendingText(state.pending);
     if (dry) { console.log(text || 'No posts due.'); return 0; }
     stage = 'state write failed'; save(state);
-    while (state.pending.length) {
-      const item = state.pending[0];
+    let index = 0, attempted = 0;
+    while (index < state.pending.length) {
+      const item = state.pending[index];
       // Old queued strings retain their original legacy destination across config migration.
       const route = typeof item === 'string'
         ? { host: settings.sshHost ?? settings.escalate?.host, inbox: settings.remoteInbox ?? settings.escalate?.inbox }
         : settings[item.target];
       const target = typeof item === 'string' ? 'legacy' : item.target;
-      let count = 1;
-      while (count < state.pending.length && (typeof state.pending[count] === 'string' ? 'legacy' : state.pending[count].target) === target) count++;
-      const body = pendingText(state.pending.slice(0, count));
-      deliver(body, route, typeof item !== 'string');
-      state.pending.splice(0, count); stage = 'state write failed'; save(state);
+      // Retry older posts individually. Keep the usual batch for fresh notices to one route.
+      let end = index + 1;
+      while (attempted >= backlog && end < state.pending.length &&
+        (typeof state.pending[end] === 'string' ? 'legacy' : state.pending[end].target) === target) end++;
+      const body = pendingText(state.pending.slice(index, end));
+      attempted += end - index;
+      try { deliver(body, route, typeof item !== 'string'); }
+      catch {
+        const label = ['legacy', 'owner', 'escalate'].includes(target) ? target : 'unknown';
+        const position = end === index + 1 ? `post #${end}` : `posts #${index + 1}-${end}`;
+        console.error(`ratchet inbox relay: pending ${position} for ${label} retained (${route ? 'delivery failed' : 'route missing'})`);
+        index = end;
+        continue;
+      }
+      state.pending.splice(index, end - index); stage = 'state write failed'; save(state);
     }
-    delete state.failures; state.pending = []; stage = 'state write failed'; save(state); return Number(watcherFailed);
+    if (state.pending.length) { stage = 'SSH delivery failed'; throw Error(stage); }
+    delete state.failures; stage = 'state write failed'; save(state); return Number(watcherFailed);
   } catch {
     if (!dry && state) {
       if (due)
