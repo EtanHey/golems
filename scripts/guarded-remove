@@ -6916,8 +6916,12 @@ class Receipts:
     def unfinished_removals(handle, paths, kind):
         pending = {}
         host = socket.gethostname()
+        needle = kind.encode()
         handle.seek(0)
         for line in handle.buffer:
+            # A JSON escape or UTF-16/32 can hide the literal kind from a byte search.
+            if needle not in line and b'\\u' not in line and b'\0' not in line:
+                continue
             try:
                 item = json.loads(line)
             except (ValueError, RecursionError):

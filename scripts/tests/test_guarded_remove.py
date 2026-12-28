@@ -6832,6 +6832,30 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertTrue(target.exists())
         self.assertFalse(self.receipts_path().exists())
 
+    def test_receipt_scan_unrelated(self):
+        line = json.dumps(dict(kind='build-output', path='fixture', mode='apply', verdict='REMOVED',
+                               host=socket.gethostname(), preview='a' * 32)).encode() + b'\n'
+        log = self.base / 'log'
+        log.write_bytes(line * 50000)
+        for kind in ('released-clone', 'store-work-copy'):
+            with self.subTest(kind=kind), log.open() as src:
+                with mock.patch.object(json, 'loads', side_effect=AssertionError('parsed an unrelated row')):
+                    self.assertEqual(self.module.Receipts.unfinished_removals(src, {'fixture'}, kind), {})
+
+    def test_receipt_scan_unusual_rows(self):
+        log = self.base / 'log'
+        for kind in ('released-clone', 'store-work-copy'):
+            start = dict(host=socket.gethostname(), mode='apply', kind=kind, path='fixture',
+                         preview='a' * 32, verdict='STARTED')
+            raw = json.dumps(start).replace('-', r'\u002d').encode()
+            damage = [b'\xff', b'[' * 3000, b'null', b'{"kind":', kind.encode() + b'\xff']
+            for line in (raw, json.dumps(start).encode('utf-16-le'), json.dumps(start).encode('utf-32-be')):
+                with self.subTest(kind=kind, line=line[:16]):
+                    log.write_bytes(b'\n'.join([*damage, line]))
+                    with log.open() as src:
+                        self.assertEqual(self.module.Receipts.unfinished_removals(src, {'fixture'}, kind),
+                                         {'fixture': start})
+
     def test_receipt_dir_inside_a_repo_is_refused(self):
         target = self.build_output()
         subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
