@@ -1275,6 +1275,10 @@ if [[ "$verdicts_only" -eq 1 && "$prune_plan" -ne 1 ]]; then
   usage >&2
   exit 2
 fi
+if [[ "$apply" -eq 1 && "$dry_requested" -eq 1 ]]; then
+  printf 'Choose --apply or --dry-run\n' >&2
+  exit 2
+fi
 if [[ "$apply" -eq 1 && "$prune_plan" -eq 1 ]]; then
   printf 'Choose --apply or --prune-plan\n' >&2
   exit 2
