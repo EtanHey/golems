@@ -10,9 +10,16 @@ const bare = (name) => String(name ?? "").split(":").pop();
 
 export function skillLoads(record) {
   const events = record.tool_events ?? [];
-  const failed = new Set(events.filter((e) => e.type === "tool_result" && e.is_error).map((e) => e.tool_use_id));
+  const failed = new Set();
+  const completed = new Map();
+  events.forEach((e, index) => {
+    if (e.type !== "tool_result") return;
+    if (e.is_error) failed.add(e.tool_use_id);
+    else completed.set(e.tool_use_id, index);
+  });
   return events
-    .filter((e) => e.type === "tool_use" && e.name === "Skill" && !failed.has(e.id))
+    .filter((e, index) => e.type === "tool_use" && e.name === "Skill" && e.id &&
+      !failed.has(e.id) && completed.get(e.id) > index)
     .map((e) => bare(e.input?.skill));
 }
 

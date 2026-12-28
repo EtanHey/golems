@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-import { scoreCase } from "./score.mjs";
+import { scoreCase, skillLoads } from "./score.mjs";
 
 const suite = JSON.parse(readFileSync(new URL("./evals.json", import.meta.url), "utf8"));
 const byId = (id) => suite.cases.find((c) => c.id === id);
@@ -22,6 +22,18 @@ function rec(items, result = "") {
   return { tool_events: out, result: block + result };
 }
 const skill = (name, fail = false) => Object.assign(use("Skill", { skill: name }), fail ? { __fail: true } : {});
+
+test("a truncated Skill request needs its own successful result", () => {
+  const request = skill("catch-up");
+  const other = skill("orc");
+  expect(skillLoads({ tool_events: [request] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, other, ok(other.id)] })).toEqual(["orc"]);
+  expect(skillLoads({ tool_events: [ok(request.id), request] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, err(request.id), ok(request.id)] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, { type: "other", tool_use_id: request.id }] })).toEqual([]);
+  expect(skillLoads({ tool_events: [request, other, ok(other.id), ok(request.id)] })).toEqual(["catch-up", "orc"]);
+  expect(skillLoads({ tool_events: [{ ...request, id: undefined }, ok(undefined)] })).toEqual([]);
+});
 
 test("a failed Skill call is not a load", () => {
   const r = scoreCase(byId("fleet-catch-me-up"), rec([skill("catch-up", true), skill("orc")]));
