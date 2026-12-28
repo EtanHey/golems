@@ -390,9 +390,11 @@ Release is manual because the killed wrapper's workload can keep running.
 A process that left the session and hides its marker cannot be seen.
 
 When the only remaining doubt is unreadable markers, the refusal shows each
-PID, reason, short name (`ucomm`), parent PID, start time and whether it is
-older than the job. If the name lookup fails, it shows `unknown` and the
-native birth token. Check every process before pasting the printed command
+PID, reason, short name (`ucomm`), parent PID and start time alongside the
+job start time. If the name lookup fails, it shows `unknown` and the
+native birth token. The alarm leaves out the stamped command. A person
+checks each process with `ps -o command= -p <pid>` in their own terminal,
+then runs `heavy-run --release-dead SLOT` to get the command
 with `--ignore-pids 123,456@stamp`. Keep the entire suffix. It ties the list
 to this run and these process births. The check runs again and refuses any
 extra or missing PID, changed birth, live job marker, group or session.

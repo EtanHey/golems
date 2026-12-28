@@ -275,6 +275,14 @@ def load_suite(name):
     return suite
 
 
+def test_dead_marker_stamp_refused_for_flock_slot(capsys):
+    suite = load_suite('dead_marker_flock')
+    with pytest.raises(SystemExit) as error:
+        suite.main(['--release-dead', '0', '--ignore-pids', '41@' + 'a' * 64])
+    assert error.value.code == 2
+    assert '--ignore-pids takes' in capsys.readouterr().err
+
+
 def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
     import heavy_lane
     import shlex
@@ -284,7 +292,8 @@ def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(heavy_watchdog, 'lane_host', lambda: 'm4')
     path = tmp_path / '.m4-heavy.lock'
     path.mkdir()
-    (path / 'owner').write_text('pid=99\npid_start=v2:darwin:100.000000\ntoken=' + 'a' * 32 + '\n')
+    (path / 'owner').write_text('pid=99\npid_start=v2:darwin:100.000000\nstart=2026-12-28T01:00:00+00:00\n'
+                                'token=' + 'a' * 32 + '\n')
     receipt = dict(pgid=50, suite_id='b' * 32, slot=path.name)
     monkeypatch.setattr(heavy_lane, 'matching_receipt', lambda *_: (receipt, (100, 0)))
     monkeypatch.setattr(heavy_queue, 'process_identity_status', lambda *_: 'gone')
@@ -309,6 +318,14 @@ def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
         assert path.exists()
         return capsys.readouterr().err
 
+    alarms = []
+    monkeypatch.setattr(heavy_lane, 'configured_inbox', lambda _: tmp_path / 'inbox')
+    monkeypatch.setattr(heavy_lane, 'post_alarm', lambda _, text, *rest: alarms.append(text))
+    with (path / 'owner').open() as stream, heavy_queue.open_fd(tmp_path, os.O_RDONLY | os.O_DIRECTORY) as fd:
+        heavy_lane.alarm_dead(path, heavy_lane.read_owner(stream), fd, alarms.append)
+    alarm, = alarms
+    assert 'pid 41' in alarm and 'pid 42' in alarm and 'person should inspect' in alarm
+    assert f'heavy-run --release-dead {path.name}' in alarm and '--ignore-pids' not in alarm
     message = refused(['--release-dead', path.name])
     command = shlex.split(message.split('give the slot up: ')[1].split('; try again later:')[0])
     assert command[:2] == [sys.executable, str(HOOKS.resolve() / 'heavy-run')]
@@ -317,6 +334,13 @@ def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
     refused([*args[:-1], args[-1].replace('41,42', '41')])
     refused([*args[:-1], args[-1].replace('41,42', '41,42,43')])
     original = snapshot[41]
+    del snapshot[41]
+    assert '--ignore-pids 42@' in refused(args)
+    snapshot[41] = original
+    snapshot[43] = (1, 10, (100, 43), os.geteuid(), os.getuid())
+    markers[43] = proc.Unknown('ambiguous')
+    assert '--ignore-pids 41,42,43@' in refused(args)
+    del snapshot[43]
     snapshot[41] = (1, 10, (100, 99), os.geteuid(), os.getuid())
     refused(args)
     snapshot[41] = original
@@ -331,7 +355,7 @@ def test_dead_marker_rechecks_named_processes(monkeypatch, tmp_path, capsys):
     markers[42] = proc.Unknown('changed')
     assert 'give the slot up' not in refused(args)
     markers[42] = markers[41] = False
-    refused(args)
+    assert 'without --ignore-pids' in refused(args)
     markers[42] = markers[41] = proc.Unknown('ambiguous')
     receipt['suite_id'] = 'c' * 32
     refused(args)

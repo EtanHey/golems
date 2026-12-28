@@ -139,8 +139,10 @@ record to the host's heavy log before it frees the slot.
 If the alarm cannot offer a release command, ask the golems lead to inspect it.
 
 If only unreadable workload markers block release, the refusal lists each PID,
-short name (`ucomm`), parent PID, start time and whether it predates the job.
-Check every process. If all are unrelated, paste the printed release command,
+short name (`ucomm`), parent PID and start time alongside the job start time.
+The alarm asks a person to inspect them and run the plain release command.
+Check each PID in your own terminal with `ps -o command= -p <pid>`.
+If all are unrelated, paste the release command printed in the terminal,
 including the `@stamp` after `--ignore-pids 123,456`. It identifies the run
 and the processes by start time. A changed list, reused PID or readable job
 marker stops release. Inspect the new refusal before trying again.

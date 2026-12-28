@@ -243,7 +243,7 @@ def matching_receipt(home, name, owner):
     return receipt, receipt_birth(receipt.get('leader_birth'))
 
 
-def verify_dead_workload(home, name, owner, ignore=(), stamp=''):
+def verify_dead_workload(home, name, owner, ignore=(), stamp='', *, alarm=False):
     """Refuse unless the owner's workload has exited.
 
     A held slot says itself which processes that means; any other dead slot needs its run receipt.
@@ -273,12 +273,12 @@ def verify_dead_workload(home, name, owner, ignore=(), stamp=''):
         return
     receipt, birth = matching_receipt(home, name, owner)
     try:
-        workload_exited(receipt, birth, ignore, stamp)
+        workload_exited(receipt, birth, owner['start'], ignore, stamp, alarm=alarm)
     except (OSError, proc.ProcIdentityUnavailable) as error:
         raise RetryLater(f'cannot verify workload processes: {error}') from error
 
 
-def process_description(pid, parent, started, birth, reason):
+def process_description(pid, parent, started, reason):
     # Request only the short executable name and start time, never arguments.
     try:
         row = subprocess.check_output(
@@ -291,11 +291,10 @@ def process_description(pid, parent, started, birth, reason):
         when = ' '.join(date)
     except (OSError, subprocess.SubprocessError, ValueError):
         name, when = 'unknown', proc.birth_token(started)
-    return (f'pid {pid}, {reason}, ucomm={ascii(name)}, ppid={parent}, start={when}, '
-            f'older than job={"yes" if started < birth else "no"}')
+    return f'pid {pid}, {reason}, ucomm={ascii(name)}, ppid={parent}, start={when}'
 
 
-def workload_exited(receipt, birth, ignore=(), stamp=''):
+def workload_exited(receipt, birth, job_start, ignore=(), stamp='', *, alarm=False):
     pgid = receipt['pgid']
     leader = heavy_queue.process_identity_status(pgid, proc.birth_token(birth))
     if leader not in ('gone', 'reused'):
@@ -338,7 +337,7 @@ def workload_exited(receipt, birth, ignore=(), stamp=''):
             raise RetryLater('workload process group is live')
     if not unreadable:
         if ignore:
-            raise RetryLater('no unreadable workload markers remain')
+            raise RetryLater('no unreadable workload markers remain. Run again without --ignore-pids')
         return
 
     # Bind the pasted command to this run and these exact process births across invocations.
@@ -346,14 +345,18 @@ def workload_exited(receipt, birth, ignore=(), stamp=''):
     expected = hashlib.sha256(json.dumps([receipt['suite_id'], births]).encode()).hexdigest()
     approved = set(ignore) == unreadable.keys() and stamp == expected
     if not approved:
-        details = '; '.join(process_description(pid, parent, start, birth, reason)
+        details = '; '.join(process_description(pid, parent, start, reason)
                             for pid, (parent, start, reason) in unreadable.items())
     for pid, token in births:
         if proc.start_token(pid) != token:
             raise RetryLater(f'cannot verify process identity (pid {pid}, changed)')
     if not approved:
+        if alarm:
+            raise RetryLater(f'cannot verify workload marker ({details}). A person should inspect these '
+                             'processes, then run the command below to get the release command')
         command = heavy_queue.release_command('heavy-run', receipt['slot'])
-        raise RetryLater(f'cannot verify workload marker ({details}). '
+        raise RetryLater(f'cannot verify workload marker (job start={job_start}; {details}). '
+                         'Inspect each process in your own terminal with ps -o command= -p <pid>. '
                          f'{heavy_queue.way_out(command, unreadable)}@{expected}')
 
 
@@ -544,7 +547,7 @@ def alarm_dead(path, owner, state, notice):
         pass
     command = f'heavy-run --release-dead {path.name}'
     try:
-        verify_dead_workload(path.parent, path.name, owner)
+        verify_dead_workload(path.parent, path.name, owner, alarm=True)
     except RetryLater as error:
         command = f'not releasable now ({error}); {retry_hint(path.name)}'
     except (OSError, ValueError, proc.ProcIdentityUnavailable) as error:

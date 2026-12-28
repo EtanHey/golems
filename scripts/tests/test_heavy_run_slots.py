@@ -214,12 +214,21 @@ class LaneTests(unittest.TestCase):
                 patch.object(lane.proc, 'start_token', side_effect=lambda p: lane.proc.birth_token((100, p))), \
                 patch.object(subprocess, 'check_output', side_effect=short_name), \
                 self.assertRaises(lane.RetryLater) as refusal:
-            lane.workload_exited(dict(pgid=10, suite_id='a' * 32, slot='.m4-heavy.lock'), (100, 0))
+            lane.workload_exited(dict(pgid=10, suite_id='a' * 32, slot='.m4-heavy.lock'), (100, 0),
+                                 '2026-12-28T01:00:00+00:00')
         message = str(refusal.exception)
+        self.assertEqual(message.count('job start=2026-12-28T01:00:00+00:00'), 1)
+        self.assertIn('ps -o command= -p <pid>', message)
         for pid in (41, 42):
             self.assertIn(f"pid {pid}, ambiguous, ucomm='job {pid}', ppid={pid - 10}, "
-                          "start=Mon Dec 28 02:00:00 2026, older than job=no", message)
+                          "start=Mon Dec 28 02:00:00 2026", message)
         self.assertIn('--release-dead .m4-heavy.lock --ignore-pids 41,42@', message)
+
+    def test_dead_marker_name_lookup_failure(self):
+        import heavy_lane as lane
+        with patch.object(subprocess, 'check_output', side_effect=OSError):
+            description = lane.process_description(41, 1, (100, 41), 'ambiguous')
+        self.assertIn("ucomm='unknown', ppid=1, start=v2:darwin:100.000041", description)
 
     def test_dead_slot_alarm_and_release(self):
         inbox = self.home / 'inbox.md'
