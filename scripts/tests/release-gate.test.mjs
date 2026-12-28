@@ -509,6 +509,10 @@ test("a topic branched before the tag counts only newly integrated paths", () =>
   expect(fixture({ ...options, postTagPath: "src/new.js" }).report.verdict).toBe("MERGED_UNRELEASED");
 });
 
+test("non-ASCII markdown is still documentation", () => {
+  expect(fixture({ postTagPath: "שלום.md", releaseOnly: true }).report.verdict).toBe("CLEAN");
+});
+
 test("old docs-only lag stays clean in callback mode", () => {
   const result = fixture({ postTagPath: "README.md", releaseOnly: true, callback: true,
     postTagDate: new Date(Date.now() - 72 * 3600_000).toISOString() });

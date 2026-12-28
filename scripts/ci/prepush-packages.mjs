@@ -38,7 +38,8 @@ function check() {
       return;
     }
     const base = /^0+$/.test(remote) ? git('merge-base', 'origin/master', head) : remote;
-    code ||= /^(packages|scripts|skills|\.githooks)\//m.test(git('diff', '--name-only', '--no-renames', `${base}..${head}`));
+    code ||= git('diff', '--name-only', '--no-renames', '-z', `${base}..${head}`)
+      .split('\0').some(file => /^(packages|scripts|skills|\.githooks)\//.test(file));
   }
   if (!code) return;
   console.error(missing.length === wanted.length
