@@ -1022,7 +1022,7 @@ SHIM
 @test "cwd retry settles new workers seen outside on the second look" {
   plan_with_process_lists "$(seq 1 10; seq 21 30)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply
   [ "$(wc -l < "$lists/looks")" -eq 2 ]
-  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
 
@@ -1042,26 +1042,26 @@ SHIM
 @test "cwd retry at 90 percent removes only after the second look sees all steady processes" {
   plan_with_process_lists "$(seq 1 10)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
   [ "$(wc -l < "$lists/looks")" -eq 2 ]
-  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
 
 @test "cwd retry allows fresh arrivals during each look of an idle tree" {
   plan_with_process_lists "$(seq 1 10)" "$(seq 1 12)" "$(seq 1 10)" "$(seq 1 12)" none "$(seq 1 12)" --apply none "$(seq 1 13)"
   [ "$(wc -l < "$lists/looks")" -eq 2 ]
-  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
 
 @test "cwd retry removes the idle tree after seeing the missing process" {
   plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 10)" none "$(seq 1 10)" --apply
-  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
 
 @test "cwd retry removes the idle tree after the missing process exits" {
   plan_with_process_lists "$(seq 1 11)" "$(seq 1 10)" "$(seq 1 9)" "$(seq 1 9)" 10 "$(seq 1 9)" --apply
-  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]]
+  [[ "$output" == *" · $worktree · "*" · REMOVED · "* ]] || return 1
   [ ! -e "$worktree" ]
 }
 
