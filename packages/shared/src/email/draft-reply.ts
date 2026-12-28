@@ -44,6 +44,9 @@ const TEMPLATES: Record<string, Record<string, string>> = {
     followup: "Following up on the urgent matter. Could you provide any additional details or updates?",
   },
   default: {
+    accept: "Thank you for the offer. I'm happy to accept.",
+    decline: "Thank you for thinking of me. I'll have to decline.",
+    interested: "Thank you for reaching out. I'm interested and would like to learn more.",
     acknowledge: "Thank you for your email. I've received it and will respond in detail shortly.",
     followup: "Following up on your previous email. Please let me know if there's anything else you need.",
   },
@@ -62,7 +65,7 @@ export function buildReplyDraft(input: ReplyDraftInput): ReplyDraft {
 
   // Get template body
   const categoryTemplates = TEMPLATES[category] || TEMPLATES.default;
-  const templateBody = categoryTemplates[intent] || TEMPLATES.default.acknowledge;
+  const templateBody = categoryTemplates[intent] || TEMPLATES.default[intent];
 
   // Build body with optional custom note
   let body = templateBody;
