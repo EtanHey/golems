@@ -57,6 +57,29 @@ class FixtureCleanup(unittest.TestCase):
         with patch.object(case, 'token', side_effect=KeyboardInterrupt):
             self.observe(case, interrupt=True)
 
+    def test_interrupt_in_compound_scope(self):
+        from test_git_scope_compounds import CompoundScope
+        case = CompoundScope('test_export_equivalents_cannot_hide_configured_delete')
+        with patch.object(case, 'set_route', side_effect=KeyboardInterrupt):
+            self.observe(case, interrupt=True)
+
+    def test_unlock_continues_and_reports_first_error(self):
+        case = test_gate.Gate('test_human_consumed_once')
+        self.addCleanup(case.doCleanups)
+        case.setUp()
+        if not hasattr(case, 'clean_home'):
+            self.addCleanup(case.tearDown)
+        original = case.home.lstat()
+        first = PermissionError('first unlock failed')
+        with patch.object(os, 'chflags', side_effect=[first, OSError('second unlock failed')]) as unlock, \
+                patch.object(case.scratch, 'cleanup') as clear:
+            with self.assertRaises(PermissionError) as raised:
+                case.clean_home(original)
+            self.assertIs(raised.exception, first)
+            self.assertEqual([call.args[0] for call in unlock.call_args_list], [case.policy.parent, case.policy])
+            clear.assert_not_called()
+        self.assertTrue(os.path.samestat(original, case.home.lstat()))
+
     def test_replaced_home_is_left_alone(self):
         case = test_gate.Gate('test_human_consumed_once')
         self.addCleanup(case.doCleanups)

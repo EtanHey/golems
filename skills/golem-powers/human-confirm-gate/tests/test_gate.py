@@ -95,13 +95,21 @@ class Gate(GateFixture):
             # TemporaryDirectory would otherwise delete a replacement by name.
             self.scratch._finalizer.detach()
             raise RuntimeError('fixture directory replaced')
+        first_error = None
         for path, created in self.lock_targets.items():
             try:
-                current = path.lstat()
-            except FileNotFoundError:
-                continue
-            if os.path.samestat(created, current) and current.st_flags & stat.UF_IMMUTABLE:
-                os.chflags(path, current.st_flags & ~stat.UF_IMMUTABLE, follow_symlinks=False)
+                try:
+                    current = path.lstat()
+                except FileNotFoundError:
+                    continue
+                if os.path.samestat(created, current) and current.st_flags & stat.UF_IMMUTABLE:
+                    os.chflags(path, current.st_flags & ~stat.UF_IMMUTABLE, follow_symlinks=False)
+            except OSError as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            self.scratch._finalizer.detach()
+            raise first_error
         self.scratch.cleanup()
 
     def token(self, kind='human', **updates):
