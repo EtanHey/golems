@@ -14,10 +14,11 @@ main = runpy.run_path(str(SCRIPT))["main"]
 
 
 class DrivePageTests(unittest.TestCase):
-    def listing(self, command, pages):
+    def listing(self, command, pages, *, error=None):
         requests = []
 
         def fetch(args):
+            self.assertLess(len(requests), len(pages), "unexpected extra page request")
             query = parse_qs(urlsplit(args[-1]).query)
             requests.append(query)
             return pages[len(requests) - 1]
@@ -28,8 +29,20 @@ class DrivePageTests(unittest.TestCase):
                             "results": "folder", "context": "folder", "prompts": "folder"}}), \
                 patch.object(sys, "argv", ["drive-paths.py", command, "project"]), \
                 contextlib.redirect_stdout(output):
+            if error is not None:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(main(), 1)
+                self.assertIn(error, stderr.getvalue())
+                self.assertEqual(output.getvalue(), "")
+                return
             self.assertEqual(main(), 0)
         return json.loads(output.getvalue()), requests
+
+    def test_repeated_page_token_stops_before_another_request(self):
+        self.listing("list-results", [
+            {"nextPageToken": "first"}, {"nextPageToken": "second"}, {"nextPageToken": "first"},
+        ], error="repeated page token")
 
     def test_lists_across_pages_before_filtering_and_sorting(self):
         def item(name):
