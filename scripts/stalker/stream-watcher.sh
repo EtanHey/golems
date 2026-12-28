@@ -42,14 +42,25 @@ if ! stalker_ensure_lurker_bundle "$LURKER_SCRIPT" "$SCRIPT_DIR/twitch-chat-lurk
     exit 1
 fi
 
+stop_watchdog() {
+    if [ -n "$WATCHDOG_PID" ]; then
+        # The watchdog can be waiting on a long sleep when recording stops.
+        stalker_terminate_scorer_tree "$WATCHDOG_PID" || true
+        wait "$WATCHDOG_PID" 2>/dev/null || true
+        WATCHDOG_PID=""
+    fi
+}
+
 cleanup() {
     log "Cleaning up..."
-    [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null || true
+    stop_watchdog
     [ -n "$YTDLP_PID" ] && stalker_terminate_process_tree "$YTDLP_PID" 2 || true
     [ -n "$LURKER_PID" ] && kill "$LURKER_PID" 2>/dev/null || true
     log "Cleanup done."
 }
-trap cleanup EXIT SIGTERM SIGINT
+trap cleanup EXIT
+# A requested stop is a successful exit for launchd.
+trap 'exit 0' TERM INT
 
 # --- Adaptive polling: 5 min idle -> 2 min cooldown after stream ends -> 5 min ---
 POLL_IDLE=300       # 5 minutes between checks when no stream detected
@@ -162,9 +173,7 @@ record_current_stream() {
     WATCHDOG_PID=$!
     wait "$YTDLP_PID"
     YTDLP_EXIT=$?
-    kill "$WATCHDOG_PID" 2>/dev/null || true
-    wait "$WATCHDOG_PID" 2>/dev/null || true
-    WATCHDOG_PID=""
+    stop_watchdog
     YTDLP_PID=""
     set -e
 
