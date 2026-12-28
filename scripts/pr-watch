@@ -159,55 +159,78 @@ def read_checks(args, deadline):
     return rows
 
 
-def read_required_policy(args, branch, deadline, include_strict=True):
-    if not isinstance(branch, str) or not branch:
-        raise GhCommandError('missing or invalid PR base branch from gh\n')
-    base = f'repos/{args.repo}'
-    branch = quote(branch, safe='')
-    rules = api_list(f'{base}/rules/branches/{branch}', None, deadline)
-    required, strict = [], False
-    for rule in rules:
-        if rule.get('type') == 'required_status_checks':
-            params = rule.get('parameters')
-            rows = params.get('required_status_checks') if isinstance(params, dict) else None
-            if not isinstance(rows, list):
-                raise GhCommandError('missing or invalid required status checks from gh\n')
-            required.extend(rows)
-            strict = strict or params.get('strict_required_status_checks_policy') is True
-    # Rulesets are authoritative when they declare contexts (owner contract).
-    # Classic protection is a fallback only, not merged into a nonempty ruleset.
-    # Strictness may also come from classic protection, without merging contexts.
-    if not required or (include_strict and not strict):
-        protection = gh_json(['api', f'{base}/branches/{branch}/protection'],
-                             timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
-        # GitHub omits the key when protection exists but requires no checks.
-        if not isinstance(protection, dict) or ('required_status_checks' not in protection and (
-                protection.get('url') != f'https://api.github.com/{base}/branches/{branch}/protection'
-                or 'enforce_admins' not in protection)):
-            raise GhCommandError('missing or invalid branch protection from gh\n')
-        checks = protection.get('required_status_checks')
-        if checks is not None:
-            if (not isinstance(checks, dict) or not isinstance(checks.get('contexts'), list)
-                    or not isinstance(checks.get('checks', []), list)):
-                raise GhCommandError('missing or invalid classic required checks from gh\n')
-            strict = strict or checks.get('strict') is True
-            if not required:
-                required.extend(dict(context=context) for context in checks['contexts'])
-                required.extend(checks.get('checks', []))
+def required_contexts(rows):
     normalized = set()
-    for row in required:
-        if not isinstance(row, dict) or not isinstance(row.get('context'), str) or not row['context']:
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('context'), str) or not row['context'].strip():
             raise GhCommandError('missing or invalid required context from gh\n')
         app = row.get('integration_id', row.get('app_id'))
         if app is not None and (type(app) is not int or app < -1):
             raise GhCommandError('invalid required check app from gh\n')
         normalized.add((row['context'], app if app not in {None, -1} else None))
-    return sorted(normalized, key=lambda row: (row[0], row[1] or 0)), strict
+    return normalized
+
+
+def ruleset_policy(base, branch, deadline):
+    rules = api_list(f'{base}/rules/branches/{branch}', None, deadline)
+    required, strict = set(), False
+    for rule in rules:
+        if not isinstance(rule.get('type'), str) or not rule['type']:
+            raise GhCommandError('missing or invalid branch rule from gh\n')
+        if rule['type'] == 'required_status_checks':
+            params = rule.get('parameters')
+            rows = params.get('required_status_checks') if isinstance(params, dict) else None
+            if not isinstance(rows, list):
+                raise GhCommandError('missing or invalid required status checks from gh\n')
+            required.update(required_contexts(rows))
+            strict = strict or params.get('strict_required_status_checks_policy') is True
+    return required, strict
+
+
+def classic_policy(base, branch, deadline):
+    endpoint = f'{base}/branches/{branch}/protection'
+    protection = gh_json(['api', endpoint], timeout=max(.001, deadline - time.monotonic()), unprotected_ok=True)
+    # GitHub omits the key when protection exists but requires no checks.
+    if not isinstance(protection, dict) or ('required_status_checks' not in protection and (
+            protection.get('url') != f'https://api.github.com/{endpoint}' or 'enforce_admins' not in protection)):
+        raise GhCommandError('missing or invalid branch protection from gh\n')
+    checks = protection.get('required_status_checks')
+    if checks is None:
+        return set(), False
+    if (not isinstance(checks, dict) or not isinstance(checks.get('contexts'), list)
+            or not isinstance(checks.get('checks', []), list)):
+        raise GhCommandError('missing or invalid classic required checks from gh\n')
+    required = required_contexts(dict(context=context) for context in checks['contexts'])
+    required.update(required_contexts(checks.get('checks', [])))
+    return required, checks.get('strict') is True
+
+
+def read_required_policy(args, branch, deadline, for_preflight=True):
+    if not isinstance(branch, str) or not branch:
+        raise GhCommandError('missing or invalid PR base branch from gh\n')
+    base = f'repos/{args.repo}'
+    branch = quote(branch, safe='')
+    required, strict, errors = set(), False, []
+    for source, reader in [('ruleset', ruleset_policy), ('classic branch protection', classic_policy)]:
+        try:
+            contexts, needs_update = reader(base, branch, deadline)
+        except (GhCommandError, OSError, ValueError, subprocess.TimeoutExpired) as error:
+            if not for_preflight:
+                raise  # Preserve the watcher's retry and stderr handling.
+            errors.append(f'{source} unreadable: {str(error).strip()}')
+            continue
+        required.update(contexts)
+        strict = strict or needs_update
+        # Only the watcher treats classic protection as a fallback. Preflight needs both.
+        if not for_preflight and required:
+            break
+    if errors:
+        raise GhCommandError('; '.join(errors))
+    return sorted(required, key=lambda row: (row[0], row[1] or 0)), strict
 
 
 def read_required_checks(args, branch, deadline):
-    # The watcher needs contexts only; preflight also reads strictness for admin.
-    return read_required_policy(args, branch, deadline, include_strict=False)[0]
+    return read_required_policy(args, branch, deadline, for_preflight=False)[0]
 
 
 def read_pr(args, remaining, checks=True, required_cache=None):
