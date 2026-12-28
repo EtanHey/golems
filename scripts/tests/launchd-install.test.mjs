@@ -228,6 +228,33 @@ esac
     });
   }
 
+  for (const kind of ["program", "script"]) {
+    test(`job status rejects a directory as the ${kind}`, () => {
+      const home = mkdtempSync(join(tmpdir(), "job-status-"));
+      try {
+        const agents = join(home, "Library/LaunchAgents");
+        mkdirSync(agents, { recursive: true });
+        writeFileSync(join(home, "launchctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        const program = join(home, "program"), script = join(home, "script");
+        const plist = join(agents, "example.plist");
+        writeFileSync(plist, `<plist><dict><key>ProgramArguments</key><array><string>${program}</string><string>${script}</string></array></dict></plist>`);
+        const status = () => Bun.spawnSync([Bun.which("node"), join(repoRoot, "launchd/job-status.mjs"), "example", plist],
+          { env: { HOME: home, PATH: home }, stdout: "pipe", stderr: "pipe" });
+        writeFileSync(program, "", { mode: 0o755 });
+        writeFileSync(script, "");
+        expect(status().exitCode).toBe(0);
+        const bad = join(home, kind);
+        rmSync(bad);
+        mkdirSync(bad);
+        const result = status();
+        expect(result.exitCode).toBe(1);
+        expect(result.stdout.toString()).toContain(`its ${kind} is not a file: ${bad}`);
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    }, 15000);
+  }
+
   test("--status names a missing, drifted, scriptless or unloaded job and changes nothing", () => {
     const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-status-"));
     try {
