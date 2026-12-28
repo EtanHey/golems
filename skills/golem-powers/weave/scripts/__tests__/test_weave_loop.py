@@ -49,6 +49,16 @@ class WeaveLoop(unittest.TestCase):
             Path(item["out"]).write_text("".join(json.dumps(row) + "\n"
                 for row in rows.get(item["key"], [])))
 
+    def test_bank_line_boundary(self):
+        self.bank.write_text("## H. Added during the run\n- old")
+        self.cli("init")
+        first = self.next()
+        self.receipts(first, {first[0]["key"]: [dict(id="q", new_questions=["ratchet runner?"])]})
+        self.cli("ingest", "--round", "1")
+        self.cli("questions", "--bank", str(self.bank))
+        self.assertIn("\n- old\n- ratchet runner? ", self.bank.read_text())
+        self.assertEqual(self.state()["bank_growth"], 1)
+
     def test_default_index_avoids_requeueing_entire_corpus(self):
         self.cli("init")
         first = self.next()
