@@ -385,9 +385,21 @@ class Remover:
             preview, checked = self.preview('remove', [row], until)
             if checked[0]['verdict'] != 'ELIGIBLE':
                 raise Kept(checked[0]['why'])
-            why = held(row['tree'], until) if row.get('tree') else ''  # last: somebody may have claimed it since
-            if why:
-                raise Kept(f'its worktree {why}')
+            if tree := row.get('tree'):
+                began = time.monotonic()
+                try:
+                    branch = git(until, tree, 'branch', '--show-current').strip()
+                    if not branch:
+                        raise Kept('its worktree is no longer on a branch')
+                    found, why = worktree_outputs(tree, branch, until)
+                    if row['path'] not in found:
+                        raise Kept(f'its worktree {why or "no longer lists this output"}')
+                    # A claim can arrive during the walk or the merged pull request lookup.
+                    why = held(tree, until)
+                    if why:
+                        raise Kept(f'its worktree {why}')
+                finally:
+                    log(f'worktree recheck for {row["path"]}: {time.monotonic() - began:.3f} s')
             left(until)
             start = self.receipts.end()
             starting(preview)
