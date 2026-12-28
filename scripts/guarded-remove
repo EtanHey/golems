@@ -3516,12 +3516,21 @@ class ReleaseCache:
             return zip_tree(zip_path)
 
 
+class GhLoginRequired(Refused):
+    pass
+
+
 def gh(args):
     try:
         result = subprocess.run(['gh', *args], capture_output=True, text=True, timeout=600)
     except (OSError, subprocess.SubprocessError) as error:
         raise Refused(f'gh {args[0]} {args[1]} could not run ({type(error).__name__})') from None
     if result.returncode != 0:
+        if args[:2] == ['api', 'graphql']:
+            if result.returncode == 4 or re.search(r'HTTP 401\b|gh auth login|bad credentials|not logged in',
+                                                    result.stderr, re.I):
+                raise GhLoginRequired('Sign in to gh with access to the repository and try again.')
+            raise Refused('GitHub query failed')
         first = (result.stderr.strip().splitlines() or ['no output'])[0][:160]
         raise Refused(f'gh {args[0]} {args[1]} failed: {first}')
     return result.stdout
@@ -5062,6 +5071,7 @@ def origin_refs(slug):
     """Only GitHub's complete branch and tag listings for the checked origin. Never echo gh errors."""
     owner, name = slug.split('/')
     refs = {}
+    changed = 'The origin branch or tag list changed while reading it. Try again.'
     try:
         for prefix in ('refs/heads/', 'refs/tags/'):
             after, total, seen, received = None, None, set(), 0
@@ -5070,35 +5080,50 @@ def origin_refs(slug):
                         '-f', 'owner=' + owner, '-f', 'name=' + name, '-f', 'prefix=' + prefix]
                 if after:
                     args.extend(['-f', 'after=' + after])
-                result = json.loads(gh(args), object_pairs_hook=unique_object)
+                try:
+                    answer = gh(args)
+                    if not answer.strip():
+                        raise Refused('empty response')
+                except GhLoginRequired:
+                    raise
+                except Refused:
+                    raise Refused('No answer from GitHub. Check connectivity and repository access.') from None
+                result = json.loads(answer, object_pairs_hook=unique_object)
                 repo = result['data']['repository']
+                actual = repo['nameWithOwner']
+                if result.get('errors') or not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+', actual):
+                    raise ValueError
+                if actual.casefold() != slug.casefold():
+                    raise Refused(f'{slug} was renamed to {actual}. Check the origin before trying again.')
                 page = repo['refs']
                 rows, info = page['nodes'], page['pageInfo']
                 count, more, cursor = page['totalCount'], info['hasNextPage'], info['endCursor']
-                if (result.get('errors') or repo['nameWithOwner'].casefold() != slug.casefold()
-                        or type(count) is not int or count < 0 or (total is not None and total != count)
+                if (type(count) is not int or count < 0
                         or not isinstance(rows, list) or len(rows) > 100 or type(more) is not bool):
                     raise ValueError
+                if total is not None and total != count:
+                    raise Refused(changed)
                 total = count
                 for row in rows:
                     ref, oid = prefix + row['name'], row['target']['oid']
-                    if not row['name'] or ref in refs or not re.fullmatch('[0-9a-f]{40}', oid):
+                    if not row['name'] or not re.fullmatch('[0-9a-f]{40}', oid):
                         raise ValueError
+                    if ref in refs:
+                        raise Refused(changed)
                     refs[ref] = oid
                 received += len(rows)
                 if received > total or more != (received < total):
-                    raise ValueError
+                    raise Refused(changed)
                 if not more:
                     break
                 if not rows or not isinstance(cursor, str) or not cursor or cursor in seen:
                     raise ValueError
                 seen.add(cursor)
                 after = cursor
-        if not refs:
-            raise ValueError
-    except (Refused, ValueError, TypeError, KeyError, AttributeError, RecursionError):
-        raise Refused('Cannot verify all origin branches and tags. Sign in to gh with access to the repository '
-                      'and try again.') from None
+            if prefix == 'refs/heads/' and not received:
+                raise Refused(f'{slug} has no branches on GitHub.')
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        raise Refused('GitHub returned an incomplete or unreadable origin branch or tag list. Try again.') from None
     return refs
 
 

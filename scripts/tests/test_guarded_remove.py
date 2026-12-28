@@ -3053,7 +3053,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.stub('gh', f'''
 test "$1 $2 $3 $4" = "api graphql --hostname github.com" || exit 2
 test "$8" = owner=Fixture && test "${{10}}" = name=sample || exit 3
-git -C "{self.remote}" for-each-ref --format="%(refname) %(objectname)" > "{self.base}/refs" || exit 4
+git -C "{self.remote}" for-each-ref --format="%(refname) %(objectname)" > "{self.base}/refs" || exit 1
 exec python3 -c '
 import json, sys
 prefix = sys.argv[1].removeprefix("prefix=")
@@ -3346,10 +3346,45 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('reflog', 'expire', '--expire=all', '--all')
         self.assert_refused(dict(entry, reflog_only=2), 'outside the reflogs')
 
+    def test_clone_origin_diagnostics(self):
+        self.released_clone()
+        detail = 'https://user:fixture-value@example.invalid'
+        for code, error, expected in [(4, 'login required', 'Sign in to gh'),
+                                      (1, 'HTTP 401', 'Sign in to gh'),
+                                      (1, 'connection failed', 'No answer from GitHub')]:
+            with self.subTest(error=error), mock.patch.dict(os.environ, self.child_env(), clear=True):
+                self.stub('gh', f'echo "{error} {detail}" >&2; exit {code}')
+                with self.assertRaises(self.module.Refused) as caught:
+                    self.module.origin_refs('Fixture/sample')
+                self.assertIn(expected, str(caught.exception))
+                self.assertNotIn('fixture-value', str(caught.exception))
+                if code == 1 and error == 'connection failed':
+                    self.assertNotIn('Sign in', str(caught.exception))
+
+    def test_clone_origin_listing_reasons(self):
+        def page(slug='Fixture/sample', count=0):
+            nodes = [dict(name='main', target=dict(oid=COMMIT))] if count else []
+            info = dict(hasNextPage=count > 1, endCursor='next')
+            refs = dict(nodes=nodes, totalCount=count, pageInfo=info)
+            return json.dumps(dict(data=dict(repository=dict(nameWithOwner=slug, refs=refs))))
+
+        for answers, reason in [([page('Fixture/moved')], 'Fixture/sample was renamed to Fixture/moved'),
+                                ([''], 'No answer from GitHub'),
+                                ([page(), page(count=1)], 'no branches'),
+                                ([page(count=2), page(count=3).replace('main', 'topic')], 'changed while reading'),
+                                ([page(count=2), page(count=2)], 'changed while reading'),
+                                ([page('https://user:fixture-value@example.invalid')], 'unreadable')]:
+            with self.subTest(reason=reason), mock.patch.object(self.module, 'gh', side_effect=answers):
+                with self.assertRaises(self.module.Refused) as caught:
+                    self.module.origin_refs('Fixture/sample')
+                self.assertIn(reason, str(caught.exception))
+                self.assertNotIn('fixture-value', str(caught.exception))
+                self.assertNotIn('Sign in', str(caught.exception))
+
     def test_clone_offline(self):
         entry = self.released_clone()
         self.remote.rename(self.base / 'offline')
-        self.assert_refused(entry, 'Sign in to gh')
+        self.assert_refused(entry, 'No answer from GitHub')
 
     def test_clone_unknown_answer(self):
         entry = self.released_clone()
@@ -3360,9 +3395,9 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
                     dict(page, nodes=[node, node], totalCount=2)):
             answer = dict(data=dict(repository=dict(nameWithOwner='Fixture/sample', refs=bad)))
             with mock.patch.object(self.module, 'gh', return_value=json.dumps(answer)):
-                self.assert_refused(entry, 'Sign in to gh')
+                self.assert_refused(entry, 'origin branch or tag list')
         self.stub('gh', 'echo unreadable')
-        self.assert_refused(entry, 'Sign in to gh')
+        self.assert_refused(entry, 'unreadable')
 
     def test_clone_origin_pages(self):
         entry = self.released_clone()
@@ -3383,7 +3418,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/heads/main')
         result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn('Sign in to gh', result.stderr)
+        self.assertIn('no branches', result.stderr)
         self.assertEqual(self.repo_git('rev-parse', 'origin/main').strip().decode(), self.tip)
 
     def test_clone_changes(self):
@@ -3442,7 +3477,7 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
 
         result = self.apply_with([entry], patches=[self.unused_hook(2, withdraw)])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn('Sign in to gh', result.stderr)
+        self.assertIn('no branches', result.stderr)
         self.assertTrue(self.tracked.exists())
 
     def test_clone_changed_during_proof(self):

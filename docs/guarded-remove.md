@@ -752,7 +752,8 @@ who wrote it and that it releases this clone.
   search other roots or inspect object paths supplied to other processes in their environment.
 - **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
   for the checked origin, public or private. Sign in to `gh` with access to that repository.
-  An empty repository, a missing page or a failed or unreadable answer refuses. Only tips
+  An origin with no branches, a rename, a changed or missing page, or a failed or unreadable
+  answer refuses. Retry a changed listing once it settles. Only tips
   the clone holds count. Git follows an annotated tag from its local object to its commit.
   Every ref, including tags and tracking refs, HEAD even when detached, and every stash entry
   must lead to a commit in that history. A tracking ref alone proves nothing. The preview
