@@ -399,6 +399,11 @@ fi
 # A switch can stop between publishing current and its receipt. Only
 # use_current verified both. Otherwise finish activation from the payload.
 already=$reuse_current
+if [ "$already" = false ] || [ "$replace" = true ]; then
+  for cli in pr-watch golems-cli; do
+    [ ! -e "$prefix/bin/$cli" ] || [ -f "$prefix/bin/$cli" ] || fail "invalid CLI path: $cli"
+  done
+fi
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
 firecrawl_down=false
@@ -442,13 +447,22 @@ if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ];
   fi
   hooks_pending=false
 fi
-# Run the verified candidate's rules, including on an already-current retry.
-# Older payloads predate this phase protocol; preserve downgrade compatibility.
-if awk '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {found=1} END {exit !found}' "$destination/scripts/release/install.sh"; then
-  GOLEMS_INSTALL_PHASE=reconcile-skills sh "$destination/scripts/release/install.sh" "$prefix" "$work" "$replace"
-else
-  reconcile_skills
+# Check additions before switching current, but retire links only afterwards.
+# A payload without split phases needs the running installer's rules for this upgrade.
+link_phase=all
+if [ "$already" = false ] && [ -z "$hook_source" ] && [ -L "$prefix/current" ]; then
+  link_phase=add
 fi
+run_links() {
+if awk -v phase="$1" '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {legacy=1}
+    /^# GOLEMS_SPLIT_LINK_PHASES=1$/ {split_ok=1}
+    END {exit !(split_ok || (legacy && phase=="all"))}' "$destination/scripts/release/install.sh"; then
+  GOLEMS_INSTALL_PHASE=reconcile-skills sh "$destination/scripts/release/install.sh" "$prefix" "$work" "$replace" "$1"
+else
+  reconcile_skills "$1"
+fi
+}
+run_links "$link_phase"
 if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
     [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
   if ! command -v node >/dev/null 2>&1; then
@@ -504,6 +518,7 @@ if [ "$already" = false ] && [ -z "$hook_source" ]; then
   atomic_move "$work/current" "$prefix/current"
   atomic_move "$work/release.json" "$prefix/release.json"
 fi
+if [ "$link_phase" = add ]; then run_links retire; fi
 if [ "$pins_complete" = false ]; then
   build_history "$version"
   atomic_move "$work/history" "$prefix/release-history"
@@ -598,6 +613,7 @@ for client in .claude .agents; do
   mkdir -p "$HOME/$client/skills"
   awk -F '\t' -v client="${client#.}" '$1==client {print $2}' "$work/catalog" > "$work/client-catalog"
   for link in "$HOME/$client/skills/"*; do
+    [ "${1-all}" != add ] || break
     [ -L "$link" ] || continue
     name=$(basename "$link")
     in_catalog "$name" && continue
@@ -607,6 +623,7 @@ for client in .claude .agents; do
       "$prefix/skills/golem-powers/"*) rm "$link"; printf 'Removed retired golems-sync link %s\n' "$link" ;;
     esac
   done
+  [ "${1-all}" != retire ] || continue
   while IFS= read -r name; do
     link_skill "$HOME/$client/skills/$name" "$prefix/current/skills/golem-powers/$name"
   done < "$work/client-catalog"
@@ -616,6 +633,7 @@ if [ ! -e "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then ln -s 
 elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
   awk -F '\t' '$1=="agents" {print $2}' "$work/catalog" > "$work/client-catalog"
   for link in "$HOME/.codex/skills/"* "$HOME/.codex/skills/".[!.]* "$HOME/.codex/skills/"..?*; do
+    [ "${1-all}" != add ] || break
     [ -e "$link" ] || [ -L "$link" ] || continue
     name=$(basename "$link")
     in_catalog "$name" && continue
@@ -634,12 +652,14 @@ elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
     esac
     printf 'Keeping existing path %s\n' "$link"
   done
+  [ "${1-all}" != retire ] || return 0
   while IFS= read -r name; do
     link_skill "$HOME/.codex/skills/$name" "$HOME/.agents/skills/$name" true
   done < "$work/client-catalog"
 elif [ "$(readlink "$HOME/.codex/skills" 2>/dev/null || :)" != "$HOME/.agents/skills" ]; then printf 'Keeping existing Codex skills path %s\n' "$HOME/.codex/skills"; fi
 }
 # GOLEMS_LINK_PHASE_PROTOCOL=1
+# GOLEMS_SPLIT_LINK_PHASES=1
 # Internal phase: the parent holds the lock and has verified payload and catalog.
 if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   set -eu
@@ -655,7 +675,7 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
       outage=$name
     fi
   done
-  reconcile_skills
+  reconcile_skills "${4-all}"
   if [ "$outage" = firecrawl-unconfirmed ]; then
     printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
     exit 79
