@@ -153,7 +153,7 @@ def dedup(rows):
                 applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
         same = same_finding(key, r)
-        if is_skill_text(r) and settle(r)[0] and (
+        if is_skill_text(r) and can_convert(effective_disposition(r)) and settle(r)[0] and (
                 same not in closing or r.get("importance", 0) > closing[same].get("importance", 0)):
             closing[same] = r
     return [closing.get(same_finding(key, r), r) if is_skill_text(r) and not settle(r)[0] else r
@@ -286,13 +286,17 @@ def effective_disposition(row):
     return row.get("fable_final_disposition") or row.get("disposition")
 
 
+def can_convert(disp):
+    return isinstance(disp, str) and DISPOSITION_CLASS.get(disp) in ("converged", "open")
+
+
 def classify_findings(findings):
     """Keep proposed dispositions intact; count each certified finding once."""
     classes = collections.Counter()
     for row in findings:
         disp = effective_disposition(row)
         cls = conversion_class(disp) if isinstance(disp, str) else "open"
-        if cls in ("converged", "open") and isinstance(disp, str) and disp in DISPOSITION_CLASS:
+        if can_convert(disp):
             landed, closed_by, held = settle(row)
             cls = "converged" if landed else "open"
             row.update(closed_by=closed_by, held_open=held)
