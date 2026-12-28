@@ -108,6 +108,8 @@ def main():
         if len(sys.argv) == 4 and sys.argv[2] == "--extra-usd":
             allowance = Decimal(sys.argv[3])
             require(allowance.is_finite() and allowance >= 0)
+            # Bound both sides of the decimal point before fixed-point expansion.
+            require(allowance.as_tuple().exponent >= -100 and allowance.adjusted() < 100)
         else:
             require(len(sys.argv) == 2)
         data = sys.stdin.read() if sys.argv[1] == "-" else Path(sys.argv[1]).read_text(encoding="utf-8")

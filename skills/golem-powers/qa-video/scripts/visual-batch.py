@@ -156,16 +156,20 @@ def reader_conflict(finding):
     return bool(re.search(r'\bCONFLICT\s*[:-]|(?m:^\s*CONFLICT\s*$)', unquoted))
 
 
+def reader_text(finding):
+    # Only the first line belongs to the helper. Later coverage lines are evidence.
+    first, _, rest = finding.partition('\n')
+    return rest if first.startswith('Coverage: 1/1; complete;') else finding
+
+
 def only_echo(item, question):
     # Exact match only, with whitespace folded: no paraphrase guessing.
-    # Only the helper's own "Coverage: 1/1; ..." header goes, on both sides alike:
-    # other "Coverage:" lines are the reader's words or part of the question.
     sheet = item.get('sheet', '')
     def words(text):
         lines = [line.removeprefix(sheet + ':') if sheet else line
-                 for line in text.splitlines() if not re.match(r'Coverage: \d+/\d+;', line)]
+                 for line in text.splitlines()]
         return ' '.join(' '.join(lines).split())
-    text, asked = words(item['finding']), words(question)
+    text, asked = words(reader_text(item['finding'])), words(question)
     return bool(asked) and not text.replace(asked, ' ', 1).strip()
 
 
@@ -193,8 +197,7 @@ def validate_citations(item, tile_count):
                    r'nineteen|twenty|thirty|forty|fifty|hundred|first|last|next|previous|'
                    r'second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|final)\b')
     span = re.compile(number + r'(?:\s*(?:\.\.|-|–|to)\s*' + number + r')?', re.I)
-    finding = '\n'.join(line for line in item['finding'].splitlines()
-                        if not line.startswith('Coverage:'))
+    finding = reader_text(item['finding'])
     # The helper echoes its input path, which can itself contain "frames".
     # Remove that exact prefix (including spaces), then other path tokens.
     sheet = item.get('sheet', '')

@@ -820,8 +820,11 @@ def test_memory_after_200_questions_and_nothing_left_behind(rel):
     end = rss()
     print(f"helper rss after 20: {start} KiB, after 200: {end} KiB")
     assert end - start < 4096
-    children = subprocess.run(["pgrep", "-P", str(pid)], env=TOOLS_ENV, capture_output=True, text=True).stdout.split()
-    assert children == []
+    # An ended question fork stays listed until the helper's next round, so wait for that one.
+    # ps lists it on macOS and Linux; macOS pgrep does not.
+    _wait_for(lambda: str(pid) not in subprocess.run(["ps", "-A", "-o", "ppid="], env=TOOLS_ENV,
+                                                     capture_output=True, text=True, check=True).stdout.split())
+    assert helper_pid(rel.sock) == pid
 
 
 # ---------------------------------------------------------------- 10. the time limit starts first

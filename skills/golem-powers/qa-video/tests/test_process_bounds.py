@@ -107,12 +107,25 @@ def test_bounded_drain_and_finally_summary(tmp_path, monkeypatch):
     release = threading.Event()
     batch.read_sheet = lambda *a: (release.wait(20), batch.failed('sheet', 'blocked'))[1]
     admission = batch.visual.policy.admit(tmp_path, ['sheet', 'unstarted'])
-    args = Namespace(workdir=tmp_path, budget_seconds=.03, drain_seconds=.03,
+    args = Namespace(workdir=tmp_path, budget_seconds=.0625, drain_seconds=.03125,
                      concurrency=1, timeout=1, helper=Path('fixture'), question='facts',
                      admission=admission)
+    # Only advance the scheduler clock by the requested waits. Dispatch and
+    # drain use distinct, exactly representable intervals even on a busy host.
+    waits = []
+    real_wait = batch.wait
+
+    def record_wait(active, *, timeout, return_when):
+        assert len(waits) < 2
+        waits.append(timeout)
+        return real_wait(active, timeout=timeout, return_when=return_when)
+
+    monkeypatch.setattr(batch, 'time', Namespace(monotonic=lambda: sum(waits)))
+    monkeypatch.setattr(batch, 'wait', record_wait)
     started = time.monotonic()
     try:
         assert batch.run(args, ['sheet', 'unstarted']) == 2
+        assert waits == [args.budget_seconds, args.drain_seconds]
         # Allow 10s for summary publication. Joining the blocked worker takes 20s.
         assert time.monotonic() - started < 10
         summary = json.loads((tmp_path / 'visual/summary.json').read_text())
