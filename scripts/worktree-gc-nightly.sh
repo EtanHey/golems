@@ -192,6 +192,19 @@ GC_SCRIPT="$(realpath "$PIN/scripts/worktree-gc.sh" 2>/dev/null)" || refuse_pin 
 [[ -f "$GC_SCRIPT" ]] || refuse_pin 'GC script missing'
 log_pin_lag
 echo "worktree-gc-nightly: verified pin SHA $PIN_SHA ($PIN)" >&2
+if [[ "$receipt_kind" == nightly ]]; then
+  # Keep preview logs out of the verified pin and require registry coverage in both modes.
+  export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
+  export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
+  export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
+fi
+# Preview only the verified plan, before marketplace cleanup or re-exec of
+# an older pinned wrapper that could still schedule the apply pass.
+for arg in "$@"; do
+  if [[ "$arg" == --dry-run || "$arg" == --prune-plan ]]; then
+    exec /bin/bash "$GC_SCRIPT" --prune-plan --verdicts-only "$@"
+  fi
+done
 if [[ "$WRAPPER" != "$PIN/"* ]]; then
   # Older pinned drivers could interpret the new mode as a normal worktree pass.
   [[ "$receipt_kind" == nightly ]] || refuse_pin 'hourly driver must run from the pin'
@@ -205,11 +218,6 @@ fi
 
 LOCK="${GOLEMS_WORKTREE_GC_LOCK:-$HOME/.local/state/golems/worktree-gc.lock}"
 if [[ "$receipt_kind" == nightly ]]; then
-  # Nightly must prove registry coverage; standalone GC may omit a registry.
-  # Defaults only: an explicit caller/test override must win (doc: "unless WORKTREE_GC_REPORT_DIR overrides").
-  export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
-  export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
-  export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
   LIMIT="${WORKTREE_GC_NIGHTLY_TIMEOUT:-3600}"
 
   # Refuse upward Git discovery before even trying to take the lock.

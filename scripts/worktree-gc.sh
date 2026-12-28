@@ -433,11 +433,33 @@ check_fresh() {
 archive_ignored() {
   local worktree_path="$1"
   local head_sha="$2"
-  local dest
+  archive_dir="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
+  if [[ -e "$archive_dir" || -L "$archive_dir" ]]; then
+    archive_dir+="-${head_sha:0:12}"
+  fi
+  archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" "$archive_dir")" || return 1
+  # No copy was made for cache-only trees. Never credit a previous run's copy.
+  if [[ "$archive_detail" == "no archive needed "* ]]; then archive_dir=""; fi
+}
 
-  dest="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
-  archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" \
-    "$dest" "$dest-${head_sha:0:12}")"
+check_live_cwds() {
+  local worktree_path="$1" branch_display="$2"
+  if ! refresh_live_cwds; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-undetermined" "$live_reason"
+    return 1
+  fi
+  if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
+      path_has_cwd_in "$worktree_path" "$live_cwds"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-live" "a running process has its cwd inside the worktree"
+    return 1
+  fi
+  if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
+      "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
+    return 1
+  fi
 }
 
 apply_removal() {
@@ -446,22 +468,7 @@ apply_removal() {
   local head_sha
 
   if [[ "$archive_only" -eq 0 ]]; then
-    if ! refresh_live_cwds; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-undetermined" "$live_reason"
-      return 0
-    fi
-    if [[ "$close_mode" -eq 0 || -z "$only_worktree" ]] &&
-        path_has_cwd_in "$worktree_path" "$live_cwds"; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-live" "a running process has its cwd inside the worktree"
-      return 0
-    fi
-    if path_has_cwd_in "$worktree_path" "$agent_cwds"; then
-      emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
-        "KEEP-live" "a live cmux-registered agent was launched inside the worktree"
-      return 0
-    fi
+    check_live_cwds "$worktree_path" "$branch_display" || return 0
   fi
   if ! head_sha="$(git -C "$worktree_path" rev-parse HEAD)"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
@@ -580,6 +587,7 @@ notice_gate() {
 
 archive_and_remove() {
   local worktree_path="$1" branch_display="$2" head_sha="$3" removed_detail
+  local archive_dir verify_detail
   # AIDEV-NOTE: the first-pass classification may read the run-start symlink
   # snapshot (it costs seconds per call to walk ~/.codex live). The guard just
   # before removal never does: this runs in a subshell, so the unset stays local.
@@ -614,7 +622,13 @@ archive_and_remove() {
   # A durable intent must succeed before the destructive call (nightly crash evidence).
   check_keep_marker "$worktree_path" "$branch_display" || return 0
   notice_gate "$worktree_path" "$branch_display" "$head_sha" final || return 0
+  check_live_cwds "$worktree_path" "$branch_display" || return 0
   emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" "REMOVING" "$archive_detail"
+  # Git's own clean check does not cover ignored files. Keep this last.
+  if ! verify_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" verify "$worktree_path" "$archive_dir" 2>&1)"; then
+    emit_row "$repo_name" "$worktree_path" "$branch_display" 0 0 KEEP-undetermined "${verify_detail:-archive recheck failed}"
+    return 0
+  fi
   # Never --force: git itself refuses a tree that became unclean meanwhile.
   if ! git -C "$repo_root" worktree remove "$worktree_path"; then
     emit_row "$repo_name" "$worktree_path" "$branch_display" "0" "0" \
@@ -1218,7 +1232,14 @@ while [[ $# -gt 0 ]]; do
         usage >&2
         exit 2
       fi
-      idle_hours="$2"
+      # Strip leading zeros before Bash arithmetic (octal) and bound the
+      # conversion to seconds to a signed 64-bit result.
+      idle_hours="${2#"${2%%[!0]*}"}"
+      idle_hours="${idle_hours:-0}"
+      if (( ${#idle_hours} > 16 || idle_hours > 9223372036854775807 / 3600 )); then
+        printf 'Idle window too large\n' >&2
+        exit 2
+      fi
       shift 2
       ;;
     --path)
@@ -1273,6 +1294,10 @@ fi
 
 if [[ "$verdicts_only" -eq 1 && "$prune_plan" -ne 1 ]]; then
   usage >&2
+  exit 2
+fi
+if [[ "$apply" -eq 1 && "$dry_requested" -eq 1 ]]; then
+  printf 'Choose --apply or --dry-run\n' >&2
   exit 2
 fi
 if [[ "$apply" -eq 1 && "$prune_plan" -eq 1 ]]; then
@@ -1339,14 +1364,6 @@ if [[ -n "${WORKTREE_GC_DEADLINE:-}" && -z "$only_worktree" && "$scoped_sweep" -
   fi
   budgeted=1
   gc_deadline="$WORKTREE_GC_DEADLINE"
-  if [[ -f "$cursor_file" ]]; then
-    { IFS= read -r cursor_version; IFS= read -r cursor_repo; IFS= read -r cursor_path; } < "$cursor_file" || true
-    if [[ "${cursor_version:-}" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
-      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
-      cursor_repo=""
-      cursor_path=""
-    fi
-  fi
 fi
 
 write_cursor() {
@@ -1354,8 +1371,12 @@ write_cursor() {
   dir="$(dirname "$cursor_file")"
   mkdir -p "$dir" && chmod 700 "$dir" || return 1
   stage="$cursor_file.$$"
-  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") &&
-    mv -f "$stage" "$cursor_file"
+  # Checkpoint the owner rows and position in the same atomic replacement.
+  (umask 077 && printf 'worktree-gc-cursor-v1\n%s\n%s\n' "$1" "$2" > "$stage") || return 1
+  if [[ "$publish_report" == 1 ]]; then
+    { printf 'owner-rows-v1\n' && cat "$REPORT_JOURNAL"; } >> "$stage" || return 1
+  fi
+  mv -f "$stage" "$cursor_file"
 }
 default_log_dir="$SCRIPT_DIR/../docs.local"
 if [[ "$close_mode" -eq 1 && -n "$explicit_repo" ]]; then default_log_dir="$explicit_repo/docs.local"; fi
@@ -1376,6 +1397,27 @@ fi
 publish_report=0
 if [[ -z "$explicit_repo" && -z "$only_worktree" && "$prune_plan" -eq 0 && "$scoped_sweep" -eq 0 ]]; then
   publish_report=1
+fi
+if [[ "$budgeted" == 1 && -f "$cursor_file" ]]; then
+  {
+    IFS= read -r cursor_version || true
+    IFS= read -r cursor_repo || true
+    IFS= read -r cursor_path || true
+    if [[ "$cursor_version" != worktree-gc-cursor-v1 || "$cursor_repo" != /* ]]; then
+      printf 'Ignoring unreadable resume cursor %s; starting a new cycle\n' "$cursor_file"
+      cursor_repo=""
+      cursor_path=""
+    elif [[ "$publish_report" == 1 ]]; then
+      if IFS= read -r marker && [[ "$marker" == owner-rows-v1 ]]; then
+        cat >> "$REPORT_JOURNAL"
+      else
+        # A legacy or scoped cursor cannot attest to the skipped prefix.
+        publish_report=0
+        python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+          "$(basename "$cursor_repo")" "$cursor_repo" - ERROR "earlier owner rows unavailable" resume
+      fi
+    fi
+  } < "$cursor_file"
 fi
 finish_run() {
   local rc=$?
@@ -1467,12 +1509,6 @@ fi
 t3_roots="$(python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" roots)"
 found_unpushed=0
 repo_error=0
-for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
-  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
-  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
-    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
-  repo_error=2
-done
 budget_total=0
 if [[ "$budgeted" -eq 1 ]]; then
   cursor_live=0
@@ -1484,6 +1520,10 @@ if [[ "$budgeted" -eq 1 ]]; then
   # A cursor past every remaining repository (one was deleted) starts a new cycle now.
   if [[ -n "$cursor_repo" && "$cursor_live" -eq 0 ]]; then
     printf 'Resume cursor %s is past every repository; starting a new cycle\n' "$cursor_repo" | tee -a "$LOG_FILE"
+    if [[ -z "$explicit_repo" && "$prune_plan" == 0 ]]; then
+      : > "$REPORT_JOURNAL"
+      publish_report=1
+    fi
     cursor_repo=""
     cursor_path=""
   fi
@@ -1491,6 +1531,12 @@ if [[ "$budgeted" -eq 1 ]]; then
     printf 'Resuming budgeted cycle at %s %s\n' "$cursor_repo" "${cursor_path:-(start)}" | tee -a "$LOG_FILE"
   fi
 fi
+for candidate in ${unknown_roots[@]+"${unknown_roots[@]}"}; do
+  printf '%s · - · UNKNOWN · busy=UNKNOWN · would-file=UNKNOWN · would-drop=UNKNOWN · close-verdict=KEEP-undetermined · cannot identify repository\n' "$candidate" | tee -a "$LOG_FILE"
+  python3 "$SCRIPT_DIR/lib/worktree-gc-state.py" add "$REPORT_JOURNAL" \
+    "$(basename "$candidate")" "$candidate" - ERROR "cannot identify repository" discovery
+  repo_error=2
+done
 for repo in "${repos[@]}"; do
   repo_name="$(basename "$repo")"
   if [[ "$budgeted" -eq 1 ]]; then

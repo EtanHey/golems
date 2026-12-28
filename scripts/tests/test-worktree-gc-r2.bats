@@ -146,6 +146,44 @@ print(out,err); sys.exit(p.returncode)' "$WORKTREE_GC" --apply --idle-hours 0 --
   [[ "$(cat "$archive/RECEIPT.tsv")" == *'tab\tline\nback\\slash'* ]] || false
 }
 
+@test "apply checks for a process entering during archival" {
+  repo="$(make_fixture_repo arriving)"
+  worktree="$(add_branch_worktree "$repo" target)"
+  printf 'notes/\n' >> "$repo/.git/info/exclude"
+  mkdir "$worktree/notes" "$TEST_ROOT/bin"
+  printf keep > "$worktree/notes/data"
+  # Start outside the cleaner so this shell does not inherit its ignored TERM.
+  mkfifo "$TEST_ROOT/enter" "$TEST_ROOT/ready"
+  (
+    read -r _ < "$TEST_ROOT/enter"
+    cd "$worktree/notes" || exit 1
+    echo ready > "$TEST_ROOT/ready"
+    exec sleep 60
+  ) &
+  cwd_holder_pid=$!
+  printf '%s\n' '#!/bin/bash' \
+    'if [[ "$1" == */worktree-archive.py && "$2" == archive ]]; then' \
+    '  echo enter > "$TEST_ROOT/enter"' \
+    '  read -r _ < "$TEST_ROOT/ready" || exit 1' \
+    'fi' 'exec "$PYTHON" "$@"' > "$TEST_ROOT/bin/python3"
+  chmod +x "$TEST_ROOT/bin/python3"
+  python3 "$GC_FIXTURE_AGE" "$TEST_ROOT"
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    PYTHON="$(command -v python3)" TEST_ROOT="$TEST_ROOT" \
+    WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    "$GC_SOURCE" --apply --idle-hours 0 --repo "$repo"
+  release_fixture_cwd
+  [ "$status" -eq 0 ]
+  [ -f "$repo/docs.local/worktree-archive/target-worktree/notes/data" ]
+  [[ "$output" == *KEEP-live* ]] || false
+  [ -d "$worktree" ]
+  run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    "$GC_SOURCE" --apply --idle-hours 0 --repo "$repo"
+  [ "$status" -eq 0 ]
+  [ ! -d "$worktree" ]
+}
+
 @test "R2 log-before-remove: failed durable log prevents removal" {
   repo="$(make_fixture_repo log-first)"
   worktree="$(add_branch_worktree "$repo" target)"
