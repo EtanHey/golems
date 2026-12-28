@@ -17,22 +17,35 @@ files=("$WORKFLOWS_DIR"/*.json)
 selected=$(python3 -c '
 import json, os, sys
 
-latest = {}
+from datetime import datetime
+
+def updated_at(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value[:-1] + "+00:00" if value.endswith("Z") else value)
+        return stamp if stamp.tzinfo else None
+    except ValueError:
+        return None
+
+groups = {}
 for index, path in enumerate(sys.argv[1:]):
     if not os.path.isfile(path):
         continue
     with open(path) as source:
-        workflow_id = json.load(source).get("id")
+        workflow = json.load(source)
+    workflow_id = workflow.get("id")
     key = ("file", index) if workflow_id is None else ("id", str(workflow_id))
-    stamp = os.stat(path).st_mtime_ns
-    if key not in latest or stamp > latest[key][0]:
-        latest[key] = (stamp, index)
-    elif stamp == latest[key][0]:
-        latest[key] = (stamp, None)
+    groups.setdefault(key, []).append((updated_at(workflow.get("updatedAt")), os.stat(path).st_mtime_ns, index))
 
-indices = [index for _, index in latest.values()]
-if None in indices:
-    sys.exit("Cannot identify the newest export for a duplicate workflow ID")
+indices = []
+for exports in groups.values():
+    field = 0 if all(row[0] is not None for row in exports) else 1
+    newest = max(row[field] for row in exports)
+    winners = [row[2] for row in exports if row[field] == newest]
+    if len(winners) != 1:
+        sys.exit("Cannot identify the newest export for a duplicate workflow ID")
+    indices.extend(winners)
 print(*sorted(indices))
 ' "${files[@]}")
 
@@ -45,7 +58,10 @@ for index in $selected; do
 
   code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$N8N_URL/api/v1/workflows" \
     -H "Content-Type: application/json" \
-    -d "@$file")
+    -d "@$file") || {
+    echo "Restore failed (connection error) after $COUNT workflows" >&2
+    exit 1
+  }
   if [[ "$code" != 2?? ]]; then
     echo "Restore failed (HTTP $code) after $COUNT workflows" >&2
     exit 1
