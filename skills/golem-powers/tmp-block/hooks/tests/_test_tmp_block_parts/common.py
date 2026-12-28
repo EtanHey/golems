@@ -66,9 +66,16 @@ HOOK = Path(
 @pytest.fixture
 def durable_path(monkeypatch):
     """Unique non-temp path for tests whose expected verdict is not Rule 1."""
-    root = Path(__file__).resolve().parents[5] / "docs.local" / "tmp-block-tests"
+    checkout = next(parent for parent in Path(__file__).resolve().parents
+                    if (parent / "skills" / "golem-powers").is_dir())
+    # Below a .worktrees folder every path follows the worktree convention, and
+    # tests that expect "allowed" could not fail there. Use the checkout around it.
+    outside = next(parent for parent in (checkout, *checkout.parents)
+                   if ".worktrees" not in parent.parts)
+    root = outside / "docs.local" / "path-guard-tests"
     root.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root) as home:
+    with tempfile.TemporaryDirectory(prefix="case-", dir=root) as home:
+        assert ".worktrees" not in Path(home).parts
         monkeypatch.setenv("HOME", home)
         yield Path(home)
 

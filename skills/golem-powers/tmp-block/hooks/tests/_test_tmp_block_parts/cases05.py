@@ -162,12 +162,9 @@ def test_worktree_relative_on_convention_allowed(durable_path):
 
 def test_worktree_relative_offconvention_denied(durable_path):
     """Codex-shaped `../<repo>.wt/x` is drift once resolved against cwd."""
-    # A checkout may itself be inside a permitted worktree directory.
-    cwd = next(parent for parent in (durable_path, *durable_path.parents)
-               if ".worktrees" not in parent.parts)
     proc = run_hook(
         bash_payload("git worktree add ../golems.wt/lane-c -b lane/c"),
-        cwd=str(cwd),
+        cwd=str(durable_path),
     )
     assert_denied(proc, must_mention=(".worktrees",))
 
