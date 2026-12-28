@@ -32,7 +32,7 @@ function atomic(path: string, text: string, mode = 0o600) {
   renameSync(temporary, path);
 }
 function seatBlock(text: string) {
-  return text.match(/^seatRegistry:\s*\n(?:[ \t].*\n|\s*\n|#.*\n)*/m)?.[0].trimEnd();
+  return text.match(/^seatRegistry:\s*\n(?:[ \t#].*(?:\n|$)|\s*\n)*/m)?.[0].trimEnd();
 }
 function managedBlock(config: string) {
   return `${start}\nexport REPOGOLEM_CONFIG=${quote(config)}\n[[ -f "$HOME/.config/repogolem/generated/launchers.zsh" ]] && source "$HOME/.config/repogolem/generated/launchers.zsh"\n${end}\n`;

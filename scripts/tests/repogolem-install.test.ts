@@ -92,6 +92,21 @@ test('machine reinstall leaves a different unowned view alone', () => {
   expect(treeSnapshot()).toEqual(before);
 });
 
+test('machine view compares the final seat line without a newline', () => {
+  const original = readFileSync(config, 'utf8').trimEnd();
+  writeFileSync(join(home, '.golems/config.yaml'), original);
+  const view = (text: string) => 'machineSeatConfigs:\n  fixture: |-\n' + text.replace(/^./gm, '    $&');
+  writeFileSync(config, view(original.replace('custom', 'changed')));
+  const before = treeSnapshot();
+  const result = run(['--host', 'fixture']);
+  expect(result.code).toBe(2);
+  expect(result.text).toContain('seatRegistry must be preserved verbatim');
+  expect(treeSnapshot()).toEqual(before);
+  writeFileSync(config, view(original));
+  expect(run(['--host', 'fixture']).code).toBe(0);
+  expect(readFileSync(join(home, '.golems/config.yaml'), 'utf8')).toBe(original);
+});
+
 test('install and rollback default to dry run', () => {
   expect(run([], false).code).toBe(0);
   expect(existsSync(join(home, '.config/repogolem'))).toBe(false);
