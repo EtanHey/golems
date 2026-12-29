@@ -130,3 +130,28 @@ def test_stale_symlink_is_replaced(home, name):
     owner = SKILL.parent / {"coach-mail": "coach", "visual-gatherer": "qa-video", "qa-video-runner": "qa-video", "video-gems": "qa-video"}.get(name, "orc")
     assert original.resolve() == owner / "agents" / f"{name}.md"
     assert "[unlink]" in result.stdout
+
+
+def test_retired_agent_link_goes_and_nothing_else(home):
+    retired = link(home, "orc-helper")
+    retired.parent.mkdir(parents=True)
+    retired.symlink_to(home / "Gits/golems/skills/golem-powers/orc/agents/orc-helper.md")
+    before = snapshot(home)
+    result = run_install(home, "--dry-run")
+    assert snapshot(home) == before
+    assert f"[dry-run] would remove retired agent link {retired}" in result.stdout
+    result = run_install(home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not retired.is_symlink()
+    assert f"[retired] {retired}" in result.stdout
+
+
+@pytest.mark.parametrize("own", ["link", "file"])
+def test_own_agent_with_a_retired_name_stays(home, own):
+    mine = link(home, "orc-helper")
+    mine.parent.mkdir(parents=True)
+    mine.symlink_to(home / "notes/orc-helper.md") if own == "link" else mine.write_text("mine\n")
+    before = snapshot(home)[str(mine)]
+    result = run_install(home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert snapshot(home)[str(mine)] == before

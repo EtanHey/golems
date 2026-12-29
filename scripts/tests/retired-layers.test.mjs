@@ -64,6 +64,25 @@ test('this checkout is clean; a tree that brings a retired skill back fails', ()
   result = check('--tree', tree);
   expect(result.status).toBe(1); expect(result.stdout).toContain('skills/golem-powers/cmux-agents');
 });
+test('a document or agent definition that sends an agent to a retired tool fails, by file and line', () => {
+  const tree = folder(), at = path => join(tree, path);
+  file(at('skills/catalog.json'), JSON.stringify({ schema: 1, roots: { claude: [], agents: [] } }));
+  // The repository's name, evals and an allowed place are not a tool an agent is sent to.
+  file(at('skills/golem-powers/pr-loop/SKILL.md'), 'cmuxlayer PR #21; t3_thread_send; preview_wait_for\n');
+  file(at('skills/golem-powers/pr-loop/evals/results/old.md'), 'read_screen\n');
+  file(at('skills/golem-powers/model-pin-gate/SKILL.md'), 'cmux `spawn_agent`\n');
+  expect(check('--tree', tree).stdout).toBe('retired layers: nothing left\n');
+  file(at('skills/golem-powers/orc/SKILL.md'), '# orc\nOpen a cmux pane for the worker.\n');
+  file(at('skills/golem-powers/orc/agents/helper.md'), 'tools: mcp__cmuxlayer__list_agents\n');
+  file(at('.claude/agents/demo.md'), 'Then call `read_screen({agent_id})`.\n');
+  const result = check('--tree', tree);
+  expect(result.status).toBe(1);
+  expect(lines(result).map(line => line.split(' belongs')[0])).toEqual([
+    'tool word .claude/agents/demo.md:1: read_screen',
+    'tool word skills/golem-powers/orc/SKILL.md:2: cmux',
+    'tool word skills/golem-powers/orc/agents/helper.md:1: mcp__cmuxlayer',
+  ]);
+});
 test('broken copy: a check that forgets the agents root misses a link', () => {
   const home = folder(); link(join(home, 'gone'), join(home, '.agents/skills/cmux'));
   expect(check('--home', home).status).toBe(1);

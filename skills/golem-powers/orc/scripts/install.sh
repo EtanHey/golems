@@ -84,3 +84,18 @@ for source in "${sources[@]}"; do
         printf '[link] %s -> %s\n' "$link" "$source"
     fi
 done
+
+# A retired layer's agent link goes when it points into a golems checkout. Everything else is somebody's own.
+retired_list="$skill_dir/../../../standards/retired-layers.json"
+[ -f "$retired_list" ] || retired_list=/dev/null
+for name in $(tr -d ' \t\n' < "$retired_list" | grep -o '"agents":\[[^]]*\]' | sed 's/^"agents"://' | tr -c 'A-Za-z0-9_\n-' ' '); do
+    link="$agents_dir/$name.md"
+    [ -L "$link" ] || continue
+    case "$(readlink "$link")" in */skills/golem-powers/*/agents/"$name.md") ;; *) continue ;; esac
+    if [ "$dry_run" = true ]; then
+        printf '[dry-run] would remove retired agent link %s\n' "$link"
+    else
+        rm "$link"
+        printf '[retired] %s\n' "$link"
+    fi
+done
