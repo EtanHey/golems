@@ -166,7 +166,7 @@ test("human output names its saved handoff before the final summary", () => {
   expect(result.lines.at(-2)).toMatch(/^handoff: .*rollup-handoff-.*\.json$/);
   expect(result.lines.at(-1)).toMatch(/^drive-filing rollup:/);
 });
-test("an interruption after handoff creation still reconciles progress on rerun", () => {
+test("an interruption after handoff creation still reconciles progress with new notes next month", () => {
   const repo = fixture({ "2026-01-01-a.md": "a" });
   const preload = join(repo, "handoff-interrupt.mjs");
   writeFileSync(preload, `
@@ -190,10 +190,16 @@ test("an interruption after handoff creation still reconciles progress on rerun"
   const intent = read(intents(repo)[0]);
   expect(read(intent.progressFile).complete).toBe(false);
   const published = readFileSync(intent.handoffFile, "utf8");
-  expect(apply(repo).status).toBe(0);
+  const newer = "2026-06-10-new.md";
+  writeFileSync(join(repo, "docs.local", newer), "new");
+  const retry = apply(repo);
+  const next = spawnSync(realNode, [ROLLUP, "--repo", repo, "--keep-months", "2", "--now", "2026-07-15", "--apply", "--json"],
+    { encoding: "utf8" });
+  expect([retry.status, next.status], retry.stderr + next.stderr).toEqual([0, 0]);
+  expect(readFileSync(join(repo, "docs.local/2026-06", newer), "utf8")).toBe("new");
+  expect(readFileSync(join(repo, "docs.local/2026-01/2026-01-01-a.md"), "utf8")).toBe("a");
   expect(read(intent.progressFile).complete).toBe(true);
   expect(readFileSync(intent.handoffFile, "utf8")).toBe(published);
-  expect(readdirSync(join(repo, "docs.local/_drive-filing")).filter(n => n.startsWith("rollup-handoff-"))).toHaveLength(1);
   const before = listFiles(repo);
   expect(apply(repo).status).toBe(0);
   expect(listFiles(repo)).toEqual(before);

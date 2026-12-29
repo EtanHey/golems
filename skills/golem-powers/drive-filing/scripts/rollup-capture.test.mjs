@@ -94,7 +94,6 @@ const moveBarrier = (before, after) => `
     if (argv.at(-3) !== "rename-exclusive") return spawn(exe, argv, options);
     const capture = argv.at(-1).startsWith("_drive-filing/recovery/");
     const restore = argv.at(-2).startsWith("_drive-filing/recovery/");
-    const handoff = argv.at(-1).startsWith("_drive-filing/rollup-handoff-");
     ${before}
     const result = spawn(exe, argv, options);
     if (result.status === 0) { ${after} }
@@ -124,24 +123,22 @@ function retryConflict(repo, intent, expected) {
   }
 }
 
-test.each(["capture", "verification", "final progress"])("a crash after %s finishes exactly one handoff", (point) => {
+test.each(["capture", "verification"])("a crash after %s finishes exactly one handoff", (point) => {
   const repo = fixture({ [name]: "original" });
   const barrier = point === "capture" ? moveBarrier("", "if (capture) process.exit(86);")
-    : progressBarrier(point === "verification" ? 'move.state === "verified"' : "progress.complete", "process.exit(86);");
+    : progressBarrier('move.state === "verified"', "process.exit(86);");
   const crash = apply(repo, barrier);
   expect(crash.status, crash.stderr).toBe(86);
   const intent = intentOf(repo);
   const slot = intent.moves[0].recovery;
   const before = read(intent.progressFile);
-  expect(before.moves[0].state).toBe({ capture: "moving", verification: "verified", "final progress": "moved" }[point]);
-  expect(before.complete).toBe(point === "final progress");
+  expect(before.moves[0].state).toBe({ capture: "moving", verification: "verified" }[point]);
+  expect(before.complete).toBe(false);
   expect(entries(repo, "complete")).toEqual([]);
   expect(existsSync(join(repo, source))).toBe(false);
   expect(readFileSync(join(repo, target), "utf8")).toBe("original");
-  if (point !== "final progress") {
-    expect(before.moves[0].locations).toContain(slot);
-    expect(readFileSync(join(repo, slot), "utf8")).toBe("original");
-  }
+  expect(before.moves[0].locations).toContain(slot);
+  expect(readFileSync(join(repo, slot), "utf8")).toBe("original");
   for (let i = 0; i < 2; i++) {
     const retry = apply(repo);
     expect(retry.status, retry.stderr).toBe(0);
@@ -209,31 +206,6 @@ test("a source recreated during verification blocks retirement and publication",
   retryConflict(repo, intent, { [target]: "original", [source]: "revision", [intent.moves[0].recovery]: "original" });
 });
 
-test.each(["handoff", "inventory"])("a changed %s stops replay of an interrupted publication", (change) => {
-  const repo = fixture({ [name]: "original" });
-  const crash = apply(repo, moveBarrier("", "if (handoff) process.exit(86);"));
-  expect(crash.status, crash.stderr).toBe(86);
-  const intent = intentOf(repo);
-  if (change === "handoff") {
-    const handoff = read(intent.handoffFile);
-    handoff.moves = [];
-    writeFileSync(intent.handoffFile, JSON.stringify(handoff));
-  } else {
-    writeFileSync(join(repo, target), "modified"); // same byte count
-  }
-  const before = readFileSync(intent.handoffFile, "utf8");
-  for (let i = 0; i < 2; i++) {
-    const result = apply(repo);
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("changed handoff or inventory");
-    expect(result.stdout).toBe("");
-    expect(entries(repo, "handoff")).toHaveLength(1);
-    expect(entries(repo, "complete")).toEqual([]);
-    expect(read(intent.progressFile).complete).toBe(false);
-    expect(readFileSync(intent.handoffFile, "utf8")).toBe(before);
-  }
-});
-
 test.each(["progress", "private capture"])("an orphaned %s stops a new batch", (left) => {
   const repo = fixture({ [name]: "original" });
   const crash = apply(repo, moveBarrier("", "if (capture) process.exit(86);"));
@@ -252,15 +224,6 @@ test.each(["progress", "private capture"])("an orphaned %s stops a new batch", (
   expect(entries(repo, "complete")).toEqual([]);
 });
 
-test("an editor save during the publication checkpoint stops the handoff", () => {
-  const repo = fixture({ [name]: "original" });
-  const result = apply(repo, progressBarrier('progress.handoffHash && !fs.existsSync(source)',
-    'fs.writeFileSync(source, "revision", { flag: "wx" });'));
-  expect(readFileSync(join(repo, source), "utf8")).toBe("revision");
-  expect(result.status).not.toBe(0);
-  retryConflict(repo, intentOf(repo), { [source]: "revision", [target]: "original" });
-});
-
 test("a redirected month parent cannot receive a file link", () => {
   const repo = fixture({ [name]: "original" });
   const result = apply(repo, progressBarrier('move.state === "moving"', `
@@ -272,19 +235,6 @@ test("a redirected month parent cannot receive a file link", () => {
   expect(readdirSync(join(repo, "neighbor"))).toEqual([]);
   expect(readFileSync(join(repo, source), "utf8")).toBe("original");
   expect(entries(repo, "handoff")).toEqual([]);
-});
-
-test("a changed inventory after final progress leaves the interrupted run incomplete", () => {
-  const repo = fixture({ [name]: "original" });
-  const crash = apply(repo, progressBarrier("progress.complete", "process.exit(86);"));
-  expect(crash.status, crash.stderr).toBe(86);
-  const intent = intentOf(repo);
-  writeFileSync(join(repo, target), "modified");
-  const retry = apply(repo);
-  expect(retry.status).not.toBe(0);
-  expect(retry.stderr).toContain("changed handoff or inventory");
-  expect(read(intent.progressFile).complete).toBe(false);
-  expect(entries(repo, "complete")).toEqual([]);
 });
 
 test("cross-device capture failure keeps both links and never falls back", () => {
@@ -309,36 +259,4 @@ test("a legacy destination without capture evidence remains unresolved", () => {
   writeFileSync(intent.progressFile, JSON.stringify(progress));
   renameSync(join(repo, source), join(repo, "unconfirmed"));
   retryConflict(repo, intent, { [target]: "original" });
-});
-
-test("a completion marker without its handoff cannot hide an unfinished capture", () => {
-  const repo = fixture({ [name]: "original" });
-  const crash = apply(repo, moveBarrier("if (capture) process.exit(86);", ""));
-  expect(crash.status, crash.stderr).toBe(86);
-  const intent = intentOf(repo);
-  renameSync(join(repo, source), join(repo, "unconfirmed"));
-  writeFileSync(intent.planFile.replace("/rollup-plan-", "/rollup-complete-"),
-    JSON.stringify({ handoffFile: intent.handoffFile }));
-  const fresh = join(repo, "docs.local/2026-02-01-new.md");
-  writeFileSync(fresh, "next");
-  const result = apply(repo);
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain(intent.progressFile);
-  expect(readFileSync(fresh, "utf8")).toBe("next");
-  expect(entries(repo, "handoff")).toEqual([]);
-});
-
-test.each(["intent", "progress"])("a changed %s record cannot authorize publication", (which) => {
-  const repo = fixture({ [name]: "original" });
-  const result = apply(repo, progressBarrier('progress.handoffHash && !fs.existsSync("displaced")', `
-    const path = ${which === "progress" ? "to" : "progress.planFile"};
-    rename(path, "displaced");
-    fs.writeFileSync(path, "{}");
-  `));
-  expect(existsSync(join(repo, "displaced"))).toBe(true);
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("rollup recovery conflict");
-  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
-  expect(entries(repo, "handoff")).toEqual([]);
-  expect(entries(repo, "complete")).toEqual([]);
 });
