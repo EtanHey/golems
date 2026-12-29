@@ -53,7 +53,8 @@ platform_features:
   pr_waiting:
     t3: "parent watch_pull_request; a sit-and-watch need gets one bounded codex.subagent.mechanical child"
   monitor_cleanup:
-    t3: "At each child's terminal state (PR merged or handed off), task_cancel its taskId; unwatch_pull_request its PR; then t3_thread_organize {action: \"settle\", threadId: <childThreadId>}. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat."  plan_mode:
+    t3: "At each child's terminal state (PR merged or handed off), task_cancel its taskId; unwatch_pull_request its PR; then t3_thread_organize {action: \"settle\", threadId: <childThreadId>}. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat."
+  plan_mode:
     claude_code: "EnterPlanMode → spec phases + dependencies → ExitPlanMode"
     universal: "write plan to docs.local/plan/<name>/README.md first"
   memory_persistence:

@@ -3,11 +3,18 @@ import { test } from 'node:test';
 import { readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync, execSync } from 'node:child_process';
+import { parse } from 'yaml';
 import { lint } from '../ci/check-model-role-drift.mjs';
 const root = new URL('../../', import.meta.url).pathname;
 const read = p => readFileSync(join(root, p), 'utf8');
 const config = JSON.parse(read('standards/model-roles.json'));
 const roles = ['codex.implement', 'claude.judgment', 'claude.subagent.cheap', 'claude.subagent.mechanical', 'gemini.gather.text', 'gemini.gather.visual'];
+
+test('the large-plan capability file parses, with plan mode beside monitor cleanup', () => {
+  const { platform_features: features } = parse(read('skills/golem-powers/large-plan/adapters/capabilities.yaml'));
+  assert.ok(features.plan_mode?.claude_code);
+  assert.ok(features.monitor_cleanup?.t3);
+});
 
 test('agent-routing evals cover cheap recall, judgment deletion and visual gathering', () => {
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));
