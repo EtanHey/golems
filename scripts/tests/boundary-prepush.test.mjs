@@ -28,6 +28,7 @@ function exceptionHistory(t) {
   git('config', 'user.email', 'fixture@example.com');
   writeFileSync(join(root, 'original'), 'base');
   const base = commit('before-start\n');
+  writeFileSync(join(root, 'original'), 'changed after the start');
   writeFileSync(join(root, 'later file'), 'later');
   writeFileSync(join(root, '++extra'), 'extra');
   const full = '# fixtures\noriginal\nlater file\n++extra\n';
@@ -38,16 +39,16 @@ function exceptionHistory(t) {
   return { root, git, check, env };
 }
 
-test('history reports dropped exceptions for later files', t => {
+test('history reports dropped exceptions even for files present at the start', t => {
   const { check } = exceptionHistory(t);
   const result = check();
   assert.equal(result.status, 1, result.stderr);
-  assert.equal(result.stdout, '++extra\nlater file\n');
+  assert.equal(result.stdout, '++extra\nlater file\noriginal\n');
 });
 
-test('history keeps listed exceptions and discounts baseline files', t => {
+test('history keeps listed exceptions', t => {
   const { root, check } = exceptionHistory(t);
-  writeFileSync(join(root, 'alternate'), 'later file\r\n++extra\n');
+  writeFileSync(join(root, 'alternate'), 'later file\r\n++extra\noriginal\n');
   const result = check(undefined, ['alternate']);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, '');
@@ -79,18 +80,20 @@ test('history rejects an unknown or unrelated start', t => {
   assert.equal(check(unrelated).status, 2);
 });
 
-test('history reports failed log and tree reads as errors', t => {
+test('history rejects a missing list file', t => {
+  const { check } = exceptionHistory(t);
+  assert.equal(check(undefined, ['missing-list']).status, 2);
+});
+
+test('history reports a failed log read as an error', t => {
   const { root, check, env } = exceptionHistory(t);
   env.PATH = root + ':' + env.PATH;
   writeFileSync(join(root, 'git'), [
     '#!/bin/sh',
-    'for arg do [ "$arg" != "$FAIL_COMMAND" ] || exit 7; done',
+    '[ "$1" != log ] || exit 7',
     'PATH=${PATH#*:} exec git "$@"',
   ].join('\n'), { mode: 0o755 });
-  for (const command of ['log', 'ls-tree']) {
-    env.FAIL_COMMAND = command;
-    assert.equal(check().status, 2, command);
-  }
+  assert.equal(check().status, 2);
 });
 
 test('history rejects a shallow checkout even with a known start', t => {

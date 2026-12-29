@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Old commits are scanned with today's list. Only files present at the
-# public start can already be covered by the baseline.
+# Old commits are scanned with today's list. Even an existing file can
+# gain new content that needs an exception after the public start.
 set -uo pipefail
 export LC_ALL=C
 [[ -n ${1-} && $# -le 2 ]] || { echo "usage: $0 <start commit> [list file]" >&2; exit 2; }
@@ -22,12 +22,6 @@ missing=$(
     }' /dev/fd/3 - 3<"$list" | sort -u
 ) || exit 2
 
-rc=0
-while IFS= read -r path; do
-  [[ -n $path ]] || continue
-  entry=$(git --literal-pathspecs ls-tree "$base" -- "$path") || exit 2
-  [[ -z $entry ]] || continue
-  printf '%s\n' "$path"
-  rc=1
-done <<< "$missing"
-exit "$rc"
+[[ -n $missing ]] || exit 0
+printf '%s\n' "$missing"
+exit 1
