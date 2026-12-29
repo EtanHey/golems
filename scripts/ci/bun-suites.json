@@ -11,6 +11,7 @@
     {"name":"stalker-launchd-adoption","command":["bun","test","./scripts/tests/stalker-launchd-adoption.test.mjs"],"seconds":1},
     {"name":"t3-project-parity","command":["bun","test","./scripts/tests/t3-project-parity.test.mjs"],"seconds":1},
     {"name":"t3-provider-parity","command":["bun","test","./scripts/tests/t3-provider-parity.test.mjs"],"seconds":1},
+    {"name":"worker-setup","command":["bun","test","./scripts/tests/worker-setup.test.mjs"],"seconds":10},
     {"name":"repogolem-mcp-deny","command":["bun","--no-install","test","./scripts/tests/repogolem-mcp-deny.test.ts"],"seconds":1},
     {"name":"worktree-census-core","command":["bun","--no-install","test","./scripts/tests/worktree-census-core.test.ts"],"seconds":1},
     {"name":"worktree-census-lexical","command":["bun","--no-install","test","./scripts/tests/worktree-census-lexical.test.ts"],"seconds":1},

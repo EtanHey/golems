@@ -8,6 +8,7 @@
     "bun test ./scripts/tests/stalker-launchd-adoption.test.mjs",
     "bun test ./scripts/tests/t3-project-parity.test.mjs",
     "bun test ./scripts/tests/t3-provider-parity.test.mjs",
+    "bun test ./scripts/tests/worker-setup.test.mjs",
     "bun --no-install test ./scripts/tests/repogolem-mcp-deny.test.ts",
     "bun --no-install test ./scripts/tests/worktree-census-core.test.ts",
     "bun --no-install test ./scripts/tests/worktree-census-lexical.test.ts",
