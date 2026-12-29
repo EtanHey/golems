@@ -203,6 +203,11 @@ test('a master merge selects earlier branch work and excludes master work', t =>
   writeFileSync(join(root, theirs), '// second');
   git('commit', '-qam', 'second');
   assert.deepEqual(select(first), [theirs]);
+  git('update-ref', '-d', 'refs/remotes/origin/master');
+  assert.deepEqual(select(first), [theirs]);
+  const unrelated = git('commit-tree', git('write-tree'), '-m', 'unrelated');
+  git('update-ref', 'refs/remotes/origin/master', unrelated);
+  assert.deepEqual(select(first), [theirs]);
   git('revert', '--no-edit', 'HEAD');
   git('checkout', '-q', 'master');
   writeFileSync(join(root, theirs), '// master');

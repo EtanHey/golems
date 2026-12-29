@@ -177,9 +177,12 @@ async function main() {
         const [, head, , remote] = fields;
         if (/^0+$/.test(head)) continue;
         if (!/^[a-zA-Z0-9]+$/.test(head + remote)) throw new Error('invalid push object IDs');
-        const base = git('merge-base', 'origin/master', head);
         const known = !/^0+$/.test(remote) &&
           spawnSync('git', ['cat-file', '-e', remote + '^{commit}']).status === 0;
+        // An existing branch can still be compared when master is absent or unrelated.
+        const base = known
+          ? spawnSync('git', ['merge-base', 'origin/master', head], { encoding: 'utf8' }).stdout.trim() || remote
+          : git('merge-base', 'origin/master', head);
         const incremental = known &&
           spawnSync('git', ['merge-base', '--is-ancestor', base, remote]).status === 0;
         // Suite selection can omit merged master changes. Publication still scans
