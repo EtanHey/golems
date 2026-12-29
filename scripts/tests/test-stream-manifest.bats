@@ -1,5 +1,24 @@
 #!/usr/bin/env bats
 
+@test "manifest keeps the spoken line for each scored moment" {
+    cd "$BATS_TEST_TMPDIR"
+    printf '%s\n' '#!/bin/bash' 'echo 90' > ffprobe
+    chmod +x ffprobe
+    for word in first second; do
+        printf '### [00:05] Sample\n**Score:** 9/10 | **Type:** demo\n**Gist:** summary\n\n**Transcript:** %s\n\n' "$word" >> gems.md
+    done
+    run env -i PATH="$PWD:$PATH" HOME="$PWD" bash -euo pipefail -c '
+        source "$1/lib/stream-helpers.sh"
+        source "$1/stalker/process/outputs.sh"
+        log() { :; }
+        OUT_DIR=. GEMS_FILE=gems.md VIDEO=video.mp4 JSON_OUTPUT=true
+        SPIKES_FILE=spikes VOLUME_FILE=volume STREAMER=fixture DATE=2026-01-01
+        run_manifest_stage
+    ' _ "$BATS_TEST_DIRNAME/.."
+    [ "$status" -eq 0 ]
+    jq -e '[.gems[].transcript] == ["first", "second"]' gems-manifest.json
+}
+
 @test "rescoring replaces the manifest and invalidates it even without JSON output" {
     cd "$BATS_TEST_TMPDIR"
     printf '%s\n' '#!/bin/bash' 'echo 90' > ffprobe

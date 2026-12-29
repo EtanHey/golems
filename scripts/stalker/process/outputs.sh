@@ -78,7 +78,7 @@ for ts, title, score, gtype in gems:
 
     header = f'{title}  |  {score}  |  {gtype}'
     # Get first context line after the gem header (skip score line)
-    idx = text.find(f'### [{ts}]')
+    idx = match.start()
     context = ''
     if idx >= 0:
         lines_after = text[idx:idx+500].split('\n')
@@ -165,7 +165,9 @@ for match in re.finditer(pattern, text, re.MULTILINE):
         for line in lines[3:]:
             if line.startswith('### [') or line.startswith('---'):
                 break
-            if line.strip() and not line.startswith('**'):
+            if line.startswith('**Transcript:**'):
+                transcript += line[len('**Transcript:**'):].strip() + ' '
+            elif line.strip() and not line.startswith('**'):
                 transcript += line.strip() + ' '
         transcript = transcript.strip()[:300]
 
