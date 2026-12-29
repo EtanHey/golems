@@ -156,7 +156,7 @@ forms and can include a paper-contract finding beside live verified findings.
 |---|---|
 | Run judges as background subagents | Etan distrusted the council; visible threads from round one. |
 | `tail -f` a collab for judge output | It dies silently; each judge's completion wakes you, then count the markers. |
-| Assume a spawned seat booted | A lane was lost to a silently dead launcher; verify with one `t3_thread_read`. |
+| Assume a spawned seat booted | A lane was lost to a silently dead launcher; verify with one `t3_thread_read` within 30 seconds of the dispatch. |
 | Re-brief a running judge by editing a file | Files do not bind running agents; re-brief with `t3_thread_send`. |
 | Accept prose-first ballots | Use table-first, one page: running / needs-receipt / needs-rework. |
 | Average disputed scores | Same-family bias ran +3 to +5; the conservative non-family read governs. |

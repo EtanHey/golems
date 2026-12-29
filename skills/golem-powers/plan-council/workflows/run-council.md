@@ -11,7 +11,7 @@
 1. Write the three briefs from [../references/seat-briefs.md](../references/seat-briefs.md), replacing
    every bracketed placeholder. Do not supply a common rubric.
 2. Start R1–R3 as 3 visible T3 children, per the seat launch contract below. The R4 seat is vacant: never dispatch a Neon or Gemini judge (owner ruling 2026-12-01, `/agent-routing` § Antigravity (Neon/Gemini)).
-3. Verify each child with one `t3_thread_read`. Confirm its effective model, brief,
+3. Within 30 seconds of its dispatch, verify each child with one `t3_thread_read`. Confirm its effective model, brief,
    repo, and read-only constraint. A missing/mismatched seat is not a council; relaunch it.
 4. End your turn; each judge's completion wakes you. Do not poll or `tail -f` the append-only collab.
 
