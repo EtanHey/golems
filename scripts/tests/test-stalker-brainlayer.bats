@@ -94,6 +94,23 @@ EOF
     printf '%s\n' "$dir"
 }
 
+@test "rescored titles are delivered once per change and legacy receipts still count" {
+    dir="$(make_processed_run example-2026-06-18)"
+    deliver() {
+        env -i PATH="$PATH" HOME="$TMPDIR_" STALKER_BRAIN_STORE_CMD="$FAKE_BIN/brain-store" \
+            BRAIN_STORE_CAPTURE="$TMPDIR_/sent" "$CONTRACT" ingest-run "$dir"
+    }
+    deliver
+    printf '### [00:01] Revised\n' > "$dir/gems.md"
+    deliver
+    deliver
+    jq -se 'length == 5 and (last.content | contains("Top gems: Revised"))' "$TMPDIR_/sent"
+    printf '%s\n' '{"record":"curated-gems","status":"stored"}' >> "$dir/.brainlayer-store-state.jsonl"
+    printf '### [00:01] Legacy\n' > "$dir/gems.md"
+    deliver
+    jq -se 'length == 5' "$TMPDIR_/sent"
+}
+
 @test "stalker contract stores structured BrainLayer records with traceability metadata" {
     run_dir="$(make_processed_run examplechannel-2026-06-18-005309)"
 

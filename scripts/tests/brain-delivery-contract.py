@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Golden the public bridge with fake stores/transports and a fixed clock."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -269,6 +270,13 @@ def main():
                         except json.JSONDecodeError:
                             lines.append(line)
                             continue
+                        if row["record"] == "curated-gems":
+                            fixture = "empty-run" if case == "empty-run" else "dry-run"
+                            payloads = json.loads((FIXTURES / f"{fixture}.json").read_text())[0]["stdout"]
+                            content = next(p["content"] for p in map(json.loads, payloads.splitlines())
+                                           if "record:curated-gems" in p["tags"])
+                            row["content_hash"] = hashlib.sha256(content.encode()).hexdigest()
+                            line = json.dumps(row, sort_keys=True) + "\n"
                         if row["status"] == "stored":
                             row["chunk_id"] = "fixture-batch-id" if case.startswith("batch-") else "fixture-command-id"
                             line = json.dumps(row, sort_keys=True) + "\n"
