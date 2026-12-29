@@ -312,15 +312,23 @@ def documentation_text(code):
         return code
 
 
-def division_offsets(code):
+def division_offsets(code, *, literals_only=False):
     """Offsets of every `/` character that divides numbers; empty when unsure."""
     try:
-        return _offsets(code, _parse(code))
+        return _offsets(code, _parse(code), literals_only)
     except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError):
         return frozenset()
 
 
-def _offsets(code, tree):
+def _literal_divisor(node):
+    def number(value):
+        return isinstance(value, ast.Constant) and type(value.value) in (int, float, complex)
+
+    return number(node) or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow)
+                            and number(node.left) and number(node.right))
+
+
+def _offsets(code, tree, literals_only):
     if any(_CODING.search(line) for line in re.split(r"\r\n|\r|\n", code, maxsplit=2)[:2]):
         return frozenset()  # Python reads the file in another encoding than this text
     if "div__" in code or any(isinstance(node, ast.ClassDef) for node in ast.walk(tree)):
@@ -342,7 +350,9 @@ def _offsets(code, tree):
         if isinstance(node, ast.BinOp) and kinds.of(node) != TEXT:
             inner = True
             if division:
-                inner =numeric or NUMBER in (kinds.of(node.left), kinds.of(node.right))
+                inner = numeric or NUMBER in (kinds.of(node.left), kinds.of(node.right))
+                if literals_only and not _literal_divisor(node.right):
+                    inner = False
                 start = starts[node.left.end_lineno - 1] + node.left.end_col_offset
                 gap = raw[start:starts[node.right.lineno - 1] + node.right.col_offset].decode("utf-8")
                 match = _GAP.fullmatch(gap) if inner else None

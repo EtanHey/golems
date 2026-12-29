@@ -1799,7 +1799,8 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
     if joined and not path_only and not (text == code and _fixture_write(ctx, code, cwds)):
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
-    if (text == code and getattr(code, "python", None) and "/**" in text
+    offsets_valid = text == code
+    if (offsets_valid and getattr(code, "python", None) and "/**" in text
             and ctx.plain_python.standalone):
         offset, program = code.python
         if len(program) <= SCRIPT_CAP and not _names_protected(ctx, program):
@@ -1811,8 +1812,9 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
             continue  # JSDoc `/** text */`; the comment's text and string literals are still judged
         if token and ("/" in token or token.startswith("~")):
             reason = _private_paths_reason(ctx, token, cwds, "inline code: " + token)
-            # Offsets hold only while the text is the code as written.
-            if reason and not (text == code and _divides_numbers(ctx, code, match.start(), token)):
+            # Documentation masking replaces characters with spaces at the same offsets.
+            if reason and not (offsets_valid and _divides_numbers(
+                    ctx, code, match.start(), token, literals_only=text != code)):
                 return reason
     # String literals resolve against the shell's folder, as the code would.
     for kind, value, _ in _code_tokens(text):
@@ -2167,13 +2169,14 @@ def _names_protected(ctx, program):
             or any(token and ctx.secrets.name_mentioned(token) for token in tokens))
 
 
-def _divides_numbers(ctx, code, start, token):
+def _divides_numbers(ctx, code, start, token, *, literals_only=False):
     """Is every `/` of the `token` at `start` a division between numbers?"""
     if getattr(code, "python", None) is None or "/" not in token:
         return False
     if code.divisions is None:
         offset, program = code.python
-        found = () if _names_protected(ctx, program) else division_offsets(_unmark_braces(ctx, program))
+        found = () if _names_protected(ctx, program) else division_offsets(
+            _unmark_braces(ctx, program), literals_only=literals_only)
         code.divisions = {offset + at for at in found}
     return all(start + k in code.divisions for k, char in enumerate(token) if char == "/")
 
