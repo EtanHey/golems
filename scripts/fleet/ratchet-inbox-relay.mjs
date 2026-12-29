@@ -9,6 +9,7 @@ import { guardedPrefixes, manifestsAt } from '../ratchet/guarded-set.mjs';
 import { parseRows, expectedReporting, findSticky, readVerdict } from '../ratchet/table.mjs';
 import { checkLiveFreshness } from '../ratchet/live-freshness.mjs';
 import { watchBranches, repositories } from './red-main.mjs';
+import { watchTimed } from './timed-workflows.mjs';
 const HOUR = 3600000;
 const repo = 'EtanHey/golems';
 const marker = '<!-- golems-ratchet-schedule -->';
@@ -142,7 +143,7 @@ export function readConfig(path, home = homedir()) {
     || (value.escalate && (!validRoute(value.escalate) || value.escalate.name !== 'orc'))
     || (value.owner && (!validRoute(value.owner) || !validRoute(value.escalate)))) throw Error('invalid config');
   if (value.redMain !== undefined && (!value.redMain || !value.escalate ||
-    !['shared', ...repositories].every(key => {
+    !['shared', ...repositories, ...Object.keys(value.redMain)].every(key => {
       const route = value.redMain[key];
       return typeof route?.name === 'string' && validRoute(route);
     }))) throw Error('invalid config');
@@ -329,7 +330,10 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       delete state.routingChange; stage = 'state write failed'; save(state);
     };
     let watcherFailed = false;
-    if (settings.redMain) watchBranches(state, settings, now, api, repo.split('/')[0]);
+    if (settings.redMain) for (const watch of [watchBranches, watchTimed]) {
+      try { watch(state, settings, now, api, repo.split('/')[0]); }
+      catch { watcherFailed = true; }
+    }
     const drainBranches = () => {
       if (!state.branchQueue?.length) return;
       if (dry) { console.log(pendingText(state.branchQueue)); return; }
