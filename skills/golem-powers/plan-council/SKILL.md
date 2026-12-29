@@ -49,7 +49,7 @@ Load-bearing rules from those references, so a router that stops here still gets
   is the min over the non-author families among them (§ 2 Merge), and the calculator refuses a ballot
   signed by any Gemini model (exit 2).
 - Pin every seat explicitly and verify the effective model from the thread. The Fable seat pins
-  `claude-fable-5`, a target `model-pin-gate` accepts only from an apex lead.
+  `claude-fable-5-2`, a target `model-pin-gate` accepts only from an apex lead.
 - Supply no shared rubric. Each judge invents named dimensions and weights totaling 100.
 - Each judge forms and seals a first pass from primary evidence before reading shared audits,
   another candidate's critique or another judge's scores. Record earlier exposure as

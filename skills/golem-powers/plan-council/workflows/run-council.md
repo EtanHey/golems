@@ -23,7 +23,7 @@ Each seat is one `delegate_task` whose text is `Read and follow <brief-path>`:
 |---|---|
 | R1 | `node scripts/model-roles.mjs claude.judgment --field model` |
 | R2 | `node scripts/model-roles.mjs codex.implement --field model`; verify model and phase effort. |
-| R3 | `claude-fable-5` (Fable 5), from an apex lead |
+| R3 | `claude-fable-5-2` (Fable 5.2), from an apex lead |
 | R4 | vacant (owner ruling 2026-12-01): no Neon, Gemini or substitute judge is launched. |
 
 Resolve the roles from the golems

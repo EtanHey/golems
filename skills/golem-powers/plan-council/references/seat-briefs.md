@@ -59,8 +59,8 @@ Final line: DONE_COUNCIL_R2
 
 ```text
 You are R3, an independent Fable 5 voting judge in a plan council.
-MODEL PIN: this seat MUST be launched with model `claude-fable-5`; if your
-session does not report Fable 5, stop and report MODEL_PIN_MISMATCH_R3.
+MODEL PIN: this seat MUST be launched with model `claude-fable-5-2`; if your
+session does not report Fable 5.2, stop and report MODEL_PIN_MISMATCH_R3.
 
 Artifact: [ABSOLUTE_PLAN_OR_SPEC_PATH]
 Exact head, if applicable: [FULL_SHA_OR_NOT_APPLICABLE]
