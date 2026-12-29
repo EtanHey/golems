@@ -4,6 +4,25 @@ import { executePlan, getRegistry, routeIdea } from "../pipeline";
 import { handleRequest } from "../http-service";
 import schedule from "../../workflows/data-viz-schedule.json";
 
+it("distinguishes the BrainLayer source from a finance or jobs audience", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  try {
+    const explicit = await routeIdea({ idea: "BrainLayer store counts" });
+    for (const team of ["finance", "jobs"]) {
+      const idea = `BrainLayer store counts for the ${team} team`;
+      router.mockResolvedValueOnce(explicit);
+      for (const plan of [await routeIdea({ idea }), await routeIdea({ idea })]) {
+        expect(plan.success).toBe(true);
+        expect(plan.steps[0]).toMatchObject({ pipelineId: "dataviz", params: { type: "brain" } });
+      }
+    }
+    router.mockResolvedValueOnce(explicit);
+    expect((await routeIdea({ idea: "finance report for the BrainLayer team" })).success).toBe(false);
+  } finally {
+    router.mockRestore();
+  }
+});
+
 it("B18 routes a brain report through the data endpoint with or without explicit params", async () => {
   const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
   const previous = process.env.BRAINLAYER_OBSERVABILITY_PATH;
