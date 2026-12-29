@@ -62,7 +62,7 @@ export async function runMorningBriefing(
 
   // Gather all data concurrently — each source can fail independently
   const [calendar, ecosystem] = await Promise.all([
-    deps.getCalendarEvents().catch(() => [] as CalendarEvent[]),
+    deps.getCalendarEvents().catch(() => null),
     deps.getEcosystem().catch(
       () =>
         ({
