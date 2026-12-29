@@ -132,10 +132,21 @@ def test_stale_symlink_is_replaced(home, name):
     assert "[unlink]" in result.stdout
 
 
-def test_retired_agent_link_goes_and_nothing_else(home):
+def golems_checkout(home, *missing):
+    root = home / "Gits/any-name"
+    for proof in {"skills/catalog.json", "scripts/release/install.sh"} - set(missing):
+        (root / proof).parent.mkdir(parents=True, exist_ok=True)
+        (root / proof).touch()
+    return root
+
+
+@pytest.mark.parametrize("target", ["absolute", "relative"])
+def test_retired_agent_link_goes_and_nothing_else(home, target):
+    """The definition itself is gone from a new checkout: the link dangles."""
     retired = link(home, "orc-helper")
     retired.parent.mkdir(parents=True)
-    retired.symlink_to(home / "Gits/golems/skills/golem-powers/orc/agents/orc-helper.md")
+    root = golems_checkout(home) if target == "absolute" else Path("../..") / golems_checkout(home).relative_to(home)
+    retired.symlink_to(root / "skills/golem-powers/orc/agents/orc-helper.md")
     before = snapshot(home)
     result = run_install(home, "--dry-run")
     assert snapshot(home) == before
@@ -155,3 +166,22 @@ def test_own_agent_with_a_retired_name_stays(home, own):
     result = run_install(home)
     assert result.returncode == 0, result.stdout + result.stderr
     assert snapshot(home)[str(mine)] == before
+
+
+@pytest.mark.parametrize("missing,skill", [
+    (["skills/catalog.json", "scripts/release/install.sh"], "orc"),
+    (["skills/catalog.json"], "orc"),
+    (["scripts/release/install.sh"], "orc"),
+    ([], "custom"),
+])
+def test_look_alike_agent_link_stays(home, missing, skill):
+    mine = link(home, "orc-helper")
+    mine.parent.mkdir(parents=True)
+    target = golems_checkout(home, *missing) / f"skills/golem-powers/{skill}/agents/orc-helper.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("mine\n")
+    mine.symlink_to(target)
+    result = run_install(home)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert mine.read_text() == "mine\n"
+    assert os.readlink(mine) == str(target)

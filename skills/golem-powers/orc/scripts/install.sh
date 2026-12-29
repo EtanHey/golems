@@ -85,13 +85,17 @@ for source in "${sources[@]}"; do
     fi
 done
 
-# A retired layer's agent link goes when it points into a golems checkout. Everything else is somebody's own.
+# A retired layer's agent link goes when it points into a golems checkout, proven by the same two files as in
+# scripts/release/install.sh (is_retired_checkout_link). Everything else is somebody's own.
 retired_list="$skill_dir/../../../standards/retired-layers.json"
 [ -f "$retired_list" ] || retired_list=/dev/null
 for name in $(tr -d ' \t\n' < "$retired_list" | grep -o '"agents":\[[^]]*\]' | sed 's/^"agents"://' | tr -c 'A-Za-z0-9_\n-' ' '); do
     link="$agents_dir/$name.md"
     [ -L "$link" ] || continue
-    case "$(readlink "$link")" in */skills/golem-powers/*/agents/"$name.md") ;; *) continue ;; esac
+    target=$(readlink "$link")
+    case "$target" in /*) ;; *) target=$agents_dir/$target ;; esac
+    checkout=${target%/skills/golem-powers/orc/agents/"$name.md"}
+    [ "$checkout" != "$target" ] && [ -f "$checkout/skills/catalog.json" ] && [ -f "$checkout/scripts/release/install.sh" ] || continue
     if [ "$dry_run" = true ]; then
         printf '[dry-run] would remove retired agent link %s\n' "$link"
     else
