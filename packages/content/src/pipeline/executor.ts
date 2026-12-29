@@ -120,10 +120,13 @@ async function executeStep(
   if (result.status === "failed") {
     throw new Error(String(result.error ?? "Render failed"));
   }
+  if (step.pipelineId === "remotion" && result.status !== "done") {
+    throw new Error(String(result.error ?? "Render did not complete"));
+  }
 
   return {
     pipelineId: step.pipelineId,
-    outputPath: result.outputPath as string | undefined,
+    outputPath: (result.outputPath ?? result.imagePath) as string | undefined,
     outputBase64: result.imageBase64 as string | undefined,
     mimeType: typeof result.mimeType === "string" ? result.mimeType : getMimeType(step.outputFormat),
     durationMs: 0, // Set by caller
@@ -135,6 +138,28 @@ async function executeStep(
   };
 }
 
+/** Replace exact references in composition props, including nested scene arrays. */
+function renderProps(step: PipelineStep, previous?: StepOutput) {
+  let referenced = false;
+  function resolve(value: unknown): unknown {
+    if (value === "$previous") {
+      referenced = true;
+      if (previous?.outputBase64) return `data:${previous.mimeType};base64,${previous.outputBase64}`;
+      if (previous?.outputPath) return previous.outputPath;
+      throw new Error("Missing previous output");
+    }
+    if (Array.isArray(value)) return value.map(resolve);
+    if (value && typeof value === "object") {
+      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, resolve(item)]));
+    }
+    return value;
+  }
+
+  const props = resolve(step.params.inputProps ?? {}) as Record<string, unknown>;
+  if (step.input === "$previous" && !referenced) props.input = resolve(step.input);
+  return props;
+}
+
 /** Build the HTTP request body for a pipeline step. */
 function buildRequestBody(
   step: PipelineStep,
@@ -142,6 +167,9 @@ function buildRequestBody(
   previousOutputs: StepOutput[],
 ): Record<string, unknown> {
   const params = { ...step.params };
+  if (step.input === "$previous" && step.pipelineId !== "remotion") {
+    throw new Error(`Unsupported previous output for ${step.pipelineId}`);
+  }
 
   switch (step.pipelineId) {
     case "comfyui":
@@ -156,9 +184,7 @@ function buildRequestBody(
     case "remotion":
       return {
         compositionId: params.compositionId ?? "CodeShowcase",
-        inputProps: {
-          ...(params.inputProps as Record<string, unknown> ?? {}),
-        },
+        inputProps: renderProps(step, previousOutputs.at(-1)),
         outputPath: context.outputDir
           ? `${context.outputDir}/${step.pipelineId}-output.mp4`
           : undefined,

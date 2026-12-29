@@ -122,7 +122,7 @@ const PIPELINES: PipelineCapability[] = [
     id: "dataviz",
     name: "Data Visualization",
     description:
-      "Branded infographics from golem data (jobs, finance, brain, activity). SVG charts → PNG templates.",
+      "Branded infographics from BrainLayer store counts. SVG charts → PNG templates.",
     inputs: ["data_source"],
     outputs: ["png", "svg"],
     bestFor: [
@@ -140,7 +140,7 @@ const PIPELINES: PipelineCapability[] = [
     available: true,
     endpoint: "/api/dataviz/render",
     config: {
-      types: ["jobs", "finance", "brain", "activity"],
+      types: ["brain"],
       formats: ["linkedin", "instagram", "story"],
     },
   },

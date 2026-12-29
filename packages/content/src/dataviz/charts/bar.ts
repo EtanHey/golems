@@ -2,6 +2,7 @@
  * SVG bar chart generator — horizontal bars with labels and values.
  */
 
+import { escapeXml } from "../templates/svg-utils";
 import { DEFAULT_DIMENSIONS, DEFAULT_THEME, type ChartDimensions, type ChartTheme, type DataPoint } from "./types";
 
 export interface BarChartOptions {
@@ -12,10 +13,6 @@ export interface BarChartOptions {
   showValues?: boolean;
   maxBars?: number;
   horizontal?: boolean;
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function renderBarChart(opts: BarChartOptions): string {
