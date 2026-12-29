@@ -152,6 +152,8 @@ def grouping_reason(db, target, group, groups):
             name == normalized(title) for (title,) in db.execute(
                 f"SELECT title FROM {THREADS} WHERE deleted_at IS NULL")):
         return "The group name matches a thread title. Use the domain name."
+    # A lead with an open thread of its own may open a domain group even beside its launcher's:
+    # its workers belong with it, and a launcher that is gone must not leave them loose.
     return None if target in launches.values() else NO_GROUP
 
 

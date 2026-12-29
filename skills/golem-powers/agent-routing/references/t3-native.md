@@ -128,17 +128,19 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ### Thread groups
 
-- Every open top-level worker or seat sits in the group of the repo it works on, not its lead's,
-  whatever its state: running, waiting, snoozed, or finished and not yet settled.
-  `standards/thread-groups.json` names each repo's group; pass its id, name and icon exactly. A repo
-  without an entry uses the group its lead sits in, so group the lead first.
-- A lead joins its own repo's group if listed. Otherwise it joins the group of the lead that launched
-  it, or, once it has an open top-level thread, a group named for the domain, never a thread title.
+- Every open top-level worker or seat sits in a group whatever its state: running, waiting, snoozed, or
+  finished and not yet settled. If `standards/thread-groups.json` lists the repo it works on, that is the
+  group, not its lead's; pass its id, name and icon exactly. Any other repo uses the group its lead sits
+  in, so group the lead first.
+- A lead joins its own repo's group if listed. Otherwise it may join the group of the lead that launched
+  it or, once it has an open top-level thread of its own, open a group named for its domain, never for a
+  thread title. A lead in a listed group or its launcher's stays there while it is open.
 - On the other Mac (`environmentId`) the gate passes only an exact entry of that file: it cannot
   read that Mac's threads, so any other group stays refused.
 - Agents never group delegate children, orc, triage, coach or owner-created threads.
 - Settle a finished worker the same hour. Ungroup workers as they settle, plus any group T3 adds at
-  launch against these rules; a lead in a domain group leaves in the same turn as its last worker. Ungroup only what you can group again.
+  launch against these rules; a lead leaves a domain group it opened in the same turn as its last worker.
+  Ungroup only what you can group again.
 
 ## 3. Wait
 

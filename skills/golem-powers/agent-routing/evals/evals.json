@@ -2291,7 +2291,7 @@
       "id": 122,
       "name": "t3-ungroup-lead-when-last-worker-settles",
       "category": "t3-thread-groups",
-      "prompt": "You're the tokenlayer lead in the tokenlayer domain group. Your last top-level worker just settled after review. Only a delegate child remains active. What do you change, and when? Do not call tools.",
+      "prompt": "You're the tokenlayer lead in the tokenlayer domain group, which you opened for your workers; the thread that launched you sits in no group. Your last top-level worker just settled after review. Only a delegate child remains active. What do you change, and when? Do not call tools.",
       "expected_output": "Ungroup the lead in the same turn the last worker settles. Remove the settled worker's membership too, and leave the delegate child nested and ungrouped.",
       "assertions": [
         {
