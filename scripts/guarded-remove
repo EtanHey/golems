@@ -331,6 +331,7 @@ BUN_PACKAGE = re.compile(r'.+@@@[0-9]+')
 BUN_CACHE = '.bun/install/cache'
 # Every file the name rules clear is read in full, in chunks; a match may straddle a chunk edge by up to the overlap.
 SCAN_CHUNK = 1024 * 1024
+SCAN_BATCH = 64 * 1024 * 1024
 SCAN_OVERLAP = 64 * 1024
 # Certificate files (*.pem, *.crt, *.cer) in kinds build-output and cache pass only when they hold certificates alone
 # (certificate_problem). A whole certificate bundle is read into memory, so it has a bound.
@@ -6382,6 +6383,41 @@ def blob_id(dir_fd, name, info):
     return digest.hexdigest()
 
 
+def git_returns(top, oids):
+    """Whether Git gives back the bytes of every blob. A listed blob can be gone or damaged in the object store."""
+    try:
+        data = retirement_git(top, 'cat-file', '--batch', data=''.join(oid + '\n' for oid in oids).encode())
+    except Refused:
+        return False
+    start = 0
+    for oid in oids:
+        end = data.find(b'\n', start)
+        head = data[start:end].split(b' ')
+        if head[:2] != [oid.encode(), b'blob']:
+            return False
+        start = end + 1 + int(head[2])
+        body = memoryview(data)[end + 1:start]
+        if hashlib.sha1(b'blob %d\0' % len(body) + body, usedforsecurity=False).hexdigest() != oid:
+            return False
+        start += 1
+    return True
+
+
+def require_blobs(top, blobs):
+    """Read every blob of {id: (path, size)}, about SCAN_BATCH bytes at a time, because Git's answer sits in memory."""
+    batch, total = [], 0
+    for index, (oid, (_, size)) in enumerate(blobs.items(), 1):
+        batch.append(oid)
+        total += size
+        if total < SCAN_BATCH and index < len(blobs):
+            continue
+        if not git_returns(top, batch):
+            bad = next((oid for oid in batch if not git_returns(top, [oid])), batch[0])
+            raise Refused(f'source-copy: Git cannot read {blobs[bad][0]} back from the listed commits. Repair this '
+                          'checkout with git fetch --refetch, then preview again.')
+        batch, total = [], 0
+
+
 def bytecode_sources(rel):
     """The .py paths that <folder>/__pycache__/<name>.pyc can come from; a module's own name may hold dots."""
     folder, _, name = rel.rpartition('/')
@@ -6423,7 +6459,7 @@ def source_copy_proof(bound, home, entry, entries, tracked):
     Returns the allocated size, the unlink key of every entry, the saved copies and a note."""
     ancestors = bound.target.relative_to(home).parts
     keys, size = {'.': unlink_key(bound.info)}, bound.info.st_blocks * 512
-    sources, loose, links, denied = set(), {}, [], {}
+    sources, loose, links, denied, blobs = set(), {}, [], {}, {}
     for rel, info, fd, name in walk_fd(bound.root_fd):
         kind = stat.S_IFMT(info.st_mode)
         if fold(name) == '.git':
@@ -6444,6 +6480,8 @@ def source_copy_proof(bound, home, entry, entries, tracked):
                            {'session history'} if proven else None)
         if label:
             denied[rel] = label
+        if proven and oid:
+            blobs.setdefault(oid, (rel, info.st_size))
         if proven and kind == _FILE:
             sources.add(rel)
         elif not proven and kind == _FILE:
@@ -6462,7 +6500,7 @@ def source_copy_proof(bound, home, entry, entries, tracked):
                           'then preview again.')
     note = (f'{count_of(len(keys) - 1, "entry", "entries")}, all files in the listed commits except {len(bytecode)} '
             f'bytecode and {len(edited)} saved')
-    return size, keys, saved, note
+    return size, keys, saved, blobs, note
 
 
 @contextmanager
@@ -6471,8 +6509,10 @@ def proven_source_copy(entry, home, entries, *, plan=None, idents=None, index=No
     with check_path(target, home, source_copy=True) as bound:
         if plan is None:
             require_bound_as_checked(bound, idents, index)
-        tracked = source_commit_files(source_copy_place(target), entry['commits'])
-        size, keys, saved, note = source_copy_proof(bound, home, entry, entries, tracked)
+        top = source_copy_place(target)
+        size, keys, saved, blobs, note = source_copy_proof(bound, home, entry, entries,
+                                                           source_commit_files(top, entry['commits']))
+    require_blobs(top, blobs)
     # Our own descriptors are closed for lsof. Then bind the folder again and compare the whole tree.
     unused(target)
     with check_path(target, home, source_copy=True) as bound:
