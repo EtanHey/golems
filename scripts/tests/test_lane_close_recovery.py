@@ -29,7 +29,8 @@ def closing(monkeypatch):
         note.parent.mkdir(parents=True)
         note.write_text("original note")
         target = ledger / "sample.json"
-        generation = {"root_identity": lane.generation.directory_identity(source)}
+        branch = "refs/heads/sample"
+        generation = {"root_identity": lane.generation.directory_identity(source), "branch": branch}
         lane.lease.persist(target, dict(
             schema=lane.lease.SCHEMA, lease_id="sample", state="bound", history=[], consumers=[],
             resource_kind="worktree", ownership="created", allocator="direct-git",
@@ -66,7 +67,7 @@ def closing(monkeypatch):
 
         monkeypatch.setattr(lane, "subprocess", SimpleNamespace(run=run))
         monkeypatch.setattr(lane.generation, "capture",
-                            lambda path: {"root_identity": lane.generation.directory_identity(path)})
+                            lambda path: {"root_identity": lane.generation.directory_identity(path), "branch": branch})
         monkeypatch.setattr(lane.retire, "worktrees", lambda _: [{"worktree": str(repo)}])
         monkeypatch.setattr(lane.retire, "local_files", lambda _: ([("!!", "docs.local/")], "!! docs.local/\0"))
         monkeypatch.setattr(lane.retire, "retire", retired)
@@ -196,3 +197,20 @@ def test_interrupted_refusal_returns_lease(closing, monkeypatch, stop, status):
     assert code == 0 and result["disposition"] == "REMOVED"
     assert closing.record()["state"] == "closed"
     assert closing.close() == (result, 0) and len(closing.receipts) == 1
+
+
+@pytest.mark.parametrize("stop", ["local_files", "retire"])
+def test_interrupted_branch_switch_returns_lease(closing, monkeypatch, stop):
+    with monkeypatch.context() as cut, pytest.raises(KeyboardInterrupt):
+        cut.setattr(lane.retire, stop, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt))
+        closing.close()
+    with monkeypatch.context() as changed:
+        seen = dict(closing.record()["resource_generation"], branch="refs/heads/other")
+        changed.setattr(lane.generation, "capture", lambda _: dict(seen, root_identity=[0, 0]))
+        assert closing.close()[1] == 1
+        assert closing.record()["state"] == "closing", "replaced folder returned its lease"
+        changed.setattr(lane.generation, "capture", lambda _: seen)
+        for _ in range(2):
+            assert closing.close()[0]["generation_check"] == "mismatch"
+            assert closing.record()["state"] == "bound", "branch switch stranded a closing lease"
+    assert closing.close()[1] == 0 and closing.record()["state"] == "closed"

@@ -324,6 +324,9 @@ def close_lane(args):
             state.update(stage="retired", summary=summary)
             write_close_state(destination, state)
         except (OSError, ValueError) as error:
+            if getattr(error, "only_branch", False):
+                # The bound folder is still here on another branch. Give the lease back.
+                summary["disposition"] = "RETAINED"
             if summary["disposition"] in ("PENDING", "REMOVED"):
                 summary.update(receipt=str(receipt), reason=f"close recovery required: {error}. "
                                "Retry close with the same lease and archive root.")
