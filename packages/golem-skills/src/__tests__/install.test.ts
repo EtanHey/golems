@@ -117,6 +117,18 @@ describe("installSkill()", () => {
     expect(content).toBe("new content");
   });
 
+  test("a regular file blocks installation before fetching, even with force", async () => {
+    const file = join(commandsDir, "sample");
+    await writeFile(file, "keep me");
+    const fetch = mock(async () => new Response(null, { status: 503 }));
+    global.fetch = fetch as unknown as typeof global.fetch;
+    for (const force of [true, false]) {
+      await expect(installSkill("sample", { commandsDir, force })).rejects.toThrow(file);
+      expect(await readFile(file, "utf8")).toBe("keep me");
+      expect(fetch).not.toHaveBeenCalled();
+    }
+  });
+
   test("refuses to write through a symlinked skill directory", async () => {
     const checkoutSkill = join(tmpDir, "checkout", "cmux");
     await mkdir(checkoutSkill, { recursive: true });

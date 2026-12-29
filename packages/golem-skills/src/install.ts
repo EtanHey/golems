@@ -36,7 +36,10 @@ async function installedSource(
   skillDir: string,
 ): Promise<"github" | "local" | undefined> {
   try {
-    return (await lstat(skillDir)).isSymbolicLink() ? "local" : "github";
+    const entry = await lstat(skillDir);
+    if (entry.isSymbolicLink()) return "local";
+    if (entry.isDirectory()) return "github";
+    throw new Error(`Cannot install at ${skillDir}. Move the existing file aside and retry.`);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
