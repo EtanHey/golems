@@ -7,7 +7,7 @@ import { parse } from 'yaml';
 import { checkLiveFreshness, recoveryCommand, postMergeCommand, batchDeclaration, bindMergedPull } from '../ratchet/live-freshness.mjs';
 import { evaluate } from '../ratchet/table.mjs';
 mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+const cleanEnv = { PATH: nodePath, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const sha = 'a'.repeat(40);
 const pass = { user: { login: 'EtanHey' }, body: `<!-- ratchet-table: golems-ratchet-live -->\n<!-- ratchet-verdict: ${JSON.stringify({ head: sha, ok: true, real_pass: 2, real_total: 2, bootstrap: false })} -->` };
 const pulls = [{ number: 42, merged_at: '2026-10-07T00:00:00Z', merge_commit_sha: sha, base: { ref: 'master' } }];
@@ -43,6 +43,18 @@ test('live receipts require boolean success and numeric row counts', () => {
 test('failure supplies the one-command recovery', () => {
   expect(postMergeCommand(42)).toBe('scripts/ratchet/post-merge-live.sh --merged-pr 42 --lease-pr <your open PR>');
 });
+test('ordinary grace never replaces an existing live receipt', () => {
+  const head = 'b'.repeat(40);
+  const prior = { guardedHead: head, pulls: [{ ...pulls[0], merge_commit_sha: head }],
+    comments: [{ ...pass, body: pass.body.replace(sha, head) }] };
+  const options = { now: Date.parse(pulls[0].merged_at) + 10 * 60000, prior };
+  expect(check([{ ...pass, body: 'discussion' }], options).grace).toBe(true);
+  for (const body of [pass.body.replace('"ok":true', '"ok":false'), pass.body.replace(sha, head),
+    pass.body.split('\n')[0], pass.body.replace('"real_total":2', '"real_total":1')]) {
+    expect(check([{ ...pass, body }], options).ok).toBe(false);
+  }
+});
+
 test('grace accepts only a valid immediate predecessor within 120 minutes', () => {
   const priorHead = 'b'.repeat(40);
   const prior = { guardedHead: priorHead, pulls: [{ ...pulls[0], merge_commit_sha: priorHead }],
@@ -87,13 +99,19 @@ console.log(JSON.stringify([map[a[3]]]));
 `, { mode: 0o755 });
   const script = resolve(import.meta.dir, '../ratchet/live-freshness.mjs');
   const receipt = head => [{ user: { login: 'EtanHey' }, body: `<!-- ratchet-table: golems-ratchet-live -->\n<!-- ratchet-verdict: ${JSON.stringify({ head, ok: true, real_pass: 1, real_total: 1, bootstrap: false })} -->` }];
-  // ageMin: minutes since G merged. receiptOnG: G's PR carries its own passing receipt. P's PR always does.
+  // ageMin: minutes since G merged. P's PR carries a passing receipt.
   const run = ({ scope, ageMin, receiptOnG = false }) => {
     const pull = (number, merge, at) => [{ number, merged_at: new Date(at).toISOString(), base: { ref: 'master' }, merge_commit_sha: merge }];
     const at = Date.now() - ageMin * 60000;
     const gh = { [`repos/EtanHey/golems/commits/${guarded}/pulls`]: pull(42, guarded, at), [`repos/EtanHey/golems/issues/42/comments`]: receiptOnG ? receipt(guarded) : [],
       [`repos/EtanHey/golems/commits/${prior}/pulls`]: pull(41, prior, at - 60000), [`repos/EtanHey/golems/issues/41/comments`]: receipt(prior) };
     const prEnv = scope ? { RATCHET_PR_BASE: guarded, RATCHET_PR_HEAD: scope === 'guarded' ? guardedHead : unguardedHead } : {};
+    if (receiptOnG === 'failed') {
+      const [current] = gh['repos/EtanHey/golems/issues/42/comments'];
+      current.body = current.body.replace('"ok":true', '"ok":false');
+      // The current failure must be reported even when prior history is unavailable.
+      delete gh['repos/EtanHey/golems/issues/41/comments'];
+    }
     const r = spawnSync('node', [script], { cwd, encoding: 'utf8', env: { ...cleanEnv, PATH: `${bin}:${cleanEnv.PATH}`, FIXTURE_GH: JSON.stringify(gh), ...prEnv } });
     return { status: r.status, out: r.stdout + r.stderr };
   };
@@ -129,6 +147,9 @@ test('without PR scope (master push, hourly schedule) grace is unchanged: PASS i
   try {
     const master = f.run({ scope: null, ageMin: 5 });
     expect(master.status).toBe(0); expect(master.out).toContain('PASS (grace)');
+    const failed = f.run({ scope: null, ageMin: 10, receiptOnG: 'failed' });
+    expect(failed.status).toBe(1);
+    expect(failed.out).toContain('verdict FAIL');
     expect(f.run({ scope: null, ageMin: 180 }).status).toBe(1);
     expect(f.run({ scope: null, ageMin: 180, receiptOnG: true }).status).toBe(0);
   } finally { f.done(); }

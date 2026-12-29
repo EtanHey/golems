@@ -32,14 +32,21 @@ class IssuerBytecode(unittest.TestCase):
         return root
 
     def test_each_issuer_leaves_no_bytecode_in_its_tree(self):
-        env = {k: v for k, v in os.environ.items() if k not in ('PYTHONDONTWRITEBYTECODE', 'PYTHONPYCACHEPREFIX')}
         for name in ISSUERS:
             with self.subTest(issuer=name):
                 root = self.tree()  # a fresh tree each: no issuer inherits another's bytecode
-                env['HOME'] = str(root / 'home')
+                env = {'HOME': str(root / 'home'), 'PATH': os.environ['PATH'], 'LC_ALL': 'C'}
                 # As the shebang runs it: no -B. --help (or the non-tty refusal) exits after the imports.
-                subprocess.run([str(root / 'scripts' / name), '--help'], cwd=root, env=env,
-                               stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+                result = subprocess.run([str(root / 'scripts' / name), '--help'], cwd=root, env=env,
+                                        stdin=subprocess.DEVNULL, text=True, capture_output=True, timeout=30)
+                if name == 'golems-confirm-pin':
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn('golems-confirm-pin refused: run in a separate interactive owner terminal',
+                                  result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('usage: ' + name + ' ', result.stdout)
+                    self.assertIn('--session', result.stdout)
                 self.assertEqual(bytecode(root), [])
 
 if __name__ == '__main__':

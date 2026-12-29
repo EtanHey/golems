@@ -14,9 +14,7 @@ import { fileURLToPath } from "node:url";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 
 import { isPythonRow, pythonRowEnv, resolvePython } from "./python-env.mjs";
-import { CANNOT_RUN, median, parseRows, perfRepeats, validDiskMeasurement, validRunsMeasurement } from "./table.mjs";
-
-const DEFAULT_TIMEOUT_S = 900;
+import { CANNOT_RUN, DEFAULT_TIMEOUT_S, median, parseRows, perfRepeats, validDiskMeasurement, validRunsMeasurement } from "./table.mjs";
 
 // Only this exact pair shares results. A retry, a failed full run or a changed
 // command must run the subset normally. Collection still fails for no matches.

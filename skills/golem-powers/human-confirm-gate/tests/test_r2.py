@@ -1,10 +1,13 @@
 """Opus R1 reproductions: real hook, disposable HOME, no inspected command runs."""
-from test_gate import Gate
+import test_gate
 from test_commands import ROOT
 import json
 
 
-class R2(Gate):
+class R2(test_gate.GateFixture):
+    setUp = test_gate.Gate.setUp
+    run_hook = test_gate.Gate.run_hook
+
     def test_recent_fleet_command_corpus(self):
         # The full corpus is judged in-process (test_false_positives.FleetCorpus); a
         # deterministic slice goes through the real hook subprocess as well. Push shapes

@@ -1596,6 +1596,35 @@ test("apply preserves a settings mode change made during the gate", () => {
   expect(mode).toBe(0o600);
 });
 
+test("apply preserves a settings edit made during live checkout", () => {
+  const fx = fixture({ privateSuite: false });
+  fx.host = "m1";
+  const manifest = manifestFor();
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  // This synthetic checkout has no suites to run, just like the clone wiring fixture.
+  fx.env = { GOLEMS_HEAVY_MAX_LOAD: "1000" };
+  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), "HEAD");
+  git(fx.repo, "commit", "--allow-empty", "-qm", "next pin");
+  const sha = git(fx.repo, "rev-parse", "HEAD");
+  const hooks = path.join(fx.root, "checkout-hooks");
+  mkdirSync(hooks);
+  git(fx.repo, "config", "core.hooksPath", hooks);
+  const edited = JSON.stringify({ theme: "dark" }, null, 2) + "\n";
+  writeFileSync(path.join(hooks, "post-checkout"),
+    `#!/bin/sh\n[ "\${PWD##*/}" = hooks-live ] || exit 0\nprintf '%s' '${edited}' > "$HOME/.claude/settings.json"\n`, { mode: 0o755 });
+  const result = run(fx, "--update", sha, "--apply");
+  expect(git(live(fx), "rev-parse", "HEAD"), result.out).toBe(sha);
+  expect(readFileSync(fx.settingsPath, "utf8")).toBe(edited);
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(existsSync(fx.settingsPath + ".install-hooks-tmp")).toBe(false);
+  expect(run(fx, "--update", sha, "--apply").status).toBe(0);
+  const settings = JSON.parse(readFileSync(fx.settingsPath));
+  expect(settings.theme).toBe("dark");
+  expect(settings.hooks).toBeDefined();
+}, 60_000);
+
 test("apply preserves a settings edit made during the gate", () => {
   const edited = JSON.stringify({ theme: "new" }, null, 2) + "\n";
   const { after, mode } = applyWhileGateChangesSettings(`write_text(${JSON.stringify(edited)})`);

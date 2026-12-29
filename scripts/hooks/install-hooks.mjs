@@ -40,8 +40,7 @@ const LOCK_REASON = "GO-5 pinned hook source; move only with scripts/hooks/insta
 // Protocol 2 = --budget watchdog (#656 R1 F2); an older launcher would read --budget as the hook path.
 const supportsFailClosed = (bytes) => /^FAIL_CLOSED_PROTOCOL = 2\b/m.test(bytes.toString());
 
-// AIDEV-NOTE: the fail-closed (policy gate) and fail-open (PermissionRequest)
-// /bin/sh command guards live in command-guards.mjs; re-exported here.
+// The fail-closed (policy gate) and fail-open (PermissionRequest) /bin/sh guards live in command-guards.mjs; re-exported here.
 export { REPAIR_REASON, failClosedCommand, permissionGuardCommand };
 // The interpreter a registered launcher command runs, guarded or not.
 const commandPython = (command) => /(?:^|\s)(\S+)(?: -[A-Za-z]+)* \S*golems-fail-open\.py/
@@ -160,10 +159,11 @@ export function readSettings(settingsPath) {
   return { text, json, canonical: `${JSON.stringify(json, null, 2)}\n` === text, mode };
 }
 
-function checkSettings(ctx, settings) {
+function checkSettings(ctx, settings, pending) {
   let current;
   try { current = readSettings(ctx.settingsPath); } catch { /* An edit may still be in progress. */ }
   if (current?.text !== settings.text || current.mode !== settings.mode) {
+    if (pending) unlinkSync(pending);
     die("settings.json changed or became unreadable during installation. Check the file and run the installer again.");
   }
 }
@@ -476,8 +476,7 @@ function relock(repo, live) {
   mustGit(repo, "worktree", "lock", "--reason", LOCK_REASON, live);
 }
 
-// Only untracked regular bytecode / real cache directories are disposable.
-// Never follow symlinks or exempt a tracked edit because of its filename.
+// Only untracked regular bytecode / real cache directories are disposable, never a symlink or a tracked edit.
 function derivedPath(live, rel) {
   const parts = rel.split("/");
   const cache = parts.indexOf("__pycache__");
@@ -683,6 +682,8 @@ async function install(o) {
     const tmp = `${ctx.settingsPath}.install-hooks-tmp`;
     writeFileSync(tmp, nextText, { mode: settings.mode });
     chmodSync(tmp, settings.mode);
+    // Checkout and link installation can take time after the gate's first check.
+    checkSettings(ctx, settings, tmp);
     renameSync(tmp, ctx.settingsPath);
   }
   installContextFleetJobs(ctx);
@@ -845,8 +846,7 @@ async function status(o) {
   } catch (error) { bad = true; console.log(`boundary-prepush drift: ${error.message}`); }
   return bad ? 1 : 0;
 }
-// realpath: invoked through a symlinked path (~/Gits as a link), the guard must
-// still match import.meta.url, which is the real path (#488-b N3).
+// realpath: run through a symlinked path (~/Gits as a link), the guard must still match import.meta.url (#488-b N3).
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const o = parseArgs(process.argv.slice(2));
   process.exit(o.source ? (await import("./release-hooks.mjs")).runReleaseHooks(o, { E1_DELETED, desiredHooks, failClosedCommand, permissionGuardCommand, hookSpec, linkState, pathPython, pinnedFingerprints, readSettings, resolveHookPython, retiredRegistrations, withoutHooks, withoutRetired }) : o.status ? await status(o) : await install(o));

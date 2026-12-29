@@ -223,6 +223,16 @@ describe("ratchet direction (rule 5)", () => {
     expect(evaluate({ rows: parseRows(rowsFile([promoted])), baseRows: unitBase, results: results({ "unit-hook": true }), head: HEAD }).loosened).toEqual([]);
   });
 
+  test("row timeouts compare the effective default in both directions", () => {
+    const rows = timeout_s => parseRows(rowsFile([{ ...drift, runner: "ci", timeout_s }]));
+    const compare = (a, b) => evaluate({ rows: rows(b), baseRows: rows(a), results: results({ drift: 0 }), head: HEAD });
+    expect(compare(undefined, 1800).ok).toBe(false);
+    expect(compare(undefined, 1800).loosened).toEqual([{ id: "drift", reason: "timeout_s default → 1800", ruled: false }]);
+    for (const [a, b] of [[900, undefined], [undefined, 900], [1800, undefined], [undefined, 60]]) {
+      expect(compare(a, b).ok).toBe(true);
+    }
+  });
+
   test("raising a row's timeout is loosening; lowering it is a tightening", () => {
     const slowBase = parseRows(rowsFile([{ ...drift, timeout_s: 60 }]));
     const at = (timeout_s) => evaluate({ rows: parseRows(rowsFile([{ ...drift, timeout_s }])), baseRows: slowBase, results: results({ drift: 0 }), head: HEAD });
@@ -355,6 +365,17 @@ describe("upsertComment", () => {
 });
 
 describe("baseRowsAt", () => {
+  test("base lookup errors cannot authorize bootstrap", () => {
+    const lookup = (listing, failed) => baseRowsAt("rows.json", MAIN, (_git, [, , op, arg]) => {
+      if (op === "cat-file" || op === failed || arg === failed) return { status: 1, stderr: "read error" };
+      return { status: 0, stdout: op === "ls-tree" ? listing : op === "diff" && listing ? "M\trows.json\n" : "" };
+    });
+    expect(() => lookup("rows.json\0")).toThrow(/cannot read/);
+    for (const failed of ["ls-tree", "--show-prefix", "diff"]) {
+      expect(() => lookup("", failed)).toThrow(/cannot read/);
+    }
+    expect(lookup("")).toBeNull();
+  });
   test("reads the row file as committed at the base ref, not the working copy", () => {
     const repo = dir();
     const git = (...args) => execFileSync("git", ["-C", repo, ...args], { stdio: "pipe" });

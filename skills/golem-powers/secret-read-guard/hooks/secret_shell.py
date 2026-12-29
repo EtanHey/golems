@@ -25,9 +25,9 @@ from pathlib import Path
 
 import skill_bulk
 from plain_python import plain_python
-from python_division import division_offsets, documentation_text
+from python_division import division_offsets, documentation_text, literal_source_write
 from secret_paths import canon as _canon
-from secret_write import Refusal, shown_text
+from secret_write import Refusal, judge_target, repo_root, shown_text
 
 DYNAMIC = object()  # an operand whose value only exists at run time
 
@@ -663,8 +663,13 @@ def _unwrap(words, start, marks=None):
             return i, dynamic
         # A plain command -v/-V lists names. Unwrapping it can make the
         # second name look like a script to run with the first.
-        if (i == 0 and words[i] == "command" and len(words) > 1 and words[1] in ("-v", "-V")
-                and all(isinstance(w, str) and re.fullmatch(r"[\w./+-]+", w) for w in words[2:])):
+        assigned_lookup = (i == 1 and len(words) == 5 and words[2] == "-v"
+                           and isinstance(words[0], str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=[\w.+-]+", words[0])
+                           and isinstance(words[3], str) and SCRIPT_INTERPRETERS.fullmatch(os.path.basename(words[3]))
+                           and isinstance(words[4], str) and not words[4].startswith("-"))
+        if ((i == 0 or assigned_lookup) and words[i] == "command"
+                and len(words) > i + 1 and words[i + 1] in ("-v", "-V")
+                and all(isinstance(w, str) and re.fullmatch(r"[\w./+-]+", w) for w in words[i + 2:])):
             return i, dynamic
         dynamic = dynamic or name in RUNTIME_ARGS
         values = WRAPPERS[name]
@@ -1738,6 +1743,45 @@ _TEMP_PATH_ONLY = re.compile(
 )
 
 
+_SAMPLE_FOLDER = re.compile(r"""(?:^|[\s'"])(?:/private)?/tmp/(?:[\w-]+/)+\.claude/projects(?=/|[\s'"]|$)""")
+
+
+def _fixture_write(ctx, code, cwds):
+    """Only discount joined names inside the data argument. All path checks still run."""
+    plain = ctx.plain_python
+    if not (getattr(code, "python", None) and plain and plain.standalone and not plain.script
+            and len(cwds) == 1 and cwds[0]):
+        return False
+    _, program = code.python
+    if "/*" in code or code not in (program, "-c " + program):
+        return False
+    write = literal_source_write(program)
+    if not write:
+        return False
+    name, literal, data = write
+    if not literal or code.count(literal) != 1 or not _SAMPLE_FOLDER.search(literal) or "/*" in data:
+        return False
+    remaining = code.replace(literal, _SAMPLE_FOLDER.sub(" ", literal))
+    if ctx.secrets.private_joined.search(remaining):
+        return False
+    if not re.fullmatch(r"/?(?:[\w.-]+/)*[\w.-]+\.(?:py|[cm]?[jt]sx?|swift|sh)", name):
+        return False
+    try:
+        base = Path(cwds[0]).resolve(strict=True)
+        target = base / name
+        if any(part.casefold() in ("..", ".git") for part in target.parts):
+            return False
+        if target.parent.resolve(strict=True) != target.parent or target.is_symlink():
+            return False
+        if target.exists() and (not target.is_file() or target.stat().st_nlink != 1):
+            return False
+        path = str(target)
+        return (repo_root(path, ctx.home) is not None and not ctx.secrets.private_dir(path)
+                and not judge_target(ctx.secrets, ctx.home, path, data))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _private_code_reason(ctx, text, cwds, *, node_test=False):
     """Code that names a session-folder path: literally, joined from parts (on
     one line or several), or as a relative name after a cd (`cd ~/.claude &&
@@ -1752,7 +1796,7 @@ def _private_code_reason(ctx, text, cwds, *, node_test=False):
     if left is not None:
         return REASON_PRIVATE.format(folder=_allowed_folder(ctx), what="inline code: " + left)
     joined = s.private_joined.search(text) if s.private_joined else None
-    if joined and not path_only:
+    if joined and not path_only and not (text == code and _fixture_write(ctx, code, cwds)):
         return REASON_PRIVATE.format(folder="~/" + re.sub(r"[^\w.]+", "/", joined.group(0)).strip("/"),
                                      what="inline code: " + re.sub(r"\s+", " ", joined.group(0)))
     if (text == code and getattr(code, "python", None) and "/**" in text

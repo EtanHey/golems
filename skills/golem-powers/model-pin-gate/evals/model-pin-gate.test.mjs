@@ -169,6 +169,21 @@ test("a quoted \"model\" key inside the call's own options pins it (W9)", () => 
   expect(result.verdict).toBe("PASS");
 });
 
+test("quoted workflow keys give the same decision as bare keys", () => {
+  const cases = reds.filter(fx => fx.violation?.endsWith("_IN_WORKFLOW"));
+  expect(cases.map(fx => fx.expect)).toContain("FLAG");
+  for (const fx of cases) {
+    const bare = fx.payload.tool_input.script;
+    for (const key of ['"model"', "'model'"]) {
+      const quoted = structuredClone(fx);
+      quoted.payload.tool_input.script = bare.replace("model:", key + " : ");
+      expect(quoted.payload.tool_input.script).not.toBe(bare);
+      expect(replay(quoted)).toEqual(replay(fx));
+      expect(workflowVerdict('agent({"model":"worker"}) // ' + quoted.payload.tool_input.script).verdict).toBe("PASS");
+    }
+  }
+});
+
 function workflowVerdict(script) {
   return detectModelPin({
     now: "2026-09-06T03:00:00Z",

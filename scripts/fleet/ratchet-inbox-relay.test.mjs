@@ -49,6 +49,40 @@ test('injected gh reads marker incident and log without network', async () => {
   assert.equal(calls.length, 4);
 });
 
+test('unreadable relay state survives a read failure and drains on retry', async t => {
+  const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const root = fs.mkdtempSync(join(tmpdir(), 'relay-read-'));
+  const path = join(root, 'state');
+  const saved = JSON.stringify({ pending: ['waiting'], ownerUnconfiguredNoted: true });
+  fs.writeFileSync(path, saved);
+  const posts = [];
+  const options = { path, now, collect: () => ({ rows: [] }), fetch: () => {},
+    config: () => ({ sshHost: 'relay.example', remoteInbox: join(root, 'inbox') }),
+    ssh: text => posts.push(text), outbox: () => {} };
+  const errors = t.mock.method(console, 'error', () => {});
+  const realRead = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === path) throw Object.assign(Error('read failed'), { code: 'EIO' });
+    return realRead(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.equal(executeRelay(options), 1); }
+  finally { read.mock.restore(); syncBuiltinESMExports(); }
+  assert.match(errors.mock.calls[0].arguments[0], /state read failed/);
+  assert.equal(fs.readFileSync(path, 'utf8'), saved);
+  assert.deepEqual(posts, []);
+  fs.writeFileSync(path, '{');
+  assert.equal(executeRelay(options), 1);
+  assert.equal(fs.readFileSync(path, 'utf8'), '{');
+  fs.writeFileSync(path, saved);
+  assert.equal(executeRelay(options), 0);
+  assert.equal(posts.at(-1), 'waiting');
+  fs.unlinkSync(path);
+  fs.rmdirSync(root);
+});
+
 test('stale lock recovery, young lock skip, and consecutive failure recovery', async () => {
   const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
   const { mkdtempSync, writeFileSync, utimesSync, readFileSync, existsSync, rmSync } = await import('node:fs');
@@ -138,6 +172,79 @@ test('local owner append and remote escalation use independent pending delivery'
     assert.match(remote, /legacy queued post/);
   } finally { rmSync(root, { recursive: true }); }
 });
+test('a missing owner route retains its post while legacy delivery continues', async t => {
+  const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
+  const { mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmdirSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'relay-queue-'));
+  const path = join(root, 'state');
+  const legacy = { sshHost: 'legacy.example', remoteInbox: join(root, 'legacy'), localOutbox: join(root, 'outbox') };
+  const settings = { ...legacy, owner: { ...owner, host: 'owner.example', inbox: join(root, 'owner') },
+    escalate: { name: 'orc', host: legacy.sshHost, inbox: legacy.remoteInbox } };
+  const calls = [], outbox = [];
+  const options = { path, now, config: () => settings, fetch: () => {}, collect: () => input,
+    ssh: (text, cfg) => calls.push([text, cfg.sshHost]), outbox: text => outbox.push(text) };
+  const errors = t.mock.method(console, 'error', () => {});
+  const read = () => JSON.parse(readFileSync(path));
+  assert.equal(executeRelay({ ...options, ssh(text, cfg) {
+    if (cfg.sshHost === settings.owner.host) throw Error('hidden detail');
+  } }), 1);
+  const state = read();
+  const [waiting] = state.pending;
+  assert.equal(waiting.target, 'owner');
+  state.pending.push('later legacy post');
+  writeFileSync(path, JSON.stringify(state));
+  errors.mock.resetCalls();
+  assert.equal(executeRelay({ ...options, config: () => legacy }), 1);
+  assert.ok(calls.some(([text, host]) => text.includes('later legacy post') && host === legacy.sshHost));
+  assert.ok(calls.every(([text]) => !text.includes(waiting.text)));
+  assert.deepEqual(read().pending, [waiting]);
+  assert.equal(read().failures.count, 2);
+  const output = errors.mock.calls.map(call => call.arguments.join(' ')).join('\n');
+  assert.match(output, /pending.*owner/);
+  assert.ok(!output.includes(waiting.text));
+  assert.equal(outbox.at(-1), waiting.text);
+  assert.equal(executeRelay(options), 0);
+  assert.deepEqual(read().pending, []);
+  assert.deepEqual(calls.filter(([text]) => text === waiting.text), [[waiting.text, settings.owner.host]]);
+  assert.equal(calls.filter(([text]) => text.includes('later legacy post')).length, 1);
+  unlinkSync(path);
+  rmdirSync(root);
+});
+
+for (const shared of [false, true]) test(`a failed post holds later posts for the same inbox across ${shared ? 'shared targets' : 'one target'}`, async t => {
+  const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
+  const { mkdtempSync, readFileSync, writeFileSync, unlinkSync, rmdirSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'relay-retry-'));
+  const path = join(root, 'state');
+  const inbox = join(root, 'inbox');
+  const settings = { sshHost: 'relay.example', remoteInbox: inbox,
+    owner: { ...owner, host: 'relay.example', inbox: join(root, 'other') },
+    escalate: { name: 'orc', host: 'relay.example', inbox } };
+  const waiting = ['RED', shared ? { target: 'escalate', text: 'GREEN' } : 'GREEN'];
+  const pending = [waiting[0], { target: 'owner', text: 'other' }, waiting[1]];
+  writeFileSync(path, JSON.stringify({ pending }));
+  const posts = [], audited = [];
+  const errors = t.mock.method(console, 'error', () => {});
+  const options = { path, now, fetch: () => {}, collect: () => ({ rows: [] }),
+    config: () => settings, outbox: text => audited.push(text),
+    ssh(text, cfg) {
+      if (text.includes('ROUTING:')) return;
+      if (text === 'RED' && !audited.length) throw Error('offline');
+      posts.push([cfg.remoteInbox, text]);
+    } };
+  assert.equal(executeRelay(options), 1);
+  assert.deepEqual(posts, [[settings.owner.inbox, 'other']]);
+  assert.deepEqual(JSON.parse(readFileSync(path)).pending, waiting);
+  assert.deepEqual(audited, ['RED']);
+  assert.match(errors.mock.calls[0].arguments[0], /pending post #1 for legacy/);
+  assert.equal(errors.mock.calls.filter(call => /pending post #/.test(call.arguments[0])).length, 1);
+  assert.equal(executeRelay(options), 0);
+  assert.deepEqual(posts.slice(1), [[inbox, 'RED'], [inbox, 'GREEN']]);
+  assert.deepEqual(JSON.parse(readFileSync(path)).pending, []);
+  unlinkSync(path);
+  rmdirSync(root);
+});
+
 test('owner WARN and health never expose injected log secrets; legacy config is accepted', async () => {
   const planned = planRelay({ ...input, owner, reasons: { 'live-tier-freshness': 'TOKEN_secret bearer SECRET' },
     rows: [{ id: 'parity', report_only_until: new Date(now + 3600000).toISOString() }] });
@@ -312,7 +419,7 @@ test('real CLI uses the selected config and persists notices before an unchanged
 
 test('legacy SSH alias local and explicit local append are distinct notice destinations', async () => {
   const { executeRelay } = await import('./ratchet-inbox-relay.mjs');
-  const { mkdtempSync, readFileSync, existsSync, rmSync } = await import('node:fs');
+  const { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } = await import('node:fs');
   const root = mkdtempSync(join(tmpdir(), 'relay-local-mode-')); const inbox = join(root, 'orc.md');
   let settings = { sshHost: 'local', remoteInbox: inbox, localOutbox: join(root, 'outbox.md') };
   const remote = [];
@@ -326,5 +433,11 @@ test('legacy SSH alias local and explicit local append are distinct notice desti
     assert.equal(remote.length, 1); assert.match(remote[0], /ROUTING:/);
     assert.equal((readFileSync(inbox, 'utf8').match(/ROUTING:/g) ?? []).length, 1);
     assert.equal(executeRelay(options), 0); assert.equal(remote.length, 1);
+    const state = JSON.parse(readFileSync(options.path));
+    state.pending = ['remote alert', { target: 'owner', text: 'local alert' }];
+    writeFileSync(options.path, JSON.stringify(state));
+    assert.equal(executeRelay({ ...options, ssh() { throw Error('offline'); } }), 1);
+    assert.match(readFileSync(inbox, 'utf8'), /local alert$/);
+    assert.deepEqual(JSON.parse(readFileSync(options.path)).pending, ['remote alert']);
   } finally { rmSync(root, { recursive: true }); }
 });

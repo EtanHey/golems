@@ -195,13 +195,23 @@ RED_SQL_REGEXES = [
 # Only bare search commands with known no-argument flags, one quoted pattern
 # and plain paths. In particular, -E takes a value in rg but not in git grep.
 _SEARCH_PATH = r"[ \t]+[a-zA-Z0-9_./][a-zA-Z0-9_./{},-]*"
+_GREP = r"grep(?:[ \t]+-[niwFEIP]+)*"
+_QUOTED_PATTERN = r"""(?P<pattern>'(?!-)[^'\r\n]+'|"(?!-)[^"$`\\\r\n]+")"""
 _LITERAL_SEARCH = re.compile(
-    r"(?:(?:git[ \t]+)?grep(?:[ \t]+-[niwFEIP]+)*|rg(?:[ \t]+-[niwFIP]+)*"
+    rf"(?:(?:git[ \t]+)?{_GREP}|rg(?:[ \t]+-[niwFIP]+)*"
     r"|(?:ag|ack)(?:[ \t]+-[niw]+)*)"
     r"(?:[ \t]+-e)?[ \t]+"
-    r"""(?P<pattern>'(?!-)[^'\r\n]+'|"(?!-)[^"$`\\\r\n]+")"""
+    rf"{_QUOTED_PATTERN}"
     r"(?:[ \t]+--)?"
     rf"(?:{_SEARCH_PATH})*"
+)
+# A single Git history query. Only a literal revision can precede the path
+# separator. No global options, pager, output file or downstream command.
+_GIT_HISTORY_SEARCH = re.compile(
+    rf"[ \t]*git[ \t]+(?:{_GREP}(?:[ \t]+-e)?[ \t]+"
+    r"|log[ \t]+(?:-[SG][ \t]*|--grep(?:=|[ \t]+)))"
+    rf"{_QUOTED_PATTERN}(?:[ \t]+(?:HEAD|[0-9a-fA-F]{{4,64}}))?"
+    rf"(?:[ \t]+--(?:{_SEARCH_PATH})*)?[ \t\n]*"
 )
 # A batch of independent reads can interleave searches with line excerpts.
 _PRINT_LINES = re.compile(
@@ -216,6 +226,10 @@ _READ_END = re.compile(r"[ \t]*(?:[;\n]|\Z)[ \t\n]*")
 
 def sql_scan_text(raw, command):
     """Mask only patterns in a complete batch of literal, independent reads."""
+    history = _GIT_HISTORY_SEARCH.fullmatch(raw) if raw == command else None
+    if history:
+        start, stop = history.span("pattern")
+        return raw[:start] + "''" + raw[stop:]
     # The data parser can blank printf's quoted arguments. Keep its verdict
     # on the note and require the entire following batch to be unchanged.
     note = _APPEND_NOTE.match(raw)
@@ -1254,6 +1268,20 @@ OPERATION_RULES = {
 }
 
 
+# Only fixed diagnostics may select these messages. Never echo an operand.
+OPERATION_GUIDANCE = {
+    "Dangerous command: Git verification hooks must run. Remove the verification skip flag.":
+        "Blocked: skipping Git verification disables required checks. Remove the verification skip flag and retry.",
+    "Dangerous command: Trash move cannot be verified as a fresh reversible entry":
+        "Blocked: the guard cannot verify that this move to Trash is reversible. "
+        "Use one existing source and an unused name in Trash, or ask the lead.",
+    "Dangerous command: path creation option cannot be resolved safely":
+        "Blocked: a copy, move or link option is incomplete. Supply the missing option value and retry.",
+    "Dangerous command: deletion target affected by earlier path creation cannot be evaluated safely":
+        "Blocked: an earlier step changes the deletion target. Inspect the new path before requesting deletion separately.",
+}
+
+
 def block(reason, rule=None):
     cancel_policy_evaluation_deadline()
     operation = 'a destructive operation'
@@ -1336,6 +1364,7 @@ def block(reason, rule=None):
     elif (reason or '').startswith(branch.ALIAS_REASON):
         rule = 'gg.unparseable'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Ask the lead.'
+    result_reason = OPERATION_GUIDANCE.get(reason, result_reason)
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     _record_refusal(given or rule)
     sys.exit(2)

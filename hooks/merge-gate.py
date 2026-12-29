@@ -1075,6 +1075,11 @@ def decide(merge, deadline, static, event_cwd, landed):
     if merge.sha != head:  # from here on every refusal names one head: the pinned one, which is current
         raise Refuse(f'Blocked: {repo}#{number} moved from {merge.sha} to {head}. Look at what changed, then run '
                      f'{PREFLIGHT_HINT} {repo} {number} --head {head} and merge {head}: {nxt}')
+    if repo.casefold() in landed:
+        raise Refuse(f'Blocked: this call merges more than one PR into {repo} {shown}. The first merge moves '
+                     f'{shown}, so the preflight for #{number} no longer covers it. Merge one PR per call: '
+                     f'after the first, run {PREFLIGHT_HINT} {repo} {number} --head {head} again, then: {nxt}')
+    landed.add(repo.casefold())
     if static:
         if merge.admin:
             raise Refuse('Blocked: --admin needs merge-preflight to say ADMIN-ELIGIBLE, and this seat cannot run '
@@ -1084,10 +1089,6 @@ def decide(merge, deadline, static, event_cwd, landed):
                          'before either, so it can only read an older receipt, never this run\'s. Run '
                          f'{PREFLIGHT_HINT} {repo} {number} --head {head} as its own call, then the merge alone in '
                          f'a separate call: {nxt}')
-        if repo.casefold() in landed:
-            raise Refuse(f'Blocked: this call merges more than one PR into {repo} {shown}. The first merge moves '
-                         f'{shown}, so the preflight for #{number} no longer covers it. Merge one PR per call: '
-                         f'after the first, run {PREFLIGHT_HINT} {repo} {number} --head {head} again, then: {nxt}')
         if not SHA.fullmatch(str(base_commit or '')):
             raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no readable base commit, so nothing shows '
                          'that its preflight still covers the base. Retry once GitHub answers fully.')
@@ -1098,7 +1099,6 @@ def decide(merge, deadline, static, event_cwd, landed):
             raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
                          f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '
                          f'{number} --head {merge.sha} {separate}, then repeat the merge: {nxt}')
-        landed.add(repo.casefold())
         return
     code, lines = run_preflight(repo, number, merge.sha, merge.env, deadline)
     ready = code == 0 and any(line.startswith(('MERGE-READY', 'READY-WITH-NOTE')) for line in lines)
