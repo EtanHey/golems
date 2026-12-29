@@ -38,6 +38,29 @@ teardown() {
   done
 }
 
+@test "filtered reviews report interrupted checks" {
+  printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE" >&2' 'exit "$CODE"' > "$TEST_ROOT/cr"
+  printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
+  chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
+  for kind in accessibility security; do
+    script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$kind.sh"
+    for code in 0 1; do
+      for message in "Rate limit exceeded" "Please sign in" "Login required"; do
+        run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="$message" CODE="$code" bash "$script"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$message"* ]]
+        [[ "$output" != *"No $kind issues found"* ]]
+      done
+    done
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Server unavailable" CODE=1 bash "$script"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Server unavailable"* ]]
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Review complete" CODE=0 bash "$script"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No $kind issues found"* ]]
+  done
+}
+
 @test "PR loop prevents worker self-merge" {
   grep -F 'A worker must hand the reviewed PR to its lead unmerged.' "$PR_LOOP"
 
