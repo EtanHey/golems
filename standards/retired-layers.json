@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "layers": [
+    {
+      "name": "cmux",
+      "skills": ["cmux", "cmux-agents"],
+      "agents": [],
+      "programs": [
+        "cmux",
+        "cmux-dev",
+        "cmux-restart-ritual.sh",
+        "cmux-resource-guard",
+        "cmuxlayer",
+        "cmuxlayer-app-server",
+        "cmuxlayer-mcp",
+        "cmuxlayer-proxy"
+      ],
+      "launchJobs": ["com.cmuxlayer.resource-guard"],
+      "apps": ["cmux.app"],
+      "formulae": ["cmuxlayer"]
+    }
+  ]
+}

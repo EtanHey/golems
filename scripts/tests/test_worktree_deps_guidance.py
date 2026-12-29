@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-SKILLS = [REPO / "skills/golem-powers/cmux-agents", REPO / "skills/golem-powers/large-plan"]
+SKILLS = [REPO / "skills/golem-powers/large-plan"]
 SYMLINK_NODE_MODULES = re.compile(r"ln\s+-s\S*\s+\S*node_modules")
 
 
@@ -31,6 +31,6 @@ def test_no_worktree_guidance_symlinks_node_modules():
 
 
 def test_worktree_fallbacks_name_a_frozen_install():
-    for rel in ("cmux-agents/adapters/capabilities.yaml", "large-plan/adapters/capabilities.yaml"):
+    for rel in ("large-plan/adapters/capabilities.yaml",):
         text = (REPO / "skills/golem-powers" / rel).read_text()
         assert "bun install --frozen-lockfile" in text, rel

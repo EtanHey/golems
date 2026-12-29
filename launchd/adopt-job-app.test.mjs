@@ -160,7 +160,9 @@ esac
   const lsregister = path.join(bin, 'lsregister');
   writeFileSync(lsregister, `#!/bin/sh
 echo "lsregister $*" >> '${calls}'
+if [ "$FAKE_INTERRUPT" = 1 ]; then kill -INT "$PPID"; exit 130; fi
 [ -z "$FAKE_REWRITE_ON_REGISTER" ] || cp "$FAKE_REWRITE_ON_REGISTER" '${agents}/${LABEL}.plist'
+if [ "$1" = -u ] && [ -n "$FAKE_REWRITE_ON_UNREGISTER" ]; then cp "$FAKE_REWRITE_ON_UNREGISTER" '${agents}/${LABEL}.plist'; fi
 if [ -n "$FAKE_LSREGISTER_FAIL_APP" ] && grep -qF "$FAKE_LSREGISTER_FAIL_APP" '${appInfo}'; then
   [ -z "$FAKE_LOCK_APPS" ] || chmod 555 '${path.dirname(path.dirname(path.dirname(appInfo)))}'
   [ -z "$FAKE_LIST_STICKY" ] || : > '${sticky}'
@@ -928,6 +930,172 @@ test('relocate preserves a replacement program installed during registration', {
   assert.ok(existsSync(old.oldLauncher));
   assert.ok(!t.log().some(line => line.startsWith('bootout ')));
 });
+
+// The installer has already selected the new app. Only registration and
+// retirement remain. No compiler or signing identity needed for this race.
+function relocationRetry() {
+  const t = setup();
+  const old = path.join(t.home, 'Applications/Golems Jobs/Former.app');
+  const id = LABEL + '.app';
+  for (const app of [old, t.app]) {
+    mkdirSync(path.join(app, 'Contents/MacOS'), { recursive: true });
+    writeFileSync(path.join(app, 'Contents/MacOS/JobLauncher'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(path.join(app, 'Contents/Info.plist'), JSON.stringify({
+      CFBundleIdentifier: id, CFBundleName: path.basename(app, '.app'), JobLauncherProgram: t.program,
+    }));
+  }
+  const oldLauncher = path.join(old, 'Contents/MacOS/JobLauncher');
+  const definition = launcher => JSON.stringify({ ...t.original, ProgramArguments: [launcher], AssociatedBundleIdentifiers: [id] });
+  writeFileSync(t.plist, definition(t.launcher));
+  writeFileSync(t.newer, definition(oldLauncher));
+  const fixture = path.join(t.home, 'fixture-signatures.mjs');
+  writeFileSync(fixture, `
+    import child from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const run = child.spawnSync;
+    child.spawnSync = (file, args, options) => {
+      if (file !== '/usr/bin/codesign') return run(file, args, options);
+      const known = ${JSON.stringify([old, t.app])}.includes(args[2]);
+      return { status: known && args[0] === '--verify' && args[1] === '--strict' ? 0 : 1 };
+    };
+    syncBuiltinESMExports();
+  `);
+  const retry = extra => t.run(['--relocate'], { NODE_OPTIONS: '--import=' + pathToFileURL(fixture).href, ...extra });
+  return { ...t, oldLauncher, retry };
+}
+
+function shellLock(t, extra = {}) {
+  const script = 'set -eu; source "$1"; lock_install "$2"; echo "$$"; ls -1 "$HOME/Library/LaunchAgents/$2.plist.install-lock"';
+  return spawnSync('/bin/bash', ['-c', script, 'fixture', path.join(here, 'unload-label.sh'), LABEL], {
+    encoding: 'utf8', env: { HOME: t.home, NODE_BIN: process.execPath, PATH: process.env.PATH, ...extra },
+  });
+}
+
+test('install lock records the shell PID and start time, and reclaims a dead owner', { skip: process.platform !== 'darwin' }, () => {
+  const t = setup(), lock = t.plist + '.install-lock';
+  const dead = spawnSync('/usr/bin/true').pid;
+  mkdirSync(path.join(lock, `owner-${dead}-1-aaaaaaaa`), { recursive: true });
+  const before = Date.now();
+  const r = shellLock(t);
+  assert.equal(r.status, 0, 'dead installer still blocks a new install');
+  const [pid, marker] = r.stdout.trim().split('\n');
+  assert.match(marker, new RegExp(`^owner-${pid}-[0-9]+-[a-f0-9]+$`));
+  assert.ok(Number(marker.split('-')[2]) >= before && Number(marker.split('-')[2]) <= Date.now());
+  assert.ok(r.stderr.includes(`PID ${dead}`) && r.stderr.includes('taking over'));
+  assert.ok(!existsSync(lock));
+});
+
+test('install lock identifies a live owner to both the installer and relocation', { skip: process.platform !== 'darwin' }, () => {
+  const t = relocationRetry(), lock = t.plist + '.install-lock';
+  const owner = path.join(lock, `owner-${process.pid}-${Date.now()}-aaaaaaaa`);
+  mkdirSync(owner, { recursive: true });
+  const shell = shellLock(t), relocation = t.retry();
+  const message = `another install holds ${LABEL} (PID ${process.pid} since `;
+  assert.ok(shell.stderr.includes(message), 'installer omitted the live owner');
+  assert.ok(relocation.stderr.includes(message), 'relocation omitted the live owner');
+  assert.equal(shell.status, 1);
+  assert.equal(relocation.status, 1);
+  assert.ok(existsSync(owner) && !existsSync(t.calls));
+});
+
+test('install lock takeover cannot rename a newer owner after both contenders observed the dead PID', { skip: process.platform !== 'darwin' }, () => {
+  const t = setup(), lock = t.plist + '.install-lock';
+  mkdirSync(path.join(lock, `owner-${spawnSync('/usr/bin/true').pid}-1-aaaaaaaa`), { recursive: true });
+  // Pause A at rename. Let B run the same acquisition to completion with
+  // A's still-live helper as parent, then let A try its original rename.
+  const race = path.join(t.home, 'race.mjs');
+  writeFileSync(race, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { spawnSync } from 'node:child_process';
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      const b = spawnSync(process.execPath, process.argv.slice(1), { encoding: 'utf8', env: { HOME: process.env.HOME, PATH: process.env.PATH } });
+      if (b.status !== 0) throw Error(b.stderr);
+      fs.writeFileSync(${JSON.stringify(t.newer)}, b.stdout.trim());
+      rename(from, to);
+    };
+    syncBuiltinESMExports();
+  `);
+  const r = shellLock(t, { NODE_OPTIONS: '--import=' + pathToFileURL(race).href });
+  const winner = readFileSync(t.newer, 'utf8');
+  assert.ok(winner.startsWith(lock + '/owner-') && existsSync(winner), 'takeover failed to preserve the winning owner');
+  assert.equal(r.status, 1);
+  assert.deepEqual(readdirSync(lock), [path.basename(winner)]);
+});
+
+test('install lock and adoption lock are released on Ctrl-C during relocation', { skip: process.platform !== 'darwin' }, () => {
+  const t = relocationRetry();
+  const r = t.retry({ FAKE_INTERRUPT: '1' });
+  assert.ok(!existsSync(t.plist + '.install-lock'), 'interrupted relocation stranded the install lock');
+  assert.ok(!existsSync(path.join(t.backups, LABEL + '.lock')));
+  assert.notEqual(r.status, 0);
+  assert.ok(existsSync(t.oldLauncher));
+});
+
+test('failed install lock setup leaves the label available for retry', { skip: process.platform !== 'darwin' }, () => {
+  const t = setup(), fault = path.join(t.home, 'fault.mjs');
+  writeFileSync(fault, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const mkdir = fs.mkdirSync;
+    fs.mkdirSync = (dir, ...args) => {
+      if (dir.includes('.install-lock/owner-')) throw Error('fixture write failed');
+      return mkdir(dir, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const result = shellLock(t, { NODE_OPTIONS: '--import=' + pathToFileURL(fault).href });
+  assert.match(result.stderr, /fixture write failed/);
+  assert.ok(!existsSync(t.plist + '.install-lock'), 'failed owner write left a blocking lock');
+  assert.equal(shellLock(t).status, 0);
+});
+
+for (const stage of ['REGISTER', 'UNREGISTER']) {
+  test(`relocation retry preserves a launcher selected during ${stage}`, { skip: process.platform !== 'darwin' }, () => {
+    const t = relocationRetry();
+    const result = t.retry({ ['FAKE_REWRITE_ON_' + stage]: t.newer });
+    assert.deepEqual(readFileSync(t.plist), readFileSync(t.newer));
+    assert.ok(existsSync(t.oldLauncher), 'relocation removed the selected launcher');
+    assert.ok(existsSync(t.launcher));
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /conflict: .*changed during relocation/);
+    assert.ok(!t.log().some(line => /^(bootout|bootstrap) /.test(line)));
+    if (stage === 'REGISTER') assert.ok(!t.log().some(line => line.startsWith('lsregister -u')));
+  });
+}
+
+test('relocation retry respects an active installer and retires only after it finishes', { skip: process.platform !== 'darwin' }, () => {
+  const t = relocationRetry();
+  const lock = t.plist + '.install-lock';
+  mkdirSync(lock);
+  const blocked = t.retry();
+  assert.ok(existsSync(t.oldLauncher), 'relocation retired an app during an install');
+  assert.equal(blocked.status, 1);
+  assert.match(blocked.stderr, /install-lock/);
+  assert.ok(!existsSync(t.calls));
+  rmdirSync(lock);
+  const result = t.retry();
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(!existsSync(t.oldLauncher));
+  assert.ok(existsSync(t.launcher));
+  assert.ok(!existsSync(lock));
+});
+
+for (const fail of [false, true]) {
+  test(`relocation with both launchers present preserves ${fail ? 'rollback' : 'activation'}`, { skip: process.platform !== 'darwin' }, () => {
+    const t = relocationRetry();
+    writeFileSync(t.plist, readFileSync(t.newer));
+    const result = t.retry(fail ? { FAKE_HIDE_MATCH: 'Jobs.noindex' } : {});
+    assert.equal(result.status, fail ? 1 : 0, result.stderr);
+    if (fail) assert.match(result.stderr, /previous definition restored and reloaded/);
+    assert.equal(t.read(t.plist).ProgramArguments[0], fail ? t.oldLauncher : t.launcher);
+    assert.equal(existsSync(t.oldLauncher), fail);
+    assert.ok(existsSync(t.launcher));
+    assert.ok(t.isLoaded());
+    assert.ok(!existsSync(t.plist + '.install-lock'));
+  });
+}
 
 test('relocate: a failed reload restores the old plist, keeps the old app where it was and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {
   const t = setup();

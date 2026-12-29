@@ -352,7 +352,8 @@ values from Codex session metadata rather than the agent's self-description.
 |---------|-----|
 | `command not found: brainlayerClaude` | `source ~/.config/ralphtools/launchers.zsh` |
 | Launcher doesn't cd to repo | Check `path` in registry.json |
-| MCP not available in session | Check `mcps` array in registry.json, regenerate |
+| MCP not available in session | Check `mcps` array in registry.json, regenerate; Codex reads its MCP config only at start, so restart the session |
+| A server added with `agy mcp add` is gone | A launch prunes what no project declares: define it in `mcpDefinitions` and name it in the project's `mcps` |
 | Wrong iTerm badge | Check `emoji` field in registry.json |
 | No launcher for a repo | Add to registry.json, regenerate (see above) |
 | `--agent` flag with `-s` | `-s` is a launcher flag, NOT a Claude flag. Use `--dangerously-skip-permissions` explicitly |
@@ -364,7 +365,6 @@ values from Codex session metadata rather than the agent's self-description.
 | Skill | How repoGolem Integrates |
 |-------|-------------------------|
 | `/agent-routing` | Routing owns provider selection and provider eligibility; repoGolem defines the active CLI launchers. |
-| `/cmux-agents` | `spawn_agent` is the default visible-worker path; repoGolem still defines the launcher names underneath (R10) |
 | `/orc` | R10 iron rule: "Use repoGolem launcher functions. ALWAYS. NEVER raw CLI." |
 | `/session-handoff` | Agent resume table includes launcher commands for crash recovery |
 

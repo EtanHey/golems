@@ -17,7 +17,7 @@ setup() {
   SKILLS="$FAKE_HOME/.claude/skills"
   mkdir -p "$COMMANDS" "$SKILLS"
 
-  for name in cmux prd figma-loop; do
+  for name in cyber prd figma-loop; do
     mkdir -p "$GOLEMS_DIR/skills/golem-powers/$name/workflows"
     printf '# %s\n' "$name" > "$GOLEMS_DIR/skills/golem-powers/$name/SKILL.md"
     printf 'workflow body\n' > "$GOLEMS_DIR/skills/golem-powers/$name/workflows/run.md"
@@ -31,21 +31,21 @@ teardown() {
 run_cleanup() { run bash "$SCRIPT" "$@"; }
 
 @test "removes a commands/ symlink pointing into golems skills/golem-powers" {
-  ln -s "$GOLEMS_DIR/skills/golem-powers/cmux" "$COMMANDS/cmux"
+  ln -s "$GOLEMS_DIR/skills/golem-powers/cyber" "$COMMANDS/cyber"
   run_cleanup
   [ "$status" -eq 0 ]
-  [ ! -e "$COMMANDS/cmux" ]
-  [ ! -L "$COMMANDS/cmux" ]
+  [ ! -e "$COMMANDS/cyber" ]
+  [ ! -L "$COMMANDS/cyber" ]
 }
 
 @test "removes the golems-cli backfill symlink commands/<name> -> ~/.claude/skills/<name>" {
-  ln -s "$GOLEMS_DIR/skills/golem-powers/cmux" "$SKILLS/cmux"
-  ln -s "$SKILLS/cmux" "$COMMANDS/cmux"
+  ln -s "$GOLEMS_DIR/skills/golem-powers/cyber" "$SKILLS/cyber"
+  ln -s "$SKILLS/cyber" "$COMMANDS/cyber"
   run_cleanup
   [ "$status" -eq 0 ]
-  [ ! -L "$COMMANDS/cmux" ]
+  [ ! -L "$COMMANDS/cyber" ]
   # the real skills/ symlink survives
-  [ -L "$SKILLS/cmux" ]
+  [ -L "$SKILLS/cyber" ]
 }
 
 @test "removes the old commands/golem-powers namespace symlink" {
@@ -88,22 +88,22 @@ run_cleanup() { run bash "$SCRIPT" "$@"; }
 }
 
 @test "leaves and warns on a REAL commands/<name> directory with no SKILL.md" {
-  mkdir -p "$COMMANDS/cmux"
-  printf 'notes\n' > "$COMMANDS/cmux/notes.md"
+  mkdir -p "$COMMANDS/cyber"
+  printf 'notes\n' > "$COMMANDS/cyber/notes.md"
   run_cleanup
   [ "$status" -eq 0 ]
-  [ -d "$COMMANDS/cmux" ]
-  [ -f "$COMMANDS/cmux/notes.md" ]
+  [ -d "$COMMANDS/cyber" ]
+  [ -f "$COMMANDS/cyber/notes.md" ]
   [[ "$output" == *"WARN"* ]]
 }
 
 @test "removes dead symlinks left in ~/.claude/skills/" {
   ln -s "$FAKE_HOME/gone/sync-to-mac" "$SKILLS/sync-to-mac"
-  ln -s "$GOLEMS_DIR/skills/golem-powers/cmux" "$SKILLS/cmux"
+  ln -s "$GOLEMS_DIR/skills/golem-powers/cyber" "$SKILLS/cyber"
   run_cleanup
   [ "$status" -eq 0 ]
   [ ! -L "$SKILLS/sync-to-mac" ]
-  [ -L "$SKILLS/cmux" ]
+  [ -L "$SKILLS/cyber" ]
 }
 
 @test "leaves unrelated commands/ entries alone" {
@@ -117,11 +117,11 @@ run_cleanup() { run bash "$SCRIPT" "$@"; }
 }
 
 @test "--check exits 1 while a golems-cli backfill symlink remains" {
-  ln -s "$GOLEMS_DIR/skills/golem-powers/cmux" "$SKILLS/cmux"
-  ln -s "$SKILLS/cmux" "$COMMANDS/cmux"
+  ln -s "$GOLEMS_DIR/skills/golem-powers/cyber" "$SKILLS/cyber"
+  ln -s "$SKILLS/cyber" "$COMMANDS/cyber"
   run_cleanup --check
   [ "$status" -eq 1 ]
-  [ -L "$COMMANDS/cmux" ]   # --check never writes
+  [ -L "$COMMANDS/cyber" ]   # --check never writes
 }
 
 @test "--check exits 1 while a REAL commands/<name> directory remains" {
@@ -138,7 +138,7 @@ run_cleanup() { run bash "$SCRIPT" "$@"; }
 }
 
 @test "--check exits 0 on a clean install" {
-  ln -s "$GOLEMS_DIR/skills/golem-powers/cmux" "$SKILLS/cmux"
+  ln -s "$GOLEMS_DIR/skills/golem-powers/cyber" "$SKILLS/cyber"
   printf '# my own command\n' > "$COMMANDS/mine.md"
   run_cleanup --check
   [ "$status" -eq 0 ]
@@ -151,12 +151,12 @@ run_cleanup() { run bash "$SCRIPT" "$@"; }
 }
 
 @test "--dry-run reports work but changes nothing" {
-  ln -s "$SKILLS/cmux" "$COMMANDS/cmux"
+  ln -s "$SKILLS/cyber" "$COMMANDS/cyber"
   mkdir -p "$COMMANDS/prd"
   printf '# prd\n' > "$COMMANDS/prd/SKILL.md"
   run_cleanup --dry-run
   [ "$status" -eq 0 ]
-  [ -L "$COMMANDS/cmux" ]
+  [ -L "$COMMANDS/cyber" ]
   [ -d "$COMMANDS/prd" ]
   [[ "$output" == *"dry-run"* ]]
 }
@@ -171,8 +171,8 @@ run_cleanup() { run bash "$SCRIPT" "$@"; }
 }
 
 @test "--check exits 1 while a REAL commands/<name> directory with no SKILL.md remains (warn-and-leave is still legacy)" {
-  mkdir -p "$COMMANDS/cmux"
-  printf 'notes\n' > "$COMMANDS/cmux/notes.md"
+  mkdir -p "$COMMANDS/cyber"
+  printf 'notes\n' > "$COMMANDS/cyber/notes.md"
   run_cleanup --check
   [ "$status" -eq 1 ]
   [[ "$output" == *"LEGACY"* ]]

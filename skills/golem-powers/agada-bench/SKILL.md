@@ -215,7 +215,7 @@ This skill is referenced by:
 
 This skill references:
 - `/never-fabricate` — anti-placebo classification is mandatory; no "true_hit" without verified `chunk_created_iso` vs `query_asked_at`.
-- `/cmux-agents` — only build mode uses cmux pane spawn (for judge dispatch); bench mode runs entirely in the operator's session.
+- Only build mode uses cmux pane spawn (for judge dispatch); bench mode runs entirely in the operator's session.
 - the false-green-gate hook — bench-report.md verdict must say `GREEN | YELLOW | RED` based on actual numbers, not approximations.
 
 ---

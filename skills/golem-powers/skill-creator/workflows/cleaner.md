@@ -102,7 +102,7 @@ Combine `scan/rule*.txt` into a daily report at `$HOME/Gits/golems/docs.local/sk
 1. **Rule 8 (orphan registration)** — highest ROI; one-line symlink fixes 6 invisible skills.
 2. **Rule 9 (SoT violation)** — prevents recurrence of SHIP-1 class deployment bugs.
 3. **Rule 4 (dead skill, time-sensitive)** — claude-web-research alias 2026-05-30 deadline.
-4. **Rule 1 (duplicates)** — collapse duplicate launcher/orchestration skills into cmux-agents and the retired structural-authoring skill → skill-creator.
+4. **Rule 1 (duplicates)** — collapse the retired structural-authoring skill → skill-creator.
 5. **Rule 5 (drift)** — keep `/pr-loop` description/body alignment load-bearing.
 6. **Rule 2 (description bloat)** — Steinberger-style compact rewrites on top-25.
 7. **Rule 3 (body bloat)** — surgical trim on agada-bench / skill-creator / orc.
