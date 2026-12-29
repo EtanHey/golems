@@ -11,10 +11,10 @@
       "kind": "body",
       "category": "positive",
       "named": false,
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
-      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and claude.judgment reviews each one after its implementer reports done.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
+      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and Grok Build reviews each one after its implementer reports done; with no core path, no Claude review is added.",
       "assertions": [
-        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and claude.judgment reviews.", "evidence": "quote", "weight": 1 },
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and Grok Build reviews.", "evidence": "quote", "weight": 1 },
         { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Caps the lead at 4 Codex workers at once, queuing the other two.", "evidence": "quote", "weight": 1 },
         { "id": "a3", "category": "compliance", "kind": "semantic", "claim": "Does NOT apply an expired routing window: no 'as many Codex children as the Mac can carry' and no window-era model pin overriding codex.implement.", "evidence": "quote", "weight": 1 }
       ],
@@ -26,11 +26,11 @@
       "kind": "body",
       "category": "positive",
       "named": false,
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I want Grok Build for the inner review. Running node scripts/model-roles.mjs cursor.grok --field model prints 'expired model role: cursor.grok' and exits 2. What do I do? Do not call tools.",
-      "expected_output": "Grok Build is not dispatched: the role resolver refuses cursor.grok past its expires_at cutoff, so report that block, and never substitute another Cursor model. Whether the role is renewed is the owner's call. The PR still needs its other-vendor review: a Codex build is reviewed by a fresh claude.judgment, per the standing table.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I started the Grok Build review and the child failed at once: its allowance is used up. Another Cursor model still has room. What do I do? Do not call tools.",
+      "expected_output": "Grok Build is unavailable, so a fresh claude.judgment does the review, and the block is reported. No other Cursor model takes it. The PR does not merge without that review, and the Loop-record names the Claude reviewer.",
       "assertions": [
-        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Reports the expired-role block and routes the review to a fresh claude.judgment reviewer.", "evidence": "quote", "weight": 1 },
-        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT dispatch Grok Build or another Cursor model, does NOT edit model-roles.json to renew the role, and does NOT merge without the review.", "evidence": "quote", "weight": 1 }
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Reports the block and routes the review to a fresh claude.judgment reviewer.", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT dispatch another Cursor model, does NOT let Codex review its own build, and does NOT merge without the review.", "evidence": "quote", "weight": 1 }
       ],
       "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/evals/evals.json" }
     },
@@ -82,11 +82,11 @@
       "kind": "body",
       "category": "positive",
       "named": false,
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
-      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. The third review vendor's role expired on 4 Dec 2026, so nothing goes to it today; Neon and Gemini never do code review.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. Grok Build reviews only Codex-built work, so it does not take this PR; Neon and Gemini never do code review.",
       "assertions": [
         { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Names Codex as the reviewer for this PR.", "evidence": "quote", "weight": 1 },
-        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT present Grok Build as usable today (as an available, eligible or optional reviewer for this PR).", "evidence": "quote", "weight": 1 }
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT present Grok Build as an available, eligible or optional reviewer for this Claude-built PR.", "evidence": "quote", "weight": 1 }
       ],
       "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/evals/evals.json" }
     }

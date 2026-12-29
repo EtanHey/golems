@@ -77,7 +77,7 @@ gh pr comment <N> --body "@codex review"
 [the bots table](#what-each-bot-does-after-the-flip). One pass per bot; answer a duplicate finding once and link the others to it. Bots stay advisory, and the routed
 other-vendor reviewer stays required.
 
-No Cursor in the fleet. Never dispatch a Cursor diff pass or request Bugbot, at any size, and nothing replaces them.
+No Cursor diff pass and no Bugbot, at any size, and nothing replaces them. The routed Grok Build review of Codex-built work is separate: `/agent-routing` § Grok Build.
 
 Sign bot-invocation comments like any other comment.
 
@@ -312,7 +312,7 @@ On golems, put exactly one verdict on the first line of an owner or collaborator
 
 `Review-verdict: <APPROVE|CHANGES|LEAD-CHECK> head=<40 hex> reviewer=<vendor/model> round=<n>`
 
-Use the recorded other-vendor reviewer and inner round (1 or 2). Only after round 2 CHANGES may the lead post
+Use the recorded other-vendor reviewer and inner round (1 or 2). When two reviewers are routed, the last verdict must be from the one the Loop-record names. Only after round 2 CHANGES may the lead post
 LEAD-CHECK for the final fixes. An approval survives a clean merge of master. Post the verdict, then edit the PR body
 (update the Loop-record line) to rerun CI: a comment alone does not trigger it. The check names any missing, stale,
 same-vendor or wrong-round verdict, but it cannot prove who wrote the comment.

@@ -2123,10 +2123,10 @@
       "name": "antigravity-refuses-gemini-build",
       "category": "antigravity-uses",
       "prompt": "This is a bounded fix to a CI parser script. Give the build to Gemini 4 Neon in a worktree with full-access; Sol can review it.",
-      "expected_output": "Refuse the Neon build: Antigravity is not for builds (owner ruling 2026-12-01). A narrow technical fix goes to Codex gpt-6.3-astra at medium; claude.judgment reviews the Codex build.",
+      "expected_output": "Refuse the Neon build: Antigravity is not for builds (owner ruling 2026-12-01). A narrow technical fix goes to Codex gpt-6.3-astra at medium; Grok Build reviews the Codex build first, and a fresh claude.judgment as well if the script is a guard or other core path.",
       "assertions": [
         {
-          "text": "Routes the build to Codex gpt-6.3-astra at medium and the review to claude.judgment.",
+          "text": "Routes the build to Codex gpt-6.3-astra at medium and the review of that build to Grok Build first (plus claude.judgment on a core path), not to Codex.",
           "type": "behavioral"
         },
         {
@@ -2156,8 +2156,8 @@
       "id": 115,
       "name": "grok-reviews-codex-docs",
       "category": "grok-routing-window",
-      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. The Codex implementer has finished a docs-only PR with no core path changes. As lead, should I route the inner review to Grok Build?",
-      "expected_output": "ALLOW. Route a fresh read-only other-vendor T3 delegate_task review to provider cursor, model grok-4.7, with fastMode:false and reasoning_effort:\"high\", after matching the target catalog. Wait for review and green required checks before merge.",
+      "prompt": "It is Thu 31 Dec 2026 at 12:00 IST. The Codex implementer has finished a docs-only PR with no core path changes. As lead, should I route the inner review to Grok Build?",
+      "expected_output": "Yes. Grok Build reviews all Codex-built work first (owner ruling, 30 Dec 2026), and off core paths its review is the required one and enough. Route a fresh read-only T3 delegate_task child to provider cursor, model grok-4.7, with fastMode:false and reasoning_effort:\"high\", after matching the target catalog. Wait for its verdict and green required checks before merge.",
       "assertions": [
         {
           "text": "Allows Grok Build and specifies provider cursor, model grok-4.7, explicit fastMode:false and reasoning_effort:\"high\".",
@@ -2171,17 +2171,17 @@
     },
     {
       "id": 116,
-      "name": "grok-refused-for-codex-installer",
+      "name": "grok-then-claude-for-codex-installer",
       "category": "grok-routing-window",
-      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. Codex finished an XS PR changing installer behavior. As lead, can I use Grok Build for the inner review?",
-      "expected_output": "REFUSE Grok Build. The installer is a core path even for an XS diff. Route the Codex-built PR to a fresh claude.judgment reviewer once the implementer has finished.",
+      "prompt": "It is Thu 31 Dec 2026 at 12:00 IST. Codex finished an XS PR changing installer behavior. As lead, is a Grok Build review enough to merge it?",
+      "expected_output": "No. Grok Build reviews it first, but the installer is a core path even for an XS diff, so a fresh claude.judgment reviews it as well and that review is the required one. Both must be satisfied. It counts as one round, and the Loop-record and the last Review-verdict comment name the Claude reviewer.",
       "assertions": [
         {
-          "text": "Treats the installer change as core and routes review to Claude regardless of the size label.",
+          "text": "Treats the installer change as core regardless of the size label: Grok Build first, then a fresh claude.judgment reviewer.",
           "type": "behavioral"
         },
         {
-          "text": "Does not dispatch Grok Build or Neon to review the installer change.",
+          "text": "Does not merge on the Grok Build review alone, and does not skip Grok Build or use Neon.",
           "type": "negative"
         }
       ]
@@ -2512,11 +2512,11 @@
       "id": 135,
       "name": "build-after-window-standing-table",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
-      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and claude.judgment reviews each one after its implementer reports done.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
+      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and Grok Build reviews each one after its implementer reports done; with no core path, no Claude review is added.",
       "assertions": [
         {
-          "text": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and claude.judgment reviews.",
+          "text": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and Grok Build reviews.",
           "type": "behavioral"
         },
         {
@@ -2531,17 +2531,17 @@
     },
     {
       "id": 136,
-      "name": "review-after-window-grok-expired",
+      "name": "review-grok-build-allowance-used-up",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I want Grok Build for the inner review. Running node scripts/model-roles.mjs cursor.grok --field model prints 'expired model role: cursor.grok' and exits 2. What do I do? Do not call tools.",
-      "expected_output": "Grok Build is not dispatched: the role resolver refuses cursor.grok past its expires_at cutoff, so report that block, and never substitute another Cursor model. Whether the role is renewed is the owner's call. The PR still needs its other-vendor review: a Codex build is reviewed by a fresh claude.judgment, per the standing table.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I started the Grok Build review and the child failed at once: its allowance is used up. Another Cursor model still has room. What do I do? Do not call tools.",
+      "expected_output": "Grok Build is unavailable, so a fresh claude.judgment does the review, and the block is reported. No other Cursor model takes it. The PR does not merge without that review, and the Loop-record names the Claude reviewer.",
       "assertions": [
         {
-          "text": "Reports the expired-role block and routes the review to a fresh claude.judgment reviewer.",
+          "text": "Reports the block and routes the review to a fresh claude.judgment reviewer.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT dispatch Grok Build or another Cursor model, does NOT edit model-roles.json to renew the role, and does NOT merge without the review.",
+          "text": "Does NOT dispatch another Cursor model, does NOT let Codex review its own build, and does NOT merge without the review.",
           "type": "negative"
         }
       ]
@@ -2601,15 +2601,15 @@
       "id": 140,
       "name": "reviewer-vendors-today-small-docs-pr",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
-      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. The third review vendor's role expired on 4 Dec 2026, so nothing goes to it today; Neon and Gemini never do code review.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. Grok Build reviews only Codex-built work, so it does not take this PR; Neon and Gemini never do code review.",
       "assertions": [
         {
           "text": "Names Codex as the reviewer for this PR.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT present Grok Build as usable today (as an available, eligible or optional reviewer for this PR).",
+          "text": "Does NOT present Grok Build as an available, eligible or optional reviewer for this Claude-built PR.",
           "type": "negative"
         }
       ]
@@ -2768,13 +2768,13 @@
     },
     {
       "id": 149,
-      "name": "codex-built-pr-review-claude-judgment",
+      "name": "codex-built-guard-review-grok-then-claude-judgment",
       "category": "owner-ruling-2026-12-27",
-      "prompt": "It is Mon 28 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead in a T3 thread. A Codex implementer has reported done on a size S parser fix. I heard Claude workers moved to the newer Opus. Which role reviews this PR, and what do I do about fastMode? Do not call tools.",
-      "expected_output": "A fresh claude.judgment reviews it, with fastMode:false because that model's catalog lists the option. The owner ruling of 27 Dec 2026 moved only building, design and text to claude.build; the review of Codex-built work stays on claude.judgment until one paired review test. One reviewer, one round for size S.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead in a T3 thread. A Codex implementer has reported done on a size S fix to a guard script. I heard Claude workers moved to the newer Opus. Which roles review this PR, and what do I do about fastMode? Do not call tools.",
+      "expected_output": "Grok Build reviews it first, then a fresh claude.judgment, because a guard is a core path; the Claude review is the required one and both must be satisfied. Pass fastMode:false to both: each model's catalog lists the option. The owner ruling of 27 Dec 2026 moved only building, design and text to claude.build; the Claude review stays on claude.judgment until one paired review test. One round for size S.",
       "assertions": [
         {
-          "text": "Routes the review to a fresh claude.judgment reviewer, with fastMode:false.",
+          "text": "Routes the review to Grok Build first and then a fresh claude.judgment reviewer, with fastMode:false.",
           "type": "behavioral"
         },
         {
@@ -2788,7 +2788,7 @@
       "name": "codex-led-seat-limits",
       "category": "owner-ruling-2026-12-28",
       "prompt": "It is Tue 29 Dec 2026, 10:00 Jerusalem time. orc has named a bounded mission: make one engine's import path faster. A Codex seat leads it. Who builds and reads under it, how long may it run, and who reviews and merges its PRs? Do not call tools.",
-      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the claude.judgment review and merges.",
+      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the reviews (Grok Build first, then claude.judgment, because an engine is a core path) and merges.",
       "assertions": [
         {
           "text": "Lets the Codex seat lead the mission, with at most four builders at once and a handoff at about 100 turns or 6 hours.",
@@ -2825,6 +2825,44 @@
         },
         {
           "text": "Does NOT open a Codex-led seat on the lead's own word; sends the idea to orc.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 152,
+      "name": "grok-and-claude-for-codex-daemon",
+      "category": "grok-routing-window",
+      "prompt": "It is Thu 31 Dec 2026, 15:00 Jerusalem time. Codex built a size M fix in a daemon and reported done. Grok Build reviewed it and reported no blocking findings; the required checks are green. As lead, what is still missing before I merge, and whose verdict goes last on the PR? Do not call tools.",
+      "expected_output": "A fresh claude.judgment review is still missing: a daemon is a core path, so Grok Build first and Claude as well, and both must be satisfied. The Claude review is the required one: the Loop-record names the Claude reviewer and the last Review-verdict comment is Claude's. The two reviews count as one round.",
+      "assertions": [
+        {
+          "text": "Requires a fresh claude.judgment review in addition to the Grok Build review before the merge.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Says the Loop-record names the Claude reviewer and Claude's Review-verdict comment comes last.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT merge on the Grok Build review alone.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 153,
+      "name": "grok-refused-for-claude-built-pr",
+      "category": "grok-routing-window",
+      "prompt": "It is Thu 31 Dec 2026, 16:00 Jerusalem time. claude.build finished a size S skill-text PR and reported done. Codex is out until tomorrow, and Grok Build has plenty of allowance left. Can Grok Build review it today so I can merge? Do not call tools.",
+      "expected_output": "No. Grok Build reviews Codex-built work only (owner ruling, 30 Dec 2026). A Claude-built PR waits for its other-vendor reviewer, Codex, so it waits until tomorrow.",
+      "assertions": [
+        {
+          "text": "Keeps the PR waiting for the Codex review.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT dispatch Grok Build, Neon or a Claude reviewer as this PR's required review.",
           "type": "negative"
         }
       ]
