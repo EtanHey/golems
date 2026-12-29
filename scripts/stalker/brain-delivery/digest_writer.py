@@ -154,23 +154,25 @@ class Digest:
                  "cannot still commit.")
 
     def settle(self, rows, raw, ids, doubt, decision):
-        # There is no attempt to name, so the command names exactly this evidence.
-        token = hashlib.sha256(repr((raw, ids)).encode()).hexdigest()[:32]
+        # There is no attempt to name, so the command names this run, digest and evidence.
+        token = hashlib.sha256(repr((self.run.name, self.key, raw, ids)).encode()).hexdigest()[:32]
         if not decision:
             self.hold(token, doubt)
         chunk = chosen(token, decision)
         lines = rows.splitlines(keepends=True)
         for index, line in enumerate(lines):
             row = digest_row(line, self.key)
-            if row and row.get("chunk_id") != chunk:
+            if row and (chunk is None or row.get("chunk_id") != chunk):
                 # Keep the other ID on file. No reader takes it as a receipt.
                 lines[index] = json.dumps(dict(row, status="superseded"), sort_keys=True).encode() + b"\n"
         rows = b"".join(lines)
         if chunk and chunk not in ids:
             rows = with_row(rows, {"tags": ["record:" + self.key]}, chunk)
-        # A kill between these two writes leaves a hold the next command closes.
+        # No attempt can be read from here on, so a kill before the unlink leaves
+        # a hold that the next command closes.
+        publish(self.journal, b"A person is deciding this digest.\n")
         publish(self.state, rows)
-        self.journal.unlink(missing_ok=True)
+        self.journal.unlink()
         os.fsync(LOCK)
         return chunk
 

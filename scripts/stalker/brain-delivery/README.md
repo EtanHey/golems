@@ -62,13 +62,13 @@ that message with the original attempt identifier.
   `reconcile-digest <stream-dir> <attempt> --resend` to retry delivery.
 
 Two more states are held, with the reason and a working command in the message:
-receipts that name two IDs, and a saved attempt that cannot be read or does not
+receipts that name two IDs or none, and a saved attempt that cannot be read or does not
 match the receipt. Look in the store, then pass the ID to keep with `--stored`,
 or `--resend` if none is there. The other IDs stay on file as `superseded`.
 A run that was already marked done keeps its mark while its digest is held,
 until the next command really has something to send.
 
-Each decision applies only to the evidence it was printed for.
+Each decision applies only to the run, digest and evidence it was printed for.
 An old command cannot release a later hold. If the outcome remains unknown,
 leave the hold in place. Other records and other runs still proceed.
 Process exit and historical replay rows cannot establish delivery.
