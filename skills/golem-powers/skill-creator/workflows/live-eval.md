@@ -38,7 +38,7 @@ Default: run this arm headless in the cell (see the bounded headless tests under
 Only for a recorded login exception (Prerequisites), a visible lane: use `claude.judgment` through the managed bare launcher.
 Resolve its target from the golems checkout with
 `node scripts/model-roles.mjs claude.judgment --field model`; verify the actual pane model.
-Launch a worker in the prepared sandbox with a file-backed brief:
+Start a T3 child (`delegate_task`) on an eval instance (`claude-eval` for Claude) with a file-backed brief that names the sandbox path:
 
 ```text
 You are being evaluated. Answer naturally without the target skill loaded.
@@ -49,7 +49,7 @@ Return between RESPONSE_START and RESPONSE_END; final line DONE_EVAL.
 
 Pass the phase's effort explicitly at dispatch. Managed Claude panes omit model overrides;
 the bare launcher pin must match the resolved judgment target. Wait for DONE_EVAL (timeout
-5min) and capture the response via cmux `read_screen`.
+5min) and take the response from the child's result.
 
 ### Step 4: Run WITH Skill
 
