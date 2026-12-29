@@ -78,7 +78,7 @@ Identity: taskowlClaude
 
 SKILLS (9 allowed, 42 loaded):
   ✅ Allowed: commit, github, pr-loop, coderabbit, never-fabricate
-  ❌ Extra (33): coach, cmux-agents, figma-swarm, orchestrator-status, ...
+  ❌ Extra (33): coach, figma-loop, figma-swarm, orchestrator-status, ...
   ⚠️  Wasted: ~5.2k tokens (~2.6% of 200k context)
 
 MCPs (1 allowed, 7 loaded):

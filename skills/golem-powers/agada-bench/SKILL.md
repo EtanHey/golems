@@ -29,7 +29,7 @@ See `workflows/run-bench.md` for the 6-wave procedure.
 
 ### Mode 2 (rare subcommand) — `/agada-bench build` extends the standing corpus
 
-Add a new user-domain to the frozen gold when a distinct retrieval topic becomes important enough to benchmark. Spawns 3 judges in cmux panes and runs the full 7-phase build pipeline.
+Add a new user-domain to the frozen gold when a distinct retrieval topic becomes important enough to benchmark. Dispatches 3 judges as T3 children and runs the full 7-phase build pipeline.
 
 See `workflows/build-new-domain.md` for the build pipeline.
 
@@ -215,7 +215,7 @@ This skill is referenced by:
 
 This skill references:
 - `/never-fabricate` — anti-placebo classification is mandatory; no "true_hit" without verified `chunk_created_iso` vs `query_asked_at`.
-- Only build mode uses cmux pane spawn (for judge dispatch); bench mode runs entirely in the operator's session.
+- Only build mode dispatches children (the judges); bench mode runs entirely in the operator's session.
 - the false-green-gate hook — bench-report.md verdict must say `GREEN | YELLOW | RED` based on actual numbers, not approximations.
 
 ---
