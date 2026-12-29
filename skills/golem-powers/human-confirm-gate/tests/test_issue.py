@@ -11,9 +11,8 @@ from test_gate import ROOT
 HELPER = ROOT.parents[2] / 'scripts/golems-confirm'
 
 
-class Issue(unittest.TestCase):
+class Issue(test_gate.GateFixture):
     setUp = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     run_hook = test_gate.Gate.run_hook
     def test_orphan_and_agent_markers_refuse(self):
         loader = importlib.machinery.SourceFileLoader('confirm_issue', str(HELPER))

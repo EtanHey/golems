@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 
@@ -57,6 +58,8 @@ def branch_name(row):
 
 def snapshot(raw, mode):
     rows = json.loads(raw)
+    if mode == 'plan-merged':
+        rows = [row for row in rows if row['state'] == 'MERGED']
     if mode == 'open-pages':
         return open_pages(rows)
     if mode == 'open' and isinstance(rows, list) and len(rows) >= 500:
@@ -89,14 +92,67 @@ def snapshot(raw, mode):
     return '\n'.join(out)
 
 
+def plan_heads(slug, census):
+    """Ask for all census heads together, paging only busy heads."""
+    owner, name = slug.split('/')
+    branches = sorted({line.removeprefix('branch refs/heads/') for line in census.splitlines()
+                       if line.startswith('branch refs/heads/')} | {'(detached)'})
+    rows = {branch: {} for branch in branches}
+    pending = dict.fromkeys(branches)
+    totals = {}
+    while pending:
+        fields = []
+        for i, (branch, cursor) in enumerate(pending.items()):
+            fields.append(f'b{i}:pullRequests(headRefName:{json.dumps(branch)},'
+                          f'first:100,after:{json.dumps(cursor)})'
+                          '{totalCount pageInfo{hasNextPage endCursor} nodes{number headRefName headRefOid state}}')
+        query = ('query($owner:String!,$name:String!){repository(owner:$owner,name:$name){'
+                 + ' '.join(fields) + '}}')
+        request = dict(query=query, variables=dict(owner=owner, name=name))
+        raw = subprocess.check_output(['gh', 'api', 'graphql', '--input', '-'],
+                                      input=json.dumps(request), text=True)
+        data = json.loads(raw)
+        if data.get('errors'):
+            raise ValueError('incomplete snapshot')
+        more = {}
+        for i, branch in enumerate(pending):
+            page = data['data']['repository'][f'b{i}']
+            total = page['totalCount']
+            if type(total) is not int or total < 0 or totals.setdefault(branch, total) != total:
+                raise ValueError('incomplete snapshot')
+            nodes = page['nodes']
+            if not isinstance(nodes, list):
+                raise ValueError('incomplete snapshot')
+            for row in nodes:
+                number = row['number']
+                if (type(number) is not int or number <= 0 or number in rows[branch]
+                        or branch_name(row) != branch or row['state'] not in ('OPEN', 'MERGED', 'CLOSED')):
+                    raise ValueError('incomplete snapshot')
+                rows[branch][number] = row
+            info = page['pageInfo']
+            count = len(rows[branch])
+            if count > total or info['hasNextPage'] is not (count < total):
+                raise ValueError('incomplete snapshot')
+            if count < total:
+                if not nodes or not info['endCursor']:
+                    raise ValueError('incomplete snapshot')
+                more[branch] = info['endCursor']
+        pending = more
+    for branch, records in rows.items():
+        print(branch, json.dumps(list(records.values())), sep='\t')
+
+
 if __name__ == '__main__':
     try:
+        if sys.argv[1] == 'plan-heads':
+            plan_heads(sys.argv[2], sys.stdin.read())
+            sys.exit(0)
         print(category(Path(sys.argv[2]).read_text()) if sys.argv[1] == 'category'
               else snapshot(sys.stdin.read(), sys.argv[1]))
     except CappedSnapshot:
         # Only the legacy repo-wide open list can request a paginated retry.
         sys.exit(2)
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         known = {"incomplete snapshot", "invalid branch", "invalid number", "PR not merged or closed", "invalid SHA", "invalid PR URL", "no merged or closed PR"}
         reason = str(error) if isinstance(error, ValueError) and str(error) in known else "invalid-response"
         print("pr-state-unproven: " + reason, file=sys.stderr)

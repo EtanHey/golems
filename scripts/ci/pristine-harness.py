@@ -8,13 +8,16 @@ process so its bypass ledger is deterministic on every host.
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+from statistics import median
 import subprocess
 import sys
 import unicodedata
@@ -26,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 CORPUS = ROOT / "scripts/tests/fixtures/pristine-harness/corpus.json"
 GOLDENS = ROOT / "scripts/tests/fixtures/pristine-harness/goldens.json"
 SEMANTIC_MUTANTS = ROOT / "scripts/tests/fixtures/pristine-harness/semantic-mutants.json"
+MUTANT_SECONDS = SEMANTIC_MUTANTS.with_name("mutant-seconds.json")
 DELTA_PATH = Path("scripts/tests/fixtures/pristine-harness/deltas.json")
 # The fixture is disposable, but its spelling must not depend on a checkout.
 # A shared lock serializes clones on one host; cleanup happens in main().
@@ -569,9 +573,9 @@ def materialize(value, scratch):
     return value
 
 
-def capture(case, tree, scratch):
+def capture(case, tree, scratch, slot=None):
     target = case["target"]
-    ledger = scratch / "ledger.jsonl"
+    ledger = scratch / ("ledger.jsonl" if slot is None else f"ledger-{slot}.jsonl")
     if ledger.exists():
         ledger.unlink()
     env = {name: os.environ[name] for name in ("PATH", "LANG", "LC_ALL", "LC_CTYPE")
@@ -689,7 +693,27 @@ def capture(case, tree, scratch):
 
 
 def execute(cases, tree, scratch):
-    return {case["id"]: capture(case, tree, scratch) for case in cases}
+    def exclusive(case):
+        # These recreate fixed paths (including the launcher's captured home).
+        return case["target"] == "launcher" or bool(case.get("request", {}).get("seam"))
+
+    def probe(item):
+        slot, case = item
+        ident = case["id"]
+        try:
+            result = capture(case, tree, scratch, slot)
+        except Exception as exc:
+            raise RuntimeError(f"probe {ident} failed: {exc}") from exc
+        if result["exit"] < 0:
+            raise RuntimeError(f"probe {ident} killed by signal {-result['exit']}")
+        return ident, result
+
+    results = {}
+    with ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        for alone, group in groupby(cases, exclusive):
+            # Drain each ordered group before reusing ledgers or changing fixtures.
+            results.update(map(probe, enumerate(group)) if alone else pool.map(probe, enumerate(group)))
+    return results
 
 
 def validate_baseline(cases, results):
@@ -748,16 +772,54 @@ def validate_baseline(cases, results):
                 raise RuntimeError("agy fixture did not merge both MCP sources")
 
 
+def shard_mutants(mutants, spec):
+    """Deal the full list longest first, breaking ties by input order and shard index."""
+    match = re.fullmatch(r"([1-9][0-9]*)/([1-9][0-9]*)", spec or "")
+    if not match:
+        raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {spec!r}")
+    index, count = int(match.group(1)), int(match.group(2))
+    if index > count:
+        raise ValueError(f"--shard must be K/N with 1 <= K <= N, got {spec!r}")
+    # Run 52063073937: seconds between CAUGHT lines, starting at step entry.
+    # A first interval includes the baseline for that target and tree.
+    timings = json.loads(MUTANT_SECONDS.read_text())
+    known = [timings[row["id"]] for row in mutants if row["id"] in timings]
+    fallback = median(known) if known else 1
+
+    def seconds(row):
+        return timings.get(row["id"], fallback)
+
+    loads = [0] * min(count, len(mutants))
+    selected = []
+    for row in sorted(mutants, key=seconds, reverse=True):
+        slot = min(range(len(loads)), key=loads.__getitem__)
+        loads[slot] += seconds(row)
+        if slot == index - 1:
+            selected.append(row)
+    if not selected:
+        raise ValueError(f"shard {spec} has no mutants ({len(mutants)} in the set)")
+    return selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("record", "record-delta", "check", "verify-goldens",
+    parser.add_argument("action", choices=("record", "record-delta", "check", "verify-goldens", "check-and-verify",
                                           "verify-python-goldens", "mutation-proof"))
     parser.add_argument("--candidate-root", type=Path, default=ROOT)
     for option in ("case", "reason", "authority"):
         parser.add_argument(f"--{option}")
+    parser.add_argument("--shard", help="mutation-proof only: run shard K of N, e.g. 2/4")
     args = parser.parse_args()
     if args.action == "record-delta" and any(not getattr(args, key) for key in ("case", "reason", "authority")):
         parser.error("record-delta requires --case, --reason and --authority")
+    if args.shard is not None and args.action != "mutation-proof":
+        parser.error("--shard applies to mutation-proof only")
+    if args.shard is not None:
+        # Refuse a wrong shard before waiting on the shared fixture lock below.
+        try:
+            shard_mutants(json.loads(SEMANTIC_MUTANTS.read_text()), args.shard)
+        except ValueError as error:
+            parser.error(str(error))
     cases = json.loads(CORPUS.read_text())
     ids = [case["id"] for case in cases]
     if len(ids) != len(set(ids)) or any(case["target"] not in
@@ -811,6 +873,12 @@ def run_locked(args, parser, cases, scratch):
         mutants = json.loads(SEMANTIC_MUTANTS.read_text())
         if not mutants or len({row["id"] for row in mutants}) != len(mutants):
             parser.error("the reviewer semantic set must contain distinct mutants")
+        total = len(mutants)
+        if args.shard is not None:
+            try:
+                mutants = shard_mutants(mutants, args.shard)
+            except ValueError as error:
+                parser.error(str(error))
         baseline = {}
         caught = {}
         candidate_mutation_tree = None
@@ -878,13 +946,18 @@ def run_locked(args, parser, cases, scratch):
                 candidate = execute(subset, mutation_tree, scratch)
             finally:
                 source.write_text(original)
+            for phase, results in (("baseline", baseline[baseline_key]), ("mutant", candidate)):
+                for ident, result in results.items():
+                    if result["exit"] < 0:
+                        parser.error(f"{phase} probe {ident} terminated by signal {-result['exit']}")
             changed = [ident for ident in baseline[baseline_key]
                        if baseline[baseline_key][ident] != candidate[ident]]
             if not changed:
                 parser.error(f"semantic mutant escaped: {row['id']} {row['description']}")
             caught[row["id"]] = changed
             print(f"CAUGHT {row['id']} {len(changed)} {changed[:3]}", flush=True)
-        print(f"SEMANTIC MUTATION PROOF PASS {len(caught)}/{len(mutants)}")
+        shard = f" shard {args.shard} of {total}" if args.shard is not None else ""
+        print(f"SEMANTIC MUTATION PROOF PASS {len(caught)}/{len(mutants)}{shard}")
         return 0
     expected = json.loads(GOLDENS.read_text())
     if expected["base"] != BASE or set(expected["results"]) != {case["id"] for case in cases}:
@@ -909,12 +982,13 @@ def run_locked(args, parser, cases, scratch):
                     if committed[ident] != host_goldens[ident]]
     if stale_python:
         parser.error(f"recorded Python goldens differ from immutable base: {stale_python[:8]}")
-    if args.action == "verify-goldens" and committed != host_goldens:
-        stale = [ident for ident in committed if committed[ident] != host_goldens[ident]]
-        parser.error(f"recorded launcher goldens differ from immutable base: {stale[:8]}")
-    if args.action == "verify-goldens":
+    if args.action in ("verify-goldens", "check-and-verify"):
+        if committed != host_goldens:
+            stale = [ident for ident in committed if committed[ident] != host_goldens[ident]]
+            parser.error(f"recorded launcher goldens differ from immutable base: {stale[:8]}")
         print(f"GOLDENS PASS {len(cases)}")
-        return 0
+        if args.action == "verify-goldens":
+            return 0
     actual = execute(cases, args.candidate_root.resolve(), scratch)
     try:
         deltas = load_deltas(args.candidate_root / DELTA_PATH, [case["id"] for case in cases])

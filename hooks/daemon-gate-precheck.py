@@ -170,10 +170,16 @@ def current_branch_changed_files(root: Path) -> list[str]:
     return []
 
 
-def pr_changed_files(root: Path, selector: str) -> tuple[list[str], str | None]:
-    diff = run(["gh", "pr", "diff", selector, "--name-only"], root)
-    view = run(["gh", "pr", "view", selector, "--json", "headRefOid", "--jq", ".headRefOid"], root)
-    if diff.returncode != 0 or view.returncode != 0:
+def pr_changed_files(root: Path, selector: str, target: str | None = None) -> tuple[list[str], str | None]:
+    repo_args = ["--repo", target] if target else []
+    try:
+        diff = run(["gh", "pr", "diff", selector, "--name-only", *repo_args], root)
+        view = run(["gh", "pr", "view", selector, "--json", "headRefOid", "--jq", ".headRefOid", *repo_args], root)
+    except OSError:
+        block("Cannot run gh to check the VoiceLayer PR. Verify the target before merging.")
+    if diff.returncode != 0 or view.returncode != 0 or not view.stdout.strip():
+        if target:
+            block(f"Cannot verify the diff and head of {target} PR {selector}. Retry before merging.")
         return current_branch_changed_files(root), current_head_sha(root)
     return [line for line in diff.stdout.splitlines() if line], view.stdout.strip()
 
@@ -210,23 +216,18 @@ def main() -> None:
 
     start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     root = repo_root(start)
-    if root is None:
-        allow()
-
-    # Gate applies ONLY to the VoiceLayer repo — never false-fire on other
-    # repos that happen to have a launchd/ dir or matching src/ filenames.
-    if not is_voicelayer_repo(root):
-        allow()
-
-    # An explicit --repo/-R targeting a NON-voicelayer repo is a cross-repo
-    # merge; the cwd-derived root is irrelevant to it.
     target_repo = explicit_repo(command)
-    if target_repo and "voicelayer" not in target_repo.lower():
+    selector = pr_selector(command)
+    if target_repo:
+        if target_repo.rsplit("/", 1)[-1].lower() != "voicelayer":
+            allow()
+        if not selector:
+            block(f"Specify the PR to verify for {target_repo} before merging.")
+    elif root is None or not is_voicelayer_repo(root):
         allow()
 
-    selector = pr_selector(command)
     if selector:
-        files, sha = pr_changed_files(root, selector)
+        files, sha = pr_changed_files(root or start, selector, target_repo)
     else:
         files, sha = current_branch_changed_files(root), current_head_sha(root)
 
@@ -234,7 +235,7 @@ def main() -> None:
     if not daemon_files:
         allow()
 
-    if sha and has_runtime_artifact(root, sha):
+    if root and sha and has_runtime_artifact(root, sha):
         allow()
 
     daemon_list = "\n".join(f"  - {path}" for path in daemon_files[:20])

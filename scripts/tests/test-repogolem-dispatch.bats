@@ -655,6 +655,10 @@ load 'test-repogolem-dispatch-parts/cases-10.bash'
     split_case_148
 }
 
+@test "Codex --scan requires all scan helpers even with an older dispatcher" {
+    check_scan_helpers
+}
+
 @test "Codex --scan runs workspace-write, no approvals, no bypass, computer use and connectors off, codex.security model" {
     split_case_150
 }

@@ -1,19 +1,32 @@
 {
   "schema": 1,
-  "updated": "2026-12-23",
+  "updated": "2026-12-27",
   "swap_rule": "A model change = bench it with the skill-creator harness, then edit ONE line here. No skill/agent file names a role-owned model directly (drift lint).",
   "roles": {
     "claude.judgment": {
       "model": "claude-opus-5-5",
       "alias": "opus",
-      "use_for": "decision-grade/multi-source work, deletion decisions, PR-gating reviews, UX/UI judgment",
-      "evidence": "skill-creator 2026-09-29 subagent-routing RESULTS.md; 2026-09-29/30 cleanup-routing",
+      "use_for": "decision-grade/multi-source work, deletion and test-edit decisions, review of Codex-built work, UX/UI taste review, council seat; building is claude.build",
+      "evidence": "skill-creator 2026-09-29 subagent-routing RESULTS.md; 2026-09-29/30 cleanup-routing; 22 Dec 2026 deletion-review bench at high effort, 9 runs each: this model 9/9, claude-opus-5-6 7/9 (p 0.47), both caught every hazard, claude-opus-5-6 cost 2.08x per run; owner ruling, 27 Dec 2026: this model changes only after one paired review test",
       "t3_delegate": {
         "provider": "claudeAgent",
         "options": {
           "fastMode": false
         },
         "check": "Pass fastMode:false only because this model's catalog options list fastMode."
+      }
+    },
+    "claude.build": {
+      "model": "claude-opus-5-6",
+      "use_for": "building, design and text: the Claude builder in /agent-routing § Implementation and review",
+      "never_for": "review of Codex-built work, deletion or test-edit decisions, council seats (all claude.judgment)",
+      "evidence": "owner ruling, 27 Dec 2026; 24 Dec 2026 bench, medium against high effort: narrow builds 8/8 against 7/8, about a third cheaper, about 60% of the time",
+      "t3_delegate": {
+        "provider": "claudeAgent",
+        "options": {
+          "effort": "medium"
+        },
+        "check": "Pass effort:medium, the ruled default. Omit fastMode: this model's catalog options lack it, and T3 refuses it. No alias on purpose: the short name opus can mean another Opus, so use the full id."
       }
     },
     "claude.weave.reader": {
@@ -121,7 +134,7 @@
     "gemini.judgment": {
       "model": "Gemini 4 Neon (High)",
       "launcher_tier": "neon-high",
-      "use_for": "only the six Antigravity uses (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help, the read-only design review for the public websites sprint, beside the routed code reviewer, a read-only, hold-only third voice on a PR that matters, which can only hold its merge until the lead answers, and a small throwaway proof of a speed-up against a baseline, in its own worktree on a branch never pushed or opened as a PR; claude.judgment or the Codex builder then builds the real thing",
+      "use_for": "only the six Antigravity uses (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026, /agent-routing § Antigravity (Neon/Gemini)): orc's shadow seats, narration script writing, tokenlayer dashboard UI design help, the read-only design review for the public websites sprint, beside the routed code reviewer, a read-only, hold-only third voice on a PR that matters, which can only hold its merge until the lead answers, and a small throwaway proof of a speed-up against a baseline, in its own worktree on a branch never pushed or opened as a PR; claude.build or the Codex builder then builds the real thing",
       "use_only": ["orchestrator-shadow-seats", "narration-scripts", "tokenlayer-dashboard-ui-design", "public-websites-design-review", "pr-hold-third-voice", "throwaway-speedup-proof"],
       "evidence": "history only, routes nothing: Neon-vs-Opus deletion-hazard and seeded-defect bench by skill-creator, 2026-11-24",
       "never_for": "code review or the required other-vendor review (the public websites design review and the hold-only third voice are read-only and extra, never counted as one), build (the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over), council (no /plan-council seat), lead, gather, recon, verifying, deciding: anything outside use_only (owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026); any brief without the hard rules from /agent-routing § Antigravity (Neon/Gemini) (an Antigravity thread has no guard hooks)",

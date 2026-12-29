@@ -5,7 +5,7 @@
 
 ## Who loads them
 
-- "Split: Claude for visual slices" (Etan, 2026-10-28, via orc/PHX). `claude.judgment` (`fastMode:false`) builds taste-heavy visual slices with BOTH `frontend-design:frontend-design` and `emil-design-eng` loaded; Codex does the plumbing. Keep visual slices small.
+- "Split: Claude for visual slices" (Etan, 2026-10-28, via orc/PHX). `claude.build` (at medium, no `fastMode`) builds taste-heavy visual slices with BOTH `frontend-design:frontend-design` and `emil-design-eng` loaded; Codex does the plumbing. Keep visual slices small.
 - A fresh red-team Claude (`claude.judgment`, never the implementer) with BOTH skills reviews every visual PR and cites [pr-loop's required proof](../../pr-loop/SKILL.md#visual-proof). Codex computer-use recorders may produce the artifacts and functional checks.
 - Claude uses the official auto-updating `frontend-design:frontend-design` plugin and the five vendored Emil skills. Codex uses all six vendored skills (its pinned one is named `frontend-design`) plus the upstream drift/updater path. The two names denote one route per provider, not a duplicate.
 - Grok Build and Gemini/agy receive none. More Emil skills await the owner's decision.

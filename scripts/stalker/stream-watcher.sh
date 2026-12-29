@@ -30,6 +30,7 @@ LURKER_SCRIPT="$SCRIPT_DIR/dist/twitch-chat-lurker.js"
 LURKER_PID=""
 YTDLP_PID=""
 WATCHDOG_PID=""
+POLL_PID=""
 VIDEO_HANG_TIMEOUT="${VIDEO_HANG_TIMEOUT:-120}"
 
 mkdir -p "$STREAM_DIR"
@@ -42,14 +43,30 @@ if ! stalker_ensure_lurker_bundle "$LURKER_SCRIPT" "$SCRIPT_DIR/twitch-chat-lurk
     exit 1
 fi
 
+stop_watchdog() {
+    if [ -n "$WATCHDOG_PID" ]; then
+        # The watchdog can be waiting on a long sleep when recording stops.
+        stalker_terminate_scorer_tree "$WATCHDOG_PID" || true
+        wait "$WATCHDOG_PID" 2>/dev/null || true
+        WATCHDOG_PID=""
+    fi
+}
+
 cleanup() {
+    trap '' TERM INT
     log "Cleaning up..."
-    [ -n "$WATCHDOG_PID" ] && kill "$WATCHDOG_PID" 2>/dev/null || true
+    if [ -n "$POLL_PID" ]; then
+        kill "$POLL_PID" 2>/dev/null || true
+        wait "$POLL_PID" 2>/dev/null || true
+    fi
+    stop_watchdog
     [ -n "$YTDLP_PID" ] && stalker_terminate_process_tree "$YTDLP_PID" 2 || true
     [ -n "$LURKER_PID" ] && kill "$LURKER_PID" 2>/dev/null || true
     log "Cleanup done."
 }
-trap cleanup EXIT SIGTERM SIGINT
+trap cleanup EXIT
+# A requested stop is a successful exit for launchd.
+trap 'exit 0' TERM INT
 
 # --- Adaptive polling: 5 min idle -> 2 min cooldown after stream ends -> 5 min ---
 POLL_IDLE=300       # 5 minutes between checks when no stream detected
@@ -129,7 +146,10 @@ poll_until_live() {
         else
             log "${CHANNEL} offline. Next check in ${poll_interval}s..."
         fi
-        sleep "$poll_interval"
+        sleep "$poll_interval" &
+        POLL_PID=$!
+        wait "$POLL_PID"
+        POLL_PID=""
     done
 }
 
@@ -162,9 +182,7 @@ record_current_stream() {
     WATCHDOG_PID=$!
     wait "$YTDLP_PID"
     YTDLP_EXIT=$?
-    kill "$WATCHDOG_PID" 2>/dev/null || true
-    wait "$WATCHDOG_PID" 2>/dev/null || true
-    WATCHDOG_PID=""
+    stop_watchdog
     YTDLP_PID=""
     set -e
 

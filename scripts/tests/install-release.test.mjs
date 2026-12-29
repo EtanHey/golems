@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +12,11 @@ setDefaultTimeout(60_000);
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'golems-install-test-'))), source = join(root, 'source'), minimal = join(root, 'bin');
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 let release, serial = 0;
+// The system's own tool first: the first match on the caller's PATH can be a wrapper that hands the
+// call on to the next one on PATH, which here would be this file's fake rm, so the two loop.
+// Tools found in no system folder still come from PATH.
+const systemTool = name => ['/usr/bin', '/bin', '/usr/sbin', '/sbin'].map(dir => join(dir, name)).find(path => existsSync(path))
+  ?? execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim();
 const git = (...args) => execFileSync('git', ['-C', source, ...args], { encoding: 'utf8' }).trim();
 beforeAll(() => {
   mkdirSync(source); mkdirSync(minimal);
@@ -26,7 +31,7 @@ beforeAll(() => {
   git('add', '.'); git('commit', '-m', 'current payload');
   release = buildRelease({ repo: source, out: join(root, 'assets') });
   for (const name of ['awk', 'basename', 'cat', 'chmod', 'cmp', 'cp', 'curl', 'cut', 'date', 'dirname', 'find', 'gzip', 'ln', 'mkdir', 'mktemp', 'mv', 'readlink', 'rm', 'rmdir', 'sed', 'sh', 'shasum', 'sort', 'tar', 'xargs']) {
-    symlinkSync(execFileSync('/usr/bin/which', [name], { encoding: 'utf8' }).trim(), join(minimal, name));
+    symlinkSync(systemTool(name), join(minimal, name));
   }
 }, 60_000);
 function home() { const dir = join(root, `home-${serial++}`); mkdirSync(dir); return dir; }
@@ -481,6 +486,229 @@ done
   expect(existsSync(join(prefix, 'release-prune-plan'))).toBe(false);
   expect(existsSync(join(prefix, 'current/scripts/release/install.sh'))).toBe(true);
 });
+// Small real releases keep the install sequences independent of the size of the full catalog.
+const generations = [];
+function generation(index) {
+  const repo = join(root, 'small-repo'), env = { HOME: root, PATH: process.env.PATH };
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=f@example.com', ...args], { env });
+  if (!generations.length) {
+    mkdirSync(join(repo, 'scripts/release'), { recursive: true });
+    copyFileSync(installer, join(repo, 'scripts/release/install.sh'));
+    mkdirSync(join(repo, 'skills/golem-powers/demo'), { recursive: true });
+    writeFileSync(join(repo, 'skills/catalog.json'), JSON.stringify({ schema: 1, roots: { claude: ['demo'], agents: ['demo'] } }));
+    git('init', '-q');
+  }
+  while (generations.length <= index) {
+    writeFileSync(join(repo, 'skills/golem-powers/demo/SKILL.md'), String(generations.length));
+    git('add', '.');
+    git('commit', '-qm', 'fixture release');
+    generations.push(buildRelease({ repo, out: join(root, `small-${generations.length}`) }));
+  }
+  return generations[index];
+}
+
+function installGeneration(dir, next, script = installer, env = { HOME: dir, PATH: minimal }) {
+  return spawnSync('/bin/sh', [script, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
+    { env, encoding: 'utf8' });
+}
+
+for (const interrupted of ['release.json', 'release-prune-plan']) {
+  test(`hook-free retry finishes interrupted ${interrupted} publication`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), first = generation(0), next = generation(1);
+    ok(installGeneration(dir, first));
+    const env = failingTool(dir, 'mv', `if [ "$3" = "$HOME/.golems/${interrupted}" ]; then exit 73; fi`);
+    expect(installGeneration(dir, next, installer, env).status).toBe(73);
+    expect(readlinkSync(join(prefix, 'current'))).toBe('releases/' + next.version);
+    ok(installGeneration(dir, next));
+    const receipt = readFileSync(join(prefix, 'release.json'), 'utf8');
+    expect(JSON.parse(receipt).version).toBe(next.version);
+    expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(next.version + '\n' + first.version + '\n');
+    const retry = installGeneration(dir, next);
+    ok(retry);
+    expect(retry.stdout).toContain('already current');
+    expect(readFileSync(join(prefix, 'release.json'), 'utf8')).toBe(receipt);
+  });
+}
+
+for (const fault of ['CLI path', 'activation']) {
+  test(`failed upgrade keeps retired links until activation passes (${fault})`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), first = generation(0), next = generation(1);
+    ok(installGeneration(dir, first));
+    const link = join(dir, '.agents/skills/old'), cli = join(prefix, 'bin/pr-watch');
+    symlinkSync(join(prefix, 'current/skills/golem-powers/demo'), link);
+    const env = failingTool(dir, 'mv', 'if [ "$3" = "$HOME/.golems/current" ]; then exit 73; fi');
+    if (fault === 'CLI path') { rmSync(cli); mkdirSync(cli); }
+    const failed = installGeneration(dir, next, installer, env);
+    if (fault === 'CLI path') expect(failed.stderr).toContain('invalid CLI path');
+    else expect(failed.status).toBe(73);
+    expect(readlinkSync(join(prefix, 'current'))).toBe('releases/' + first.version);
+    expect(readFileSync(join(link, 'SKILL.md'), 'utf8')).toBe('0');
+    if (fault === 'CLI path') renameSync(cli, join(dir, 'obstruction'));
+    ok(installGeneration(dir, next));
+    expect(readdirSync(dirname(link))).not.toContain('old');
+  });
+}
+
+function pinHistory(pending, receipt = true) {
+  const dir = home(), prefix = join(dir, '.golems'), releases = join(prefix, 'releases');
+  const history = join(prefix, 'release-history'), plan = join(prefix, 'release-prune-plan');
+  const pin = join(prefix, 'release-pins/client.pin');
+  const initial = [0, 1, 2, 3].map(generation);
+  for (const item of initial) {
+    const target = join(releases, item.version);
+    mkdirSync(target, { recursive: true });
+    execFileSync('tar', ['-xzf', item.tarball, '-C', target], { env: { HOME: dir, PATH: minimal } });
+  }
+  symlinkSync(`releases/${initial[0].version}`, join(prefix, 'current'));
+  // Only a matching receipt proves that the first release is fully installed.
+  const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+  if (receipt) writeFileSync(join(prefix, 'release.json'), JSON.stringify({ version: initial[0].version, tarball_sha256: digest(initial[0].tarball),
+    manifest_sha256: digest(join(releases, initial[0].version, 'MANIFEST.json')) }));
+  writeFileSync(history, initial.map(item => item.version + '\n').join(''));
+  if (pending) writeFileSync(plan, initial.map((item, i) => `${i < 3 ? 'keep' : 'prune'}\t${item.version}\n`).join(''));
+  mkdirSync(dirname(pin));
+  writeFileSync(pin, 'incomplete');
+  return { dir, prefix, releases, history, plan, pin, initial };
+}
+
+for (const pending of [false, true]) test(`rollback followed by reactivation cancels stale pruning (pending: ${pending})`, () => {
+  const { dir, releases, history, pin, initial } = pinHistory(pending);
+  const [first, , , rollback] = initial, next = generation(4);
+  for (const item of [next, rollback, next]) expect(installGeneration(dir, item).status).toBe(0);
+  rmSync(pin);
+  ok(installGeneration(dir, next));
+  for (const item of [rollback, next, first]) expect(existsSync(join(releases, item.version))).toBe(true);
+  expect(readFileSync(history, 'utf8').split('\n').slice(0, 3)).toEqual([next.version, rollback.version, first.version]);
+});
+
+// Exercise every nonempty sequence up to length three. Use an older
+// installer's own path on the final run so it needs independent protection.
+function pinSequences(prefix = []) {
+  if (prefix.length === 3) return;
+  for (const action of ['new', 'old', 'same']) {
+    const actions = [...prefix, action];
+    test(`pin recovery preserves recent and running releases after ${actions.join(' ')}`, () => {
+      const { dir, releases, history, plan, pin, initial } = pinHistory(false);
+      let recent = initial;
+      for (const [i, step] of actions.entries()) {
+        const item = step === 'new' ? generation(4 + i) : step === 'old' ? recent.at(-1) : recent[0];
+        const result = installGeneration(dir, item);
+        expect(result.status, result.stderr).toBe(0);
+        recent = [item, ...recent.filter(entry => entry !== item)];
+        expect(existsSync(plan)).toBe(false);
+        expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(recent.map(entry => entry.version));
+        expect(readdirSync(releases).sort()).toEqual(recent.map(entry => entry.version).sort());
+      }
+      rmSync(pin);
+      const next = generation(7), running = recent.at(-1);
+      ok(installGeneration(dir, next, join(releases, running.version, 'scripts/release/install.sh')));
+      const kept = [next, recent[0], recent[1], running].map(entry => entry.version);
+      expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+      expect(readdirSync(releases).sort()).toEqual(kept.sort());
+    });
+    pinSequences(actions);
+  }
+}
+pinSequences();
+
+test('interrupted plan cancellation saves all surviving releases before removing the plan', () => {
+  const { dir, releases, history, plan, pin, initial } = pinHistory(true);
+  // The journal alone knows the most recent and the oldest release. Another
+  // planned release was already removed before the original interruption.
+  const [current, previous, older, last] = initial, missing = '2026.01.01-aaaaaaa';
+  writeFileSync(history, `${previous.version}\n${older.version}\n${missing}\n`);
+  writeFileSync(plan, readFileSync(plan, 'utf8') + `prune\t${missing}\n`);
+  const env = failingTool(dir, 'rm', 'if [ "$1" = "$HOME/.golems/release-prune-plan" ]; then exit 77; fi');
+  expect(installGeneration(dir, current, installer, env).status).toBe(77);
+  expect(existsSync(plan)).toBe(true);
+  const kept = [current, previous, older, last].map(item => item.version);
+  expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+  rmSync(pin);
+  ok(installGeneration(dir, current));
+  expect(existsSync(plan)).toBe(false);
+  expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+  expect(readdirSync(releases).sort()).toEqual(kept.sort());
+});
+
+for (const pinned of [true, false]) test(`a release without a receipt finishes activation after pins are repaired (pinned: ${pinned})`, () => {
+  const { dir, prefix, releases, history, plan, pin, initial } = pinHistory(true, false);
+  const versions = initial.map(item => item.version);
+  const env = failingTool(dir, 'rm', 'if [ "$1" = "$HOME/.golems/release-prune-plan" ]; then exit 77; fi');
+  expect(installGeneration(dir, initial[0], installer, env).status).toBe(77);
+  expect(existsSync(join(prefix, 'release.json'))).toBe(false);
+  expect(readdirSync(releases).sort()).toEqual([...versions].sort());
+  if (pinned) writeFileSync(pin, `${versions[3]}\tclient\tStill used\n`);
+  else rmSync(pin);
+  ok(installGeneration(dir, initial[0]));
+  const kept = versions.slice(0, pinned ? 4 : 3);
+  expect(JSON.parse(readFileSync(join(prefix, 'release.json'), 'utf8')).version).toBe(versions[0]);
+  expect(existsSync(plan)).toBe(false);
+  expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+  expect(readdirSync(releases).sort()).toEqual([...kept].sort());
+});
+
+const brokenPins = [
+  ['unreadable folder', 'release-pins directory is unreadable'],
+  ['linked folder', 'release-pins must be a directory'],
+  ['file as folder', 'release-pins must be a directory'],
+  ['unreadable pin', 'invalid release pin client.pin'],
+  ['linked pin', 'invalid release pin client.pin'],
+  ['malformed pin', 'invalid release pin client.pin'],
+];
+for (const phase of ['new plan', 'retry']) for (const [fault, warning] of brokenPins) {
+  test(`incomplete pins defer cleanup on ${phase} with ${fault}`, () => {
+    const dir = home(), prefix = join(dir, '.golems'), releases = join(prefix, 'releases');
+    const pins = join(prefix, 'release-pins'), pin = join(pins, 'client.pin');
+    const plan = join(prefix, 'release-prune-plan'), history = join(prefix, 'release-history');
+    const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc', 'ddddddd'].map(sha => `2026.01.01-${sha}`);
+    const valid = `${old[3]}\tclient\tRequired\n`;
+    for (const version of old) mkdirSync(join(releases, version), { recursive: true });
+    writeFileSync(history, old.join('\n') + '\n');
+    const pending = old.map((v, i) => `${i < 2 ? 'keep' : 'prune'}\t${v}\n`).join('');
+    if (phase === 'retry') writeFileSync(plan, pending);
+    if (fault === 'linked folder') {
+      const other = join(dir, 'pins');
+      mkdirSync(other);
+      symlinkSync(other, pins);
+    } else if (fault === 'file as folder') writeFileSync(pins, valid);
+    else mkdirSync(pins);
+    if (fault === 'linked pin') {
+      writeFileSync(join(dir, 'original'), valid);
+      symlinkSync(join(dir, 'original'), pin);
+    } else if (fault !== 'file as folder') writeFileSync(pin, fault === 'malformed pin' ? old[3] : valid);
+    const run = () => spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+      { env: { HOME: dir, PATH: minimal }, encoding: 'utf8' });
+    if (fault === 'unreadable folder') chmodSync(pins, 0);
+    if (fault === 'unreadable pin') chmodSync(pin, 0);
+    let result;
+    try { result = run(); }
+    finally {
+      if (fault === 'unreadable folder') chmodSync(pins, 0o700);
+      if (fault === 'unreadable pin') chmodSync(pin, 0o600);
+    }
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain(`warning: ${warning}`);
+    expect(readlinkSync(join(prefix, 'current'))).toBe(`releases/${release.version}`);
+    expect(readdirSync(releases).sort()).toEqual([release.version, ...old].sort());
+    expect(result.stderr.split('old releases kept because release pins could not be read')).toHaveLength(2);
+    expect(existsSync(plan)).toBe(false);
+    expect(readFileSync(history, 'utf8')).toBe([release.version, ...old].join('\n') + '\n');
+    if (fault === 'linked folder' || fault === 'file as folder') {
+      rmSync(pins);
+      mkdirSync(pins);
+    }
+    if (fault === 'linked pin') rmSync(pin);
+    writeFileSync(pin, valid);
+    ok(run());
+    expect(readdirSync(releases).sort()).toEqual([release.version, ...old].sort());
+    const next = generation(4);
+    ok(installGeneration(dir, next));
+    const retained = [next.version, release.version, old[0], old[3]];
+    expect(readFileSync(history, 'utf8')).toBe(retained.join('\n') + '\n');
+    expect(readdirSync(releases).sort()).toEqual(retained.sort());
+    expect(existsSync(plan)).toBe(false);
+  });
+}
 test('a stale client pin warns without changing normal retention', () => {
   const dir = home(), prefix = join(dir, '.golems');
   const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc'].map(sha => `2026.01.01-${sha}`);
@@ -508,6 +736,90 @@ test('prune replay honors a client pin registered after the plan was written', (
   expect(existsSync(join(prefix, 'releases', old))).toBe(true);
   expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${release.version}\n${old}\n`);
 });
+function failingTool(dir, name, body) {
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, name), `#!/bin/sh
+${body}
+exec "${join(minimal, name)}" "$@"
+`, { mode: 0o755 });
+  return { HOME: dir, PATH: `${bin}:${minimal}` };
+}
+
+test('a failed pin lookup leaves every planned release and the journal intact', () => {
+  const dir = home(), prefix = join(dir, '.golems');
+  const first = '2026.01.01-aaaaaaa', pinned = '2026.01.01-bbbbbbb';
+  for (const version of [first, pinned]) mkdirSync(join(prefix, 'releases', version), { recursive: true });
+  const plan = join(prefix, 'release-prune-plan'), rows = `prune\t${first}\nprune\t${pinned}\n`;
+  writeFileSync(plan, rows);
+  writeFileSync(join(prefix, 'release-history'), `${first}\n${pinned}\n`);
+  mkdirSync(join(prefix, 'release-pins'));
+  writeFileSync(join(prefix, 'release-pins/client.pin'), `${pinned}\tclient\tLate pin\n`);
+  const env = failingTool(dir, 'awk', `case "$*" in *"version=${pinned}"*"/release-pins") exit 74 ;; esac`);
+  const result = spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+    { env, encoding: 'utf8' });
+  expect(readdirSync(join(prefix, 'releases')).sort()).toEqual([first, pinned]);
+  expect(readFileSync(plan, 'utf8')).toBe(rows);
+  expect(readFileSync(join(prefix, 'release-history'), 'utf8')).toBe(`${first}\n${pinned}\n`);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`cannot check release pins for ${pinned}`);
+});
+
+test('a failed pin lookup while planning reports the release and publishes no plan', () => {
+  const dir = home(), prefix = join(dir, '.golems');
+  const env = failingTool(dir, 'awk', 'case "$*" in *"/release-pins") exit 74 ;; esac');
+  const result = spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+    { env, encoding: 'utf8' });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(`cannot check release pins for ${release.version}`);
+  expect(existsSync(join(prefix, 'release-prune-plan'))).toBe(false);
+});
+
+for (const tool of ['find', 'readlink']) test(`a failed ${tool} check prevents pruning`, () => {
+  const dir = home(), prefix = join(dir, '.golems'), old = '2026.01.01-aaaaaaa';
+  const target = join(prefix, 'releases', old), plan = join(prefix, 'release-prune-plan');
+  mkdirSync(target, { recursive: true });
+  symlinkSync('releases/previous', join(prefix, 'current'));
+  writeFileSync(plan, `prune\t${old}\n`);
+  const env = failingTool(dir, tool, 'exit 74');
+  const result = spawnSync('/bin/sh', [installer, '--from-file', release.tarball, '--sums', join(root, 'assets/SHA256SUMS')],
+    { env, encoding: 'utf8' });
+  expect(existsSync(target)).toBe(true);
+  expect(existsSync(plan)).toBe(true);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain(tool === 'find' ? 'cannot check release for symlinks' : 'cannot read current release link');
+});
+
+for (const client of ['.agents', '.codex']) test(`a failed catalog lookup keeps the ${client} skill link`, () => {
+  const dir = home(), prefix = join(dir, '.golems'), work = join(dir, 'work');
+  mkdirSync(work);
+  writeFileSync(join(work, 'catalog'), 'agents\tactive\n');
+  const link = join(dir, client, 'skills/active');
+  const target = client === '.agents' ? join(prefix, 'releases/previous/active') : join(dir, '.agents/skills/active');
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(target, link);
+  const env = failingTool(dir, 'awk', `case "$*" in *"name=active"*"/client-catalog") exit 74 ;; esac`);
+  const result = spawnSync('/bin/sh', [installer, prefix, work, 'false'],
+    { env: { ...env, GOLEMS_INSTALL_PHASE: 'reconcile-skills' }, encoding: 'utf8' });
+  expect(readlinkSync(link)).toBe(target);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('cannot check skill catalog');
+});
+
+test('a failed link lookup keeps a retired skill even with partial output', () => {
+  const dir = home(), prefix = join(dir, '.golems'), work = join(dir, 'work');
+  mkdirSync(work);
+  writeFileSync(join(work, 'catalog'), '');
+  const link = join(dir, '.codex/skills/old'), target = join(dir, '.agents/skills/old');
+  mkdirSync(dirname(link), { recursive: true });
+  symlinkSync(target, link);
+  const env = failingTool(dir, 'readlink', `echo "${target}"; exit 74`);
+  const result = spawnSync('/bin/sh', [installer, prefix, work, 'false'],
+    { env: { ...env, GOLEMS_INSTALL_PHASE: 'reconcile-skills' }, encoding: 'utf8' });
+  ok(result);
+  expect(readlinkSync(link)).toBe(target);
+});
+
 test('pruning retains the installed generation and the generation running this installer', () => {
   const dir = home(), prefix = join(dir, '.golems');
   const old = ['aaaaaaa', 'bbbbbbb', 'ccccccc', 'ddddddd', 'eeeeeee'].map(sha => `2026.01.01-${sha}`);
@@ -837,9 +1149,177 @@ test('client hooks survive four release installs: verified pins, drift zero and 
     }
   }
 });
+function outageFixture() {
+  const dir = home(), runtimeEnv = runtime(dir);
+  const { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER } = runtimeEnv;
+  const env = { HOME, CODEX_HOME, PATH, RATCHET_SKILL_CONFIG, TMP_BLOCK_LEDGER,
+    NODE_OPTIONS: '--import=' + pathToFileURL(join(PATH, 'fixture-hostname.mjs')).href };
+  ok(update(dir, env, release));
+  ok(hooks(dir, env, '--apply'));
+  const preload = join(dir, 'outage.mjs');
+  writeFileSync(preload, `
+    import child from 'node:child_process';
+    import os from 'node:os';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = child.spawnSync;
+    if (process.env.CHECK_EXIT && process.argv[1]?.endsWith('/firecrawl-services.mjs')) process.exit(37);
+    if (process.env.UNFINISHED && process.argv[1]?.endsWith('/install-hooks.mjs')) {
+      process.on('exit', code => { if (code === 78) process.exitCode = 79; });
+    }
+    if (process.argv[1]?.endsWith('/install-hooks.mjs') || process.argv[1]?.endsWith('/firecrawl-services.mjs')) {
+      const wait = Atomics.wait;
+      let offset = 0;
+      const now = Date.now;
+      Date.now = () => now() + offset;
+      Atomics.wait = (...args) => {
+        if (args[3] !== 2000) return wait(...args);
+        offset += 2000;
+        return 'timed-out';
+      };
+    }
+    if (process.env.STALE_MARKER && process.argv[1]?.endsWith('/install-hooks.mjs')) {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(process.env.STALE_MARKER, '');
+    }
+    os.userInfo = () => ({ homedir: process.env.HOME });
+    child.spawnSync = (file, args, ...rest) => {
+      if (file === 'scutil') return { status: 0, stdout: process.env.OTHER_HOST ? 'fixture' : 'Locals-MacBook-Pro' };
+      if (file === '/usr/bin/curl') return { status: args.at(-1).endsWith('/ready') ? 1 : 0 };
+      if (file.toLowerCase().includes('tailscale') || file.endsWith('launchctl') ||
+          file === 'cargo' || file === 'npm') return { status: 1 };
+      return spawn(file, args, ...rest);
+    };
+    syncBuiltinESMExports();
+  `);
+  env.NODE_OPTIONS += ' --import=' + pathToFileURL(preload).href;
+  return { dir, env };
+}
+// The historical installer is a Git object absent from depth-one CI.
+const shallow = execFileSync('git', ['rev-parse', '--is-shallow-repository'],
+  { cwd: repo, env: { PATH: process.env.PATH, HOME: root }, encoding: 'utf8' }).trim() === 'true';
+test.skipIf(shallow)('legacy outage releases its lock even when a skill move fails', () => {
+  const { dir, env } = outageFixture();
+  const legacy = join(dir, 'legacy.sh');
+  writeFileSync(legacy, execFileSync('git', ['show', 'fce109c5ee116e67b7198db660362e94b53bf89a:scripts/release/install.sh'],
+    { cwd: repo, env: { PATH: process.env.PATH, HOME: dir } }));
+  const next = upgrade(), fault = join(dir, 'fault');
+  mkdirSync(fault);
+  rmSync(join(dir, '.claude/skills/pr-loop'));
+  writeFileSync(join(fault, 'mv'), `#!/bin/sh
+case "$2" in */skill-link) echo "skill move failed" >&2; exit 43 ;; esac
+exec "$REAL_MV" "$@"
+`, { mode: 0o755 });
+  const result = spawnSync('/bin/sh', [legacy, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
+    { encoding: 'utf8', env: { ...env, PATH: fault + ':' + env.PATH, REAL_MV: join(minimal, 'mv') } });
+  expect(result.stderr).toContain('skill move failed');
+  expect(result.status).not.toBe(0);
+  expect(existsSync(join(dir, '.golems/.install-lock'))).toBe(false);
+  expect(update(dir, { ...env, OTHER_HOST: '1' }, next).status).toBe(0);
+}, 120_000);
+test('link phase consumes only its outage markers before a failed reconciliation', () => {
+  const dir = home(), lock = join(dir, '.install-lock'), work = join(dir, 'work');
+  mkdirSync(lock);
+  mkdirSync(work);
+  writeFileSync(join(lock, 'other'), 'keep');
+  writeFileSync(join(lock, 'firecrawl-unconfirmed'), '');
+  writeFileSync(join(lock, 'firecrawl-down'), 'keep');
+  const reconcile = () => spawnSync('/bin/sh', [installer, dir, work, 'false'], {
+    env: { HOME: dir, PATH: minimal, GOLEMS_INSTALL_PHASE: 'reconcile-skills' }, encoding: 'utf8',
+  });
+  expect(reconcile().status).not.toBe(0); // No catalog in the work directory.
+  expect(existsSync(join(lock, 'firecrawl-unconfirmed'))).toBe(false);
+  for (const name of ['other', 'firecrawl-down']) expect(readFileSync(join(lock, name), 'utf8')).toBe('keep');
+  writeFileSync(join(dir, 'empty'), '');
+  symlinkSync(join(dir, 'empty'), join(lock, 'firecrawl-unconfirmed'));
+  expect(reconcile().status).not.toBe(0);
+  expect(readlinkSync(join(lock, 'firecrawl-unconfirmed'))).toBe(join(dir, 'empty'));
+});
+for (const stale of [false, true]) test.skipIf(shallow)(`Firecrawl outage on the first update keeps hooks and resumes publication (stale marker: ${stale})`, () => {
+  const { dir, env } = outageFixture();
+  const legacy = join(dir, 'legacy.sh');
+  writeFileSync(legacy, execFileSync('git', ['show', 'fce109c5ee116e67b7198db660362e94b53bf89a:scripts/release/install.sh'],
+    { cwd: repo, env: { PATH: process.env.PATH, HOME: dir } }));
+  const next = upgrade();
+  const lock = join(dir, '.golems/.install-lock');
+  const result = spawnSync('/bin/sh', [legacy, '--from-file', next.tarball, '--sums', join(dirname(next.tarball), 'SHA256SUMS')],
+    { encoding: 'utf8', env: stale ? { ...env, STALE_MARKER: join(lock, 'firecrawl-down') } : env });
+  expect(result.stderr.trim().split('\n').at(-1)).toContain('installed, but Firecrawl is down');
+  expect(result.status).toBe(78);
+  expect(existsSync(lock)).toBe(false);
+  expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+  expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+  const history = join(dir, '.golems/release-history');
+  expect(readFileSync(history, 'utf8')).not.toContain(next.version);
+  const retry = update(dir, { ...env, NODE_OPTIONS: env.NODE_OPTIONS.split(' ')[0] }, next);
+  expect(retry.status).toBe(0);
+  expect(readFileSync(history, 'utf8').split('\n')[0]).toBe(next.version);
+  expect(retry.stdout).toContain('skills-sync receipt:');
+}, 120_000);
+test('current client retry requires Node for readiness', () => {
+  const { dir, env } = outageFixture();
+  expect(readFileSync(join(dir, '.golems/release-history'), 'utf8').split('\n')[0]).toBe(release.version);
+  const agents = join(dir, 'Library/LaunchAgents');
+  mkdirSync(agents, { recursive: true });
+  const link = join(dir, '.claude/skills/pr-loop');
+  for (const job of ['serve', 'mcp', 'watch']) {
+    const plist = join(agents, `com.golems.firecrawl-${job}.plist`);
+    writeFileSync(plist, '');
+    rmSync(link);
+    const result = update(dir, { ...env, PATH: minimal }, release);
+    expect(readlinkSync(link)).toBe(join(dir, '.golems/current/skills/golem-powers/pr-loop'));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/readiness.*node/i);
+    expect(result.stdout).not.toContain('already current');
+    rmSync(plist);
+  }
+});
+test('current client retry without a Firecrawl job needs no Node', () => {
+  const { dir, env } = outageFixture();
+  const agents = join(dir, 'Library/LaunchAgents');
+  mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, 'com.golems.firecrawl-other.plist'), '');
+  const result = update(dir, { ...env, PATH: minimal }, release);
+  ok(result);
+  expect(result.stdout).toContain('already current');
+  expect(result.stdout).not.toContain('Firecrawl');
+});
+test('Firecrawl retry distinguishes a failed check and skips unmanaged hosts', () => {
+  const { dir, env } = outageFixture();
+  const failed = update(dir, { ...env, CHECK_EXIT: '1' }, release);
+  expect(failed.status).toBe(37);
+  expect(failed.stderr).toContain('readiness check failed (exit 37)');
+  expect(failed.stderr).not.toContain('Firecrawl is down');
+  ok(update(dir, { ...env, OTHER_HOST: '1' }, release));
+});
+test('Firecrawl unfinished departure leaves committed hooks and a distinct error', () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  const result = update(dir, { ...env, UNFINISHED: '1' }, next);
+  expect(result.status).toBe(79);
+  expect(result.stderr.trim().split('\n').at(-1)).toContain('no replacement confirmed');
+  expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+});
+test('Firecrawl outage fails updates and retries after committing client hooks', () => {
+  const { dir, env } = outageFixture();
+  const next = upgrade();
+  for (let i = 0; i < 2; i++) {
+    const result = update(dir, env, next);
+    expect(result.stderr.trim().split('\n').at(-1)).toContain('installed, but Firecrawl is down');
+    expect(result.status).toBe(78);
+    expect(result.stdout).not.toContain('skills-sync receipt: LIVE');
+    expect(readlinkSync(join(dir, '.golems/current'))).toBe('releases/' + next.version);
+    expect(readlinkSync(join(dir, '.claude/hooks/tmp-block'))).toContain('/releases/' + next.version + '/');
+    expect(readFileSync(join(dir, '.golems/release-history'), 'utf8').split('\n')[0]).toBe(next.version);
+  }
+}, 120_000);
+
 test('failed client reinstallation restores previous current, receipts and partially rewritten hooks', () => {
   const dir = home(), env = runtime(dir); ok(update(dir, env, release)); ok(hooks(dir, env, '--apply'));
   writeFileSync(join(dir, '.codex/config.toml'), 'model = "synthetic-pre-scrub"\n');
+  // Commands name the current link, so a release change alone leaves hooks.json as is;
+  // a compact layout makes this install rewrite it before the late failure.
+  const hooksJson = join(dir, '.codex/hooks.json');
+  writeFileSync(hooksJson, JSON.stringify(JSON.parse(readFileSync(hooksJson, 'utf8'))));
   const at = join(source, 'scripts/hooks/codex-hooks-install.mjs'), original = readFileSync(at, 'utf8');
   const next = upgrade(() => writeFileSync(at, original.replace('renameSync(stage, plan.at);', "renameSync(stage, plan.at); throw new Error('fixture: late Codex failure');")));
   const before = hookState(dir), result = update(dir, env, next);

@@ -9,13 +9,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 27 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
+test('checked-in manifest: 28 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
   assert.ok(!manifest.jobs.some(job => job.label === 'com.golems.tts-daemon'), 'VoiceBar owns the speech daemon');
-  assert.equal(manifest.jobs.length, 27);
-  // The original M4 jobs are adopted. The hourly job still awaits installation on both Macs.
+  assert.equal(manifest.jobs.length, 28);
+  // The original M4 jobs are adopted. The two cleaning jobs still await installation on both Macs.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
   // Owner jobs await reinstall; VoiceLayer recordings backup needs a protected loader.
@@ -31,17 +31,20 @@ test('checked-in manifest: 27 active jobs, installer-owned jobs await owner rein
   for (const job of external) assert.deepEqual(job.adopted, [], `${job.label} still awaits owner reinstall`);
   assert.equal(manifest.jobs.find(j => j.label === 'com.voicelayer.f5-to-f18-hidutil').owner_installer, 'voicelayer scripts/install-voicebar-f5-hidutil.sh');
   assert.deepEqual(manifest.jobs.filter(j => j.owner_installer?.startsWith('golems ') && !j.deferred).map(j => j.label),
-    ['com.golems.design-skill-updates', 'com.golems.google-drive-oauth-guard', 'com.golems.marketplace-gc', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
+    ['com.golems.design-skill-updates', 'com.golems.disk-keeper', 'com.golems.google-drive-oauth-guard', 'com.golems.marketplace-gc', 'com.golems.stalker-live-guard', 'com.golems.stream-watcher', 'com.golems.worktree-gc'], 'golems installers emit these apps');
   // Relocation (Dec 2026): out of the Apps view and Spotlight, a real icon each, names that differ early.
   assert.equal(manifest.appsDir, '~/Library/Application Support/Golems/Jobs.noindex');
   assert.deepEqual(manifest.formerAppsDirs, ['~/Applications/Golems Jobs']);
   assert.ok(manifest.jobs.every(j => j.icon !== 'default'));
   assert.ok(manifest.jobs.every(j => /^\S.* \([A-Za-z]+\)$/.test(j.name)), 'names read "<Purpose> (<Owner>)"');
   const rest = manifest.jobs.filter(j => j.privacy !== 'needs-loader' && !j.deferred && !j.installer_emits_app);
-  const hourly = rest.find(j => j.label === 'com.golems.marketplace-gc');
-  assert.deepEqual(hourly.hosts, ['m4', 'm1']);
-  assert.deepEqual(hourly.adopted, [], 'hourly job still awaits installation');
-  for (const job of rest.filter(j => j !== hourly)) assert.deepEqual(job.adopted, ['m4'], job.label);
+  const waiting = rest.filter(j => ['com.golems.disk-keeper', 'com.golems.marketplace-gc'].includes(j.label));
+  assert.equal(waiting.length, 2);
+  for (const job of waiting) {
+    assert.deepEqual(job.hosts, ['m4', 'm1'], job.label);
+    assert.deepEqual(job.adopted, [], `${job.label} still awaits installation`);
+  }
+  for (const job of rest.filter(j => !waiting.includes(j)))assert.deepEqual(job.adopted, ['m4'], job.label);
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
   for (const job of loader) assert.ok(job.note, `${job.label} says why`);
 });
@@ -138,6 +141,9 @@ case "$1" in
     if [ -e '${listFail}' ]; then rm '${listFail}'; exit 1; fi
     printf 'PID\\tStatus\\tLabel\\n'; while read -r l; do [ -z "$l" ] || printf -- '-\\t0\\t%s\\n' "$l"; done < '${state}' ;;
   bootout) l="\${2##*/}"; grep -vxF "$l" '${state}' > '${state}.n' || true; mv '${state}.n' '${state}'
+    if [ -n "$FAKE_SWAP_APP" ]; then
+      mv "$FAKE_SWAP_APP" '${home}/aside' && mv '${home}/arrival' "$FAKE_SWAP_APP" || exit 1
+    fi
     if [ -n "$FAKE_LOCK_AGENTS" ]; then chmod 555 '${agents}'; fi
     if [ -n "$FAKE_LIST_FAIL_AFTER_BOOTOUT" ]; then : > '${listFail}'; fi
     if [ -n "$FAKE_REWRITE_ON_BOOTOUT" ]; then cp "$FAKE_REWRITE_ON_BOOTOUT" '${agents}/${LABEL}.plist'; fi ;;
@@ -173,7 +179,7 @@ fi
   writeFileSync(plist, JSON.stringify(original));
   spawnSync('/usr/bin/plutil', ['-convert', 'xml1', plist]);
   const originalBytes = readFileSync(plist);
-  const env = { ...process.env, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LAUNCHCTL: launchctl, JOB_APPS_LSREGISTER: lsregister };
+  const env = { PATH: process.env.PATH, HOME: home, JOB_APPS_MANIFEST: manifest, JOB_APPS_LAUNCHCTL: launchctl, JOB_APPS_LSREGISTER: lsregister };
   const run = (args, extra = {}) => spawnSync(process.execPath, [cli, LABEL, '--host', 'test', ...args], { encoding: 'utf8', env: { ...env, ...extra } });
   const app = path.join(home, 'Library/Application Support/Golems/Jobs.noindex/Example Adopt.app');
   const backups = path.join(home, 'Library/Application Support/Golems Jobs/backups');
@@ -337,7 +343,12 @@ function refusesReprogram(t, program, reason) {
     assert.match(r.stderr, reason);
     const after = snapshot(t.home); delete after.calls;
     // The lock lives in the backups folder, so a first real run may create that (empty) folder.
-    if (!lockDir) for (const key of Object.keys(after).filter(k => !(k in before) && after[k].startsWith('dir'))) delete after[key];
+    if (!lockDir && !extra.includes('--dry-run')) {
+      for (let dir = t.backups; dir !== t.home; dir = path.dirname(dir)) {
+        const key = path.relative(t.home, dir);
+        if (!(key in before) && after[key]?.startsWith('dir ')) delete after[key];
+      }
+    }
     assert.deepEqual(after, before, `${program}: nothing changed`);
     assert.equal(existsSync(t.calls) ? t.log().filter(l => /^(bootout|bootstrap|lsregister) /.test(l)).length : 0, changes);
   }
@@ -403,6 +414,15 @@ test('reprogram refuses an installer-owned job, a held lock, a missing value and
   assert.equal(t.recorded(), t.program);
 });
 
+test('reprogram rejects a bare interpreter and its alias in both modes', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = adoptedJob();
+  const bash = path.join(t.home, 'bin/bash');
+  const alias = path.join(t.home, 'bin/tool');
+  writeFileSync(bash, '#!/bin/sh\n', { mode: 0o755 });
+  symlinkSync(bash, alias);
+  for (const program of [bash, alias]) refusesReprogram(t, program, /bare interpreter/);
+});
+
 test('reprogram: a failed build changes nothing and leaves no staging folder', { skip: nativeReason, timeout: 60000 }, () => {
   const t = adoptedJob();
   // The manifest says this job is no interpreter, so the builder refuses a program named like one.
@@ -454,6 +474,32 @@ test('reprogram: a newer plist written mid-run is kept, the old app comes back a
     assert.deepEqual(readFileSync(t.plist), readFileSync(t.newer));
     assert.equal(t.recorded(), t.program, 'old app in place');
     assert.ok(t.signed());
+  }
+});
+
+test('job app checks again just before removing', { skip: nativeReason, timeout: 90000 }, () => {
+  for (const rollback of [false, true]) {
+    const t = adoptedJob();
+    if (rollback) assert.equal(t.reprogram(t.other).status, 0);
+    const arrival = path.join(t.home, 'arrival');
+    mkdirSync(arrival);
+    writeFileSync(path.join(arrival, 'marker'), 'new');
+    const before = t.log().length;
+    const env = { FAKE_SWAP_APP: t.app };
+    const r = rollback ? t.run(['--rollback'], env) : t.reprogram(t.other, [], env);
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /changed during the exchange/);
+    assert.equal(readFileSync(path.join(t.app, 'marker'), 'utf8'), 'new');
+    assert.deepEqual(readFileSync(t.plist), t.adopted);
+    assert.equal(t.isLoaded(), false);
+    assert.deepEqual(t.log().slice(before).map(line => line.split(' ')[0]), ['bootout']);
+    const suffix = rollback ? '.replaced.app.zip' : '.reprogram.app.zip';
+    const archive = path.join(t.backups, readdirSync(t.backups).find(file => file.endsWith(suffix)));
+    const restored = path.join(t.home, 'restored');
+    const unpack = spawnSync('/usr/bin/ditto', ['-x', '-k', archive, restored], { env: { HOME: t.home, PATH: process.env.PATH } });
+    assert.equal(unpack.status, 0, unpack.stderr.toString());
+    const info = t.read(path.join(restored, path.basename(t.app), 'Contents/Info.plist'));
+    assert.equal(info.JobLauncherProgram, rollback ? t.other : t.program);
   }
 });
 
@@ -868,6 +914,19 @@ test('relocate: new app at appsDir with the manifest name, plist re-pointed and 
   assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', o.oldApp]).status, 0, 'old app back in place, signature intact');
   assert.deepEqual(readdirSync(retiredDir(t)), []);
   assert.ok(t.isLoaded());
+});
+
+test('relocate preserves a replacement program installed during registration', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = setup();
+  const old = oldLayout(t);
+  writeFileSync(t.newer, JSON.stringify({ ...t.original, ProgramArguments: [t.other] }));
+  const replacement = readFileSync(t.newer);
+  const result = t.run(['--relocate', '--adhoc-for-test'], { FAKE_REWRITE_ON_REGISTER: t.newer });
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /conflict:/);
+  assert.deepEqual(readFileSync(t.plist), replacement);
+  assert.ok(existsSync(old.oldLauncher));
+  assert.ok(!t.log().some(line => line.startsWith('bootout ')));
 });
 
 test('relocate: a failed reload restores the old plist, keeps the old app where it was and exits nonzero', { skip: nativeReason, timeout: 60000 }, () => {

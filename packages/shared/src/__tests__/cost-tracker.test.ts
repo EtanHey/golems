@@ -66,11 +66,15 @@ const sampleEntries: CostEntry[] = [
 ];
 
 describe("cost-tracker", () => {
+  const originalZone = process.env.TZ;
   beforeEach(() => {
+    process.env.TZ = "UTC";
     mkdirSync(TEST_DIR, { recursive: true });
   });
 
   afterEach(() => {
+    if (originalZone === undefined) delete process.env.TZ;
+    else process.env.TZ = originalZone;
     rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
@@ -137,12 +141,19 @@ describe("cost-tracker", () => {
     const filtered = filterByPeriod(sampleEntries, "week", now);
     // All 5 entries are in the same week (Feb 1 is Sunday, Feb 7 is Saturday)
     expect(filtered).toHaveLength(5);
+    const sunday = { ...sampleEntries[0], timestamp: "2026-02-08T00:00:00.000Z" };
+    const nextWeek = filterByPeriod(
+      [...sampleEntries, sunday], "week", new Date("2026-02-09T12:00:00Z"),
+    );
+    expect(nextWeek).toEqual([sunday]);
   });
 
   test("filterByPeriod — month", () => {
     const now = new Date("2026-02-07T15:00:00.000Z");
-    const filtered = filterByPeriod(sampleEntries, "month", now);
+    const january = { ...sampleEntries[0], timestamp: "2026-01-31T23:59:59.000Z" };
+    const filtered = filterByPeriod([january, ...sampleEntries], "month", now);
     expect(filtered).toHaveLength(5); // All in February
+    expect(filtered).toEqual(sampleEntries);
   });
 
   test("filterByPeriod — all returns everything", () => {

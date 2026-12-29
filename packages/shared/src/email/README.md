@@ -105,9 +105,9 @@ tail -100 /tmp/golemszikaron-email-golem.log
 | Score | Category | Action | Examples |
 |-------|----------|--------|----------|
 | 10 | `interview`, `urgent` | Route in memory | Interview invite, payment failed |
-| 7-9 | `job` | Route in memory | Application status, recruiter message |
+| 7-9 | `job`, `tech-update` | Route in memory | Application status, recruiter message, GitHub security notice (9) |
 | 5-6 | `subscription` | Classify in memory | Netflix receipt, renewal notice |
-| 3-4 | `other` | Log only | Job digests, rejections |
+| 3-4 | `other`, `tech-update` | Log only | Job digests, rejections, routine GitHub notifications (4) |
 | 1-2 | `newsletter`, `promo` | Ignore | Marketing, spam |
 
 ---

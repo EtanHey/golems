@@ -200,23 +200,46 @@ describe("jev", () => {
   it("never admits concurrent worst-case reservations above the hard cap", async () => {
     process.env.JEV_DAILY_USD_CAP = String(2 * 64_000 * (0.042 / 1_000_000));
     let calls = 0;
+    let fallbacks = 0;
+    const ready = Promise.withResolvers<void>();
+    function signalDecision() {
+      if (calls + fallbacks === 8) ready.resolve();
+    }
     let release!: () => void;
     const held = new Promise<void>((resolve) => {
       release = resolve;
     });
     const transport: JevTransport = async (...args) => {
       calls += 1;
+      signalDecision();
       await held;
       return fakeTransport(0.77)(...args);
     };
-    const pending = Promise.all(Array.from({ length: 8 }, () => jevShadow("state", questions, (state) => state, { site: "gate", stateDir, transport })));
-    await Bun.sleep(20);
-    expect(calls).toBe(2);
-    release();
+    const pending = Promise.all(Array.from({ length: 8 }, async () => {
+      const result = await jevShadow("state", questions, (state) => state, {
+        site: "gate", stateDir, transport, timeoutMs: 15_000,
+      });
+      if (result[0].source === "fallback") {
+        fallbacks++;
+        signalDecision();
+      }
+      return result;
+    }));
+    // Releasing either transport refunds its reservation. Wait for every decision first.
+    const deadline = setTimeout(() => ready.reject(new Error("Missing cap decisions")), 12_000);
+    try {
+      await ready.promise;
+      expect(calls).toBe(2);
+      expect(fallbacks).toBe(6);
+    } finally {
+      clearTimeout(deadline);
+      release();
+      await pending;
+    }
     const results = await pending;
     expect(results.filter((result) => result[0].source === "jev")).toHaveLength(2);
     expect(results.filter((result) => result[0].source === "fallback")).toHaveLength(6);
-  });
+  }, 18_000);
 
   it("labels a lock-contention fallback instead of making it look like a vendor answer", async () => {
     const lock = join(stateDir, ".cost.lock");

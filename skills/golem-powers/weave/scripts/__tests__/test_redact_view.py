@@ -471,6 +471,20 @@ sys.exit(cli.main())
             self.assertEqual([row[3]["native_line"] for row in json.loads(expected)["rows"]], [3, 5])
             self.assertEqual(path.read_bytes(), expected)
 
+    def test_mixed_mirror_shapes(self):
+        plain = agent_mirror("canary-a")
+        annotated = agent_mirror("canary-a", text_elements=["canary-tag"])
+        messages = [agent_message("canary-a"), agent_message("canary-ab")]
+        owner = identifier()
+        views = []
+        for i, copies in enumerate([[annotated, plain], [plain, annotated]]):
+            self.fixture("widened", owner, extra=copies + messages)
+            self.assertEqual(self.invoke(forbidden="canary-")["accepted_prefix_mirrors"], 1)
+            views.append((self.out / LABEL / "view.json").read_bytes())
+            (self.out / LABEL).rename(self.run_dir / f"saved{i}")
+        self.assertEqual(*views)
+        self.mirror_hold(owner, *messages, annotated, annotated)
+
     def test_agent_prefix_assignment(self):
         # Reserve the exact match, then match the more specific prefix first.
         rows = [agent_mirror("canary-"), agent_mirror("canary-a"), agent_mirror("canary-abc"),

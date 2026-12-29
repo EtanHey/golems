@@ -28,6 +28,8 @@ export const NOT_EXECUTED_EDGES = new Map([
     "writes a fixture clone's own .githooks/pre-push and checks it ran; never this repo's"],
   ["scripts/tests/boundary-prepush.test.mjs -> scripts/tests/check-publish-boundary.test.sh",
     "names a file it writes inside its fixture repo (an allowed path for the guard), never runs it"],
+  ["scripts/ratchet/table.mjs -> scripts/ratchet/local-run.sh",
+    "olderThanLine() reads the text of a checkout's local-run.sh to see whether it takes a line slot; never runs it"],
 ]);
 const STRING = /(["'`])((?:(?!\1)[^\n\\])+)\1/g;
 const WORD = /[^\s"'`;|&()<>=]+/g;
@@ -76,14 +78,7 @@ function resolveRef(ref, fromDir, root) {
   return found;
 }
 
-function references(file, root) {
-  let text;
-  try {
-    if (statSync(file).size > MAX_BYTES) return [];
-    text = readFileSync(file, "utf8");
-  } catch {
-    return [];
-  }
+function references(file, root, text) {
   const refs = new Set();
   for (const match of text.matchAll(STRING)) refs.add(match[2]);
   if (!JS.has(extname(file))) for (const match of text.matchAll(WORD)) refs.add(match[0]);
@@ -127,22 +122,22 @@ export function pythonReach(command, { root = REPO_ROOT, cwd = root } = {}) {
   };
   while (queue.length) {
     const file = queue.shift();
+    let text = "";
+    try {
+      if (statSync(file).size <= MAX_BYTES) text = readFileSync(file, "utf8");
+    } catch {}
     if (inspection.has(file)) {
       // Reviewed as host inspection: not flagged, and followed only into other reviewed files.
       hostInspection.push(relative(root, file));
-      for (const next of references(file, root)) {
+      for (const next of references(file, root, text)) {
         if (!inspection.has(next) || parent.has(next)) continue;
         parent.set(next, file);
         queue.push(next);
       }
       continue;
     }
-    let text = "";
-    try {
-      text = statSync(file).size > MAX_BYTES ? "" : readFileSync(file, "utf8");
-    } catch {}
     if (extname(file) === ".py" || RUNS_PYTHON.test(text)) python.push({ file: relative(root, file), via: chain(file) });
-    for (const next of references(file, root)) {
+    for (const next of references(file, root, text)) {
       const edge = `${relative(root, file)} -> ${relative(root, next)}`;
       if (NOT_EXECUTED_EDGES.has(edge)) {
         skippedEdges.push(edge);

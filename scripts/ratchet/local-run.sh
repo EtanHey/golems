@@ -25,6 +25,13 @@ set -euo pipefail
 
 die() { echo "local-run: $*" >&2; exit 2; }
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The whole table runs in one slot of the heavy line: the push's own, or one taken here.
+if [ -f "$HERE/../hooks/in-line.sh" ]; then
+  source "$HERE/../hooks/in-line.sh"
+  take_line mac-table "$HERE/local-run.sh" "$@"
+fi
+
 BATCH_TIP="" PR="" PUSH_HEAD="" INSTALL="" PRIVATE_MANIFEST="" PR_BODY_FILE="" POST=1 KEEP=0
 declare -a PRIVATE_FILES=() WITH=()
 while [ $# -gt 0 ]; do
@@ -44,7 +51,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$PR" ] || die "--pr <number> is required (the lease probe is scoped to a real open PR)"
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAIN="$(cd "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
 REPO_SLUG="EtanHey/golems"
 REAL_HOME="$HOME"
@@ -177,12 +183,23 @@ PY
 
 export GOLEMS_HEAVY_LOCK="$REAL_HOME/.local/state/golems/heavy-suite.lock"
 export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"
+# The scratch HOME below hides the receipt of our slot. A heavy-run from before the line does not name its place.
+export GOLEMS_HEAVY_HOME="${GOLEMS_HEAVY_HOME:-$REAL_HOME}"
+# A replayed commit from before the line has a private gate that refuses any held slot: it queues by its own old rules.
+held="${GOLEMS_HEAVY_SUITE_HELD:-}"
+grep -qs verified_nested_admission "$CLONE/scripts/hooks/private-regression-gate.py" || held=""
 set +e
-(cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" "$NODE" scripts/hooks/install-hooks.mjs \
+(cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" GOLEMS_HEAVY_SUITE_HELD="$held" "$NODE" scripts/hooks/install-hooks.mjs \
   --host mbp --repo "$CLONE" --update "$INSTALLED" --apply) > "$RUN/install.log" 2>&1
 echo "$?" > "$RUN/install.rc"
 set -e
 echo "local-run: install exit $(cat "$RUN/install.rc") (log: $RUN/install.log)"
+# The second form is what a gate from before the line says; its installer then exits 1.
+if expired="$(grep -E '^private regression gate: (WAIT EXPIRED|REFUSED: .*((load gate|slot wait|FIFO registration) timed out|max wait reached))' "$RUN/install.log")" \
+  || [ "$(cat "$RUN/install.rc")" = 75 ]; then
+  echo "local-run: WAIT EXPIRED: NOT MEASURED, no row ran and no table was made. The private suites waited for the suite lock of this machine; run this again later. ${expired:-See $RUN/install.log}" >&2
+  exit 75
+fi
 cp -R "$CLONE/docs.local/hooks-private-gate-runs" "$RUN/" 2>/dev/null || true
 
 # The checkout the lease payloads name: on the PR branch, push URL github.com, HEAD = PR head.
@@ -199,9 +216,21 @@ RECEIPT="$(cat "$HERE/rows.json" "$RUN/results.json" "$RUN/install.log" | shasum
 args=(--rows "$HERE/rows.json" --results "$RUN/results.json" --head "$INSTALL" --runner mac --producer "$HERE_HEAD" --receipt "$RECEIPT"
       --marker golems-ratchet-mac --title "Ratchet table (Mac candidate rows: real binaries, scratch HOME)"
       --out "$RUN/table.md")
-# Rule 5 against the PR's base row file, which table.mjs reads itself at --base-ref.
+# The row file comes from HERE_HEAD, even when replaying an older install.
 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null || true
-args+=(--base-ref "$BASE")
+START="$(git -C "$HERE" merge-base "$BASE" "$HERE_HEAD")" || die "cannot find the common ancestor of $BASE and $HERE_HEAD"
+args+=(--base-ref "$START")
+if [ "$START" != "$BASE" ]; then
+  (cd "$HERE" && "$NODE" --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { baseRowsAt } from "./table.mjs";
+    const [start, base] = process.argv.slice(1);
+    const current = JSON.parse(readFileSync("rows.json", "utf8")).rows;
+    const known = new Set([...current, ...(baseRowsAt("rows.json", start)?.rows ?? [])].map(row => row.id));
+    const missing = (baseRowsAt("rows.json", base)?.rows ?? []).map(row => row.id).filter(id => !known.has(id));
+    if (missing.length) console.log("local-run: behind master, missing new rows: " + missing.join(", "));
+  ' "$START" "$BASE")
+fi
 [ -n "$PR_BODY_FILE" ] && args+=(--pr-body-file "$PR_BODY_FILE")
 if [ "$POST" = 1 ] && [ -n "$PUSH_HEAD" ]; then
   current="$(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state -q '"\(.headRefOid) \(.headRefName) \(.state)"')"
@@ -220,7 +249,21 @@ status=0
 [ -z "$BATCH_TIP" ] || echo "<!-- ratchet-table-end: golems-ratchet-mac -->"
 if [ "$POST" = 1 ] && [ -z "$PUSH_HEAD" ]; then
   # A comment does not re-trigger pull_request; re-run this head's ratchet check so it reads it.
-  run_id="$(gh run list --repo "$REPO_SLUG" --workflow ratchet.yml --commit "$HEAD" --json databaseId -q '.[0].databaseId' || true)"
-  if [ -n "$run_id" ]; then gh run rerun "$run_id" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"; fi
+  # Several PRs can share a head. Only a run associated with this PR alone can read its table.
+  if run_id="$(gh api "repos/$REPO_SLUG/actions/workflows/ratchet.yml/runs?event=pull_request&head_sha=$HEAD&per_page=100" |
+      jq -r --arg head "$HEAD" --arg pr "$PR" '
+        first(.workflow_runs[] | select(.event == "pull_request" and .head_sha == $head)
+          | select([.pull_requests[]?.number] == [($pr | tonumber)]) | .id | numbers)')" &&
+      [[ "$run_id" =~ ^[0-9]+$ ]]; then
+    job_id="$(gh run view "$run_id" --repo "$REPO_SLUG" --json jobs | jq -er '
+      def job($name): [.jobs[] | select(.name == $name)] | select(length == 1) | .[0];
+      select(job("ratchet-head").conclusion == "success" and job("ratchet-base").conclusion == "success")
+      | job("ratchet").databaseId | numbers' || true)"
+    rerun=("$run_id")
+    if [[ "$job_id" =~ ^[0-9]+$ ]]; then rerun=(--job "$job_id"); fi
+    gh run rerun "${rerun[@]}" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"
+  else
+    echo "local-run: cannot identify a ratchet run for PR #$PR alone at $HEAD, skipping automatic rerun" >&2
+  fi
 fi
 exit "$status"

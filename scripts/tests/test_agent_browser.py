@@ -50,6 +50,14 @@ def terminate(pid, sig):
     for marker in ('running', 'starting'):
         (home / marker).unlink(missing_ok=True)
 sys.argv = sys.argv[1:]
+if (Path.home() / 'fail-inventory').exists():
+    listdir = os.listdir
+    def inventory(path='.'):
+        if isinstance(path, int) and os.path.samestat(os.fstat(path), (Path.home() / 'X/com.google.Chrome.beta.code_sign_clone').stat()):
+            (Path.home() / 'inventory-failed').touch()
+            raise OSError(5, 'Input/output error')
+        return listdir(path)
+    os.listdir = inventory
 with mock.patch('os.kill', side_effect=terminate):
     runpy.run_path(sys.argv[0], run_name='__main__')
 """
@@ -150,12 +158,14 @@ with mock.patch('os.kill', side_effect=terminate):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertGreaterEqual(self.leases()['short'], int(started) + 2)
 
+    @unittest.skipUnless(sys.version_info >= (3, 11), 'older interpreters skip cleanup')
     def test_inventory_error_does_not_stop_launch(self):
-        namespace = runpy.run_path(str(SCRIPT), run_name='agent_browser_under_test')
         self.make_clone('code_sign_clone.Inv001')
-        namespace['clone_dir'] = lambda: self.clones
-        with mock.patch('os.listdir', side_effect=OSError(5, 'Input/output error')):
-            namespace['clear_stale_clones']()  # must not raise
+        (self.home / 'fail-inventory').touch()
+        result = self.run_cli('start', python=sys.executable)
+        self.assertTrue((self.home / 'inventory-failed').exists(), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.home / 'argv').exists())
 
     @unittest.skipUnless(Path('/usr/bin/python3').exists(), 'needs macOS system python3')
     def test_old_python_skips_cleanup_and_still_launches(self):

@@ -20,7 +20,7 @@ description: "Invoke before any git/gh and before starting another agent: dispat
 
 ## Service tier and placement
 
-- Pass Claude `fastMode:false` only when that model's `orchestrator_capabilities` options list `fastMode`; T3 refuses a child given an option its model lacks. Always pass Codex `serviceTier:"default"`. Each role's `t3_delegate.options` in `standards/model-roles.json` holds what to pass.
+- Pass Claude `fastMode:false` only when that model's `orchestrator_capabilities` options list `fastMode` (`claude.judgment` today; never `claude.build` or the `claude.subagent.*` roles): T3 refuses a child given an option its model lacks. Always pass Codex `serviceTier:"default"`. Each role's `t3_delegate.options` in `standards/model-roles.json` holds what to pass.
 - Elevated service requires Etan's explicit request for that task. Harness examples do not authorize elevated service.
 - Lead threads use the repo root checkout (`t3_thread_launch` with `workspaceStrategy:{type:"root"}`); only worker threads bind worktrees.
 - Lead launch prompts say: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`); delegates' briefs never name it.
@@ -36,27 +36,28 @@ This section is the single source of truth for fleet routing. Fleet canon, globa
 |---|---|---|---|
 | Gathers, recons, audits | Codex Terra at low or medium | — | read-only; § Gathering |
 | Pure file lookups | a Haiku child (`claude.subagent.mechanical`), 2026-11-27 | — | read-only |
-| UX/UI | `claude.judgment` | Codex (`codex.implement`) | a fresh red-team Claude for taste; § Review sizing |
+| UX/UI | `claude.build` at medium | Codex (`codex.implement`) | a fresh red-team Claude for taste; § Review sizing |
 | Security | `codex.security` at effort `high` | `claude.judgment` | a `codex-security` deep scan per security PR: [which scan, how to start it](references/security-scans.md) |
-| Holistic/product work (skill and doc text, product behaviour, multi-file features, anything where judgment and coherence matter) | `claude.judgment` (Opus; Sonnet/Haiku only as sub-agents for trivial wording edits), 2026-10-29 | Codex Astra (`codex.implement`) | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
-| Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
-| Ratchets and TLC/TLA+ specs (ratchet rows, budgets, runners and attestation; formal models and their invariants) | `claude.judgment` (Opus) designs and builds, 2026-10-29. Tiny exception: Codex may build a mechanical edit to an existing Opus-designed threshold or row (no new runner, attestation, model or invariant design) | Codex Astra (`codex.implement`) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance | this row wins over "CI script" above; any other Codex-built ratchet or model gets an Opus design-conformance review and rework before merge; a lead self-edit also stays inside the Lead Topology cap |
+| Holistic/product work (skill and doc text, product behaviour, multi-file features, anything where judgment and coherence matter) | `claude.build` at medium (Opus; Sonnet/Haiku only as sub-agents for trivial wording edits), 2026-10-29 | Codex Astra (`codex.implement`) | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
+| Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, performance work, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
+| Ratchets and TLC/TLA+ specs (ratchet rows, budgets, runners and attestation; formal models and their invariants) | `claude.build` at medium (Opus) designs and builds, 2026-10-29. Tiny exception: Codex may build a mechanical edit to an existing Opus-designed threshold or row (no new runner, attestation, model or invariant design) | Codex Astra (`codex.implement`) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance | this row wins over "CI script" above; any other Codex-built ratchet or model gets a `claude.judgment` design-conformance review and rework before merge; a lead self-edit also stays inside the Lead Topology cap |
 
 The reviewer is always the other vendor. A Codex review of an XS or S diff runs on Terra at medium; larger diffs keep the table's reviewer (§ Codex seats D).
 
 | Pass with every dispatch | Options |
 |---|---|
-| `claude.judgment` | its `t3_delegate.options` (`fastMode:false`) |
+| `claude.build` | `effort:"medium"`, no `fastMode` |
+| `claude.judgment` | the phase's effort, `fastMode:false` |
 | `claude.subagent.cheap`, `claude.subagent.mechanical`, `claude.weave.reader` | no `fastMode`: their models do not list it |
 | Codex, ordinary build, recon or review | `target.providerInstanceId: "codex-worker"`, explicit effort, `serviceTier:"default"` |
 | Codex, security, full-panel review, UI recorder or browser QA | the same, on instance `codex` |
 
-- **Default implementers (2026-10-29, models 2026-12-14):** holistic/product work → Claude Opus implements. Sonnet/Haiku never implement. Narrow technical work → Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14). Codex workers keep fresh context and a bounded lifetime (§ Codex seats A).
+- **Default implementers (2026-10-29, models 2026-12-14):** holistic/product work → `claude.build` implements, at medium by default (owner ruling, 27 Dec 2026). Sonnet/Haiku never implement. Narrow technical work → Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14). Codex workers keep fresh context and a bounded lifetime (§ Codex seats A).
 - **Reviewers (2026-10-29) are always the other vendor**, with one way through: a named allowance for one PR, when the other vendor refused to review that PR's own diff and the owner or orc allowed it for that PR: [Same-vendor allowance](../pr-loop/references/pr-creation.md#same-vendor-allowance).
 - No Neon, Gemini or other Antigravity model is the code reviewer, at any size (§ Antigravity (Neon/Gemini)): a Claude-built PR waits for an eligible reviewer.
-- **Leads are Claude only** (2026-10-28). Codex threads are workers.
+- **Repo leads are Claude only** (2026-10-28). A Codex seat may lead a bounded mission orc names (§ Codex seats, 28 Dec 2026), never a repo; every other Codex thread is a worker.
 - **Never fast/priority**, at any time; this does not revert at a window reset.
-- **Security is on an interim route:** the owner has no hardware keys for Daybreak Blue yet, so `codex.security` resolves to the interim model. Security effort is `high` on the interim route. When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair (`claude.judgment` implements, Daybreak Blue reviews) and record the evidence in the PR bodies.
+- **Security is on an interim route:** the owner has no hardware keys for Daybreak Blue yet, so `codex.security` resolves to the interim model. Security effort is `high` on the interim route. When Daybreak Blue returns, evaluate its first security PRs: if they show more review rounds or more defects than the prior route, flip the pair (`claude.build` implements, Daybreak Blue reviews) and record the evidence in the PR bodies.
 
 ### Review sizing
 
@@ -73,24 +74,38 @@ Review is sized to risk; the PR's `size:*` label sets the tier.
 
 - The implementer goes first. The reviewer is spawned or briefed only after the implementer reports done: its DONE marker or report line, or for a cloud implementer, PR head stable ≥10 min with checks finished.
 - The PR may be open as a **draft** at any point, so the work is visible; a reviewer still never reads a half-finished diff. They iterate until both are happy, then the implementer marks it ready (`gh pr ready <N>`) and runs the rest of `/pr-loop`. Merge follows the lane's merge authority.
-- The LEAD routes the reviewer; a worker never starts its own. No reviewer means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
+- The LEAD routes the reviewer; a worker never starts its own. The repo's Claude lead starts the reviewer. A Codex seat that leads a mission hands the finished report to that lead. No reviewer means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
 - `/pr-loop` bot and PR reviewers are separate and start at the ready flip. Pane mechanics live in `/collab-monitor`.
 
 ### Gathering
 
 - Use Codex Terra at low or medium for gathers, recons and audits, and a Haiku child for pure file lookups (ruling 2026-11-27 21:09).
 - Gatherers are read-only: no implementation, review or decisions. A deletion or test-edit decision follows decision rule 2.
-- **The one exception: the weekly weave's readers** use the role `claude.weave.reader` (owner ruling, 23 Dec 2026).
+- **Exception 1: the weekly weave's readers** use the role `claude.weave.reader`, not Codex Terra (owner ruling, 23 Dec 2026).
+- **Under a Codex-led seat** (exception 2, § Codex seats), Terra or Luna children read (owner ruling, 28 Dec 2026).
 - The `gemini.gather.text` and `gemini.gather.visual` roles are not gather routes, despite their names: their `use_only` limits them to the first three Antigravity uses.
 
 ### Codex seats (2026-11-13)
 
 Every Codex dispatch follows this section. Why: turn count times context size burns the pool, not effort alone (`orchestrator/docs.local/reports/2026-11-13/CODEX-USAGE-AUDIT.md`).
 
-- **A. Short seats.** One task, one fresh child, done. A new task gets a fresh child with a short brief file, never a resumed thread. A child that passes about 2 hours or 40 turns writes a five-line handoff and stops; a fresh child continues from it. No Codex lead seats. Same-PR fixes may reuse a child only while it is under both caps; past either, the fix goes to a fresh child.
-- **B. Never wait inside a turn:** not for a test suite, hook run, build, install or CI. Start the long command in the background, write where the result will land, and end the turn. A script or a Claude mechanical child watches; a fresh child reads the result.
-- **C. Gathers go to Terra; scripts do not go to Codex.** Reading and searching tasks follow § Gathering (2026-11-27). A task that is only running scripts or tests goes to a cheap or mechanical child (§ Cheap sub-agents). A Codex builder or reviewer still reads, and runs the checks, that its own task needs.
-- **D. Effort.** Astra at medium is the default builder, bounded work included. Astra at high needs one line of why in the brief. xhigh needs orc's word in the inbox first. Test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs (XS or S). Security implementation keeps its `high`; its why line names the security route. D wins over `/large-plan` § Choosing effort per phase for every Codex brief.
+**Codex-led seats and recon (owner ruling, 28 Dec 2026, relayed by orc).** Codex is used hard: Astra builds, Codex reads, and a Codex seat may orchestrate.
+
+- **What a Codex seat may lead:** one engine's performance work, or another bounded mission orc names. Only orc names a mission; no lead opens a Codex seat without one. It runs on Astra at high, reads with Terra or Luna children and builds with Astra children in worktrees, at most four builders at once.
+- **Who owns the seat (owner, 29 Dec 2026):** the repo's Claude lead, not orc. The lead starts it and each successor as its own delegate child, answers its mail, wakes it when its builders finish and takes its reports; orc gets only blockers the lead cannot decide.
+- **What stays with that lead:** the review by the other vendor, the merge, installs and releases. A Codex seat never starts a reviewer, never merges and never changes a guard.
+- **How long:** about 100 turns or 6 hours, then a five-line handoff and a fresh seat. Every other Codex child keeps the short limit: about 2 hours or 40 turns.
+- **How many per Claude lead:** four Codex builders at once, up to eight Codex children while the others only read.
+- **Who builds:** narrow and performance work goes to Astra. Design, product text, skill text and UI stay with Claude, and so does the review of what Codex built.
+- **Unchanged:** never fast; xhigh only on orc's word; nobody waits inside a turn; the heavy line on each Mac; the daily Codex count.
+- **Look back:** Sun 3 Jan 2027. orc then decides whether the 100-turn limit is right.
+
+The rules for every Codex child:
+
+- **A. Short children.** One task, one fresh child, done; only a Codex-led seat runs longer. A new task gets a fresh child with a short brief file, never a resumed thread. A child past the short limit above, a same-PR fix round included, writes a five-line handoff and stops; a fresh child continues from it.
+- **B. Never wait inside a turn:** not for a test suite, hook run, build, install or CI. Start the long command in the background, write where the result will land, and end the turn. A script or a Sonnet or Haiku sub-agent watches; a fresh child reads the result. (orc, 2026-11-13)
+- **C.** Gathers, recons and audits follow § Gathering (2026-11-27). Running tests and tabulating the failures goes to Terra at low effort (D). Any other job that only runs scripts, above all one that changes state, does not go to Codex (§ Cheap sub-agents). A Codex builder or reviewer still reads, and runs the checks, that its own task needs.
+- **D. Effort.** Astra at medium is the default builder, bounded work included. Astra at high needs one line of why in the brief, except a Codex-led seat, which runs at high. xhigh needs orc's word in the inbox first. Test, QA and script roles are never above low on any Codex model. Reviews: Terra at medium for small diffs (XS or S). Security implementation keeps its `high`; its why line names the security route. D wins over `/large-plan` § Choosing effort per phase for every Codex brief.
 - **E.** Review of Claude's work stays on Codex; it is what the subscription is for.
 - **F.** Keep one line a day in the plan's STATUS.md, for example `Codex 2026-11-13: 6 turns (review 4, build 2)`.
 
@@ -105,6 +120,8 @@ Every Codex dispatch follows this section. Why: turn count times context size bu
   - The older Astras (gpt-6-astra, gpt-6.2-astra) still need Etan's own explicit ask; a lead's or worker's suggestion does not count.
   - Dispatch respects configured candidate gates until the separate RT-2 model-role evaluation changes them. Daybreak Blue is not on this list and needs Etan's ruling before the swap.
 - Effort is per `/large-plan` phase; declare effort + why and pass it explicitly at dispatch. Codex caps: § Codex seats D.
+- **The Claude builder and the Claude reviewer are two roles (owner ruling, 27 Dec 2026).** `claude.build` builds, designs and writes text: pass `effort:"medium"` and no `fastMode`. `claude.judgment` reviews Codex-built work, decides deletions and test edits, and holds the council seat and the red-team taste review, none of which go to `claude.build`: pass the phase's effort and `fastMode:false`. Its model changes only after one paired review test. Lead seats keep their pin.
+  - Pin the full model id (`--field model`) wherever a tool takes one, such as `delegate_task`. A short name is not a pin: an in-process sub-agent started with the `claude.judgment` alias runs on its parent's own version when the parent is itself in that model family ([Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents)), and the Agent tool's `model` takes only short names. So dispatch a builder, or a review or decision that must run on `claude.judgment`, as a `delegate_task` child. `claude.build` has no alias, so `--field alias` fails for it.
 - Claude concurrency (lead/worker caps): fleet canon #5 owns the numbers. Until Mon 4 Jan 2027 02:00 Jerusalem time a dated override lifts its Claude Opus worker caps (§ Lead Topology #5).
 - A temporary lane override records its issuing authority, affected rule and source, exact scope, start, and expiry or landing PR. Verify the authority and link the replacement before applying it. Recency alone never waives repository data, secret or access boundaries.
 
@@ -122,7 +139,7 @@ Every Codex dispatch follows this section. Why: turn count times context size bu
 |---|---|---|---|---|
 | 1 | The orchestrator shadow seats | any but Argon | orc only | |
 | 2 | Narration script writing | any but Argon | audio-dashboard and narrationlayer lanes | |
-| 3 | Design help on the tokenlayer dashboard's UI | any but Argon | the tokenlayer lead | at most two Gemini children; `claude.judgment` builds, Codex reviews |
+| 3 | Design help on the tokenlayer dashboard's UI | any but Argon | the tokenlayer lead | at most two Gemini children; `claude.build` builds, Codex reviews |
 | 4 | Design review for the public websites sprint | Neon only | that sprint's lead | writes nothing; never counts as the required other-vendor review or the red-team Claude |
 | 5 | A hold-only third voice on a PR that matters (performance work, public copy) | Neon only | any lead | writes nothing; its concern blocks the merge until the lead answers it; never counts as a review |
 | 6 | A throwaway proof of a speed-up | Neon; the normal builders may build one too | the lead who owns the measured problem, one at a time | baseline measured first; own worktree, never pushed, never a PR, never merged; no installs, invented data only, no secrets; the real build starts fresh under the table above |
@@ -164,7 +181,7 @@ role-owned model name; generated launcher commands keep the resolver substitutio
 status and gate before dispatch.
 
 - `codex.subagent.mechanical` is a candidate, open for two uses only: Codex-internal mechanical children and the named `packet` (2026-10-04), and watchers, "anything that must sit and watch (a PR, CI, a file)" (Etan 2026-10-18, via orc collab), resolved with `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher`. Workers stay on `codex.implement`.
-- Effort is not in the roles file: every dispatch passes it (Codex `-E` / `effort:`), and the launcher refuses a worker spawn without it (`-E <level>` or `GOLEM_EFFORT`). For Claude, `default` means omit the flag: a sub-agent inherits the session's effort unless its frontmatter sets `effort:`. Gemini uses `launcher_tier`.
+- Effort is not in the roles file, except `claude.build`'s ruled default (`effort: medium` in its `t3_delegate.options`): every dispatch passes it (Codex `-E` / `effort:`), and the launcher refuses a worker spawn without it (`-E <level>` or `GOLEM_EFFORT`). For Claude, `default` means omit the flag: a sub-agent inherits the session's effort unless its frontmatter sets `effort:`. Gemini uses `launcher_tier`.
 
 ## Read Map
 
@@ -185,23 +202,24 @@ Read every reference your dispatch triggers before you dispatch. This file and t
 
 Who takes which work is the table in § Implementation and review. Decision rules:
 
-1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child.
+1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child; its two exceptions are listed there.
 2. Anything that decides a code deletion or a test edit (callers=0, dispatch sites, tool→test maps, "safe to delete") -> `claude.judgment`. A gatherer's grep may feed it; the gatherer never concludes it.
-3. Code or file changes follow the Routing rules (SSOT) table: narrow technical work -> Codex Astra at medium by default (§ Codex seats D); holistic, UX/UI and ratchet work -> `claude.judgment`; security -> `codex.security`.
-4. Coordination, synthesis, monitoring or decisions -> `claude.judgment`; pane mechanics and bounded verifiers -> § Cheap sub-agents.
+3. Code or file changes follow the Routing rules (SSOT) table: narrow technical work -> Codex Astra at medium by default (§ Codex seats D); holistic, UX/UI and ratchet work -> `claude.build`; security -> `codex.security`.
+4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; the one exception is the coordination of a mission orc named, which its Codex-led seat does (§ Codex seats). Judgment decisions (deletions, test edits, design) stay with `claude.judgment`. Pane mechanics and bounded verifiers -> § Cheap sub-agents.
 5. Mixed gather + implement work -> select the gatherer from § Gathering and the implementer from the standing work table. The lead records the findings under `docs.local/`, and the implementer builds from that handoff. A deletion or test edit gets its rule 2 decision before implementation.
 6. Independent parallel units -> § Fan-out engine.
 7. Video QA, debrief or review -> `/qa-video`: the requesting seat dispatches ONE `claude.judgment` judge as a delegate child (never a top-level thread) on the machine that holds the recording. The judge runs the extraction scripts, sends the frame windows to `visual-batch.py` (else TOOLING FAILURE), judges their text and spot-checks ≤2 frames per reported finding; a missing measurement becomes a script row, never eyeballing. Standalone frame OCR or bulk screenshot reads -> `visual-batch.py` or § Gathering, never a Gemini reader.
-8. UX/UI and design judgment stays on `claude.judgment` (the design skills are Claude-only); Gemini helps only in Antigravity uses 3 and 4. Open-ended research: the § Gathering route may draft; the Claude lead verifies before it reaches Etan.
+8. UX/UI and design stay on Claude (the design skills are Claude-only): `claude.build` designs and builds, a fresh `claude.judgment` judges taste. Gemini helps only in Antigravity uses 3 and 4. Open-ended research: the § Gathering route may draft; the Claude lead verifies before it reaches Etan.
 
 ### Evidence
 
 - Rule 2: on real deletion slices the judgment tier surfaced 6/6 hazards and other Codex and cheap arms 0/3 to 4/6 (`skill-creator/docs.local/evals/2026-09-29-cleanup-routing/ROUTING-R2.md`).
 - Cheap sub-agents: recall, pane mechanics and bounded verifiers matched the judgment tier at about half the cost; multi-source history did not (`skill-creator/docs.local/evals/2026-09-29-subagent-routing/RESULTS.md`).
+- **Bench history** (Neon on deletions, visual gatherers, the old Antigravity gathers) routes nothing: [verification-and-incidents](references/verification-and-incidents.md#bench-history).
 
 ## Cheap sub-agents
 
-For the one-shot verifiers and packaged agents below, whose tools a `delegate_task` child may not carry, every `claude.judgment` seat (leads and workers) uses `claude.subagent.cheap`. Pass its resolved alias as the Agent tool's `model`:
+For the one-shot verifiers and packaged agents below, whose tools a `delegate_task` child may not carry, every `claude.judgment` seat (leads and workers) and every `claude.build` worker uses `claude.subagent.cheap`. Pass its resolved alias as the Agent tool's `model`:
 `node scripts/model-roles.mjs claude.subagent.cheap --field alias`. Pass this rule into every judgment worker's brief.
 
 - **brain-worker:** single-fact recall ("when did X merge", "what did Etan rule on Y"), instead of the judgment seat's own context.
@@ -218,7 +236,7 @@ tier, never the lead. From a Claude seat, pass
 a Codex watcher, use `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher --field model`.
 
 Keep `claude.judgment` for multi-source or decision-grade history, deletion decisions, PR-gating
-reviews and UX/UI judgment. Reserve judgment → 3× cheap fan-out for high-stakes history only: it costs
+reviews and UX/UI taste review. Reserve judgment → 3× cheap fan-out for high-stakes history only: it costs
 3.4× and runs 2.6× slower.
 
 ## Fan-out engine
@@ -236,7 +254,7 @@ Fan out the read-heavy discovery; make the changes in one agent that holds the w
 A lead in a T3 thread dispatches child work through the T3 MCP, not panes. Full lifecycle: [references/t3-native.md](references/t3-native.md).
 
 1. **Discover:** call `orchestrator_capabilities` first; pin provider, model and effort in `target` from its live catalog (canon #5).
-   For ordinary Codex implementers, recon and reviewers, explicitly name `target.providerInstanceId: "codex-worker"` every time. Instance `codex` stays for: security (implementers + scans), UI / computer-use recorders, browser / web-QA workers and Etan (Codex has no lead seats). Codex reviewers on security or full-panel PRs stay on `codex`. Remember: the role picks the model, the work type picks the instance.
+   For ordinary Codex implementers, recon and reviewers, explicitly name `target.providerInstanceId: "codex-worker"` every time. Instance `codex` stays for: security (implementers + scans), UI / computer-use recorders, browser / web-QA workers and Etan. Codex reviewers on security or full-panel PRs stay on `codex`. Remember: the role picks the model, the work type picks the instance.
    A Codex child inherits its parent's Codex instance, and a Claude lead naming only the codex driver gets whichever instance T3 lists first, so always name the instance. The plain one starts codex-security, computer-history, node_repl and cua_repl in every thread. Missing instance, recreate, upgrade check: [Codex instances](references/t3-native.md#codex-instances).
 2. **Dispatch:** follow the [worktree launch guard](references/worktree-launch.md); `delegate_task` with `mode: "async"`; keep the `taskId`; one stable `clientRequestId` per round. Edits get `isolation: "worktree"`, which starts from the parent's committed HEAD, so the brief names absolute paths.
 3. **Wait:** completion wakes the parent. End the turn; never poll or spawn a watcher for it.
@@ -281,17 +299,17 @@ Domain leads are orchestrators one tier below orc:
 3. A cmux lead is a managed `agent_id` with `role:"orchestrator"` and left-column placement.
 4. Tiny lead self-edits are capped at <=20 changed lines, one single-purpose change, and zero new files. They require an isolated worktree plus same-post collab disclosure of what changed, why urgent, and line count. Urgency alone never qualifies; everything else follows Routing rules (SSOT).
 5. **One PR = one fresh implementer.** A new PR gets a new implementer with fresh context, even when a healthy idle worker exists in the same repo or role. Only that PR's own fixes (its review rounds) may reuse it, and only under the cap below. Dependent stacks are no exception: each stack layer is its own PR, so it gets its own implementer, handed a compact checkpoint. Why: "it re-uses workers instead of settling and opening new ones, like that ship 2246 chat that had 25 prs, 24 merged" (Etan 2026-10-18, via orc collab).
-   - **Lifetime cap: one PR, and about 2 h or 40 turns** (§ Codex seats A, 2026-11-13), same-PR fixes included. It replaced the 100 in "No Codex session lives past one PR, or ~100 turns. After that, start a fresh delegate with a short brief and a compact checkpoint. Never re-inject full plans or logs." (Etan 2026-10-18, via orc collab)
+   - **Lifetime cap:** a Codex child ends at one PR, or about 2 h or 40 turns; a Codex-led seat at about 100 turns or 6 h (§ Codex seats). Then a five-line handoff and a fresh one. Never re-inject full plans or logs.
    - **Reviewers:** "reviewers fresh per implementer (same PR may reuse them)" (Etan 2026-10-18, via orc collab).
-   - **Concurrency:** "at most 4 Codex workers running at once per lead" (Etan 2026-10-18, via orc collab). A fifth queues until one settles; the Claude cap is separate.
-   - **Claude Opus workers, dated override (owner ruling, 23 Dec 2026).** <!-- dated-override start=2026-12-23T21:35:00+02:00 expires=2027-01-04T02:00:00+02:00 --> *Authority:* the owner. *Affects:* fleet canon #5's Claude worker caps. *Scope:* every Claude lead. *Start:* Wed 23 Dec 2026 21:35 Jerusalem time. *Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time. Until then there is no limit of two or four Claude Opus workers and no shared ceiling of seven: each Claude lead runs as many Opus workers as its queue can use properly and its Mac can carry. Unchanged: the heavy-job rules on each Mac, one fresh builder per PR, the other-vendor reviewer, never fast or priority, and the four-Codex-workers-per-lead cap. *Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves, with no new ruling needed.
+   - **Concurrency:** at most four Codex builders at once per lead, and up to eight Codex children while the others only read (§ Codex seats, 28 Dec 2026). A fifth builder queues until one settles; the Claude cap is separate.
+   - **Claude Opus workers, dated override (owner ruling, 23 Dec 2026).** <!-- dated-override start=2026-12-23T21:35:00+02:00 expires=2027-01-04T02:00:00+02:00 --> *Authority:* the owner. *Affects:* fleet canon #5's Claude worker caps. *Scope:* every Claude lead. *Start:* Wed 23 Dec 2026 21:35 Jerusalem time. *Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time. Until then there is no limit of two or four Claude Opus workers and no shared ceiling of seven: each Claude lead runs as many Opus workers as its queue can use properly and its Mac can carry. Unchanged: the heavy-job rules on each Mac, one fresh builder per PR, the other-vendor reviewer, never fast or priority, and the Codex concurrency cap (above). *Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves, with no new ruling needed.
    - **Settle, then open new:** keep the implementer through its own PR's review rounds (under the cap), not past them. At the PR's terminal state (merged or handed off, artifacts harvested) settle it; the next PR opens a new one. On cmux, canon #7's "minimize pane churn" never means keeping one worker across PRs.
 
 6. A lead's model is written in its lane brief, signature line and claim post; a mid-sprint tier change names its reason (budget | quality | stall).
 7. **Leads never do ops themselves:** "Leads never do ops themselves: deploy hops go to the `deploy-local-prod` sub-agent; mechanical checks and waits go to Haiku or gpt-6-luna." (Etan 2026-10-19, via orc) Resolve both through § Cheap sub-agents; never write the model names. The lead's part is routing the hop and verifying the artifact it reports; the lead never runs the hop, the probe or the wait in its own session.
-8. **The lead shape (default, 2026-11-13).** Fable orchestrates a few Opus per domain; Opus hands reading and mechanical work to Sonnet or Haiku. Each Opus (`claude.judgment`) worker keeps the domain's judgment and holistic work; reading goes to Sonnet (`claude.subagent.cheap`), mechanical work (sit, poll, wait, bounded checks) to Haiku (`claude.subagent.mechanical`).
-   - **Launch:** Fable is selected explicitly at each lead launch; the bare boot pin stays on `claude.judgment`. orc launches Fable leads: `model-pin-gate` allows a Fable target only from an apex seat, and never as an in-process Agent/Task/Workflow subagent. When Etan asks, an apex/T3 lead may start a Fable advisor as a separate T3 `delegate_task` child (`target: {providerInstanceId:"claudeAgent", model:"claude-fable-5-2"}`).
-   - **Concurrency:** fleet canon #5 owns the numbers; this shape changes none. A Fable lead takes one of its lead tracks; Sonnet and Haiku draw on their own caps. "A few Opus" means at most canon #5's `claude.judgment` worker cap running at once; the rest queue. Until Mon 4 Jan 2027 02:00 Jerusalem time that cap is lifted by the dated override in #5.
+8. **The lead shape (default, 2026-11-13).** Fable orchestrates a few Opus per domain; Opus hands reading and mechanical work to Sonnet or Haiku. The Opus workers are `claude.build` for holistic work and `claude.judgment` for judgment; from each, reading goes to Sonnet (`claude.subagent.cheap`), mechanical work (sit, poll, wait, bounded checks) to Haiku (`claude.subagent.mechanical`).
+   - **Launch:** Fable is selected explicitly at each lead launch; the bare boot pin stays on `claude.judgment`. orc launches Fable leads: `model-pin-gate` allows a Fable target only from an apex seat, and never as an in-process Agent/Task/Workflow subagent. When Etan asks, an apex/T3 lead may start a Fable advisor as a separate T3 `delegate_task` child (`target: {providerInstanceId:"claudeAgent", model:"claude-fable-5-2", options:{effort:"<level>", fastMode:false}}`).
+   - **Concurrency:** fleet canon #5 owns the numbers; this shape changes none. A Fable lead takes one of its lead tracks; Sonnet and Haiku draw on their own caps. "A few Opus" means at most canon #5's `claude.judgment` worker cap (it counts `claude.build` too) running at once; the rest queue. Until Mon 4 Jan 2027 02:00 Jerusalem time that cap is lifted by the dated override in #5.
    - **Caveat:** it depends on the lead, and Saturday's weave should say whether Fables are better as advisers to Opus leads: "Yeah, I think it depends on the lead, … but for now I think we should adopt that default" (Etan, 2026-11-13, dashboard card 5, via orc). Until a weave rules, a lead may stay on Opus when its domain calls for it; the brief names why.
 
 9. **No Neon or Gemini lead seats (owner ruling 2026-12-01).** orc's shadow seats are not domain lead seats.

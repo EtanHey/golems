@@ -21,9 +21,10 @@
 #   compute <pr>           Size a PR from its hand-written diff and apply exactly
 #                          one `size:*` label, removing every other `size:*` or
 #                          `size/*` it carries.
-#   check <pr>             Warn when the PR has no `size:*` label; fail when its label
-#                          under-reports on forks; correct same-repo labels. Fail if multiple
-#                          labels exist.
+#   check <pr>             Same-repo PR: add a missing `size:*` label, keep only the right
+#                          one of several, raise one that under-reports. Fork PR: warn
+#                          when missing, fail on several or an under-report. A missing
+#                          label that cannot be added only warns.
 #   suggest [base]         Print the branch size vs origin/master (default).
 #   classify <lines>       Print the label for a hand-written line count.
 #
@@ -101,9 +102,9 @@ usage: pr-size-labels.sh <subcommand>
   compute <pr> --repo <owner/name>    size the PR from its hand-written diff and
                                       apply exactly one size:* label
                                       [--dry-run] [--files-tsv <path>]
-  check <pr> --repo <owner/name>      warn when the PR has no size:*; fail when its
-                                      label under-reports the hand-written count
-                                      or multiple labels exist
+  check <pr> --repo <owner/name>      leave the PR with one right size:* label; on a
+                                      fork, warn when it is missing and fail when it
+                                      under-reports or there are several
                                       [--files-tsv <path>]
   suggest [base]                     print branch size vs base (origin/master)
   classify <lines>                    print the label for a line count
@@ -138,6 +139,7 @@ is_generated() {
 classify() {
   local n="$1"
   [[ "$n" =~ ^[0-9]+$ ]] || die "classify: not a non-negative integer: $n"
+  n=$((10#$n))
   if   (( n <= XS_MAX )); then printf 'size:XS\n'
   elif (( n <= S_MAX  )); then printf 'size:S\n'
   elif (( n <= M_MAX  )); then printf 'size:M\n'
@@ -259,13 +261,25 @@ cmd_check() {
   local current label label_count
   current="$("$GH_BIN" pr view "$pr" --repo "$repo" --json labels --jq '.labels[].name')"
   label_count="$(grep -cE '^size:(XS|S|M|L)$' <<<"$current" || true)"
+  if (( label_count != 1 )); then
+    # A child process, because `set -e` is off inside an `if`: a failed files
+    # call must stop compute, not size the PR from half a list.
+    local fork sized old lines
+    fork="$("$GH_BIN" pr view "$pr" --repo "$repo" --json isCrossRepository --jq '.isCrossRepository')" || fork=unknown
+    if [[ "$fork" == false ]] && sized="$("$BASH" "${BASH_SOURCE[0]}" compute "$pr" --repo "$repo" \
+      ${files_tsv:+--files-tsv "$files_tsv"})"; then
+      IFS=$'\t' read -r _ _ old label lines <<<"$sized"
+      printf 'OK %s#%s labelled %s for %s hand-written lines (was: %s).\n' "$repo" "$pr" "$label" "$lines" "$old"
+      return 0
+    fi
+  fi
   if (( label_count > 1 )); then
     printf '::error::%s#%s has multiple size:* labels; exactly one is required.\n' "$repo" "$pr"
     return 1
   fi
   label="$(grep -E '^size:(XS|S|M|L)$' <<<"$current" | head -1 || true)"
   if [[ -n "$label" ]]; then
-    local lines required
+    local lines required fork=""
     if [[ -n "$files_tsv" ]]; then
       lines="$(sum_handwritten < "$files_tsv")"
     else
@@ -277,7 +291,6 @@ cmd_check() {
     if (( $(size_rank "$label") < $(size_rank "$required") )); then
       printf '::notice::%s#%s is %s but has %s hand-written lines (requires %s).\n' \
         "$repo" "$pr" "$label" "$lines" "$required"
-      local fork
       fork="$("$GH_BIN" pr view "$pr" --repo "$repo" --json isCrossRepository --jq '.isCrossRepository')"
       [[ "$fork" == false ]] || return 1
       "$GH_BIN" pr edit "$pr" --repo "$repo" --add-label "$required" --remove-label "$label" >/dev/null
@@ -295,6 +308,17 @@ size label corrected: $label → $required ($lines hand-written lines)"
       fi
       "$GH_BIN" api "$endpoint" --method "$method" -f body="$message" >/dev/null
       label="$required"
+    fi
+
+    # Keep a conservative current label when clearing retired sizes.
+    if grep -q '^size/' <<<"$current"; then
+      [[ -n "$fork" ]] || fork="$("$GH_BIN" pr view "$pr" --repo "$repo" --json isCrossRepository --jq '.isCrossRepository')"
+      [[ "$fork" == false ]] || die "::error::$repo#$pr has multiple size labels; exactly one is required."
+      local name args=(pr edit "$pr" --repo "$repo")
+      while IFS= read -r name; do
+        [[ "$name" == size/* ]] && args+=(--remove-label "$name")
+      done <<<"$current"
+      "$GH_BIN" "${args[@]}" >/dev/null
     fi
 
     printf 'OK %s#%s %s covers %s hand-written lines.\n' "$repo" "$pr" "$label" "$lines"

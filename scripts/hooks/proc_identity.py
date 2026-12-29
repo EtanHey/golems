@@ -35,6 +35,8 @@ StartKey = Union[Tuple[int, int], Tuple[bytes, int]]
 # SDK sys/proc_info.h and sys/sysctl.h (fixed-width layouts below).
 PROC_PIDTBSDINFO = 3
 PROC_PIDT_SHORTBSDINFO = 13
+PROC_PGRP_ONLY = 2
+PROC_PPID_ONLY = 6
 CTL_KERN = 1
 KERN_ARGMAX = 8
 KERN_PROCARGS2 = 49
@@ -136,6 +138,8 @@ if sys.platform == "darwin":
     _libc = ctypes.CDLL(None, use_errno=True)
     _libproc.proc_listallpids.argtypes = [ctypes.c_void_p, ctypes.c_int]
     _libproc.proc_listallpids.restype = ctypes.c_int
+    _libproc.proc_listpids.argtypes = [ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_int]
+    _libproc.proc_listpids.restype = ctypes.c_int
     _libproc.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64,
                                     ctypes.c_void_p, ctypes.c_int]
     _libproc.proc_pidinfo.restype = ctypes.c_int
@@ -161,12 +165,15 @@ def list_pids() -> list[int]:
             return [int(name) for name in os.listdir("/proc") if name.isdecimal() and int(name) > 0]
         if sys.platform != "darwin":
             raise ProcIdentityUnavailable("unsupported platform")
+        # libproc can return 0 without setting errno; clear it so an old one is never reported as the reason.
+        ctypes.set_errno(0)
         count = _libproc.proc_listallpids(None, 0)
         if count <= 0:
             raise _native_error()
         capacity = max(1024, count + 128)
         for _ in range(4):
             buffer = (ctypes.c_int * capacity)()
+            ctypes.set_errno(0)
             count = _libproc.proc_listallpids(buffer, ctypes.sizeof(buffer))
             if count <= 0:
                 raise _native_error()
@@ -246,6 +253,7 @@ def _darwin_unprivileged_identity(pid: int) -> ProcIdentity | None:
     before = _darwin_birth(pid)
     if before is None: return None
     info = _ProcBsdShortInfo()
+    ctypes.set_errno(0)  # identity() comes here right after an EPERM.
     count = _libproc.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, ctypes.byref(info), ctypes.sizeof(info))
     if count <= 0: raise _native_error()
     if count != ctypes.sizeof(info) or info.pbsi_pid != pid:
@@ -571,16 +579,44 @@ class ChildrenSnapshot(dict[int, tuple[int, int, StartKey, int, int]]):
         self.unavailable: dict[int, ProcIdentityUnavailable] = {}
 
 
-def children_snapshot() -> ChildrenSnapshot:
+def _watch_pids(pids, group, known):
+    """Narrow a Darwin watch pass only when every possible first edge is covered."""
+    listed = set(pids)
+    active = {pid for pid, _ in known if pid in listed}
+    # Each filter walks the kernel's process list. Bound that work for wide jobs.
+    if len(active) > 8:
+        return pids
+    # A new chain must start in the leader's group or at a known parent,
+    # including parents that have left the group. A PID list delta alone
+    # misses reuse between passes. Re-read every active number's birth below.
+    buffer = (ctypes.c_int * 16)()
+    filters = [(PROC_PGRP_ONLY, group)]
+    filters.extend((PROC_PPID_ONLY, pid) for pid in active)
+    for kind, value in filters:
+        ctypes.set_errno(0)
+        size = _libproc.proc_listpids(kind, value, buffer, ctypes.sizeof(buffer))
+        if not 0 <= size < ctypes.sizeof(buffer) or size % ctypes.sizeof(ctypes.c_int) or ctypes.get_errno():
+            return pids
+        matches = buffer[:size // ctypes.sizeof(ctypes.c_int)]
+        if (kind == PROC_PGRP_ONLY and group not in matches) or not active.issuperset(matches):
+            return pids  # Discover the entire chain in this pass.
+    return active
+
+
+def children_snapshot(watch=None) -> ChildrenSnapshot:
     """One enumeration, one identity per PID; each PID is in exactly one map.
 
     Unavailable records carry reason, owner and optional parent/group hints.
     Hints are independent observations, without a verified birth key. Callers
     must inspect unavailable explicitly; truth-value testing always raises.
-    Entries are (ppid, pgid, start, uid, ruid).
+    Entries are (ppid, pgid, start, uid, ruid). Only a running job's
+    lineage pass may supply (group, known birth keys) to restrict the list.
     """
     result = ChildrenSnapshot()
-    for pid in list_pids():
+    pids = list_pids()
+    if watch is not None and sys.platform == "darwin":
+        pids = _watch_pids(pids, *watch)
+    for pid in pids:
         try:
             observed = identity(pid)
         except ProcIdentityUnavailable as error:

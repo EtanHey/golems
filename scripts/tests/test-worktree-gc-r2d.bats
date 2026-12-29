@@ -66,7 +66,7 @@ PY
   [[ "$output" == *REMOVED* ]] || return 1
   [ ! -e "$worktree" ]
   [ ! -e "$SIGNAL_TRACE" ]
-  [ "$(wc -l < "$PS_TRACE" | tr -d ' ')" -eq 1 ]
+  [ "$(wc -l < "$PS_TRACE" | tr -d ' ')" -eq 2 ] # at the first check and right before removal
 }
 
 @test "R2d live PID started before registry timestamp keeps its worktree" {

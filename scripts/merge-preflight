@@ -1,16 +1,32 @@
 #!/usr/bin/env python3
-"""Read-only exact-head required-check receipt; never merges or waits."""
+"""Read-only exact-head required-check receipt; never merges or waits.
+
+Each run also leaves its verdict in ~/.golems/preflight-receipts/<owner>+<repo>+<pr>.json
+(lowercase, mode 0600, replaced atomically). At its start a run writes a RUNNING receipt with its
+own random run id; at its end it saves its verdict only while the file still carries that id. So
+the run that started last owns the receipt, an older run never overwrites a newer one, and a
+killed run leaves RUNNING, never green. merge-gate --static (the Codex path, which cannot run this
+script inside its hook time) merges only on a fresh green receipt for the pinned head and base.
+The receipt guards against a skipped step, not against a process that wants to forge one: any
+local process can write that file.
+"""
 import argparse
 import base64
+import contextlib
+import fcntl
 import io
 import json
+import os
 import re
 import runpy
+import secrets
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+from datetime import datetime, timezone
+from fnmatch import fnmatchcase
 from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import quote
@@ -18,10 +34,15 @@ from urllib.parse import quote
 watch = runpy.run_path(str(Path(__file__).with_name('pr-watch')))
 # AIDEV-NOTE: UI PRs must name both design skills (pr-loop § Design skills); same checker as golems CI.
 UI_SKILLS_CHECK = Path(__file__).with_name('ci') / 'ui-skills-check.mjs'
+# A red check this does not recognise becomes a note, so err toward matching:
+# a false match only blocks, with a NOT-OK security line naming the check.
 SECURITY_ANALYZER = re.compile(
     r'\banalyze\s*\(|\b(?:codeql|(?:code|secret|dependency|security|vulnerability) scan(?:ning|ner)?|'
     r'secrets?|dependency review|dependency audit|security checks?|security analysis|advanced security|'
-    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep)\b'
+    r'gitleaks|trufflehog|snyk|trivy|dependabot|semgrep|checkmarx|sonar(?:qube|cloud)?|gitguardian|'
+    r'osv(?: scanner)?|bandit|socket|aikido|veracode|grype|anchore|mend|whitesource|black ?duck|fortify|'
+    r'dependency check|owasp|zap|checkov|tfsec|gosec|kics|terrascan|brakeman|zizmor|njsscan|nuclei|prowler|'
+    r'clamav|scorecard|cargo deny|sast|dast|sca|\w*vuln\w*|security|audit|cve)\b'
 )
 # These jobs run on every public Golems PR. Some are not required status
 # contexts, so the rollup alone cannot establish that they all reported.
@@ -49,25 +70,231 @@ def check_name(row):
     return row.get('context', row.get('name'))
 
 
-def classify_checks(repo, latest, required_ids):
+def check_result(row):
+    if 'status' in row:
+        result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
+    else:
+        result = row.get('state')
+    return str(result or '').upper()
+
+
+def require(checks, required, required_ids):
+    ok = True
+    for context, app in required:
+        matching = watch['required_sources'](checks, context, app)
+        if not matching:
+            print(f'NOT-OK {context} app={app}: MISSING')
+            ok = False
+        for row in matching:
+            required_ids.add(id(row))
+            passed = watch['check_success'](row)
+            print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
+                  f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
+                  f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
+            ok = ok and passed
+    return ok
+
+
+SWIFT_FILTERS = {
+    'etanhey/brainlayer': {
+        'brain-bar/**', 'scripts/launchd/**', '.github/workflows/**',
+        '**/*.swift', '**/Package.resolved',
+    },
+}
+SWIFT_JOB = 'Analyze (swift)'
+SWIFT_WARNING = re.compile(
+    r'\*\*Warning\*\*: Code scanning cannot determine the alerts introduced by this pull request, '
+    r'because 1 configuration present on `refs/heads/main` was not found:\n\n'
+    r'### [^\n]+\n\n\* :question:&nbsp;&nbsp;`/language:swift`\n\n\n'
+    r'\[View all branch alerts\]\(/[\w.-]+/[\w.-]+/security/code-scanning\?query=[\w%+.-]+\)\.'
+)
+
+
+def filter_fields(lines):
+    """Read one level of simple keys, keeping each indented block with its key."""
+    fields = {}
+    for line in lines:
+        if line.startswith('  ') and fields:
+            block.append(line[2:])
+            continue
+        match = re.fullmatch(r'([\w-]+):(?: (.+))?', line)
+        if not match or match[1] in fields:
+            raise ValueError
+        block = []
+        fields[match[1]] = (match[2], block)
+    return fields
+
+
+def base_filter_matches(source, paths):
+    """Only the known block-list form inside one filter step."""
+    if not source or '\t' in source or '\ufffd' in source:
+        return False
+    lines = [line.rstrip() for line in source.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+    ids = [i for i, line in enumerate(lines)
+           if re.fullmatch(r"""(?:- )?id: ['"]?filter['"]?(?: +#.*)?""", line.strip())]
+    if len(ids) != 1:
+        return False
+    # Walk back to the start of this step, then check its enclosing steps key.
+    start = ids[0]
+    while start and lines[start].startswith('        '):
+        start -= 1
+    parents = iter(reversed(lines[:start]))
+    steps = next((line for line in parents if not line.startswith('      ')), '')
+    job = next((line for line in parents if not line.startswith('    ')), '')
+    jobs = next((line for line in parents if not line.startswith('  ')), '')
+    if (jobs != 'jobs:' or not re.fullmatch(r'  [\w-]+:', job)
+            or steps != '    steps:' or not lines[start].startswith('      - ')):
+        return False
+    step = [lines[start][8:]]
+    for line in lines[start+1:]:
+        if not line.startswith('        '):
+            break
+        step.append(line[8:])
+    try:
+        fields = filter_fields(step)
+        if fields.keys() - {'id', 'uses', 'if', 'name', 'with'} or fields['id'] != ('filter', []):
+            return False
+        if any(block for key, (_, block) in fields.items() if key != 'with'):
+            return False
+        if not re.fullmatch(r'dorny/paths-filter@[\w./-]+', fields['uses'][0] or ''):
+            return False
+        value, inputs = fields['with']
+        style, filters = filter_fields(inputs)['filters']
+        inline, items = filter_fields(filters)['brain_bar']
+        if value or style != '|' or inline:
+            return False
+    except (KeyError, ValueError):
+        return False
+    found = set()
+    for line in items:
+        item = re.fullmatch(r"""- (['"]?)([a-zA-Z0-9_.*\-/]+)\1(?: +#.*)?""", line)
+        if not item or (not item[1] and item[2].startswith('*')) or item[2] in found:
+            return False
+        found.add(item[2])
+    return found == paths
+
+
+def swift_files(rows, count, paths):
+    if type(count) is not int or len(rows) != count or len({r['filename'] for r in rows}) != count:
+        raise ValueError
+    names = set()
+    for row in rows:
+        pair = (row['filename'], row.get('previous_filename'), row.get('status'))
+        names.add(pair)
+        paths_to_check = pair[:2] if 'previous_filename' in row or pair[2] == 'renamed' else pair[:1]
+        for path in paths_to_check:
+            if not isinstance(path, str) or not path:
+                raise ValueError
+            # fnmatch spans slashes. A leading **/ also covers root files.
+            folded = path.casefold()
+            if any(fnmatchcase('/' + folded if pattern.startswith('**/') else folded, pattern.casefold())
+                   for pattern in paths):
+                raise ValueError
+    return names
+
+
+def full_scan(repo, branch, deadline):
+    root = f'repos/{repo}/actions'
+    runs = []
+    for event in ('push', 'schedule'):
+        url = (f'{root}/workflows/codeql.yml/runs?branch={quote(branch, safe="")}'
+               f'&event={event}&status=completed&per_page=1')
+        page = watch['gh_json'](['api', url], timeout=max(.001, deadline - time.monotonic()))
+        rows = page['workflow_runs']
+        if not isinstance(rows, list) or len(rows) > 1:
+            raise ValueError
+        for run in rows:
+            if (run['head_branch'] != branch or run['event'] != event or run['status'] != 'completed'
+                    or type(run['id']) is not int):
+                raise ValueError
+            runs.append(run)
+    # Compare the newest completed run of each event before looking at its verdict.
+    run = max(runs, key=lambda row: row['id'])
+    created = datetime.strptime(run['created_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    if run['conclusion'] != 'success' or not 0 <= time.time() - created.timestamp() <= 8 * 86400:
+        raise ValueError
+    jobs = watch['api_list'](f'{root}/runs/{run["id"]}/jobs?filter=latest', 'jobs', deadline)
+    swift = [job for job in jobs if job['name'] == SWIFT_JOB]
+    if len(swift) != 1 or swift[0]['status'] != 'completed' or swift[0]['conclusion'] != 'success':
+        raise ValueError
+    return created.date()
+
+
+def security_check(row):
+    app = row.get('app') or {}
+    creator = (row.get('creator') or {}).get('login')
+    return any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
+               (check_name(row), row.get('workflowName'), app.get('name'), app.get('slug'), creator))
+
+
+def swift_pair(repo, latest):
+    if repo.lower() not in SWIFT_FILTERS:
+        return None
+
+    def find(name, result):
+        return next((row for row in latest if row.get('name') == name and check_result(row) == result
+                     and str(row.get('status')).upper() == 'COMPLETED'), None)
+
+    swift, code = find(SWIFT_JOB, 'SKIPPED'), find('CodeQL', 'NEUTRAL')
+    return (swift, code) if swift and code else None
+
+
+def swift_exception(repo, pr, before, latest, required_ids, pair, files, deadline):
+    swift, code = pair
+    point = '4', 'expected one optional skipped Swift job at this head'
+    try:
+        if (id(swift) in required_ids or swift['head_sha'] != before['headRefOid']
+                or sum(check_name(row) == SWIFT_JOB for row in latest) != 1):
+            raise ValueError
+        point = '5', 'expected only the missing Swift configuration from GitHub'
+        output = code['output']
+        if (id(code) in required_ids or code['head_sha'] != before['headRefOid']
+                or code['app']['slug'] != 'github-advanced-security'
+                or type(output['annotations_count']) is not int or output['annotations_count'] != 0
+                or output['title'] != '1 configuration not found'
+                or not SWIFT_WARNING.fullmatch(output['summary'])):
+            raise ValueError
+        point = '6', 'another security check did not succeed'
+        if any(row is not swift and row is not code and security_check(row)
+               and not watch['check_success'](row) for row in latest):
+            raise ValueError
+        point = '2', 'base CodeQL filter missing or different'
+        paths = SWIFT_FILTERS[repo.lower()]
+        base = before['baseRefOid']
+        if not re.fullmatch('[0-9a-f]{40}', base) or not base_filter_matches(
+                read_source(repo, '.github/workflows/codeql.yml', base, deadline), paths):
+            raise ValueError
+        point = '3', 'changed paths incomplete or include Swift inputs'
+        names = swift_files(pr_files(repo, pr, deadline, files), before['changedFiles'], paths)
+        point = '7', 'latest full scan missing, unsuccessful or older than eight days'
+        branch = watch['gh_json'](['api', f'repos/{repo}'], timeout=max(.001, deadline - time.monotonic()))['default_branch']
+        if branch != 'main':
+            raise ValueError
+        return full_scan(repo, branch, deadline), names
+    except (watch['GhCommandError'], OSError, KeyError, ValueError, TypeError, AttributeError, subprocess.TimeoutExpired):
+        print(f'NOT-OK Swift exception refused (point {point[0]}): {point[1]}')
+        return None
+
+
+def confirm_swift_files(repo, pr, before, names, deadline):
+    try:
+        return names == swift_files(pr_files(repo, pr, deadline, {}), before['changedFiles'], SWIFT_FILTERS[repo.lower()])
+    except (watch['GhCommandError'], OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.TimeoutExpired):
+        return False
+
+
+def classify_checks(repo, latest, required_ids, accepted=()):
     ok, advisory = bool(latest), []
     expected = GOLEMS_SECURITY_CHECKS.copy() if repo.lower() == 'etanhey/golems' else set()
     for row in latest:
         name = check_name(row)
-        app = row.get('app') or {}
         workflow = row.get('workflowName')
-        creator = (row.get('creator') or {}).get('login')
-        security = any(SECURITY_ANALYZER.search(re.sub(r'[-_]+', ' ', str(value).lower())) for value in
-                       (name, workflow, app.get('name'), app.get('slug'), creator))
+        security = security_check(row)
         if row.get('_kind') != 'workflow':
             expected.discard((workflow, name))
-        if id(row) in required_ids:
+        if id(row) in required_ids or id(row) in accepted:
             continue
-        if 'status' in row:
-            result = row.get('conclusion') if str(row['status']).upper() == 'COMPLETED' else None
-        else:
-            result = row.get('state')
-        result = str(result or '').upper()
+        result = check_result(row)
         if security and not watch['check_success'](row):
             print(f'NOT-OK security {name}: {result or row.get("status") or "UNKNOWN"}')
             ok = False
@@ -113,10 +340,7 @@ def unresolved_review_authors(repo, pr, deadline):
         cursor = ['-f', f'cursor={token}']
 
 
-def advisory_gate(repo, pr, ruling, deadline):
-    if not ruling:
-        print('NOT-OK advisory checks: pass --advisory-ruling <ref>')
-        return False
+def advisory_gate(repo, pr, deadline):
     unresolved = unresolved_review_authors(repo, pr, deadline)
     for author in sorted(unresolved):
         print(f'NOT-OK advisory checks: unresolved review thread by {author}')
@@ -125,21 +349,34 @@ def advisory_gate(repo, pr, ruling, deadline):
 
 def run_checker(payload, deadline, *flags):
     return subprocess.run(['node', str(UI_SKILLS_CHECK), *flags], capture_output=True, text=True,
-                          input=json.dumps(payload), timeout=max(1, deadline - time.monotonic()))
+                          input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
 
 
-def read_source(repo, path, ref, deadline):
+def read_source(repo, path, ref, deadline, *, exact=False):
     """A file's text at ref, through the contents API; None when it cannot be read."""
     blob = watch['gh_json'](['api', f'repos/{repo}/contents/{quote(path)}?ref={ref}'],
                             timeout=max(.001, deadline - time.monotonic()))
-    if not isinstance(blob, dict) or blob.get('encoding') != 'base64' or not isinstance(blob.get('content'), str):
+    if (not isinstance(blob, dict) or blob.get('type', 'file') != 'file'
+            or blob.get('encoding') != 'base64' or not isinstance(blob.get('content'), str)):
         return None
+    if exact:
+        data = base64.b64decode(''.join(blob['content'].split()), validate=True)
+        if blob.get('size', len(data)) != len(data):
+            return None
+        return data.decode('utf-8')
     return base64.b64decode(blob['content']).decode('utf-8', 'replace')
 
 
-def ui_skills_gate(repo, pr, before, deadline):
-    """Run both UI gates with the same changed paths and Swift sources."""
-    rows = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
+def pr_files(repo, pr, deadline, cache):
+    """The PR's changed-file rows (with each file's patch), read once for every gate that needs them."""
+    if 'rows' not in cache:
+        cache['rows'] = watch['api_list'](f'repos/{repo}/pulls/{pr}/files', None, deadline)
+    return cache['rows']
+
+
+def ui_skills_gate(repo, pr, before, deadline, cache=None):
+    """Run both UI gates with the same changed paths and file contents."""
+    rows = pr_files(repo, pr, deadline, {} if cache is None else cache)
     current = {row.get('filename') for row in rows if isinstance(row.get('filename'), str) and row.get('filename')}
     expected = before.get('changedFiles')
     # Count current names only; previous names of renames help classification, never the count.
@@ -148,7 +385,7 @@ def ui_skills_gate(repo, pr, before, deadline):
         return False
     files = sorted(current | {row.get('previous_filename') for row in rows
                               if isinstance(row.get('previous_filename'), str) and row.get('previous_filename')})
-    # The checker owns which sides decide each source-classified file (a modified file: head AND base).
+    # The checker owns which sides to read and which are only needed for an exception.
     statuses = [dict(filename=row['filename'], status=row.get('status')) for row in rows if row.get('filename') in current]
     refs = dict(head=before.get('headRefOid'), base=before.get('baseRefOid'))
     try:
@@ -162,13 +399,25 @@ def ui_skills_gate(repo, pr, before, deadline):
             contents[path] = []
             for side in sides:
                 ref = refs.get(side)
-                source = read_source(repo, path, ref, deadline) if isinstance(ref, str) and ref else None
-                if source is None:
+                try:
+                    source = read_source(repo, path, ref, deadline) if isinstance(ref, str) and ref else None
+                except (watch['GhCommandError'], OSError, ValueError, subprocess.TimeoutExpired):
+                    if not item.get('optional'):
+                        raise
+                    source = None
+                if source is None and not item.get('optional'):
                     print(f'NOT-OK ui-skills: could not read the {side} source of {path} at {ref}')
                     return False
                 contents[path].append(source)
-        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows)
+        payload = dict(body=before.get('body') or '', files=files, contents=contents, rows=rows, head=refs['head'])
         proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
+        if proc.returncode == 3:  # A design-skills exception needs a confirmation.
+            try:
+                payload['comments'] = watch['api_list'](f'repos/{repo}/issues/{pr}/comments', None, deadline)
+            except (watch['GhCommandError'], OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
+                print('NOT READY: Could not read all PR comments, so restore comment access and retry.')
+                return False
+            proc = run_checker(payload, deadline, '--json-stdin', '--preflight')
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
         print(f'NOT-OK ui-skills: checker did not run ({error})')
         return False
@@ -177,18 +426,92 @@ def ui_skills_gate(repo, pr, before, deadline):
     return proc.returncode == 0
 
 
+def run_defect_class(payload, deadline):
+    return subprocess.run(['node', str(UI_SKILLS_CHECK.with_name('defect-class.mjs'))], capture_output=True, text=True,
+                          input=json.dumps(payload), timeout=max(.001, deadline - time.monotonic()))
+
+
+def defect_class_payload(repo, pr, view):
+    return dict(repo=repo, number=pr, title=view.get('title'), branch=view.get('headRefName'),
+                author=(view.get('author') or {}).get('login'), body=view.get('body') or '',
+                changedFiles=view.get('changedFiles'))
+
+
+def defect_class_applies(repo, pr, view, deadline):
+    """True unless the checker skips this PR as read (a failed run counts as applying)."""
+    try:
+        proc = run_defect_class(defect_class_payload(repo, pr, view), deadline)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return not (proc.returncode == 0 and proc.stdout.startswith('SKIP '))
+
+
+def defect_class_gate(repo, pr, before, deadline, cache):
+    """A golems fix PR names its defect class (scripts/ci/defect-class.mjs decides which PRs)."""
+    payload = defect_class_payload(repo, pr, before)
+    try:
+        proc = run_defect_class(payload, deadline)
+        if not proc.returncode and proc.stdout.strip() == 'NEED-FILES':
+            payload['files'] = pr_files(repo, pr, deadline, cache)
+            proc = run_defect_class(payload, deadline)
+        if not proc.returncode and proc.stdout.startswith('NEED-SOURCES '):
+            payload['sources'] = {}
+            for path in json.loads(proc.stdout.removeprefix('NEED-SOURCES ')):
+                try:
+                    payload['sources'][path] = read_source(repo, path, before['headRefOid'], deadline, exact=True)
+                except (watch['GhCommandError'], OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    print(f'NOT READY: defect-class: could not read {path} at the head ({error})')
+                    return False
+            proc = run_defect_class(payload, deadline)
+    except (watch['GhCommandError'], OSError, ValueError, TypeError, subprocess.TimeoutExpired) as error:
+        print(f'NOT READY: defect-class: the diff could not be read ({error})')
+        return False
+    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    if proc.returncode == 0 and lines and lines[-1].startswith('SKIP '):
+        return True
+    for line in lines:
+        print(line)
+    ok = proc.returncode == 0 and lines == ['OK defect-class']
+    if not ok and not lines:
+        print('NOT READY: defect-class: checker did not run')
+    return ok
+
+
+# Keep this in sync with the local planner's imports, including conditional ones.
+# The import test observes module loading only. List call-time imports here too.
+CODEX_MANIFEST = 'scripts/hooks/manifest.json'
+CODEX_PLANNER = 'scripts/hooks/codex-hooks-install.mjs'
+CODEX_MODULES = (
+    CODEX_PLANNER,
+    'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs',
+    'scripts/hooks/firecrawl-services.mjs',
+    'scripts/hooks/fleet-jobs.mjs',
+    'scripts/hooks/machine-host.mjs',
+    'launchd/named-program.mjs',
+    'scripts/ci/boundary-clones.mjs',
+)
+LOCAL_ROOT = Path(__file__).resolve().parents[1]
+LOCAL_PLANNER = (LOCAL_ROOT / CODEX_PLANNER).as_uri()
+
 CODEX_PLAN = r'''
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-const [source, home, python] = process.argv.slice(1);
-const manifest = JSON.parse(readFileSync(path.join(source, 'scripts/hooks/manifest.json'), 'utf8'));
-const { planCodexHooks } = await import(pathToFileURL(path.join(source, 'scripts/hooks/codex-hooks-install.mjs')));
-const hosts = manifest.codex_hosts ?? {};
+const [planner, home, python] = process.argv.slice(1);
+const manifest = JSON.parse(readFileSync(0, 'utf8'));
+if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) throw Error('invalid manifest');
+const planCodexHooks = planner ? (await import(planner)).planCodexHooks : null;
+const hosts = manifest.codex_hosts === undefined ? {} : manifest.codex_hosts;
 if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) throw Error('invalid codex_hosts');
-const result = {};
+const result = Object.create(null);
 for (const host of Object.keys(hosts).sort()) {
-  if (!/^[a-zA-Z0-9_-]+$/.test(host)) throw Error('invalid Codex host');
+  if (!/^[a-zA-Z0-9_-]+$/.test(host) || !Array.isArray(hosts[host])) throw Error('invalid Codex host');
+  if (!planner) {
+    // Review the new policy manually, but the manifest still has to describe hooks.
+    if (hosts[host].some(entry => !entry || typeof entry.gate !== 'string' ||
+        typeof entry.matcher !== 'string' || typeof entry.source !== 'string' ||
+        !Number.isInteger(entry.timeout))) throw Error('invalid Codex entry');
+    continue;
+  }
   const plan = planCodexHooks({ manifest, host, live: '/planned-live', python,
     codexHome: path.join(home, host), refused: [] });
   if (!plan || typeof plan.next !== 'string') throw Error('missing Codex plan');
@@ -208,24 +531,41 @@ def revision_archive(repo, ref, deadline):
     return proc.stdout
 
 
-def planned_codex_definitions(archive, directory, deadline):
-    """Run the revision's own planner, with no installed config or inherited secrets."""
-    source, home = directory / 'source', directory / 'home'
-    source.mkdir(parents=True)
-    home.mkdir()
+def codex_inputs(archive):
+    """Read only the manifest and planner bytes. Nothing is unpacked to disk."""
+    files = {}
     with tarfile.open(fileobj=io.BytesIO(archive)) as snapshot:
         for member in snapshot:
-            # GitHub's tarball has one root component. Never extract links/devices.
             relative = Path(*Path(member.name).parts[1:])
             if relative.is_absolute() or '..' in relative.parts:
                 raise ValueError('unsafe revision archive path')
-            if member.isfile() and relative.parts:
-                target = source / relative
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(snapshot.extractfile(member).read())
+            name = str(relative)
+            if name == CODEX_MANIFEST or name in CODEX_MODULES:
+                if not member.isfile() or name in files:
+                    raise ValueError(f'invalid archive entry for {name}')
+                files[name] = snapshot.extractfile(member).read()
+    if CODEX_MANIFEST not in files:
+        raise ValueError(f'missing {CODEX_MANIFEST}')
+    return files
+
+
+def planned_codex_definitions(files, home, deadline, changed):
+    """Use only the installed planner. A changed planner needs manual comparison."""
+    home.mkdir()
+    env = {'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'}
+    manifest = files[CODEX_MANIFEST].decode('utf8')
+    # The installed planner may reject a new policy. Still reject malformed
+    # modules without evaluating either revision, even with the owner present.
+    for name in changed:
+        if name not in files:
+            continue  # Added or removed modules have only one side to check.
+        check = subprocess.run(['node', '--input-type=module', '--check'], input=files[name],
+                               env=env, capture_output=True, timeout=max(.001, deadline - time.monotonic()))
+        if check.returncode:
+            raise ValueError(f'invalid module syntax in {name}')
     proc = subprocess.run(['node', '--input-type=module', '-e', CODEX_PLAN,
-                           str(source), str(home), sys.executable], capture_output=True, text=True,
-                          env={'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
+                           '' if changed else LOCAL_PLANNER, str(home), sys.executable], input=manifest,
+                          capture_output=True, text=True, env=env,
                           timeout=max(.001, deadline - time.monotonic()))
     if proc.returncode:
         raise ValueError('revision planner failed')
@@ -244,23 +584,43 @@ def codex_hooks_gate(repo, before, owner_present, deadline):
         scratch = Path.cwd() / 'docs.local' / 'codex-hook-preflight'
         scratch.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=scratch) as temporary:
-            plans = {}
-            for side, field in (('base', 'baseRefOid'), ('head', 'headRefOid')):
-                try:
-                    archive = revision_archive(repo, before.get(field), deadline)
-                    plans[side] = planned_codex_definitions(archive, Path(temporary) / side, deadline)
-                except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
-                        subprocess.TimeoutExpired) as error:
-                    print(f'NOT READY: OWNER-STEP cannot compute {side} Codex hook definitions ({error})')
-                    return False
+            inputs, plans = {}, {}
+            try:
+                for side, field in (('base', 'baseRefOid'), ('head', 'headRefOid')):
+                    inputs[side] = codex_inputs(revision_archive(repo, before.get(field), deadline))
+                if CODEX_PLANNER not in inputs['base'] and CODEX_PLANNER not in inputs['head']:
+                    side = 'base'
+                    raise ValueError(f'missing {CODEX_PLANNER}')
+                modules = [name for name in CODEX_MODULES if inputs['base'].get(name) != inputs['head'].get(name)]
+                reason = 'Codex planner changed'
+                if not modules:
+                    reason = 'Installed Codex planner differs from base'
+                    side = 'installed'
+                    for name in CODEX_MODULES:
+                        local = LOCAL_ROOT / name
+                        installed = local.read_bytes() if local.is_file() else None
+                        if installed != inputs['base'].get(name):
+                            modules.append(name)
+                for side, files in inputs.items():
+                    plans[side] = planned_codex_definitions(files, Path(temporary) / side, deadline, modules)
+            except (OSError, ValueError, KeyError, TypeError, tarfile.TarError,
+                    subprocess.TimeoutExpired) as error:
+                print(f'NOT READY: OWNER-STEP cannot compute {side} Codex hook definitions ({error})')
+                return False
+        prefix = 'OWNER-STEP acknowledged' if owner_present else 'NOT READY: OWNER-STEP'
+        if modules:
+            step = '' if owner_present else ' Rerun with --codex-hooks-owner-present when the owner is there.'
+            print(f'{prefix}: {reason} ({", ".join(modules)}). '
+                  'The owner must review whether codex hook definitions change on either Mac '
+                  f'and approve them with /hooks in plain codex on each Mac after install.{step}')
+            return owner_present
         changed = sorted(host for host in plans['base'].keys() | plans['head'].keys()
                          if plans['base'].get(host) != plans['head'].get(host))
         if not changed:
             return True
-        prefix = 'OWNER-STEP acknowledged' if owner_present else 'NOT READY: OWNER-STEP'
         print(f'{prefix}: codex hook definitions change on {", ".join(changed)}; '
-              'Etan approves them with /hooks in plain codex on each Mac after install, '
-              'so merge only when he is there')
+              'the owner approves them with /hooks in plain codex on each Mac after install, '
+              'so merge only when the owner is there')
         return owner_present
     except OSError:
         print('NOT READY: OWNER-STEP cannot create isolated Codex planning directory')
@@ -314,6 +674,11 @@ def admin_bypass_line(repo, branch, deadline):
     return 'ADMIN-ELIGIBLE: BEHIND only'
 
 
+# Kept back from the review check for the final PR read, the admin line and the report. The check gets
+# all the rest: a slow first fetch may outlast merge-gate's 40 s, and the run by hand it names finishes it.
+RESERVE_SECONDS = 10
+
+
 def review_head_gate(repo, pr, before, deadline):
     if repo.lower() != 'etanhey/golems':
         print('NOTE: check routed review manually outside EtanHey/golems')
@@ -326,7 +691,17 @@ def review_head_gate(repo, pr, before, deadline):
     except (watch['GhCommandError'], ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         print('NOT READY: Could not read all PR comments, so restore comment access and retry.')
         return False
-    payload = dict(body=before.get('body'), comments=comments,
+    # AIDEV-NOTE: the caller's folder may have no Git history (merge-gate's has none) or another repo's,
+    # so the check compares commits in its own bare copy. It is a cache: deleting it is always safe.
+    url, suffix = before.get('url'), f'/pull/{pr}'
+    if not isinstance(url, str) or not url.endswith(suffix):
+        print('NOT READY: Could not read the PR address from GitHub, so retry.')
+        return False
+    history = dict(dir=str(Path.home() / '.golems' / 'review-history.git'), url=url[:-len(suffix)],
+                   gateGroup=(os.environ.get('GOLEMS_MERGE_GATE_PID') == str(os.getppid())
+                              and os.getsid(0) == os.getpid()),
+                   seconds=max(.001, deadline - time.monotonic() - RESERVE_SECONDS))
+    payload = dict(body=before.get('body'), comments=comments, history=history,
                    base=before.get('baseRefOid'), head=before.get('headRefOid'))
     try:
         proc = subprocess.run(['node', str(UI_SKILLS_CHECK.with_name('review-head.mjs'))],
@@ -342,66 +717,175 @@ def review_head_gate(repo, pr, before, deadline):
     return True
 
 
-def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False):
+def preflight(repo, pr, head, advisory_ruling=None, codex_hooks_owner_present=False, result=None,
+              reviewed_unstarted=None):
+    result = {} if result is None else result  # filled for the receipt: base, base_commit, verdict
     deadline = time.monotonic() + 120
     args = SimpleNamespace(repo=repo, pr=pr, head=head)
     read = watch['gh_json']
     fields = 'headRefOid,baseRefOid,baseRefName,state,isDraft,mergeStateStatus,body,changedFiles'
+    if reviewed_unstarted:
+        fields += ',mergeable'
     if repo.lower() == 'etanhey/golems':
-        fields += ',author'
+        fields += ',author,url,title,headRefName'
     def read_pr():
         return read(['pr', 'view', str(pr), '--json', fields], repo=repo,
                     timeout=max(.001, deadline - time.monotonic()))
     before = read_pr()
+    result.update(base=before.get('baseRefName'), base_commit=before.get('baseRefOid'))
     if before.get('headRefOid') != head or before.get('state') != 'OPEN' or before.get('isDraft') is not False:
         print('NOT READY: expected open, ready PR at pinned head')
         return 1
     required, strict = watch['read_required_policy'](args, before['baseRefName'], deadline)
     checks = watch['read_checks'](args, deadline)
     print(f'PR #{pr} head {head} base {before["baseRefName"]}')
-    ok, required_ids = True, set()
-    for context, app in required:
-        matching = watch['required_sources'](checks, context, app)
-        if not matching:
-            print(f'NOT-OK {context} app={app}: MISSING')
-            ok = False
-        for row in matching:
-            required_ids.add(id(row))
-            passed = watch['check_success'](row)
-            print(f'{"OK" if passed else "NOT-OK"} {context} app={app} '
-                  f'source={(row.get("app") or {}).get("id", "status" if "context" in row else "unknown")}/{row.get("workflow_id", "status" if "context" in row else "external-check")} '
-                  f'{row.get("status", row.get("state"))}/{row.get("conclusion")}')
-            ok = ok and passed
-    checks_ok, advisory = classify_checks(repo, watch['latest_checks'](checks), required_ids)
+    required_ids = set()
+    ok = require(checks, required, required_ids)
+    latest = watch['latest_checks'](checks)
+    red = [row for row in latest if id(row) not in required_ids and check_result(row) in watch['RED']]
+    reviewed, confirm_review = set(), None
+    if reviewed_unstarted:
+        review = runpy.run_path(str(Path(__file__).with_name('reviewed_unstarted.py')))['review']
+        reviewed, confirm_review = review(args, before, checks, required_ids, reviewed_unstarted, watch, deadline)
+        if any(id(row) in reviewed and security_check(row) for row in checks):
+            raise ValueError('security checks must pass independently')
+    if not required and any(id(row) not in reviewed for row in red):
+        # With no required checks, nothing marks a red check as optional.
+        print('NOT-OK no required checks configured, red checks block')
+        ok = False
+    files = {}
+    pair = swift_pair(repo, latest)
+    evidence = swift_exception(repo, pr, before, latest, required_ids, pair, files, deadline) if pair else None
+    accepted = {id(row) for row in pair} if evidence else set()
+    checks_ok, advisory = classify_checks(repo, latest, required_ids, accepted | reviewed)
     ok = ok and checks_ok
-    if advisory and (ok or not advisory_ruling):
-        ok = advisory_gate(repo, pr, advisory_ruling, deadline) and ok
-    ok = ui_skills_gate(repo, pr, before, deadline) and ok
+    if advisory:
+        names = ', '.join(sorted(set(advisory)))
+        print(f'NOTE non-required red: {names}')
+    if ok and (advisory or reviewed):
+        ok = advisory_gate(repo, pr, deadline)
+    ok = ui_skills_gate(repo, pr, before, deadline, files) and ok
+    ok = defect_class_gate(repo, pr, before, deadline, files) and ok
     ok = codex_hooks_gate(repo, before, codex_hooks_owner_present, deadline) and ok
     ok = review_head_gate(repo, pr, before, deadline) and ok
+    confirmed = evidence and confirm_swift_files(repo, pr, before, evidence[1], deadline)
     after = read_pr()
     stable_fields = ('headRefOid', 'baseRefOid', 'baseRefName', 'state', 'isDraft')
-    if any(before.get(field) != after.get(field) for field in stable_fields):
+    stable = all(before.get(field) == after.get(field) for field in stable_fields)
+    if accepted:
+        if not stable or not confirmed or before['changedFiles'] != after.get('changedFiles'):
+            print('NOT-OK Swift exception refused (point 3): PR or changed paths could not be confirmed')
+            classify_checks(repo, pair, required_ids)
+            ok = False
+        else:
+            print('OK security Analyze (swift) and CodeQL: no Swift in this change, '
+                  f'last full scan of main {evidence[0]} SUCCESS')
+    if not stable:
         print('NOT READY: PR head/base/state/draft changed during reads')
         ok = False
-    # Both UI verdicts used the first read's body; a body edited since is unchecked.
+    # The UI and defect-class verdicts used the first read's body and title; an edit since is unchecked.
     if before.get('body') != after.get('body'):
         print('NOT READY: PR body changed during reads; rerun preflight')
         ok = False
-    if not strict:
+    # Only where the old or the new title makes the defect-class rule apply.
+    if before.get('title') != after.get('title') and any(
+            defect_class_applies(repo, pr, view, deadline) for view in (before, after)):
+        print('NOT READY: PR title changed during reads; rerun preflight')
+        ok = False
+    if reviewed:
+        if after.get('mergeable') != 'MERGEABLE' or after.get('mergeStateStatus') not in ('CLEAN', 'UNSTABLE'):
+            print('NOT READY: GitHub merge protection or mergeability unresolved')
+            ok = False
+        if ok:
+            print(confirm_review())
+        print('admin not allowed')
+    elif not strict:
         print('admin not allowed: up-to-date not required')
     elif ok and not advisory and after.get('mergeStateStatus') == 'BEHIND':
         print(admin_bypass_line(repo, before['baseRefName'], deadline))
     else:
         print('admin not allowed')
     if ok and advisory:
-        names = ', '.join(sorted(set(advisory)))
-        print(f'READY-WITH-NOTE {names} (ruling: {advisory_ruling})')
+        suffix = f' (ruling: {advisory_ruling})' if advisory_ruling else ''
+        print(f'READY-WITH-NOTE {names}{suffix}')
+        result['verdict'] = 'READY-WITH-NOTE'
         return 0
     ready = ('MERGE-READY (preflight passed, merge authority still required)' if repo.lower() == 'etanhey/golems'
              else 'MERGE-READY (CI and UI gates passed; routed review and authority still required)')
+    if reviewed:
+        ready = 'MERGE-READY (reviewed hand-run; routed review and authority still required)'
     print(ready if ok else 'NOT READY')
+    result['verdict'] = 'MERGE-READY' if ok else 'NOT READY'
     return 0 if ok else 1
+
+
+# AIDEV-NOTE: hooks/merge-gate.py reads this file by the same name (receipt_path there).
+def receipt_path(repo, pr):
+    owner, name = repo.lower().split('/')
+    return Path.home() / '.golems' / 'preflight-receipts' / f'{owner}+{name}+{pr}.json'
+
+
+@contextlib.contextmanager
+def receipt_lock(path):
+    """One lock per PR, held only while the receipt is read and replaced, never during the checks."""
+    fd = os.open(path.with_name(path.name[:-len('.json')] + '.lock'), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def replace_receipt(path, receipt):
+    """Atomic 0600 replace of the receipt file."""
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix='.receipt-', suffix='.tmp')
+    try:
+        with os.fdopen(handle, 'w') as out:
+            json.dump(receipt, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def claim_receipt(path, receipt):
+    """At the start: a RUNNING receipt carrying this run's id replaces whatever was there, so the
+    run that started last owns the receipt, and a killed run leaves RUNNING, never green.
+    False (one stderr line) when it cannot be written; the verdict never depends on it."""
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with receipt_lock(path):
+            replace_receipt(path, receipt)
+        return True
+    except OSError as error:
+        print(f'merge-preflight: could not save a receipt in {path.parent} ({error.strerror or error}); '
+              'a Codex merge needs one, and an older green receipt there, if any, still counts '
+              'until a run can replace it', file=sys.stderr)
+        return False
+
+
+def publish_receipt(path, run, receipt):
+    """At the end: replace the receipt only while it still carries this run's id."""
+    try:
+        with receipt_lock(path):
+            try:
+                with open(path) as current:
+                    owner = json.load(current).get('run')
+            except (OSError, ValueError, AttributeError):
+                owner = None
+            if owner != run:
+                print(f'merge-preflight: a later preflight run for this PR owns {path}, so this run\'s verdict '
+                      f'({receipt["verdict"]}) was not saved there', file=sys.stderr)
+                return
+            replace_receipt(path, receipt)
+    except OSError as error:
+        print(f'merge-preflight: could not save the receipt {path} ({error.strerror or error}); it still says '
+              'RUNNING, so a Codex merge is refused until a run saves one', file=sys.stderr)
 
 
 def main():
@@ -410,6 +894,9 @@ def main():
     parser.add_argument('pr', type=int)
     parser.add_argument('--head', required=True)
     parser.add_argument('--advisory-ruling', help='URL or short reference for the disposition of advisory failures')
+    parser.add_argument('--reviewed-unstarted', action='append', nargs=3,
+                        metavar=('CHECK', 'EVIDENCE_ID', 'APPROVAL_ID'),
+                        help='verify a private Actions billing refusal against two PR comment IDs')
     parser.add_argument('--codex-hooks-owner-present', action='store_true',
                         help='acknowledge Etan is present for /hooks approval on each Mac after install')
     args = parser.parse_args()
@@ -419,11 +906,22 @@ def main():
         args.advisory_ruling = args.advisory_ruling.strip()
         if not args.advisory_ruling or len(args.advisory_ruling.splitlines()) != 1:
             parser.error('--advisory-ruling must be a nonempty, single-line reference')
+    receipt, run = receipt_path(args.repo, args.pr), secrets.token_hex(16)
+    stamp = dict(repo=args.repo.lower(), pr=args.pr, head=args.head, run=run, script=os.path.realpath(__file__))
+    claimed = claim_receipt(receipt, dict(stamp, base=None, base_commit=None, verdict='RUNNING', time=time.time()))
+    result = {}
     try:
-        return preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present)
+        if args.reviewed_unstarted and len(args.reviewed_unstarted) != 1:
+            raise ValueError('specify only one reviewed unstarted check')
+        code = preflight(args.repo, args.pr, args.head, args.advisory_ruling, args.codex_hooks_owner_present,
+                         result, args.reviewed_unstarted[0] if args.reviewed_unstarted else None)
     except (watch['GhCommandError'], KeyError, TypeError, ValueError, subprocess.TimeoutExpired) as error:
         print(f'NOT READY: {error}', file=sys.stderr)
-        return 2
+        code = 2
+    if claimed:  # an error leaves no verdict in result: that run's receipt says NOT READY
+        publish_receipt(receipt, run, dict(stamp, base=result.get('base'), base_commit=result.get('base_commit'),
+                                           verdict=result.get('verdict') or 'NOT READY', time=time.time()))
+    return code
 
 
 if __name__ == '__main__':

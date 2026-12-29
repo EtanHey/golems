@@ -1,6 +1,6 @@
 import { boundaryFiles } from "../ci/boundary-clones.mjs";
 import { Database } from "bun:sqlite";
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -33,10 +33,15 @@ function copyInstallerSupport(destinationRoot) {
 }
 
 const dirs = [];
+let seedRoot;
+afterAll(() => {
+  if (seedRoot) rmSync(seedRoot, { recursive: true, force: true });
+});
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const git = (cwd, ...args) => {
-  const r = spawnSync("git", ["-c", "user.name=F", "-c", "user.email=f@localhost", ...args], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", ["-c", "user.name=F", "-c", "user.email=f@localhost", ...args],
+    { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd } });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
@@ -65,6 +70,53 @@ test("MCP result warnings register PostToolUse and PostToolUseFailure, fail open
       expect(once[e.event]).toEqual([{ matcher: "mcp__.*", hooks: [{ type: "command", command: e.command, timeout: 5 }] }]);
     }
   }
+});
+
+test("command guard replaces its old file matcher and keeps shell and SQL", () => {
+  const entry = realManifest.hosts.mbp.find(e => e.id === "block-dangerous-commands");
+  const managed = { ...entry, cmd: entry.command };
+  const old = desiredHooks({}, [{ ...managed, matcher: "Bash|Write|Edit|mcp__supabase__execute_sql" }]);
+  const plan = desiredHooks(old, [managed]);
+  expect(plan.PreToolUse).toHaveLength(1);
+  for (const tool of ["Bash", "mcp__supabase__execute_sql", "Edit", "Write"]) {
+    const calls = plan.PreToolUse.filter(group => new RegExp(group.matcher).test(tool)).flatMap(group => group.hooks);
+    expect(calls).toHaveLength(["Edit", "Write"].includes(tool) ? 0 : 1);
+  }
+  expect(desiredHooks(plan, [managed])).toEqual(plan);
+});
+
+test("misplaced commands leave foreign handlers and both declared events intact", () => {
+  const cmd = "/fixture/demo.py";
+  const managed = ["PreToolUse", "PostToolUse"].map(event => ({ event, match: cmd, cmd }));
+  const ours = { type: "command", command: cmd };
+  const foreign = { type: "command", command: "echo " + cmd };
+  const declared = [{ extra: "preserve", hooks: [ours] }];
+  const hooks = desiredHooks({ PreToolUse: declared, Stop: [{ matcher: "x", hooks: [ours, foreign] }] }, managed);
+  expect(hooks.Stop).toEqual([{ matcher: "x", hooks: [foreign] }]);
+  expect(hooks.PreToolUse).toEqual(declared);
+  expect(hooks.PostToolUse).toEqual([{ hooks: [ours] }]);
+  expect(desiredHooks(hooks, managed)).toEqual(hooks);
+});
+
+test("apply moves stale managed commands and status accepts two declared events", () => {
+  const fx = fixture();
+  const manifest = manifestFor();
+  const entries = manifest.hosts.mbp;
+  entries.push({ ...entries[0], id: "second", event: "PostToolUse" });
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  expect(run(fx, "--apply").status).toBe(0);
+  const settings = JSON.parse(readFileSync(fx.settingsPath));
+  const moved = settings.hooks.PreToolUse[0].hooks[0];
+  delete settings.hooks.PreToolUse;
+  settings.hooks.Stop = [{ hooks: [{ ...moved, command: moved.command + " --old" }, EXTERNAL] }];
+  writeFileSync(fx.settingsPath, JSON.stringify(settings, null, 2) + "\n");
+  expect(run(fx, "--apply").status).toBe(0);
+  const { hooks } = JSON.parse(readFileSync(fx.settingsPath));
+  expect(hooks.Stop).toEqual([{ hooks: [EXTERNAL] }]);
+  for (const event of ["PreToolUse", "PostToolUse"]) expect(hooks[event]).toEqual([{ matcher: "Bash", hooks: [moved] }]);
+  const status = run(fx, "--status");
+  expect(status.status, status.out).toBe(0);
+  expect(status.out).toContain("settings-drift=0");
 });
 
 function manifestFor() {
@@ -134,16 +186,9 @@ function fakePython(fx, name, version) {
   return at;
 }
 
-function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
-  const scratch = path.join(here, "../../docs.local/install-hooks-fixtures");
-  mkdirSync(scratch, { recursive: true });
-  const root = realpathSync(mkdtempSync(path.join(scratch, "install-hooks-")));
-  dirs.push(root);
+function buildSeed(root) {
   const origin = path.join(root, "origin.git");
-  const home = path.join(root, "home");
-  // ownerLayout: the repo sits at ~/Gits/golems, where the recovery hint points.
-  const repo = ownerLayout ? path.join(home, "Gits/golems") : path.join(root, "golems");
-  mkdirSync(path.dirname(repo), { recursive: true });
+  const repo = path.join(root, "golems");
   git(root, "init", "-q", "--bare", "-b", "master", origin);
   git(root, "clone", "-q", origin, repo);
   mkdirSync(path.join(repo, "skills/golem-powers/demo-gate/hooks"), { recursive: true });
@@ -169,6 +214,30 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "seed");
   git(repo, "push", "-q", "origin", "HEAD:master");
+}
+
+function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
+  const scratch = path.join(here, "../../docs.local/install-hooks-fixtures");
+  mkdirSync(scratch, { recursive: true });
+  if (!seedRoot) {
+    const seed = realpathSync(mkdtempSync(path.join(scratch, "seed-")));
+    // A failed build belongs to this test. Only keep a complete seed until afterAll.
+    dirs.push(seed);
+    buildSeed(seed);
+    dirs.pop();
+    seedRoot = seed;
+  }
+  const root = realpathSync(mkdtempSync(path.join(scratch, "install-hooks-")));
+  dirs.push(root);
+  const origin = path.join(root, "origin.git");
+  const home = path.join(root, "home");
+  // ownerLayout: the repo sits at ~/Gits/golems, where the recovery hint points.
+  const repo = ownerLayout ? path.join(home, "Gits/golems") : path.join(root, "golems");
+  mkdirSync(path.dirname(repo), { recursive: true });
+  // Copy both object stores independently. A local clone can hardlink objects.
+  cpSync(path.join(seedRoot, "origin.git"), origin, { recursive: true });
+  cpSync(path.join(seedRoot, "golems"), repo, { recursive: true });
+  git(repo, "remote", "set-url", "origin", origin);
   mkdirSync(path.join(home, ".claude/hooks"), { recursive: true });
   const text = settings ?? `${JSON.stringify({ ...UNRELATED, hooks: { SessionStart: [{ hooks: [EXTERNAL] }] } }, null, 2)}\n`;
   writeFileSync(path.join(home, ".claude/settings.json"), text);
@@ -184,6 +253,42 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   return { root, repo, home, manifest, settingsPath: path.join(home, ".claude/settings.json") };
 }
 
+test("installer fixtures reuse one seed with independent files and origins", () => {
+  const a = fixture();
+  const seed = seedRoot;
+  expect(seed).toBeDefined();
+  const b = fixture({ ownerLayout: true });
+  expect(seedRoot).toBe(seed);
+  const catalog = "skills/catalog.json";
+  const file = fx => path.join(fx.repo, catalog);
+  const original = readFileSync(file(a), "utf8");
+  const initial = git(a.repo, "rev-parse", "HEAD");
+  function origin(fx) {
+    const bare = path.join(fx.root, "origin.git");
+    expect(realpathSync(bare)).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--all", "origin")).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--push", "--all", "origin")).toBe(bare);
+    return bare;
+  }
+  const remote = origin(a);
+  writeFileSync(file(a), "{}\n");
+  git(a.repo, "commit", "-qm", "only A", "--", catalog);
+  git(a.repo, "push", "-q", "origin", "HEAD:master");
+  expect(git(remote, "show", "master:" + catalog)).toBe("{}");
+
+  const c = fixture({ privateSuite: false });
+  expect(seedRoot).toBe(seed);
+  expect(new Set([a, b, c].map(fx => statSync(file(fx)).ino)).size).toBe(3);
+  for (const fx of [b, c]) {
+    expect(readFileSync(file(fx), "utf8")).toBe(original);
+    expect(git(fx.repo, "rev-parse", "HEAD")).toBe(initial);
+    expect(git(origin(fx), "rev-parse", "master")).toBe(initial);
+  }
+  writeFileSync(file(b), "only B");
+  expect(readFileSync(file(a), "utf8")).toBe("{}\n");
+  expect(readFileSync(file(c), "utf8")).toBe(original);
+});
+
 function run(fx, ...args) {
   const env = fixtureEnv(fx);
   const r = spawnSync("node", [installer, "--repo", fx.repo, "--manifest", fx.manifest, "--host", fx.host ?? "mbp", ...args], {
@@ -193,11 +298,11 @@ function run(fx, ...args) {
 }
 
 const live = (fx) => path.join(fx.repo, ".worktrees/hooks-live");
-const bakFiles = (fx) => spawnSync("ls", [path.join(fx.home, ".claude")], { encoding: "utf8" }).stdout
+const bakFiles = (fx) => spawnSync("ls", [path.join(fx.home, ".claude")], { encoding: "utf8", env: { PATH: process.env.PATH } }).stdout
   .split("\n").filter((f) => f.startsWith("settings.json.bak-"));
 
 function fixtureEnv(fx) {
-  const env = { ...process.env, HOME: fx.home, CODEX_HOME: path.join(fx.home, ".codex"),
+  const env = { PATH: process.env.PATH, HOME: fx.home, CODEX_HOME: path.join(fx.home, ".codex"),
     RATCHET_SKILL_CONFIG: path.join(fx.home, 'fixture-parity-not-configured.json'),
     GOLEMS_HEAVY_LOCK: path.join(fx.root, "fixture-heavy.lock"),
     GOLEMS_HEAVY_MIN_FREE_GB: "0", GOLEMS_WORKTREE_MIN_FREE_GB: "0", ...(fx.env ?? {}) };
@@ -253,7 +358,7 @@ function guardedFixture({ privateSuite = "absent", candidate = "pass" } = {}) {
   for (const name of ["skills/golem-powers/_shared/tests/test_public.py",
     "skills/golem-powers/tmp-block/tests/test_public.py", "skills/golem-powers/tmp-block/hooks/tests/test_public.py",
     "skills/golem-powers/git-guardian/tests/test_public.py", "skills/golem-powers/git-guardian/hooks/tests/test_public.py",
-    "scripts/tests/test_codex_policy_hook.py"]) {
+    "scripts/tests/test_codex_policy_hook.py", "scripts/tests/test_codex_policy_parity.py"]) {
     const file = path.join(fx.repo, name); mkdirSync(path.dirname(file), { recursive: true });
     const unique = file.endsWith("test_public.py") ? file.replace("test_public.py", "test_public_" + name.split("/").slice(2, -1).join("_") + ".py") : file;
     writeFileSync(unique, "import os\nfrom pathlib import Path\ndef test_public(tmp_path):\n" +
@@ -1208,7 +1313,9 @@ function pinnedManifestFixture() {
   cpSync(wrapper, path.join(directory, 'fail-open.py'));
   cpSync(path.join(here, '../hooks/private-regression-gate.py'), path.join(directory, 'private-regression-gate.py'));
   cpSync(path.join(here, '../hooks/heavy-suite.py'), path.join(directory, 'heavy-suite.py'));
-  cpSync(path.join(here, '../hooks/heavy_queue.py'), path.join(directory, 'heavy_queue.py'));
+  for (const name of ['heavy_queue.py', 'heavy_lane.py', 'heavy_records.py', 'heavy_watchdog.py']) {
+    cpSync(path.join(here, '../hooks', name), path.join(directory, name));
+  }
   cpSync(path.join(here, '../hooks/proc_identity.py'), path.join(directory, 'proc_identity.py'));
   writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(manifestFor()));
   fx.defaultInstaller = path.join(directory, 'install-hooks.mjs');
@@ -1229,6 +1336,55 @@ function runDefault(fx, ...args) {
     { env: fixtureEnv(fx), encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
 }
+test("installer timeout covers admission and both suites with room for cleanup", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  const dir = path.dirname(fx.defaultInstaller);
+  const queue = path.join(dir, "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS += 1234\n");
+  const gate = path.join(dir, "private-regression-gate.py");
+  writeFileSync(gate, readFileSync(gate, "utf8").replace(/^PRIVATE_SECONDS = \d+/m, "PRIVATE_SECONDS = 1100")
+    .replace(/^PUBLIC_SECONDS = \d+/m, "PUBLIC_SECONDS = 1200"));
+  const probe = spawnSync("python3", ["-I", "-B", "-c",
+    "import runpy,sys; g=runpy.run_path(sys.argv[1]); print(g['heavy_suite'].DEFAULT_MAX_WAIT_SECONDS)",
+    path.join(dir, "private-regression-gate.py")], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: fx.home } });
+  expect(probe.status).toBe(0);
+  const preload = path.join(fx.root, "timeout.cjs");
+  writeFileSync(preload, `const cp = require("node:child_process"), spawn = cp.spawnSync;
+cp.spawnSync = (file, args, opts) => {
+  if (args?.[2]?.endsWith("private-regression-gate.py")) console.log("gate-ms=" + opts.timeout);
+  return spawn(file, args, opts);
+};
+require("node:module").syncBuiltinESMExports();`);
+  fx.env = { NODE_OPTIONS: "--require=" + preload };
+  const result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(0);
+  const ms = Number(/gate-ms=(\d+)/.exec(result.out)?.[1]);
+  expect(ms).toBeGreaterThan((Number(probe.stdout) + 1100 + 1200) * 1000);
+  const source = readFileSync(gate, "utf8");
+  for (const bad of ["INSTALL_TIMEOUT_SECONDS = 0", "INSTALL_TIMEOUT_SECONDS = 'invalid'", "print(42); sys.exit(1)"]) {
+    writeFileSync(gate, source + "\n" + bad + "\n");
+    const invalid = runDefault(fx, "--apply");
+    expect(invalid.status).toBe(1);
+    expect(invalid.out).toContain("cannot determine private regression gate timeout");
+    expect(invalid.out).not.toContain("gate-ms=");
+  }
+});
+
+test("a private gate that never got a heavy slot ends the installer with 75 and changes nothing", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  // The real gate, without patience, below a memory floor that no machine reaches.
+  const queue = path.join(path.dirname(fx.defaultInstaller), "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS = -300\n");
+  fx.env = { GOLEMS_HEAVY_MIN_FREE_GB: "999999" };
+  const before = readFileSync(fx.settingsPath, "utf8"), result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(75);
+  expect(result.out).toContain("private regression gate: WAIT EXPIRED: memory=");
+  expect(result.out).toContain("install-hooks: NOT RUN"); expect(result.out).not.toContain("gate refused");
+  expect(existsSync(live(fx))).toBe(false); expect(readFileSync(fx.settingsPath, "utf8")).toBe(before);
+});
+
 test("tdd-guard retirement: selected manifest removes stale PreToolUse wiring on update and reapply", () => {
   const fx = pinnedManifestFixture();
   const manifest = manifestFor();
@@ -1413,6 +1569,69 @@ for (const removed of ["absent", "renamed"]) {
   });
 }
 
+function applyWhileGateChangesSettings(action) {
+  const fx = fixture();
+  chmodSync(fx.settingsPath, 0o644);
+  const manifest = path.join(fx.repo, "docs.local/private-guard-suites/manifest.json");
+  const suite = JSON.parse(readFileSync(manifest));
+  const file = suite.fixtures[0].path;
+  const source = readFileSync(file, "utf8") +
+    `    if i == 0:\n        from pathlib import Path\n        Path(${JSON.stringify(fx.settingsPath)}).${action}\n`;
+  writeFileSync(file, source);
+  suite.fixtures[0].sha256 = createHash("sha256").update(source).digest("hex");
+  writeFileSync(manifest, JSON.stringify(suite));
+  const before = readFileSync(fx.settingsPath, "utf8");
+  const result = run(fx, "--apply");
+  expect(result.out).toContain("PASS 96 private cases");
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(bakFiles(fx)).toEqual([]);
+  expect(existsSync(live(fx))).toBe(false);
+  return { before, after: readFileSync(fx.settingsPath, "utf8"), mode: statSync(fx.settingsPath).mode & 0o777 };
+}
+
+test("apply preserves a settings mode change made during the gate", () => {
+  const { before, after, mode } = applyWhileGateChangesSettings("chmod(0o600)");
+  expect(after).toBe(before);
+  expect(mode).toBe(0o600);
+});
+
+test("apply preserves a settings edit made during live checkout", () => {
+  const fx = fixture({ privateSuite: false });
+  fx.host = "m1";
+  const manifest = manifestFor();
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  // This synthetic checkout has no suites to run, just like the clone wiring fixture.
+  fx.env = { GOLEMS_HEAVY_MAX_LOAD: "1000" };
+  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), "HEAD");
+  git(fx.repo, "commit", "--allow-empty", "-qm", "next pin");
+  const sha = git(fx.repo, "rev-parse", "HEAD");
+  const hooks = path.join(fx.root, "checkout-hooks");
+  mkdirSync(hooks);
+  git(fx.repo, "config", "core.hooksPath", hooks);
+  const edited = JSON.stringify({ theme: "dark" }, null, 2) + "\n";
+  writeFileSync(path.join(hooks, "post-checkout"),
+    `#!/bin/sh\n[ "\${PWD##*/}" = hooks-live ] || exit 0\nprintf '%s' '${edited}' > "$HOME/.claude/settings.json"\n`, { mode: 0o755 });
+  const result = run(fx, "--update", sha, "--apply");
+  expect(git(live(fx), "rev-parse", "HEAD"), result.out).toBe(sha);
+  expect(readFileSync(fx.settingsPath, "utf8")).toBe(edited);
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(existsSync(fx.settingsPath + ".install-hooks-tmp")).toBe(false);
+  expect(run(fx, "--update", sha, "--apply").status).toBe(0);
+  const settings = JSON.parse(readFileSync(fx.settingsPath));
+  expect(settings.theme).toBe("dark");
+  expect(settings.hooks).toBeDefined();
+}, 60_000);
+
+test("apply preserves a settings edit made during the gate", () => {
+  const edited = JSON.stringify({ theme: "new" }, null, 2) + "\n";
+  const { after, mode } = applyWhileGateChangesSettings(`write_text(${JSON.stringify(edited)})`);
+  expect(after).toBe(edited);
+  expect(mode).toBe(0o644);
+});
+
 for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
   test(`derived bytecode is purged before and after concurrent gate write on ${mode}`, () => {
     const fx = guardedFixture({ privateSuite: "present" });
@@ -1586,11 +1805,23 @@ test("policy gates, including thread-group-gate, opt into fail-closed on every h
 const groupTool = "mcp__t3_code__t3_thread_group";
 const domain = { id: "domain-id", name: "Infrastructure" };
 
-function groupingFixture(body, { tool = groupTool, caller = "lead", state = true } = {}) {
+// groupsFile: undefined runs the hook from this checkout with the real standards file;
+// a string runs a copy of the hook beside that file content, null beside no file at all.
+function groupingFixture(body, { tool = groupTool, caller = "lead", state = true, groupsFile } = {}) {
   const scratch = path.join(sourceRoot, "docs.local");
   mkdirSync(scratch, { recursive: true });
   const root = mkdtempSync(path.join(scratch, "thread-group-test-"));
   dirs.push(root);
+  let hookRoot = sourceRoot;
+  if (groupsFile !== undefined) {
+    hookRoot = path.join(root, "release");
+    const hooks = path.join(hookRoot, "skills/golem-powers/thread-group-gate/hooks");
+    mkdirSync(hooks, { recursive: true });
+    mkdirSync(path.join(hookRoot, "standards"));
+    cpSync(path.join(sourceRoot, "skills/golem-powers/thread-group-gate/hooks/thread-group-gate-pretooluse.py"),
+      path.join(hooks, "thread-group-gate-pretooluse.py"));
+    if (groupsFile !== null) writeFileSync(path.join(hookRoot, "standards/thread-groups.json"), groupsFile);
+  }
   const home = path.join(root, "home");
   const userdata = path.join(home, ".t3/userdata");
   mkdirSync(userdata, { recursive: true });
@@ -1613,6 +1844,10 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
       );
       CREATE UNIQUE INDEX runs_thread_ordinal_idx ON orchestration_v2_projection_runs(thread_id, ordinal);
       CREATE INDEX runs_thread_status_idx ON orchestration_v2_projection_runs(thread_id, status);
+      CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);
+      INSERT INTO projection_projects VALUES ('project', '/work/project', NULL), ('separate-project', '/work/separate', NULL),
+        ('brainlayer', '/work/brainlayer/', NULL), ('brainlayer-tree', '/work/BrainLayer/.worktrees/w-1', NULL),
+        ('voicelayer', '/work/voicelayer', NULL), ('gone', '/work/brainlayer', '2026-12-21');
     `);
     function thread(id, title, payload = {}, { archived = null, deleted = null, project = "project" } = {}) {
       db.run("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)",
@@ -1621,8 +1856,8 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
           lineage: { parentThreadId: null, relationshipToParent: null }, ...payload,
         })]);
     }
-    function launch(id, sender, status = "running", payload = {}, { archived = null, messageId = id } = {}) {
-      thread(id, id, payload, { archived });
+    function launch(id, sender, status = "running", payload = {}, { archived = null, messageId = id, project } = {}) {
+      thread(id, id, payload, { archived, project });
       db.run("INSERT INTO orchestration_v2_projection_messages VALUES (?, ?, 'user', ?, NULL)",
         [messageId, id, JSON.stringify({ senderThreadId: sender, createdBy: "agent", creationSource: "mcp" })]);
       db.run("INSERT INTO orchestration_v2_projection_runs VALUES (?, ?, ?, 1)",
@@ -1636,7 +1871,7 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
         .replace("{python}", '"' + hookPython() + '"')
         .replace("{hooks}/golems-fail-open.py", '"' + wrapper + '"')
         .replace(" --fail-closed ", ` --fail-closed --budget ${entry.timeout - 1} `)
-        .replace(`{hooks}/${entry.link}/hooks/${entry.match}`, '"' + path.join(sourceRoot, entry.source, "hooks", entry.match) + '"');
+        .replace(`{hooks}/${entry.link}/hooks/${entry.match}`, '"' + path.join(hookRoot, entry.source, "hooks", entry.match) + '"');
       const r = spawnSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8",
         env: { HOME: home, PATH: process.env.PATH, T3CODE_THREAD_ID: caller },
         input: JSON.stringify({ session_id: "fixture", hook_event_name: "PreToolUse", tool_name: tool, tool_input: toolInput, cwd: root }),
@@ -1775,7 +2010,7 @@ test("thread-group-gate refuses unknown state and has explicit local-only eviden
   groupingFixture(({ thread, launch, invoke, db }) => {
     thread("lead", "Infrastructure Lead");
     launch("worker", "lead");
-    expectGroupRefusal(invoke, "linked environment", { action: "group", group: domain, environmentId: "remote" });
+    expectGroupRefusal(invoke, "thread titles", { action: "group", group: domain, environmentId: "remote" });
     expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: domain, threadId: "missing" });
     db.exec("DROP TABLE orchestration_v2_projection_runs");
     expectGroupRefusal(invoke, "ask the skills lead");
@@ -1792,6 +2027,210 @@ test("thread-group-gate never groups owner threads or nested delegates", () => {
         { action: "group", group: domain, threadId });
     }
   });
+});
+
+const repoGroups = JSON.parse(readFileSync(path.join(sourceRoot, "standards/thread-groups.json"), "utf8")).groups;
+const brainGroup = repoGroups.find(g => g.repo === "brainlayer");
+const voiceGroup = repoGroups.find(g => g.repo === "voicelayer");
+const asGroup = ({ id, name, icon }) => ({ id, name, icon });
+const allowed = { status: 0, reason: "", ran: true };
+
+test("thread-group repo list names the BrainLayer and VoiceLayer groups and ships with the release", () => {
+  expect(asGroup(brainGroup)).toEqual({ id: "efd7e364-3c09-408d-a1f3-82cd124ad21c", name: "BrainLayer",
+    icon: { kind: "lucide", name: "brain", color: "violet" } });
+  expect(voiceGroup).toMatchObject({ id: "365e9b37-2d21-494e-8fee-145f5914df22", name: "VoiceLayer" });
+  const shipped = JSON.parse(readFileSync(path.join(sourceRoot, "scripts/release/shipped-paths.json"), "utf8"));
+  expect(shipped.support).toContain("standards/thread-groups.json");
+  expect(shipped.roots).toContain("skills/golem-powers/");
+});
+
+function crossRepoWorker(body) {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "VoiceLayer Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead", "running", {}, { project: "brainlayer" });
+    launch("tree-worker", "lead", "running", {}, { project: "brainlayer-tree" });
+    for (const threadId of ["worker", "tree-worker"]) body(invoke, threadId);
+  });
+}
+
+test("thread-group-gate puts a worker in its repo's group", () => {
+  crossRepoWorker((invoke, threadId) =>
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId })).toEqual(allowed));
+});
+
+test("thread-group-gate keeps a worker out of its lead's group when its repo has its own", () => {
+  crossRepoWorker((invoke, threadId) =>
+    expectGroupRefusal(invoke, "repo has its own group", { action: "group", group: asGroup(voiceGroup), threadId }));
+});
+
+test("thread-group-gate uses the repository of a T3 worktree project", () => {
+  groupingFixture(({ db, thread, launch, invoke }) => {
+    thread("lead", "Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead");
+    const join = group => ({ action: "group", group: asGroup(group), threadId: "worker" });
+    for (const root of ["/work/.t3/worktrees/brainlayer/feat-a", "/work/.t3/worktrees/BrainLayer/voicelayer/"]) {
+      db.run("UPDATE projection_projects SET workspace_root = ? WHERE project_id = 'project'", [root]);
+      expect(invoke(join(brainGroup))).toEqual(allowed);
+      expectGroupRefusal(invoke, "repo has its own group", join(voiceGroup));
+    }
+    for (const root of ["/work/worktrees/brainlayer/feat-a", "/work/.t3/worktrees/brainlayer/feat-a/subdir",
+      "/work/.t3/worktrees/other/brainlayer/subdir", "/work/.t3/worktrees/brainlayer/.."]) {
+      db.run("UPDATE projection_projects SET workspace_root = ? WHERE project_id = 'project'", [root]);
+      expect(invoke(join(voiceGroup))).toEqual(allowed);
+      expectGroupRefusal(invoke, "ask the skills lead", join(brainGroup));
+    }
+  });
+});
+
+test("thread-group-gate lets a worker of any lead, even orc, join its repo's group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("orc", "orc — fleet");
+    launch("worker", "orc", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "worker" })).toEqual(allowed);
+    expectGroupRefusal(invoke, "orc, triage and coach", { action: "group", group: asGroup(brainGroup), threadId: "orc" });
+  }, { caller: "orc" });
+});
+
+test("thread-group-gate puts a lead with a repo entry in that repo's group only", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Memory Lead", {}, { project: "brainlayer" });
+    launch("worker", "lead", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup) })).toEqual(allowed);
+    expectGroupRefusal(invoke, "repo has its own group", { action: "group", group: domain });
+  });
+});
+
+test("thread-group-gate refuses a worker or lead whose project cannot be read", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Memory Lead", { group: asGroup(brainGroup) }, { project: "gone" });
+    launch("worker", "lead", "running", {}, { project: "missing-project" });
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId: "worker" });
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup) });
+  });
+});
+
+test("thread-group-gate refuses a listed worker whose launching thread cannot be read", () => {
+  groupingFixture(({ thread, launch, invoke, db }) => {
+    thread("caller", "Caller");
+    launch("orphan", "missing-lead", "running", {}, { project: "brainlayer" });
+    thread("blank", "Blank Lead");
+    db.run("UPDATE orchestration_v2_projection_threads SET payload_json = NULL WHERE thread_id = 'blank'");
+    launch("blank-worker", "blank", "running", {}, { project: "brainlayer" });
+    thread("listy", "List Lead");
+    db.run("UPDATE orchestration_v2_projection_threads SET payload_json = '[]' WHERE thread_id = 'listy'");
+    launch("listy-worker", "listy", "running", {}, { project: "brainlayer" });
+    for (const threadId of ["orphan", "blank-worker", "listy-worker"]) {
+      expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId });
+    }
+  }, { caller: "caller" });
+});
+
+test("thread-group-gate groups a worker that leads a running worker even when its own launcher cannot be read", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("gone", "Gone Lead", {}, { archived: "2026-12-21" });
+    launch("listed-mid", "gone", "running", {}, { project: "brainlayer" });
+    launch("listed-leaf", "listed-mid", "running", {}, { project: "brainlayer" });
+    launch("plain-mid", "gone", "running", {});
+    launch("plain-leaf", "plain-mid", "running", {});
+    launch("lone", "gone", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "listed-mid" })).toEqual(allowed);
+    expect(invoke({ action: "group", group: domain, threadId: "plain-mid" })).toEqual(allowed);
+    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId: "lone" });
+  }, { caller: "listed-mid" });
+});
+
+test("thread-group-gate lets a worker of a readable owner-made or settled lead join its repo's group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("caller", "Caller");
+    thread("owner", "Owner Lead", { createdBy: "user" });
+    thread("settled", "Settled Lead", { settledAt: "2026-12-21" });
+    launch("owner-worker", "owner", "running", {}, { project: "brainlayer" });
+    launch("settled-worker", "settled", "running", {}, { project: "brainlayer" });
+    for (const threadId of ["owner-worker", "settled-worker"]) {
+      expect(invoke({ action: "group", group: asGroup(brainGroup), threadId })).toEqual(allowed);
+    }
+  }, { caller: "caller" });
+});
+
+test("thread-group-gate takes only a non-blank string environmentId as the other Mac", () => {
+  groupingFixture(({ thread, invoke }) => {
+    thread("lead", "Infrastructure Lead");
+    thread("coach", "coach (5)", {}, { project: "brainlayer" });
+    for (const environmentId of ["", "  ", null, 0, 1, true, false, ["remote"], { id: "remote" }]) {
+      const result = invoke({ action: "group", group: asGroup(brainGroup), environmentId, threadId: "coach" });
+      expect({ environmentId, status: result.status }).toEqual({ environmentId, status: 2 });
+    }
+  });
+});
+
+test("thread-group-gate allows a repo group named like a thread only as an exact entry", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Voice Lead", {}, { project: "voicelayer" });
+    launch("worker", "lead", "running", {}, { project: "voicelayer" });
+    thread("old", "VoiceLayer", {}, { archived: "2026-12-21" });
+    expect(invoke({ action: "group", group: asGroup(voiceGroup), threadId: "worker" })).toEqual(allowed);
+    expectGroupRefusal(invoke, "matches a thread title",
+      { action: "group", group: { id: "another-id", name: "VoiceLayer" }, threadId: "worker" });
+  });
+});
+
+test("thread-group-gate lets the other Mac use only an exact repo group, and says what it could not check", () => {
+  groupingFixture(({ invoke }) => {
+    expect(invoke({ action: "group", group: asGroup(brainGroup), environmentId: "remote", threadId: "w" })).toEqual(allowed);
+    for (const group of [{ ...asGroup(brainGroup), name: "Brainlayer" }, { ...asGroup(brainGroup), id: voiceGroup.id },
+      domain, { name: brainGroup.name }]) {
+      expectGroupRefusal(invoke, "worker state, repo and thread titles were not checked",
+        { action: "group", group, environmentId: "remote", threadId: "w" });
+    }
+  }, { state: false, caller: "" });
+});
+
+test("thread-group-gate never puts owner threads, delegates or protected seats in a repo group", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Memory Lead", {}, { project: "brainlayer" });
+    thread("coach", "coach (5)", {}, { project: "brainlayer" });
+    launch("worker", "coach", "running", {}, { project: "brainlayer" });
+    launch("owner", "lead", "running", { createdBy: "user" }, { project: "brainlayer" });
+    launch("delegate", "lead", "running", { delegatedFrom: { threadId: "lead" } }, { project: "brainlayer" });
+    for (const threadId of ["owner", "delegate"]) {
+      expectGroupRefusal(invoke, "owner threads and nested delegates", { action: "group", group: asGroup(brainGroup), threadId });
+    }
+    expectGroupRefusal(invoke, "orc, triage and coach", { action: "group", group: asGroup(brainGroup), threadId: "coach" });
+  });
+});
+
+const groupsJson = groups => JSON.stringify({ schema: 1, groups });
+for (const [label, content] of [
+  ["missing", null],
+  ["broken", "{ not json"],
+  ["oversized", groupsJson(repoGroups) + " ".repeat(64 * 1024)],
+  ["deeply nested", "[".repeat(50_000)],
+  ["without schema 1", JSON.stringify({ groups: repoGroups })],
+  ["with schema true", JSON.stringify({ schema: true, groups: repoGroups })],
+  ["with schema 1.0", '{"schema": 1.0, "groups": ' + JSON.stringify(repoGroups) + "}"],
+  ["with schema \"1\"", JSON.stringify({ schema: "1", groups: repoGroups })],
+  ["with a numeric id", groupsJson([{ ...brainGroup, id: 7 }])],
+  ["with a duplicate repo", groupsJson([brainGroup, { ...brainGroup, id: "other" }])],
+  ["with an entry missing its icon", groupsJson([{ repo: "brainlayer", id: brainGroup.id, name: brainGroup.name }])],
+]) {
+  test(`thread-group-gate refuses, without crashing, when the repo group list is ${label}`, () => {
+    groupingFixture(({ thread, launch, invoke }) => {
+      thread("lead", "Infrastructure Lead");
+      launch("worker", "lead");
+      expectGroupRefusal(invoke, "repo group list (standards/thread-groups.json) cannot be read");
+      expectGroupRefusal(invoke, "repo group list (standards/thread-groups.json) cannot be read",
+        { action: "group", group: asGroup(brainGroup), environmentId: "remote" });
+      expect(invoke({ action: "ungroup", threadId: "worker" })).toEqual(allowed);
+    }, { groupsFile: content });
+  });
+}
+
+test("thread-group-gate run from a copied release tree reads the list beside it", () => {
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("lead", "Voice Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead", "running", {}, { project: "brainlayer" });
+    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "worker" })).toEqual(allowed);
+  }, { groupsFile: readFileSync(path.join(sourceRoot, "standards/thread-groups.json"), "utf8") });
 });
 
 const legacyLauncher = "import os,sys\nif not os.path.isfile(sys.argv[1]):\n print('legacy missing target (allowing)', file=sys.stderr)\n sys.exit(0)\n";
@@ -1944,7 +2383,7 @@ function policyFixture() {
       filter: (s) => !/\/(tests|evals|__pycache__)(\/|$)|\.pyc$/.test(s.slice(sourceRepo.length)) });
   }
   for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "install-hooks.sh", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs", "fail-open.py",
-    "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
+    "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "heavy_lane.py", "heavy_records.py", "heavy_watchdog.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
     cpSync(path.join(sourceRepo, "scripts/hooks", name), path.join(fx.repo, "scripts/hooks", name));
   }
   mkdirSync(path.join(fx.repo, "scripts/repogolem"), { recursive: true });
@@ -1956,6 +2395,7 @@ function policyFixture() {
   }
   mkdirSync(path.join(fx.repo, "scripts/tests"), { recursive: true });
   writeFileSync(path.join(fx.repo, "scripts/tests/test_codex_policy_hook.py"), "def test_public():\n    pass\n");
+  writeFileSync(path.join(fx.repo, "scripts/tests/test_codex_policy_parity.py"), "def test_public():\n    pass\n");
   const manifest = { hosts: { mbp: realManifest.hosts.mbp.filter((e) => ["tmp-block", "pre_tool_use"].includes(e.id)) } };
   writeFileSync(fx.manifest, JSON.stringify(manifest));
   writeFileSync(path.join(fx.repo, "scripts/hooks/manifest.json"), JSON.stringify(manifest));
@@ -2329,6 +2769,180 @@ test("M1 window gate registers both T3 spellings and status reports absent confi
   expect(run(fx, "--status").out).toContain("m1-window-gate seat (procedure lock checked per call)");
 });
 
+// Two real Node copies (symlinks or shims would share one process.execPath) and
+// a CLI runner that hands the child a small explicit environment.
+function twoNodeCli(fx) {
+  const runtime = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' }).stdout.trim();
+  const nodeA = path.join(fx.root, 'a/node');
+  const nodeB = path.join(fx.root, 'b/node');
+  for (const node of [nodeA, nodeB]) {
+    mkdirSync(path.dirname(node));
+    cpSync(runtime, node);
+  }
+  const cli = path.join(path.dirname(installer), 'install-hooks.sh');
+  function invoke(node, ...args) {
+    fx.env = { PATH: `${path.dirname(node)}:${process.env.PATH}` };
+    const full = fixtureEnv(fx);
+    const env = { GOLEMS_HEAVY_MAX_LOAD: '1000' };
+    for (const key of ['HOME', 'PATH', 'CODEX_HOME', 'RATCHET_SKILL_CONFIG', 'GOLEMS_HEAVY_LOCK',
+      'GOLEMS_HEAVY_MIN_FREE_GB', 'GOLEMS_WORKTREE_MIN_FREE_GB']) env[key] = full[key];
+    const r = spawnSync('bash', [cli, '--repo', fx.repo, '--manifest', fx.manifest, '--host', fx.host ?? 'mbp', ...args],
+      { env, encoding: 'utf8' });
+    return { status: r.status, out: r.stdout + r.stderr };
+  }
+  return { nodeA, nodeB, invoke };
+}
+
+test('clone status with no clones in the home is unchanged whichever Node runs it', () => {
+  const fx = fixture();
+  const { nodeA, nodeB, invoke } = twoNodeCli(fx);
+  const applied = invoke(nodeA, '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  for (const node of [nodeA, nodeB]) {
+    const status = invoke(node, '--status');
+    expect(status.status, status.out).toBe(0);
+    expect(status.out).toContain('boundary-prepush-drift=0 clones=0');
+    expect(status.out).not.toContain('hook-node');
+  }
+  expect(existsSync(path.join(fx.home, '.claude/hooks/golems-hook-node.json'))).toBe(false);
+});
+
+test('clone status without any registered Node says so instead of crashing', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  const { nodeA, nodeB, invoke } = twoNodeCli(fx);
+  for (const node of [nodeA, nodeB]) {
+    const status = invoke(node, '--status');
+    expect(status.status, status.out).toBe(1);
+    expect(status.out).toContain('hook-node BAD: no absolute shell-safe registered Node path');
+    // Never falls back to checking the clones against the caller's Node.
+    expect(status.out).toContain('boundary-prepush drift: invalid hook Node pin');
+    expect(status.out).not.toMatch(/^\s+at /m);
+  }
+  expect(existsSync(path.join(fx.repo, '.git/golems-boundary-hooks'))).toBe(false);
+});
+
+test('clone status uses the registered Node across different CLI executables', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  addWrappedStopHook(fx);
+  const manifest = JSON.parse(readFileSync(fx.manifest, 'utf8'));
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  const { nodeA, nodeB, invoke } = twoNodeCli(fx);
+  const registered = path.join(fx.root, 'bin/node');
+  mkdirSync(path.dirname(registered));
+  symlinkSync(nodeA, registered);
+  fx.host = 'm1';
+  const applied = invoke(registered, '--update', '--apply');
+  expect(applied.status, applied.out).toBe(0);
+  const hooks = path.join(fx.repo, '.git/golems-boundary-hooks');
+  const push = path.join(hooks, 'pre-push');
+  const commit = path.join(hooks, 'pre-commit');
+  const record = path.join(fx.home, '.claude/hooks/golems-hook-node.json');
+  expect(JSON.parse(readFileSync(record, 'utf8')).path).toBe(registered);
+  const original = readFileSync(push, 'utf8');
+  expect(original).toContain(`'${nodeA}'`);
+  function check(exit, message) {
+    const snapshot = () => [push, commit, record, fx.settingsPath].map(file =>
+      existsSync(file) ? [readFileSync(file, 'utf8'), statSync(file).mtimeMs] : null);
+    const before = snapshot();
+    for (const node of [nodeA, nodeB]) {
+      const status = invoke(node, '--status');
+      expect(status.status, status.out).toBe(exit);
+      expect(status.out).toContain(message);
+      expect(snapshot()).toEqual(before);
+    }
+  }
+  check(0, 'boundary-prepush-drift=0 clones=1');
+  const reapplied = invoke(nodeB, '--apply');
+  expect(reapplied.status, reapplied.out).toBe(0);
+  expect(readFileSync(push, 'utf8')).toBe(original);
+  const marker = path.join(fx.root, 'ran-wrapper');
+  writeFileSync(push, `touch '${marker}'\n` + original);
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  expect(existsSync(marker)).toBe(false);
+  writeFileSync(push, original.replaceAll(nodeA, nodeB));
+  const originalCommit = readFileSync(commit, 'utf8');
+  writeFileSync(commit, originalCommit.replaceAll(nodeA, nodeB));
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  writeFileSync(push, original);
+  writeFileSync(commit, originalCommit);
+  renameSync(commit, commit + '.saved');
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  renameSync(commit + '.saved', commit);
+  chmodSync(push, 0o644);
+  check(1, 'boundary-prepush-drift=1 clones=1');
+  chmodSync(push, 0o755);
+  renameSync(registered, registered + '.saved');
+  check(1, 'missing or not executable');
+  renameSync(registered + '.saved', registered);
+  renameSync(record, record + '.saved');
+  check(0, 'boundary-prepush-drift=0 clones=1'); // Legacy absolute registration.
+  writeFileSync(record, 'invalid');
+  check(1, 'hook-node BAD: invalid Node record');
+  renameSync(record + '.saved', record);
+  const saved = JSON.parse(readFileSync(record, 'utf8'));
+  expect(saved.executable).toBe(nodeA);
+  // An older record without the executable, through the symlink.
+  writeFileSync(record, JSON.stringify({ path: saved.path, version: saved.version }));
+  check(0, 'boundary-prepush-drift=0 clones=1');
+  writeFileSync(record, JSON.stringify({ ...saved, executable: path.join(fx.root, 'gone/node') }));
+  check(1, 'missing or unusable; re-run --apply');
+  // A damaged registration pointing at a managed wrapper is never run.
+  const ran = path.join(fx.root, 'ran-commit-wrapper');
+  const [shebang, ...rest] = originalCommit.split('\n');
+  writeFileSync(commit, [shebang, `touch '${ran}'`, ...rest].join('\n'));
+  const alias = path.join(fx.root, 'bin/commit-alias');
+  symlinkSync(commit, alias);
+  for (const target of [commit, alias]) {
+    writeFileSync(record, JSON.stringify({ ...saved, path: target }));
+    check(1, 'resolves into Git hook storage');
+    writeFileSync(record, JSON.stringify({ ...saved, executable: target }));
+    check(1, 'missing or unusable; re-run --apply');
+  }
+  expect(existsSync(ran)).toBe(false);
+}, 120_000);
+
+test('a registered shim that picks Node from PATH gives one clone answer', () => {
+  const fx = fixture({ ownerLayout: true, privateSuite: false });
+  const manifest = JSON.parse(readFileSync(fx.manifest, 'utf8'));
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  fx.host = 'm1';
+  const { nodeA, nodeB, invoke } = twoNodeCli(fx);
+  const shim = path.join(fx.root, 'shim/node');
+  mkdirSync(path.dirname(shim));
+  writeFileSync(shim, '#!/bin/sh\nexec node "$@"\n', { mode: 0o755 });
+  const applied = invoke(nodeA, '--apply', '--node', shim);
+  expect(applied.status, applied.out).toBe(0);
+  const record = path.join(fx.home, '.claude/hooks/golems-hook-node.json');
+  const saved = JSON.parse(readFileSync(record, 'utf8'));
+  expect(saved).toEqual({ path: shim, version: saved.version, executable: nodeA });
+  const hooks = path.join(fx.repo, '.git/golems-boundary-hooks');
+  const wrappers = () => ['pre-push', 'pre-commit'].map(name => readFileSync(path.join(hooks, name), 'utf8'));
+  const original = wrappers();
+  const statusFromBoth = (exit, message) => {
+    for (const node of [nodeA, nodeB]) {
+      const status = invoke(node, '--status');
+      expect(status.status, status.out).toBe(exit);
+      expect(status.out).toContain(message);
+    }
+  };
+  statusFromBoth(0, 'boundary-prepush-drift=0 clones=1');
+  const reapplied = invoke(nodeB, '--apply');
+  expect(reapplied.status, reapplied.out).toBe(0);
+  expect(wrappers()).toEqual(original);
+  expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual(saved);
+  statusFromBoth(0, 'boundary-prepush-drift=0 clones=1');
+  // Without the recorded executable a script registration is never guessed at.
+  writeFileSync(record, JSON.stringify({ path: shim, version: saved.version }));
+  statusFromBoth(1, `${shim} is a script; re-run --apply`);
+  // A recorded executable that is gone is resolved again by --apply.
+  writeFileSync(record, JSON.stringify({ ...saved, executable: path.join(fx.root, 'gone/node') }));
+  const repaired = invoke(nodeB, '--apply');
+  expect(repaired.status, repaired.out).toBe(0);
+  expect(JSON.parse(readFileSync(record, 'utf8')).executable).toBe(nodeB);
+}, 120_000);
+
 for (const hookName of ['pre-commit', 'pre-push']) {
 test(`${hookName} clone installer status is red after removal and green after repair`, () => {
   const fx = fixture({ ownerLayout: true, privateSuite: false });
@@ -2401,7 +3015,7 @@ test('scratch HOME fleet install never calls launchctl in the real user domain',
   const manifest = manifestFor(); manifest.fleet_hosts = ['mbp'];
   writeFileSync(fx.manifest, JSON.stringify(manifest));
   const fleet = path.join(fx.repo, 'scripts/fleet'); mkdirSync(fleet, { recursive: true });
-  for (const name of ['worktree-sweeper', 'disk-guard']) {
+  for (const name of ['worktree-sweeper']) {
     cpSync(path.join(here, `../fleet/com.golems.${name}.plist.template`), path.join(fleet, `com.golems.${name}.plist.template`));
   }
   git(fx.repo, 'add', '.'); git(fx.repo, 'commit', '-qm', 'fleet fixture'); git(fx.repo, 'push', '-q', 'origin', 'HEAD:master');
@@ -2417,8 +3031,8 @@ test('scratch HOME fleet install never calls launchctl in the real user domain',
   expect(calls.filter(call => call.startsWith('bootstrap '))).toEqual([]);
   expect(calls).toEqual([]);
   expect(result.out).toContain('fleet launchd: skipped');
-  for (const name of ['worktree-sweeper', 'disk-guard']) {
-    const wrapper = path.join(fx.home, '.local/lib/golems', name === 'disk-guard' ? 'Golems Disk Guard' : 'Golems Worktree Sweeper');
+  for (const name of ['worktree-sweeper']) {
+    const wrapper = path.join(fx.home, '.local/lib/golems', 'Golems Worktree Sweeper');
     expect(readFileSync(path.join(fx.home, `Library/LaunchAgents/com.golems.${name}.plist`), 'utf8')).toContain(`<string>${wrapper}</string>`);
     expect(readFileSync(wrapper, 'utf8')).toContain(`exec '${stableNode}' "$@"`);
   }

@@ -12,7 +12,7 @@ Homebrew must be installed. Check with:
 brew --version
 ```
 
-If not installed:
+If not installed, the owner runs (an agent's guards refuse a piped installer):
 ```bash
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 ```
@@ -122,7 +122,7 @@ bun --version
 
 ### CodeRabbit CLI (Optional)
 
-For the `/coderabbit` code review skill.
+For the `/coderabbit` code review skill. The owner runs this step (an agent's guards refuse a piped installer):
 
 ```bash
 curl -fsSL https://coderabbit.ai/install.sh | bash

@@ -1,5 +1,6 @@
-# Correct under-reporting labels on same-repo PRs; forks retain failure.
-# Size labels are informational; missing labels still warn.
+# Same-repo PRs: add a missing size label, keep the right one of several, raise
+# one that under-reports. Forks have a read-only token: a missing label warns, a
+# wrong one fails. Labels set with github.token start no new run of this workflow.
 name: pr-size-label
 
 on:

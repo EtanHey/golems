@@ -6,6 +6,19 @@ prepare_private() {
   export HOME="$TEST_ROOT/home" GOLEMS_HEAVY_LOCK="$TEST_ROOT/lock"
   export WORKTREE_GC_CMUX_REGISTRY="$TEST_ROOT/registry.jsonl"
   : > "$WORKTREE_GC_CMUX_REGISTRY"
+  # An incomplete cwd census stops before the registry. Hold this unrelated
+  # input steady while exercising real registry parsing and PID lookup.
+  local census="$TEST_ROOT/census"
+  mkdir "$census"
+  printf '%s\n' '#!/bin/sh' 'case "$*" in' \
+    '  *lstart=*) printf "101 S start\n102 S start\n" ;;' \
+    '  *) printf "101\n102\n" ;;' 'esac' > "$census/ps"
+  printf '#!/bin/sh\nprintf "p101\\nfcwd\\nn/outside\\n"\n' > "$census/lsof"
+  if [[ "${1:-complete}" == complete ]]; then
+    printf 'printf "p102\\nfcwd\\nn/outside\\n"\n' >> "$census/lsof"
+  fi
+  chmod +x "$census/ps" "$census/lsof"
+  export PATH="$census:$PATH"
 }
 clean_git() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_COMMON_DIR -u GIT_INDEX_FILE \
@@ -115,7 +128,7 @@ SH
     esac
     run env WORKTREE_GC_CMUX_REGISTRY="$reg" "$WORKTREE_GC" --apply --idle-hours 0 --repo "$a"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"KEEP-undetermined"*"registry"* ]] || false
+    [[ "$output" == *" · KEEP-undetermined · cmux registry missing, unreadable or invalid: $reg"* ]] || false
     [ -d "$target" ]
   done
 }
@@ -129,10 +142,11 @@ SH
   printf '{"pid":%s,"cwd":"%s"}\n' "$$" "$target" > "$WORKTREE_GC_CMUX_REGISTRY"
   run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$a"
   [ "$status" -eq 0 ]; [ -d "$target" ]
-  [[ "$output" == *"KEEP-live"* ]] || false
+  [[ "$output" == *" · KEEP-live · a live cmux-registered agent was launched inside the worktree"* ]] || false
 }
 
 @test "D3 an active real bisect survives while HEAD is remotely represented" {
+  prepare_private
   a="$(make_fixture_repo bisect)"
   for n in 1 2 3; do commit_fixture_file "$a" "$n.txt"; done
   clean_git -C "$a" push -q origin main
@@ -145,23 +159,38 @@ SH
 }
 
 @test "D5 standalone absent registry is optional; nightly absent registry refuses cleanup" {
+  prepare_private
   a="$(make_fixture_repo optional)"; target="$(add_branch_worktree "$a" target)"
   run env -u WORKTREE_GC_CMUX_REGISTRY "$WORKTREE_GC" --apply --idle-hours 0 --repo "$a"
   [ "$status" -eq 0 ]; [ ! -d "$target" ]
   a="$(make_fixture_repo required)"; target="$(add_branch_worktree "$a" target)"
   run env -u WORKTREE_GC_CMUX_REGISTRY "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$a"
   [ "$status" -eq 0 ]; [ -d "$target" ]
-  [[ "$output" == *"KEEP-undetermined"*"registry"* ]] || false
+  [[ "$output" == *" · KEEP-undetermined · cmux registry missing, unreadable or invalid:"* ]] || false
+}
+
+@test "D5 partial process coverage keeps the tree before registry validation" {
+  prepare_private partial
+  a="$(make_fixture_repo partial)"; target="$(add_branch_worktree "$a" target)"
+  printf '{bad\n' > "$WORKTREE_GC_CMUX_REGISTRY"
+  run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    GC_ENV_SCRUB="$GC_ENV_SCRUB" GC_FIXTURE_ROOT="$GC_FIXTURE_ROOT" GC_SOURCE="$GC_SOURCE" \
+    GC_FIXTURE_AGE="$GC_FIXTURE_AGE" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    WORKTREE_GC_CMUX_REGISTRY="$WORKTREE_GC_CMUX_REGISTRY" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+    "$WORKTREE_GC" --apply --idle-hours 0 --repo "$a"
+  [ "$status" -eq 0 ]; [ -d "$target" ]
+  [[ "$output" == *" · KEEP-undetermined · lsof saw 1 of 2 processes"* ]] || false
 }
 
 @test "D5 invalid pid cwd or duplicate fields cannot masquerade as a dead empty registry" {
+  prepare_private
   a="$(make_fixture_repo schema)"; target="$(add_branch_worktree "$a" target)"
   # Invalid PIDs with valid absolute paths are retained per row (R2d N1).
   for row in '{"pid":true,"cwd":"relative"}' '{"pid":1,"cwd":"relative"}' '{"pid":1,"pid":2,"cwd":"/"}' '{"pid":1,"cwd":"/","launch_cwd":null}'; do
     printf '%s\n' "$row" > "$WORKTREE_GC_CMUX_REGISTRY"
     run "$WORKTREE_GC" --apply --idle-hours 0 --repo "$a"
     [ "$status" -eq 0 ]; [ -d "$target" ]
-    [[ "$output" == *"KEEP-undetermined"*"registry"* ]] || false
+    [[ "$output" == *" · KEEP-undetermined · cmux registry missing, unreadable or invalid: $WORKTREE_GC_CMUX_REGISTRY"* ]] || false
   done
 }
 
@@ -187,6 +216,7 @@ SH
       [ -d "$HOME/Gits/$name/.worktrees/lane-worktree" ]
     done
   done
+  announce_before_probe
   run timeout -k 3 30 "$WORKTREE_GC_NIGHTLY" --idle-hours 0
   [ "$status" -eq 0 ]
   for name in aaa ccc; do

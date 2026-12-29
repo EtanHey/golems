@@ -126,5 +126,5 @@ Fleet standing contracts are ambient (CLAUDE.md) — this skill states only weav
 - `/skill-creator` — the mining engine (`mine-session`, `session-miner` sub-agent, the parser).
 - `/large-plan` — weave intent briefs feed domain lead-authored large-plans; track intents come from findings.
 - `/never-fabricate` — every finding cites verbatim evidence; no invented ledger rows.
-- `/pr-loop` — converting a `SKILL-EDIT`/`PR-FIX` finding to `MERGED-PR` goes through it.
+- `/pr-loop` — landing a `SKILL-EDIT`/`PR-FIX` finding goes through it. Keep the label: a skill edit relabelled `MERGED-PR` still needs a guard.
 - `/orc` — convergence detection + dispatch of miners; surfaces the ledger to Etan.

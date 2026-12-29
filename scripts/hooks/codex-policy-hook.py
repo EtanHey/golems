@@ -14,6 +14,7 @@ from io import StringIO
 import json
 import os
 import re
+import runpy
 from pathlib import Path
 import subprocess
 import signal
@@ -35,11 +36,20 @@ TARGETS = {
     "git-guardian": "skills/golem-powers/git-guardian/hooks/pre_tool_use.py",
     "human-confirm": "skills/golem-powers/human-confirm-gate/hooks/human-confirm-pretooluse.py",
 }
-# Not a gate of its own in hooks.json: the human-confirm entry runs it for Bash.
+# The human-confirm entry runs it for Bash; the merge-gate entry for T3's merge tool.
 MERGE_GATE = "hooks/merge-gate.py"
-REPAIR_REASON = (
-    "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
+# merge-gate's own T3_MERGE spelling. Codex names an MCP tool mcp__<server>__<tool>,
+# with a server name's hyphens turned into underscores (0.180: mcp__t3_code__...).
+T3_MERGE_TOOL = re.compile(r"^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$")
+MERGE_INPUT_REASON = (
+    "Blocked: the merge check could not read this pull_request_merge call, and a merge it "
+    "cannot read is never let through. Give repository, number and expectedHeadSha as plain values."
 )
+FAILURE = "Blocked: a golems safety check couldn't run."
+REPAIR_REASON = FAILURE + " It could not start. Ask the lead to reinstall the hooks."
+CRASH_REASON = FAILURE + " It crashed. Report this to the lead."
+NO_ANSWER_REASON = FAILURE + " It gave no answer. Report this to the lead."
+CWD_REASON = FAILURE + " Use an absolute working directory that exists."
 UNATTENDED_REASON = (
     "Blocked: this command needs a person's approval and this session runs unattended. "
     "Avoid forced deletes (no rm -f/-rf; delete one named file at a time, or leave "
@@ -53,18 +63,24 @@ def permission_denial():
             "decision": {"behavior": "deny", "message": UNATTENDED_REASON}}}
 
 BUDGET_SECONDS = 7
-TIMEOUT_REASON = "BLOCKED: policy check timed out or patch is too large; split the patch or retry a smaller tool call."
+TIMEOUT_REASON = (FAILURE + " It ran out of time. Please run the same call once more. "
+                  "If it still times out, split the patch or retry a smaller tool call.")
+SIZE_REASON = "BLOCKED: input too large to check. Please split the patch or retry a smaller tool call."
 PATCH_TRANSPORT_REASON = (
     "BLOCKED: shell-wrapped apply_patch requires a single literal patch with "
     "a resolvable cwd; use the native apply_patch tool."
 )
 
 
+class InputTooLarge(ValueError):
+    """A fixed input limit will not improve on retry."""
+
+
 class PatchTransportRefusal(ValueError):
     """Unsupported shell patch input, rather than a broken policy adapter."""
 
 
-def denial(reason=REPAIR_REASON):
+def denial(reason=CRASH_REASON):
     return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
             "permissionDecision": "deny", "permissionDecisionReason": reason}}
 
@@ -72,8 +88,14 @@ def denial(reason=REPAIR_REASON):
 def gate_result(proc):
     # Codex ignores stdout JSON at exit 2. Consume the Claude result ourselves
     # and emit a supported exit-0 decision, preserving deliberate policy reasons.
+    if proc.returncode in (124, -signal.SIGALRM):
+        return denial(TIMEOUT_REASON)
     if proc.returncode not in (0, 2) or proc.stderr:
+        if proc.stderr.startswith("golems-fail-open: hook missing:"):
+            return denial(REPAIR_REASON)
         raise ValueError("gate failed")
+    if not proc.stdout.strip():
+        return denial(NO_ANSWER_REASON)
     value = json.loads(proc.stdout)
     if not isinstance(value, dict):
         raise ValueError("invalid gate output")
@@ -149,7 +171,7 @@ def desynced_patch_head(command):
                     continue
                 checked += 1
                 if checked > 64:
-                    raise TimeoutError("heredoc scan budget exceeded")
+                    raise InputTooLarge("heredoc scan budget exceeded")
                 raw = head[op.end():]
                 # ANSI-C delimiter spelling is also recognized conservatively.
                 if raw.startswith("$'"):
@@ -177,7 +199,7 @@ def transport_inputs(payload):
         return [payload]
     parser = load_parser("skills/golem-powers/_shared/shell_parse.py", "codex_shell_parser")
     if parser.policy_command_size_reason(command):
-        raise TimeoutError("command size budget exceeded")
+        raise InputTooLarge("command size budget exceeded")
     tokens, positions, _, _ = parser._parse_bash(command)
     names = [token for i, token in enumerate(tokens)
              if positions[i] and token in ("apply_patch", "applypatch")]
@@ -254,7 +276,7 @@ def guardian_inputs(payload):
     command = re.sub(r"(?m)^([^\S\n]*\*\*\*[^\S\n]+)Delete File:", r"\1Update File:", command)
     paths = list(dict.fromkeys(m.group(2) for m in module._APPLY_PATCH_TARGET_RE.finditer(command)))
     if len(paths) > 64:
-        raise TimeoutError("patch budget exceeded")
+        raise InputTooLarge("patch budget exceeded")
     return [{**payload, "tool_name": "Write", "tool_input": {"file_path": p}} for p in paths]
 
 
@@ -404,15 +426,26 @@ def confirm_inputs(payload):
     cwd = payload["cwd"]
     files = _patch_files(payload["tool_input"]["command"])
     if len(files) > 64:
-        raise TimeoutError("patch budget exceeded")
+        raise InputTooLarge("patch budget exceeded")
     canon = lambda p: os.path.realpath(os.path.normpath(os.path.join(cwd, p)))
     config = load_parser("skills/golem-powers/human-confirm-gate/hooks/git_config.py", "codex_confirm_git_config")
     guarded = lambda path: config._config_file(path, cwd)
     virtual, order, unknown = {}, [], object()
 
-    def read(path):
+    def read(path, deleting):
         if path in virtual:
             return virtual[path]
+        if deleting:
+            # A delete needs a readable source but never consumes its text.
+            try:
+                with open(path, "rb") as stream:
+                    info = os.fstat(stream.fileno())
+            except OSError:
+                raise ConfigPatchRefusal("patch section targets a missing file")
+            if stat.S_ISREG(info.st_mode):
+                if guarded(path) and info.st_size > _CONFIG_BYTES:
+                    raise ConfigPatchRefusal("git config file too large to judge")
+                return unknown
         text = _read_text(path, _CONFIG_BYTES if guarded(path) else 64 * _CONFIG_BYTES)
         if text is ...:
             if guarded(path):
@@ -434,7 +467,7 @@ def confirm_inputs(payload):
         if f["op"] == "Add":
             put(source, "".join(t + "\n" for t in f["added"]))
             continue
-        current = read(source)
+        current = read(source, f["op"] == "Delete")
         if current is None:
             raise ConfigPatchRefusal("patch section targets a deleted file")
         if f["op"] == "Delete":
@@ -496,7 +529,7 @@ def guardian_batch():
     return result
 
 
-def secret_patch_denial(items):
+def patch_write_denial(items):
     """secret-read-guard's value scan and secret-in-repo write check for a patch.
 
     Codex registers secret-read-guard on Bash only, and a new codex_hosts entry
@@ -509,7 +542,7 @@ def secret_patch_denial(items):
     if patch is None:
         return None
     raw = json.dumps(patch)
-    module = load_parser(TARGETS["secret-read-guard"], "codex_secret_patch")
+    module = load_parser(TARGETS["secret-read-guard"], "codex_patch_write")
     values = load_parser("skills/golem-powers/_shared/secret_values.py", "codex_patch_value_kinds")
     output = StringIO()
     with redirect_stdout(output):
@@ -522,10 +555,71 @@ def secret_patch_denial(items):
     return result if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny" else None
 
 
+def needs_merge_check(command, started):
+    # Use the gate's own screen, reading the script just as the launcher does.
+    output, errors = StringIO(), StringIO()
+    previous = sys.path[:]
+    try:
+        with redirect_stdout(output), redirect_stderr(errors):
+            gate = runpy.run_path(str(ROOT / MERGE_GATE))
+    finally:
+        sys.path[:] = previous
+    if output.getvalue() or errors.getvalue() or not callable(gate.get("main")):
+        raise ValueError("invalid merge gate")
+    candidate = gate["MERGEISH"].search(command)
+    if time.monotonic() - started >= BUDGET_SECONDS - 1:
+        raise TimeoutError("gate budget exceeded")
+    return candidate
+
+
+def t3_merge(raw, started):
+    """T3's pull_request_merge, for the merge-gate entry only. --static: like Bash merges
+    through human-confirm, a merge into the default branch needs the fresh green receipt
+    an earlier merge-preflight call left; this never runs preflight itself."""
+    if len(raw) > 1024 * 1024:  # a complete event can end inside the limit, junk after it
+        raise ValueError("payload budget exceeded")
+    p = json.loads(raw)
+    if not T3_MERGE_TOOL.match(str(p.get("tool_name"))):  # not an object: .get raises, refused
+        raise ValueError("invalid tool")
+    cwd = p.get("cwd")
+    if not isinstance(p.get("tool_input"), dict) or not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return denial(MERGE_INPUT_REASON)
+    if not os.path.isdir(cwd):
+        return denial("Blocked: the working directory doesn't exist, so the merge check cannot run there. "
+                      "Use an existing working directory, then retry the merge.")
+    command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
+    return run_child(command, p, cwd, os.environ.copy(), started)
+
+
+def native_patch_heredoc(payload, started):
+    # The native branch never reads shell syntax. Run the short entry point
+    # here so the launcher, expanded JSON size limit and error handling stay live.
+    import runpy
+    saved = sys.argv, sys.stdin, sys.path[:]
+    output, errors = StringIO(), StringIO()
+    try:
+        sys.argv = [str(LAUNCHER), str(ROOT / TARGETS["heredoc-guard"])]
+        sys.stdin = StringIO(json.dumps(payload))
+        with redirect_stdout(output), redirect_stderr(errors):
+            try:
+                runpy.run_path(str(LAUNCHER), run_name="__main__")
+            except SystemExit as exc:
+                code = exc.code
+            else:
+                raise ValueError("launcher did not exit")
+    finally:
+        sys.argv, sys.stdin, sys.path[:] = saved
+    if time.monotonic() - started >= BUDGET_SECONDS - 1:
+        raise TimeoutError("gate budget exceeded")
+    return gate_result(subprocess.CompletedProcess([], code, output.getvalue(), errors.getvalue()))
+
+
 def evaluate():
     started = time.monotonic()
     args = sys.argv[1:]
     gate = args[0] if args else None
+    if gate == "merge-gate" and not args[1:]:
+        return t3_merge(sys.stdin.read(1024 * 1024 + 1), started)
     if gate not in TARGETS:
         raise ValueError("unknown gate")
     mode = args[1:]
@@ -553,9 +647,11 @@ def evaluate():
             return json.loads(output.getvalue())
     cwd = p.get("cwd", os.getcwd())
     if not isinstance(cwd, str) or not os.path.isabs(cwd):
-        raise ValueError("invalid cwd")
+        return denial(CWD_REASON)
     try:
         cwd_stat = os.stat(cwd)
+    except NotADirectoryError:
+        return denial(CWD_REASON)
     except FileNotFoundError:
         return denial(
             "Blocked: the working directory doesn't exist. "
@@ -563,10 +659,12 @@ def evaluate():
             "working directory, then retry."
         )
     if not stat.S_ISDIR(cwd_stat.st_mode):
-        raise ValueError("invalid cwd")
+        return denial(CWD_REASON)
     # Native Codex Bash omits workdir from tool_input; tmp-block's patch path
     # resolver expects cwd there. Both child processes also start in that cwd.
     p = {**p, "cwd": cwd, "tool_input": {**ti, "cwd": cwd}}
+    if gate == "heredoc-guard" and p["tool_name"] == "apply_patch" and os.access(cwd, os.X_OK):
+        return native_patch_heredoc(p, started)
     env = os.environ.copy()
     # Preserve existing policy environment semantics, including the worker
     # exemption. Only the library source is fixed to hooks-live.
@@ -579,13 +677,20 @@ def evaluate():
     items = [p] if gate in ("m1-window-gate", "heredoc-guard", "secret-read-guard") else transport_inputs(p)
     if gate == "human-confirm":
         items = [projected for item in items for projected in confirm_inputs(item)]
+        # A wrapped patch can have a Bash check first, in a different cwd.
+        # Only its projected writes share a process and common metadata.
+        writes = [item for item in items if item["tool_name"] == "Write"]
+        if len(writes) > 1:
+            items = items[:-len(writes)] + [{**writes[0], "tool_input": [w["tool_input"] for w in writes]}]
     if gate == "tmp-block":
-        refused = secret_patch_denial(items)
+        refused = patch_write_denial(items)
         if refused:
             return refused
     for item in items:
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / TARGETS[gate]), *mode]
         data = item
+        if gate == "human-confirm" and item["tool_name"] == "Write" and isinstance(item["tool_input"], list):
+            command.append("--write-batch")
         if gate == "git-guardian" and item["tool_name"] == "apply_patch":
             data = guardian_inputs(item)
             if not data:
@@ -594,11 +699,14 @@ def evaluate():
         result = run_child(command, data, item["cwd"], env, started)
         if result.get("hookSpecificOutput", {}).get("permissionDecision") == "deny":
             return result
-    if gate == "human-confirm" and p["tool_name"] == "Bash":
+    if gate == "human-confirm" and p["tool_name"] == "Bash" and needs_merge_check(ti["command"], started):
         # Codex reaches merge-gate through this already-registered Bash entry, so
         # hooks.json gains no entry and needs no new owner trust step. --static:
-        # every merge rule except running preflight, which takes longer than the
-        # 10 s Codex hook (12-17 s on a ready golems PR).
+        # preflight takes longer than the 10 s Codex hook (12-17 s on a ready
+        # golems PR), so instead of running it, a merge into the default branch
+        # needs the fresh green receipt a preflight run in an earlier call left
+        # (see hooks/merge-gate.py). T3's merge tool comes in through the
+        # merge-gate entry instead (t3_merge).
         command = [sys.executable, *ISOLATED, str(LAUNCHER), str(ROOT / MERGE_GATE), "--static"]
         result = run_child(command, p, p["cwd"], env, started) or result  # an empty allow keeps an advisory
     return result
@@ -610,6 +718,8 @@ def run_child(command, data, cwd, env, started):
     remaining = BUDGET_SECONDS - 1 - (time.monotonic() - started)
     if remaining <= 0:
         raise TimeoutError("gate budget exceeded")
+    if not os.path.isfile(command[3]):
+        return denial(REPAIR_REASON)
     proc = subprocess.Popen(command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, cwd=cwd, env=env, start_new_session=True)
@@ -645,8 +755,12 @@ if __name__ == "__main__":
     signal.setitimer(signal.ITIMER_REAL, BUDGET_SECONDS)
     try:
         result = guardian_batch() if sys.argv[1:] == ["--guardian-batch"] else evaluate()
+    except InputTooLarge:
+        result = denial(SIZE_REASON)
     except (TimeoutError, subprocess.TimeoutExpired):
         result = denial(TIMEOUT_REASON)
+    except (FileNotFoundError, ImportError, SyntaxError):
+        result = denial(REPAIR_REASON)
     except PatchTransportRefusal:
         result = denial(PATCH_TRANSPORT_REASON)
     except ConfigPatchRefusal:

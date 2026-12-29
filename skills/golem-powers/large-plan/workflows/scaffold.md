@@ -119,7 +119,7 @@ One sentence describing what this phase achieves.
 Round M (parallel with Phase X, Phase Y) OR Round M (sequential)
 
 ## Tools
-- **Gatherer:** `gemini.gather.text` (or `gemini.gather.visual`) → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Gatherer:** <role selected via `/agent-routing` § Gathering> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Implementer:** <role selected via `/agent-routing` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Lookup / pane mechanics / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
@@ -135,9 +135,9 @@ For Claude/Codex, `default` means omit the effort flag; do not invent a level.
 Codex phases choose a concrete level for their explicit dispatch flag.
 Low is only for known-output mechanical work; medium suits mechanical splits/refactors.
 High/xhigh suit open-ended implementation, hard debugging or contradictory evidence;
-security effort: `/agent-routing` § Implementation and review. Evidence: skill-creator cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
+security effort: `/agent-routing` § Implementation and review. Evidence: cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
 Every Codex dispatch passes `-E` / `effort:` explicitly with the phase's reason.
-Codex caps win over these rungs: `/agent-routing` § Codex seats, rule D.
+Codex caps and the Claude builder's default (`/agent-routing`) win over these rungs.
 
 ## Invariant test
 - **Invariant:** [behavior this slice must preserve]

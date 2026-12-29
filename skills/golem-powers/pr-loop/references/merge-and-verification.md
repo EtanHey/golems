@@ -78,11 +78,25 @@ per name at the exact head must complete with SUCCESS. SKIPPED, NEUTRAL, queued,
 cancelled or missing required checks block. Marking a draft ready starts suites: wait for those
 runs with the parent-owned watch, then rerun preflight. A draft's skipped checks never count.
 
-If an advisory check fails, pass `--advisory-ruling <ref>` with the URL or short
-reference for the recorded disposition. Preflight emits `READY-WITH-NOTE` with the
-failed check names and ruling after the required checks and other gates pass and
-the PR has zero unresolved review threads. Pending checks still block.
-Security analyzers always gate readiness and never qualify as advisory.
+If an advisory (non-required) check fails, preflight names it and emits
+`READY-WITH-NOTE` with the failed check names once the required checks and other
+gates pass and the PR has zero unresolved review threads. No ruling is needed;
+`--advisory-ruling <ref>` still works and adds the recorded disposition to the
+receipt. Cancelled and timed-out optional checks count as red and get the note
+too. Pending checks still block. A branch with no required checks has no
+optional checks: any red check blocks there. Before a red check counts as
+optional, preflight also reads classic branch protection: a check it requires
+blocks when red, pending or missing, and protection that cannot be read blocks.
+Security analyzers always gate readiness and never qualify as advisory. They are
+recognised by check, workflow or app name: known scanners (CodeQL, Snyk,
+Semgrep, Sonar, Trivy, Checkmarx, GitGuardian, Gitleaks, TruffleHog, Dependabot,
+OSV, Bandit, Socket, Aikido, Veracode, Checkov, OWASP Dependency-Check and
+others), any word containing "vuln", and the whole words SAST, DAST, SCA,
+secret(s), security, audit and CVE.
+
+In `EtanHey/brainlayer`, preflight can accept a skipped Swift analysis and a neutral GitHub CodeQL check reporting only the missing Swift configuration with zero annotations.
+The base workflow must match the approved filter, and the complete change list, including old names, must touch none of its paths.
+Every other security check must succeed, and the latest completed push or scheduled CodeQL run on main must have passed with Swift within eight days.
 
 Default merge: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
@@ -146,6 +160,11 @@ into multi-worktree repos must pin the exact worktree path (see /repogolem's
 brainlayer topology note).
 
 ### Stacked PR Branch-Delete Trap
+
+If GitHub refuses a merge because the PR belongs to a stack, the repo lead can
+dissolve the group with `gh stack unstack <number>` or
+`gh api -X POST repos/<owner>/<repo>/stacks/<number>/unstack`.
+Neither command changes a branch or a commit.
 
 If a child PR is based on the branch you are merging, deleting the base branch
 can auto-close the child. Closed PRs cannot be retargeted (`Cannot change the

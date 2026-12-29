@@ -30,7 +30,7 @@ EVAL_ID="<eval-id>"
 SANDBOX="sandbox-eval-${SKILL_NAME}-${EVAL_ID}"
 
 cd $HOME/Gits/golems
-git worktree add -b "${SANDBOX}" "../${SANDBOX}" HEAD
+git worktree add -b "${SANDBOX}" ".worktrees/${SANDBOX}" HEAD
 ```
 
 ### Step 3: Run WITHOUT Skill (Baseline)

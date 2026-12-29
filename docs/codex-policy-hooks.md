@@ -18,6 +18,18 @@ state. Review the new definition through plain Codex `/hooks` after installation
 The Claude counterpart, which denies only in unattended T3 worker threads, is
 [claude-worker-permission.md](claude-worker-permission.md).
 
+T3's `pull_request_merge` tool has its own `merge-gate` entry, matched on
+`^mcp__(t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__pull_request_merge$`
+(Codex 0.180 reports the server `t3-code` as `mcp__t3_code__…`, and fires the
+hook for a call made inside code-mode `exec` too). The adapter hands the call to
+`hooks/merge-gate.py --static`, as the human-confirm entry does for Bash merges:
+a merge into the default branch needs the fresh green receipt of an earlier
+`merge-preflight` run, which the seat runs as its own shell command before
+repeating the merge. Input it cannot read is refused. The entry is last among
+`PreToolUse` entries, because trust keys are positional, so it needs one new
+`/hooks` approval and leaves the others' approvals in place; `--status` prints
+its own `codex merge-gate trust=` line.
+
 Pinned source: OpenAI Codex tag `rust-v0.160.0`, commit
 `a956835d020762cb2b570053af06f643a11c0ecc`. The installed CLI reports 0.160.0.
 
@@ -120,9 +132,17 @@ indices ([hooks/src/lib.rs:113](https://github.com/openai/codex/blob/rust-v0.160
 reordering hooks requires another native trust review.
 
 `--status` distinguishes registration from base-config trust: `missing`,
-`disabled`, or `present-unverified`. A stored hash is not proof it still matches
-the current definition: verify through native `/hooks`. Missing/disabled trust
-returns nonzero. After any change in Codex `/hooks`, run the golems `--status`
+`disabled`, `outdated`, or `present-unverified`. It recomputes each golems
+entry's hash and compares it with the stored one: `outdated` means a stored
+approval no longer matches its definition, so Codex skips that hook, and status
+names those hooks. The hash formula is the one in Codex
+[rust-v0.180.0 hooks/src/engine/discovery.rs](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/hooks/src/engine/discovery.rs)
+(`hook_hash`, with Codex's defaults such as a 600-second timeout filled in); a
+Codex update can change it, so `/hooks` stays the final word. Disabled trust and
+any outdated hook return nonzero on both hosts. Missing trust returns nonzero on
+the owner host; on a release client it is reported and exits 0. On a release client the
+Codex commands name the fixed `~/.golems/current` link rather than one release
+folder, so an approval still matches after the next release install. After any change in Codex `/hooks`, run the golems `--status`
 command above on that Mac and confirm `trust=` is not `disabled`.
 Status reads only base config; profile/CLI overrides such as
 `--disable hooks` or `-c features.hooks=false` can change runtime behavior.

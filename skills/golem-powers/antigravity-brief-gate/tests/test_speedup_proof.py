@@ -29,6 +29,20 @@ PASSES = {
 }
 
 
+@pytest.mark.parametrize("runner", ["pnpm exec", "npx --no-install", "yarn"])
+def test_runner_vite_build_needs_complete_proof(env, runner):  # noqa: F811
+    form = FORM.replace("cargo build --release", runner + " vite build")
+    allowed(run(env, DELEGATE, neon(form)))
+    denied(run(env, DELEGATE, neon(form.replace(USE, ""))), "3 asks for a build")
+    denied(run(env, DELEGATE, neon(form.replace(BASELINE, ""))), "6 is a throwaway proof")
+
+
+@pytest.mark.parametrize("suffix", ["", " dev", " serve", " preview", " --host", " build-site", " build/"])
+def test_runner_vite_build_does_not_cover_a_server(env, suffix):  # noqa: F811
+    form = FORM.replace("cargo build --release", "pnpm exec vite build")
+    denied(run(env, DELEGATE, neon(f"{form}\nRun `pnpm exec vite{suffix}`.")), "4 asks for a dev server")
+
+
 @pytest.mark.parametrize("name", PASSES)
 def test_the_form_may_build(env, name):  # noqa: F811
     allowed(run(env, DELEGATE, neon(PASSES[name])))

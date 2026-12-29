@@ -8,9 +8,8 @@ import test_gate
 import test_push_url_rewrites as fixtures
 
 
-class PushTransport(unittest.TestCase):
+class PushTransport(test_gate.GateFixture):
     setUp = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     token = test_gate.Gate.token
     run_hook = test_gate.Gate.run_hook
     unlock = test_gate.Gate.unlock

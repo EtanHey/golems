@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { migrateProtocol } from "../protocol";
 import {
   generateScheduleSection,
   generateCoachingSection,
@@ -11,75 +12,16 @@ import {
   mergeUserSections,
   type DailyData,
 } from "../daily-brief";
-import type { CoachProtocol } from "../protocol";
+import { makeProtocol } from "./protocol-fixture";
 
 // --- Test Fixtures ---
 
-const MOCK_PROTOCOL: CoachProtocol = {
-  sleep: {
-    phase: "shift",
-    currentDay: 7,
-    targetBed: "02:30",
-    targetWake: "10:30",
-    hardCodingStop: "00:30",
-    preSleepBufferMinutes: 120,
-    windDownDuration: 120,
-    baselines: {
-      avgHRV: null,
-      avgRHR: null,
-      sleepNeed: 8,
-      recoveryGreenThreshold: 67,
-      recoveryYellowThreshold: 34,
-    },
-  },
-  body: {
-    injuries: [
-      {
-        area: "right knee",
-        type: "strain",
-        avoidMovements: ["high-impact jumping"],
-        painThreshold: 3,
-      },
-    ],
-    workoutTiming: "after-wake",
-    workoutTypes: ["easy-run", "zone2", "bodyweight", "walk", "stretching"],
-  },
-  career: {
-    phase: "active-search",
-    interviewPrepRotation: {
-      Sunday: "System Design",
-      Tuesday: "Code Review",
-    },
-    dailyApplicationTarget: 2,
-    strategy: "quality-targeted",
-  },
-  schedule: {
-    flowBlocks: 3,
-    flowBlockMinutes: 90,
-    breakMinutes: 15,
-    shabbatAware: true,
-  },
-  huberman: {
-    morningLight: { minMinutes: 5, cloudyMinutes: 20, withinMinutesOfWake: 60 },
-    caffeineDelay: { minutesAfterWake: 120 },
-    ultradianCycle: { focusMinutes: 90, breakMinutes: 15 },
-    nsdr: { durationMinutes: 10, idealTime: "14:00" },
-    afternoonLight: { minMinutes: 10, idealTime: "15:00" },
-    preSleepNoFood: { hoursBeforeBed: 3 },
-    preSleepNoScreens: { hoursBeforeBed: 2 },
-    lastCaffeine: { hoursBeforeBed: 10 },
-    roomTemp: { celsius: { min: 18, max: 20 } },
-    supplements: {
-      preSleep: [
-        { name: "Magnesium L-Threonate", dose: "145mg", minutesBeforeBed: 60 },
-        { name: "Apigenin", dose: "50mg", minutesBeforeBed: 60 },
-      ],
-    },
-  },
-  coaching: { tone: "direct-casual", language: "english", neverNag: true },
-};
-
 function makeDailyData(overrides: Partial<DailyData> = {}): DailyData {
+  const protocol = makeProtocol();
+  protocol.career.interviewPrepRotation = {
+    Sunday: "System Design",
+    Tuesday: "Code Review",
+  };
   return {
     events: [],
     coaching: null,
@@ -98,7 +40,7 @@ function makeDailyData(overrides: Partial<DailyData> = {}): DailyData {
       shouldWindDown: false,
       anomaly: null,
     },
-    protocol: MOCK_PROTOCOL,
+    protocol,
     pendingItems: [],
     ...overrides,
   };
@@ -156,6 +98,24 @@ describe("generateScheduleSection", () => {
 // --- Coaching Section Tests ---
 
 describe("generateCoachingSection", () => {
+  test("omits supplements for the starter protocol", () => {
+    const data = makeDailyData({ protocol: migrateProtocol({}) });
+    const result = generateCoachingSection(data);
+    expect(result).not.toContain("Supplements:");
+    expect(result).not.toContain("undefined");
+  });
+
+  test("shows each supplement at its own lead time", () => {
+    const protocol = migrateProtocol({});
+    protocol.huberman.supplements.preSleep = [
+      { name: "First", dose: "one", minutesBeforeBed: 60 },
+      { name: "Second", dose: "two", minutesBeforeBed: 15 },
+    ];
+    const result = generateCoachingSection(makeDailyData({ protocol }));
+    expect(result).toContain("First one — 60min before bed");
+    expect(result).toContain("Second two — 15min before bed");
+  });
+
   test("shows fallback when no coaching", () => {
     const data = makeDailyData();
     const result = generateCoachingSection(data);
@@ -326,6 +286,42 @@ describe("extractUserSections", () => {
   });
 });
 
+describe("daily note round trips", () => {
+  test("expanded callouts retain all three answers on refresh", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    for (const marker of ["+", "-"]) {
+      const edited = fresh
+        .replaceAll("]- ", "]" + marker + " ")
+        .replace("Mood (1-5):", "Mood (1-5): 4")
+        .replace("**What was hard:**", "**What was hard:**\n> The climb")
+        .replace("**Biggest struggle:**", "**Biggest struggle:** Wind");
+      expect(mergeUserSections(fresh, extractUserSections(edited))).toBe(edited);
+    }
+  });
+
+  test("leaves a blank debrief unfilled", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    expect(extractUserSections(fresh).eveningDebrief).toBeNull();
+    expect(mergeUserSections(fresh, extractUserSections(fresh))).toBe(fresh);
+  });
+
+  test("replaces each complete callout once and keeps literal dollar signs", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    const filled = fresh
+      .replace("Mood (1-5):", () => "Mood (1-5): 4 $&")
+      .replace("**What was hard:**", () => "**What was hard:**\n> $1 and $")
+      .replace("**Biggest struggle:**", () => "**Biggest struggle:** $$");
+    let note = filled;
+    for (let i = 0; i < 2; i++) {
+      note = mergeUserSections(fresh, extractUserSections(note));
+      expect(note).toBe(filled);
+    }
+  });
+});
+
 describe("mergeUserSections", () => {
   test("preserves user reflections when re-generating", () => {
     const fresh = `> [!example] Schedule
@@ -361,5 +357,35 @@ describe("mergeUserSections", () => {
     expect(result).toContain("New calendar data here");
     expect(result).toContain("Got the PR merged"); // User reflections preserved
     expect(result).toContain("Debugging calendar"); // User reflections preserved
+  });
+});
+
+describe("daily note answers", () => {
+  test("keeps a sleep answer or intention without scores", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    for (const prompt of ["How did I sleep?", "Today's intention:"]) {
+      const edited = fresh.replace(prompt, prompt + " Take it easy");
+      expect(mergeUserSections(fresh, extractUserSections(edited))).toContain(
+        prompt + " Take it easy",
+      );
+    }
+  });
+
+  test("keeps numbered choices while refreshing pending work", () => {
+    const data = makeDailyData();
+    const note = (pendingItems: string[]) =>
+      generateDailyNote({ ...data, pendingItems }, data.timeCtx.now);
+    const choose = (text: string) =>
+      text.replace("> 1.", "> 1. Fix the shelf").replace("> 3.", "> 3. Shop");
+    for (const previous of [[], ["Old item"]]) {
+      const saved = extractUserSections(choose(note(previous)));
+      for (const next of [[], ["New item"]]) {
+        const fresh = note(next);
+        const result = mergeUserSections(fresh, saved);
+        expect(result).toContain(choose(generatePriorities(next)));
+        expect(result).not.toContain("Old item");
+      }
+    }
   });
 });

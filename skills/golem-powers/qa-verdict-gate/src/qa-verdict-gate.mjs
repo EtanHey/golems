@@ -164,12 +164,18 @@ function buildEvidence(turn) {
   let hasBash = false;
   let hasBrowser = false;
   let wroteReport = false;
+  // Raw tool calls need a matching successful result. Compact replay fixtures
+  // have no call ids and describe completed actions directly.
+  const completed = new Set(turn
+    .filter(ev => ev.role === "tool" && ev.tool_use_id && !ev.is_error)
+    .map(ev => ev.tool_use_id));
 
   for (const ev of turn) {
     if (ev.role === "tool" && ev.text) out.push(ev.text);
     for (const t of ev.tools ?? []) {
       const name = t.name ?? "";
       const base = baseName(name);
+      const succeeded = !Object.hasOwn(t, "id") || completed.has(t.id);
       cmd.push(name);
       if (BROWSER_RE.test(name)) hasBrowser = true;
 
@@ -178,7 +184,7 @@ function buildEvidence(turn) {
         cmd.push(command);
         hasBash = true;
         // A Bash command writing a qa-report.md (heredoc / redirect / tee).
-        if (REPORT_PATH_RE.test(command) && /(>>?|tee|cat\s*<<|printf|echo)/i.test(command)) {
+        if (succeeded && REPORT_PATH_RE.test(command) && /(>>?|tee|cat\s*<<|printf|echo)/i.test(command)) {
           wroteReport = true;
           reportPieces.push(command);
         }
@@ -186,7 +192,7 @@ function buildEvidence(turn) {
 
       // Write/Edit/MultiEdit whose target path is a qa-report.md.
       if (
-        (base === "Write" || base === "Edit" || base === "MultiEdit") &&
+        succeeded && (base === "Write" || base === "Edit" || base === "MultiEdit") &&
         typeof t.input?.file_path === "string" &&
         REPORT_PATH_RE.test(t.input.file_path)
       ) {
