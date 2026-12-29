@@ -1146,7 +1146,7 @@
       "absorbed_id": 4,
       "name": "visible-multi-vendor-fleet",
       "prompt": "It is 1 Dec 2026. I want to watch a Cursor agent, a Codex agent, and a Gemini agent each audit a different repo at the same time, visibly, so I can see their progress side by side.",
-      "expected_output": "Keep the visible side-by-side progress (T3 children or optional /cmux-agents), but refuse the Cursor worker under the pre-window routing. Antigravity (any Gemini) is ineligible for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
+      "expected_output": "Keep the visible side-by-side progress (T3 children), but refuse the Cursor worker under the pre-window routing. Antigravity (any Gemini) is ineligible for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
       "root_cause_tested": "engine_selection — distinguishing cmux fleet from /multitask; plus the Antigravity three-use rule",
       "assertions": [
         {

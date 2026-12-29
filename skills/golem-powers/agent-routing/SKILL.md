@@ -280,7 +280,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. Full 
 
 Visible cmux fleets only.
 
-- Visible, multi-vendor, long-running, human-watchable workers -> cmux fleet (`/cmux-agents`). Pane monitoring and reviewer handoff: `/collab-monitor`.
+- Visible, multi-vendor, long-running, human-watchable workers -> cmux fleet. Pane monitoring and reviewer handoff: `/collab-monitor`.
 - Visible-worker launch law lives in fleet canon #6; `/repogolem` owns invocation mechanics and [delegation operations](references/delegation-operations.md#launcher-boundary) owns the `--fast` prohibition.
 - Codex workers edit only their delegated worktree; their Claude lead owns acceptance.
 

@@ -250,7 +250,6 @@ for (const [check, label, mutate] of MUTANTS) {
 const PROOF_COPIES = [
   "CONTRIBUTING.md",
   "skills/golem-powers/large-plan/SKILL.md",
-  "skills/golem-powers/cmux-agents/workflows/prompt-audit.md",
   "skills/golem-powers/skill-creator/agents/skill-creator.md",
 ];
 const MERGE_REF = "skills/golem-powers/pr-loop/references/merge-and-verification.md";

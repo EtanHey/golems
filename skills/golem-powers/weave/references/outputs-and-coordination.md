@@ -112,4 +112,4 @@ The weaver coordinates through collab channels (§5 item 1) — so it lives and 
 3. **VERIFY ENGAGEMENT WHEN YOU ROUTE.** When the weave routes an action `@some-lead` (§4 (verification-and-discharge.md)/§5 conversion-to-change), confirm the lead actually engaged (`read_screen` / `list_agents({agent_ids:[id], detail:"full"})` shows it on the NEW task) — a route to a monitor-less lead is a dropped action, and dropped actions are exactly what the weave exists to prevent. Flag monitor-suspect leads in the action-ledger.
 4. **SEED IT DOWNSTREAM.** Every lead-boot brief the weave emits (§5) MUST include "arm a persistent collab monitor as your FIRST action" as a gate, not a suggestion.
 
-Canonical law + `Monitor` command pattern: `/cmux-agents` → "LEAD/ORCHESTRATOR MONITOR LAW"; orchestrator framing: `/orc` → "THE SECOND CARDINAL RULE".
+`Monitor` command pattern: `/collab-monitor`; orchestrator framing: `/orc` → "THE SECOND CARDINAL RULE".

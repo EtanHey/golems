@@ -6,7 +6,6 @@
 
 - cmux running with available surfaces
 - Target skill's `evals/evals.json` exists with eval cases
-- `source ~/.claude/skills/cmux-agents/scripts/agent-functions.sh` loaded
 - Auth: every eval and judge call bills an API key through the skill-creator cell, never the
   machine login ([SKILL.md § Eval Auth](../SKILL.md#eval-auth--api-keys-never-a-login)). Default:
   run both arms headless in the cell (`--auth api-key`). A visible pane (Steps 3–4) runs on the
@@ -39,7 +38,7 @@ Default: run this arm headless in the cell (see the bounded headless tests under
 Only for a recorded login exception (Prerequisites), a visible lane: use `claude.judgment` through the managed bare launcher.
 Resolve its target from the golems checkout with
 `node scripts/model-roles.mjs claude.judgment --field model`; verify the actual pane model.
-Use `/cmux-agents` to launch a worker in the prepared sandbox with a file-backed brief:
+Launch a worker in the prepared sandbox with a file-backed brief:
 
 ```text
 You are being evaluated. Answer naturally without the target skill loaded.
@@ -200,5 +199,5 @@ Name and escalate kept paths to the lead; never discard local eval work as clean
 | Code implementation | See `/agent-routing` § Routing rules (SSOT) | Resolve the selected role via `scripts/model-roles.mjs` |
 | Audit/review | See routing pointer above | Resolve the selected role via `scripts/model-roles.mjs` |
 
-For non-Claude agents follow `/cmux-agents`: pass the resolved Codex model and phase effort
+For non-Claude agents pass the resolved Codex model and phase effort
 explicitly; Cursor retains its own launcher policy.

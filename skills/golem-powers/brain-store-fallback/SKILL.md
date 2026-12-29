@@ -38,6 +38,8 @@ Queued to docs.local/decisions/<file> pending BrainLayer recovery.
 
 ## Activation Signals
 
+BrainLayer has one writer: start agents that store to it at least 10 seconds apart.
+
 Activate on any Tier 1 hard failure:
 
 - `Transport closed`
