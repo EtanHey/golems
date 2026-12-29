@@ -265,7 +265,17 @@ function openRecords(dir, repo) {
     if (!id) continue;
     const files = paths(dir, id);
     const marker = completion(files.planFile);
-    if (entry(marker)?.kind === "file") continue;
+    if (entry(marker)) {
+      // A marker can skip parsing a settled intent only if both records
+      // it completes still exist in this journal.
+      const { handoffFile } = readJson(marker);
+      if (typeof handoffFile !== "string" || dirname(handoffFile) !== dir
+        || !/^rollup-handoff-.+\.json$/.test(basename(handoffFile))
+        || entry(handoffFile)?.kind !== "file" || entry(files.progressFile)?.kind !== "file") {
+        throw new Error(`rollup recovery conflict: incomplete receipt: ${files.progressFile}`);
+      }
+      continue;
+    }
     const progress = entry(files.progressFile) ? readJson(files.progressFile)
       : { planFile: files.planFile, complete: false, moves: [] };
     // A completed pre-marker record is already settled. New runs stage
@@ -322,14 +332,15 @@ function resumeHandoff(records, plan, path, publish) {
     || records.some(({ progress }) => progress.handoffFile !== path || progress.handoffHash !== hash)) {
     throw new Error(`rollup recovery conflict: changed handoff or inventory: ${path} (see ${records[0].intent.progressFile})`);
   }
+  checkPublication(records);
   return finish(records, handoff, publish);
 }
 
 function checkPublication(records) {
   for (const record of records) {
     const { intent, progress } = record;
-    if (!entry(intent.planFile) || !entry(intent.progressFile)) {
-      throw new Error(`rollup recovery conflict: missing evidence: ${intent.progressFile}`);
+    if (json(readJson(intent.planFile)) !== json(intent) || json(readJson(intent.progressFile)) !== json(progress)) {
+      throw new Error(`rollup recovery conflict: changed evidence: ${intent.progressFile}`);
     }
     for (const [i, m] of intent.moves.entries()) {
       const seen = observe(intent, m);

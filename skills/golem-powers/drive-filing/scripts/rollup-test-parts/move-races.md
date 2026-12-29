@@ -1,8 +1,8 @@
 # Preserving both writers during a rollup
 
-Repair proposal for [the two move races](../rollup-move-races.test.mjs).
-The tests exercise the real [rollup CLI](../rollup.mjs) on synthetic data.
-Production is unchanged.
+The [two move races](../rollup-move-races.test.mjs) and
+[capture and recovery cases](../rollup-capture.test.mjs) exercise the
+real [rollup CLI](../rollup.mjs) on synthetic data.
 
 ## Failure evidence
 
@@ -22,18 +22,21 @@ location. A directory clash must preserve both original directory identities,
 permissions and contents. Both cases must report conflict, exit nonzero
 and withhold the handoff and completion marker.
 
-## Proposed moves
+## Applying and recovering moves
 
 Serialize cooperating applies through recovery and publication. Editors
 can still save independently. Pin each parent directory and record the
 scanned device, inode and type with full precision. Recheck existing safety
 rules before moving. Keep newly held items in place.
 
-Use a single same-filesystem operation that fails if the destination exists.
-Candidate backends to verify are Darwin `renameatx_np` with `RENAME_EXCL`
-and Linux `renameat2` with `RENAME_NOREPLACE`. Refuse unsupported operations
-and cross-device moves. Rechecking paths still leaves a race. Ordinary
-rename can overwrite a directory and a copy can leave a partial tree.
+With a local inventory, `--apply` requires Python 3 with `ctypes` and
+`fcntl`. The [native helper](../rollup-native.py) locks the open
+`docs.local` directory and resolves each parent below that descriptor.
+Darwin uses `renameatx_np` with `RENAME_EXCL`. Linux requires
+`renameat2` with `RENAME_NOREPLACE`. Unsupported platforms, missing
+primitives, cross-device moves and filesystems that cannot provide
+these operations stop the run. No check-then-rename or copy fallback
+is safe. Dry runs do not use the helper.
 
 - **Directory** — move directly to the monthly name without replacement.
   Check the resulting identity and whether the source reappeared.
@@ -49,6 +52,13 @@ rename can overwrite a directory and a copy can leave a partial tree.
   another save has arrived, keep the captured revision in its reported
   slot. Update locations and keep the run blocked even after restoration.
   Never publish an unexpected entry under the original scan result.
+
+The [journal](../rollup-journal.mjs) records the file's exact private
+name in `moves[i].recovery` under the owner-only
+`docs.local/_drive-filing/recovery/` directory. The progress file lists
+surviving `locations` on conflict. Preserve all versions and the receipts
+for manual reconciliation. A successful retry of a clean capture leaves
+only the monthly name. A conflicting retry keeps the batch open.
 
 ## Recovery after interruption
 
@@ -77,8 +87,13 @@ the private slot before inspection. If even temporary relocation is
 forbidden, require cooperation from writers or stop before capture.
 Arbitrary writers inside the private journal are outside this design.
 
-Before shipping, replay both cases and the existing recovery tests.
-Interrupt after each namespace change and journal transition. Retry twice,
-including an occupied slot and a second editor save during restoration.
-Prove the native operations on each supported filesystem and exercise
-unsupported operations. Those results remain open.
+Only the private duplicate of a verified link can be unlinked. The
+verification is flushed before that step. An older two-name file intent
+with a lone destination lacks that evidence and needs intervention.
+An interrupted publication reuses the saved handoff only if its digest,
+intent set and current inventory agree. Resume with the same repository
+path, date and retention settings. The completed marker is published last.
+
+Process-interruption tests do not simulate sudden power loss. Check each
+target OS and filesystem separately. Independent in-place writers share
+the original inode, and a final inventory cannot freeze future edits.

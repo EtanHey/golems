@@ -310,3 +310,35 @@ test("a legacy destination without capture evidence remains unresolved", () => {
   renameSync(join(repo, source), join(repo, "unconfirmed"));
   retryConflict(repo, intent, { [target]: "original" });
 });
+
+test("a completion marker without its handoff cannot hide an unfinished capture", () => {
+  const repo = fixture({ [name]: "original" });
+  const crash = apply(repo, moveBarrier("if (capture) process.exit(86);", ""));
+  expect(crash.status, crash.stderr).toBe(86);
+  const intent = intentOf(repo);
+  renameSync(join(repo, source), join(repo, "unconfirmed"));
+  writeFileSync(intent.planFile.replace("/rollup-plan-", "/rollup-complete-"),
+    JSON.stringify({ handoffFile: intent.handoffFile }));
+  const fresh = join(repo, "docs.local/2026-02-01-new.md");
+  writeFileSync(fresh, "next");
+  const result = apply(repo);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(intent.progressFile);
+  expect(readFileSync(fresh, "utf8")).toBe("next");
+  expect(entries(repo, "handoff")).toEqual([]);
+});
+
+test.each(["intent", "progress"])("a changed %s record cannot authorize publication", (which) => {
+  const repo = fixture({ [name]: "original" });
+  const result = apply(repo, progressBarrier('progress.handoffHash && !fs.existsSync("displaced")', `
+    const path = ${which === "progress" ? "to" : "progress.planFile"};
+    rename(path, "displaced");
+    fs.writeFileSync(path, "{}");
+  `));
+  expect(existsSync(join(repo, "displaced"))).toBe(true);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("rollup recovery conflict");
+  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
+  expect(entries(repo, "handoff")).toEqual([]);
+  expect(entries(repo, "complete")).toEqual([]);
+});
