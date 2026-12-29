@@ -8,17 +8,32 @@ const { renderToStaticMarkup } = require("react-dom/server") as {
 };
 const { MonthlyFinance } = await import("../../remotion/src/compositions/MonthlyFinance/MonthlyFinance");
 
-test("zero spending stays zero in the final monthly chart frame", () => {
+function finalFrame(costs: { label: string; value?: number }[]) {
   const previous = remotionTestState.__contentRemotionFrame;
   try {
     remotionTestState.__contentRemotionFrame = 149;
-    const markup = renderToStaticMarkup(
-      <MonthlyFinance brand={defaultDark} costs={[{ label: "Local", value: 0 }]} />,
-    );
-    expect(markup).toContain("$0.00");
-    expect(markup).toContain("0.0%");
-    expect(markup).not.toMatch(/NaN|Infinity|<path/);
+    return renderToStaticMarkup(<MonthlyFinance brand={defaultDark} costs={costs} />);
   } finally {
     remotionTestState.__contentRemotionFrame = previous;
   }
+}
+
+test("zero spending stays zero in the final monthly chart frame", () => {
+  const markup = finalFrame([{ label: "Local", value: 0 }]);
+  expect(markup).toContain("$0.00");
+  expect(markup).toContain("0.0%");
+  expect(markup).not.toMatch(/NaN|Infinity|<path/);
+});
+
+test("offsetting costs have no slices or undefined percentages", () => {
+  const markup = finalFrame([{ label: "Spend", value: 5 }, { label: "Refund", value: -5 }]);
+  expect(markup).toContain("$0.00");
+  expect(markup).not.toMatch(/NaN|Infinity|<path/);
+});
+
+test("a missing cost contributes zero to the total and legend", () => {
+  const markup = finalFrame([{ label: "Local" }, { label: "Paid", value: 5 }]);
+  expect(markup).toContain("$5.00");
+  expect(markup).toContain(">0.0%<");
+  expect(markup).not.toMatch(/NaN|Infinity/);
 });

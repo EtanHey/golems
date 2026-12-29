@@ -10,7 +10,7 @@ import { SPACING, springProgress, type BrandColors, defaultDark, FONT_FAMILY } f
 
 export interface CostEntry {
   label: string;
-  value: number;
+  value?: number;
   color?: string;
 }
 
@@ -46,8 +46,8 @@ export const MonthlyFinance: React.FC<MonthlyFinanceProps> = ({
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
 
-  const total = costs.reduce((s, c) => s + c.value, 0);
-  const share = (value: number) => total === 0 ? 0 : value / total;
+  const total = costs.reduce((s, c) => s + (c.value ?? 0), 0);
+  const share = (value = 0) => total === 0 ? 0 : value / total;
   const titleProgress = springProgress(frame, fps, "smooth", 0);
 
   // Donut dimensions
