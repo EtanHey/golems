@@ -146,6 +146,7 @@ describe("local-run.sh PR body forwarding", () => {
       if [ "$1" = -C ]; then shift 2; fi
       case "$1" in
         ls-remote)
+          touch "$FIXTURE/remote-read"
           [ -z "\${FIXTURE_PENDING:-}" ] || exit 1
           [ "\${!#}" = refs/heads/fixture-branch ] || exit 1
           [ -z "\${REMOTE_FAIL:-}" ] || exit 2
@@ -371,6 +372,15 @@ exec "$FIXTURE/native node/node" "$@"
     const f = fixture();
     expect(f.invoke(["--no-post"]).status).toBe(0);
     expect(f.tableArgs()).not.toContain("--pr-body-file");
+  });
+
+  test("install replay uses the PR only as a lease without reading its remote branch", () => {
+    const f = fixture(), install = 'a'.repeat(40);
+    const out = f.invoke(['--install', install], { REMOTE_FAIL: '1' });
+    expect(out.status).toBe(0);
+    expect(existsSync(join(f.path, 'remote-read'))).toBe(false);
+    expect(readFileSync(join(f.path, 'lease-head'), 'utf8').trim()).toBe(H);
+    expect(f.tableArgs()).not.toContain('--pr');
   });
 
   test("remote head agreement runs immediately and a stale PR is reread", () => {
