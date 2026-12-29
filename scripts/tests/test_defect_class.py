@@ -15,9 +15,10 @@ import runpy
 import shutil
 import subprocess
 import tempfile
-import time
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAD, BASE = 'a' * 40, 'b' * 40
@@ -35,6 +36,19 @@ SECTION = '\n'.join([
 ])
 FILES = [dict(filename='scripts/a.py', status='modified', patch='@@ -1 +1 @@\n-x\n+y'),
          dict(filename='scripts/tests/test_a.py', status='modified', patch=TEST_PATCH)]
+
+LATE_PR = json.dumps(dict(repo='EtanHey/golems', number=1, title='x', branch='x'))
+# Loaded before the checker: prints a line right before the checker reads its input.
+ANNOUNCE_READ = 'data:text/javascript,' + quote("""
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...rest) => {
+  if (file === 0) fs.writeSync(2, 'about to read\\n');
+  return read(file, ...rest);
+};
+syncBuiltinESMExports();
+""")
 
 
 class DefectClass(unittest.TestCase):
@@ -58,27 +72,38 @@ class DefectClass(unittest.TestCase):
         self.assertEqual(empty.returncode, 1)
         self.assertIn('SyntaxError', empty.stderr)
 
-    def assertReadsSlowInput(self, *pieces):
-        with subprocess.Popen(['node', str(ROOT / 'scripts/ci/defect-class.mjs')], env={'PATH': node_path()}, text=True,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as checker:
-            try:
-                for piece in pieces:
-                    checker.stdin.write(piece)
-                    checker.stdin.flush()
-                    time.sleep(1)
-                out, error = checker.communicate(json.dumps(dict(repo='EtanHey/golems', number=1, title='x', branch='x')), timeout=12)
-            except BrokenPipeError:
-                self.fail('the checker ended before its input was complete')
-            finally:
-                checker.kill()
+    def assertReadsSlowInput(self, pieces):
+        # The checker says when it is about to read. Its pipe must still be blocking then: otherwise a caller
+        # that has not written yet gets a read error. No wait is involved, so a slow machine cannot hide it.
+        reader, writer = os.pipe()
+        checker = subprocess.Popen(['node', '--import', ANNOUNCE_READ, str(ROOT / 'scripts/ci/defect-class.mjs')],
+                                   env={'PATH': node_path()}, text=True, stdin=reader,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        limit = threading.Timer(30, checker.kill)
+        limit.start()
+        try:
+            self.assertEqual(checker.stderr.readline(), 'about to read\n')
+            self.assertTrue(os.get_blocking(reader), 'the checker made its input pipe non-blocking')
+            for piece in pieces:
+                os.write(writer, piece.encode())
+            os.close(writer)
+            writer = None
+            out, error = checker.communicate()
+        finally:
+            limit.cancel()
+            checker.kill()
+            checker.communicate()
+            os.close(reader)
+            if writer is not None:
+                os.close(writer)
         self.assertEqual((checker.returncode, error), (0, ''))
         self.assertTrue(out.startswith('SKIP '), out)
 
     def test_input_that_arrives_late_is_read(self):
-        self.assertReadsSlowInput('')
+        self.assertReadsSlowInput([LATE_PR])
 
     def test_input_in_two_pieces_is_read(self):
-        self.assertReadsSlowInput(' \n')
+        self.assertReadsSlowInput([LATE_PR[:20], LATE_PR[20:]])
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
