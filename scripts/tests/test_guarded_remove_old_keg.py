@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 if __package__:
@@ -352,6 +353,16 @@ class OldKegTests(unittest.TestCase):
                 self.refused('property list names target')
         path.write_bytes(plistlib.dumps({'Program': f'{self.target}_1extra/tool'}))
         self.refused('property list names target')
+
+    def test_sibling_release_in_both_spellings(self):
+        for place, other in (('/var/none', '/private/var/none'), ('/private/var/none', '/var/none')):
+            target = Path(place) / '1.6.8'
+            for start in (place, other):
+                with self.subTest(target=place, start=start):
+                    self.assertFalse(self.module.names_keg(target, f'{start}/1.6.8_1/tool'))
+                    self.assertTrue(self.module.names_keg(target, f'{start}/1.6.8/tool'))
+                    self.assertTrue(self.module.names_keg(target, f'/x{start}/1.6.8_1/tool'))
+        self.assertTrue(self.module.names_keg(Path('/opt/none/1.6.8'), '/private/opt/none/1.6.8_1/tool'))
 
     def test_sibling_release_alias_refuses(self):
         sibling = self.rack / '1.6.8_1'

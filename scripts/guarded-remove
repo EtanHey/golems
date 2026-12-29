@@ -4968,7 +4968,10 @@ def names_keg(target, text):
         return True
     for match in mentions:
         sibling = KEG_SIBLING.match(text, match.end())
-        if not sibling or text[:match.start()][-1:] not in ('', ' ', "'", '"'):
+        before = text[:match.start()]
+        if process_path(f'/private{spelling}') == spelling and fold(before).endswith('/private'):
+            before = before[:-len('/private')]
+        if not sibling or before[-1:] not in ('', ' ', "'", '"'):
             return True
         # A sibling spelling is distinct unless a link or uncertain component
         # could lead back to the release. Never resolve a link from command text.
