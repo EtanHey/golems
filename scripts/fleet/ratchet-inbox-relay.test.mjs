@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { planRelay, deliverPending, executeRelay } from './ratchet-inbox-relay.mjs';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync } from 'node:child_process';
 const now = Date.parse('2026-11-12T00:00:00Z');
 const incident = { active: true, causeKey: JSON.stringify(['a'.repeat(40), ['live-tier-freshness']]), firstRunUrl: 'https://github.com/EtanHey/golems/actions/runs/1' };
 const input = { incident, now, rows: [], mergedPR: 1200, guardedHead: 'a'.repeat(40) };
@@ -154,6 +154,117 @@ test('relay owner race admits one contender after both read the dead owner', t =
   assert.equal(errors.length, 1);
   assert.match(errors[0], /lock.*skipping/);
   assert.equal(fs.existsSync(lock), false);
+});
+
+test('relay skips a lock that vanishes before the owner read', t => {
+  const { lock, options, errors } = lockFixture(t);
+  fs.writeFileSync(lock, '');
+  const open = fs.openSync;
+  const hook = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === lock) fs.unlinkSync(lock);
+    return open(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.equal(executeRelay(options), 0); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.match(errors[0], /lock.*skipping/);
+  assert.equal(fs.existsSync(options.path), false);
+});
+
+function interceptSpawn(t, intercept) {
+  const real = spawnSync;
+  const hook = t.mock.method(childProcess, 'spawnSync', (cmd, args, options) =>
+    intercept(cmd, args, options) ?? real(cmd, args, options));
+  syncBuiltinESMExports();
+  t.after(() => { hook.mock.restore(); syncBuiltinESMExports(); });
+}
+
+test('relay flock excludes a second open at replacement and release', t => {
+  const { lock, options } = lockFixture(t);
+  fs.writeFileSync(lock, '');
+  fs.utimesSync(lock, 1, 1);
+  const observed = [];
+  const real = spawnSync;
+  interceptSpawn(t, (cmd, args, opts) => {
+    if (cmd !== 'python3') return;
+    // Ask the kernel at the instant the helper calls replace or unlink.
+    const probe = `
+import sys, fcntl
+def check(event, args):
+    if event in ('os.rename', 'os.remove'):
+        with open(sys.argv[1]) as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print(event, file=sys.stderr)
+sys.addaudithook(check)
+`;
+    const result = real(cmd, [...args.slice(0, 2), probe + args[2], ...args.slice(3)], opts);
+    observed.push(result.stderr.toString().trim());
+    return result;
+  });
+  assert.equal(executeRelay(options), 0);
+  assert.deepEqual(observed, ['os.rename', 'os.remove']);
+});
+
+for (const [helper, reason, status] of [
+  ['python3', 'lock helper failed', null], ['python3', 'lock helper failed', 2],
+  ['/bin/ps', 'lock identity failed', 1],
+]) test(`relay helper ${helper} status ${status} counts failures and reports once on recovery`, t => {
+  const { lock, options, posts, errors } = lockFixture(t);
+  let broken = true, visits = 0;
+  interceptSpawn(t, cmd => broken && cmd === helper ? { status, stderr: 'private detail' } : undefined);
+  options.fetch = () => visits++;
+  fs.writeFileSync(lock, '');
+  fs.utimesSync(lock, 1, 1);
+  for (let count = 1; count <= 4; count++) {
+    assert.equal(executeRelay(options), 1);
+    assert.equal(fs.existsSync(lock), false);
+    assert.deepEqual(JSON.parse(fs.readFileSync(options.path)).failures, { count, since: new Date(now).toISOString(), reason });
+  }
+  assert.equal(visits, 4);
+  assert.doesNotMatch(posts.join(''), /was failing/);
+  broken = false;
+  assert.equal(executeRelay(options), 0);
+  assert.match(posts.at(-1), new RegExp(`was failing for 4 runs since .*: ${reason}`));
+  assert.doesNotMatch([...posts, ...errors].join(''), /private detail/);
+  assert.equal(JSON.parse(fs.readFileSync(options.path)).failures, undefined);
+});
+
+test('relay helper fallback respects young locks and replacement identity', t => {
+  const { lock, options } = lockFixture(t);
+  interceptSpawn(t, cmd => cmd === 'python3' ? { status: 1 } : undefined);
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, start: 'previous owner' }));
+  assert.equal(executeRelay(options), 0);
+  assert.equal(fs.existsSync(options.path), false);
+  fs.unlinkSync(lock);
+  executeRelay({ ...options, fetch() { fs.unlinkSync(lock); fs.writeFileSync(lock, 'replacement'); } });
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'replacement');
+});
+
+test('relay candidate cleanup removes only old regular files with the exact lock UUID while held', t => {
+  const { lock, options } = lockFixture(t);
+  const id = '01234567-89ab-4cde-8012-3456789abcde';
+  const old = lock + '.' + id;
+  const keep = [old + '.bak', old.replace('4cde', '1cde'), old.replace('8012', '0012'),
+    lock + '.' + id.toUpperCase().replace('0123', '2123'), lock + 'x' + id, options.path + '.' + id, old + '\n'];
+  for (const file of [old, ...keep]) {
+    fs.writeFileSync(file, '');
+    fs.utimesSync(file, 1, 1);
+  }
+  const boundary = old.slice(0, -1) + 'f', day = now / 1000 - 86400;
+  fs.writeFileSync(boundary, '');
+  fs.utimesSync(boundary, day, day);
+  const link = old.slice(0, -1) + '0';
+  fs.symlinkSync(keep[0], link);
+  fs.lutimesSync(link, 1, 1);
+  fs.writeFileSync(lock, '');
+  assert.equal(executeRelay(options), 0);
+  assert.ok(fs.existsSync(old));
+  fs.unlinkSync(lock);
+  assert.equal(executeRelay(options), 0);
+  assert.equal(fs.existsSync(old), false);
+  for (const file of [...keep, boundary, link]) assert.ok(fs.existsSync(file), file);
 });
 
 test('relay owner release preserves a replacement lock', t => {

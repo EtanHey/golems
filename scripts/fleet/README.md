@@ -14,6 +14,11 @@ reused owner immediately and reports recovery in the next health post.
 Live, unreadable-owner and empty legacy locks expire after 90 minutes.
 A skipped run prints one line to stderr. The relay uses `ps` for identity
 and Python 3's `fcntl.flock` to serialize removal of the observed lock.
+If either helper fails, delivery can continue and the run counts as a
+failure. Without a start time, an abandoned lock can take 90 minutes to
+expire. Without Python, takeover waits for expiry and the identity check
+and removal are separate. Two simultaneous contenders can then race.
+The holder removes leftover lock candidates older than a day.
 Consecutive failed runs are counted in state. After three
 or more failures, the first successful run reports the count, start time and safe stage name. Failures never echo command stderr.
 The first-observed time is local; the original scheduled run URL is retained.
@@ -118,7 +123,8 @@ because the check could not finish successfully without intervention or a
 retry. Running, cancelled, skipped and neutral runs leave the result alone.
 The lead and shared inbox each get one RED and one GREEN per observed spell.
 Both `since` and the two-hour STILL RED threshold use the first failed
-run's start time, falling back to creation time if absent. A 40-minute
+run's latest attempt start time, falling back to creation time if absent.
+If first observed after a rerun, the spell dates from that rerun. A 40-minute
 failure therefore leaves 80 minutes until escalation, sent once to orc on
 the first eligible poll. Later edits and reruns do not reset the clock.
 Old saved dates are corrected when the original run is visible again.

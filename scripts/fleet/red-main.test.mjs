@@ -283,6 +283,20 @@ test('push filters, unknown syntax and unavailable files keep alerts', t => {
   }
 });
 
+const prefix = Buffer.from('on:\n  pull_request:\n');
+for (const [problem, file] of [
+  ['cut off before push', { content: prefix.toString('base64'), size: prefix.length + Buffer.byteLength('  push:\n') }],
+  ['invalid UTF-8', { content: Buffer.concat([prefix, Buffer.from([0x23, 0xff])]).toString('base64') }],
+  ['wrong encoding', { encoding: 'none', content: prefix.toString('base64') }],
+]) test(`workflow contents ${problem} keep the alert open`, t => {
+  const f = fixture(t);
+  f.runs.golems = [run(1)];
+  f.tick(0, workflow(f, 'on: push'));
+  f.tick(120, workflow(f, { encoding: 'base64', ...file }));
+  assert.match(f.lines('orc')[0], /STILL RED/);
+  assert.doesNotMatch(f.lines('shared').join(''), /CLOSED/);
+});
+
 test('same name workflows carry distinct file paths with one contents read each', t => {
   const f = fixture(t);
   f.runs.golems = [1, 2].map(id => ({ ...run(id, 'failure', id), name: 'Build', path: `.github/workflows/${id}.yml` }));
