@@ -113,7 +113,12 @@ Timeouts, startup failures and action-required results count as failures
 because the check could not finish successfully without intervention or a
 retry. Running, cancelled, skipped and neutral runs leave the result alone.
 The lead and shared inbox each get one RED and one GREEN per observed spell.
-At two hours orc gets one STILL RED. Only a successful newest result clears
+Both `since` and the two-hour STILL RED threshold use the first failed
+run's start time, falling back to creation time if absent. A 40-minute
+failure therefore leaves 80 minutes until escalation, sent once to orc on
+the first eligible poll. Later edits and reruns do not reset the clock.
+Old saved dates are corrected when the original run is visible again.
+Only a successful newest result clears
 the spell. Confirmed removal or disablement sends `CLOSED: workflow removed`
 instead. If the default branch workflow clearly lacks a push trigger, old
 failures cannot open a spell and an open one gets one

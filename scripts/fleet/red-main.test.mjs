@@ -11,6 +11,7 @@ const route = name => ({ name, inbox: `/srv/${name}.md`, host: `${name}.example`
 const run = (id, conclusion = 'failure', workflow_id = 1) => ({
   id, workflow_id, event: 'push', head_branch: 'stable/v1', status: 'completed', conclusion,
   updated_at: new Date(start + (id - 1) * 60000).toISOString(),
+  created_at: new Date(start + (id - 1) * 60000).toISOString(),
   head_sha: id.toString(16).padStart(40, '0'), name: `build-${workflow_id}`,
 });
 
@@ -117,6 +118,44 @@ test('escalate exactly once at two hours even when the same run stays newest', t
   f.tick(120); assert.equal(f.lines('orc').length, 1);
   f.tick(240); assert.equal(f.lines('orc').length, 1);
   assert.match(f.lines('orc')[0], /voicelayer STILL RED/);
+});
+
+test('run start counts a forty minute build toward two hours despite a later edit', t => {
+  const f = fixture(t);
+  const started = new Date(start + 600000).toISOString();
+  f.runs.golems = [{ ...run(1), run_started_at: started, updated_at: '2026-12-26T00:00:00Z' }];
+  f.tick(50);
+  assert.ok(f.lines('shared')[0].includes('since ' + started));
+  f.runs.golems[0].run_started_at = new Date(start + 3600000).toISOString();
+  f.tick(129);
+  assert.deepEqual(f.lines('orc'), []);
+  f.tick(130);
+  assert.match(f.lines('orc')[0], /STILL RED/);
+});
+
+test('run start falls back to creation and repairs a saved update date', t => {
+  const f = fixture(t);
+  const updated_at = '2026-12-26T00:00:00Z';
+  f.runs.golems = [{ ...run(1), run_started_at: null, updated_at }];
+  f.tick();
+  assert.ok(f.lines('shared')[0].includes('since ' + run(1).created_at));
+  const saved = f.state();
+  const spell = saved.branches.golems.active[1];
+  delete spell.fromStart;
+  spell.since = updated_at;
+  writeFileSync(f.path, JSON.stringify(saved));
+  f.tick(120);
+  assert.ok(f.lines('orc')[0].includes('since ' + run(1).created_at));
+});
+
+test('run start rejects malformed timestamps before changing state', t => {
+  for (const fields of [{ run_started_at: 'bad' }, { run_started_at: 1 }, { created_at: null }]) {
+    const f = fixture(t);
+    f.runs.golems = [{ ...run(1), ...fields }];
+    f.tick();
+    assert.equal(f.state().readFailures.golems, 1);
+    assert.deepEqual(f.lines('shared'), []);
+  }
 });
 
 test('late job read failure rolls back the repository only and reports once per outage', t => {
