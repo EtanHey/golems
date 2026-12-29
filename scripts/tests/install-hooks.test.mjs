@@ -1915,21 +1915,39 @@ for (const title of ["  Orc — fleet", "TRIAGE", "coach (5) — long-running se
   });
 }
 
-test("thread-group-gate requires a running top-level worker of this lead", () => {
+test("thread-group-gate gives a new group only to a lead with an open top-level thread of its own", () => {
   groupingFixture(({ thread, launch, invoke }) => {
     thread("lead", "Infrastructure Lead");
     thread("other-lead", "Other Lead");
     launch("other-worker", "other-lead");
-    launch("idle-worker", "lead", "completed");
-    launch("queued-worker", "lead", "queued");
     launch("later-send", "lead", "running", {}, { messageId: "not-the-launch" });
     launch("settled-worker", "lead", "running", { settledAt: "2026-12-21" });
     launch("archived-worker", "lead", "running", {}, { archived: "2026-12-21" });
     launch("delegate", "lead", "running", { delegatedFrom: { threadId: "lead" } });
     launch("nested", "lead", "running", { lineage: { parentThreadId: "lead", relationshipToParent: "subagent" } });
-    expectGroupRefusal(invoke, "running top-level worker");
+    expectGroupRefusal(invoke, "an open top-level thread of its own");
   });
 });
+
+// The sidebar shows every open thread, so its state must not keep it out of its lead's group.
+for (const [state, status, payload] of [
+  ["running", "running", {}], ["queued", "queued", {}], ["waiting", "waiting", {}], ["finished", "completed", {}],
+  ["failed", "failed", {}], ["snoozed", "completed", { snoozedUntil: "9999-12-31T23:59:59.000Z" }],
+]) {
+  test(`thread-group-gate groups a ${state} worker and its lead`, () => {
+    groupingFixture(({ thread, launch, invoke }) => {
+      thread("lead", "Infrastructure Lead", { group: domain });
+      thread("new-lead", "New Lead");
+      launch("worker", "lead", status, payload);
+      launch("new-worker", "new-lead", status, payload);
+      launch("listed-worker", "new-lead", status, payload, { project: "brainlayer" });
+      expect(invoke({ action: "group", group: domain, threadId: "worker" })).toEqual(allowed);
+      expect(invoke({ action: "group", group: domain, threadId: "new-lead" })).toEqual(allowed);
+      expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "listed-worker" })).toEqual(allowed);
+      expectGroupRefusal(invoke, "group the lead first", { action: "group", group: domain, threadId: "new-worker" });
+    });
+  });
+}
 
 test("thread-group-gate allows ungroup before looking up state or environment", () => {
   groupingFixture(({ invoke }) => {
@@ -1953,7 +1971,7 @@ test("thread-group-gate lets an active worker join its lead's existing domain gr
     launch("worker", "lead");
     expect(invoke({ action: "group", group: domain, threadId: "worker" }))
       .toEqual({ status: 0, reason: "", ran: true });
-    expectGroupRefusal(invoke, "running top-level worker",
+    expectGroupRefusal(invoke, "the group its lead sits in",
       { action: "group", group: { ...domain, id: "different-domain" }, threadId: "worker" });
   });
 });
@@ -1961,7 +1979,7 @@ test("thread-group-gate lets an active worker join its lead's existing domain gr
 test("thread-group-gate looks up launch messages by index without scanning messages", () => {
   const hook = readFileSync(path.join(sourceRoot,
     "skills/golem-powers/thread-group-gate/hooks/thread-group-gate-pretooluse.py"), "utf8");
-  const sql = hook.match(/^ACTIVE_WORKERS = """\n([\s\S]+?)^"""/m)?.[1];
+  const sql = hook.match(/^OPEN_LAUNCHES = """\n([\s\S]+?)^"""/m)?.[1];
   expect(sql).toBeDefined();
   groupingFixture(({ thread, launch, db }) => {
     thread("lead", "Infrastructure Lead");
@@ -1980,23 +1998,6 @@ test("thread-group-gate looks up launch messages by index without scanning messa
   });
 });
 
-test("thread-group-gate counts an ended worker with a linked open PR and no review decision or watch", () => {
-  groupingFixture(({ thread, launch, invoke, db }) => {
-    thread("lead", "Infrastructure Lead");
-    launch("worker", "lead", "completed", { pullRequests: [{
-      snapshot: { state: "open", reviewDecision: null },
-    }] });
-    expect(invoke({ action: "group", group: domain })).toEqual({ status: 0, reason: "", ran: true });
-    db.run("INSERT INTO orchestration_v2_projection_runs VALUES ('worker', 'queued', NULL, 2)");
-    expectGroupRefusal(invoke, "running top-level worker");
-    db.run("DELETE FROM orchestration_v2_projection_runs WHERE ordinal = 2");
-    db.run(`UPDATE orchestration_v2_projection_threads
-      SET payload_json = json_set(payload_json, '$.pullRequests[0].snapshot.state', 'closed')
-      WHERE thread_id = 'worker'`);
-    expectGroupRefusal(invoke, "running top-level worker");
-  });
-});
-
 test("thread-group-gate denies a NULL target payload with the skills-lead message", () => {
   groupingFixture(({ thread, invoke, db }) => {
     thread("lead", "Infrastructure Lead");
@@ -2012,7 +2013,7 @@ test("thread-group-gate refuses unknown state and has explicit local-only eviden
     launch("worker", "lead");
     expectGroupRefusal(invoke, "thread titles", { action: "group", group: domain, environmentId: "remote" });
     expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: domain, threadId: "missing" });
-    db.exec("DROP TABLE orchestration_v2_projection_runs");
+    db.exec("DROP TABLE orchestration_v2_projection_messages");
     expectGroupRefusal(invoke, "ask the skills lead");
   });
 });
@@ -2044,16 +2045,23 @@ test("thread-group repo list names the BrainLayer and VoiceLayer groups and ship
   expect(shipped.roots).toContain("skills/golem-powers/");
 });
 
-// The orchestrator's group carries its own thread title, so only the list can allow it.
-test("the audio-dashboard lead may join the orchestrator's group although a thread has that title", () => {
-  const group = asGroup(repoGroups.find(g => g.repo === "audio-dashboard"));
-  delete group.icon;
+// The orchestrator's group carries its own thread title, and orc itself is never moved.
+test("thread-group-gate lets a lead join the group of the orchestrator that launched it", () => {
+  const listed = repoGroups.find(g => g.repo === "audio-dashboard");
+  const group = { id: listed.id, name: listed.name };
   groupingFixture(({ thread, launch, invoke }) => {
-    thread("orc", group.name, { createdBy: "system" });
-    launch("lead", "orc", "running", {}, { project: "audio-dashboard" });
-    expect(invoke({ action: "group", threadId: "lead", group })).toEqual(allowed);
-    expectGroupRefusal(invoke, "repo has its own group", { action: "group", threadId: "lead",
-      group: { ...group, name: "Orchestrator" } });
+    thread("orc", group.name, { createdBy: "system", group });
+    launch("audio", "orc", "completed", {}, { project: "audio-dashboard" });
+    launch("plain", "orc", "completed");
+    launch("memory", "orc", "completed", {}, { project: "brainlayer" });
+    thread("stranger", "Stranger");
+    for (const threadId of ["audio", "plain"]) expect(invoke({ action: "group", threadId, group })).toEqual(allowed);
+    for (const threadId of ["audio", "memory"]) {
+      expectGroupRefusal(invoke, "repo has its own group", { action: "group", threadId, group: domain });
+    }
+    expectGroupRefusal(invoke, "repo has its own group", { action: "group", threadId: "memory", group });
+    expectGroupRefusal(invoke, "matches a thread title", { action: "group", threadId: "plain", group: { ...group, id: "other" } });
+    expectGroupRefusal(invoke, "the group its lead sits in", { action: "group", threadId: "stranger", group });
   }, { caller: "orc" });
 });
 
@@ -2122,34 +2130,34 @@ test("thread-group-gate refuses a worker or lead whose project cannot be read", 
   });
 });
 
-test("thread-group-gate refuses a listed worker whose launching thread cannot be read", () => {
+test("thread-group-gate puts a thread in its repo's group even when its lead is gone", () => {
   groupingFixture(({ thread, launch, invoke, db }) => {
     thread("caller", "Caller");
-    launch("orphan", "missing-lead", "running", {}, { project: "brainlayer" });
+    thread("archived", "Archived Lead", { group: domain }, { archived: "2026-12-21" });
     thread("blank", "Blank Lead");
     db.run("UPDATE orchestration_v2_projection_threads SET payload_json = NULL WHERE thread_id = 'blank'");
-    launch("blank-worker", "blank", "running", {}, { project: "brainlayer" });
     thread("listy", "List Lead");
     db.run("UPDATE orchestration_v2_projection_threads SET payload_json = '[]' WHERE thread_id = 'listy'");
-    launch("listy-worker", "listy", "running", {}, { project: "brainlayer" });
-    for (const threadId of ["orphan", "blank-worker", "listy-worker"]) {
-      expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId });
+    for (const lead of ["missing", "archived", "blank", "listy"]) {
+      launch(`${lead}-listed`, lead, "running", {}, { project: "brainlayer" });
+      launch(`${lead}-plain`, lead);
+      expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: `${lead}-listed` })).toEqual(allowed);
+      expectGroupRefusal(invoke, "the group its lead sits in", { action: "group", group: domain, threadId: `${lead}-plain` });
     }
+    launch("leaf", "archived-plain");
+    expect(invoke({ action: "group", group: domain, threadId: "archived-plain" })).toEqual(allowed);
   }, { caller: "caller" });
 });
 
-test("thread-group-gate groups a worker that leads a running worker even when its own launcher cannot be read", () => {
+test("thread-group-gate refuses a settled thread", () => {
   groupingFixture(({ thread, launch, invoke }) => {
-    thread("gone", "Gone Lead", {}, { archived: "2026-12-21" });
-    launch("listed-mid", "gone", "running", {}, { project: "brainlayer" });
-    launch("listed-leaf", "listed-mid", "running", {}, { project: "brainlayer" });
-    launch("plain-mid", "gone", "running", {});
-    launch("plain-leaf", "plain-mid", "running", {});
-    launch("lone", "gone", "running", {}, { project: "brainlayer" });
-    expect(invoke({ action: "group", group: asGroup(brainGroup), threadId: "listed-mid" })).toEqual(allowed);
-    expect(invoke({ action: "group", group: domain, threadId: "plain-mid" })).toEqual(allowed);
-    expectGroupRefusal(invoke, "ask the skills lead", { action: "group", group: asGroup(brainGroup), threadId: "lone" });
-  }, { caller: "listed-mid" });
+    thread("caller", "Caller");
+    launch("worker", "caller", "completed", { settledAt: "2026-12-21" }, { project: "brainlayer" });
+    launch("override", "caller", "completed", { settledOverride: "settled" }, { project: "brainlayer" });
+    for (const threadId of ["worker", "override"]) {
+      expectGroupRefusal(invoke, "is settled", { action: "group", group: asGroup(brainGroup), threadId });
+    }
+  }, { caller: "caller" });
 });
 
 test("thread-group-gate lets a worker of a readable owner-made or settled lead join its repo's group", () => {
@@ -2178,12 +2186,11 @@ test("thread-group-gate takes only a non-blank string environmentId as the other
 
 test("thread-group-gate allows a repo group named like a thread only as an exact entry", () => {
   groupingFixture(({ thread, launch, invoke }) => {
-    thread("lead", "Voice Lead", {}, { project: "voicelayer" });
-    launch("worker", "lead", "running", {}, { project: "voicelayer" });
+    thread("lead", "Voice Lead");
+    launch("worker", "lead");
     thread("old", "VoiceLayer", {}, { archived: "2026-12-21" });
-    expect(invoke({ action: "group", group: asGroup(voiceGroup), threadId: "worker" })).toEqual(allowed);
-    expectGroupRefusal(invoke, "matches a thread title",
-      { action: "group", group: { id: "another-id", name: "VoiceLayer" }, threadId: "worker" });
+    expect(invoke({ action: "group", group: asGroup(voiceGroup) })).toEqual(allowed);
+    expectGroupRefusal(invoke, "matches a thread title", { action: "group", group: { id: "another-id", name: "VoiceLayer" } });
   });
 });
 

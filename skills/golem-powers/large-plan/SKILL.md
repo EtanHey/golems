@@ -37,7 +37,7 @@ Check this at each dispatch, not only at scaffold time: a lane added later count
 Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agent` call. Otherwise, don't dispatch yet.
 
 **Every worker, always (a first single worker too):**
-- The dispatched thread's `title` starts with the seat prefix (e.g. `skillcreator-w93`). Follow [the thread grouping rule](../agent-routing/references/t3-native.md#thread-groups) for active top-level workers.
+- The dispatched thread's `title` starts with the seat prefix (e.g. `skillcreator-w93`). Follow [the thread grouping rule](../agent-routing/references/t3-native.md#thread-groups) for open top-level workers.
 - The brief's LAST step is on the worker's own thread: `t3_thread_organize` settle (its own `threadId`) if its work is merged or handed back, or snooze to a stated time if its PR is still open. Its DONE line says which (`Thread: settled` or `Thread: snoozed until <ISO>`).
 
 **New work while a lane runs:** unrelated work goes in the shared plan with an owner and trigger. Corrections, retries and findings for the lane's active behaviour stay with that worker. An urgent interruption names the priority change and checkpoints the current head, next step and who resumes.
