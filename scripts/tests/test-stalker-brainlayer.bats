@@ -458,6 +458,37 @@ EOF
     jq -se '[.[] | select(.record | startswith("human-digest:"))] | length == 1' "$dir/.brainlayer-store-state.jsonl"
 }
 
+@test "a store descendant cannot keep the delivery lock after ingest exits" {
+    dir="$(make_processed_run example-2026-06-18)"
+    printf '%s\n' '#!/bin/bash' 'cat >/dev/null' 'if [ ! -f "$PID_FILE" ]; then' \
+        '  sleep 60 </dev/null >/dev/null 2>&1 &' '  echo $! > "$PID_FILE"' \
+        'fi' 'echo fixture-id' > "$FAKE_BIN/leave-child"
+    chmod +x "$FAKE_BIN/leave-child"
+    env -i PATH="$PATH" HOME="$TMPDIR_" PID_FILE="$TMPDIR_/pid" \
+        STALKER_BRAIN_STORE_CMD="$FAKE_BIN/leave-child" "$CONTRACT" ingest-run "$dir"
+    child="$(cat "$TMPDIR_/pid")"
+    kill -0 "$child"
+    run python3 -c 'import os, fcntl, sys
+fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$dir"
+    kill "$child"
+    [ "$status" -eq 0 ]
+}
+
+@test "a busy delivery lock stops the starter with one timeout message" {
+    dir="$(make_processed_run example-2026-06-18)"
+    run python3 -c 'import fcntl, os, subprocess, sys
+directory, script, store = sys.argv[1:]
+fd = os.open(directory, os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+result = subprocess.run([script, "ingest-run", directory], timeout=12,
+    env={"PATH": os.environ["PATH"], "HOME": directory, "STALKER_BRAIN_STORE_CMD": store,
+         "STALKER_DELIVERY_LOCK_SECONDS": "0.1", "BRAIN_STORE_CAPTURE": directory + "/unexpected"})
+sys.exit(result.returncode)' "$dir" "$CONTRACT" "$FAKE_BIN/brain-store"
+    [ "$status" -ne 0 ]
+    [ "$output" = "Delivery lock still busy after 0.1 seconds" ]
+    [ ! -e "$dir/unexpected" ]
+}
+
 @test "custom store success without a returned id remains queued" {
     run_dir="$(make_processed_run examplechannel-2026-06-18-005309)"
     printf '#!/bin/bash\ncat >/dev/null\nexit 0\n' > "$FAKE_BIN/empty-ack"

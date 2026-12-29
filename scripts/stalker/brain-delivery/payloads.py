@@ -11,7 +11,23 @@ project = sys.argv[3]
 default_importance = int(sys.argv[4])
 if "DELIVERY_LOCK_FD" in os.environ:
     import fcntl
-    fcntl.flock(int(os.environ["DELIVERY_LOCK_FD"]), fcntl.LOCK_EX)
+    import math
+    import time
+    # A normal run sends a handful of records in one local batch. Allow a
+    # minute for a slow start, well inside both callers' 15-minute watchdogs.
+    wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "60"))
+    if not math.isfinite(wait) or wait < 0:
+        sys.exit("Invalid delivery lock timeout")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(int(os.environ["DELIVERY_LOCK_FD"]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                sys.exit(f"Delivery lock still busy after {wait:g} seconds")
+            time.sleep(min(remaining, 0.1))
 
 name = stream_dir.name
 date_match = re.search(r"(\d{4}-\d{2}-\d{2})", name)
