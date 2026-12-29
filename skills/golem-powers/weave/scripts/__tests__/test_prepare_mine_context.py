@@ -45,6 +45,33 @@ class PrepareMineContextLineNumbers(unittest.TestCase):
 
 
 class PrepareMineContextUserMessages(unittest.TestCase):
+    def test_counts_only_matched_dialog_replies(self):
+        rows = [{"type": "user", "message": {"content": "hello"}}]
+        for index, (name, value) in enumerate([
+            ("voice_ask", "Please fix the first example"),
+            ("mcp__voicelayer__voice_ask", [{"type": "text", "text": '{"transcript":"yes"}'}]),
+            ("AskUserQuestion", {"answers": {"wrong option": "Please fix the second example"}}),
+            ("AskUserQuestion", {"questions": ["wrong option"], "answers": {}}),
+            ("Read", "Please fix this unrelated output"),
+            ("voice_ask", '{"heard":false,"transcript":"ignored"}'),
+        ]):
+            call = {"type": "tool_use", "id": str(index), "name": name}
+            result = {"type": "tool_result", "tool_use_id": str(index), "content": value}
+            rows.append({"type": "assistant", "message": {"content": [call]}})
+            rows.append({"type": "user", "message": {"content": [result]}})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "sample.jsonl"
+            path.write_text("\n".join(map(json.dumps, rows)))
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "--ctx-dir", tmp],
+                input=json.dumps({"label": "sample", "src": str(path), "source": "claude"}),
+                env={}, capture_output=True, text=True, check=True,
+            )
+            text = Path(proc.stdout.strip()).read_text()
+            self.assertIn("**user_messages:** 4", text)
+            self.assertIn("USER: Please fix the second example", text)
+            self.assertNotIn("USER: [tool_result]", text)
+
     def test_header_counts_only_operator_user_turns(self) -> None:
         fixture = FIXTURES / "user-message-count.jsonl"
         naive_count = sum(

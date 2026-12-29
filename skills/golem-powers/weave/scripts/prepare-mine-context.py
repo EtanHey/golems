@@ -106,23 +106,74 @@ def session_lines(path, archive):
             yield line.decode("utf-8")
 
 
+def dialog_reply(record, calls):
+    if record.get("isSidechain") or record.get("isMeta"):
+        return ""
+    message = record.get("message")
+    blocks = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(blocks, list):
+        return ""
+    replies = []
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if record.get("type") == "assistant" and block.get("type") == "tool_use":
+            if block.get("id") and block.get("name") in (
+                "voice_ask", "mcp__voicelayer__voice_ask", "AskUserQuestion",
+            ):
+                calls[block["id"]] = block["name"]
+            continue
+        if record.get("type") != "user" or block.get("type") != "tool_result":
+            continue
+        name = calls.pop(block.get("tool_use_id"), None)
+        if not name or block.get("is_error"):
+            continue
+        value = block.get("content")
+        if isinstance(value, list):
+            value = "\n".join(b["text"] for b in value if isinstance(b, dict)
+                              and b.get("type") == "text" and isinstance(b.get("text"), str))
+        if isinstance(value, str) and value.lstrip().startswith("{"):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                continue
+        if name == "AskUserQuestion":
+            result = value if isinstance(value, dict) else record.get("toolUseResult")
+            if isinstance(result, dict):
+                answers = result.get("answers", {})
+                if isinstance(answers, dict):
+                    replies.extend(v for v in answers.values() if isinstance(v, str))
+            elif isinstance(value, str) and value.startswith("User has answered your questions:"):
+                replies.extend(re.findall(r'"="([^"]+)"', value))
+        else:
+            if isinstance(value, dict):
+                value = value.get("transcript") if value.get("heard", True) else None
+            if isinstance(value, str):
+                replies.append(value)
+    return "\n".join(replies).strip()
+
+
 def excerpt_claude(path: Path, max_lines: int = 400, *, archive=None) -> tuple[list[str], int]:
     out: list[str] = []
     user_messages = 0
+    calls = {}
     for i, ln in enumerate(session_lines(path, archive), 1):
         try:
             o = json.loads(ln)
         except json.JSONDecodeError:
             continue
-        if is_claude_operator_turn(o):
+        reply = dialog_reply(o, calls)
+        direct = is_claude_operator_turn(o)
+        if reply or direct:
             user_messages += 1
         if len(out) >= max_lines:
             continue
         t = o.get("type")
         if t == "user" and isinstance(o.get("message"), dict):
-            s = flatten_content(o["message"].get("content", "")).strip()
+            s = reply or flatten_content(o["message"].get("content", "")).strip()
             if len(s) > 20 and PAT.search(s):
-                out.append(f"[{_line_tag(i)}] USER: {s[:1200]}")
+                label = "USER" if reply or direct else "CONTEXT"
+                out.append(f"[{_line_tag(i)}] {label}: {s[:1200]}")
         elif t == "assistant" and isinstance(o.get("message"), dict):
             s = flatten_content(o["message"].get("content", "")).strip()
             if s and PAT.search(s):
