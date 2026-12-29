@@ -70,7 +70,7 @@ async function fetchDailyData(targetDate: Date): Promise<DailyData> {
     );
     coaching = await generateCoaching({
       protocol,
-      calendar: events ?? [],
+      calendar: events,
       pending,
       dayOfWeek: dayName(targetDate),
     });

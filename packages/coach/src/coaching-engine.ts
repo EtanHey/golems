@@ -12,7 +12,7 @@ import type { PendingWorkItem } from "./status-aggregator";
 
 export interface CoachingInput {
   protocol: CoachProtocol;
-  calendar: CalendarEvent[];
+  calendar: CalendarEvent[] | null;
   pending: PendingWorkItem[];
   dayOfWeek: string;
 }
@@ -149,8 +149,9 @@ function buildCoachingPrompt(
   workout: CoachingOutput["workout"],
 ): string {
   const p = input.protocol;
-  const meetings =
-    input.calendar
+  const meetings = input.calendar === null
+    ? "Calendar could not be read. Do not assume a free day."
+    : input.calendar
       .filter((e) => !e.allDay)
       .map(
         (e) =>

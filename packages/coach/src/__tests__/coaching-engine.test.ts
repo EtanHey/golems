@@ -29,6 +29,42 @@ beforeEach(() => {
 });
 
 describe("generateCoaching without biometric data", () => {
+  test("warns the coach about an unreadable calendar", async () => {
+    await generateCoaching({ ...makeInput(), calendar: null });
+    expect(lastPrompt).toContain("Calendar could not be read");
+    expect(lastPrompt).toContain("Do not assume a free day");
+    expect(lastPrompt).not.toContain("Meetings: none");
+  });
+
+  for (const target of ["plan", "briefing"]) {
+    test("calendar outage in " + target, () => {
+      const run = Bun.spawnSync({
+        cwd: new URL("../../../../", import.meta.url).pathname,
+        env: { TARGET: target },
+        cmd: [process.execPath, "-e", `
+          import { mock } from "bun:test";
+          import { makeProtocol } from "./packages/coach/src/__tests__/protocol-fixture";
+          mock.module("@golems/shared/lib/load-env", () => ({}));
+          mock.module("@golems/shared/lib/vercel-llm", () => ({ runCloudFree: async () => null }));
+          mock.module("./packages/coach/src/protocol", () => ({ loadProtocol: makeProtocol, saveProtocol() {} }));
+          mock.module("./packages/coach/src/calendar-client", () => ({
+            getTodayEvents: async () => { throw Error("offline"); }
+          }));
+          const coach = await import("./packages/coach/src/index");
+          if (process.env.TARGET === "plan") {
+            console.log((await coach.planTodayWithCoaching()).plan.summary);
+          } else {
+            mock.module("@golems/coach/index", () => coach);
+            await (await import("./packages/services/src/briefing")).sendBriefing();
+          }
+        `],
+      });
+      expect(run.exitCode).toBe(0);
+      expect(run.stdout.toString()).toContain("Calendar could not be read");
+      expect(run.stdout.toString()).not.toContain("Clear day");
+    });
+  }
+
   test("omits excluded exercises from the workout list", async () => {
     const input = makeInput("Tuesday");
     input.protocol.body.injuries[0].avoidMovements = ["squats", " Lunge "];

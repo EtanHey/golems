@@ -28,7 +28,7 @@ async function sendBriefing() {
   // CoachGolem Daily Plan Section
   try {
     const [events, statuses] = await Promise.all([
-      getTodayEvents().catch(() => []),
+      getTodayEvents().catch(() => null),
       getEcosystemStatus(),
     ]);
     const plan = generateDailyPlan(events, statuses);
