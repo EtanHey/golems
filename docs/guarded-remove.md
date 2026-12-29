@@ -4,7 +4,7 @@ git-guardian denies `rm -r` outside the few cleanups it can prove safe, and movi
 to the Trash or deleting it from an interpreter one-liner is a workaround. When a ruling says a directory
 goes, `scripts/guarded-remove` is the one sanctioned route. It removes exact, listed
 directories, verified archive members, Drive-verified recordings and eligible worktree scratch under your home after checks,
-and logs every verdict.
+and logs every verdict. Only an approved old Homebrew keg can be outside your home.
 
 ## Which copy to run
 
@@ -100,6 +100,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
 | `runtime-copy` | One unused Node or Bun file outside the shared Vite+ folder matches the same version there by SHA-256. [Runtime copies](#runtime-copies) |
+| `old-keg` | One unused older Homebrew release with a newer rollback version still installed. [Old kegs](#old-kegs) |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
@@ -478,6 +479,20 @@ database name such as `backup.db`), a folder named `Backup` or `backups`, the ot
 (`*.bak`, `*.sparsebundle`, `*.key`, …), and the database, model and session-history classes. A `Backup` folder in
 the Homebrew cache refuses with advice: look at what it holds and have the owner remove that one folder by hand
 before the cache goes.
+
+## Old kegs
+
+Use one row per `/opt/homebrew/Cellar/<formula>/<version>` with the usual `reason` and `authority`.
+Only `brainlayer`, `voicelayer` and `cmuxlayer` qualify. Versions have three numeric parts.
+The path from the prefix must be owned by the caller and contain no links. Both `opt` and
+`var/homebrew/linked` must select the same newer version. Another installed version must
+lie strictly between them so a rollback stays available. Both survivors need readable receipts.
+
+Preview and apply check pins, running programs, open files, prefix links and LaunchAgents.
+Unreadable evidence stops removal. Regular files must date from the install second recorded
+in `INSTALL_RECEIPT.json` or earlier, except for `.pyc` files directly in `__pycache__`.
+Hard links, special files and Git metadata stop removal. Read-only files are fine.
+The remover never invokes Homebrew.
 
 ## Runtime copies
 
