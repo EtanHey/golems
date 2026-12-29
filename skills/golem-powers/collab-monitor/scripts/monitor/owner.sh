@@ -2,7 +2,6 @@
 # Capture ownership before start detaches; foreground watches also reject PPID 1.
 OWNER_PID=''
 OWNER_STARTED=''
-LEGACY_CMUX=0
 
 set_owner_pid() {
   case "$1" in
@@ -51,7 +50,7 @@ initialize_owner() {
   else
     agent="$(agent_name "$OWNER_PID")"
   fi
-  if [[ "$agent" == codex && "$LEGACY_CMUX" == 0 ]]; then
+  if [[ "$agent" == codex ]]; then
     die 'Codex seats do not poll a collab. Instead, delegate completions and watch_pull_request wake you.'
   fi
   read -r OWNER_STARTED <<< "$(ps -p "$OWNER_PID" -o lstart= 2>/dev/null || true)"

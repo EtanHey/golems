@@ -15,8 +15,6 @@ Plan work, dispatch it, keep it moving, close it. Who builds, reviews or gathers
 | Run the next phase | [workflows/execute-phase.md](workflows/execute-phase.md) |
 | Write or join a collab | [workflows/collab.md](workflows/collab.md) |
 | Close a phase or a plan | [Close a phase](#close-a-phase), [evaluator](workflows/phase-evaluator.md) |
-| Run visible panes outside T3 | [adapters/cmux.md](adapters/cmux.md) |
-
 ## Kickoff contract
 
 - Lead launch instructions live in `/agent-routing` § Service tier and placement: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`).
@@ -60,10 +58,6 @@ Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agen
 5. **Leads never do ops themselves** (Etan 2026-10-19, via orc). A deploy, install, restart or reconnect hop is a `deploy-local-prod` dispatch (`/agent-routing` § Lead Topology #7). For a file or job that no completion event covers, use one bounded `codex.subagent.mechanical` child with a deadline and one terminal report; resolve it with `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher` (`--field model` for the id). For PRs outside T3 only, reuse one existing pinned-head `pr-watch` process or bounded cheap watcher with its current deadline, following the PR-loop exit semantics; never duplicate it or poll in the lead.
 6. **Settle** each lane at its terminal state (PR merged or handed off, artifact verified) (a child with no PR, such as a reviewer or recon: as soon as its report is verified), not only when the plan closes. In order: no new sends; [schedule cleanup under t3-native § 4](../agent-routing/references/t3-native.md#4-on-wake-verify-relay-settle); `task_cancel` its `taskId` to stop queued runs; `unwatch_pull_request` its PR; `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. Then overwrite STATUS.md; append a collab line only if the worker's own line for that change never landed. Idle with no artifact pending = settle now. Provider release timing and the worktree caveat: `/agent-routing` § Goal Contract.
 7. **Scheduled-task threads** end every run snoozed to their next run time (`t3_thread_organize` snooze with their own `threadId`), unless Etan snoozed the thread himself. A plan that creates a `schedule_task` puts that step last in its prompt. Before you schedule, and again inside the prompt before any `delegate_task`, check the provider's room and name a fallback: `/agent-routing` § T3-native dispatch #10-#11. A scheduled prompt points to one versioned procedure and lists temporary parameter overrides. At fire time reconcile its revision and standing steps; an omitted step still applies. Record the explicit decision behind a changed delivery, wake, cutoff or snooze instead of keeping competing step lists.
-
-### cmux adapter: parallel rounds
-
-Outside T3, with visible panes, read [adapters/cmux.md](adapters/cmux.md) before you dispatch. It owns the monitor and liveness watchers, the kickoff order and the platform table.
 
 ## At every turn end (lead)
 

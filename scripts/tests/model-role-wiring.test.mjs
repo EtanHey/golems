@@ -194,7 +194,7 @@ test('routing SSOT owns the work table, sequential review and dispatch policy', 
   assert.match(text, /worker never starts its own/i);
   assert.match(text, /escalation path, not a gate/);
   assert.match(text, /`\/pr-loop` bot and PR reviewers are separate/);
-  assert.match(text, /`\/collab-monitor`/);
+  assert.match(skill, /`\/collab-monitor`/);
   assert.match(text, /Grok Build/);
   assert.doesNotMatch(skill, /No Cursor in the fleet|Cursor is Auto-only/);
   assert.match(text, /Every Agent\/Workflow\/Task spawn pins its model explicitly/);
@@ -292,11 +292,7 @@ test('large-plan generated phases and authored templates retain config-driven st
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('packaged helper role matches config and caller-selected brain-worker stays unpinned', () => {
-  const helper = read('skills/golem-powers/orc/agents/orc-helper.md').split('---')[1];
-  assert.match(helper, /role: claude.subagent.cheap/);
-  assert.ok(helper.includes(`model: ${config.roles['claude.subagent.cheap'].alias}`));
-  assert.match(helper, /^effort: medium$/m); // benched agent-level override
+test('packaged deploy role matches config and caller-selected brain-worker stays unpinned', () => {
   const deploy = read('skills/golem-powers/orc/agents/deploy-local-prod.md').split('---')[1];
   assert.match(deploy, /^role: claude.subagent.cheap$/m);
   assert.ok(deploy.includes(`model: ${config.roles['claude.subagent.cheap'].alias}`));
@@ -507,11 +503,11 @@ test('short plans use the same skeleton and multi-PR plans declare invariant tes
   assert.match(text, /### Choosing effort per phase\n[^]*scaffold\.md#5-fill-in-phase-readmes/);
 });
 
-test('large-plan defaults to T3-native execution and keeps cmux monitors as an adapter', () => {
+test('large-plan runs on T3-native execution alone', () => {
   const dir = 'skills/golem-powers/large-plan';
   const skill = read(`${dir}/SKILL.md`);
-  const t3 = skill.split('### T3-native execution (default in T3)')[1]?.split('\n### cmux adapter: parallel rounds')[0];
-  assert.ok(t3, 'T3-native execution section precedes the cmux adapter');
+  const t3 = skill.split('### T3-native execution (default in T3)')[1]?.split('\n## ')[0];
+  assert.ok(t3, 'T3-native execution section is required');
   for (const rule of [
     'agent-routing/references/t3-native.md', '`delegate_task`', '`taskId`', 'completion notification is the liveness guard',
     'one name waiter also watches it', 'no second collab monitor', `Don't relay worker updates into chat`, 'then end your task.', 'for awareness only', 'never from a waiter-woken turn', '`ScheduleWakeup`', '`CronCreate`', 'end the turn', 'verify the artifact',
@@ -519,26 +515,22 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     'No routine list or rearm', 'child for PR waiting', 'outside T3 only',
     '`task_cancel`', '`unwatch_pull_request`',
   ]) assert.ok(t3.includes(rule), rule);
-  assert.ok(skill.split('### cmux adapter: parallel rounds')[1].split('\n## ')[0].includes('(adapters/cmux.md)'), 'the skill points at the cmux adapter file');
-  assert.doesNotMatch(skill, /Arm(s)? the addressed monitor/, 'the monitor procedure lives only in the cmux adapter');
-  const cmux = read(`${dir}/adapters/cmux.md`);
-  assert.ok(cmux.includes('Arm the addressed monitor **before dispatching any worker**'), 'round monitor procedure lives in the cmux adapter');
-  assert.match(cmux, /\| Feature \| cmux adapter: Claude Code \| cmux adapter: universal fallback \|/);
-  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
+  assert.doesNotMatch(skill, /Arm(s)? the addressed monitor/);
+  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
     const text = read(path);
     assert.doesNotMatch(text, /Codex uses packaged|Codex seats use (its|the) packaged|collab-monitor\.sh (start|follow)/, `${path}: Codex seats run no collab monitor`);
   }
   assert.ok(read(`${dir}/adapters/codex.md`).includes('Codex seats must not poll collabs; T3 delegate completions already wake you.'));
   const arm = read(`${dir}/workflows/collab.md`).split('### 4. Arm addressed watches')[1].split('### 5.')[0];
-  assert.ok(arm.includes('**T3 (default in T3):**') && arm.includes('**cmux adapter:**'), 'collab step 4 branches T3 vs cmux');
+  assert.ok(arm.includes('**T3 (default in T3):** arm nothing'), 'collab step 4 arms nothing per dispatch');
   const suite = JSON.parse(read(`${dir}/evals/evals.json`));
   assert.equal(new Set(suite.evals.map(e => e.id)).size, suite.evals.length);
-  for (const [id, name] of [[30, 't3-next-batch-delegate-no-guards'], [31, 't3-ci-watch-parent-native-only'], [32, 'codex-lead-refuses-collab-monitor'], [33, 'cmux-fleet-keeps-monitor-adapter']]) {
+  for (const [id, name] of [[30, 't3-next-batch-delegate-no-guards'], [31, 't3-ci-watch-parent-native-only'], [32, 'codex-lead-refuses-collab-monitor']]) {
     const e = suite.evals.find(e => e.id === id);
     assert.equal(e?.name, name);
     assert.ok(e.prompt && e.expected_output && e.assertions.length >= 2, name);
   }
-  // Review round 1: generated collab/kickoff instructions carry no polling cadence; cmux cadence is labelled.
+  // Review round 1: generated collab/kickoff instructions carry no polling cadence.
   const collab = read(`${dir}/workflows/collab.md`);
   const scaffoldDoc = read(`${dir}/workflows/scaffold.md`);
   const header = collab.split('## Collab File Structure (MANDATORY)')[1].split('## References')[0];
@@ -554,22 +546,21 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     for (const [where, text] of [['collab header', header], ['kickoff prompt', kickoff], ['scaffold header rule', scaffoldDoc.split('**Mandatory sections to fill at scaffold time')[1].split('**Additional sections')[0]], ...generated.map((t, i) => [`generated phase-${i + 1}`, t])]) {
       assert.doesNotMatch(text, polling, `${where}: no polling cadence in generated instructions`);
     }
-    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/codex.md`]) {
+    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/codex.md`]) {
       for (const para of read(path).split(/\n\s*\n/).filter(p => polling.test(p) || /30\+ min|30-minute expiry|keep polling/i.test(p))) {
-        assert.match(para, /cmux adapter|never|Does not|Do not poll|No polling|must not poll/i, `${path}: cadence must be labelled cmux adapter: ${para}`);
+        assert.match(para, /never|Does not|Do not poll|No polling|must not poll/i, `${path}: a cadence may only be named to forbid it: ${para}`);
       }
     }
   } finally { rmSync(scaffoldDir, { recursive: true, force: true }); }
-  // Old evals 4-5 distinguish T3 completion notifications from the cmux adapter; none reward /loop or CronCreate.
+  // Old evals 4-5 rest on T3 completion notifications; none reward /loop or CronCreate.
   for (const id of [4, 5]) {
     const e = suite.evals.find(e => e.id === id);
-    assert.ok(e.expected_output.includes('completion notification') && e.expected_output.includes('cmux adapter'), `eval ${id} expected_output branches T3 vs cmux adapter`);
+    assert.ok(e.expected_output.includes('completion notification'), `eval ${id} expected_output names the completion notification`);
     assert.doesNotMatch(e.expected_output, /\/loop|CronCreate/, `eval ${id} expected_output does not reward /loop or CronCreate`);
     for (const a of e.assertions) {
       if (/\/loop|CronCreate|ScheduleWakeup/.test(a.description)) assert.match(a.name, /-negative$/, `eval ${id} ${a.name}: polling only as a negative`);
     }
     assert.ok(e.assertions.some(a => a.description.includes('completion notification')), `eval ${id} asserts the T3 completion notification`);
-    assert.ok(e.assertions.some(a => a.description.includes('cmux adapter')), `eval ${id} asserts the cmux adapter branch`);
   }
   // Watcher recipe resolves through the PR10 contract, not a self-declared authorisation.
   for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`]) {
@@ -599,22 +590,19 @@ test('large-plan install scope includes short work', () => {
   assert.doesNotMatch(text, /NOT for: single-file changes/);
 });
 
-test('agent-routing has a first-class T3-native child lifecycle and keeps cmux as an adapter', () => {
+test('agent-routing has a first-class T3-native child lifecycle', () => {
   const skill = read('skills/golem-powers/agent-routing/SKILL.md');
   const fanOut = skill.split('## Fan-out engine')[1].split('\n## ')[0];
   assert.match(fanOut, /\| .*T3 `delegate_task`.*\|/);
-  assert.doesNotMatch(fanOut, /\| Visible, multi-vendor, long-running, human-watchable workers \| cmux fleet/);
   const t3 = skill.split('## T3-native dispatch')[1]?.split('\n## ')[0];
   assert.ok(t3, 'T3-native dispatch section is required');
   assert.ok(t3.trim().split('\n').length <= 20, 'T3-native dispatch section stays <=20 lines');
   assert.match(t3, /references\/t3-native\.md/);
   assert.match(skill.split('## Read Map')[1].split('\n## ')[0], /references\/t3-native\.md/);
   const boundaries = skill.split('## Dispatch Boundaries')[1].split('## Lead Topology')[0];
-  const cmux = boundaries.split('### cmux adapter')[1];
-  assert.ok(cmux, 'cmux adapter sub-heading is required');
-  for (const kept of ['cmux fleet', 'Visible-worker launch law lives in fleet canon #6', 'Codex workers edit only their delegated worktree; their Claude lead owns acceptance']) assert.ok(cmux.includes(kept), kept);
+  for (const kept of ['Launch law lives in fleet canon #6', 'Codex workers edit only their delegated worktree; their Claude lead owns acceptance']) assert.ok(boundaries.includes(kept), kept);
   const owners = skill.split('## Cross-Skill Ownership')[1];
-  assert.match(owners, /`\/collab-monitor`: cmux\/collab-mail only.*T3 children.*completion notifications/);
+  assert.match(owners, /`\/collab-monitor`: .*T3 children.*completion notifications/);
 
   const ref = read('skills/golem-powers/agent-routing/references/t3-native.md');
   for (const rule of [
@@ -634,19 +622,13 @@ test('agent-routing has a first-class T3-native child lifecycle and keeps cmux a
   for (const rule of ['`workState`', '`result_available`', '`waiting_for_children`', '`summary`', 'stable', '`hasPendingChildRuns`', 'does not reopen', '`task_cancel`']) assert.ok(onWake.includes(rule), rule);
   assert.match(onWake, /`hasPendingChildRuns`[^\n]*(?:\n[^\n]+)*not a reason to (?:delay|wait)/);
 
-  // Review r1 BLOCKING: delegation-operations monitor loop + no-worktree are the cmux adapter; T3 readers go to t3-native.md.
+  // Review r1 BLOCKING: delegation-operations teaches no monitor loop; dispatch, wait and isolation are in t3-native.md.
   const readMap = skill.split('## Read Map')[1].split('\n## ')[0];
-  const opsLine = readMap.split('\n').find(l => l.includes('references/delegation-operations.md'));
-  assert.match(opsLine, /cmux/);
   const t3Line = readMap.split('\n').find(l => l.includes('references/t3-native.md'));
   assert.match(t3Line, /owns the T3 (?:child )?lifecycle/);
   assert.match(t3Line, /not delegation-operations\.md|instead of .*delegation-operations\.md/);
   const ops = read('skills/golem-powers/agent-routing/references/delegation-operations.md');
-  assert.match(ops, /\*\*Adapter scope\.\*\*[^\n]*cmux[^\n]*references\/t3-native\.md|\*\*Adapter scope\.\*\*[\s\S]{0,400}t3-native\.md/);
-  const monitorLine = ops.split('\n').find(l => l.includes('own monitor loop'));
-  assert.match(monitorLine, /cmux/);
-  const seqRow = ops.split('\n').find(l => l.startsWith('| Sequential specialist'));
-  assert.match(seqRow, /cmux/);
+  assert.match(ops, /isolation and settle mechanics: \[t3-native\.md\]\(t3-native\.md\)[\s\S]{0,80}\(no monitor loop\)/);
   assert.match(ops, /\| T3 child[^\n]*`isolation: "worktree"`/);
 
   const suite = JSON.parse(read('skills/golem-powers/agent-routing/evals/evals.json'));

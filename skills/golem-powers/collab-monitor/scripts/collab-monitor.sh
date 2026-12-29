@@ -53,7 +53,6 @@ shift
 if [[ "$command" == 'start' ]]; then
   while [[ "$#" -gt 0 ]]; do
     case "${1:-}" in
-      --legacy-cmux) LEGACY_CMUX=1; shift ;;
       --include-self)
         INCLUDE_SELF=1
         shift

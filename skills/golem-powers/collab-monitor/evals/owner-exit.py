@@ -117,7 +117,7 @@ class OwnerExit(MonitorCase):
         return owner, pid
 
     def test_run_default_parent_loss(self):
-        owner, pid = self.orphan(self.cmd('run', '--legacy-cmux'))
+        owner, pid = self.orphan(self.cmd('run'))
         self.ready_run()
         time.sleep(1.2)
         self.assertTrue(alive(pid))
@@ -199,10 +199,10 @@ class OwnerExit(MonitorCase):
 
     def test_detached_start_survives_shell_but_dies_with_agent_ancestor(self):
         # argv[0] models an agent CLI; the intervening launcher shell exits.
-        script = '/bin/sh -c ' + shlex.quote(' '.join(map(shlex.quote, self.cmd('start', '--legacy-cmux')))) + '; sleep 60'
+        script = '/bin/sh -c ' + shlex.quote(' '.join(map(shlex.quote, self.cmd('start')))) + '; sleep 60'
         log = (self.root / 'agent.log').open('w')
         self.logs.append(log)
-        agent = subprocess.Popen(['codex', '-c', script], executable='/bin/bash', env=self.env, stdout=log, stderr=log)
+        agent = subprocess.Popen(['claude', '-c', script], executable='/bin/bash', env=self.env, stdout=log, stderr=log)
         self.procs.append(agent)
         pid = self.ready_run()
         time.sleep(1.2)

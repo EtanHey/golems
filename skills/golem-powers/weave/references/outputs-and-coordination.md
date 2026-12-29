@@ -16,10 +16,9 @@ Deliverable 1 is the *terminal* artifact. If you can only land one, land the gat
    dispositions ONLY, §4 (verification-and-discharge.md) — not invented). Big initial collab = **modularize/
    componentize first**, then 4–5 LEAD orchestrators (one per track). These are
    **example track intents only; leads own the design**:
-   - **cmuxLayer** — fix deterministic pane placement (the recurring pain).
    - **BrainLayer** — engine/package split; BrainBar = its own package.
    - **VoiceLayer**.
-   - **MCL (Meta-Comms Layer)** — its own *secure* repo, cmux-adjacent, **all AI
+   - **MCL (Meta-Comms Layer)** — its own *secure* repo, **all AI
      reviewers enforced**; a deep-research candidate.
    - **MCP-layer**.
    Per the project-OS vision, each domain **LEAD** authors and owns that track's

@@ -32,7 +32,7 @@ The historical comparison ran via **headless CLI shell fan-out**; this records i
 | Determinism | High — you control concurrency, exit codes | High | Medium — agent decides decomposition |
 | Observability | Per-agent `usage` tokens via `--output-format json` | same | Agents-panel UI (human watches) |
 | Token accounting | Yes (e.g. one run: 17816 in / 20 out, 6.7s, captured from JSON `usage`) | Yes | Implicit, usage-based pricing |
-| Surface | Terminal / CI / cmux | Terminal | Cursor editor only |
+| Surface | Terminal / CI | Terminal | Cursor editor only |
 | Setup cost | Low (shell loop) | Lowest | Low (but requires human in editor) |
 
 Notes:
@@ -43,7 +43,6 @@ Notes:
 
 - **Cursor `/multitask`:** a human is in the Cursor editor, has independent prompts, wants the foreground free. Best UX for interactive parallel work; weakest for automation.
 - **Claude Workflow tool:** inside a Claude session; want the parent to *decide* the decomposition; summaries return to parent.
-- **cmux fleet:** visible, multi-vendor, long-running, human-watchable work outside T3.
 - **Serial (no parallelism):** single coherent edit or sequentially-dependent steps.
 
 Current Grok Build dispatch and eligible work are defined in `/agent-routing`. This benchmark is historical.

@@ -1,8 +1,7 @@
 # T3-Native Dispatch
 
 > The child lifecycle for a lead running in a T3 thread. SKILL.md § Routing rules (SSOT) picks the
-> vendors; this file owns the T3 mechanics. Visible cmux fleets follow SKILL.md § Dispatch
-> Boundaries › cmux adapter instead.
+> vendors; this file owns the T3 mechanics.
 
 Why this exists: "Codex seats must not poll collabs; T3 delegate completions already wake you."
 (Etan 2026-10-18, via orc collab)
@@ -162,7 +161,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 - A lifecycle proof links launch, first wait, completion, interruption and recovery receipts for
   the current task path. Report the first failed transition and surviving owned descendants;
-  spawn success or historical cmux results cannot certify the current T3 lifecycle.
+  spawn success or historical results cannot certify the current T3 lifecycle.
 - Session/helper launch receipts bind the owning task and PID to native process birth identity,
   not an executable basename or PPID alone. Retain ownership-unknown processes for investigation.
   Harvest and settle through the owning harness before claiming helper release. For footprint

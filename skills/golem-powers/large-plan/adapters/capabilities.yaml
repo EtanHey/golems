@@ -13,7 +13,7 @@ adapters:
     background_tasks: true      # Agent(run_in_background=true) for async phases
     plan_mode: true             # EnterPlanMode — spec before execution
     native_monitoring: true       # Monitor — addressed collab watches; see /collab-monitor
-    loop_monitoring: true       # /loop Nm — cmux adapter only (Claude seats); never in T3 or on Codex seats
+    loop_monitoring: true       # /loop Nm — never in T3
     prompting:
       style: natural_language
       structure: xml_tags       # <context>, <task>, <constraints>
@@ -45,22 +45,15 @@ routing_policy: "/agent-routing § Routing rules (SSOT)"
 # Platform features — what's CLI-specific vs universally available
 # Key to AI-agnostic large-plan: never assume a platform feature exists.
 platform_features:
-  # t3 = default when the lead runs in a T3 thread; claude_code/universal = cmux adapter.
   subagent_spawning:
     t3: "delegate_task per phase, isolation: worktree, mode: async; retain each taskId"
-    claude_code: "Agent(subagent_type=..., isolation='worktree', run_in_background=true)"
-    universal: "spawn CLI agent per phase: cd <wt> && codex --full-auto 'phase prompt'"
   collab_monitoring:
     t3: "the lead's one name waiter also watches collab.md (awareness only, not a polling turn); the delegate_task completion notification is the liveness guard and the dispatch wake"
-    claude_code: "Monitor per /collab-monitor; 30-minute expiry and compaction re-arm"
-    universal: "none for Codex seats (Codex seats must not poll collabs); codex-workflows.sh watch --run-id <run-id>, then read collab.md once"
+    headless_codex: "codex-workflows.sh watch --run-id <run-id>, then read collab.md once"
   pr_waiting:
     t3: "parent watch_pull_request; a sit-and-watch need gets one bounded codex.subagent.mechanical child"
   monitor_cleanup:
-    t3: "At each child's terminal state (PR merged or handed off), task_cancel its taskId; unwatch_pull_request its PR; then t3_thread_organize {action: \"settle\", threadId: <childThreadId>}. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat."
-    claude_code: "TaskStop returned Monitor task ID when plan closes"
-    universal: "end the process-exit watch; no collab watch to stop"
-  plan_mode:
+    t3: "At each child's terminal state (PR merged or handed off), task_cancel its taskId; unwatch_pull_request its PR; then t3_thread_organize {action: \"settle\", threadId: <childThreadId>}. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat."  plan_mode:
     claude_code: "EnterPlanMode → spec phases + dependencies → ExitPlanMode"
     universal: "write plan to docs.local/plan/<name>/README.md first"
   memory_persistence:
@@ -69,13 +62,8 @@ platform_features:
   session_resume:
     claude_code: "claude --resume — return to plan mid-execution"
     universal: "not available — pass plan README as context in next session"
-  background_phases:
-    claude_code: "Agent(run_in_background=true)"
-    universal: "nohup codex --full-auto 'phase prompt' > phase-N.log 2>&1 &"
   loop_stop:
     t3: "never start a /loop"
-    claude_code: "stop /loop when all phases signed-off"
-    universal: "never start a /loop on a Codex seat"
 
 # Worktree fallback — manual setup for non-Claude CLIs
 worktree_fallback:
