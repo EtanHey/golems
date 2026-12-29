@@ -40,17 +40,21 @@ echo ""
 echo "### Full Review (vs main)"
 echo ""
 echo "\`\`\`"
-cr review --plain --base main 2>&1 || true
+source "$SCRIPT_DIR/review-output.sh"
+finished_review --plain --base main
 echo "\`\`\`"
 echo ""
 
 echo "---"
 echo ""
 
+# All three checks use the same prompt-only review.
+REVIEW=$(finished_review --prompt-only)
+
 # Security check
 echo "### Security Check"
 echo ""
-SECURITY=$(cr review --prompt-only 2>&1 | grep -iE 'security|inject|xss|csrf|auth|secret' || true)
+SECURITY=$(grep -iE 'security|inject|xss|csrf|auth|secret' <<< "$REVIEW" || [[ $? == 1 ]])
 if [[ -z "$SECURITY" ]]; then
     echo "✅ No security issues"
 else
@@ -64,7 +68,7 @@ echo ""
 # Secrets check
 echo "### Secrets Check"
 echo ""
-SECRETS=$(cr review --prompt-only 2>&1 | grep -iE 'secret|api.?key|token|password|credential' || true)
+SECRETS=$(grep -iE 'secret|api.?key|token|password|credential' <<< "$REVIEW" || [[ $? == 1 ]])
 if [[ -z "$SECRETS" ]]; then
     echo "✅ No hardcoded secrets"
 else
@@ -78,7 +82,7 @@ echo ""
 # A11y check
 echo "### Accessibility Check"
 echo ""
-A11Y=$(cr review --prompt-only 2>&1 | grep -iE 'accessibility|a11y|aria|alt|label|focus' || true)
+A11Y=$(grep -iE 'accessibility|a11y|aria|alt|label|focus' <<< "$REVIEW" || [[ $? == 1 ]])
 if [[ -z "$A11Y" ]]; then
     echo "✅ No accessibility issues"
 else

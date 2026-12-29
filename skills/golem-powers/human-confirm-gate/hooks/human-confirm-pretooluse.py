@@ -133,6 +133,10 @@ def approval_reason(ops):
                 r'(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/code-scanning/alerts/[0-9]+', target):
             return ("Blocked: this alert change requires owner approval. Only the owner may dismiss a code-scanning alert. "
                     "Ask the lead to route the request to the owner.")
+        if op.get('target') == ['workflow', 'disable'] or re.fullmatch(
+                r'(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/actions/workflows/[^/]+/disable', target):
+            return ("Blocked: Etan has to disable the workflow or approve disabling it. "
+                    "Ask the lead to route it to him. The workflow can be enabled again later.")
         if any(word in target for word in ('secret', 'ssh-key', 'gpg-key', '/keys')):
             action = 'changing GitHub secrets or keys'
         elif 'workflow' in target:

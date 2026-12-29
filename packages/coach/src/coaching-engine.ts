@@ -12,7 +12,7 @@ import type { PendingWorkItem } from "./status-aggregator";
 
 export interface CoachingInput {
   protocol: CoachProtocol;
-  calendar: CalendarEvent[];
+  calendar: CalendarEvent[] | null;
   pending: PendingWorkItem[];
   dayOfWeek: string;
 }
@@ -83,22 +83,40 @@ function pickWorkout(
     .map((i) => `${i.area}: avoid ${i.avoidMovements.join(", ")}`)
     .join(". ");
 
-  // Alternate run/strength based on the configured weekly rhythm.
+  // Match named movements only. High-impact jumping names none of these.
+  const exclusions = protocol.body.injuries.flatMap((i) => i.avoidMovements);
+  const allowed = (pattern: RegExp) => !exclusions.some((text) => pattern.test(text));
+  const walk = allowed(/\bwalk(?:s|ed|ing)?\b/i);
   const isRunDay = ["Sunday", "Monday", "Wednesday", "Friday"].includes(
     dayOfWeek,
   );
-  if (isRunDay) {
+  const run = allowed(/\b(?:run(?:s|ning)?|jog(?:s|ged|ging)?)\b/i);
+  if (isRunDay && run) {
     return {
-      type: "walk + easy run",
-      duration: "40-45 min",
-      notes: `10min walk + 20-25min easy jog. ${injuries}`,
+      type: walk ? "walk + easy run" : "easy run",
+      duration: walk ? "40-45 min" : "20-25 min",
+      notes: `${walk ? "10min walk + " : ""}20-25min easy jog. ${injuries}`,
     };
   }
 
+  const movements: [string, RegExp][] = [
+    ["squats", /\bsquat(?:s|ted|ting)?\b/i],
+    ["lunges", /\blung(?:e|es|ed|ing)\b/i],
+    ["glute bridges", /\bbridg(?:e|es|ed|ing)\b/i],
+    ["dead bugs", /\bdead\s+bugs?\b/i],
+  ];
+  const strength = isRunDay ? [] : movements
+    .filter(([, pattern]) => allowed(pattern))
+    .map(([name]) => name);
+  if (!strength.length) {
+    return walk
+      ? { type: "walk", duration: "10 min", notes: `10min walk. ${injuries}` }
+      : { type: "rest", duration: "0 min", notes: injuries };
+  }
   return {
-    type: "walk + bodyweight strength",
-    duration: "35-40 min",
-    notes: `10min walk + squats, lunges, glute bridges, dead bugs. ${injuries}`,
+    type: walk ? "walk + bodyweight strength" : "bodyweight strength",
+    duration: walk ? "35-40 min" : "25-30 min",
+    notes: `${walk ? "10min walk + " : ""}${strength.join(", ")}. ${injuries}`,
   };
 }
 
@@ -137,8 +155,9 @@ function buildCoachingPrompt(
   workout: CoachingOutput["workout"],
 ): string {
   const p = input.protocol;
-  const meetings =
-    input.calendar
+  const meetings = input.calendar === null
+    ? "Calendar could not be read. Do not assume a free day."
+    : input.calendar
       .filter((e) => !e.allDay)
       .map(
         (e) =>

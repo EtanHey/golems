@@ -38,6 +38,57 @@ teardown() {
   done
 }
 
+@test "filtered reviews report interrupted checks" {
+  printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE" >&2' 'exit "$CODE"' > "$TEST_ROOT/cr"
+  printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
+  chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
+  for kind in accessibility security pr-ready; do
+    script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$kind.sh"
+    for code in 0 1; do
+      for message in "Rate limit exceeded" "Please sign in" "Login required"; do
+        run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="$message" CODE="$code" bash "$script"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$message"* ]] || return 1
+        [[ "$output" != *"✅"* ]] || return 1
+      done
+    done
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Server unavailable" CODE=1 bash "$script"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Server unavailable"* ]] || return 1
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Review complete" CODE=0 bash "$script"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"✅"* ]] || return 1
+  done
+}
+
+@test "review diagnostics respect streams and reuse the filtered review" {
+  printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
+  printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$LOG"' \
+    'if [[ "$*" == *--plain* && -n "$FULL" ]]; then echo "$FULL" >&2; exit 1; fi' \
+    'if [[ "$*" == *--prompt-only* ]]; then printf "%b\\n" "$BODY"; fi' > "$TEST_ROOT/cr"
+  chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
+  script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/pr-ready.sh"
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" FULL="Full review stopped" bash "$script"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Full review stopped"* ]] || return 1
+  [[ "$output" != *"✅"* ]] || return 1
+  for body in "Rate limit exceeded" "Please sign in" "Login required"; do
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY="$body" bash "$script"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$output" != *"✅"* ]] || return 1
+  done
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY="requests are not authenticated" bash "$script"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Security issues found"* ]] || return 1
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/count" BODY='Rate limit exceeded\nauth\ntoken\naria\nmore\ndone' bash "$script"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Security issues found"* ]] || return 1
+  [[ "$output" == *"Potential secrets found"* ]] || return 1
+  [[ "$output" == *"Accessibility issues found"* ]] || return 1
+  [ "$(wc -l < "$TEST_ROOT/count")" -eq 2 ]
+}
+
 @test "PR loop prevents worker self-merge" {
   grep -F 'A worker must hand the reviewed PR to its lead unmerged.' "$PR_LOOP"
 

@@ -80,6 +80,8 @@ describe("runMorningBriefing", () => {
 
     expect(result.success).toBe(true);
     expect(result.briefing!.calendarOverview.eventCount).toBe(0);
+    expect(result.voiceText).toContain("Calendar could not be read");
+    expect(result.voiceText).not.toContain("clear today");
   });
 
   test("returns voice output when mode is voice", async () => {

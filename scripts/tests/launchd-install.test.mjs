@@ -184,12 +184,14 @@ describe("launchd installer lifecycle (stubbed launchctl)", () => {
       writeFileSync(join(bin, "launchctl"), `#!/bin/sh
 name=$(basename "\${3:-$2}" .plist)
 case "$1" in
-  print) grep -qx "$name" '${loaded}' ;;
+  print) grep -qx "$name" '${loaded}' || exit 1
+    if [ "$name" = com.golems.disk-guard ]; then echo "state = running"; fi ;;
   bootout) grep -vx "$name" '${loaded}' > '${loaded}.new'; mv '${loaded}.new' '${loaded}' ;;
   bootstrap) echo "$name" >> '${loaded}' ;;
 esac
 `, { mode: 0o755 });
       writeFileSync(join(bin, "plutil"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
       stageKeeper(home);
       const env = { HOME: home, PATH: `${bin}:${nodePath}`, NODE_BIN: realNode };
       const result = Bun.spawnSync(["bash", join(repoRoot, "launchd/install-job.sh"), "com.golems.disk-keeper"], { env, stdout: "pipe", stderr: "pipe" });

@@ -23,6 +23,25 @@ def workflow():
     return module
 
 
+def test_harvest_requires_each_relative_path(workflow, tmp_path):
+    manifest = tmp_path / "manifest.json"
+    workflow.create_manifest(manifest, "example", str(tmp_path), "lead")
+    log = tmp_path / "worker.log"
+    log.write_text("finished")
+    (tmp_path / "draft").mkdir()
+    (tmp_path / "draft/report.md").write_text("draft")
+    workflow.update_worker(manifest, "worker", {
+        "status": "completed", "log": str(log), "worktree": str(tmp_path),
+        "artifacts": ["draft/report.md", "report.md"],
+    })
+    with pytest.raises(workflow.CodexWorkflowError, match="missing for worker: report.md"):
+        workflow.harvest_manifest(manifest, tmp_path / "output")
+    assert not workflow.load_manifest(manifest)["workers"]["worker"].get("harvested_at")
+    (tmp_path / "report.md").write_text("final")
+    result = workflow.harvest_manifest(manifest, tmp_path / "output")
+    assert len(result["workers"]["worker"]) == 3
+
+
 @pytest.fixture
 def live_pid():
     process = subprocess.Popen(["/bin/sleep", "30"], env={})
