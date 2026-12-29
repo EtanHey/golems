@@ -170,7 +170,6 @@ def restore_receipt(record, state, receipt):
             or evidence.get("archive_manifest_sha256") != state["manifest_sha256"]
             or evidence.get("resource_generation") != record.get("resource_generation")):
         raise ValueError("pending retirement receipt differs from close-state")
-    lease.matching_resource(record, evidence)
     if receipt.exists():
         if receipt.read_text() != payload:
             raise ValueError("existing receipt conflicts with pending retirement")
@@ -276,7 +275,8 @@ def close_lane(args):
                 summary["disposition"] = "RETAINED"
                 entries, status = retire.local_files(path)
                 if any(line and not line.startswith("!! ") for line in status.split("\0")):
-                    raise ValueError("uncommitted tracked changes or untracked files; worktree retained")
+                    raise ValueError("Save uncommitted tracked changes and untracked files outside the "
+                                     "worktree or commit them before retrying close.")
                 patterns = retire.regenerable_patterns()
                 retire.inspect_ignored(dict(path=str(path)), path, [name for kind, name in entries
                     if kind == "!!" and not retire.is_regenerable(name, patterns)])
@@ -296,20 +296,18 @@ def close_lane(args):
                     "--archive-manifest", str(manifest), "--receipt-out", str(receipt), *generation_args],
                     capture_output=True, text=True)
                 retire_code = result.returncode
-                summary["disposition"] = "PENDING"
+                # Exit 2 means the child refused before removal.
+                if retire_code != 2:
+                    summary["disposition"] = "PENDING"
                 if not receipt.exists():
                     # A publication failure changes the child exit code, not
                     # the remover result. Save that result before returning.
                     reported = json.loads(result.stdout)
-                    if isinstance(reported, dict) and reported.get("disposition") == "REMOVED":
+                    if reported["disposition"] == "REMOVED":
                         state["pending_receipt"] = result.stdout
                         write_close_state(destination, state)
                         raise ValueError("retirement receipt saved in close-state.json")
-                    if (retire_code == 2 and isinstance(reported, dict)
-                            and reported.get("disposition") == "RETAINED"):
-                        summary["disposition"] = "RETAINED"
-                        raise ValueError(reported["reason"])
-                    raise ValueError("retire returned without a durable receipt")
+                    raise ValueError(reported["reason"])
             # Re-read and verify the durable result before ending exclusion.
             summary["disposition"] = "PENDING"
             if state is None:
@@ -320,8 +318,6 @@ def close_lane(args):
                     raise ValueError("retire reported REMOVED with a nonzero exit; recovery required")
                 verify_removed(record, repo, path, evidence)
                 verify_close_archive(record, path, destination, state, source_present=False)
-            elif evidence["disposition"] != "RETAINED":
-                raise ValueError("unknown retirement disposition")
             summary.update(disposition=evidence["disposition"], reason=evidence["reason"],
                            generation_check=evidence.get("generation_check", generation.LEGACY),
                            archive_manifest=str(manifest), receipt=str(receipt))
@@ -329,7 +325,8 @@ def close_lane(args):
             write_close_state(destination, state)
         except (OSError, ValueError) as error:
             if summary["disposition"] in ("PENDING", "REMOVED"):
-                summary.update(receipt=str(receipt), reason=f"close recovery required: {error}")
+                summary.update(receipt=str(receipt), reason=f"close recovery required: {error}. "
+                               "Retry close with the same lease and archive root.")
                 return summary, 1
             summary.update(disposition="RETAINED", reason=str(error))
             if isinstance(error, generation.Mismatch):
