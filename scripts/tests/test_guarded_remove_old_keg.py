@@ -42,11 +42,23 @@ class OldKegTests(unittest.TestCase):
             link.parent.mkdir(parents=True)
             link.symlink_to(os.path.relpath(self.active, link.parent))
         self.row = dict(kind='old-keg', path=str(self.target), authority='fixture ruling', reason='old release')
+        # Only the direct Popen call is fake. run() still executes the lsof fixture.
+        self.ps = mock.MagicMock(pid=9001, returncode=0)
+        self.ps.__enter__.return_value = self.ps
+        self.module.Popen = mock.Mock(return_value=self.ps)
+        self.ps.communicate.return_value = (self.line('/sbin/init'), None)
+        for link in (self.opt, self.linked):
+            os.utime(link, (1700000000, 1700000000), follow_symlinks=False)
+
+    def line(self, args, offset=10, pid=42):
+        stamp = time.strftime('%a %b %e %H:%M:%S %Y', time.localtime(1700000000 + offset))
+        return f'  {pid} {stamp} python {args} private-marker\n'.encode()
 
     def refused(self, reason, **changes):
         result = self.run_tool([{**self.row, **changes}])
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(reason, result.stdout)
+        self.assertNotIn('private-marker', result.stdout + result.stderr)
         self.assertTrue(self.target.exists())
 
     def preview(self):
@@ -58,6 +70,7 @@ class OldKegTests(unittest.TestCase):
         result = self.run_tool([self.row], '--apply', '--preview', preview)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(reason, result.stdout + result.stderr)
+        self.assertNotIn('private-marker', result.stdout + result.stderr)
         self.assertTrue(self.program.exists())
 
     def test_remove_read_only_numeric_order(self):
@@ -96,6 +109,16 @@ class OldKegTests(unittest.TestCase):
 
     def test_rollback(self):
         self.refused('no installed rollback', path=str(self.rollback))
+
+    def test_second_row_rollback(self):
+        result = self.run_tool([self.row, {**self.row, 'path': str(self.rollback)}])
+        self.assertIn('ELIGIBLE', result.stdout)
+        self.assertIn('no installed rollback', result.stdout)
+
+    def test_case(self):
+        for path in (self.prefix / 'cellar/brainlayer/1.6.8', self.prefix / 'Cellar/BrainLayer/1.6.8',
+                     self.base / 'BREW/Cellar/brainlayer/1.6.8'):
+            self.refused('approved Cellar', path=str(path))
 
     def test_rollback_incomplete(self):
         (self.rollback / 'INSTALL_RECEIPT.json').unlink()
@@ -144,6 +167,11 @@ class OldKegTests(unittest.TestCase):
         self.stub('lsof', 'exit 0')
         self.refused('busy')
 
+    def test_references_before_open_files(self):
+        self.stub('lsof', 'exit 0')
+        (self.opt.parent / 'alias').symlink_to(self.program)
+        self.refused('link leads into target')
+
     def test_unknown_usage(self):
         self.stub('lsof', 'exit 2')
         self.refused('lsof error')
@@ -152,6 +180,66 @@ class OldKegTests(unittest.TestCase):
         preview = self.preview()
         self.processes.append((42, str(self.program)))
         self.stopped(preview, 'process 42')
+
+    def test_script_path(self):
+        self.ps.communicate.return_value = (self.line(str(self.program).upper()), None)
+        self.refused('process 42 names the target')
+
+    def test_before_relink(self):
+        for args in (self.opt / 'bin/tool', 'BrainLayer-worker'):
+            self.ps.communicate.return_value = (self.line(args, -1), None)
+            self.refused('process 42 may use an older release')
+
+    def test_relink_margin(self):
+        for link in (self.opt, self.linked):
+            os.utime(link, (1700000020, 1700000020), follow_symlinks=False)
+            self.ps.communicate.return_value = (self.line('brainlayer', 24), None)
+            self.refused('process 42 may use an older release')
+            os.utime(link, (1700000000, 1700000000), follow_symlinks=False)
+
+    def test_script_final_check(self):
+        for args, offset in ((self.program, 10), (self.opt, -1), ('brainlayer', -1)):
+            clean = self.ps.communicate.return_value
+            preview = self.preview()
+            self.ps.communicate.side_effect = [clean, (self.line(args, offset), None)]
+            self.stopped(preview, 'process 42')
+            self.ps.communicate.side_effect = None
+
+    def test_other_versions(self):
+        lines = [self.line(self.active), self.line(str(self.target) + '7/tool'),
+                 self.line(str(self.target) + '.1/tool'), self.line(self.program, pid=os.getpid()),
+                 self.line(self.program, pid=self.ps.pid)]
+        self.ps.communicate.return_value = (b''.join(lines), None)
+        self.preview()
+        self.module.Popen.assert_called_once()
+
+    def test_ps_error(self):
+        self.ps.returncode = 1
+        self.refused('cannot read process list')
+
+    def test_ps_timeout(self):
+        self.ps.communicate.side_effect = self.module.subprocess.TimeoutExpired('ps', 15)
+        self.refused('cannot read process list')
+        self.ps.kill.assert_called_once()
+
+    def test_ps_output(self):
+        for data in (b'', b'42 private-marker', self.line('ok') + b'43 bad date private-marker'):
+            self.ps.communicate.return_value = (data, None)
+            self.refused('cannot read process list')
+
+    def test_directory_permissions(self):
+        sub = self.target / 'lib'
+        sub.mkdir()
+        for folder in (sub, self.target, self.rack):
+            for mode in (0o555, 0o644):
+                folder.chmod(mode)
+                try:
+                    result = self.run_tool([self.row])
+                finally:
+                    folder.chmod(0o755)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(folder.name, result.stdout.split('\t')[-1])
+                self.assertTrue(self.target.exists())
 
     def test_final_check(self):
         preview = self.preview()
@@ -219,9 +307,20 @@ class OldKegTests(unittest.TestCase):
         self.refused('invalid modification time (INSTALL_RECEIPT.json)')
 
     def test_future_receipt(self):
-        future = time.time_ns() + 3_600_000_000_000
+        self.receipt.write_text('{"time": %d}' % int(time.time()))
+        future = time.time_ns() + 600_000_000_000
         os.utime(self.receipt, ns=(future, future))
         self.refused('invalid modification time (INSTALL_RECEIPT.json)')
+
+    def test_receipt_hour(self):
+        self.date_file(self.receipt, 3_600_000_000_000)
+        self.preview()
+        self.date_file(self.receipt, 3_600_000_000_001)
+        self.refused('invalid modification time (INSTALL_RECEIPT.json)')
+
+    def test_future_start(self):
+        self.receipt.write_text('{"time": %d}' % (int(time.time()) + 3600))
+        self.refused('invalid install time')
 
     def test_changed_after_preview(self):
         preview = self.preview()

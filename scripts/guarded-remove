@@ -40,6 +40,7 @@ import sqlite3
 import ssl
 import stat
 import subprocess
+from subprocess import Popen
 import sys
 import tempfile
 import time
@@ -1570,6 +1571,8 @@ def open_parent(target, *, mount_root=None, owned_from=None):
                     raise Refused('path crosses a mount point')
             finally:
                 os.close(previous)
+        if owned_from:
+            keg_directory(os.fstat(fd), target.parent)
         check_spelling(fd, target.name, target)
         return fd
     except BaseException:
@@ -1602,6 +1605,8 @@ def check_path(target, home, *, archive_file=False, retired=False, released=Fals
         else:
             if not stat.S_ISDIR(info.st_mode):
                 raise Refused('path is not a directory')
+            if keg:
+                keg_directory(info, target)
             root_fd = open_dir(target.name, parent_fd, target)
     except BaseException:
         os.close(parent_fd)
@@ -4746,12 +4751,15 @@ def keg_survivors(bound):
         else:
             raise Refused(f'old-keg: pinned ({pin})')
     destinations = []
+    relinks = []
     for link in (KEG_PREFIX / 'opt' / formula, state / 'linked' / formula):
         try:
             parent = open_parent(link)
             try:
-                if not stat.S_ISLNK(os.stat(formula, dir_fd=parent, follow_symlinks=False).st_mode):
+                info = os.lstat(formula, dir_fd=parent)
+                if not stat.S_ISLNK(info.st_mode):
                     raise Refused(f'old-keg: expected a link at {link}')
+                relinks.append(info.st_mtime_ns)
             finally:
                 os.close(parent)
             destinations.append(link.resolve(strict=True))
@@ -4777,7 +4785,7 @@ def keg_survivors(bound):
     if not between:
         raise Refused('old-keg: no installed rollback version between target and linked version')
     complete(max(between)[1])
-    return active.name
+    return active.name, max(relinks)
 
 
 def keg_references(bound, home):
@@ -4815,6 +4823,45 @@ def keg_references(bound, home):
             raise Refused(f'old-keg: property list names target ({path})')
 
 
+def keg_processes():
+    """Keep command text out of diagnostics, including decoding and date errors."""
+    try:
+        with Popen(['/bin/ps', '-axww', '-o', 'pid=,lstart=,command='], env={'LC_ALL': 'C'},
+                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as ps:
+            try:
+                output, _ = ps.communicate(timeout=15)
+            except subprocess.TimeoutExpired:
+                ps.kill()
+                raise
+        if ps.returncode or not output:
+            raise ValueError
+        for line in output.decode().removesuffix('\n').split('\n'):
+            pid, day, month, date, clock, year, args = line.split(None, 6)
+            stamp = datetime.strptime(' '.join((day, month, date, clock, year)), '%a %b %d %H:%M:%S %Y')
+            if not pid.isascii() or not pid.isdigit() or not args.strip():
+                raise ValueError
+            if int(pid) not in (os.getpid(), ps.pid):
+                yield int(pid), int(stamp.timestamp()), args
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+        raise Refused('old-keg: cannot read process list') from None
+
+
+def check_keg_processes(target, relink_ns):
+    path = re.compile(re.escape(fold(str(target))) + r'(?![0-9]|\.[0-9])')
+    formula = fold(target.parent.name)
+    for pid, started, args in keg_processes():
+        command = fold(args)
+        if path.search(command):
+            raise Refused(f'old-keg: process {pid} names the target')
+        if started * 1_000_000_000 < relink_ns + 5_000_000_000 and formula in command:
+            raise Refused(f'old-keg: process {pid} may use an older release')
+
+
+def keg_directory(info, path):
+    if info.st_mode & 0o300 != 0o300:
+        raise Refused(f'old-keg: owner needs write and search permission ({path})')
+
+
 def keg_tree(bound):
     receipt, stamp = keg_receipt(bound.root_fd, bound.name)
     installed = receipt.get('time')
@@ -4823,6 +4870,8 @@ def keg_tree(bound):
     finished_ns = stamp.st_mtime_ns
     if not installed * 1_000_000_000 <= finished_ns <= time.time_ns():
         raise Refused('old-keg: invalid modification time (INSTALL_RECEIPT.json)')
+    if finished_ns > (installed + 3600) * 1_000_000_000:
+        raise Refused('old-keg: invalid modification time (INSTALL_RECEIPT.json)')
     size, ids, rows = 0, {}, [identity_row('.', bound.info)]
     for rel, info, _, name in walk_fd(bound.root_fd):
         if info.st_dev != bound.info.st_dev or info.st_uid != os.getuid():
@@ -4830,7 +4879,9 @@ def keg_tree(bound):
         if fold(name) == '.git':
             raise Refused(f'old-keg: Git metadata ({rel})')
         ident = entry_id(info)
-        if not stat.S_ISDIR(info.st_mode):
+        if stat.S_ISDIR(info.st_mode):
+            keg_directory(info, rel)
+        else:
             if info.st_nlink != 1:
                 raise Refused(f'old-keg: extra hard link ({rel})')
             if stat.S_ISREG(info.st_mode):
@@ -4860,20 +4911,21 @@ def proven_keg(entry, home, *, plan=None, idents=None, index=None):
             raise Refused(f'old-keg: other owner ({target})')
         if plan is None:
             require_bound_as_checked(bound, idents, index)
-        active = keg_survivors(bound)
+        active, relink_ns = keg_survivors(bound)
+        keg_references(bound, home)
         root = bound.root_id()
     unused(target)  # Close our own directory first.
     with check_path(target, KEG_PREFIX, keg=True) as bound:
         if bound.root_id() != root or bound.info.st_uid != os.getuid():
             raise Refused('old-keg: target changed during checks')
-        keg_references(bound, home)
         size, ids, rows = keg_tree(bound)
         digest = sha256_bytes(canonical_json([active, rows]))
         if plan is not None and (plan['root'] != root or plan['tree_sha256'] != digest):
             raise Refused('old-keg: changed since preview')
-        if keg_survivors(bound) != active:
+        if keg_survivors(bound) != (active, relink_ns):
             raise Refused('old-keg: linked version changed during checks')
         check_no_process(target, 'old-keg')
+        check_keg_processes(target, relink_ns)
         confirm_root(bound)
         yield bound, size, digest, ids
 
