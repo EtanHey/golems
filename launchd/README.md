@@ -25,6 +25,10 @@ its existing host-admission policy still applies. `render-plist.sh` stays a pure
 renderer (it asks the disk keeper for its interval), so rendering alone does not create wrappers or change installed jobs.
 Do not install a raw rendered plist: use an installer above.
 
+Before replacing the disk keeper, the installers check the installed release's
+interval and require readable, nonempty `scripts/guarded-remove` and
+`scripts/lib/worktree-gc-state.py` files. This check runs neither helper.
+
 On the M1, a first disk keeper install uses the named wrapper because the host has no
 signing identity. A matching signed app already on that host is still verified and reused.
 
@@ -54,10 +58,23 @@ Wrappers stay on uninstall so an uninstall never deletes a modified executable.
 TTS belongs to VoiceLayer and has no installer here. Ecosystem health and storage
 cleanup have no tracked golems plist/installer and are outside this installation.
 
-`install-job.sh` keeps a uniquely named `.prev.*` plist backup until bootstrap
-succeeds. It waits for the old label to leave launchd before activating the new
-plist. On bootstrap failure it restores and reloads the previous definition,
-returns nonzero, and retains the backup for diagnosis. Wrappers are never
+Install, uninstall and `--relocate` claim `<label>.plist.install-lock` in `~/Library/LaunchAgents`
+before changing a job. A competing operation on that label exits before changing
+its candidate or loaded job. The message gives the holder's PID and when it
+took the lock. Retry after it finishes. If that process died, a new installer
+can take over by renaming its unique owner marker. For an empty lock left by
+an older installer, confirm no install or relocation is active before using `rmdir`.
+Both entrypoints wait for a running job only when its installed plist sets
+`StartInterval` or `StartCalendarInterval` without an active `KeepAlive` policy. If it
+is still running after 120 seconds, they exit with the job loaded and the
+installed definition intact. Untimed servers such as ComfyUI and the stream
+watcher are replaced immediately.
+
+The batch, single-job and morning digest installers keep a uniquely named
+`.prev.*` plist backup until bootstrap succeeds. They wait for the old label
+to leave launchd before activating the new plist. On bootstrap failure they
+restore the previous definition, reload it if it was loaded, return nonzero
+and retain the backup for diagnosis. Wrappers are never
 replaced, so the old executable remains available throughout rollback.
 
 ## Signed identity for an individual job

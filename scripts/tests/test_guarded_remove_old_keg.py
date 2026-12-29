@@ -5,6 +5,7 @@ import subprocess
 import sys
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 if __package__:
@@ -20,6 +21,8 @@ class OldKegTests(unittest.TestCase):
     child_env = fixtures.GuardedRemoveTests.child_env
     run_tool = fixtures.GuardedRemoveTests.run_tool
     preview_id = fixtures.GuardedRemoveTests.preview_id
+    receipts_path = fixtures.GuardedRemoveTests.receipts_path
+    receipts = fixtures.GuardedRemoveTests.receipts
 
     def setUp(self):
         fixtures.GuardedRemoveTests.setUp(self)
@@ -82,6 +85,79 @@ class OldKegTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertTrue(self.rollback.is_dir())
         self.assertEqual(self.opt.resolve(), self.active)
+
+    def fail_tool_unlink(self):
+        preview = self.preview()
+        unlink = os.unlink
+
+        def stop(name, **kwargs):
+            if name == 'tool':
+                raise OSError('fixture payload failure')
+            unlink(name, **kwargs)
+
+        with mock.patch.object(os, 'unlink', stop):
+            self.stopped(preview, 'fixture payload failure')
+        start, failed = self.receipts()[-2:]
+        self.assertEqual((start['verdict'], failed['verdict']), ('STARTED', 'FAILED'))
+        self.assertEqual(failed['preview'], preview)
+        return failed
+
+    def test_first_payload_failure(self):
+        failed = self.fail_tool_unlink()
+        self.assertTrue(self.receipt.is_file(), 'first payload failure lost the install receipt')
+        self.assertFalse(failed['during_removal'])
+        self.assertNotIn('unfinished removal', self.run_tool([self.row]).stdout)
+
+    def test_partial_payload_retry(self):
+        first = self.target / 'lib'
+        first.mkdir()
+        (first / 'data').write_text('payload')
+        self.date_file(first / 'data', -1)
+        original = self.receipt.read_bytes()
+        failed = self.fail_tool_unlink()
+        self.assertFalse(first.exists())
+        self.assertTrue(failed['during_removal'], 'partial keg lost its retry state')
+        self.assertEqual(self.receipt.read_bytes(), original)
+        self.assertNotIn('by hand', failed['why'])
+        warning = f"unfinished removal from preview {failed['preview']}"
+        self.processes.append((42, str(self.program)))
+        blocked = self.run_tool([self.row])
+        self.assertEqual(blocked.returncode, 1)
+        self.assertIn('process 42', blocked.stdout)
+        self.assertIn(warning, blocked.stdout)
+        self.processes.pop()
+        retry = self.run_tool([self.row])
+        self.assertEqual(retry.returncode, 0, retry.stdout + retry.stderr)
+        self.assertIn('continues an ' + warning, retry.stdout)
+        applied = self.run_tool([self.row], '--apply', '--preview', self.preview_id(retry))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(self.receipts()[-1]['retry_of'], failed['preview'])
+        self.assertFalse(self.target.exists())
+
+    def test_late_payload_keeps_receipt(self):
+        preview = self.preview()
+        unlink = os.unlink
+        late = self.target / 'late'
+
+        def arrive(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == 'tool':
+                late.write_text('new file')
+
+        with mock.patch.object(os, 'unlink', arrive):
+            result = self.run_tool([self.row], '--apply', '--preview', preview)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(late.read_text(), 'new file')
+        self.assertTrue(self.receipt.is_file(), 'late payload lost the install receipt')
+        self.assertTrue(self.receipts()[-1]['during_removal'])
+
+    def test_last_folder_failure_asks_for_a_look(self):
+        preview = self.preview()
+        with mock.patch.object(os, 'rmdir', side_effect=OSError('fixture folder failure')):
+            result = self.run_tool([self.row], '--apply', '--preview', preview)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('look at the folder by hand', result.stdout + result.stderr)
+        self.assertEqual(list(self.target.iterdir()), [])
 
     def test_shape(self):
         for path in (self.base / 'Cellar/brainlayer/1.6.8', self.prefix / 'Cellar/other/1.6.8',
@@ -184,6 +260,17 @@ class OldKegTests(unittest.TestCase):
         self.ps.communicate.return_value = (self.line(str(self.program).upper()), None)
         self.refused('process 42 names the target')
 
+    def test_keg_both_spellings(self):
+        for root, other in fixtures.process_path_pairs(self.base.name):
+            with self.subTest(root=root):
+                target = root / 'Cellar/brainlayer/1.6.8'
+                program = other / 'Cellar/brainlayer/1.6.8/tool'
+                self.ps.communicate.return_value = (self.line(program.parents[1] / '1.6.9/tool'), None)
+                self.module.check_keg_processes(target, 0, {})
+                self.ps.communicate.return_value = (self.line(program), None)
+                with self.assertRaisesRegex(self.module.Refused, 'process 42 names the target'):
+                    self.module.check_keg_processes(target, 0, {})
+
     def test_before_relink(self):
         for args in (self.opt / 'bin/tool', 'BrainLayer-worker'):
             self.ps.communicate.return_value = (self.line(args, -1), None)
@@ -240,6 +327,65 @@ class OldKegTests(unittest.TestCase):
         self.ps.communicate.return_value = (b''.join(lines), None)
         self.preview()
         self.module.Popen.assert_called_once()
+
+    def test_revision_process_after_relink(self):
+        revision = f'{self.target}_1/tool'
+        self.ps.communicate.return_value = (self.line(revision), None)
+        self.preview()
+        self.ps.communicate.return_value = (self.line(revision, -1), None)
+        self.refused('process 42 may use an older release')
+        for args in (f'{revision} {self.program}', f'{self.target}_1extra/tool', f'{self.target}_/tool'):
+            self.ps.communicate.return_value = (self.line(args), None)
+            self.refused('process 42 names the target')
+
+    def test_sibling_release_jobs(self):
+        path = self.home / 'Library/LaunchAgents/example.plist'
+        path.parent.mkdir(parents=True)
+        for suffix in ('.1', '_1'):
+            with self.subTest(suffix=suffix):
+                folder = self.rack / (self.target.name + suffix)
+                folder.mkdir()
+                (folder / 'tool').write_text('different release')
+                sibling = str(folder / 'tool')
+                path.write_bytes(plistlib.dumps({'Program': sibling}))
+                self.preview()
+                path.write_bytes(plistlib.dumps({'ProgramArguments': [sibling, str(self.program)]}))
+                self.refused('property list names target')
+        path.write_bytes(plistlib.dumps({'Program': f'{self.target}_1extra/tool'}))
+        self.refused('property list names target')
+
+    def test_sibling_release_in_both_spellings(self):
+        for place, other in (('/var/none', '/private/var/none'), ('/private/var/none', '/var/none')):
+            target = Path(place) / '1.6.8'
+            for start in (place, other):
+                with self.subTest(target=place, start=start):
+                    self.assertFalse(self.module.names_keg(target, f'{start}/1.6.8_1/tool'))
+                    self.assertTrue(self.module.names_keg(target, f'{start}/1.6.8/tool'))
+                    self.assertTrue(self.module.names_keg(target, f'/x{start}/1.6.8_1/tool'))
+        self.assertTrue(self.module.names_keg(Path('/opt/none/1.6.8'), '/private/opt/none/1.6.8_1/tool'))
+
+    def test_sibling_release_alias_refuses(self):
+        sibling = self.rack / '1.6.8_1'
+        sibling.symlink_to(self.target)
+        self.ps.communicate.return_value = (self.line(sibling / 'tool'), None)
+        self.refused('process 42 names the target')
+        self.ps.communicate.return_value = (self.line('/sbin/init'), None)
+        path = self.home / 'Library/LaunchAgents/example.plist'
+        path.parent.mkdir(parents=True)
+        path.write_bytes(plistlib.dumps({'Program': str(sibling / 'tool')}))
+        self.refused('property list names target')
+        sibling.unlink()
+        sibling.mkdir()
+        (sibling / 'Tool').symlink_to(self.program)
+        path.write_bytes(plistlib.dumps({'Program': str(sibling / 'Tool')}))
+        self.refused('property list names target')
+        nested = self.home / 'links' / self.rack.relative_to('/') / sibling.name
+        nested.parent.mkdir(parents=True)
+        for link in (nested, self.rack / '1.6.8_1 old', sibling / "it's"):
+            link.symlink_to(self.target)
+            path.write_bytes(plistlib.dumps({'Program': str(link / 'other')}))
+            self.refused('property list names target')
+            link.unlink()
 
     def test_process_clock(self):
         child = subprocess.Popen(['/bin/sleep', '30'], env={})

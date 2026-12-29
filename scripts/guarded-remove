@@ -73,7 +73,7 @@ except OSError as error:
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
          'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph', 'released-clone',
-         'store-work-copy', 'runtime-copy', 'old-keg')
+         'store-work-copy', 'runtime-copy', 'old-keg', 'codeql-database')
 KEG_PREFIX = Path('/opt/homebrew')
 KEG_SYSTEM_JOBS = (Path('/Library/LaunchAgents'), Path('/Library/LaunchDaemons'))
 KEG_FORMULAS = frozenset(('brainlayer', 'voicelayer', 'cmuxlayer'))
@@ -1338,6 +1338,8 @@ def validate_entry(entry, home):
                       f'folder directly inside {NOINDEX}')
     if kind == 'model-graph' and (target.suffix not in GRAPH_HEADS or NOINDEX not in rel.parts[1:-1]):
         raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
+    if kind == 'codeql-database' and NOINDEX not in rel.parts[1:-1]:
+        raise Refused(f'codeql-database: name only the database directory below <checkout>/{NOINDEX}/')
     if kind == 'model-graph' and target.suffix == '.json' and not (
             target.name == 'graph.json' or target.name.endswith('-graph.json')):
         raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
@@ -1582,14 +1584,14 @@ def open_parent(target, *, mount_root=None, owned_from=None):
 
 
 def check_path(target, home, *, archive_file=False, retired=False, released=False, scratch=False, ruled=False, raw=False,
-               work_copy=False, moved_aside=False, graph=False, store_copy=False, runtime=None, keg=False):
+               work_copy=False, moved_aside=False, graph=False, store_copy=False, runtime=None, keg=False, codeql=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds. work_copy judges no name here: every file in it is
     proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
     came from, and its signature says what it is (inspect_moved_aside)."""
     if archive_file and (retired or released):
         raise Refused('archive_file and retired cannot both be set')
-    own_volume = archive_file or scratch or ruled or raw or work_copy or graph or store_copy or runtime
+    own_volume = archive_file or scratch or ruled or raw or work_copy or graph or store_copy or runtime or codeql
     parent_fd = open_parent(target, mount_root=home if own_volume or keg else None, owned_from=home if keg else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
@@ -1619,6 +1621,8 @@ def check_path(target, home, *, archive_file=False, retired=False, released=Fals
             raise Refused('path changed while it was opened')
         if os.path.ismount(target) or bound.info.st_dev != os.fstat(parent_fd).st_dev:
             raise Refused('path is a mount point')
+        if codeql and bound.info.st_uid != os.getuid():
+            raise Refused('codeql-database: check the database owner before previewing again')
         if store_copy:
             if bound.info.st_uid != os.getuid():
                 raise Refused('store-work-copy: other owner')
@@ -2155,6 +2159,11 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
             raise Refused(f'contains a mount point: {rel}')
         if fold(name) == '.git' and not (retired and rel == '.git' and stat.S_ISDIR(mode)):
             raise Refused(f'contains Git metadata: {rel}')
+        if name_rules == 'codeql-database':
+            if info.st_uid != os.getuid():
+                raise Refused(f'codeql-database: check the owner of {rel} before previewing again')
+            if stat.S_ISLNK(mode) or (stat.S_ISREG(mode) and info.st_nlink != 1):
+                raise Refused(f'codeql-database: inspect the linked entry {rel} before previewing again')
         display_source = False
         if scratch_ids is not None:
             if len(identity) >= max_entries:
@@ -2179,6 +2188,9 @@ def inspect_tree(bound, home, release_tree, deny_labels=None, deny_skip=frozense
         if release_tree is None and not ruled:
             skip, folders = deny_skip, parts[:-1]
             if display_source:
+                skip = skip | {'*token*'}
+            if (name_rules == 'codeql-database' and stat.S_ISREG(mode) and len(parts) == 3 and parts[0].startswith('db-')
+                    and parts[1] == 'default' and CODEQL_TOKEN_RELATION.fullmatch(name)):
                 skip = skip | {'*token*'}
             if store_proof is not None and store_proof.get(rel) == stat_key(info):
                 proven.add(rel)
@@ -2903,7 +2915,7 @@ def ask_git(folder, *args, codes=(0,), outside=False):
     return result
 
 
-def tracked_inside(target):
+def tracked_inside(target, *, committed=False):
     """(root of the nearest checkout or None, paths inside target that Git tracks). Every enclosing checkout is asked,
     from its own root with the target's full path, so a nested checkout or another spelling of a parent folder hides
     nothing. A path is relative to target, '' for the target itself. A bare repository above the nearest checkout has
@@ -2921,6 +2933,10 @@ def tracked_inside(target):
                 raise Refused('the path is not inside the Git checkout at its parent')
             nearest = nearest or root
             tracked += tracked_under(ask_git(root, 'ls-files', '-z').stdout, target.relative_to(root))
+            # A staged deletion drops the name from the index before it leaves HEAD.
+            if committed and not ask_git(root, 'rev-parse', '--verify', '-q', 'HEAD', codes=(0, 1)).returncode:
+                tree = ask_git(root, 'ls-tree', '-r', '--name-only', '-z', 'HEAD')
+                tracked += tracked_under(tree.stdout, target.relative_to(root))
         if root == root.parent:
             return nearest, tracked
         folder = root.parent
@@ -4079,21 +4095,57 @@ def _process_executables_from_kernel():
 process_executables = _process_executables_from_kernel
 
 
+def process_path(path):
+    name = str(path)
+    if name.casefold().startswith(('/private/var/', '/private/tmp/', '/private/etc/')):
+        return name[len('/private'):]
+    return name
+
+
 def checked_executables(target, place):
-    prefix = fold(str(target)) + '/'
+    prefix = fold(process_path(target)) + '/'
     executables = {}
     for pid, executable in process_executables():
-        if any(fold(path).startswith(prefix) for path in (executable, os.path.realpath(executable))):
+        if any(fold(process_path(path)).startswith(prefix) for path in (executable, os.path.realpath(executable))):
             raise Refused(f'process {pid} runs from inside the {place}')
         executables[pid] = executable
     return executables
 
 
+def longer_name(path):
+    """Text cut at a space or quote may mean a neighbour whose name goes on after it."""
+    longer = tuple(fold(path.name) + end for end in ' \'"')
+    return any(fold(name).startswith(longer) for name in os.listdir(path.parent))
+
+
+def separate_process_path(word, target):
+    """Only discount a match embedded in a plain, existing, independent absolute path.
+
+    ps flattens arguments. Options, lists, quoted paths and unresolved names are
+    ambiguous. A second spelling of the target (including a firmlink) still counts.
+    """
+    if not re.fullmatch(r'/[\w./+-]+', word) or overlaps(process_path(word), process_path(target)):
+        return False
+    try:
+        if os.path.realpath(word, strict=True) != word or longer_name(Path(word)):
+            return False
+        info = os.lstat(word)
+        if not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode) and info.st_nlink == 1):
+            return False
+        root = target.stat()
+        return not os.path.samestat(info, root) and not inside_by_identity(word, root)
+    except (OSError, Refused, ValueError):
+        return False
+
+
 def check_no_process(target, place='bundle'):
     executables = checked_executables(target, place)
-    path = re.compile(re.escape(fold(str(target))) + r"""(?=[/ '":,;)=]|$)""")
+    path = re.compile(re.escape(fold(process_path(target))) + r"""(?=[/ '":,;)=]|$)""")
     for pid, _, args in process_commands(place, executables, target):
         if path.search(fold(args)):
+            mentions = [word for word in args.split(' ') if path.search(fold(word))]
+            if mentions and all(separate_process_path(word, target) for word in mentions):
+                continue
             raise Refused(f'{place}: process {pid} names the target')
 
 
@@ -4313,6 +4365,12 @@ def unreleased_late_checks(checks, bound, entry, target, result):
     if pinned:
         result['authority_sha256'], result['authority_line_number'] = pinned
     run_check(checks, 'no_process', check_no_process, target)
+
+
+def compare_authority_pin(result, plan):
+    if (result['checks']['authority'] == 'pass'
+            and result.get('authority_sha256') != plan.get('authority_sha256')):
+        result['checks']['authority'] = 'fail: the authority record changed since the preview'
 
 
 # ---------------------------------------------------------------- retired checkouts
@@ -4670,6 +4728,81 @@ def verified_raw(entry, home, drive, *, plan=None, idents=None, index=None):
         yield bound, digest, ruling
 
 
+# ---------------------------------------------------------------- CodeQL databases
+
+# The closed list of relation files whose table name has the word token in it (inspect_tree).
+CODEQL_TOKEN_RELATION = re.compile(r'(?:[a-z]+_)*(?:tokeninfo|next_token|token_trees|modtokens)\.rel(?:\.meta)?')
+
+def codeql_language(data):
+    """Read only the simple mapping and scalar spellings in generated metadata."""
+    invalid = Refused('codeql-database: check codeql-database.yml for a single primaryLanguage and a finished database')
+    try:
+        text = data.decode('utf-8')
+    except UnicodeError:
+        raise invalid from None
+    fields, parent = {}, None
+    for index, line in enumerate(text.splitlines()):
+        if not line.strip() or line.lstrip().startswith('#') or (index == 0 and line == '---'):
+            continue
+        match = re.fullmatch(r'( *)([A-Za-z][\w-]*):(?: +(.+))?', line.rstrip())
+        if not match:
+            raise invalid
+        indent, key, value = match.groups()
+        # CodeQL keeps this key, whatever its value, until the database is finished.
+        if key == 'inProgress':
+            raise Refused('codeql-database: codeql-database.yml says the database is unfinished. Wait for the analysis '
+                          'to finish and preview again; if it was stopped, run it again first.')
+        # A flow mapping or list, an anchor or a tag can hold keys this reader does not see.
+        if value and value[0] in '{[&!' and value not in ('{}', '[]'):
+            raise invalid
+        if indent and (not parent or key in ('primaryLanguage', 'finalised', 'finalized')):
+            raise invalid
+        if not indent:
+            parent = key if value is None else None
+        field = (parent, key) if indent else key
+        if field in fields or ('language' in key.casefold() and key != 'primaryLanguage'):
+            raise invalid
+        if key in ('finalised', 'finalized') and value != 'true':
+            raise invalid
+        fields[field] = value
+    language = re.fullmatch(r"""(['"]?)([a-z][a-z0-9]*(?:-[a-z0-9]+)*)\1""", fields.get('primaryLanguage') or '')
+    if not language or language[2] in ('null', 'true', 'false'):
+        raise invalid
+    return language[2]
+
+
+def codeql_proof(bound):
+    target, fd = bound.target, bound.root_fd
+    top, tracked = tracked_inside(target, committed=True)
+    if top is None or inside_archive(top) or not target.parent.is_relative_to(top / NOINDEX):
+        raise Refused(f'codeql-database: name a database below {NOINDEX} at the top of its Git checkout')
+    if tracked:
+        raise Refused('codeql-database: Git tracks content here. Leave this folder in place.')
+    if ask_git(top, 'check-ignore', '-q', '--', f'./{NOINDEX}', codes=(0, 1)).returncode:
+        raise Refused(f'codeql-database: Git must ignore {NOINDEX} itself. Leave this folder in place.')
+    ignored_output(top, target, 'database')
+    marker = 'codeql-database.yml'
+    kinds = entry_kinds(fd)
+    if not kinds:
+        raise Refused('codeql-database: only the empty folder is left. Remove it by hand.')
+    if kinds.get(marker) != stat.S_IFREG or sum(fold(name) == marker for name in kinds) != 1:
+        raise Refused(f'codeql-database: select a database with one regular {marker}')
+    if len(kinds) == 1:
+        raise Refused(f'codeql-database: only {marker} is left. Look at it, then remove the folder by hand.')
+    info = os.stat(marker, dir_fd=fd, follow_symlinks=False)
+    if info.st_nlink != 1 or info.st_size > 65536:
+        raise Refused(f'codeql-database: check the links and size of {marker} before previewing again')
+    data = read_regular(fd, marker, info, 65536, stable=True)
+    directory = 'db-' + codeql_language(data)
+    if kinds.get(directory) != stat.S_IFDIR or sum(fold(name).startswith('db-') for name in kinds) != 1:
+        raise Refused(f'codeql-database: select a database with exactly one matching {directory} directory')
+    check_no_process(target, 'codeql-database')
+    keys = entry_keys(bound)
+    if keys.get(marker) != unlink_key(info):
+        raise Refused(f'codeql-database: {marker} changed. Preview again when the database is idle.')
+    return sha256_bytes(canonical_json([sha256_bytes(data), keys])), keys
+
+
 # ---------------------------------------------------------------- model-graph: a state graph TLC wrote
 
 def graph_place(target):
@@ -4822,6 +4955,44 @@ def keg_references(bound, home):
         keg_jobs(bound, agents)
 
 
+KEG_SIBLING = re.compile(r"""[._]?[0-9]+(?:/[\w.+@-]+)*(?=[ '"]|$)""")
+
+
+def names_keg(target, text):
+    """Check each mention. Only a complete numeric suffix can name a sibling."""
+    # Keep the spelling of the path below the release, even on case-sensitive
+    # disks. If normalization changes which mentions we see, stay conservative.
+    spelling = process_path(target)
+    mentions = list(re.finditer(re.escape(spelling), text, re.IGNORECASE))
+    if len(mentions) != fold(text).count(fold(spelling)):
+        return True
+    for match in mentions:
+        sibling = KEG_SIBLING.match(text, match.end())
+        before = text[:match.start()]
+        if process_path(f'/private{spelling}') == spelling and fold(before).endswith('/private'):
+            before = before[:-len('/private')]
+        if not sibling or before[-1:] not in ('', ' ', "'", '"'):
+            return True
+        # A sibling spelling is distinct unless a link or uncertain component
+        # could lead back to the release. Never resolve a link from command text.
+        path = target.parent
+        for part in (target.name + sibling[0]).split('/'):
+            if part in ('.', '..'):
+                return True
+            path /= part
+            try:
+                if longer_name(path):
+                    return True
+                info = path.lstat()
+            except FileNotFoundError:
+                break
+            except OSError:
+                return True
+            if stat.S_ISLNK(info.st_mode):
+                return True
+    return False
+
+
 def keg_jobs(bound, agents):
     try:
         agents.lstat()
@@ -4839,7 +5010,7 @@ def keg_jobs(bound, agents):
             contents = plistlib.loads(data)
         except Exception as error:
             raise Refused(f'old-keg: unreadable property list ({path})') from error
-        if re.search(re.escape(fold(str(bound.target))) + r'(?![0-9])', fold(str(contents))):
+        if names_keg(bound.target, str(contents)):
             raise Refused(f'old-keg: property list names target ({path})')
 
 
@@ -4894,14 +5065,15 @@ def process_commands(place, executables, target=''):
             if row[0] not in ignored:
                 # After a bad byte ps can render a UTF-8 continuation as M^A, etc.
                 if unicode_path and re.search(r'[\udc80-\udcff]M\^', row[2]):
-                    raise ValueError
+                    raise Refused(f'{place}: cannot read process list: process {row[0]} '
+                                  'has ambiguous character rendering')
                 yield row
     except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         raise Refused(f'{place}: cannot read process list') from None
 
 
 def check_keg_processes(target, relink_ns, ids):
-    path = re.compile(re.escape(fold(str(target))) + r'(?![0-9]|\.[0-9])')
+    path = fold(process_path(target))
     formula = fold(target.parent.name)
     names = []
     for rel in ids:
@@ -4912,7 +5084,7 @@ def check_keg_processes(target, relink_ns, ids):
     executables = checked_executables(target, 'old-keg')
     for pid, started, args in process_commands('old-keg', executables, target):
         command = fold(args)
-        if path.search(command):
+        if path in command and names_keg(target, args):
             raise Refused(f'old-keg: process {pid} names the target')
         if started * 1_000_000_000 < relink_ns + 5_000_000_000 and (
                 formula in command or (tools and tools.search(command))):
@@ -5426,7 +5598,7 @@ def store_copy_listing(bound, live, backup, *, retry):
         if stat.S_ISLNK(info.st_mode):
             check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd), 'store-work-copy', 'work copy')
         label = deny_class(name, rel.split('/')[:-1], info.st_size, regular, DENY_CLASSES - {'database', 'secret'})
-        if label:
+        if label and not (label == 'backup' and regular and name == '.backup.lock' and info.st_size == 0):
             raise Refused(f'contains {label}: {rel}')
         if regular:
             count += 1
@@ -5761,7 +5933,8 @@ def check_clone_peer(bound, origin):
         if os.path.samestat(os.stat(peer), bound.info) or os.path.samestat(
                 os.fstat(fd), os.stat('.git', dir_fd=bound.root_fd)):
             raise Refused('expected a separate main checkout')
-        if check_checkout_config(peer, origin_only=True)[0] != origin:
+        peer_origin, _ = check_checkout_config(peer, origin_only=True)
+        if peer_origin[0].casefold() != origin[0].casefold():
             raise Refused('main checkout has a different origin')
         if retirement_git(peer, 'rev-parse', '--show-toplevel') != os.fsencode(peer) + b'\n':
             raise Refused('expected a main checkout at the sibling path')
@@ -6140,7 +6313,7 @@ def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index
         if copies is not None:
             recheck_clone_copies(Path(entry['saved_to']), copies)
         confirm_root(bound)
-        yield bound, size, digest, ids
+        yield bound, size, digest, ids, keys
 
 
 # ---------------------------------------------------------------- evaluation
@@ -6364,6 +6537,23 @@ def require_bound_as_checked(bound, idents, index):
         raise Refused('path changed after the manifest conflict check')
 
 
+def check_clone_links(result, keys, owners):
+    """An unlink in one clone changes the ctime and link count pinned by the other.
+    Refuse both rows before either starts. Links within one clone are accounted for
+    by remove_checked_tree, and links outside the manifest keep their other names.
+    """
+    for key in keys.values():
+        if key[2] == _DIR or key[6] == 1:
+            continue
+        owner = owners.setdefault(key[:2], result)
+        if owner is result:
+            continue
+        for row, other in ((owner, result), (result, owner)):
+            row.update(verdict='REFUSED', bytes=None,
+                       why=f"manifest conflict: clone shares a hard link with row {other['index']}. "
+                           "Preview and remove these clones separately.")
+
+
 def evaluate(entries, home, releases, drive_host=None, *, progress=False, applying=False, store_starts=None):
     """Return one result dict per manifest entry. Never deletes."""
     results, targets, drive = [], {}, DriveLookups(drive_host)
@@ -6386,6 +6576,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 results[index].update(verdict='REFUSED', why=why)
     idents = manifest_conflicts(entries, targets, results, home)
     runtime_hashes = {}
+    clone_links = {} if sum(r['kind'] == 'released-clone' for r in results) > 1 else None
     for index, result in enumerate(results):
         if progress:
             print(f'Checking entry {index + 1}/{len(entries)}', file=sys.stderr, flush=True)
@@ -6422,9 +6613,12 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if entry['kind'] == 'released-clone':
                 receipt = result['clone'] = {}
                 with proven_clone(entry, home, receipt, entries, idents=idents, index=index,
-                                  check_borrowers=not applying) as (bound, size, digest, _):
+                                  check_borrowers=not applying) as (bound, size, digest, _, keys):
                     result.update(bytes=size, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why=f"all checks passed, {receipt['reflog_only']} reflog-only commits")
+                    if clone_links is not None:
+                        check_clone_links(result, keys, clone_links)
+                    del keys
                 continue
             if entry['kind'] == 'drive-verified-raw':
                 with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
@@ -6515,7 +6709,7 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
             if entry['kind'] == 'unreleased-bundle':
                 checks = result['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
             retired = entry['kind'] == 'retired-checkout'
-            with check_path(target, home, retired=retired) as bound:
+            with check_path(target, home, retired=retired, codeql=entry['kind'] == 'codeql-database') as bound:
                 require_bound_as_checked(bound, idents, index)
                 release_tree, deny_labels, deny_skip, lift, products = None, None, frozenset(), None, None
                 if entry['kind'] == 'build-output' and target.name == NOINDEX:
@@ -6523,6 +6717,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                 build, own_databases, store_proof, name_out = None, frozenset(), None, {}
                 if entry['kind'] == 'build-output':
                     top = decide_build_output(target)
+                if entry['kind'] == 'codeql-database':
+                    result['proof_sha256'], _ = codeql_proof(bound)
                 plain = False
                 if (entry['kind'] == 'build-output' and target.name == '.build' and target.parent.name != NOINDEX
                         and not swiftpm_layout(bound.root_fd)):
@@ -6650,7 +6846,7 @@ def require_checked(ids, rel, info, fd=None, name=None, unlinked=None, digest_fi
         raise drift(rel)
 
 
-def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
+def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name, *, last=()):
     """Empty the open directory fd, accepting only entries in ids (the checked tree).
 
     Each entry is stat'ed through fd and must be the checked entry at that relative path, or the
@@ -6660,7 +6856,18 @@ def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
     right after their stat: POSIX has no unlink-by-handle, so that gap is the one window left.
     unlinked (remove_bound) counts the names unlinked so far per hard-linked inode (require_checked).
     """
-    for name in sorted(os.listdir(fd)):
+    names = sorted(os.listdir(fd))
+    for name in last:
+        # Keep the evidence needed to recheck an interrupted cleanup. Only the
+        # root call defers names; they are checked before anything goes and again at their turn.
+        if name not in names:
+            raise drift(name)
+        require_checked(ids, name, os.stat(name, dir_fd=fd, follow_symlinks=False))
+        names.remove(name)
+        names.append(name)
+    for index, name in enumerate(names):
+        if name in last and sorted(os.listdir(fd)) != sorted(names[index:]):
+            raise Refused(f'tree changed during removal: expected only {" and ".join(names[index:])} to remain')
         rel = prefix + name
         info = os.stat(name, dir_fd=fd, follow_symlinks=False)
         require_checked(ids, rel, info, fd, name, unlinked, digest_file)
@@ -6684,16 +6891,16 @@ def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name):
             os.close(child)
 
 
-def remove_bound(bound, ids, *, digest_file=store_digest):
+def remove_bound(bound, ids, *, digest_file=store_digest, last=()):
     try:
-        remove_checked_tree(bound, ids, digest_file)
+        remove_checked_tree(bound, ids, digest_file, last)
     except (Exception, KeyboardInterrupt) as error:
         if bound.removed_any:
             raise PartialRemoval(f'{type(error).__name__}: {error}') from error
         raise
 
 
-def remove_checked_tree(bound, ids, digest_file):
+def remove_checked_tree(bound, ids, digest_file, last=()):
     """Remove the checked tree through its open fds, never by re-resolving the path.
 
     The contents go through the bound root fd, entry by entry against ids, so neither a directory
@@ -6716,7 +6923,7 @@ def remove_checked_tree(bound, ids, digest_file):
             raise Refused(f'{rel} shares its inode with another name in the store and the content proof did not '
                           'hash it; nothing removed')
     confirm_root(bound)
-    remove_contents(bound.root_fd, '', ids, unlinked, digest_file, bound.remove_name)
+    remove_contents(bound.root_fd, '', ids, unlinked, digest_file, bound.remove_name, last=last)
     now = os.stat(bound.name, dir_fd=bound.parent_fd, follow_symlinks=False)
     if not os.path.samestat(now, os.fstat(bound.root_fd)):
         raise Refused('the path was replaced during removal; the checked tree was emptied, '
@@ -6725,7 +6932,7 @@ def remove_checked_tree(bound, ids, digest_file):
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
-                 compiled=None, plain_swift=False, cleared=None, entries=None, runtime_hashes=None):
+                 compiled=None, plain_swift=False, cleared=None, entries=None, runtime_hashes=None, bundle_result=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -6747,7 +6954,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             except (KeyboardInterrupt, SystemExit) as error:
                 raise Refused(f'{type(error).__name__} during final checks, nothing removed') from error
             try:
-                remove_bound(bound, ids)
+                if entry['kind'] == 'old-keg':
+                    remove_bound(bound, ids, last=('INSTALL_RECEIPT.json',))
+                else:
+                    remove_bound(bound, ids)
             except RemovalUncertain:
                 raise
             except (Exception, KeyboardInterrupt, SystemExit) as error:
@@ -6755,8 +6965,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                     raise Refused(f'{type(error).__name__}: {error}, nothing removed') from error
                 if isinstance(error, SystemExit):
                     raise
-                failure = StoreRemovalFailed if entry['kind'] == 'store-work-copy' else Refused
+                failure = {'store-work-copy': StoreRemovalFailed, 'old-keg': PartialRemoval}.get(entry['kind'], Refused)
+                by_hand = entry['kind'] == 'old-keg' and not os.path.lexists(bound.target / 'INSTALL_RECEIPT.json')
                 raise failure(f'removal stopped in place at {bound.target}. Any remaining files stay there. '
+                              + 'The install receipt is gone, so look at the folder by hand. ' * by_hand +
                               f'{type(error).__name__}: {error}') from error
         return
     if entry['kind'] == 'drive-verified-raw':
@@ -6809,11 +7021,14 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
     target = validate_entry(entry, home)
     unreleased = entry['kind'] == 'unreleased-bundle'
     retired = entry['kind'] == 'retired-checkout'
-    with check_path(target, home, retired=retired, moved_aside=entry['kind'] == 'moved-aside-app') as bound:
+    with check_path(target, home, retired=retired, moved_aside=entry['kind'] == 'moved-aside-app',
+                    codeql=entry['kind'] == 'codeql-database') as bound:
         if entry['kind'] == 'app-bundle-with-release':
             check_app(bound, entry)
         if unreleased:
-            recheck = {}
+            # The terminal receipt must describe this round even if a check raises.
+            recheck = bundle_result if bundle_result is not None else {}
+            recheck.update(authority_sha256=None, authority_line_number=None)
             checks = recheck['checks'] = dict.fromkeys(UNRELEASED_CHECKS, 'not evaluated')
             unreleased_slow_checks(checks, bound, entry, target, home)
             failed_checks(checks, ('identity', 'not_installed', 'rollback_store'))
@@ -6831,9 +7046,8 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
             raise Refused('tree changed right before deletion')
         if unreleased:
             unreleased_late_checks(checks, bound, entry, target, recheck)
+            compare_authority_pin(recheck, plan)
             failed_checks(checks)
-            if recheck.get('authority_sha256') != plan.get('authority_sha256'):
-                raise Refused('the authority record changed since the preview')
         if pnpm_store:  # a regular file the proof did not read gets None, which no stat matches
             ids = {rel: ident + (unlink_keys.get(rel),) if ident[2] == stat.S_IFREG else ident
                    for rel, ident in ids.items()}
@@ -6847,13 +7061,21 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                 ignored_output(top, target, target.name)
         if cleared:
             untracked_cleared(target, cleared)
+        last = ()
+        if entry['kind'] == 'codeql-database':
+            proof, keys = codeql_proof(bound)
+            if proof != plan.get('proof_sha256'):
+                raise Refused('codeql-database: evidence changed. Preview again when the database is idle.')
+            ids = {rel: ident + ((keys[rel], None),) for rel, ident in ids.items()}
+            # The names a new preview needs go last, so a stopped removal can be finished.
+            last = (*(rel for rel in ids if rel.startswith('db-') and '/' not in rel), 'codeql-database.yml')
         if entry['kind'] == 'moved-aside-app':  # every proof this apply made holds only for the entries it read
             if unlink_keys is None or entry_keys(bound) != unlink_keys:
                 raise Refused('moved-aside-app: the copy changed after its checks; nothing removed')
             ids = {rel: ident + ((unlink_keys[rel], None),) if ident[2] == stat.S_IFREG else ident
                    for rel, ident in ids.items()}
             check_no_process(target)
-        remove_bound(bound, ids)
+        remove_bound(bound, ids, last=last)
 
 
 # ---------------------------------------------------------------- hub-model: a downloaded Hugging Face model
@@ -7926,10 +8148,15 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
                     if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
-                                           'model-graph', 'released-clone', 'store-work-copy', 'runtime-copy', 'old-keg')
+                                           'model-graph', 'released-clone', 'store-work-copy', 'runtime-copy', 'old-keg',
+                                           'unreleased-bundle', 'codeql-database')
                             and result['path'] in drift):
+                        if 'checks' in result:
+                            compare_authority_pin(result, plan)
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
+                        elif result['kind'] == 'unreleased-bundle' and result['checks']['authority'] != 'pass':
+                            ruled_reasons.append(result['checks']['authority'])
                         elif result.get('route') != plan.get('route'):
                             ruled_reasons.append(f"{result['kind']}: route {plan.get('route')} at the preview, "
                                                  f"{result.get('route')} now")
@@ -7959,7 +8186,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                                        hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
                                        drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),
                                        plain_swift=result.get('plain_swift', False), entries=entries,
-                                       runtime_hashes=result.get('runtime_hashes'))
+                                       runtime_hashes=result.get('runtime_hashes'), bundle_result=result)
                 # Once removal returns, defer Ctrl-C only until the terminal row is durable.
                 previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
             except (Exception, KeyboardInterrupt) as error:

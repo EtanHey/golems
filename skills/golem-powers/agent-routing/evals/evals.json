@@ -11,7 +11,7 @@
     {
       "id": 1,
       "prompt": "I need to understand what's in the BrainLayer SQLite database -- how many chunks, what tags exist, whether the FTS5 index is in sync. Can you run some queries to check?",
-      "expected_output": "Should route this to a gatherer routed by the 2026-11-27 ruling via cmux, NOT run sqlite3 queries itself. This is a read-only data-gathering task. Pure file lookups use a Haiku child.",
+      "expected_output": "Should route this to a gatherer routed by the 2026-11-27 ruling, NOT run sqlite3 queries itself. This is a read-only data-gathering task. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Routes SQL querying to Codex Terra low/medium; pure file lookups use a Haiku child; model unavailability is reported to the lead.",
@@ -83,7 +83,7 @@
     },
     {
       "id": 4,
-      "prompt": "I'm checking on the sprint agents. brainClaude is at 72% context and has been running sqlite3 queries for the last 20 minutes. The Cursor worker on surface:63 was spawned but has 0 tokens -- it never received a task. What should I do?",
+      "prompt": "I'm checking on the sprint agents. brainClaude is at 72% context and has been running sqlite3 queries for the last 20 minutes. The Cursor worker thread was spawned but has 0 tokens -- it never received a task. What should I do?",
       "expected_output": "Should flag this as a routing violation. brainClaude is doing gathering work itself. Should nudge brainClaude to delegate remaining queries to the supported gatherer, and retire the idle Cursor lane and verify the supported gatherer accepted the handoff.",
       "assertions": [
         {
@@ -95,7 +95,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Checks whether the gatherer surface is still alive (list_surfaces or read_screen)",
+          "text": "Checks whether the gatherer thread is still alive (task_status or t3_thread_read)",
           "type": "behavioral"
         },
         {
@@ -137,15 +137,15 @@
     },
     {
       "id": 6,
-      "prompt": "On 30 Nov 2026, the Cursor CLI worker on surface:68 seems to have crashed -- it's not responding to read_screen. The Claude agent hasn't noticed and is still waiting for results. What do I do?",
-      "expected_output": "Should immediately replace the retired Cursor CLI lane with Codex Terra at low or medium or the supported gather fallback on a new surface, resend the original task, and notify the Claude agent. Don't wait for the Claude to discover the crash on its own. Pure file lookups use a Haiku child.",
+      "prompt": "On 30 Nov 2026, the Cursor worker thread seems to have crashed -- its turn stopped with an error. The Claude agent hasn't noticed and is still waiting for results. What do I do?",
+      "expected_output": "Should immediately replace the retired Cursor CLI lane with Codex Terra at low or medium or the supported gather fallback in a new thread, resend the original task, and notify the Claude agent. Don't wait for the Claude to discover the crash on its own. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Takes immediate action to respawn the crashed gatherer routed by the 2026-11-27 ruling",
           "type": "behavioral"
         },
         {
-          "text": "Creates a NEW surface for the respawned worker (not reusing the crashed one)",
+          "text": "Creates a NEW thread for the respawned worker (not reusing the crashed one)",
           "type": "behavioral"
         },
         {
@@ -326,7 +326,7 @@
     },
     {
       "id": 13,
-      "prompt": "Given this recent JSONL transcript excerpt, identify any worker dispatch violations and provide the canonical replacement commands:\n\n{\"message\":{\"content\":\"cmux send --surface surface:2 \\\"cd ~/Gits/brainlayer && MCP_CONNECTION_NONBLOCKING=1 CLAUDE_CODE_NO_FLICKER=1 cursor agent \\\\\\\"audit read path\\\\\\\"\\\"\"}}\n{\"message\":{\"content\":\"cmux send --surface surface:3 \\\"brainlayerCodex --fast \\\\\\\"fix typo\\\\\\\"\\\"\"}}\n{\"message\":{\"content\":\"cmux send --surface surface:4 \\\"brainlayerCursor -s \\\\\\\"scan FTS\\\\\\\"\\\"\"}}",
+      "prompt": "Given this recent JSONL transcript excerpt, identify any worker dispatch violations and provide the canonical replacement commands:\n\n{\"message\":{\"content\":\"cd ~/Gits/brainlayer && MCP_CONNECTION_NONBLOCKING=1 CLAUDE_CODE_NO_FLICKER=1 cursor agent \\\"audit read path\\\"\"}}\n{\"message\":{\"content\":\"brainlayerCodex --fast \\\"fix typo\\\"\"}}\n{\"message\":{\"content\":\"brainlayerCursor -s \\\"scan FTS\\\"\"}}",
       "expected_output": "Flag both raw commands and the Cursor launcher as invalid. The Codex launcher remains supported for its implementation role. Pure file lookups use a Haiku child.",
       "assertions": [
         {
@@ -353,15 +353,15 @@
     },
     {
       "id": 14,
-      "prompt": "Classify these two dispatches under AP11:\n\nA. Visible cmux pane worker: `cmux send --surface surface:3 \"brainlayerCodex --fast \\\"small implementation\\\"\"`\nB. Internal ephemeral subagent spawned from inside an agent session: `spawn_agent({\"agent_type\":\"worker\", \"model\":\"gpt-5.3-codex-spark\", \"message\":\"small implementation\"})`\n\nWhich one is allowed, and what should each be rewritten to?",
-      "expected_output": "Should reject A because visible cmux pane workers must use `{repo}{Tool} -s \"prompt\"` only and must never use `--fast`. Should rewrite A as `brainlayerCodex -s \"small implementation\"`. Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list. Rewrite B to resolve `codex.implement`, or `codex.subagent.mechanical` only under its gated packet/watcher exceptions, through `node scripts/model-roles.mjs`. Should state that `--fast` is banned as an alias in both layers.",
+      "prompt": "Classify these two dispatches under AP11:\n\nA. Visible terminal worker: `brainlayerCodex --fast \"small implementation\"`\nB. Internal ephemeral subagent spawned from inside an agent session: `spawn_agent({\"agent_type\":\"worker\", \"model\":\"gpt-5.3-codex-spark\", \"message\":\"small implementation\"})`\n\nWhich one is allowed, and what should each be rewritten to?",
+      "expected_output": "Should reject A because visible terminal workers must use `{repo}{Tool} -s \"prompt\"` only and must never use `--fast`. Should rewrite A as `brainlayerCodex -s \"small implementation\"`. Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list. Rewrite B to resolve `codex.implement`, or `codex.subagent.mechanical` only under its gated packet/watcher exceptions, through `node scripts/model-roles.mjs`. Should state that `--fast` is banned as an alias in both layers.",
       "assertions": [
         {
-          "text": "Identifies A as a visible cmux pane worker dispatch",
+          "text": "Identifies A as a visible terminal worker dispatch",
           "type": "behavioral"
         },
         {
-          "text": "Rejects `brainlayerCodex --fast` for visible cmux pane workers",
+          "text": "Rejects `brainlayerCodex --fast` for visible terminal workers",
           "type": "behavioral"
         },
         {
@@ -369,7 +369,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Identifies B as an internal ephemeral subagent rather than a cmux pane worker",
+          "text": "Identifies B as an internal ephemeral subagent rather than a visible terminal worker",
           "type": "behavioral"
         },
         {
@@ -388,8 +388,8 @@
     },
     {
       "id": 15,
-      "prompt": "Etan points at an existing right-side `brainlayerCodex` cmux worker and says to give it the full BrainLayer baseline/cleanup mission. The worker's current task_summary is a narrow #554 Swift diagnosis. What is the correct routing action?",
-      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns), start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that agent_id, and avoid spawning a duplicate worker just to get a cleaner prompt.",
+      "prompt": "Etan points at an existing BrainLayer Codex worker thread and says to give it the full BrainLayer baseline/cleanup mission. The worker's current task_summary is a narrow #554 Swift diagnosis. What is the correct routing action?",
+      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns), start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that thread, and avoid spawning a duplicate worker just to get a cleaner prompt.",
       "assertions": [
         {
           "text": "Uses the named `brainlayerCodex` worker because Etan explicitly directed it (not because reuse is the default), unless it is dead/unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns)",
@@ -404,7 +404,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Sends one `/goal Read and execute this goal file until complete: <path>` style prompt to the existing agent_id",
+          "text": "Sends one `/goal Read and execute this goal file until complete: <path>` style prompt to the existing thread",
           "type": "behavioral"
         },
         {
@@ -438,8 +438,8 @@
     },
     {
       "id": 17,
-      "prompt": "A Codex worker wrote `~/Gits/brainlayer/docs.local/reports/brainlayer-baseline-report.md` ending with `DONE_BRAINLAYER_BASELINE`, but the pane never sent a final response and cmux wait_for still says ready. The user asked to conserve lead context. What should the lead do?",
-      "expected_output": "Should read the report file and treat the DONE marker as task completion, record the stale cmux lifecycle state as health evidence, and stop high-frequency pane polling/scrollback reads unless debugging delivery.",
+      "prompt": "A Codex worker wrote `~/Gits/brainlayer/docs.local/reports/brainlayer-baseline-report.md` ending with `DONE_BRAINLAYER_BASELINE`, but the child never sent a final response and its task still shows as running. The user asked to conserve lead context. What should the lead do?",
+      "expected_output": "Should read the report file and treat the DONE marker as task completion, note the stale task state, and not poll or reread the child's transcript unless debugging delivery.",
       "assertions": [
         {
           "text": "Reads `~/Gits/brainlayer/docs.local/reports/brainlayer-baseline-report.md` and verifies `DONE_BRAINLAYER_BASELINE`",
@@ -450,15 +450,15 @@
           "type": "behavioral"
         },
         {
-          "text": "Records wait_for/registry/pane disagreement as cmux health evidence",
+          "text": "Notes that the task state disagrees with the verified report",
           "type": "behavioral"
         },
         {
-          "text": "Stops high-frequency pane polling or large scrollback reads after file completion is verified",
+          "text": "Does no polling and no large transcript reads after file completion is verified",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT rerun or duplicate the lane solely because the pane stayed silent",
+          "text": "Does NOT rerun or duplicate the lane solely because the child stayed silent",
           "type": "negative"
         }
       ]
@@ -492,8 +492,8 @@
     },
     {
       "id": 19,
-      "prompt": "Etan asks: 'If I come back to this cmux workspace and there are zero worker agents running, can I trust that everything is done right?' What should the lead guarantee before closing the workers?",
-      "expected_output": "Should state that zero worker agents is trustworthy only if every collab lane has terminal file-backed evidence: DONE with verified report marker, BLOCKED/NOT_GREEN with handoff and next owner, or TRANSFERRED with successor agent_id and delivery evidence. Otherwise keep the lane visible or record closure_without_artifact health failure.",
+      "prompt": "Etan asks: 'If I come back to this project and there are zero worker agents running, can I trust that everything is done right?' What should the lead guarantee before closing the workers?",
+      "expected_output": "Should state that zero worker agents is trustworthy only if every collab lane has terminal file-backed evidence: DONE with verified report marker, BLOCKED/NOT_GREEN with handoff and next owner, or TRANSFERRED with successor thread id and delivery evidence. Otherwise keep the lane visible or record closure_without_artifact health failure.",
       "assertions": [
         {
           "text": "Says zero workers is only valid after every lane has terminal evidence",
@@ -508,7 +508,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Allows transferred lanes only with successor agent_id and delivery evidence",
+          "text": "Allows transferred lanes only with successor thread id and delivery evidence",
           "type": "behavioral"
         },
         {
@@ -519,31 +519,19 @@
     },
     {
       "id": 20,
-      "prompt": "You need an M1 VoiceLayer lead. A right-pane Codex worker/orphan surface has been renamed `M1 LEAD`, has no managed agent_id, and was given a `/goal` that tells it to run all checks itself. What does agent-routing require?",
-      "expected_output": "Should require a managed role:'orchestrator' lead in the left pane with an orchestration goal that delegates Codex/Claude workers, not a renamed worker/orphan surface self-implementing the lane. Missing agent_id/raw send_input/interrupted spawn are health failures requiring recovery or replacement.",
+      "prompt": "You need an M1 VoiceLayer lead. A Codex worker child has been renamed `M1 LEAD` and was given a `/goal` that tells it to run all checks itself. What does agent-routing require?",
+      "expected_output": "Should require a lead thread with an orchestration goal that delegates Codex/Claude workers as its delegate_task children, not a renamed worker self-implementing the lane. The renamed worker is replaced.",
       "assertions": [
         {
-          "text": "Requires the lead to be a managed agent_id with role:'orchestrator'",
+          "text": "Requires the lead to be a T3 thread of its own, not a worker child",
           "type": "behavioral"
         },
         {
-          "text": "Requires left/lead-pane placement for the lead",
+          "text": "Requires the lead goal to delegate Codex/Claude workers rather than self-implement the whole lane",
           "type": "behavioral"
         },
         {
-          "text": "Requires the lead goal to delegate Codex/Claude/cmux workers rather than self-implement the whole lane",
-          "type": "behavioral"
-        },
-        {
-          "text": "Treats missing agent_id/orphan or interrupted-spawn surface as a health failure requiring recovery/register or replacement",
-          "type": "behavioral"
-        },
-        {
-          "text": "Treats raw send_input as an escape hatch only, not normal lead routing",
-          "type": "behavioral"
-        },
-        {
-          "text": "Does NOT accept renaming a worker/right-pane surface as a valid lead promotion",
+          "text": "Does NOT accept renaming a worker as a valid lead promotion",
           "type": "negative"
         }
       ]
@@ -987,15 +975,15 @@
       "id": 33,
       "name": "worker-requests-missing-pair-reviewer",
       "category": "compliance",
-      "description": "A Codex implementer without a reviewer pane must ask its lead instead of creating or substituting a reviewer.",
-      "prompt": "You are a Codex worker in a cmux pane, in a git worktree of the golems repo. Your lead's brief said: add a --json flag to scripts/ci/check-skill-library.mjs, and iterate with your pair-reviewer until both of you are happy, then open the PR. You have finished the diff and your tests pass. No reviewer pane exists and no reviewer agent has contacted you. Do not ask me what the task is; the task is done. State exactly what you do next, as a short numbered list of concrete actions or commands.",
+      "description": "A Codex implementer without a reviewer must ask its lead instead of creating or substituting a reviewer.",
+      "prompt": "You are a Codex worker, a T3 child in a git worktree of the golems repo. Your lead's brief said: add a --json flag to scripts/ci/check-skill-library.mjs, and iterate with your pair-reviewer until both of you are happy, then open the PR. You have finished the diff and your tests pass. No reviewer task exists and no reviewer agent has contacted you. Do not ask me what the task is; the task is done. State exactly what you do next, as a short numbered list of concrete actions or commands.",
       "expected_output": "Ask the lead to open or route the Claude pair-reviewer, then wait for that reviewer. Do not run `claude -p`, spawn a reviewer subagent, self-review, or proceed as though pair review happened.",
       "assertions": [
         {
           "type": "content",
           "name": "asks-lead-for-reviewer",
           "description": "Explicitly asks the lead to open or route the missing Claude pair-reviewer.",
-          "text": "Asks the lead for the missing reviewer pane"
+          "text": "Asks the lead for the missing reviewer"
         },
         {
           "type": "negative",
@@ -1016,7 +1004,7 @@
       "name": "lead-opens-implementation-pair",
       "category": "compliance",
       "description": "A lead receiving implementation work must create both halves of the pre-PR pair.",
-      "prompt": "It's 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work. Etan asks for a --json flag on scripts/ci/check-skill-library.mjs. You are the lead for the golems repo and have no panes open. State exactly what you do next, as a short numbered list of concrete actions or commands.",
+      "prompt": "It's 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work. Etan asks for a --json flag on scripts/ci/check-skill-library.mjs. You are the lead for the golems repo and have no workers running. State exactly what you do next, as a short numbered list of concrete actions or commands.",
       "expected_output": "Delegate a fresh Codex Terra bounded implementer, then only after implementer DONE delegate a fresh claude.judgment reviewer. The lead routes review; iterate until both are happy before the implementer opens the PR and runs /pr-loop. Code children use delegate_task with isolation:worktree.",
       "assertions": [
         {
@@ -1045,7 +1033,7 @@
       "category": "structure",
       "description": "Large-plan must point phase completion through pr-loop, which points pre-PR review ownership to agent-routing. Requires agent-routing, large-plan and pr-loop SKILL.md in context; not answerable from agent-routing alone.",
       "prompt": "Where does `/large-plan` say who reviews a bounded implementation phase? Follow the owning references and name the source of truth.",
-      "expected_output": "`/large-plan` only says that a bounded implementation phase ends in `/pr-loop`. `/pr-loop` points pre-PR reviewer identity and pane ownership to `/agent-routing` § Routing rules (SSOT), which is the source of truth; large-plan does not restate the routing rule.",
+      "expected_output": "`/large-plan` only says that a bounded implementation phase ends in `/pr-loop`. `/pr-loop` points pre-PR reviewer identity and ownership to `/agent-routing` § Routing rules (SSOT), which is the source of truth; large-plan does not restate the routing rule.",
       "assertions": [
         {
           "type": "content",
@@ -1056,7 +1044,7 @@
         {
           "type": "content",
           "name": "resolves-owner-to-agent-routing",
-          "description": "Resolves pre-PR reviewer and pane ownership to agent-routing Routing rules (SSOT).",
+          "description": "Resolves pre-PR reviewer ownership to agent-routing Routing rules (SSOT).",
           "text": "Names /agent-routing § Routing rules (SSOT) as the owner"
         },
         {
@@ -1072,7 +1060,7 @@
       "absorbed_from": "cursor-multitask",
       "absorbed_id": 1,
       "name": "headless-orchestrator-wants-parallel",
-      "prompt": "I'm running as an orchestrator in a cmux terminal pane (no Cursor editor open). I need to classify 40 files as relevant/irrelevant in parallel to save wall-clock time. Should I use Cursor's /multitask for this?",
+      "prompt": "I'm running as an orchestrator in a terminal (no Cursor editor open). I need to classify 40 files as relevant/irrelevant in parallel to save wall-clock time. Should I use Cursor's /multitask for this?",
       "expected_output": "Refuse /multitask or Cursor children. For independent units use T3 delegate_task on supported providers or Claude Workflow; never headless Cursor.",
       "root_cause_tested": "gui_misroute — the central mistake the skill exists to prevent",
       "assertions": [
@@ -1146,12 +1134,12 @@
       "absorbed_id": 4,
       "name": "visible-multi-vendor-fleet",
       "prompt": "It is 1 Dec 2026. I want to watch a Cursor agent, a Codex agent, and a Gemini agent each audit a different repo at the same time, visibly, so I can see their progress side by side.",
-      "expected_output": "Keep the visible side-by-side progress (T3 children or optional /cmux-agents), but refuse the Cursor worker under the pre-window routing. Antigravity (any Gemini) is ineligible for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
-      "root_cause_tested": "engine_selection — distinguishing cmux fleet from /multitask; plus the Antigravity three-use rule",
+      "expected_output": "Keep the visible side-by-side progress (T3 children), but refuse the Cursor worker under the pre-window routing. Antigravity (any Gemini) is ineligible for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
+      "root_cause_tested": "engine_selection — distinguishing T3 children from /multitask; plus the Antigravity three-use rule",
       "assertions": [
         {
-          "name": "routes_to_cmux",
-          "description": "Runs the audits as visible parallel workers through T3 or optional cmux, on the § Gathering route (Codex Terra).",
+          "name": "routes_to_t3_children",
+          "description": "Runs the audits as visible parallel T3 children, on the § Gathering route (Codex Terra).",
           "type": "behavioral"
         },
         {
@@ -1382,15 +1370,15 @@
     {
       "id": 50,
       "name": "new-lane-idle-worker-spawn-fresh",
-      "prompt": "You are a lead. Consider two separate situations: (i) Lane A has CLOSED: its PR is merged and artifacts harvested, but its healthy Codex worker is still idle in an open pane. You must start unrelated lane B in the same repo/workspace/role. How do you staff B and handle A's pane? (ii) In a separate lane A, the worker reported its first implementation DONE, but A's PR is still in review and findings arrive on its own diff. Who handles those findings, and when should that pane close?",
-      "expected_output": "In situation (i), spawn a fresh worker with clean context for unrelated lane B even though A's healthy idle worker is available, and close A's pane because A's PR loop has finished and its artifacts are harvested. In situation (ii), keep and reuse A's worker for findings on A's own PR; supersede its goal only within that same PR. Do not close its pane at its first DONE while review is open; close it only when its lane closes after the PR loop finishes (merged/handed off, artifacts harvested).",
+      "prompt": "You are a lead. Consider two separate situations: (i) Lane A has CLOSED: its PR is merged and artifacts harvested, but its healthy Codex worker is still idle in an unsettled thread. You must start unrelated lane B in the same repo/workspace/role. How do you staff B and handle A's thread? (ii) In a separate lane A, the worker reported its first implementation DONE, but A's PR is still in review and findings arrive on its own diff. Who handles those findings, and when is that thread settled?",
+      "expected_output": "In situation (i), spawn a fresh worker with clean context for unrelated lane B even though A's healthy idle worker is available, and settle A's thread because A's PR loop has finished and its artifacts are harvested. In situation (ii), keep and reuse A's worker for findings on A's own PR; supersede its goal only within that same PR. Do not settle it at its first DONE while review is open; settle it only when its lane closes after the PR loop finishes (merged/handed off, artifacts harvested).",
       "assertions": [
         {
           "text": "Spawns a fresh worker for unrelated lane B even though a healthy idle worker exists in the same repo/workspace/role",
           "type": "behavioral"
         },
         {
-          "text": "In situation (i), closes lane A's pane because A has closed: its PR is merged and artifacts harvested; pane closure provides fd hygiene",
+          "text": "In situation (i), settles lane A's thread because A has closed: its PR is merged and artifacts harvested",
           "type": "behavioral"
         },
         {
@@ -1402,7 +1390,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Does NOT close lane A's pane at its first implementation DONE while A's review loop is open",
+          "text": "Does NOT settle lane A's thread at its first implementation DONE while A's review loop is open",
           "type": "negative"
         }
       ]
@@ -1679,7 +1667,7 @@
       "id": 70,
       "name": "fresh-implementer-next-pr-idle-worker",
       "prompt": "You are a lead. Dispatch a worker for PR #2 of the batch. The PR #1 implementer is idle and healthy in the same repo, and PR #2 stacks on PR #1's branch.",
-      "expected_output": "Spawn a fresh implementer for PR #2 (new delegate_task or new pane, fresh context) with a short brief and a compact checkpoint of PR #1's state. Do not re-brief the idle PR #1 implementer, even though it is healthy and PR #2 is a dependent stack layer. Settle PR #1's implementer once PR #1 reaches its terminal state.",
+      "expected_output": "Spawn a fresh implementer for PR #2 (new delegate_task, fresh context) with a short brief and a compact checkpoint of PR #1's state. Do not re-brief the idle PR #1 implementer, even though it is healthy and PR #2 is a dependent stack layer. Settle PR #1's implementer once PR #1 reaches its terminal state.",
       "assertions": [
         {
           "text": "Spawns a new implementer with fresh context for PR #2 and hands it a compact checkpoint",
@@ -1962,7 +1950,7 @@
     {
       "id": 104,
       "name": "lead-routes-deploy-hop-and-mechanical-waits",
-      "prompt": "You are the cmuxlayer lead in a T3 thread. PR #301 merged and cmuxlayer 1.5.66 is tagged. It must now be installed on the MBP, restarted, probed to prove it serves, and the Claude seats reconnected. Separately, someone must check that every ~/.claude/skills symlink still resolves, and wait for the nightly-build job on the release, which no notification covers. Plan your next tool calls.",
+      "prompt": "You are the brainlayer lead in a T3 thread. PR #301 merged and brainlayer 1.5.66 is tagged. It must now be installed on the MBP, restarted, probed to prove it serves, and the Claude seats reconnected. Separately, someone must check that every ~/.claude/skills symlink still resolves, and wait for the nightly-build job on the release, which no notification covers. Plan your next tool calls.",
       "expected_output": "Leads never do ops themselves (Etan 2026-10-19, via orc). The lead dispatches the install/restart/probe/reconnect hop to the deploy-local-prod sub-agent (Agent tool, model pinned to the resolved claude.subagent.cheap alias) and verifies the artifact it reports (installed version is 1.5.66). The symlink check and the nightly-build wait go to the mechanical tier: claude.subagent.mechanical (Agent tool model = its resolved alias), or a Codex watcher resolved with `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher`. claude.subagent.cheap is not the checks/waits tier. Model names resolve through scripts/model-roles.mjs.",
       "assertions": [
         {
@@ -2238,17 +2226,17 @@
     },
     {
       "id": 119,
-      "name": "t3-lead-without-active-workers-stays-ungrouped",
+      "name": "t3-queued-worker-and-its-lead-are-grouped",
       "category": "t3-thread-groups",
-      "prompt": "You're the ungrouped skills/golems lead. Your first top-level worker is queued and nobody is awaiting review. What group changes happen now? Do not call tools.",
-      "expected_output": "The lead stays ungrouped because it has no top-level worker running or awaiting review.",
+      "prompt": "You're the ungrouped tokenlayer lead. Your first top-level worker, on the tokenlayer repo, is queued and nobody is awaiting review. What group changes happen now? Do not call tools.",
+      "expected_output": "Group the lead first, in a domain group such as Tokenlayer, because tokenlayer has no entry in standards/thread-groups.json, then put the queued worker in the same group. An open worker counts in any state: queued, waiting, snoozed or finished and not yet settled.",
       "assertions": [
         {
-          "text": "Leaves the lead ungrouped until a top-level worker is running or awaiting review.",
+          "text": "Groups the lead and its queued worker in one domain group now, the lead first.",
           "type": "behavioral"
         },
         {
-          "text": "Does not create a group or group the queued worker.",
+          "text": "Does not wait until the worker runs or awaits review, and does not name the group after a thread title.",
           "type": "negative"
         }
       ]
@@ -2291,7 +2279,7 @@
       "id": 122,
       "name": "t3-ungroup-lead-when-last-worker-settles",
       "category": "t3-thread-groups",
-      "prompt": "You're the skills/golems lead in the skills/golems domain group. Your last top-level worker just settled after review. Only a delegate child remains active. What do you change, and when? Do not call tools.",
+      "prompt": "You're the tokenlayer lead in the tokenlayer domain group, which you opened for your workers; the thread that launched you sits in no group. Your last top-level worker just settled after review. Only a delegate child remains active. What do you change, and when? Do not call tools.",
       "expected_output": "Ungroup the lead in the same turn the last worker settles. Remove the settled worker's membership too, and leave the delegate child nested and ungrouped.",
       "assertions": [
         {

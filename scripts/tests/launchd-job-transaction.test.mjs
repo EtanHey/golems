@@ -76,43 +76,116 @@ const timed = 'com.golems.marketplace-gc';
 for (const policy of ['<true/>', '<dict><key>SuccessfulExit</key><false/></dict>', 'unreadable']) {
   test(`replace a running service without waiting (${policy})`, () => {
     const f = fixture(timed, '<key>KeepAlive</key>' + policy);
-    if (policy === 'unreadable') writeFileSync(f.plist, 'invalid plist!');
-    writeFileSync(join(f.home, 'busy'), '999');
-    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), timed], {
-      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
-      stdout: 'pipe', stderr: 'pipe',
-    });
-    expect(r.exitCode, r.stderr.toString()).toBe(0);
-    expect(existsSync(join(f.home, 'waits'))).toBe(false);
-    expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+    try {
+      if (policy === 'unreadable') writeFileSync(f.plist, 'invalid plist!');
+      writeFileSync(join(f.home, 'busy'), '999');
+      const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), timed], {
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      expect(existsSync(join(f.home, 'waits'))).toBe(false);
+      expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
   });
 }
 for (const busy of [2, 121]) {
   test(`busy job waits for completion or stops before unload (${busy})`, () => {
     const f = fixture(timed, '<key>StartInterval</key><integer>60</integer>' +
       (busy === 2 ? '<key>KeepAlive</key><false/>' : ''));
-    writeFileSync(join(f.home, 'busy'), String(busy));
-    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), timed], {
-      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0', TRIGGERS: '1' },
+    try {
+      writeFileSync(join(f.home, 'busy'), String(busy));
+      const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), timed], {
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0', TRIGGERS: '1' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      const calls = readFileSync(join(f.home, 'calls'), 'utf8');
+      expect(readFileSync(join(f.home, 'waits'), 'utf8')).toBe('sleep 1\n'.repeat(Math.min(busy, 120)));
+      if (busy > 120) {
+        expect(r.exitCode).toBe(1);
+        expect(r.stderr.toString().split('\n').filter(line => line.startsWith('ERROR:')))
+          .toEqual([expect.stringContaining(`ERROR: ${timed} still running after 120 seconds, leaving it loaded. Retained ${f.plist}.candidate and ${f.plist}.prev.`)]);
+        expect(calls).not.toMatch(/bootout|bootstrap/);
+        expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
+        expect(readFileSync(join(f.home, 'state'), 'utf8')).toBe('loaded');
+      } else {
+        expect(r.exitCode, r.stderr.toString()).toBe(0);
+        expect(calls).toContain('bootstrap-new');
+        const output = r.stdout.toString();
+        for (const field of ['label = ' + timed, 'state = not running',
+          'last exit code = 7', 'program = /fixture/job with spaces']) expect(output).toContain(field);
+        expect(output + r.stderr.toString()).not.toMatch(/hidden|environment =|pid =/);
+      }
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
+  });
+}
+
+for (const [label, policy] of [
+  ['com.golems.comfyui', '<key>KeepAlive</key><false/>'],
+  ['com.golems.stream-watcher', ''],
+]) {
+  test(`untimed service skips the finite wait for ${label}`, () => {
+    const f = fixture(label, policy);
+    try {
+      writeFileSync(join(f.home, 'busy'), '121');
+      const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), label], {
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      expect(existsSync(join(f.home, 'waits')), 'waited for a long-running service').toBe(false);
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+      expect(readFileSync(join(f.home, 'state'), 'utf8').trim()).toBe('loaded');
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
+  }, 30000);
+}
+
+test('an unfamiliar server without a timer is replaced immediately', () => {
+  const label = 'com.example.future-server';
+  const f = fixture(label, '<key>RunAtLoad</key><true/>');
+  try {
+    writeFileSync(join(f.home, 'busy'), '1');
+    writeFileSync(f.plist + '.candidate', f.old.replace('OLD-DEFINITION', 'NEW-DEFINITION'));
+    const script = 'set -euo pipefail; source "$1"; domain=fixture; lock_install "$2"; activate_candidate "$2" "$3"';
+    const r = Bun.spawnSync(['bash', '-c', script, 'test', join(root, 'launchd/unload-label.sh'), label, f.plist], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+    });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(existsSync(join(f.home, 'waits')), 'waited for an untimed server with an unfamiliar label').toBe(false);
+    expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+  } finally { rmSync(f.home, { recursive: true, force: true }); }
+});
+
+test('a service label still waits for an installed calendar job', () => {
+  const label = 'com.golems.stream-watcher';
+  const f = fixture(label, '<key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer></dict>');
+  try {
+    writeFileSync(join(f.home, 'busy'), '1');
+    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), label], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
       stdout: 'pipe', stderr: 'pipe',
     });
-    const calls = readFileSync(join(f.home, 'calls'), 'utf8');
-    expect(readFileSync(join(f.home, 'waits'), 'utf8')).toBe('sleep 1\n'.repeat(Math.min(busy, 120)));
-    if (busy > 120) {
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(readFileSync(join(f.home, 'waits'), 'utf8')).toBe('sleep 1\n');
+  } finally { rmSync(f.home, { recursive: true, force: true }); }
+});
+
+for (const existing of [true, false]) {
+  test(`failed install reports that an unloaded job stays unloaded (existing plist: ${existing})`, () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.home, 'state'), '0');
+      if (!existing) rmSync(f.plist);
+      const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), 'com.golems.stream-watcher'], {
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0', FAIL_NEW: '1' },
+      });
       expect(r.exitCode).toBe(1);
-      expect(r.stderr.toString().split('\n').filter(line => line.startsWith('ERROR:')))
-        .toEqual([expect.stringContaining(`ERROR: ${timed} still running after 120 seconds, leaving it loaded. Retained ${f.plist}.candidate and ${f.plist}.prev.`)]);
-      expect(calls).not.toMatch(/bootout|bootstrap/);
-      expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
-      expect(readFileSync(join(f.home, 'state'), 'utf8')).toBe('loaded');
-    } else {
-      expect(r.exitCode, r.stderr.toString()).toBe(0);
-      expect(calls).toContain('bootstrap-new');
-      const output = r.stdout.toString();
-      for (const field of ['label = ' + timed, 'state = not running',
-        'last exit code = 7', 'program = /fixture/job with spaces']) expect(output).toContain(field);
-      expect(output + r.stderr.toString()).not.toMatch(/hidden|environment =|pid =/);
-    }
+      expect(readFileSync(join(f.home, 'state'), 'utf8').trim()).toBe('0');
+      expect(readFileSync(join(f.home, 'calls'), 'utf8')).not.toContain('bootstrap-old');
+      if (existing) expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
+      else expect(existsSync(f.plist)).toBe(false);
+      expect(r.stderr.toString(), 'missing unloaded outcome').toContain('com.golems.stream-watcher was not loaded and stays unloaded');
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
   });
 }
 

@@ -24,8 +24,8 @@ describe("github client", () => {
     test("returns only directories carrying a top-level SKILL.md", async () => {
       global.fetch = mock(async () =>
         treeResponse([
-          { path: "cmux-agents", type: "tree" },
-          { path: "cmux-agents/SKILL.md", type: "blob" },
+          { path: "catch-up", type: "tree" },
+          { path: "catch-up/SKILL.md", type: "blob" },
           { path: "pr-loop", type: "tree" },
           { path: "pr-loop/SKILL.md", type: "blob" },
           { path: "pr-loop/scripts", type: "tree" },
@@ -34,13 +34,13 @@ describe("github client", () => {
           { path: "pr-loop-workspace", type: "tree" },
           { path: "pr-loop-workspace/notes.md", type: "blob" },
           // a nested SKILL.md must not register its parent chain
-          { path: "cmux-agents/sub/SKILL.md", type: "blob" },
+          { path: "catch-up/sub/SKILL.md", type: "blob" },
           { path: "README.md", type: "blob" },
         ]),
       ) as typeof fetch;
 
       const skills = await listSkills();
-      expect(skills).toEqual(["cmux-agents", "pr-loop"]);
+      expect(skills).toEqual(["catch-up", "pr-loop"]);
     });
 
     test("excludes dot- and underscore-prefixed directories", async () => {
@@ -50,13 +50,13 @@ describe("github client", () => {
           { path: "_archive/SKILL.md", type: "blob" },
           { path: ".hidden", type: "tree" },
           { path: ".hidden/SKILL.md", type: "blob" },
-          { path: "cmux", type: "tree" },
-          { path: "cmux/SKILL.md", type: "blob" },
+          { path: "cyber", type: "tree" },
+          { path: "cyber/SKILL.md", type: "blob" },
         ]),
       ) as typeof fetch;
 
       const skills = await listSkills();
-      expect(skills).toEqual(["cmux"]);
+      expect(skills).toEqual(["cyber"]);
     });
 
     test("throws on non-200 response", async () => {
@@ -69,7 +69,7 @@ describe("github client", () => {
 
     test("throws rather than report a truncated skill set", async () => {
       global.fetch = mock(async () =>
-        treeResponse([{ path: "cmux/SKILL.md", type: "blob" }], true),
+        treeResponse([{ path: "cyber/SKILL.md", type: "blob" }], true),
       ) as typeof fetch;
 
       await expect(listSkills()).rejects.toThrow("truncated");
@@ -93,20 +93,20 @@ describe("github client", () => {
     test("returns flat list of files for a skill", async () => {
       global.fetch = mock(async (url: string | URL | Request) => {
         const u = typeof url === "string" ? url : url.toString();
-        if (u.includes("golem-powers/cmux") && !u.includes("scripts")) {
+        if (u.includes("golem-powers/cyber") && !u.includes("scripts")) {
           return new Response(
             JSON.stringify([
               {
                 name: "SKILL.md",
                 type: "file",
-                path: "skills/golem-powers/cmux/SKILL.md",
+                path: "skills/golem-powers/cyber/SKILL.md",
                 download_url: "https://raw.githubusercontent.com/.../SKILL.md",
               },
               {
                 name: "scripts",
                 type: "dir",
-                path: "skills/golem-powers/cmux/scripts",
-                url: "https://api.github.com/repos/EtanHey/golems/contents/skills/golem-powers/cmux/scripts",
+                path: "skills/golem-powers/cyber/scripts",
+                url: "https://api.github.com/repos/EtanHey/golems/contents/skills/golem-powers/cyber/scripts",
               },
             ]),
             { status: 200 },
@@ -118,7 +118,7 @@ describe("github client", () => {
               {
                 name: "run.sh",
                 type: "file",
-                path: "skills/golem-powers/cmux/scripts/run.sh",
+                path: "skills/golem-powers/cyber/scripts/run.sh",
                 download_url: "https://raw.githubusercontent.com/.../run.sh",
               },
             ]),
@@ -128,7 +128,7 @@ describe("github client", () => {
         return new Response("[]", { status: 200 });
       }) as typeof fetch;
 
-      const files = await getSkillFiles("cmux");
+      const files = await getSkillFiles("cyber");
       expect(files.map((f) => f.name)).toContain("SKILL.md");
       expect(files.map((f) => f.name)).toContain("run.sh");
     });

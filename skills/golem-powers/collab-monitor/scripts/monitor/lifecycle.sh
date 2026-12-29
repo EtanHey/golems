@@ -86,11 +86,7 @@ start_monitor() {
   # Disable Bash job control so the background child is not already a group
   # leader (setsid would fail with EPERM). This start script exits afterward.
   set +m
-  # Preserve the explicit exception when the detached run checks its owner.
   set -- "$listen_name" "$@"
-  if [[ "$LEGACY_CMUX" == 1 ]]; then
-    set -- --legacy-cmux "$@"
-  fi
   nohup perl -MPOSIX=setsid -e 'setsid() >= 0 or die $!; exec @ARGV or die $!' env MONITOR_STATE_DIR="$STATE_ROOT" POLL_SECONDS="$POLL_SECONDS" COLLAB_MONITOR_MANAGED=1 COLLAB_MONITOR_INCLUDE_SELF="$INCLUDE_SELF" COLLAB_MONITOR_ALIASES="$ALIASES" /bin/bash "$SCRIPT_PATH" run --instance "$instance_token" --owner-pid "$OWNER_PID" "$@" >> "$log_file" 2>&1 < /dev/null &
   child_pid=$!
   ACTIVE_START_CHILD_PID="$child_pid"
@@ -143,7 +139,6 @@ follow_monitor() {
 
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
-      --legacy-cmux) LEGACY_CMUX=1; shift ;;
       --owner-pid)
         [[ "$#" -ge 2 ]] || die 'missing --owner-pid value'
         set_owner_pid "$2"

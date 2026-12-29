@@ -53,7 +53,6 @@
 |---------|------|---------------|
 | repoGolem launchers | `$ORCHESTRATOR_REPO/repoGolem/registry.json` | Launcher flags per repo |
 | Agent standards | `$ORCHESTRATOR_REPO/standards/agents.md` | Model routing rules |
-| cmux-agents skill | `~/.claude/skills/cmux-agents` | Codex adapter patterns |
 | Collab templates | `$ORCHESTRATOR_REPO/collab/TEMPLATE.md` | Codex worker dispatch patterns |
 
 ### Key Codex Subsystems to Watch
@@ -62,7 +61,7 @@
 - **Approval modes** -- `--approval-mode full-auto`, `--quiet`, sandbox permissions
 - **Agent mode** -- background execution, file system access, tool availability
 - **Rate limits** -- OpenAI usage quotas per tier (hit limit Mar 30, resets 6:01 AM)
-- **CLI flags** -- new flags affect repoGolem launchers and cmux-agents adapters
+- **CLI flags** -- new flags affect repoGolem launchers
 - **Output format** -- `--output-format text` for audits, JSON for parsing
 
 ## Cursor CLI
@@ -80,7 +79,6 @@
 |---------|------|---------------|
 | repoGolem launchers | `$ORCHESTRATOR_REPO/repoGolem/registry.json` | Cursor launcher flags |
 | Agent standards | `$ORCHESTRATOR_REPO/standards/agents.md` | Cursor routing (audits, research) |
-| cmux-agents skill | `~/.claude/skills/cmux-agents` | Cursor adapter patterns |
 | Audit scripts | `$ORCHESTRATOR_REPO/scripts/audit-runner.sh` | Cursor audit automation |
 
 ### Key Cursor Subsystems to Watch

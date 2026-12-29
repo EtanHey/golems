@@ -3,10 +3,7 @@
 ## When to Use
 After processing a video and compiling findings, hand them off for fixes. Routing: see `/agent-routing` § Routing rules (SSOT).
 
-**Default seat is T3.** A QA worker in a T3 thread needs no cmux pane and no lead thread id.
-Use the T3 section below. The cmux section applies only to terminal (cmux) seats.
-
-## T3 seats (default)
+## Who does what
 
 ### QA worker (the agent that processed the video)
 
@@ -16,7 +13,7 @@ Use the T3 section below. The cmux section applies only to terminal (cmux) seats
    (`cat >>`, append-only) with the absolute path to `qa-findings.md` and the finding count.
 3. **End your task.** Your completion notification is what wakes the lead, and that turn
    dispatches the fixes. Do not wait for the implementer, and do not dispatch it yourself.
-4. **`t3_thread_send` only to a thread id your brief gave you.** Never ask for a cmux pane,
+4. **`t3_thread_send` only to a thread id your brief gave you.** Never ask for a terminal,
    never invent or guess a thread id. With no collab and no thread id, the findings path in
    your final message is the handoff.
 
@@ -31,7 +28,7 @@ Use the T3 section below. The cmux section applies only to terminal (cmux) seats
 
 ## Handoff Prompt Template
 
-Use this as the implementer's brief (T3 `delegate_task` prompt, or the cmux message below):
+Use this as the implementer's brief (`delegate_task` prompt):
 
 ```
 [AGENT], read [/absolute/path/to/qa-findings.md] — it has [N] findings from video QA round [N].
@@ -78,31 +75,8 @@ If a bug has appeared in multiple rounds, add root-cause context to the prompt:
 | Seat | Agent | Send via | Notes |
 |------|-------|----------|-------|
 | T3 lead | Codex / Claude / other provider | `delegate_task` per `/agent-routing` | Default. Brief names the findings doc by absolute path; the child's completion wakes the lead |
-| T3 worker | Its own lead | Collab done line (if the brief names a collab), then end the task | `t3_thread_send` only to a thread id the brief gave; never ask for a cmux pane |
+| T3 worker | Its own lead | Collab done line (if the brief names a collab), then end the task | `t3_thread_send` only to a thread id the brief gave; never guess one |
 | Any | Claude subagent | `Agent` tool with full prompt | Include findings doc content inline |
-| Terminal (cmux) | Codex (cmux) | `mcp__cmuxlayer__send_to` with `agent_id` | Include full context — Codex has fresh context each prompt |
-| Terminal (cmux) | Claude worker (cmux) | `mcp__cmuxlayer__send_to` with `agent_id` | Can reference shared files since same filesystem |
-
-## Terminal (cmux) seats only
-
-Use this section only when you run in a cmux terminal pane and the implementer is a managed
-cmux agent. A T3 thread never uses it.
-
-Send the template via `mcp__cmuxlayer__send_to` using the implementing agent's durable
-`agent_id`, then wait on the managed agent instead of polling its surface:
-
-```
-mcp__cmuxlayer__wait_for({
-  agent_id: "golemsCodex-25e9760f",
-  target_state: "done",
-  timeout_ms: 1800000
-})
-```
-
-For multi-minute work, require a report file with a final DONE marker. If the
-registry and report disagree, inspect the agent with
-`mcp__cmuxlayer__list_agents({agent_ids: [agent_id], detail: "full"})`; use a
-raw screen read only to adjudicate parser ambiguity. Then follow § When the implementer finishes.
 
 ## Two Types of Handoff
 
@@ -112,8 +86,7 @@ raw screen read only to adjudicate parser ambiguity. Then follow § When the imp
 - Ends with "Run tests. Do NOT commit."
 
 **Research handoff** (to orchestrator — different workspace):
-- Goes to orcClaude or a research agent in a different workspace (T3: through the lead or the
-  collab; terminal seats: a different cmux surface)
+- Goes to orcClaude or a research agent in a different workspace, through the lead or the collab
 - When the QA process reveals a tooling gap (e.g., "we can't detect clicks")
 - Frame as research questions, not fix instructions
 - Example: "Research how to capture macOS click events with timestamps for QA pipeline correlation"

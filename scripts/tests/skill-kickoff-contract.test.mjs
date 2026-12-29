@@ -88,14 +88,6 @@ test("cross-skill negatives: each skill rejects a sibling's ordinary phrase", ()
   expect(negatives("agent-routing").some((q) => q.includes("merge"))).toBe(true);
 });
 
-test("kickoff-prompt checklist names the three Skill invocations", () => {
-  const text = read(skill("cmux-agents", "workflows/prompt-audit.md"));
-  expect(text).toContain("Lead kickoff (any harness)");
-  for (const s of ["`/large-plan`", "`/agent-routing`", "`/pr-loop`"]) {
-    expect(text.split("Lead kickoff (any harness)")[1].split("\n")[0]).toContain(s);
-  }
-});
-
 // PR15 (orc 2026-10-19): live headless Claude sessions loaded agent-routing and
 // pr-loop on 1/4 ordinary dispatch+PR phrases (large-plan 2/5 positives); every miss opened with a Bash
 // git/gh orientation call. Descriptions name that competing first action.

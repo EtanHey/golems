@@ -42,7 +42,7 @@ function loadCorpus() {
   return { docs, evals };
 }
 
-test("thread-group evals cover active workers, ungrouping, and local evidence", () => {
+test("thread-group evals cover open workers, ungrouping, and local evidence", () => {
   const { docs, evals } = loadCorpus();
   const localGrouping = /other Mac.+gate passes only an exact entry.+cannot read that Mac's threads.+any other group stays refused/i;
   const groups = flat(section(docs["agent-routing/references/t3-native.md"], "### Thread groups"));
@@ -51,7 +51,7 @@ test("thread-group evals cover active workers, ungrouping, and local evidence", 
     .map(c => [c.id, c]));
   for (const [id, expectation] of [
     [118, localGrouping],
-    [119, /lead stays ungrouped.+no top-level worker/i],
+    [119, /group the lead first.+queued worker in the same group.+any state/i],
     [120, /running top-level worker.+BrainLayer group.+repo it works on, not its lead's.+owner-created lead stays ungrouped.+VoiceLayer group/i],
     [121, /delegate child stays ungrouped/i],
     [122, /ungroup.+lead.+same turn.+last worker settles/i],
@@ -250,7 +250,6 @@ for (const [check, label, mutate] of MUTANTS) {
 const PROOF_COPIES = [
   "CONTRIBUTING.md",
   "skills/golem-powers/large-plan/SKILL.md",
-  "skills/golem-powers/cmux-agents/workflows/prompt-audit.md",
   "skills/golem-powers/skill-creator/agents/skill-creator.md",
 ];
 const MERGE_REF = "skills/golem-powers/pr-loop/references/merge-and-verification.md";

@@ -54,12 +54,6 @@
         "run",
         "packages/shared/src/email/mcp-server.ts"
       ]
-    },
-    "cmux": {
-      "command": "node",
-      "args": [
-        "<coordination-root>/tools/cmux-mcp/dist/index.js"
-      ]
     }
   }
 }

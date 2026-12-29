@@ -8,7 +8,7 @@ After the last code/config-producing phase of a /large-plan, BEFORE the producin
 
 ## Hard rules
 
-1. **Different agent invocation.** The evaluator MUST be a fresh evaluator: a `delegate_task` child with `role: "review"` in T3; `Agent(...)` on a Claude terminal seat; a fresh CLI pane otherwise — not the producing agent reflecting on its own output. For `Agent(...)`, use `subagent_type=evaluator` (or a fresh `skillCreatorClaude` / `claude-code-guide` / `coderabbit` agent if no evaluator exists).
+1. **Different agent invocation.** The evaluator MUST be a fresh evaluator: a `delegate_task` child with `role: "review"` in T3; `Agent(...)` on a Claude terminal seat; a fresh CLI process otherwise — not the producing agent reflecting on its own output. For `Agent(...)`, use `subagent_type=evaluator` (or a fresh `skillCreatorClaude` / `claude-code-guide` / `coderabbit` agent if no evaluator exists).
 2. **Verbatim pass criteria.** Copy every "Pass criterion" string from the goal into the evaluator prompt. No paraphrasing.
 3. **Live citations.** The evaluator MUST `Read()` each file:line the producing agent cited and confirm the cited content exists. Per /never-fabricate.
 4. **Score gate.** Evaluator MUST emit a numeric score (0–10) and a verdict in `{SHIP, ITERATE, BLOCK, REJECT}`. SHIP requires ≥8/10 and verified evidence for every mandatory pass criterion; an UNVERIFIED or merely attributed receipt cannot satisfy one. Otherwise emit ITERATE or BLOCK with the missing check, regardless of the average.
@@ -85,4 +85,4 @@ See `skills/golem-powers/skill-creator/references/scoring-rubric.md` (4 weighted
 
 ## Universal fallback (no Agent tool)
 
-On Codex or any supported non-Claude-Code platform without `Agent(...)`, spawn a fresh evaluator with the same prompt template. In a T3 thread (default) that is a new `delegate_task` child (`role: "review"`); on a terminal seat, a fresh CLI agent in an adjacent pane (cmux split, `codex --full-auto`, etc.). The hard rule is "different process, fresh context". A different terminal pane in the same shell session counts; the same conversation continuing does not.
+On Codex or any supported non-Claude-Code platform without `Agent(...)`, spawn a fresh evaluator with the same prompt template. In a T3 thread (default) that is a new `delegate_task` child (`role: "review"`); on a terminal seat, a fresh CLI agent (`codex --full-auto`, etc.). The hard rule is "different process, fresh context": the same conversation continuing does not.

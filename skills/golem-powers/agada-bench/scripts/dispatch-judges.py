@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare agada-bench judge spawn briefs and a cmux dispatch checklist."""
+"""Prepare agada-bench judge spawn briefs and a dispatch checklist."""
 import argparse
 import json
 import re
@@ -155,7 +155,7 @@ def main():
     plan_lines = [
         "#!/usr/bin/env bash",
         "set -euo pipefail",
-        "# Operator checklist: spawn panes via cmux MCP/new_split, then send:",
+        "# Operator checklist: one T3 child per judge (delegate_task), with this text:",
     ]
     for judge, judge_name, brief_path, _out, launcher, _timeout in written:
         plan_lines.extend(
@@ -167,13 +167,13 @@ def main():
     if not args.dry_run:
         plan_path.write_text("\n".join(plan_lines) + "\n")
 
-    print("dispatch-judges.py: prepared; launched=0 (operator must spawn panes)")
+    print("dispatch-judges.py: prepared; launched=0 (operator must start the judges)")
     for judge, judge_name, brief_path, output_path, launcher, timeout in written:
         print(f"- {judge_name} brief written: {brief_path}")
         print(f"  launcher: {launcher}; timeout_min={timeout}; output={output_path}")
     for judge, output_path, existing in skipped:
         print(f"- {judge}Judge skipped by --resume: {existing} rows in {output_path}")
-    print(f"spawn the panes via cmux MCP using the brief paths above.")
+    print("start one T3 child per judge (delegate_task) with the brief paths above.")
     print(
         f"validate each {out_dir}/<judge>.jsonl against all {corpus_rows} unique corpus pairs; "
         "row coverage alone does not prove judge completion or input provenance."
