@@ -202,7 +202,7 @@ The orc seat's context-full mechanism is a full-day WEAVE (`/weave`) that seeds 
 **S1. MCP TOOLS ONLY** *(from R2)*
 Use the T3 MCP tools for worker lifecycle; Bash fallbacks are exceptions, not the default. Evidence (paraphrased): "use your MCP tools". Which tool does what: `/agent-routing` [t3-native](../agent-routing/references/t3-native.md).
 **S2. FOLLOW UP ON THE WORKER'S OWN THREAD** *(from R3)*
-`t3_thread_send` takes a thread id only: the `childThreadId` from the dispatch, or the `remoteChild.threadId` for a child on the other Mac. Never a `taskId`, a remembered position or a title.
+`t3_thread_send` and `t3_thread_read` take a thread id: the `childThreadId` from the dispatch. For a child on the other Mac that field is null: pass `remoteChild.threadId` together with its `environmentId`. Never a `taskId`, a remembered position or a title.
 **S3. COMPLETION-FIRST MONITORING** *(replaces R4, R7)*
 A child's completion notification is the wait. Event-driven waits beat client-side polling loops.
 **S3.1. SLEEP IS NEVER WAITING** *(P9 friction-sprint, 2026-05-17)*
@@ -367,7 +367,7 @@ When orc receives a user message containing an objective fact (dates, PR numbers
 
 ### Agent appears frozen
 ```
-task_status({taskId}), then t3_thread_read({threadId: childThreadId})
+task_status({taskId}), then t3_thread_read on its thread (the ids: S2)
   -> If state says working and output still changes -> WAIT
   -> Token count / output unchanged, missing agent, or registry error -> UNKNOWN
     -> Confirm authoritative run state and exclusive task ownership, and confirm the old worker is stopped or settled before starting its replacement.
