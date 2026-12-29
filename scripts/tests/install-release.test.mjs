@@ -560,6 +560,10 @@ function pinHistory(pending) {
     execFileSync('tar', ['-xzf', item.tarball, '-C', target], { env: { HOME: dir, PATH: minimal } });
   }
   symlinkSync(`releases/${initial[0].version}`, join(prefix, 'current'));
+  // Only a matching receipt proves that the first release is fully installed.
+  const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
+  writeFileSync(join(prefix, 'release.json'), JSON.stringify({ version: initial[0].version, tarball_sha256: digest(initial[0].tarball),
+    manifest_sha256: digest(join(releases, initial[0].version, 'MANIFEST.json')) }));
   writeFileSync(history, initial.map(item => item.version + '\n').join(''));
   if (pending) writeFileSync(plan, initial.map((item, i) => `${i < 3 ? 'keep' : 'prune'}\t${item.version}\n`).join(''));
   mkdirSync(dirname(pin));
