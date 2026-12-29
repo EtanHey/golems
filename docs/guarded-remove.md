@@ -1402,7 +1402,10 @@ are not evaluated.
    `osascript`, an error, an unreadable answer) refuses; an explicit "no app registered" passes.
 4. **`no_process`, nothing running from inside.** The kernel's executable path for every
    process (`libproc`: `proc_listallpids`, `proc_pidpath`) is compared with the target,
-   directly and resolved; any process whose executable is inside the bundle refuses. A process
+   directly and resolved. An executable inside the bundle or a command line naming the
+   folder counts as running. A calling system shell started with command text does not count.
+   If `ps` cannot print the folder name back exactly, removal is refused.
+   End the program or restart the computer and preview again. A process
    that exits mid-listing is skipped; any other unreadable process refuses. The `lsof` busy
    check below runs as for every kind.
 5. **`rollback_store`, inside a rollback store.** The target must sit inside a folder on
@@ -1435,6 +1438,10 @@ refusals below still apply.
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
+- For released clones, store work copies, unreleased bundles, moved-aside apps and old kegs,
+  a command line naming the folder counts as running. A calling system shell started with
+  command text does not count. End the program or restart the computer and preview again.
+  Removal is also refused if `ps` cannot print the folder name back exactly.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
   [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
   [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):
@@ -1688,7 +1695,7 @@ needed for `app-bundle-with-release`, `release-asset-copy` and the release rule 
 needs macOS (`codesign` and `libproc`). It looks at the names of extended attributes, not at what they hold.
 `unreleased-bundle` needs macOS (`osascript` and `libproc`); elsewhere its `not_installed` and `no_process` checks cannot be evaluated and the entry is
 refused. A process started from a symlink inside the bundle that points outside it runs the
-outside executable and is not counted; the identity check reads the build's own stamps and
+outside executable. It counts if its command line still names the bundle. The identity check reads the build's own stamps and
 cannot prove a bundle's files were not edited after the build. The path-file and package-file exceptions read
 file contents at preview and again in apply's checks; the removal itself compares the tree by
 inode, size and mtime, so a rewrite that keeps the size and restores the mtime in between is not

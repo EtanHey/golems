@@ -76,6 +76,10 @@ class MovedAsideTests(unittest.TestCase):
         self.stub('lsof', 'exit 1')
         self.stub('gh', GH_STUB.replace('@DIR@', str(self.release_dir)))
         self.module = load_module()
+        self.ps = mock.MagicMock(pid=9001, returncode=0)
+        self.ps.__enter__.return_value = self.ps
+        self.module.Popen = mock.Mock(return_value=self.ps)
+        self.ps.communicate.return_value = (b'1 0 Tue Nov 14 22:13:20 2023 /sbin/launchd\n', None)
         self.homes = 0
         self.fixture()
 
@@ -392,6 +396,19 @@ class MovedAsideTests(unittest.TestCase):
                     breaks()
                     self.publish()
                     self.assert_refused(why, self.row(**({'release': RELEASE} if route == 'release' else {})))
+
+    def test_program_moved_aside(self):
+        clean = self.ps.communicate.return_value
+        busy = (f'77 1 Tue Nov 14 22:13:20 2023 python {self.app}/task marker-text\n'.encode(), None)
+        for mode in ('preview', 'apply'):
+            with self.subTest(mode=mode):
+                self.ps.communicate.side_effect = [busy] if mode == 'preview' else [clean, clean, busy]
+                options = {'processes': [(77, '/bin/python')]}
+                result = self.run_tool(self.row(), **options) if mode == 'preview' else self.apply(**options)
+                self.assertEqual(result.returncode, 1, result.text)
+                self.assertIn('process 77 names the target', result.text)
+                self.assertTrue(self.app.exists())
+                self.assertNotIn('marker-text', result.text + str(self.last_receipt()))
 
     def test_process_running_from_the_copy(self):
         running = ((1, '/sbin/launchd'), (77, str(self.app / 'Contents/MacOS/App')))

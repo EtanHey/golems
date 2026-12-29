@@ -45,16 +45,13 @@ class OldKegTests(unittest.TestCase):
             link.symlink_to(os.path.relpath(self.active, link.parent))
         self.row = dict(kind='old-keg', path=str(self.target), authority='fixture ruling', reason='old release')
         # Only the direct Popen call is fake. run() still executes the lsof fixture.
-        self.ps = mock.MagicMock(pid=9001, returncode=0)
-        self.ps.__enter__.return_value = self.ps
-        self.module.Popen = mock.Mock(return_value=self.ps)
         self.ps.communicate.return_value = (self.line('/sbin/init'), None)
         for link in (self.opt, self.linked):
             os.utime(link, (1700000000, 1700000000), follow_symlinks=False)
 
     def line(self, args, offset=10, pid=42):
         stamp = time.strftime('%a %b %e %H:%M:%S %Y', time.gmtime(1700000000 + offset))
-        return f'  {pid} {stamp} python {args} private-marker\n'.encode()
+        return f'  {pid} 1 {stamp} python {args} private-marker\n'.encode()
 
     def refused(self, reason, **changes):
         result = self.run_tool([{**self.row, **changes}])
@@ -256,7 +253,7 @@ class OldKegTests(unittest.TestCase):
         self.addCleanup(time.tzset)
         with mock.patch.dict(os.environ, TZ='Etc/GMT+11'):
             time.tzset()
-            [(pid, started, _)] = self.module.keg_processes()
+            [(pid, started, _)] = self.module.process_commands('old-keg', {})
         self.assertEqual(pid, child.pid)
         self.assertAlmostEqual(started, time.time(), delta=5)
 

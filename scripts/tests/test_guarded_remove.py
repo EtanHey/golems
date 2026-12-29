@@ -66,8 +66,12 @@ class GuardedRemoveTests(unittest.TestCase):
         scrubbed = mock.patch.dict(os.environ, self.child_env(stubs=False), clear=True)
         scrubbed.start()
         self.addCleanup(scrubbed.stop)
-        # A fake process list and fake /Applications: tests never read the real ones.
+        # Only tests that check how ps prints arguments opt into the real list.
         self.processes = [(1, '/sbin/launchd')]
+        self.ps = mock.MagicMock(pid=9001, returncode=0)
+        self.ps.__enter__.return_value = self.ps
+        self.module.Popen = mock.Mock(return_value=self.ps)
+        self.ps.communicate.return_value = (b'1 0 Tue Nov 14 22:13:20 2023 /sbin/launchd\n', None)
         self.system_apps = self.base / 'SystemApplications'
         self.system_apps.mkdir()
         for name, value in (('process_executables', lambda: list(self.processes)),
@@ -77,6 +81,10 @@ class GuardedRemoveTests(unittest.TestCase):
             self.addCleanup(patch.stop)
 
     # ------------------------------------------------------------ helpers
+    @staticmethod
+    def command_row(pid, parent, command):
+        return f'{pid} {parent} Tue Nov 14 22:13:20 2023 {command}\n'.encode()
+
     def stub(self, name, body):
         path = self.bin / name
         path.write_text('#!/bin/sh\n' + body + '\n')
@@ -2310,6 +2318,189 @@ class GuardedRemoveTests(unittest.TestCase):
         entry = self.store_copy()
         self.stub('lsof', 'if [ "$2" = "+D" ]; then echo unreadable >&2; fi; exit 1')
         self.assert_refused(entry, 'lsof error')
+
+    def check_program(self, entry, checks):
+        target = Path(entry['path'])
+        self.processes.append((81, '/bin/python'))
+        clean = self.command_row(81, 1, f'python {target}-2/task marker-text')
+        busy = self.command_row(81, 1, f'python {str(target).upper()}/task marker-text')
+        self.ps.communicate.return_value = (clean, None)
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout)
+        for mode in ('preview', 'apply'):
+            with self.subTest(mode=mode):
+                options = () if mode == 'preview' else ('--apply', '--preview', self.preview_id(preview))
+                earlier = 0 if mode == 'preview' else checks - 1
+                self.ps.communicate.side_effect = [(clean, None)] * earlier + [(busy, None)]
+                result = self.run_tool([entry], *options)
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('process 81 names the target', result.stdout + result.stderr)
+                self.assertTrue(target.exists())
+                self.assertNotIn('marker-text', result.stdout + result.stderr + preview.stdout + preview.stderr)
+                state = self.receipts_path().parent
+                self.assertNotIn('marker-text', self.receipts_path().read_text())
+                plans = list((state / 'previews').glob('*.json'))
+                self.assertTrue(plans)
+                for plan in plans:
+                    self.assertNotIn('marker-text', plan.read_text())
+        self.assertEqual(self.module.Popen.call_count, checks + 2)
+        self.assertEqual(self.ps.communicate.call_args.kwargs['timeout'], 15)
+
+    def test_program_store_copy(self):
+        self.check_program(self.store_copy(), 3)
+
+    def test_program_clone(self):
+        self.check_program(self.released_clone(), 2)
+
+    def test_program_bundle(self):
+        self.check_program(self.candidate_entry(self.candidate()), 2)
+
+    def test_program_real_child(self):
+        target = self.home / 'sample'
+        target.mkdir()
+        program = target / 'task.py'
+        program.write_text('import time\ntime.sleep(60)\n')
+        child = subprocess.Popen([sys.executable, str(program)], env=self.child_env(stubs=False))
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.processes.append((child.pid, sys.executable))
+
+        def only_child(argv, **options):
+            return subprocess.Popen(['/bin/ps', '-ww', *argv[-2:], '-p', str(child.pid)], **options)
+
+        self.module.Popen = only_child
+        with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} names the target'):
+            self.module.check_no_process(target)
+
+    def check_child_args(self, target, *args, refusal='process {pid} names the target'):
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *args],
+                              env=self.child_env(stubs=False)) as child:
+            try:
+                self.module.Popen = subprocess.Popen
+                with self.assertRaisesRegex(self.module.Refused, refusal.format(pid=child.pid)):
+                    self.module.check_no_process(target)
+            finally:
+                child.kill()
+
+    def test_program_accents(self):
+        target = self.home / 'café dir'
+        target.mkdir()
+        for spelling in ('NFC', 'NFD'):
+            with self.subTest(spelling=spelling):
+                self.check_child_args(target, unicodedata.normalize(spelling, str(target / 'task')))
+        self.module.Popen = mock.Mock(wraps=subprocess.Popen)
+        self.assert_program_clear(target)
+        self.assertEqual(self.module.Popen.call_args.args[0][0], self.ps_name(target))
+
+    @staticmethod
+    def ps_name(target):
+        return f"{target} {unicodedata.normalize('NFD', str(target))}"
+
+    def test_program_unprintable(self):
+        # Some systems print these names unchanged. A program that names one is never missed.
+        refusal = 'process {pid} names the target|cannot read process list'
+        for name in ('👨\u200d👩\u200d👧', 'zero\u200bwidth', 'a\tb'):
+            with self.subTest(name=name):
+                target = self.home / name
+                target.mkdir()
+                self.check_child_args(target, str(target / 'task'), refusal=refusal)
+
+    def test_program_missing_ps_row(self):
+        with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+            self.module.check_no_process(self.home / 'café')
+
+    def test_program_invalid_byte(self):
+        target = self.home / 'café'
+        self.check_child_args(target, b'bad\xff', str(target / 'task'))
+        self.module.Popen = mock.Mock(return_value=self.ps)
+        other = self.command_row(81, 1, 'other').replace(b'other', b'bad\xff')
+        other += self.command_row(self.ps.pid, 1, self.ps_name(target) + ' -axww -o fields')
+        self.ps.communicate.return_value = (other, None)
+        self.assert_program_clear(target)
+        self.ps.communicate.return_value = (other + self.command_row(82, 1, f'tool {target}'), None)
+        with self.assertRaisesRegex(self.module.Refused, 'process 82 names'):
+            self.module.check_no_process(target)
+
+    def test_program_missing_locale(self):
+        def missing(argv, **options):
+            options['env']['LC_CTYPE'] = 'xx_XX.UTF-8'
+            return subprocess.Popen(argv, **options)
+
+        self.module.Popen = missing
+        self.assert_program_clear(self.home / 'plain')
+        with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+            self.module.check_no_process(self.home / 'café')
+
+    def test_program_ambiguous(self):
+        target = self.home / 'café'
+        other = self.command_row(81, 1, 'other').replace(b'other', b'bad\xff cafe\xccM^A')
+        self.ps.communicate.return_value = (other, None)
+        self.assert_program_clear(self.home / 'plain')
+        own = self.command_row(self.ps.pid, 1, self.ps_name(target) + ' -axww -o fields')
+        self.ps.communicate.return_value = (other + own, None)
+        with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+            self.module.check_no_process(target)
+
+    def assert_program_clear(self, target):
+        try:
+            self.module.check_no_process(target)
+        except self.module.Refused as error:
+            self.fail(str(error))
+
+    def test_program_boundaries(self):
+        target = self.home / 'Clone.1'
+        for tail in ('', '/file', ' arg', "'", '"'):
+            with self.subTest(tail=tail), self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'python {target}{tail}'), None)
+                self.module.check_no_process(target)
+        for other in (f'{target}-2', f'{target}.old', self.home / 'CloneX1'):
+            self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}'), None)
+            self.assert_program_clear(target)
+
+    def test_program_separators(self):
+        target = self.home / 'clone'
+        for end in ':,;)=':
+            with self.subTest(end=end), self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'tool --paths={target}{end}other'), None)
+                self.module.check_no_process(target)
+
+    def test_program_script_parent(self):
+        target = self.home / 'clone'
+        self.processes = [(81, '/bin/zsh')]
+        with mock.patch.object(os, 'getppid', return_value=81):
+            for options in ('-c', '-lc', '-l -c'):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'zsh {options} echo {target}'), None)
+                self.assert_program_clear(target)
+            self.processes = [(81, '/bin/bash')]
+            for options in ('', '-l ', '-- ', '--norc '):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'bash {options}{target}/script -c'), None)
+                with self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+                    self.module.check_no_process(target)
+
+    def test_program_ancestors(self):
+        target = self.home / 'clone'
+        self.processes = [(81, '/bin/sh'), (82, '/bin/zsh'), (83, '/bin/bash'), (84, '/bin/sh'),
+                          (90, str(target / 'remover'))]
+        rows = b''.join(self.command_row(pid, parent, f'sh -c echo {target}')
+                        for pid, parent in ((83, 1), (81, 82), (82, 83), (90, 81)))
+        with mock.patch.object(os, 'getpid', return_value=90), mock.patch.object(os, 'getppid', return_value=81):
+            self.ps.communicate.return_value = (rows, None)
+            with self.assertRaisesRegex(self.module.Refused, 'process 90 runs'):
+                self.module.check_no_process(target)
+            self.processes.pop()
+            self.assert_program_clear(target)
+            self.ps.communicate.return_value = (rows + self.command_row(84, 1, f'sh {target}'), None)
+            with self.assertRaisesRegex(self.module.Refused, 'process 84 names'):
+                self.module.check_no_process(target)
+            self.processes[1] = (82, '/other/zsh')
+            with self.assertRaisesRegex(self.module.Refused, 'process 82 names'):
+                self.module.check_no_process(target)
+
+    def test_program_unreadable(self):
+        for data in (b'', b'81 marker-text', self.command_row(81, 'bad', 'marker-text')):
+            self.ps.communicate.return_value = (data, None)
+            with self.assertRaisesRegex(self.module.Refused, '^clone: cannot read process list$'):
+                self.module.check_no_process(self.home / 'clone', 'clone')
 
     def test_store_copy_running_process(self):
         entry = self.store_copy()
