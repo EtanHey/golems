@@ -1501,6 +1501,7 @@ class Bound:
         self.parent_fd, self.root_fd, self.info = parent_fd, root_fd, info
         self.removed_any = False
         self.removed_bytes = None  # hub-model opts into counting allocated blocks as names go
+        self.last_check = None  # source-copy opts into a check of (name, fd, info) right before each name goes
 
     def root_id(self):
         return [self.info.st_dev, self.info.st_ino]
@@ -1509,6 +1510,8 @@ class Bound:
         after = self.removed_bytes
         if after is not None and (stat.S_ISDIR(info.st_mode) or info.st_nlink == 1):
             after += info.st_blocks * 512
+        if self.last_check:
+            self.last_check(name, fd, info)
         try:
             operation(name, dir_fd=fd)
             self.removed_any, self.removed_bytes = True, after
@@ -6429,23 +6432,40 @@ def bytecode_source(rel):
     return match and f'{match[1]}{match[2]}.py'
 
 
+def saved_identity(path, oid):
+    """The identity of the regular file at path when it holds exactly the blob oid, else None."""
+    try:
+        fd = open_parent(path)
+        try:
+            info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            return file_identity(info) if stat.S_ISREG(info.st_mode) and blob_id(fd, path.name, info) == oid else None
+        finally:
+            os.close(fd)
+    except (OSError, Refused):
+        return None
+
+
 def source_saved_files(entry, entries, loose):
     """The (saved_to identity, {path: (file identity, blob id)}) of the loose files with an identical copy there."""
     folder, root = saved_folder(entry['saved_to'], entries)
-    proofs = {}
-    for rel, oid in loose.items():
-        path = folder / rel
-        try:
-            fd = open_parent(path)
-        except Refused:
-            continue  # no copy there: the caller names the file
-        try:
-            info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
-            if stat.S_ISREG(info.st_mode) and blob_id(fd, path.name, info) == oid:
-                proofs[rel] = file_identity(info), oid
-        finally:
-            os.close(fd)
-    return (root.st_dev, root.st_ino), proofs
+    proofs = {rel: (saved_identity(folder / rel, oid), oid) for rel, oid in loose.items()}
+    return (root.st_dev, root.st_ino), {rel: proof for rel, proof in proofs.items() if proof[0]}
+
+
+def saved_copy_check(folder, saved, keys):
+    """A check for Bound.last_check: the removal can take long, so each saved copy is read again as its original goes."""
+    originals = {keys[rel][:2]: (rel, oid) for rel, (_, oid) in saved.items()}
+
+    def check(name, fd, info):
+        rel, oid = originals.get((info.st_dev, info.st_ino), (None, None))
+        if rel is None:
+            return
+        if saved_identity(folder / rel, oid) is None:
+            raise Refused(f'source-copy: the saved copy of {rel} is gone or changed. Save the file again, then '
+                          'preview again.')
+        if unlink_key(os.stat(name, dir_fd=fd, follow_symlinks=False)) != unlink_key(info):
+            raise drift(rel)
+    return check
 
 
 def source_copy_proof(bound, home, entry, entries, tracked):
@@ -6522,6 +6542,7 @@ def proven_source_copy(entry, home, entries, *, plan=None, idents=None, index=No
             raise Refused('source-copy: changed since the preview. Preview again when nothing writes to it.')
         if saved is not None:
             recheck_clone_copies(Path(entry['saved_to']), saved)
+            bound.last_check = saved_copy_check(Path(entry['saved_to']), saved[1], keys)
         if entry_keys(bound) != keys:
             raise Refused('source-copy: changed during the checks. Preview again when nothing writes to it.')
         confirm_root(bound)
