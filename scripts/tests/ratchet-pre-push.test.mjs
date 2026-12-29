@@ -55,7 +55,9 @@ if(name==='bun') process.exit(Number(e.SUITE_FAIL||0));
 if(name==='scutil') { console.log(e.HOST_NAME||'Locals-MacBook-Pro'); process.exit(0); }
 if(name==='gh') {
   if(e.NO_PR) process.exit(1);
-  console.log(JSON.stringify({number:42,headRefName:'fixture',headRefOid:'${old}',state:'OPEN',body:''})); process.exit(0);
+  const pr={number:42,headRefName:'fixture',headRefOid:'${old}',state:'OPEN',isCrossRepository:false,body:''};
+  const others=[{...pr,isCrossRepository:true},{...pr,state:'CLOSED'},{...pr,headRefName:'other'}];
+  console.log(JSON.stringify(a[1]==='list' ? (e.OTHERS ? others : [pr]) : pr)); process.exit(0);
 }
 if(name==='git') {
   if(a[0]==='-C') a.splice(0,2);
@@ -68,6 +70,7 @@ if(name==='git') {
   else if(a[0]==='ls-tree') {} // no hook manifest in the fixture: static guarded set
   else if(a[0]==='show') console.log(fs.readFileSync(e.ROWS_FILE,'utf8'));
   else if(a[0]==='rev-parse' && a.includes('--local-env-vars')) {}
+  else if(a[0]==='rev-parse' && e.RENAMED && a.includes('refs/heads/fixture')) process.exit(1);
   else if(a[0]==='rev-parse') console.log(a.some(x=>x.includes('origin/master'))?'${base}':'${head}');
   else if(a[0]==='merge-base') console.log('${base}');
   else if(a[0]==='check-ignore') {} // the fixture ignores docs.local, as the repository does
@@ -101,6 +104,18 @@ test('guarded CI failure blocks with row and command; freshness alone is informa
   expect(r.output).toContain('test "$ROW_FAIL" != 1'); expect(r.calls).not.toContain('mac --pr');
   const info = run(); expect(info.status).toBe(0); expect(info.output).toContain('live-tier-freshness');
   expect(info.output).toContain('informational'); expect(info.output).toContain('Mac rows not run here');
+}));
+test('renamed push finds the remote PR without a matching local branch', () => fixture(run => {
+  const r = run({ HOST_NAME: 'MacBook-Pro', RENAMED: '1' }, `refs/heads/local ${head} refs/heads/fixture ${old}\n`);
+  expect(r.status).toBe(0);
+  expect(r.calls).toContain('gh pr list --head fixture --state open');
+  expect(r.calls).toContain(`mac --pr 42 --head ${head}`);
+}));
+test('remote PR lookup excludes forks, closed PRs and other branches', () => fixture(run => {
+  const r = run({ HOST_NAME: 'MacBook-Pro', OTHERS: '1' });
+  expect(r.status).toBe(0);
+  expect(r.output).toContain('no open PR');
+  expect(r.calls).not.toContain('mac --pr');
 }));
 test('M4 open PR gets exact pending SHA; Mac failure blocks; no PR continues', () => fixture(run => {
   const r = run({ HOST_NAME: 'MacBook-Pro' });

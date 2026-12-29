@@ -125,12 +125,11 @@ try {
     if (guarded.status !== 0) throw new Error(guarded.stderr || 'cannot determine guarded paths');
     const branch = remoteRef.startsWith('refs/heads/') ? remoteRef.slice(11) : null;
     let pr = null;
-    const localTip = branch ? run('git', ['rev-parse', '--verify', remoteRef]) : null;
-    if (localTip?.status === 0 && localTip.stdout.trim() === head) {
-      const r = run('gh', ['pr', 'view', branch, '--json', 'number,headRefName,state,body']);
+    if (branch) {
+      const r = run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,headRefName,state,isCrossRepository,body']);
       if (r.status === 0) {
-        const found = JSON.parse(r.stdout);
-        if (found.state === 'OPEN' && found.headRefName === branch) pr = found;
+        pr = JSON.parse(r.stdout).find(found => found.state === 'OPEN' &&
+          found.headRefName === branch && found.isCrossRepository === false) ?? null;
       }
     }
     let scratch = null, added = false, cwd = root;
