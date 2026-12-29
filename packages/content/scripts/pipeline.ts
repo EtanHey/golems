@@ -84,6 +84,11 @@ async function main() {
 
         if (execResult.success) {
           for (const output of execResult.outputs) {
+            if (output.pipelineId === "remotion" && !output.outputPath && output.outputBase64) {
+              const extension = output.mimeType === "image/gif" ? "gif" : output.mimeType === "image/png" ? "png" : "mp4";
+              output.outputPath = `out/remotion-${crypto.randomUUID()}.${extension}`;
+              await Bun.write(output.outputPath, Buffer.from(output.outputBase64, "base64"));
+            }
             if (!output.outputPath?.trim() && !output.outputBase64?.trim()) {
               console.error(`Execution failed: ${output.pipelineId} returned no file or data`);
               process.exit(1);

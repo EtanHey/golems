@@ -26,6 +26,8 @@ export type RenderJob = {
   status: RenderJobStatus;
   progress: number;
   outputPath?: string;
+  imageBase64?: string;
+  mimeType?: string;
   error?: string;
   startedAt: number;
   completedAt?: number;
@@ -36,8 +38,8 @@ export type RenderOptions = {
   compositionId: string;
   /** Input props for the composition */
   inputProps?: Record<string, unknown>;
-  /** Output file path */
-  outputPath: string;
+  /** Omit to receive the encoded media in the result. */
+  outputPath?: string;
   /** Output format */
   format?: RenderFormat;
   /** Video codec (for mp4/webm) */
@@ -53,7 +55,7 @@ export type RenderOptions = {
 export type StillOptions = {
   compositionId: string;
   inputProps?: Record<string, unknown>;
-  outputPath: string;
+  outputPath?: string;
   /** Frame number to capture */
   frame?: number;
   /** Image format */
@@ -104,11 +106,12 @@ export function clearBundleCache(): void {
 
 async function runRender(
   opts: RenderOptions | StillOptions,
+  mimeType: string,
   render: (
     serveUrl: string,
     composition: Awaited<ReturnType<typeof selectComposition>>,
     job: RenderJob,
-  ) => Promise<void>,
+  ) => Promise<Buffer | null>,
 ): Promise<RenderJob> {
   const job: RenderJob = {
     id: createJobId(),
@@ -119,6 +122,7 @@ async function runRender(
   };
   jobs.set(job.id, job);
 
+  let imageBase64: string | undefined;
   try {
     job.status = "bundling";
     const bundled = await ensureBundle();
@@ -129,26 +133,33 @@ async function runRender(
     });
 
     job.status = "rendering";
-    await render(bundled, composition, job);
+    const buffer = await render(bundled, composition, job);
+    if (!opts.outputPath) {
+      if (!buffer?.length) throw new Error("Renderer returned no media. Retry with an output path.");
+      imageBase64 = buffer.toString("base64");
+    }
     job.status = "done";
     job.progress = 100;
     job.outputPath = opts.outputPath;
+    job.mimeType = mimeType;
   } catch (err) {
     job.status = "failed";
     job.error = err instanceof Error ? err.message : String(err);
   }
   job.completedAt = Date.now();
-  return job;
+  // Keep large inline payloads out of the job history.
+  return imageBase64 ? { ...job, imageBase64 } : job;
 }
 
 /** Render a video/GIF from a composition. */
 export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
-  return runRender(opts, async (serveUrl, composition, job) => {
+  const mime = opts.format === "gif" ? "image/gif" : opts.format === "webm" ? "video/webm" : "video/mp4";
+  return runRender(opts, mime, async (serveUrl, composition, job) => {
     const codec = opts.format === "gif" ? "gif"
       : opts.format === "webm" ? (opts.codec ?? "vp8")
       : (opts.codec ?? "h264");
 
-    await renderMedia({
+    const result = await renderMedia({
       composition,
       serveUrl,
       codec,
@@ -160,13 +171,14 @@ export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
         opts.onProgress?.(job.progress);
       },
     });
+    return result?.buffer ?? null;
   });
 }
 
 /** Render a single frame (thumbnail/still). */
 export async function renderThumbnail(opts: StillOptions): Promise<RenderJob> {
-  return runRender(opts, async (serveUrl, composition) => {
-    await renderStill({
+  return runRender(opts, `image/${opts.format ?? "png"}`, async (serveUrl, composition) => {
+    const result = await renderStill({
       composition,
       serveUrl,
       output: opts.outputPath,
@@ -174,6 +186,7 @@ export async function renderThumbnail(opts: StillOptions): Promise<RenderJob> {
       inputProps: opts.inputProps ?? {},
       imageFormat: opts.format ?? "png",
     });
+    return result?.buffer ?? null;
   });
 }
 

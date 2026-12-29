@@ -1,6 +1,29 @@
 import { expect, it } from "bun:test";
 import { join } from "node:path";
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { testBun } from "../../../shared/src/test-bun";
+
+it("returns video and still bytes without a supplied destination", () => {
+  const cwd = mkdtempSync(join(import.meta.dir, "demo-"));
+  const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-output.ts")], {
+    cwd,
+    env: { PATH: process.env.PATH },
+  });
+  const log = child.stdout.toString();
+  const file = log.match(/remotion: (out\/remotion-[\da-f-]+\.mp4) /)?.[1];
+  try {
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    expect(log).toContain("outputs verified");
+    expect(file).toBeDefined();
+    expect(readFileSync(join(cwd, file!), "utf8")).toBe("movie");
+  } finally {
+    if (file) {
+      unlinkSync(join(cwd, file));
+      rmdirSync(join(cwd, "out"));
+    }
+    rmdirSync(cwd);
+  }
+}, 30000);
 
 it("tracks video progress, still completion, errors and bundle reuse", () => {
   const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-lifecycle.ts")], {
