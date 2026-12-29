@@ -101,13 +101,9 @@ def read_manifest(source):
     for name, item in doc["files"].items():
         check_name(name)
         if (not isinstance(item, dict) or not isinstance(item.get("body"), str)
-                or type(item.get("mtime_ns")) is not int or "before" not in item
+                or type(item.get("mtime_ns")) is not int
                 or name != export_name(json.loads(item["body"]))):
             raise ValueError("Invalid committed workflow snapshot")
-        before = item["before"]
-        if before is not None and not (isinstance(before, list) and len(before) == 5
-                                       and all(type(part) is int for part in before)):
-            raise ValueError("Invalid workflow destination identity")
     return doc
 
 
@@ -176,14 +172,9 @@ def restore(endpoint, directory):
     print(f"Restored {count} workflows")
 
 
-def identity(path):
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode):
+def check_destination(path):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError(f"Not a regular workflow destination: {path.name}")
-    return [info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns, info.st_mtime_ns]
 
 
 def discard_stage(folder):
@@ -231,45 +222,30 @@ def staging(directory, names):
         discard_stage(folder)
 
 
-def write_stage(path, text, mtime=None):
+def write_stage(path, text):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as out:
         out.write(text.encode("utf-8"))
         out.flush()
-        if mtime is not None:
-            os.utime(path, ns=(mtime, mtime))
         os.fsync(fd)
     return path.stat().st_mtime_ns
 
 
-def install(directory, fd, files, *, committed):
-    """Publish a new generation or resume an already committed one."""
+def install(directory, fd, files):
+    committed = False
     try:
         with staging(directory, files) as work:
-            pending = []
             for name, item in files.items():
-                target = directory / name
-                current = identity(target)
-                if committed and current != item["before"]:
-                    if (current and current[-1] == item["mtime_ns"]
-                            and target.read_bytes() == item["body"].encode("utf-8")):
-                        continue
-                    raise ValueError(f"Destination changed during recovery: {name}")
-                stamp = write_stage(work / name, item["body"], item.get("mtime_ns"))
-                if committed and stamp != item["mtime_ns"]:
-                    raise ValueError(f"Cannot restore workflow file time: {name}")
-                item.update(before=current, mtime_ns=stamp)
-                pending.append(name)
-
+                check_destination(directory / name)
+                item["mtime_ns"] = write_stage(work / name, item["body"])
             select(files)
             write_stage(work / ".list", json.dumps(list(files)))
-            if not committed:
-                write_stage(work / ".commit", json.dumps({"format": FORMAT, "files": files}))
-                # The only commit point. All bytes are readable before any flat file changes.
-                os.replace(work / ".commit", directory / MANIFEST)
-                committed = True
+            write_stage(work / ".commit", json.dumps({"format": FORMAT, "files": files}))
+            # This object is the entire commit, even if no flat files are installed.
+            os.replace(work / ".commit", directory / MANIFEST)
+            committed = True
             os.fsync(fd)
-            for name in pending:
+            for name in files:
                 os.replace(work / name, directory / name)
             os.fsync(fd)
             os.replace(work / ".list", directory / MANIFEST)
@@ -288,19 +264,14 @@ def publish(directory, workflows):
         for path in directory.glob(".workflow-stage-*"):
             if re.fullmatch(r"\.workflow-stage-[0-9a-f]{32}", path.name):
                 discard_stage(path)
-        if identity(manifest) is not None:
-            with manifest.open("rb") as source:
-                previous = read_manifest(source)
-            if isinstance(previous, dict):
-                install(directory, fd, previous["files"], committed=True)
-
+        check_destination(manifest)
         files = {}
         for row in workflows:
             name = export_name(row)
             if name in files:
                 raise ValueError(f"Duplicate workflow filename: {name}")
             files[name] = {"body": json.dumps(row, indent=2, allow_nan=False)}
-        install(directory, fd, files, committed=False)
+        install(directory, fd, files)
     finally:
         os.close(fd)
     for name in files:

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -266,7 +266,7 @@ test("an interrupted first manifest rename preserves the previous generation", a
 }, 20000);
 
 for (const point of ["after commit", "after 1_a.json", "before list"]) {
-  test(`interruption ${point} keeps all committed bodies and recovers before the next export`, async () => {
+  test(`interruption ${point} keeps the committed bodies through another failed backup`, async () => {
     await seed();
     await interrupt(point);
     expect(await restore()).toEqual(nextBodies);
@@ -275,38 +275,33 @@ for (const point of ["after commit", "after 1_a.json", "before list"]) {
       expect(read("1_a.json")).toBe(pretty(changedA));
       expect(readdirSync(join(root, "workflows"))).not.toContain("3_c.json");
     }
-    // A new bad destination must not prevent completion of the previous commit.
+    const committed = read(".workflow-list");
     mkdirSync(join(root, "workflows", "4_bad.json"));
     try {
       data = [{ id: "4", name: "Bad" }];
       expect((await run("backup")).code).not.toBe(0);
-      expect(JSON.parse(read(".workflow-list"))).toEqual(["1_a.json", "3_c.json"]);
-      expect([read("1_a.json"), read("3_c.json")]).toEqual([pretty(changedA), pretty(c)]);
+      expect(read(".workflow-list")).toBe(committed);
       expect(await restore()).toEqual(nextBodies);
     } finally {
       rmdirSync(join(root, "workflows", "4_bad.json"));
     }
-    expect(readdirSync(join(root, "workflows")).sort()).toEqual([".workflow-list", "1_a.json", "2_b.json", "3_c.json"]);
+    await backup([changedB]);
+    expect(await restore()).toEqual([wire(changedB)]);
   }, 20000);
 }
 
-test("recovery can itself stop and refuses to overwrite an unrelated edit", async () => {
+test("a mode change after interrupted publication cannot block a fresh backup", async () => {
   await seed();
   await interrupt("after commit");
-  data = [changedB];
-  await interrupt("after 1_a.json");
+  const path = join(root, "workflows", "1_a.json");
+  expect(read("1_a.json")).toBe(pretty(a));
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  chmodSync(path, 0o644);
+  expect(statSync(path).mode & 0o777).toBe(0o644);
   expect(await restore()).toEqual(nextBodies);
-  const edit = '{"name":"separate edit"}';
-  writeFileSync(join(root, "workflows", "3_c.json"), edit);
-  const result = await run("backup");
-  expect(result.code).not.toBe(0);
-  expect(result.stderr).toContain("3_c.json");
-  expect(read("3_c.json")).toBe(edit);
-  expect(await restore()).toEqual(nextBodies);
-  unlinkSync(join(root, "workflows", "3_c.json"));
-  expect((await run("backup")).code).toBe(0);
-  expect(read("3_c.json")).toBe(pretty(c));
-  expect(await restore()).toEqual([wire(changedB)]);
+  await backup([changedA, changedB]);
+  expect(statSync(path).mode & 0o777).toBe(0o600);
+  expect(await restore()).toEqual([wire(changedA), wire(changedB)]);
 }, 20000);
 
 test("a failed final list rename reports a committed snapshot and keeps it restorable", async () => {
@@ -435,8 +430,8 @@ test("distinct filenames must survive the destination filesystem's name comparis
   }
 }, 20000);
 
-test("malformed recovery metadata fails closed before the first POST", async () => {
-  const files = { "1_a.json": { body: pretty(a), before: "invalid", mtime_ns: 1 } };
+test("invalid committed file time fails closed before the first POST", async () => {
+  const files = { "1_a.json": { body: pretty(a), mtime_ns: "invalid" } };
   writeFileSync(join(root, "workflows", ".workflow-list"), JSON.stringify({ format: "workflow-snapshot-v1", files }));
   const result = await run("restore");
   expect(posted).toEqual([]);
@@ -480,6 +475,6 @@ os.fsync = fail_sync
   expect(read("1_a.json")).toBe(pretty(a));
   expect(await restore()).toEqual(nextBodies);
   await backup([]);
-  expect(read("1_a.json")).toBe(pretty(changedA));
+  expect(read("1_a.json")).toBe(pretty(a));
   expect(await restore()).toEqual([]);
 }, 20000);
