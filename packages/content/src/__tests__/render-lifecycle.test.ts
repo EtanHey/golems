@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { testBun } from "../../../shared/src/test-bun";
 
+it("preserves each clip across overlapping plans in the same directory", () => {
+  const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-files.ts")], {
+    env: { PATH: process.env.PATH },
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(child.stdout.toString()).toContain("files verified");
+}, 30000);
+
 it("returns video and still bytes without a supplied destination", () => {
   const cwd = mkdtempSync(join(import.meta.dir, "demo-"));
   const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-output.ts")], {

@@ -11,19 +11,20 @@ it("routes a composition and sends its props and output directory to the rendere
     confidence: 0.9, reasoning: "demo", isMultiPipeline: false,
   };
   const router = spyOn(llm, "runLLMJSON").mockResolvedValue(plan);
-  const send = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
-    status: "done", outputPath: "clips/remotion-output.mp4",
-  }));
+  const send = spyOn(globalThis, "fetch").mockImplementation((async (_, init) =>
+    Response.json({ status: "done", outputPath: JSON.parse(String(init?.body)).outputPath })) as typeof fetch);
   try {
     const routed = await routeIdea({ idea: "demo" });
     const result = await executePlan(routed, { serviceUrl: "http://localhost:4000", outputDir: "clips" });
     expect(result.success).toBe(true);
-    expect(result.outputs[0]).toMatchObject({ outputPath: "clips/remotion-output.mp4", mimeType: "video/mp4" });
+    const { outputPath } = result.outputs[0];
+    expect(outputPath).toMatch(/^clips\/remotion-[\da-f-]+\.mp4$/);
+    expect(result.outputs[0].mimeType).toBe("video/mp4");
     const [url, options] = send.mock.calls[0];
     expect(url).toBe("http://localhost:4000/api/remotion/render");
     expect(options?.method).toBe("POST");
     expect(JSON.parse(String(options?.body))).toEqual({
-      ...plan.steps[0].params, outputPath: "clips/remotion-output.mp4",
+      ...plan.steps[0].params, outputPath,
     });
   } finally {
     send.mockRestore();

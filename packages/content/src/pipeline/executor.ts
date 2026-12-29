@@ -186,7 +186,7 @@ function buildRequestBody(
         compositionId: params.compositionId ?? "CodeShowcase",
         inputProps: renderProps(step, previousOutputs.at(-1)),
         outputPath: context.outputDir
-          ? `${context.outputDir}/${step.pipelineId}-output.mp4`
+          ? `${context.outputDir}/remotion-${crypto.randomUUID()}.mp4`
           : undefined,
       };
 
