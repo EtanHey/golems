@@ -111,6 +111,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
+| `codeql-database` | One [idle CodeQL database](#codeql-database) below a checkout's ignored `.build.noindex/`, with a language marker and its matching database folder. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -1089,6 +1090,53 @@ The deny lists do not apply to this kind. The update names a copy after the path
 Apply repeats all of this. Right before the removal, every entry must still have the change time it had before apply's
 proofs were read, so an edit that puts the old time stamp back is caught, and the process list is read once more.
 
+## `codeql-database`
+
+Name the database directory itself. For a run that saved its database in `db`,
+this row leaves the run's logs, results and source copy beside it intact.
+CodeQL also keeps `src.zip`, `log/` and `results/` inside the database, and
+those go with it. Copy out any results you still need first.
+
+```json
+[{
+  "kind": "codeql-database",
+  "path": "/Users/<you>/work/project/.build.noindex/analysis/run-1/db",
+  "reason": "Finished analysis, results saved beside the database",
+  "authority": "Owner approved removing this run's database"
+}]
+```
+
+- The nearest Git checkout must ignore its top-level `.build.noindex` and the
+  database below it. No enclosing checkout may track the target or anything
+  inside it in its index or current commit.
+- A regular `codeql-database.yml` at the database root must name a single
+  `primaryLanguage`. For example, `primaryLanguage: python` requires exactly
+  one `db-python` directory and no other `db-*` entries at that level.
+  The remover accepts up to 64 KiB of simple generated UTF-8 metadata.
+  If present, `finalised` or `finalized` must be `true`. Any `inProgress` key
+  means the database is unfinished. A file with neither key is accepted,
+  because older CodeQL versions write neither. Ambiguous metadata, links,
+  other owners and denied names stop the row. So does a value that starts with
+  `{`, `[`, `&` or `!`, except the empty `{}` and `[]`.
+- CodeQL names a relation file after its table, and some of those names contain
+  the word token. Only these are allowed, and only for a regular file directly in
+  `db-<language>/default/`: `tokeninfo`, `next_token`, `token_trees` and
+  `modtokens`, each also with lower-case words and underscores before it
+  (`ruby_tokeninfo`), then `.rel` or `.rel.meta`. The file is not read. Every
+  other name with token in it stops the row, and so does any name with secret,
+  credential or password in it. GitHub does not document this format. The
+  endings come from public reports:
+  [`.rel`](https://github.com/github/codeql/issues/12406) and
+  [`.rel.meta`](https://github.com/StarGazerM/codeql-ascent).
+- If a removal stops part way, preview the same row again and apply it. The
+  language folder and then the marker go last, so the rest can still be checked.
+  If only `codeql-database.yml` is left, look at it, then remove the folder by
+  hand. If only the empty folder is left, remove it by hand.
+- Wait for the analysis to finish and close any programs using the database.
+  Preview and apply check open files and running programs. They bind the metadata
+  and file identities to the preview and repeat the checks before removal.
+  If the evidence changes, inspect the folder and preview again.
+
 ## `model-graph`
 
 TLC, the TLA+ model checker, writes its whole state graph to disk when it runs with `-dump dot`. One file can reach
@@ -1453,7 +1501,7 @@ refusals below still apply.
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
-- For released clones, store work copies, unreleased bundles, moved-aside apps and old kegs,
+- For released clones, store work copies, unreleased bundles, moved-aside apps, CodeQL databases and old kegs,
   a command line naming the folder counts as running. Both spellings of a path count.
   A calling system shell started with
   command text does not count. End the program or restart the computer and preview again.

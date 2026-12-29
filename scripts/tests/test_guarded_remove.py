@@ -493,6 +493,303 @@ class GuardedRemoveTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
 
+    def codeql_database(self, run='f0'):
+        self.repo = self.home / 'project'
+        self.fixture_git('init', '-q', self.repo)
+        self.ignore = self.repo / '.gitignore'
+        self.ignore.write_text('/.build.noindex/\n')
+        self.run_dir = self.repo / '.build.noindex/cq' / run
+        self.database = self.run_dir / 'db'
+        self.language = self.database / 'db-python'
+        self.language.mkdir(parents=True)
+        self.relation = self.language / 'relation'
+        self.relation.write_bytes(b'generated')
+        self.metadata = self.database / 'codeql-database.yml'
+        self.metadata.write_text('---\nprimaryLanguage: "python"\ncreationMetadata:\n  cliVersion: "1.2"\nfinalised: true\n')
+        return self.entry(self.database, 'codeql-database')
+
+    def test_codeql_only_requested_database(self):
+        entry = self.codeql_database()
+        peers = {'log/run.log': b'log', 'results.sarif': b'results', 'source/main.py': b'source',
+                 'db-previous/db-python/relation': b'other'}
+        for name, data in peers.items():
+            path = self.run_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(self.database.exists())
+        self.assertEqual({str(p.relative_to(self.run_dir)): p.read_bytes()
+                          for p in self.run_dir.rglob('*') if p.is_file()}, peers)
+        self.assertEqual([r['verdict'] for r in self.receipts()], ['ELIGIBLE', 'STARTED', 'REMOVED'])
+
+    def test_codeql_language_evidence(self):
+        entry = self.codeql_database()
+        for text in ('', 'language: python', '  primaryLanguage: python', 'primaryLanguage: ../python',
+                     'primaryLanguage: python\nprimaryLanguage: python', 'primaryLanguage: [python, ruby]',
+                     'primaryLanguage: python\n---\nprimaryLanguage: ruby', 'primaryLanguage: python\nfinalised: false',
+                     'primaryLanguage: python\n"primaryLanguage": ruby', 'primaryLanguage: python\ninvalid',
+                     'primaryLanguage: python\n  finalised: false', 'primaryLanguage: python\nfinalized: false'):
+            with self.subTest(text=text):
+                self.metadata.write_text(text + '\n')
+                self.assert_refused(entry, 'codeql-database.yml')
+        self.metadata.write_text('primaryLanguage: ruby\n')
+        self.assert_refused(entry, 'db-ruby')
+        self.metadata.write_text('primaryLanguage: python\n')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_codeql_exact_marker_and_directory(self):
+        entry = self.codeql_database()
+        self.assert_refused(dict(entry, path=str(self.run_dir)), 'codeql-database.yml')
+        source = self.metadata.rename(self.run_dir / 'metadata')
+        self.assert_refused(entry, 'codeql-database.yml')
+        self.metadata.symlink_to(source)
+        self.assert_refused(entry, 'codeql-database.yml')
+        self.metadata.unlink()
+        source.rename(self.metadata)
+        extra = self.database / 'db-ruby'
+        extra.mkdir()
+        self.assert_refused(entry, 'db-python')
+        extra.rmdir()
+        original = self.language.rename(self.run_dir / 'other')
+        (self.database / 'src.zip').touch()
+        self.assert_refused(entry, 'db-python')
+        (self.database / 'src.zip').unlink()
+        self.assert_refused(entry, 'only codeql-database.yml is left. Look at it, then remove the folder by hand')
+        self.language.symlink_to(original)
+        self.assert_refused(entry, 'db-python')
+        self.language.unlink()
+        self.language.touch()
+        self.assert_refused(entry, 'db-python')
+        self.assertEqual((original / 'relation').read_bytes(), b'generated')
+
+    def test_codeql_finish_after_stop(self):
+        """A stop at any name leaves a folder that a new preview finishes, or one that says what a person does."""
+        by_hand = {'codeql-database.yml': 'yml is left. Look at it, then remove the folder by hand',
+                   'db': 'only the empty folder is left. Remove it by hand'}
+        for name, call in (('relation', 'unlink'), ('src.zip', 'unlink'), ('db-python', 'rmdir'),
+                           ('codeql-database.yml', 'unlink'), ('db', 'rmdir')):
+            with self.subTest(stop=name):
+                entry = self.codeql_database('stop-' + name)
+                (self.language / 'first').touch()
+                (self.database / 'src.zip').write_bytes(b'source')
+                real = getattr(os, call)
+
+                def stop(path, **kwargs):
+                    if path == name:
+                        raise OSError('fixture stop')
+                    real(path, **kwargs)
+
+                stopped = self.apply_with([entry], patches=(mock.patch.object(os, call, stop),))
+                self.assertEqual(stopped.returncode, 1, stopped.stdout + stopped.stderr)
+                self.assertIn('fixture stop', stopped.stderr)
+                if name in by_hand:
+                    self.assert_refused(entry, by_hand[name])
+                    continue
+                again = self.apply_with([entry])
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertFalse(self.database.exists())
+
+    def test_codeql_relation_names(self):
+        entry = self.codeql_database()
+        default = self.language / 'default'
+        default.mkdir()
+        for name in ('tokeninfo', 'next_token', 'ruby_tokeninfo', 'token_trees', 'macro_call_token_trees', 'modtokens'):
+            for ending in ('.rel', '.rel.meta'):
+                (default / (name + ending)).write_bytes(b'relation')
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        for place, why in (('tokeninfo.rel', 'secret'), ('db-python/tokeninfo.rel', 'secret'),
+                           ('log/default/tokeninfo.rel', 'secret'), ('db-python/default/cache/tokeninfo.rel', 'secret'),
+                           ('db-python/default/tokeninfo.rel.txt', 'secret'), ('db-python/default/tokeninfo', 'secret'),
+                           ('db-python/default/password.rel', 'secret'), ('db-python/default/secret.rel', 'secret'),
+                           ('db-python/default/token.rel', 'secret'), ('db-python/default/api_token.rel', 'secret'),
+                           ('db-python/default/password_tokeninfo.rel', 'secret'),
+                           ('db-python/default/id_tokeninfo.rel', 'secret'),
+                           ('db-python/default/backup_tokeninfo.rel', 'backup')):
+            with self.subTest(place=place):
+                path = self.database / place
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                self.assert_refused(entry, f'contains {why} ({place})')
+                path.unlink()
+        folder = default / 'jsx_tokeninfo.rel'
+        folder.mkdir()
+        self.assert_refused(entry, 'contains secret (db-python/default/jsx_tokeninfo.rel)')
+        folder.rmdir()
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+
+    def test_codeql_in_progress(self):
+        entry = self.codeql_database()
+        wait, unsupported = 'Wait for the analysis to finish', 'a single primaryLanguage and a finished database'
+        for text, needle in (('inProgress: true', wait), ('inProgress: false', wait),
+                             ('creationMetadata:\n  inProgress: true', wait),
+                             ('creationMetadata:\n  cli:\n    inProgress: true', wait),
+                             ('inProgress:\n  primaryLanguage: python\n  installedExtractors:\n    - /tools', wait),
+                             ('finalised: true\rinProgress: true\r', wait), ('"inProgress": true', unsupported),
+                             ('creationMetadata: {cliVersion: 1, inProgress: true}', unsupported),
+                             ('creationMetadata: [inProgress: true]', unsupported),
+                             ('creationMetadata: &a {inProgress: true}', unsupported),
+                             ('creationMetadata: !!map {inProgress: true}', unsupported)):
+            with self.subTest(text=text):
+                self.metadata.write_bytes(f'primaryLanguage: python\n{text}\n'.encode())
+                self.assert_refused(entry, needle)
+        for text in ('sourceLocationPrefix: /work/inProgress', 'sourceLocationPrefix: "/src/a,inProgress: b"',
+                     'creationMetadata: {}\nextractors: []'):
+            with self.subTest(text=text):
+                self.metadata.write_text(f'primaryLanguage: python\n{text}\nfinalised: true\n')
+                result = self.run_tool([entry])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_codeql_archive_folder(self):
+        self.codeql_database()
+        archived = self.home / 'other/docs.local/worktree-archive/project'
+        archived.parent.mkdir(parents=True)
+        self.repo.rename(archived)
+        self.assert_refused(self.entry(archived / '.build.noindex/cq/f0/db', 'codeql-database'), 'name a database below')
+
+    def test_codeql_marker_size(self):
+        entry = self.codeql_database()
+        text = 'primaryLanguage: python\n#'
+        self.metadata.write_text(text + 'x' * (65536 - len(text)))
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        self.metadata.write_text(text + 'x' * (65537 - len(text)))
+        self.assert_refused(entry, 'size of codeql-database.yml')
+
+    def test_codeql_letter_case(self):
+        """macOS cannot hold two such names in one folder, so the listing is supplied."""
+        entry = self.codeql_database()
+        real = self.module.entry_kinds
+        for extra, kind, needle in (('CodeQL-Database.yml', stat.S_IFREG, 'one regular codeql-database.yml'),
+                                    ('DB-Ruby', stat.S_IFDIR, 'exactly one matching db-python')):
+            with self.subTest(extra=extra), mock.patch.object(
+                    self.module, 'entry_kinds', lambda fd: {**real(fd), extra: kind}):
+                self.assert_refused(entry, needle)
+
+    def test_codeql_place(self):
+        entry = self.codeql_database()
+        for parent in (self.home / 'other/.build.noindex', self.repo / 'sub/.build.noindex', self.repo / 'out'):
+            with self.subTest(parent=parent):
+                copy = shutil.copytree(self.database, parent / 'db')
+                self.assert_refused(dict(entry, path=str(copy)), '.build.noindex')
+        self.ignore.write_text('/.build.noindex/cq/\n')
+        self.assert_refused(entry, 'ignore .build.noindex')
+        self.ignore.write_text('')
+        self.assert_refused(entry, 'ignore .build.noindex')
+        self.ignore.write_text('/.build.noindex/\n')
+        self.fixture_git('init', '-q', self.run_dir)
+        self.assert_refused(entry, '.build.noindex')
+
+    def test_codeql_tracked_content(self):
+        entry = self.codeql_database()
+        self.fixture_git('-C', self.repo, 'add', '-f', self.relation)
+        self.assert_refused(entry, 'Git tracks')
+        self.fixture_git('-C', self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.org',
+                         'commit', '-qm', 'fixture')
+        self.fixture_git('-C', self.repo, 'update-index', '--force-remove', self.relation)
+        self.assert_refused(entry, 'Git tracks')
+
+    def test_codeql_tree_checks(self):
+        entry = self.codeql_database()
+        lock = self.language / '.backup.lock'
+        lock.touch()
+        self.assert_refused(entry, 'contains backup')
+        lock.unlink()
+        link = self.language / 'extra'
+        link.symlink_to(self.ignore)
+        self.assert_refused(entry, 'link')
+        link.unlink()
+        os.link(self.relation, link)
+        self.assert_refused(entry, 'link')
+        link.unlink()
+        (self.language / '.git').mkdir()
+        self.assert_refused(entry, 'Git metadata')
+
+    def test_codeql_busy(self):
+        entry = self.codeql_database()
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+        self.stub('lsof', 'exit 1')
+        self.processes.append((81, str(self.relation)))
+        self.assert_refused(entry, 'process 81')
+        self.processes.pop()
+        self.ps.communicate.return_value = (self.command_row(81, 1, f'tool {self.database}'), None)
+        self.assert_refused(entry, 'process 81')
+
+    def test_codeql_changed_after_preview(self):
+        entry = self.codeql_database()
+        for path in (self.metadata, self.relation):
+            with self.subTest(path=path.name):
+                preview = self.run_tool([entry])
+                self.assertEqual(preview.returncode, 0, preview.stdout)
+                before = path.stat()
+                path.write_bytes(path.read_bytes().replace(b'1.2', b'1.3').replace(b'generated', b'different'))
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('changed since preview', result.stderr)
+                self.assertTrue(self.relation.is_file() and self.metadata.is_file())
+
+    def test_codeql_final_git_check(self):
+        entry = self.codeql_database()
+
+        def track():
+            self.fixture_git('-C', self.repo, 'add', '-f', self.relation)
+
+        result = self.apply_with([entry], patches=(self.unused_hook(2, track),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('Git tracks', result.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+
+    def test_codeql_final_process_check(self):
+        entry = self.codeql_database()
+        quiet = self.ps.communicate.return_value
+        busy = (self.command_row(81, 1, f'tool {self.database}'), None)
+        self.ps.communicate.side_effect = [quiet, quiet, busy]
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('process 81', result.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+        self.ps.communicate.side_effect = None
+        self.assertEqual(self.run_tool([entry]).returncode, 0)
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+
+    def test_codeql_final_marker_check(self):
+        entry = self.codeql_database()
+        check = self.module.check_no_process
+        calls = []
+
+        def change(target, place):
+            check(target, place)
+            calls.append(target)
+            if len(calls) == 2:
+                self.metadata.write_text('primaryLanguage: ruby\n')
+
+        result = self.apply_with([entry], patches=(mock.patch.object(self.module, 'check_no_process', change),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('changed', result.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+        self.assertEqual(self.metadata.read_text(), 'primaryLanguage: ruby\n')
+
+    def test_codeql_marker_at_unlink(self):
+        entry = self.codeql_database()
+        remove = self.module.remove_bound
+
+        def change(bound, ids, **kwargs):
+            self.metadata.write_text('primaryLanguage: ruby\n')
+            return remove(bound, ids, **kwargs)
+
+        result = self.apply_with([entry], patches=(mock.patch.object(self.module, 'remove_bound', change),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('tree changed during removal: codeql-database.yml', result.stderr)
+        self.assertEqual(self.metadata.read_text(), 'primaryLanguage: ruby\n')
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+
     def raw_fixture(self):
         target = self.home / 'qa-inbox/session/clip.mov'
         target.parent.mkdir(parents=True)
