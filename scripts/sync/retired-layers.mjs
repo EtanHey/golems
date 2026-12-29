@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const INSTALLER_ROOTS = ['.claude/skills', '.agents/skills', '.codex/skills'];
-const SKILL_ROOTS = [...INSTALLER_ROOTS, '.cursor/skills', '.gemini/skills', '.golems/skills', '.golems/skills/golem-powers'];
+const SKILL_ROOTS = [...INSTALLER_ROOTS, '.cursor/skills', '.gemini/skills', '.gemini/config/skills', '.golems/skills', '.golems/skills/golem-powers'];
 const AGENT_ROOTS = ['.claude/agents', '.agents/agents', '.codex/agents', '.cursor/agents', '.gemini/agents'];
 const HOME_PROGRAMS = ['bin', '.local/bin', '.bun/bin', '.golems/bin'];
 const SYSTEM_PROGRAMS = ['opt/homebrew/bin', 'usr/local/bin'];

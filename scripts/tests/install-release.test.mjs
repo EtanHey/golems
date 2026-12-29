@@ -385,7 +385,7 @@ test("a retired layer's link stays when its checkout is gone, does not prove its
   const result = install(dir); ok(result);
   expect(present(own)).toEqual(own); keptOnce(result, own);
 });
-test("Codex links that forward to the agents folder go with a retired layer's agents links, and stay with them", () => {
+test("Codex and Gemini links that forward to the agents folder go with a retired layer's agents links, and stay with them", () => {
   for (const goes of [true, false]) {
     const dir = home(), agents = join(dir, '.agents/skills'), skills = join(dir, '.codex/skills');
     mkdirSync(agents, { recursive: true }); mkdirSync(skills, { recursive: true });
@@ -396,8 +396,12 @@ test("Codex links that forward to the agents folder go with a retired layer's ag
       symlinkSync(join(dir, 'gone/golems/skills/golem-powers/cmux'), join(agents, 'cmux')); mkdirSync(join(agents, 'cmux-agents'));
     }
     symlinkSync(join(agents, 'cmux'), join(skills, 'cmux')); symlinkSync('../../.agents/skills/cmux-agents', join(skills, 'cmux-agents'));
-    const paths = [agents, skills].flatMap(at => [join(at, 'cmux'), join(at, 'cmux-agents')]);
+    const gemini = join(dir, '.gemini/config/skills'); mkdirSync(gemini, { recursive: true });
+    for (const name of ['cmux', 'cmux-agents']) symlinkSync(`../../../.agents/skills/${name}`, join(gemini, name));
+    symlinkSync('../../../.agents/skills/own', join(gemini, 'own'));
+    const paths = [agents, skills, gemini].flatMap(at => [join(at, 'cmux'), join(at, 'cmux-agents')]);
     ok(install(dir)); expect(present(paths)).toEqual(goes ? [] : paths);
+    expect(present([join(gemini, 'own')])).toHaveLength(1);
   }
 });
 test('a retired list that is not whole or cannot be read stops the install before activation and is named', () => {
