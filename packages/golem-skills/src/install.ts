@@ -1,7 +1,8 @@
 import { cpSync, existsSync, lstatSync, readlinkSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { getSkillFiles, downloadBytes, validateSkillName } from "./github";
 import { replaceSkillDirectory } from "./publish";
 
@@ -67,6 +68,22 @@ function keepLocalFiles(current: string, next: string) {
   });
 }
 
+// Whether the displaced copy has a file or link that the installed tree lacks
+// or holds differently. Downloaded files are replaced on purpose.
+async function hasLateEdits(displaced: string, installed: string, downloaded: Set<string>, folder = ""): Promise<boolean> {
+  const content = async (path: string) => (await lstat(path)).isFile() ? readFile(path) : readlink(path);
+  for (const entry of await readdir(join(displaced, folder), { withFileTypes: true })) {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) {
+      if (await hasLateEdits(displaced, installed, downloaded, path)) return true;
+    } else if (!downloaded.has(path)) {
+      const saved = await content(join(displaced, path));
+      if (!isDeepStrictEqual(saved, await content(join(installed, path)).catch(() => undefined))) return true;
+    }
+  }
+  return false;
+}
+
 export async function installSkill(
   name: string,
   options: InstallOptions = {},
@@ -87,7 +104,7 @@ export async function installSkill(
   const scratch = await mkdtemp(join(root, STAGING_PREFIX));
   const next = join(scratch, "next");
   const old = join(scratch, "old");
-  let published = false;
+  let keep: boolean | undefined; // Set once the new tree is in place of an old one.
   try {
     for (const file of files) {
       const relative = file.path.slice(prefix.length);
@@ -112,6 +129,14 @@ export async function installSkill(
     }
     if (current) {
       await replaceSkillDirectory(next, skillDir, old);
+      const displaced = existsSync(old) ? old : next;
+      const downloaded = new Set(files.map(file => join(file.path.slice(prefix.length))));
+      let reason = "has edits made while the update ran";
+      keep = await hasLateEdits(displaced, skillDir, downloaded).catch((error) => {
+        reason = `could not be compared with the new one (${error.message})`;
+        return true;
+      });
+      if (keep) console.warn(`The old copy of ${name} is kept at ${displaced} because it ${reason}.`);
     } else {
       try {
         await rename(next, skillDir);
@@ -122,11 +147,10 @@ export async function installSkill(
         throw error;
       }
     }
-    published = true;
     return { name, installed: true, skipped: false, source: "github", filesWritten: files.length };
   } finally {
     // An old version that could not go back is the user's only copy. Keep it.
-    if (published || !existsSync(old)) await rm(scratch, { recursive: true, force: true }).catch((error) => {
+    if (!(keep ?? existsSync(old))) await rm(scratch, { recursive: true, force: true }).catch((error) => {
       console.warn(`Check leftover skill files at ${scratch} after cleanup failed (${error.message}).`);
     });
   }

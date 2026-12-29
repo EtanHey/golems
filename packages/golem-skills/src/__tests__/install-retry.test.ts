@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import * as syncFs from "node:fs";
+import { cpSync, existsSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installSkill } from "../install";
@@ -265,6 +266,87 @@ describe("publishing a multi-file skill", () => {
     expect(await readFile(manifest, "utf8")).toBe("new guide");
     expect(await readFile(script, "utf8")).toBe("new script");
     await checkLocalFiles();
+  });
+
+  // Runs `save` after the local files were copied, just before the publication.
+  async function refreshWithLateSave(platform: string, save: () => void) {
+    await seed();
+    serve("new");
+    const real = process.platform;
+    const copy = cpSync;
+    const late = spyOn(syncFs, "cpSync").mockImplementationOnce((from, to, options) => {
+      copy(from, to, options);
+      save();
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    Object.defineProperty(process, "platform", { value: platform });
+    try {
+      expect((await installSkill("sample", { commandsDir, force: true })).installed).toBe(true);
+      expect(late).toHaveBeenCalledTimes(1);
+      return warn.mock.calls.map(call => String(call[0]));
+    } finally {
+      Object.defineProperty(process, "platform", { value: real });
+      warn.mockRestore();
+      late.mockRestore();
+    }
+  }
+
+  // The one message must name the folder that holds the old copy.
+  async function keptCopy(messages: string[], platform: string) {
+    const hidden = (await fs.readdir(commandsDir)).filter(name => name !== "sample");
+    expect([hidden.length, messages.length]).toEqual([1, 1]);
+    const scratch = join(await fs.realpath(commandsDir), String(hidden[0]));
+    const [side] = await fs.readdir(scratch);
+    if (platform === "freebsd") expect(side).toBe("old");
+    expect(messages[0]).toContain(join(scratch, String(side)));
+    expect(await readFile(manifest, "utf8")).toBe("new guide");
+    expect(await readFile(script, "utf8")).toBe("new script");
+    return join(scratch, String(side));
+  }
+
+  // "freebsd" has no directory exchange, so it takes the two moves.
+  for (const [way, platform] of [["exchange", process.platform], ["two moves", "freebsd"]] as const) {
+    test(`${way}: a note saved just before publication is kept`, async () => {
+      const messages = await refreshWithLateSave(platform, () => {
+        writeFileSync(join(folder, "scripts/late-note"), "late note");
+      });
+      const kept = await keptCopy(messages, platform);
+      expect(messages[0]).toContain("edits made while the update ran");
+      expect(await readFile(join(kept, "scripts/late-note"), "utf8")).toBe("late note");
+    });
+
+    test(`${way}: an edit saved just before publication is kept`, async () => {
+      const edit = Buffer.from([0, 255, 18]);
+      const messages = await refreshWithLateSave(platform, () => writeFileSync(join(folder, "notes"), edit));
+      expect(await readFile(join(await keptCopy(messages, platform), "notes"))).toEqual(edit);
+    });
+
+    test(`${way}: a link moved just before publication is kept`, async () => {
+      const messages = await refreshWithLateSave(platform, () => {
+        unlinkSync(join(folder, "alias"));
+        symlinkSync("SKILL.md", join(folder, "alias"));
+      });
+      expect(await fs.readlink(join(await keptCopy(messages, platform), "alias"))).toBe("SKILL.md");
+    });
+
+    test(`${way}: without a late edit nothing stays behind and nothing is printed`, async () => {
+      expect(await refreshWithLateSave(platform, () => {})).toEqual([]);
+      await checkTree("new");
+      await checkLocalFiles();
+    });
+  }
+
+  test("an old copy that cannot be compared is kept", async () => {
+    const readlink = spyOn(fs, "readlink").mockRejectedValue(new Error("EIO: read failed"));
+    let messages: string[];
+    try {
+      messages = await refreshWithLateSave(process.platform, () => {});
+    } finally {
+      readlink.mockRestore();
+    }
+    const kept = await keptCopy(messages, process.platform);
+    expect(messages[0]).toContain("EIO");
+    expect(await readFile(join(kept, "SKILL.md"), "utf8")).toBe("old guide");
   });
 
   test("a read-only skill folder is reported by its error code and keeps the old copy", async () => {
