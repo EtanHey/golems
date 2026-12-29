@@ -133,6 +133,207 @@ class GuardedRemoveTests(unittest.TestCase):
         row.update(extra)
         return row
 
+    def runtime_pair(self, suffix='js_runtime/node/1.2.3/bin/node'):
+        shared = self.home / '.local/share/vite-plus' / suffix
+        target = self.home / 'project/home/.local/share/vite-plus' / suffix
+        for path in (target, shared):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture runtime')
+        return target, shared
+
+    def test_runtime_exact_copies(self):
+        self.fixture_git('init', '-q', self.home / 'project')
+        (self.home / 'project/.gitignore').write_text('home/\n')
+        for suffix in ('js_runtime/node/1.2.3/bin/node', 'package_manager/bun/10.20.30/bun/bin/bun.native'):
+            target, shared = self.runtime_pair(suffix)
+            other = target.with_name('keep')
+            other.write_bytes(b'other')
+            row = self.entry(target, 'runtime-copy')
+            del row['reason']
+            result = self.apply_with([row])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists())
+            self.assertEqual(shared.read_bytes(), b'fixture runtime')
+            self.assertEqual(other.read_bytes(), b'other')
+
+    def test_runtime_shapes(self):
+        for suffix in ('js_runtime/node/1.2.3/bin/npm', 'js_runtime/node/1.2.3/lib/node',
+                       'js_runtime/node/1.2.3/include/node', 'js_runtime/node/1.2.3/bin/node.lock',
+                       'js_runtime/node/1.2.3/bin/other', 'js_runtime/node/1.2/bin/node',
+                       'js_runtime/node/1.2.3-dev/bin/node', 'package_manager/bun/1.2.3/bun/bin/bun'):
+            with self.subTest(suffix=suffix):
+                target, _ = self.runtime_pair(suffix)
+                self.assert_refused(self.entry(target, 'runtime-copy'), 'runtime-copy: expected')
+        target, _ = self.runtime_pair()
+        outside = target.parents[4].rename(target.parents[4].with_name('other'))
+        self.assert_refused(self.entry(outside / 'js_runtime/node/1.2.3/bin/node', 'runtime-copy'), 'runtime-copy: expected')
+
+    def test_runtime_byte(self):
+        target, shared = self.runtime_pair()
+        shared.write_bytes(b'fixture runtimE')
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'SHA-256')
+
+    def test_runtime_missing(self):
+        target, shared = self.runtime_pair()
+        shared.parents[1].rename(shared.parents[1].with_name('1.2.4'))
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'shared runtime')
+        shared.parents[1].with_name('1.2.4').rename(shared.parents[1])
+        shared.unlink()
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'shared runtime')
+
+    def test_runtime_shared_root(self):
+        _, shared = self.runtime_pair()
+        self.assert_refused(self.entry(shared, 'runtime-copy'), 'inside the shared')
+        nested = shared.parents[4] / 'other' / shared.relative_to(self.home / '.local/share')
+        nested.parent.mkdir(parents=True)
+        nested.write_bytes(shared.read_bytes())
+        self.assert_refused(self.entry(nested, 'runtime-copy'), 'inside the shared')
+        alias = self.home / 'alias'
+        alias.symlink_to(self.home / '.local/share')
+        self.assert_refused(self.entry(alias / shared.relative_to(self.home / '.local/share'), 'runtime-copy'), 'symlink')
+        alternate = self.home / '.LOCAL/share' / shared.relative_to(self.home / '.local/share')
+        self.assert_refused(self.entry(alternate, 'runtime-copy'), 'spelling differs')
+
+    def test_runtime_links(self):
+        target, shared = self.runtime_pair()
+        second = target.with_name('second')
+        os.link(target, second)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'link count')
+        target.unlink()
+        target.symlink_to(second)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'symlink')
+        target.unlink()
+        second.rename(target)
+        real = shared.rename(shared.with_name('other-file'))
+        shared.symlink_to(real)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'symlink')
+        shared.unlink()
+        real.rename(shared)
+        folder = shared.parent.rename(shared.parent.with_name('other'))
+        shared.parent.symlink_to(folder)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'symlink')
+
+    def test_runtime_owner(self):
+        target, _ = self.runtime_pair()
+        with mock.patch.object(self.module.os, 'getuid', return_value=os.getuid() + 1):
+            result, = self.module.evaluate([self.entry(target, 'runtime-copy')], self.home, None)
+        self.assertEqual(result['verdict'], 'REFUSED')
+        self.assertIn('other owner', result['why'])
+
+    def test_runtime_regular(self):
+        target, shared = self.runtime_pair()
+        for path in (shared, target):
+            path.unlink()
+            path.mkdir()
+            self.assert_refused(self.entry(target, 'runtime-copy'), 'expected one regular file')
+            path.rmdir()
+            path.write_bytes(b'fixture runtime')
+
+    def test_runtime_late_busy(self):
+        target, _ = self.runtime_pair()
+        original = self.module.remove_entry
+
+        def busy(*args, **kwargs):
+            self.stub('lsof', 'exit 0')
+            return original(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', busy)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('busy', result.stderr)
+        self.assertTrue(target.exists())
+
+    @unittest.skipUnless(shutil.which('lsof'), 'needs lsof')
+    def test_runtime_open(self):
+        target, shared = self.runtime_pair()
+        (self.bin / 'lsof').unlink()
+        row = self.entry(target, 'runtime-copy')
+        with target.open('rb'):
+            self.assert_refused(row, 'busy')
+        with shared.open('rb'):
+            result = self.apply_with([row])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_runtime_swaps(self):
+        for which in (0, 1):
+            with self.subTest(which=which):
+                pair = self.runtime_pair()
+                row = self.entry(pair[0], 'runtime-copy')
+                preview = self.run_tool([row])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                path = pair[which]
+                replacement = path.with_name('replacement')
+                replacement.write_bytes(path.read_bytes())
+                replacement.replace(path)
+                result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertTrue(all(p.exists() for p in pair))
+
+    def test_runtime_final_check(self):
+        target, shared = self.runtime_pair()
+        original = self.module.remove_entry
+
+        def changed(*args, **kwargs):
+            shared.write_bytes(b'fixture runtimE')
+            return original(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', changed)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_target_metadata(self):
+        target, _ = self.runtime_pair()
+        row = self.entry(target, 'runtime-copy')
+        preview = self.run_tool([row])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        target.chmod(0o700)
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_swap_during_busy_check(self):
+        target, _ = self.runtime_pair()
+        original = self.module.check_lsof
+
+        def swap(args):
+            original(args)
+            replacement = target.with_name('replacement')
+            replacement.write_bytes(target.read_bytes())
+            replacement.replace(target)
+
+        remove = self.module.remove_entry
+
+        def late(*args, **kwargs):
+            with mock.patch.object(self.module, 'check_lsof', swap):
+                return remove(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', late)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('changed during busy check', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_manifest_proof(self):
+        target, shared = self.runtime_pair()
+        result = self.run_tool([self.entry(target, 'runtime-copy'), self.entry(shared, 'runtime-copy')])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('shared runtime', result.stdout)
+
+    def test_runtime_batch(self):
+        target, shared = self.runtime_pair()
+        rows = []
+        for i in range(200):
+            file = self.home / str(i // 20) / str(i) / target.relative_to(self.home / 'project')
+            file.parent.mkdir(parents=True)
+            file.write_bytes(shared.read_bytes())
+            rows.append(self.entry(file, 'runtime-copy'))
+        result = self.run_tool(rows)
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'] * 200, result.stderr)
+        result = self.run_tool(rows + [self.entry(target, 'runtime-copy')])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('200 runtime-copy', result.stderr)
+
     def build_output(self, rel='proj/dist'):
         # Not node_modules: a node_modules row must also prove its checkout (test_node_modules_*).
         path = self.home / rel

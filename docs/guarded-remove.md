@@ -69,7 +69,7 @@ regular file each).
 }]
 ```
 
-`path`, `kind`, `reason` and `authority` are required non-empty strings; unknown fields are
+`path`, `kind`, `reason` and `authority` are non-empty strings. Only `runtime-copy` may omit `reason`. Unknown fields are
 refused. Paths are literal and absolute: no `~`, `$`, glob characters, `..` or trailing
 slash. Every component must be spelled exactly as it is stored on disk: APFS opens
 `.CODEX` or a differently normalised `café` as the real folder, so a spelling that differs
@@ -81,7 +81,7 @@ A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's
 patches, a `verified-archive` or `archive-work-copy` row's six receipt files and its `receipt_dir`, an
 `unreleased-bundle` row's `authority_file`, and the `ruling_file` of any `ruled-folder`, `ignored-eval-run`,
 `drive-verified-raw`, `hub-model`, `store-work-copy` or `archive-work-copy` row. A `store-work-copy`
-row also protects its `live_store` and `backup`.
+row also protects its `live_store` and `backup`. A `runtime-copy` row protects its shared executable.
 Before any row's own checks, one pass over the whole
 manifest compares every target with every other row's proofs: a target that is another row's
 proof file (the same device and inode, so a hard link counts), contains one or that row's
@@ -99,6 +99,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
+| `runtime-copy` | One unused Node or Bun file outside the shared Vite+ folder matches the same version there by SHA-256. [Runtime copies](#runtime-copies) |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
 | `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
@@ -477,6 +478,20 @@ database name such as `backup.db`), a folder named `Backup` or `backups`, the ot
 (`*.bak`, `*.sparsebundle`, `*.key`, …), and the database, model and session-history classes. A `Backup` folder in
 the Homebrew cache refuses with advice: look at what it holds and have the owner remove that one folder by hand
 before the cache goes.
+
+## Runtime copies
+
+Use up to 200 `runtime-copy` rows per manifest. Each names one file under a folder called
+`vite-plus`, either `js_runtime/node/<version>/bin/node` or
+`package_manager/bun/<version>/bun/bin/bun.native`. A version has three decimal parts separated by dots.
+The matching path under `~/.local/share/vite-plus` must be readable. Both files must be regular,
+owned by the caller and reached without symlinks. The target must have one hard link and be outside
+the shared folder even by directory identity. Only the target must be unused.
+
+Preview and apply compare full SHA-256 hashes. Apply checks the target again before unlinking it.
+The shared hash can be reused within a run while the file identity is unchanged. Neither file may
+change since preview. This frees disk space only. To prevent new copies, put the real Node and Bun
+programs ahead of the Vite+ shims in `PATH` before launching tests with an empty home.
 
 ## `release-asset-copy`: copies of published files
 
