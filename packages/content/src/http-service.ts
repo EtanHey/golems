@@ -255,7 +255,7 @@ async function handlePipelineExecute(
   return Response.json({
     routing: plan,
     execution: result,
-  });
+  }, { status: result.success ? 200 : plan.success ? 502 : 422 });
 }
 
 async function handleDataVizRender(

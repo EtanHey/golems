@@ -122,6 +122,35 @@ describe("Input validation — ComfyUI", () => {
 });
 
 describe("Input validation — Pipeline", () => {
+  it("returns a gateway error with the failed brain step and prior media", async () => {
+    const route = spyOn(llm, "runLLMJSON").mockResolvedValue({
+      success: true, confidence: 1, reasoning: "", isMultiPipeline: true,
+      steps: [
+        { pipelineId: "remotion", reason: "", input: "demo", outputFormat: "mp4", params: {} },
+        { pipelineId: "dataviz", reason: "", input: "brain", outputFormat: "png", params: { type: "brain" } },
+      ],
+    });
+    const send = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "first.mp4" }))
+      .mockResolvedValueOnce(Response.json({ error: "brain data unavailable: fixture" }, { status: 503 }));
+    try {
+      const response = await handleRequest(makeRequest("POST", "/api/pipeline/execute", {
+        idea: "BrainLayer demo and chart",
+      }));
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({
+        execution: {
+          success: false, outputs: [{ outputPath: "first.mp4" }],
+          error: "Step dataviz failed: dataviz returned 503: brain data unavailable: fixture",
+        },
+      });
+      expect(send).toHaveBeenCalledTimes(2);
+    } finally {
+      send.mockRestore();
+      route.mockRestore();
+    }
+  });
+
   it("POST /api/pipeline/route without idea returns 400", async () => {
     const res = await handleRequest(
       makeRequest("POST", "/api/pipeline/route", {}),
