@@ -5,15 +5,13 @@ import json
 import locale
 import os
 import re
-import stat
 import subprocess
 import sys
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from unicodedata import normalize
+from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
-from uuid import uuid4
 
 
 MANIFEST = ".workflow-list"
@@ -163,51 +161,6 @@ def check_destination(path):
         raise ValueError(f"Not a regular workflow destination: {path.name}")
 
 
-def discard_stage(folder):
-    """Reclaim only a private, marked workspace while holding the writer lock."""
-    info = folder.lstat()
-    marker = folder / ".owner"
-    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-            or not marker.is_file() or marker.is_symlink()):
-        return
-    try:
-        receipt = json.loads(marker.read_bytes())
-        if (not isinstance(receipt, dict) or receipt.get("stage") != folder.name
-                or not isinstance(receipt.get("files"), list)):
-            return
-        for name in receipt["files"]:
-            check_name(name)
-    except ValueError:
-        return
-    names = {normalize("NFC", name) for name in receipt["files"]} | {".commit", ".list"}
-    present = set(os.listdir(folder)) - {".owner"}
-    if any(normalize("NFC", name) not in names for name in present):
-        return
-    for name in present:
-        (folder / name).unlink()
-    marker.unlink()
-    folder.rmdir()
-
-
-@contextmanager
-def staging(directory, names):
-    # Stage under the actual basenames. Exclusive creation also detects aliases
-    # on case-insensitive filesystems before the manifest can change.
-    folder = directory / (".workflow-stage-" + uuid4().hex)
-    folder.mkdir(mode=0o700)
-    marker = folder / ".owner"
-    try:
-        marker.write_text(json.dumps({"stage": folder.name, "files": list(names)}), encoding="utf-8")
-    except OSError:
-        marker.unlink(missing_ok=True)
-        folder.rmdir()
-        raise
-    try:
-        yield folder
-    finally:
-        discard_stage(folder)
-
-
 def write_stage(path, text):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as out:
@@ -220,7 +173,8 @@ def write_stage(path, text):
 def install(directory, fd, files):
     committed = False
     try:
-        with staging(directory, files) as work:
+        with TemporaryDirectory(dir=directory, prefix=".workflow-stage-") as folder:
+            work = Path(folder)
             for name, item in files.items():
                 check_destination(directory / name)
                 item["mtime_ns"] = write_stage(work / name, item["body"])
@@ -245,9 +199,6 @@ def install(directory, fd, files):
 def publish(directory, workflows):
     manifest = directory / MANIFEST
     with locked(directory, fcntl.LOCK_EX) as fd:
-        for path in directory.glob(".workflow-stage-*"):
-            if re.fullmatch(r"\.workflow-stage-[0-9a-f]{32}", path.name):
-                discard_stage(path)
         check_destination(manifest)
         files = {}
         for row in workflows:

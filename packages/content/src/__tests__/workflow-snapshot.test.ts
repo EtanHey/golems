@@ -249,9 +249,12 @@ test("an interrupted first manifest rename preserves the previous generation", a
   // Both the old and new scripts must reach the first rename.
   await interrupt("first rename");
   expect(await restore()).toEqual(oldBodies);
+  const prior = readdirSync(join(root, "workflows")).sort();
+  expect(prior.filter(name => !name.startsWith(".workflow-stage-"))).toEqual([".workflow-list", "1_a.json", "2_b.json"]);
   data = [];
   expect((await run("backup")).code).toBe(0);
-  expect(readdirSync(join(root, "workflows")).sort()).toEqual([".workflow-list", "1_a.json", "2_b.json"]);
+  expect(readdirSync(join(root, "workflows")).sort()).toEqual(prior);
+  expect(await restore()).toEqual([]);
 }, 20000);
 
 for (const point of ["after commit", "after 1_a.json", "before list"]) {
@@ -396,15 +399,22 @@ test("a bad or incomplete manifest never falls back to legacy or sends a prefix"
   }
 }, 20000);
 
-test("an abandoned stage is reclaimed without deleting a similarly named file", async () => {
+test("an abandoned stage stays invisible and a later writer leaves it untouched", async () => {
   const lookalike = ".workflow-stage-" + "a".repeat(32);
   writeFileSync(join(root, "workflows", lookalike), "unrelated");
   data = [a, b];
   await interrupt("first rename");
+  const stages = readdirSync(join(root, "workflows")).filter(name => name !== lookalike);
+  expect(stages).toHaveLength(1);
+  expect(stages[0]).toStartWith(".workflow-stage-");
+  const abandoned = join(root, "workflows", stages[0]);
+  expect(statSync(abandoned).mode & 0o777).toBe(0o700);
+  expect(read(join(stages[0], "1_a.json"))).toBe(pretty(a));
   expect(await restore()).toEqual([]);
   await backup([c]);
   expect(await restore()).toEqual([wire(c)]);
-  expect(readdirSync(join(root, "workflows")).sort()).toEqual([".workflow-list", lookalike, "3_c.json"]);
+  expect(readdirSync(join(root, "workflows")).sort()).toEqual([".workflow-list", lookalike, stages[0], "3_c.json"].sort());
+  expect(read(join(stages[0], "1_a.json"))).toBe(pretty(a));
   expect(read(lookalike)).toBe("unrelated");
 }, 20000);
 
@@ -435,18 +445,18 @@ test("invalid committed file time fails closed before the first POST", async () 
   expect(result.code).not.toBe(0);
 }, 20000);
 
-for (const fault of ["an overlong filename", "a staging receipt error"]) {
+for (const fault of ["an overlong filename", "a staging write error"]) {
   test(`${fault} neither changes the snapshot nor blocks the next writer`, async () => {
     await seed();
     const overlong = fault === "an overlong filename";
     if (overlong) data = [changedA, { ...c, name: "c".repeat(300) }];
     const result = await run("backup", overlong ? {} : withHook(`
-def fail_receipt(event, args):
-    if event == "open" and str(args[0]).endswith("/.owner") and args[1] == "w":
-        raise OSError("receipt write failed")
-sys.addaudithook(fail_receipt)
+def fail_write(event, args):
+    if event == "open" and str(args[0]).endswith("/3_c.json") and args[2] & os.O_WRONLY:
+        raise OSError("stage write failed")
+sys.addaudithook(fail_write)
 `));
-    if (!overlong) expect(result.stderr).toContain("receipt write failed");
+    if (!overlong) expect(result.stderr).toContain("stage write failed");
     expect(result.code).not.toBe(0);
     expect(await restore()).toEqual(oldBodies);
     await backup([c]);
