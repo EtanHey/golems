@@ -20,6 +20,7 @@ test('names everything of the layer that is left, with its path and what to do, 
   link(at('Gits/golems/skills/golem-powers/cmux-agents'), at('.agents/skills/cmux-agents'));
   link(at('.agents/skills'), at('.codex/skills'));
   file(at('.cursor/skills/cmux/SKILL.md')); file(at('.gemini/skills/cmux/SKILL.md'));
+  link('../../../.agents/skills/cmux', at('.gemini/config/skills/cmux'));
   file(at('.golems/skills/golem-powers/cmux/SKILL.md'));
   file(at('bin/cmux')); link(at('opt/homebrew/Cellar/cmuxlayer/1.0/bin/cmuxlayer'), at('opt/homebrew/bin/cmuxlayer'));
   file(at('Library/LaunchAgents/com.cmuxlayer.resource-guard.plist'));
@@ -33,7 +34,7 @@ test('names everything of the layer that is left, with its path and what to do, 
   expect(lines(result).map(line => line.match(/^.*? (\/.*?): (.+)$/).slice(1))).toEqual([
     ['.claude/skills/cmux', 'link to '], ['.agents/skills/cmux-agents', 'link to '],
     ['.cursor/skills/cmux', 'not a link'], ['.gemini/skills/cmux', 'not a link'],
-    ['.golems/skills/golem-powers/cmux', 'not a link'],
+    ['.gemini/config/skills/cmux', 'delete the link'], ['.golems/skills/golem-powers/cmux', 'not a link'],
     ['bin/cmux', 'delete the file'], ['opt/homebrew/bin/cmuxlayer', 'goes with its Homebrew formula'],
     ['Library/LaunchAgents/com.cmuxlayer.resource-guard.plist', 'run launchctl bootout gui/'],
     ['Applications/cmux.app', 'quit it'], ['opt/homebrew/Cellar/cmuxlayer', 'run brew uninstall cmuxlayer'],
