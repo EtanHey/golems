@@ -182,7 +182,7 @@ export function generateDailyNote(data: DailyData, targetDate: Date, previous = 
   // Auto-generated sections (open)
   if (data.events === null) {
     const warning = "> _Calendar could not be read_";
-    const saved = previous.match(/^> \[!example\] Schedule((?:\r?\n>(?! \[!)[^\r\n]*)*)/m)?.[1] ?? "";
+    const saved = previous.match(scheduleBlock)?.[2] ?? "";
     const entries = saved.split(/\r?\n/).filter((line) =>
       line && line !== warning && line !== "> _No events today — open day_"
     );
@@ -222,107 +222,33 @@ export function generateDailyNote(data: DailyData, targetDate: Date, previous = 
 
 // --- Section Merge Logic ---
 
-export interface UserSections {
-  original?: string;
-  priorities?: string | null;
-  morningCheckIn: string | null;
-  reflections: string | null;
-  eveningDebrief: string | null;
-}
+const scheduleBlock = /^(> \[!example\][-+]? Schedule)((?:\r?\n>(?! \[!)[^\r\n]*)*)(?=\r?$)/m;
+const coachBlock = /^(> \[!tip\][-+]? Coach Says)((?:\r?\n>(?! \[!)[^\r\n]*)*)(?=\r?$)/m;
+const prioritiesBlock = /^> \[!success\][-+]? Priorities(?:\r?\n>(?! \[!)[^\r\n]*)*(?=\r?$)/m;
+const pendingBlock = /\r?\n>\r?\n> \*\*From golems:\*\*(?:\r?\n> - \[(?:HIGH|MEDIUM|LOW)\] [^\r\n]*)*/;
 
-// Stop before the next callout or separator, including the blank lines
-// between blocks. Without multiline mode, $ means the end of the note.
-function callout(heading: RegExp): RegExp {
-  return new RegExp(
-    heading.source + String.raw`\r?\n([\s\S]*?)(?=(?:\r?\n)+(?:> \[!|---)|$)`,
-  );
-}
-
-const morningBlock = callout(/> \[!question\][-+ ]* Morning Check-in/);
-const reflectionBlock = callout(/> \[!note\][-+ ]* Reflections/);
-const debriefBlock = callout(/> \[!warning\][-+ ]* Evening Debrief/);
-
-/**
- * Extract user-filled content from existing daily note.
- * Returns non-null for sections where the user has written something.
- */
-export function extractUserSections(content: string): UserSections {
-  // The numbered choices belong to the author. Refresh the generated list below them.
-  const priorities = content.match(
-    /> \[!success\] Priorities\r?\n[\s\S]*?(?=\r?\n>\r?\n> \*\*From golems:\*\*|(?:\r?\n)+(?:> \[!|---)|$)/,
-  )?.[0];
-
-  const sections: UserSections = {
-    original: content,
-    priorities: priorities && priorities !== generatePriorities([]) ? priorities : null,
-    morningCheckIn: null,
-    reflections: null,
-    eveningDebrief: null,
-  };
-
-  const morningMatch = content.match(morningBlock);
-  if (morningMatch) {
-    const morning = morningMatch[0].replace(/\r?\n+$/, "");
-    if (morning !== generateMorningCheckIn()) sections.morningCheckIn = morning;
-  }
-
-  const reflections = content.match(reflectionBlock)?.[0];
-  if (reflections && reflections !== generateReflections()) {
-    sections.reflections = reflections;
-  }
-
-  const debrief = content.match(debriefBlock)?.[0];
-  // A note can end partway through the unanswered checklist.
-  if (debrief && !generateEveningDebrief().startsWith(debrief)) {
-    sections.eveningDebrief = debrief;
-  }
-
-  return sections;
-}
-
-/**
- * Merge user-filled sections back into freshly generated note.
- * Auto-generated schedule and coaching sections get updated.
- * User sections are preserved if they have content.
- */
-export function mergeUserSections(fresh: string, user: UserSections): string {
-  if (user.original !== undefined) {
-    // Keep the author's document as the template, including its line endings.
-    let note = user.original;
-    for (const block of [
-      /^> \[!example\] Schedule(?:\r?\n>(?! \[!)[^\r\n]*)*/m,
-      /^> \[!tip\] Coach Says(?:\r?\n>(?! \[!)[^\r\n]*)*/m,
-    ]) {
-      const replacement = fresh.match(block)?.[0];
-      if (!replacement) continue;
-      if (block.test(note)) note = note.replace(block, () => replacement);
-      else note += "\n\n" + replacement;
+export function mergeUserSections(fresh: string, existing: string): string {
+  const newline = existing.match(/\r?\n/)?.[0] ?? "\n";
+  const format = (text: string) => text.replace(/\r?\n/g, newline);
+  let note = existing;
+  for (const block of [scheduleBlock, coachBlock]) {
+    const replacement = fresh.match(block);
+    if (!replacement) continue;
+    if (block.test(note)) {
+      note = note.replace(block, (_, heading) => heading + format(replacement[2]));
+    } else {
+      note += newline.repeat(2) + format(replacement[0]);
     }
-    const pending = /\r?\n>\r?\n> \*\*From golems:\*\*(?:\r?\n> - [^\r\n]*)*/;
-    const next = fresh.match(pending)?.[0] ?? "";
-    return note.replace(
-      /^> \[!success\] Priorities(?:\r?\n>(?! \[!)[^\r\n]*)*/m,
-      (choices) => pending.test(choices)
-        ? choices.replace(pending, () => next)
-        : choices + next,
-    );
-  }
-  let result = fresh;
-  const { priorities } = user;
-  if (priorities) {
-    result = result.replace(generatePriorities([]), () => priorities);
   }
 
-  const { morningCheckIn, reflections, eveningDebrief } = user;
-  if (morningCheckIn) {
-    result = result.replace(morningBlock, () => morningCheckIn);
+  const priorities = fresh.match(prioritiesBlock)?.[0] ?? "";
+  const next = format(priorities.match(pendingBlock)?.[0] ?? "");
+  if (!prioritiesBlock.test(note) && next) {
+    return note + newline.repeat(2) + format(priorities);
   }
-  if (reflections) {
-    result = result.replace(reflectionBlock, () => reflections);
-  }
-  if (eveningDebrief) {
-    result = result.replace(debriefBlock, () => eveningDebrief);
-  }
-
-  return result;
+  return note.replace(prioritiesBlock, (choices) =>
+    pendingBlock.test(choices)
+      ? choices.replace(pendingBlock, () => next)
+      : choices + next,
+  );
 }

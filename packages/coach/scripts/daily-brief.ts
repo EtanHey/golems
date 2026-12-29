@@ -26,7 +26,6 @@ import {
 } from "../src/status-aggregator";
 import {
   generateDailyNote,
-  extractUserSections,
   mergeUserSections,
   type DailyData,
 } from "../src/daily-brief";
@@ -135,11 +134,10 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    const userSections = extractUserSections(existing);
     const fresh = data.events === null
       ? generateDailyNote(data, targetDate, existing)
       : markdown;
-    const merged = mergeUserSections(fresh, userSections);
+    const merged = mergeUserSections(fresh, existing);
     writeFileSync(filePath, merged);
     console.log(`Updated: ${filePath}`);
   } else {
