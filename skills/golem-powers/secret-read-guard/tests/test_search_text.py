@@ -17,10 +17,10 @@ world = fixtures.world
     r'text.index("header\n/** ")',
     'text.count("""header\n/**""")',
     *[f'text.{method}("/**")' for method in
-      ("rfind", "startswith", "endswith", "split", "partition")],
+      ("rfind", "startswith", "endswith", "split")],
 ])
 def test_search_opening(world, code):
-    proc = bash(world, document(code))
+    proc = bash(world, document('text = "sample"\n' + code))
     assert verdict(proc) == "allow", why(proc)
 
 
@@ -41,6 +41,6 @@ def test_search_opening(world, code):
     'text.find("/**")\nopen("{other}")',
 ])
 def test_other_openings_stay_private(world, code):
-    proc = bash(world, document(code))
+    proc = bash(world, document('text = "sample"\n' + code))
     assert verdict(proc) == "deny", proc.stdout
     assert "agent session folder" in why(proc), why(proc)

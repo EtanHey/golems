@@ -19,13 +19,13 @@ world = fixtures.world
         sys.version_info < (3, 12), reason="unreliable f-string offsets")),
 ])
 def test_division_with_search(world, expr):
-    proc = bash(world, document('size = 123\nused = size\ntext.find("/**")\nprint(' + expr + ')'))
+    proc = bash(world, document('text = "sample"\nsize = 123\nused = size\ntext.find("/**")\nprint(' + expr + ')'))
     assert verdict(proc) == "allow", why(proc)
 
 
 @pytest.mark.parametrize("expr", ['"/2**30"', 'f"size /2**30"', 'open("{other}")', '(Path("/"))/2**30',
                                   '(size)/2**power', '(size)/base**30'])
 def test_path_with_search(world, expr):
-    proc = bash(world, document('text.find("/**")\nprint(' + expr + ')'))
+    proc = bash(world, document('text = "sample"\ntext.find("/**")\nprint(' + expr + ')'))
     assert verdict(proc) == "deny", proc.stdout
     assert "agent session folder" in why(proc), why(proc)
