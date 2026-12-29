@@ -56,7 +56,7 @@ class PrepareMineContextUserMessages(unittest.TestCase):
             ("mcp__voicelayer__voice_ask", [{"type": "text", "text": '{"transcript":"yes"}'}]),
             ("AskUserQuestion", {"answers": {"wrong option": "Please fix the second example"}}),
             ("AskUserQuestion", {"questions": ["wrong option"], "answers": {}}),
-            ("Read", "Please fix this unrelated output"),
+            ("Read", {"transcript": "Please fix this unrelated output"}),
             ("voice_ask", '{"heard":false,"transcript":"ignored"}'),
         ]):
             call = {"type": "tool_use", "id": str(index), "name": name}
