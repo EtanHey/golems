@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { nodePath, realNode } from "../../../../scripts/tests/lib/node-home.mjs";
@@ -155,17 +155,57 @@ test.each(["capture", "verification"])("a crash after %s finishes exactly one ha
   }
 });
 
-test.each(["both links", "destination only"])("an interruption after linking with %s cannot prove capture", (remaining) => {
+function interruptedLink() {
   const repo = fixture({ [name]: "original" });
   const crash = apply(repo, moveBarrier('if (capture) process.exit(86);', ""));
   expect(crash.status, crash.stderr).toBe(86);
   const intent = intentOf(repo);
   expect(read(intent.progressFile).moves[0].locations).toEqual([source, target, intent.moves[0].recovery]);
+  for (const path of [source, target]) {
+    const stat = lstatSync(join(repo, path), { bigint: true });
+    expect(stat.dev + ":" + stat.ino).toBe(intent.moves[0].identity);
+    expect(readFileSync(join(repo, path), "utf8")).toBe("original");
+  }
+  return { repo, intent };
+}
+
+test("an interruption with both recorded links resumes capture", () => {
+  const { repo, intent } = interruptedLink();
+  const retry = apply(repo);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(existsSync(join(repo, source))).toBe(false);
+  expect(existsSync(join(repo, intent.moves[0].recovery))).toBe(false);
+  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
+  expect(read(intent.progressFile)).toMatchObject({ complete: true, moves: [{ state: "moved", captureVerified: true }] });
+  expect(entries(repo, "handoff")).toHaveLength(1);
+});
+
+test("an interruption with the destination only cannot prove capture", () => {
+  const { repo, intent } = interruptedLink();
+  renameSync(join(repo, source), join(repo, "unconfirmed"));
+  retryConflict(repo, intent, { [target]: "original" });
+});
+
+test("an editor save between linking and recovery keeps both versions", () => {
+  const { repo, intent } = interruptedLink();
+  writeFileSync(join(repo, "revision"), "revision");
+  renameSync(join(repo, "revision"), join(repo, source));
+  retryConflict(repo, intent, { [source]: "revision", [target]: "original" });
+});
+
+test("interrupted links stay in place while the month is held", () => {
+  const { repo, intent } = interruptedLink();
+  const hold = join(repo, "docs.local/2026-01/credentials.json");
+  writeFileSync(hold, "fixture");
+  const result = apply(repo);
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("dry run");
+  expect(read(intent.progressFile).moves[0].state).toBe("moving");
   expect(readFileSync(join(repo, source), "utf8")).toBe("original");
-  const expected = { [target]: "original" };
-  if (remaining === "destination only") renameSync(join(repo, source), join(repo, "unconfirmed"));
-  else expected[source] = "original";
-  retryConflict(repo, intent, expected);
+  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
+  expect(entries(repo, "handoff")).toEqual([]);
+  renameSync(hold, join(repo, "aside"));
+  expect(apply(repo).status).toBe(0);
 });
 
 test.each(["capture", "conflict", "restore", "second save"])("editor recovery preserves all versions across %s", (point) => {
@@ -240,9 +280,18 @@ test("a redirected month parent cannot receive a file link", () => {
 
 test("cross-device capture failure keeps both links and never falls back", () => {
   const repo = fixture({ [name]: "original" });
-  const result = apply(repo, moveBarrier('if (capture) return { status: 1, stderr: "EXDEV" };', ""));
-  expect(result.stderr).toContain("EXDEV");
-  retryConflict(repo, intentOf(repo), { [source]: "original", [target]: "original" });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = apply(repo, moveBarrier('if (capture) return { status: 1, stderr: "EXDEV" };', ""));
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("EXDEV");
+    expect(readFileSync(join(repo, source), "utf8")).toBe("original");
+    expect(readFileSync(join(repo, target), "utf8")).toBe("original");
+    expect(entries(repo, "handoff")).toEqual([]);
+  }
+  const retry = apply(repo);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
+  expect(existsSync(join(repo, source))).toBe(false);
 });
 
 test.each([true, false])("a legacy destination must match the recorded file (same=%s)", (same) => {

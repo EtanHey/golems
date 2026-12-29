@@ -117,7 +117,7 @@ function retireCapture(record, i, restore) {
 
 // One interrupted batch can have several intents for the same pending
 // source. Share proof only for that exact source, target and inode.
-function reconcile(records, eligible) {
+function reconcile(records, eligible, conflicts = [], operations) {
   const verified = new Set();
   for (const record of records) {
     const { intent, progress } = record;
@@ -125,9 +125,16 @@ function reconcile(records, eligible) {
       const previous = progress.moves[i];
       if (previous?.state === "conflict") conflict(record, i, previous.reason);
       if (!m.recovery) continue;
-      if (entry(join(intent.repo, m.recovery))) {
+      const seen = observe(intent, m);
+      if (seen[m.recovery]) {
         if (!["moving", "verified"].includes(previous?.state)) conflict(record, i, "occupied recovery slot");
         retireCapture(record, i);
+      } else if (previous?.state === "moving" && matches(m, seen[m.from]) && matches(m, seen[m.to])) {
+        // Only eligible pairs reach the scanner's collision list.
+        const pair = conflicts.findIndex((c) => c.from === m.from && c.to === m.to);
+        if (pair < 0) throw new Error(`Rollup held ${m.from} and ${m.to}. Check the dry run before retrying --apply.`);
+        moveOne(record, i, operations, true);
+        conflicts.splice(pair, 1);
       }
       const proof = progress.moves[i];
       if (proof?.captureVerified === true && ["verified", "moved"].includes(proof.state)) verified.add(key(m));
@@ -154,7 +161,7 @@ function reconcile(records, eligible) {
   }
 }
 
-function moveOne(record, i, { renameExclusive, linkExclusive }) {
+function moveOne(record, i, { renameExclusive, linkExclusive }, alreadyLinked = false) {
   const { intent, progress } = record;
   const move = intent.moves[i];
   const from = join(intent.repo, move.from);
@@ -169,14 +176,14 @@ function moveOne(record, i, { renameExclusive, linkExclusive }) {
     } else {
       // The link anchors the original. Capture whichever entry occupies
       // the public name after the identity reads, never unlink that name.
-      linkExclusive(from, to);
+      if (!alreadyLinked) linkExclusive(from, to);
       if (!matches(move, entry(from)) || !matches(move, entry(to))) throw new Error("linked file changed");
       renameExclusive(from, join(intent.repo, move.recovery));
     }
   } catch (error) {
     const seen = observe(intent, move);
-    if (matches(move, seen[move.from]) && Object.keys(seen).length === 1) {
-      setState(record, i, "pending", seen);
+    if (matches(move, seen[move.from]) && !seen[move.recovery] && (!seen[move.to] || matches(move, seen[move.to]))) {
+      setState(record, i, seen[move.to] ? "moving" : "pending", seen);
       saveProgress(record);
       throw new Error(`Could not move ${move.from} (${error.message}), fix the filesystem error and retry --apply.`);
     }
@@ -222,7 +229,7 @@ export function apply(args, buildPlan, operations) {
   const plan = buildPlan(args, scanned);
   const dir = join(plan.repo, "docs.local", PLAN_DIR);
   const records = entry(dir) ? openRecords(dir) : [];
-  reconcile(records, scanned);
+  reconcile(records, scanned, plan.conflicts, operations);
   const collision = plan.conflicts[0];
   if (collision) throw new Error(`Rollup conflict between ${collision.from} and ${collision.to}. Save each version under a separate name and retry --apply.`);
   if (!records.length && !plan.moves.length) return plan;
