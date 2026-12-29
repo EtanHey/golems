@@ -2372,12 +2372,12 @@ class GuardedRemoveTests(unittest.TestCase):
         with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} names the target'):
             self.module.check_no_process(target)
 
-    def check_child_args(self, target, *args):
+    def check_child_args(self, target, *args, refusal='process {pid} names the target'):
         with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *args],
                               env=self.child_env(stubs=False)) as child:
             try:
                 self.module.Popen = subprocess.Popen
-                with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} names the target'):
+                with self.assertRaisesRegex(self.module.Refused, refusal.format(pid=child.pid)):
                     self.module.check_no_process(target)
             finally:
                 child.kill()
@@ -2397,13 +2397,13 @@ class GuardedRemoveTests(unittest.TestCase):
         return f"{target} {unicodedata.normalize('NFD', str(target))}"
 
     def test_program_unprintable(self):
-        self.module.Popen = subprocess.Popen
+        # Some systems print these names unchanged. A program that names one is never missed.
+        refusal = 'process {pid} names the target|cannot read process list'
         for name in ('👨\u200d👩\u200d👧', 'zero\u200bwidth', 'a\tb'):
             with self.subTest(name=name):
                 target = self.home / name
                 target.mkdir()
-                with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
-                    self.module.check_no_process(target)
+                self.check_child_args(target, str(target / 'task'), refusal=refusal)
 
     def test_program_missing_ps_row(self):
         with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
