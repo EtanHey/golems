@@ -654,13 +654,25 @@ mkdir -p "$HOME/.codex"
 if [ ! -e "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then ln -s "$HOME/.agents/skills" "$HOME/.codex/skills"
 elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
   awk -F '\t' '$1=="agents" {print $2}' "$work/catalog" > "$work/client-catalog"
+  agents_skills=$(CDPATH='' cd -P "$HOME/.agents/skills" && pwd)
   for link in "$HOME/.codex/skills/"* "$HOME/.codex/skills/".[!.]* "$HOME/.codex/skills/"..?*; do
     [ "${1-all}" != add ] || break
     [ -e "$link" ] || [ -L "$link" ] || continue
     name=$(basename "$link")
     in_catalog "$name" && continue
     case "$name" in .*) ;; *)
-      if [ -L "$link" ] && target=$(readlink "$link") && [ "$target" = "$HOME/.agents/skills/$name" ]; then
+      if [ -L "$link" ] && is_retired_skill "$name"; then
+        resolved=$(resolve_skill_link "$link") || resolved=''
+        remove_retired=false
+        case "$resolved" in "$prefix/releases/"*) remove_retired=true ;;
+          # A forwarding link ends here once the agents link it named is gone.
+          "$agents_skills/$name") [ -e "$resolved" ] || remove_retired=true ;;
+          *) ! is_retired_checkout_link "$name" "$resolved" || remove_retired=true ;;
+        esac
+        if [ "$remove_retired" = true ]; then
+          rm "$link"; printf 'Removed retired layer link %s\n' "$link"; continue
+        fi
+      elif [ -L "$link" ] && target=$(readlink "$link") && [ "$target" = "$HOME/.agents/skills/$name" ]; then
         remove_retired=false
         if [ ! -e "$link" ]; then remove_retired=true
         else
@@ -670,8 +682,6 @@ elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
         if [ "$remove_retired" = true ]; then
           rm "$link"; printf 'Removed retired release link %s\n' "$link"; continue
         fi
-      elif [ -L "$link" ] && resolved=$(resolve_skill_link "$link") && is_retired_checkout_link "$name" "$resolved"; then
-        rm "$link"; printf 'Removed retired layer link %s\n' "$link"; continue
       fi ;;
     esac
     printf 'Keeping existing path %s\n' "$link"

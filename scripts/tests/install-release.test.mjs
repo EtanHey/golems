@@ -384,17 +384,32 @@ test("a retired layer's link stays when its checkout is gone, does not prove its
   const result = install(dir); ok(result);
   expect(present(own)).toEqual(own); keptOnce(result, own);
 });
+test("Codex links that forward to the agents folder go with a retired layer's agents links, and stay with them", () => {
+  for (const goes of [true, false]) {
+    const dir = home(), agents = join(dir, '.agents/skills'), skills = join(dir, '.codex/skills');
+    mkdirSync(agents, { recursive: true }); mkdirSync(skills, { recursive: true });
+    if (goes) {
+      symlinkSync(join(provenCheckout(join(dir, 'Gits/golems')), 'cmux'), join(agents, 'cmux'));
+      symlinkSync(join(dir, '.golems/releases/old/skills/golem-powers/cmux-agents'), join(agents, 'cmux-agents'));
+    } else {
+      symlinkSync(join(dir, 'gone/golems/skills/golem-powers/cmux'), join(agents, 'cmux')); mkdirSync(join(agents, 'cmux-agents'));
+    }
+    symlinkSync(join(agents, 'cmux'), join(skills, 'cmux')); symlinkSync('../../.agents/skills/cmux-agents', join(skills, 'cmux-agents'));
+    const paths = [agents, skills].flatMap(at => [join(at, 'cmux'), join(at, 'cmux-agents')]);
+    ok(install(dir)); expect(present(paths)).toEqual(goes ? [] : paths);
+  }
+});
 test("a retired layer's links into a release go, and only links into golems go", () => {
   const plant = () => {
     const dir = home(), mine = join(dir, 'my-skills/cmux'), gone = [], own = [];
     mkdirSync(mine, { recursive: true }); writeFileSync(join(mine, 'SKILL.md'), 'my own');
-    for (const client of ['.claude', '.agents']) {
+    for (const client of ['.claude', '.agents', '.codex']) {
       const skills = join(dir, client, 'skills'); mkdirSync(skills, { recursive: true });
-      symlinkSync(mine, join(skills, 'cmux')); own.push(join(skills, 'cmux'));
+      own.push(join(skills, 'cmux'));
+      if (client === '.codex') mkdirSync(join(skills, 'cmux')); else symlinkSync(mine, join(skills, 'cmux'));
       symlinkSync(join(dir, '.golems/releases/old/skills/golem-powers/cmux-agents'), join(skills, 'cmux-agents'));
       gone.push(join(skills, 'cmux-agents'));
     }
-    const folder = join(dir, '.codex/skills/cmux'); mkdirSync(folder, { recursive: true }); own.push(folder);
     return { dir, mine, gone, own };
   };
   const { dir, mine, gone, own } = plant(), result = install(dir); ok(result);
