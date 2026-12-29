@@ -494,6 +494,8 @@ Preview and apply check pins, running programs, open files and prefix links, inc
 Links in user and system LaunchAgents and system LaunchDaemons are checked regardless of
 their suffix, and property lists are checked for references to the release.
 An executable inside the folder or a command line naming that release counts as running.
+For a target such as `1.6.8`, a plain path naming that number with one more part (`.1`)
+or with a revision (`_1`) refers to a different release. Links and ambiguous suffixes still stop removal.
 The formula name anywhere in a command line or a whole word matching an entry in the release's
 `bin` or `sbin` counts if the program started before the later of the two
 link updates, with five seconds added for clock precision. It may still use the old
@@ -506,6 +508,12 @@ and `.pyc` files directly in `__pycache__` have no age limit.
 Hard links, special files and Git metadata stop removal. Read-only files are fine.
 The owner needs write and search permission on the formula folder and every folder in the release.
 The remover never invokes Homebrew.
+
+The remover keeps the install receipt until it has cleared the payload and checked that
+only the receipt remains. If removal stops after a name was removed, the next preview of
+the same folder names the unfinished preview. Inspect what remains and preview again.
+Every check still applies, including the receipt check. If the final directory removal
+fails after the receipt goes, the empty folder needs manual inspection.
 
 ## Runtime copies
 
@@ -789,11 +797,15 @@ who wrote it and that it releases this clone.
 
 - **Two checkouts.** The clone and `Gits/<repo>` must be separate real folders with real
   `.git` directories and the same single GitHub origin. SSH and HTTPS spellings of the same
-  repository agree. The clone must stand outside every other checkout. The metadata and
+  repository agree, including differences in owner or repository capitalization.
+  The clone must stand outside every other checkout. The metadata and
   configuration checks for a [retired checkout](#retired-checkout) apply. A linked worktree,
   a submodule, an unfinished operation, a link inside Git metadata or even an empty
   `.git/objects/info/alternates` refuses it. For a symlink under `.git/hooks`, the refusal
   shows the hook path and the link text without opening its target.
+- **Separate removals for shared files.** If two eligible clone rows share a hard link,
+  preview refuses both. Removing either name would change the link count and change time
+  recorded for the other clone. Remove one clone at a time, with a fresh preview for each.
 - **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
   `objects` directories, including bare repositories. It checks the directory itself and
   each path in `objects/info/alternates` by folder identity, resolving relative names from
@@ -1442,6 +1454,12 @@ refusals below still apply.
   a command line naming the folder counts as running. A calling system shell started with
   command text does not count. End the program or restart the computer and preview again.
   Removal is also refused if `ps` cannot print the folder name back exactly.
+  For a non-ASCII folder, ambiguous character rendering on a process row stops
+  the check. The message identifies the PID and omits the command text.
+  For apps, clones and store work copies, a target name embedded in another
+  absolute path can be an independent archive copy. The remover discounts
+  it only when the path exists, is unambiguous and leads outside the target.
+  Links, unresolved paths and arguments that also name the target still block removal.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
   [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
   [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):
@@ -1667,12 +1685,31 @@ directory must be outside every repository: the tool runs `git rev-parse` there 
 `GIT_*` variable removed and the C locale, and only git's own answer that neither the folder nor
 any folder above it is a repository (exit 128) counts. Any other exit or output refuses, such as
 the one for a `.git` file that leads nowhere, and so does a work tree, a bare
-repository or Git metadata at or above the directory. One JSON row per entry per run
-(plus a `STARTED` row when applying an eligible `released-clone` or `store-work-copy`),
-previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
-parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
+repository or Git metadata at or above the directory.
+
+Preview writes one row per entry, including refusals. Apply writes `STARTED` before
+the final checks for each eligible **directory** it reaches, including a cache.
+An ordinary finish adds `REMOVED` or `FAILED`. A lone `STARTED` proves neither
+that a file was removed nor that the attempt finished. Inspect what remains before
+retrying. Single-file targets have no `STARTED` row. Skipped entries get `SKIPPED`,
+and a failure can leave later entries without any apply row.
+
+For example, a successful apply of a cache directory followed by one runtime file
+produces these rows in order.
+
+| Kind | Verdict |
+| --- | --- |
+| `cache` | `STARTED` |
+| `cache` | `REMOVED` |
+| `runtime-copy` | `REMOVED` |
+
+Each entry's JSON row records the time, host, caller (`T3CODE_THREAD_ID` when set, the user and
+parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why.
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
 `authority_sha256` and `checks` (each of the five checks and its result).
+Once the final bundle checks start, the terminal row reports that round.
+Checks it never reached say `not evaluated`. The line number and digest stay
+empty unless that round found the exact authority line in the record.
 `drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
 `archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`;
 `moved-aside-app` adds `route` (`release` or `age`) and `ds_store` (each unlisted `.DS_Store`). A
