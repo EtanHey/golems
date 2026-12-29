@@ -157,11 +157,11 @@ class SourceCopyTests(unittest.TestCase):
         self.refused('Git tracks content here')
 
     def test_git_metadata_inside(self):
-        for name, make in (('.git', Path.mkdir), ('src/.git', Path.touch), ('src/.GIT', Path.mkdir)):
+        for number, (name, make) in enumerate((('.git', Path.mkdir), ('src/.git', Path.touch), ('src/.GIT', Path.mkdir))):
             with self.subTest(name=name):
                 make(self.copy / name)
                 self.refused('path is a Git repository root' if name == '.git' else f'contains Git metadata ({name})')
-                (self.copy / name).rename(self.base / f'gone-{name.replace("/", "-")}-{len(name)}')
+                (self.copy / name).rename(self.base / f'gone-{number}')
 
     def test_other_owner(self):
         with mock.patch.object(self.module.os, 'getuid', lambda uid=os.getuid(): uid + 1):
