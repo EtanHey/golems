@@ -4079,11 +4079,18 @@ def _process_executables_from_kernel():
 process_executables = _process_executables_from_kernel
 
 
+def process_path(path):
+    name = str(path)
+    if name.casefold().startswith(('/private/var/', '/private/tmp/', '/private/etc/')):
+        return name[len('/private'):]
+    return name
+
+
 def checked_executables(target, place):
-    prefix = fold(str(target)) + '/'
+    prefix = fold(process_path(target)) + '/'
     executables = {}
     for pid, executable in process_executables():
-        if any(fold(path).startswith(prefix) for path in (executable, os.path.realpath(executable))):
+        if any(fold(process_path(path)).startswith(prefix) for path in (executable, os.path.realpath(executable))):
             raise Refused(f'process {pid} runs from inside the {place}')
         executables[pid] = executable
     return executables
@@ -4101,7 +4108,7 @@ def separate_process_path(word, target):
     ps flattens arguments. Options, lists, quoted paths and unresolved names are
     ambiguous. A second spelling of the target (including a firmlink) still counts.
     """
-    if not re.fullmatch(r'/[\w./+-]+', word) or overlaps(word, target):
+    if not re.fullmatch(r'/[\w./+-]+', word) or overlaps(process_path(word), process_path(target)):
         return False
     try:
         if os.path.realpath(word, strict=True) != word or longer_name(Path(word)):
@@ -4117,7 +4124,7 @@ def separate_process_path(word, target):
 
 def check_no_process(target, place='bundle'):
     executables = checked_executables(target, place)
-    path = re.compile(re.escape(fold(str(target))) + r"""(?=[/ '":,;)=]|$)""")
+    path = re.compile(re.escape(fold(process_path(target))) + r"""(?=[/ '":,;)=]|$)""")
     for pid, _, args in process_commands(place, executables, target):
         if path.search(fold(args)):
             mentions = [word for word in args.split(' ') if path.search(fold(word))]
@@ -4864,8 +4871,9 @@ def names_keg(target, text):
     """Check each mention. Only a complete numeric suffix can name a sibling."""
     # Keep the spelling of the path below the release, even on case-sensitive
     # disks. If normalization changes which mentions we see, stay conservative.
-    mentions = list(re.finditer(re.escape(str(target)), text, re.IGNORECASE))
-    if len(mentions) != fold(text).count(fold(str(target))):
+    spelling = process_path(target)
+    mentions = list(re.finditer(re.escape(spelling), text, re.IGNORECASE))
+    if len(mentions) != fold(text).count(fold(spelling)):
         return True
     for match in mentions:
         sibling = KEG_SIBLING.match(text, match.end())
@@ -4971,7 +4979,7 @@ def process_commands(place, executables, target=''):
 
 
 def check_keg_processes(target, relink_ns, ids):
-    path = fold(str(target))
+    path = fold(process_path(target))
     formula = fold(target.parent.name)
     names = []
     for rel in ids:
@@ -5496,7 +5504,7 @@ def store_copy_listing(bound, live, backup, *, retry):
         if stat.S_ISLNK(info.st_mode):
             check_scratch_link(bound.target, rel, os.readlink(name, dir_fd=fd), 'store-work-copy', 'work copy')
         label = deny_class(name, rel.split('/')[:-1], info.st_size, regular, DENY_CLASSES - {'database', 'secret'})
-        if label:
+        if label and not (label == 'backup' and regular and name == '.backup.lock' and info.st_size == 0):
             raise Refused(f'contains {label}: {rel}')
         if regular:
             count += 1

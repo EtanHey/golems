@@ -1181,8 +1181,11 @@ cannot inspect a process. Apply repeats the process checks after the last listin
 then reopens the same directory and rechecks the external files before removal.
 
 The remover never reads the contents of files in this directory. Only this kind permits
-database and secret names together without a content scan. The backup, model and
-session history name checks still apply. Preview reports the regular file count,
+database and secret names together without a content scan. A rehearsal may leave
+an empty regular file named exactly `.backup.lock`. Only `store-work-copy` allows
+this exception. The backup must still be newer than the lock. All other backup names
+remain blocked, and the model and session history checks still apply.
+Preview reports the regular file count,
 their total size by name and allocated bytes. Shared blocks and snapshots can reduce
 the space actually recovered.
 
@@ -1451,7 +1454,8 @@ refusals below still apply.
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
 - For released clones, store work copies, unreleased bundles, moved-aside apps and old kegs,
-  a command line naming the folder counts as running. A calling system shell started with
+  a command line naming the folder counts as running. Both spellings of a path count.
+  A calling system shell started with
   command text does not count. End the program or restart the computer and preview again.
   Removal is also refused if `ps` cannot print the folder name back exactly.
   For a non-ASCII folder, ambiguous character rendering on a process row stops

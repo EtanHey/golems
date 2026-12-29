@@ -41,6 +41,14 @@ def load_module(script=SCRIPT):
     return module
 
 
+def process_path_pairs(folder):
+    for root in ('var', 'tmp', 'etc'):
+        short = Path('/') / root / folder
+        long = Path('/private') / root / folder
+        yield short, long
+        yield long, short
+
+
 @unittest.skipIf(sys.version_info < (3, 11), 'guarded-remove needs Python 3.11+ (fd-bound removal)')
 class GuardedRemoveTests(unittest.TestCase):
     def setUp(self):
@@ -2254,6 +2262,72 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assert_refused(entry, f'contains {reason}: {name}')
                 path.unlink()
 
+    def rehearsal_lock(self):
+        entry = self.store_copy()
+        lock = self.copy / 'mini/standin/.backup.lock'
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        os.utime(lock, (100, 100))
+        return entry, lock
+
+    def test_store_copy_empty_rehearsal_lock(self):
+        entry, lock = self.rehearsal_lock()
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('2 files', result.stdout)
+        self.assertTrue(lock.is_file())
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertFalse(self.copy.exists())
+        self.assertTrue(self.live.is_file() and self.saved.is_file())
+
+    def test_store_copy_rehearsal_lock_limits(self):
+        entry, lock = self.rehearsal_lock()
+        lock.write_bytes(b'x')
+        os.utime(lock, (100, 100))
+        self.assert_refused(entry, 'contains backup: mini/standin/.backup.lock')
+        lock.write_bytes(b'')
+        for name in ('x.backup', '.Backup.lock', '.backup.lock.bak'):
+            with self.subTest(name=name):
+                lock = lock.rename(lock.with_name(name))
+                os.utime(lock, (100, 100))
+                self.assert_refused(entry, f'contains backup: mini/standin/{name}')
+        lock.unlink()
+        lock = lock.with_name('.backup.lock')
+        lock.symlink_to('../../nested/copy.db')
+        self.assert_refused(entry, 'contains backup: mini/standin/.backup.lock')
+        lock.unlink()
+        lock.mkdir()
+        self.assert_refused(entry, 'contains backup: mini/standin/.backup.lock')
+
+    def test_store_copy_rehearsal_lock_changed(self):
+        entry, lock = self.rehearsal_lock()
+        os.utime(lock, (201, 201))
+        self.assert_refused(entry, 'backup must be newer than mini/standin/.backup.lock')
+        os.utime(lock, (100, 100))
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout)
+        lock.write_bytes(b'x')
+        os.utime(lock, (100, 100))
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('contains backup: mini/standin/.backup.lock', result.stderr)
+        self.assertTrue(self.db.is_file())
+
+    def test_store_copy_rehearsal_lock_other_kinds(self):
+        _, lock = self.rehearsal_lock()
+        for kind in self.module.KINDS:
+            if kind != 'store-work-copy':
+                with self.subTest(kind=kind):
+                    result = self.run_tool([self.entry(self.copy, kind, checkout=False)])
+                    self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        # Exercise the shared name check in otherwise eligible trees as well.
+        for kind, root in (('build-output', self.home / 'project/dist'), ('cache', self.home / '.cache/pip')):
+            path = root / lock.relative_to(self.copy)
+            path.parent.mkdir(parents=True)
+            path.touch()
+            self.assert_refused(self.entry(root, kind), 'contains backup (mini/standin/.backup.lock)')
+
     def test_store_copy_requires_regular_files(self):
         entry = self.store_copy()
         alias = self.home / 'alias'
@@ -2525,6 +2599,27 @@ class GuardedRemoveTests(unittest.TestCase):
         (copy / 'task.py 2').symlink_to(target / 'task.py')
         with self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
             self.module.check_no_process(target)
+
+    def test_program_both_spellings(self):
+        for target, other in process_path_pairs(self.base.name):
+            with self.subTest(target=target):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}-2/task'), None)
+                self.assert_program_clear(target)
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}/task'), None)
+                with self.assertRaisesRegex(self.module.Refused, 'process 81 names the target'):
+                    self.module.check_no_process(target)
+        self.ps.communicate.return_value = (self.command_row(81, 1, 'python /variant/example/task'), None)
+        self.assert_program_clear(Path('/private/variant/example'))
+
+    def test_executable_both_spellings(self):
+        with mock.patch.object(os.path, 'realpath', side_effect=os.fspath):
+            for target, other in process_path_pairs(self.base.name):
+                with self.subTest(target=target):
+                    self.processes = [(81, f'{other}-2/tool')]
+                    self.assert_program_clear(target)
+                    self.processes = [(81, f'{other}/tool')]
+                    with self.assertRaisesRegex(self.module.Refused, 'process 81 runs from inside'):
+                        self.module.check_no_process(target)
 
     def test_program_ambiguous_prefix_still_refuses(self):
         target = self.home / 'Old.app'

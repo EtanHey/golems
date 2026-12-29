@@ -117,6 +117,7 @@ class OldKegTests(unittest.TestCase):
         self.assertFalse(first.exists())
         self.assertTrue(failed['during_removal'], 'partial keg lost its retry state')
         self.assertEqual(self.receipt.read_bytes(), original)
+        self.assertNotIn('by hand', failed['why'])
         warning = f"unfinished removal from preview {failed['preview']}"
         self.processes.append((42, str(self.program)))
         blocked = self.run_tool([self.row])
@@ -257,6 +258,17 @@ class OldKegTests(unittest.TestCase):
     def test_script_path(self):
         self.ps.communicate.return_value = (self.line(str(self.program).upper()), None)
         self.refused('process 42 names the target')
+
+    def test_keg_both_spellings(self):
+        for root, other in fixtures.process_path_pairs(self.base.name):
+            with self.subTest(root=root):
+                target = root / 'Cellar/brainlayer/1.6.8'
+                program = other / 'Cellar/brainlayer/1.6.8/tool'
+                self.ps.communicate.return_value = (self.line(program.parents[1] / '1.6.9/tool'), None)
+                self.module.check_keg_processes(target, 0, {})
+                self.ps.communicate.return_value = (self.line(program), None)
+                with self.assertRaisesRegex(self.module.Refused, 'process 42 names the target'):
+                    self.module.check_keg_processes(target, 0, {})
 
     def test_before_relink(self):
         for args in (self.opt / 'bin/tool', 'BrainLayer-worker'):
