@@ -913,6 +913,35 @@ for (const [name, file, start, has] of [
   for (const part of has) assert.ok(line.includes(part), part);
 });
 
+// The checks above only prove that the right words are there. A sentence added beside them can still take the rule
+// back, so refuse a ban on what the mission bullets and rule C allow, and a permission for what rule C bans.
+const SEAT_CONTRADICTIONS = [
+  /\b(?:never|not|no|nor|cannot|can't|doesn't|don't|mustn't)\b[^.;]*\b(?:orchestrat|coordinat|gather|recon|audit|leads? (?:a|an|any|bounded|the) )/i,
+  /\b(?:orchestrat\w*|coordinat\w*|gather\w*|recons?|audits?)\b[^.;]*\b(?:never|not|no longer|cannot|off Codex)\b/i,
+  /\bonly runs? scripts\b(?:(?!\b(?:not|never|cannot)\b)[^.;])*\b(?:may|can|goes?)\b[^.;]*\bCodex\b/i,
+];
+const seatContradiction = line => SEAT_CONTRADICTIONS.map(re => re.exec(line)?.[0]).find(Boolean);
+
+test('Codex-led seats: nothing beside the mission bullets or rule C contradicts them', () => {
+  const lines = read('skills/golem-powers/agent-routing/SKILL.md').split('\n');
+  const [repo, mission, ruleC] = ['- **Repo leads are Claude only**', '- **What a Codex seat may lead:**', '- **C.** ']
+    .map(start => {
+      const line = lines.find(l => l.startsWith(start));
+      assert.ok(line, start);
+      assert.equal(seatContradiction(line), undefined, start);
+      return line;
+    });
+  // Anywhere else, a sentence about a Codex seat may not take the mission away either.
+  for (const sentence of lines.flatMap(l => l.split(/(?<=[.;])\s/)).filter(s => /\bCodex(?:-led)? seats?\b/.test(s)))
+    assert.equal(seatContradiction(sentence), undefined, sentence);
+  // The check must be able to fail: each line, with a contradiction added, is refused.
+  for (const [line, added] of [
+    [repo, 'It never orchestrates.'], [repo, 'A Codex seat does not gather.'], [mission, 'Orchestration is not for Codex.'],
+    [mission, 'A Codex seat may not lead a mission.'], [ruleC, 'Codex never gathers.'], [ruleC, 'Recons stay off Codex.'],
+    [ruleC, 'A job that only runs scripts may go to Codex.'],
+  ]) assert.ok(seatContradiction(`${line} ${added}`), added);
+});
+
 test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {
   const text = read('skills/golem-powers/agent-routing/SKILL.md');
   const markers = [...text.matchAll(new RegExp(OVERRIDE_RE.source, 'g'))];

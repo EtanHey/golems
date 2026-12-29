@@ -180,7 +180,7 @@ Roles live in `standards/model-roles.json`. From the golems checkout, resolve wi
 role-owned model name; generated launcher commands keep the resolver substitution. Read the role's
 status and gate before dispatch.
 
-- `codex.subagent.mechanical` is a candidate, open for two uses only: Codex-internal mechanical children and the named `packet` (2026-10-04), and watchers, "anything that must sit and watch (a PR, CI, a file)" (Etan 2026-10-18, via orc collab), resolved with `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher`. Workers stay on `codex.implement`.
+- `codex.subagent.mechanical` is a candidate, open for two uses only: Codex-internal mechanical children and the named `packet` (2026-10-04), and watchers, "anything that must sit and watch (a PR, CI, a file)" (Etan 2026-10-18, via orc collab), resolved with `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher`. Builders stay on `codex.implement`; test-only runs and small reviews go to Terra (§ Codex seats C and D).
 - Effort is not in the roles file, except `claude.build`'s ruled default (`effort: medium` in its `t3_delegate.options`): every dispatch passes it (Codex `-E` / `effort:`), and the launcher refuses a worker spawn without it (`-E <level>` or `GOLEM_EFFORT`). For Claude, `default` means omit the flag: a sub-agent inherits the session's effort unless its frontmatter sets `effort:`. Gemini uses `launcher_tier`.
 
 ## Read Map

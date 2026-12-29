@@ -63,7 +63,7 @@ Fix, open the draft, babysit to green and merge are separate turns.
 
 **Merging:** small PRs merge right away on fast CI + 1 review. Heavy or e2e tests run per FEATURE BATCH (a full plan or feature change tested together), not per PR and not as a pre-merge gate. XS/S: 1 reviewer, 1 round.
 
-| PR | Merge when (all at `headRefOid`) |
+| PR | Merge when (checks green at `headRefOid`, review [covering it](#hard-gates)) |
 |---|---|
 | XS/S | Fast CI green and one clean round from the routed reviewer: merge now |
 | M | The same; round 2 only for BLOCKING findings |
@@ -114,7 +114,7 @@ Reviewers open and cite the artifacts; a review that cites only code is INVALID 
 **Before every merge**
 
 - **Never merge with zero reviews.** Merge only after at least one review: the routed reviewer's verdict, covering the current head. Waiting does not waive the review gate. Golems CI enforces this; on other repos check it yourself, because merge-preflight only prints a note there.
-- One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
+- One clean review covering `headRefOid`, with required checks green at that exact head, may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
 - Never merge a draft, or with an unreplied CRITICAL, MAJOR or HIGH finding.
 - **Check the head before you trust it.** First compare the PR's live `headRefOid` with the last commit the worker pushed, or with the authorised update from master. If they differ, stop: the PR may be stale or still changing. Then check that the review covers that head: a verdict on it, or one on the commit before a clean merge of master (no conflict resolution, no other commits). Then pin that head in the next step.
 - **Run `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`** and merge only on `MERGE-READY` or `READY-WITH-NOTE`, with `gh pr merge <N> --merge --match-head-commit <that head>`. Every required check must be SUCCESS at that exact head: a run on an older SHA, SKIPPED, NEUTRAL, pending, cancelled and missing are not passes. After `gh pr ready`, wait for the suites the flip starts, then run it again.
@@ -128,7 +128,7 @@ Reviewers open and cite the artifacts; a review that cites only code is INVALID 
 
 **What you write on the PR**
 
-- **Never write that a review happened unless it exists** on the PR at the current head (`gh pr view <N> --json reviews,comments`). Otherwise write `requested, no review yet` or `unavailable (<reason>)`.
+- **Never write that a review happened unless it exists** on the PR and covers the current head (`gh pr view <N> --json reviews,comments`). Otherwise write `requested, no review yet` or `unavailable (<reason>)`.
 - On EtanHey repos, verdicts are PR comments, not formal self-reviews.
 - `--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description. Put caveats a reader needs in the PR body before the merge.
 - Commit or quote every artifact the PR refers to; a gitignored `docs.local/` path is not reviewable.

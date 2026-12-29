@@ -75,8 +75,8 @@ RIGHT: Post structured verdict as a PR comment after a clean bot-reviewed loop
 
 Merge authority: [Merge Authority](pr-creation.md#merge-authority) (Etan's ruling; SSOT).
 
-After a clean other-vendor review at `headRefOid`, follow [Hard Gates](../SKILL.md#hard-gates): preflight, exact
-head, `--admin`. Default merge, once preflight passes: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
+After a clean other-vendor review covering `headRefOid`, follow [Hard Gates](../SKILL.md#hard-gates): what "covering"
+means, preflight, exact head, `--admin`. Default merge, once preflight passes: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
 
 **A red check that is not required** does not stop the merge. Once the required checks and other gates pass and no
 review thread is unresolved, preflight prints `READY-WITH-NOTE` with the names; cancelled and timed-out count as red.
@@ -118,8 +118,8 @@ gh pr view <N> --json statusCheckRollup --jq '.statusCheckRollup[]
    A pending entry, or a status context with no Actions run URL, needs its own diagnosis.
 2. Take the run id from each kept URL (`.../actions/runs/<run id>/job/...`), de-duplicate the ids
    (two stale jobs often share one run), and run `gh run rerun <run id> --failed` once per id.
-3. When those re-runs pass, re-check the required checks, findings and review at the unchanged
-   `headRefOid`, then merge under the rule above. A remaining protection block needs diagnosis; only the up-to-date rule qualifies for the admin exception.
+3. When those re-runs pass, re-check the required checks and findings at the unchanged
+   `headRefOid`, and that the review covers it, then merge under the rule above. A remaining protection block needs diagnosis; only the up-to-date rule qualifies for the admin exception.
 
 ### Worktree-Locked Local Merge
 
