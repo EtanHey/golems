@@ -60,7 +60,7 @@ test('ten failures open one spell and one success clears it at both destinations
     assert.match(lines[0], /runs\/1\n$/);
     assert.match(lines[1], /GREEN .*runs\/11\n$/);
   }
-  assert.equal(f.calls.length, 8 * 12 + 11 + 1);
+  assert.equal(f.calls.length, 8 * 12 + 11 + 1 + 1); // daily repository list
 });
 
 test('older rerun passing cannot clear a newer failure or restart escalation', t => {
@@ -246,7 +246,7 @@ test('retired push trigger prevents a new red', t => {
     assert.deepEqual(f.lines('shared'), [], source);
     assert.deepEqual(f.state().branches.golems.active, {});
     assert.ok(f.calls.includes(f.calls[0] + '/contents/.github/workflows/new%20name.yml?ref=stable%2Fv1'));
-    assert.equal(f.calls.length, 10);
+    assert.equal(f.calls.length, 11);
   }
 });
 
@@ -301,7 +301,7 @@ test('same name workflows carry distinct file paths with one contents read each'
   const f = fixture(t);
   f.runs.golems = [1, 2].map(id => ({ ...run(id, 'failure', id), name: 'Build', path: `.github/workflows/${id}.yml` }));
   f.tick();
-  assert.equal(f.calls.length, 13);
+  assert.equal(f.calls.length, 14);
   for (const id of [1, 2]) assert.ok(f.lines('shared')[id - 1].includes(`Build (.github/workflows/${id}.yml)`));
 });
 
@@ -342,9 +342,9 @@ test('quarter-hour template polls all four and leaves ratchet hourly', t => {
   assert.match(plist, /<string>--scheduled<\/string>/);
   const f = fixture(t);
   for (const name of names) f.runs[name] = [{ ...run(1), path: '.github/workflows/build.yml' }];
-  f.tick(); assert.equal(f.calls.length, 20);
+  f.tick(); assert.equal(f.calls.length, 21);
   for (const minute of [15, 30, 45, 60]) f.tick(minute);
-  assert.equal(f.calls.length, 84);
+  assert.equal(f.calls.length, 85);
   assert.equal(f.ratchet.length, 2);
   assert.equal(f.lines('shared').length, 4);
 });
@@ -365,7 +365,7 @@ test('watch config requires every safe lead, shared and escalation route', t => 
 test('removed or disabled workflow closes once only after a complete inventory', t => {
   for (const workflows of [[], [{ id: 1, state: 'disabled_manually' }]]) {
     const f = fixture(t);
-    f.tick(); assert.equal(f.calls.length, 8);
+    f.tick(); assert.equal(f.calls.length, 9);
     f.runs.golems = [run(1)]; f.tick(15);
     const list = result => ({ api(endpoint) {
       if (!endpoint.includes('/workflows?')) return f.options.api(endpoint);

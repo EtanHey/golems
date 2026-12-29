@@ -1,13 +1,13 @@
 export const repositories = ['golems', 'brainlayer', 'voicelayer', 'tokenlayer'];
-const bad = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
+export const bad = new Set(['failure', 'timed_out', 'startup_failure', 'action_required']);
 
-function runTime(run) {
+export function runTime(run) {
   const stamp = run.run_started_at ?? run.created_at;
   if (typeof stamp !== 'string' || !Number.isFinite(Date.parse(stamp))) throw Error('invalid run time');
   return new Date(stamp).toISOString();
 }
 
-function label(value) {
+export function label(value) {
   if (typeof value !== 'string') throw Error('missing name');
   return [...value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ')
     .replace(/[@|`[\]<>#]/g, ch => String.fromCharCode(ch.charCodeAt(0) + 0xfee0))
@@ -55,6 +55,19 @@ function clearlyWithoutPush(source) {
   });
 }
 
+export function workflowList(api, root) {
+  const { workflows, total_count } = api(`${root}/actions/workflows?per_page=100`);
+  if (!Array.isArray(workflows) || workflows.length > 100 || total_count !== workflows.length ||
+      workflows.some(w => !Number.isSafeInteger(w.id) || typeof w.state !== 'string')) throw Error('incomplete workflow list');
+  const inventory = new Map(workflows.map(w => [w.id, w]));
+  if (inventory.size !== total_count) throw Error('duplicate workflow');
+  return inventory;
+}
+
+export function retired(workflow) {
+  return !workflow || workflow.state === 'deleted' || workflow.state.startsWith('disabled_');
+}
+
 function snapshot(slug, previous, now, api, post) {
   const root = `repos/${slug}`;
   const branch = api(root).default_branch;
@@ -66,15 +79,7 @@ function snapshot(slug, previous, now, api, post) {
   };
   let runs = readRuns();
   let inventory;
-  const workflowsById = () => {
-    if (inventory) return inventory;
-    const { workflows, total_count } = api(`${root}/actions/workflows?per_page=100`);
-    if (!Array.isArray(workflows) || workflows.length > 100 || total_count !== workflows.length ||
-        workflows.some(w => !Number.isSafeInteger(w.id) || typeof w.state !== 'string')) throw Error('incomplete workflow list');
-    inventory = new Map(workflows.map(w => [w.id, w]));
-    if (inventory.size !== total_count) throw Error('duplicate workflow');
-    return inventory;
-  };
+  const workflowsById = () => inventory ??= workflowList(api, root);
   // Busy workflows can crowd a less frequent one off the repository page.
   if (runs.length === 100) {
     for (const { id } of workflowsById().values()) {
@@ -99,13 +104,9 @@ function snapshot(slug, previous, now, api, post) {
     groups.get(run.workflow_id).push(run);
   }
   const active = previous?.branch === branch ? structuredClone(previous.active) : {};
-  const removed = id => {
-    const workflow = workflowsById().get(Number(id));
-    return !workflow || workflow.state === 'deleted' || workflow.state.startsWith('disabled_');
-  };
   const closed = new Map();
   function closure(id) {
-    if (removed(id)) return 'workflow removed';
+    if (retired(workflowsById().get(id))) return 'workflow removed';
     if (closed.has(id)) return closed.get(id);
     const path = workflowsById().get(id).path ?? groups.get(id)?.[0]?.path;
     let reason;
