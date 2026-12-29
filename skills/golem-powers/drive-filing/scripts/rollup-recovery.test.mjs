@@ -43,9 +43,19 @@ test("a late monthly destination preserves both files", () => {
 function interrupt(repo, after) {
   writeFileSync(join(repo, "interrupt.mjs"), `
     import fs from 'node:fs';
+    import childProcess from 'node:child_process';
     import { syncBuiltinESMExports } from 'node:module';
     const rename = fs.renameSync;
     let moves = 0;
+    // An exclusive directory move now finishes inside the native helper.
+    // Interrupt after the real rename and before the CLI sees it return.
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = (exe, args, opts) => {
+      const result = spawn(exe, args, opts);
+      if (args.at(-3) === 'rename-exclusive' && result.status === 0
+          && !args.at(-1).startsWith('_drive-filing/') && ++moves === ${after}) process.exit(86);
+      return result;
+    };
     const unlink = fs.unlinkSync;
     fs.unlinkSync = (from) => {
       unlink(from);

@@ -23,6 +23,7 @@ import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readF
 import { spawnSync } from "node:child_process";
 import { credentialNameRule, credentialPathRule, wordName, packageTree, templateName } from "./credential-policy.mjs";
 import { SCAN_TIMEOUT_MS } from "./scan-content.mjs";
+import { withRollupLock } from "./rollup-native.mjs";
 import { randomUUID } from "node:crypto";
 import { basename, join, relative, resolve, sep } from "node:path";
 
@@ -517,7 +518,7 @@ function reconcile(intent, eligible) {
   return progress;
 }
 
-function apply(plan) {
+function apply(plan, renameExclusive) {
   const dir = join(plan.repo, "docs.local", PLAN_DIR);
   const pending = (existsSync(dir) ? readdirSync(dir) : [])
     .filter((name) => /^rollup-plan-.*\.json$/.test(name))
@@ -555,7 +556,15 @@ function apply(plan) {
     saveProgress(intent, progress);
     const from = join(plan.repo, move.from);
     if (lstatSync(from).isDirectory()) {
-      renameSync(from, to);
+      try {
+        renameExclusive(from, to);
+        if (existsSync(from) || identity(to) !== move.identity) throw new Error("directory changed");
+      } catch (error) {
+        progress.moves[i].state = "conflict";
+        progress.moves[i].locations = [move.from, move.to].filter((path) => existsSync(join(plan.repo, path)));
+        saveProgress(intent, progress);
+        throw new Error(`rollup recovery conflict: ${intent.progressFile} (${error.message})`);
+      }
     } else {
       // A link claims the name exclusively. An interruption with both names
       // still present is a reconciliation conflict, never a completed move.
@@ -593,8 +602,10 @@ function main(argv) {
     console.error(`${error.message}\n${USAGE}`);
     return 2;
   }
-  let plan = buildPlan(args);
-  if (args.mode === "apply") plan = apply(plan);
+  const docs = resolve(args.repo, "docs.local");
+  const plan = args.mode === "apply" && existsSync(docs)
+    ? withRollupLock(docs, (renameExclusive) => apply(buildPlan(args), renameExclusive))
+    : buildPlan(args);
   if (args.json) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
     return 0;

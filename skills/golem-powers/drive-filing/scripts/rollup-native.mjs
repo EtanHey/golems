@@ -1,0 +1,27 @@
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, openSync } from "node:fs";
+import { relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const helper = fileURLToPath(new URL("./rollup-native.py", import.meta.url));
+
+// Node's renameSync can replace even an empty directory. Never emulate
+// no-replace with a check followed by rename, including during recovery.
+export function withRollupLock(docs, run) {
+  const fd = openSync(docs, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  function native(...args) {
+    const result = spawnSync("python3", ["-I", "-B", "-S", helper, ...args], {
+      stdio: ["ignore", "ignore", "pipe", fd], encoding: "utf8",
+    });
+    if (result.error || result.status !== 0) {
+      const reason = result.error?.message || result.stderr.trim() || result.signal;
+      throw new Error(`rollup ${args[0]} failed (requires Python 3 and exclusive rename): ${reason}`);
+    }
+  }
+  try {
+    native("lock");
+    return run((from, to) => native("rename-exclusive", relative(docs, from), relative(docs, to)));
+  } finally {
+    closeSync(fd);
+  }
+}
