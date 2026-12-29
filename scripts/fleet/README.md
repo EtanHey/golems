@@ -87,7 +87,8 @@ like golems. For example, a full page with successes for seven of 16
 workflows costs three calls (metadata, completed pushes, workflow list)
 plus nine history reads. Each already tracked failure still visible on
 that page saves one of those nine reads. Absent workflows and those with
-only inconclusive results still need history. Each new red adds a jobs read.
+only inconclusive results still need history. Each open or candidate red with
+a workflow path adds one contents read. Each new red adds a jobs read.
 
 The template wakes the relay every 15 minutes with `--scheduled`. The
 hourly ratchet becomes due after 55 minutes to allow timer jitter. Manual invocations still
@@ -114,7 +115,12 @@ retry. Running, cancelled, skipped and neutral runs leave the result alone.
 The lead and shared inbox each get one RED and one GREEN per observed spell.
 At two hours orc gets one STILL RED. Only a successful newest result clears
 the spell. Confirmed removal or disablement sends `CLOSED: workflow removed`
-instead. Alerts include the workflow file when available. Shortened examples:
+instead. If the default branch workflow clearly lacks a push trigger, old
+failures cannot open a spell and an open one gets one
+`CLOSED: workflow no longer runs on pushes`. Unreadable files and uncertain
+syntax keep alerts enabled. Branch and tag filters still count as push
+because the watcher does not evaluate patterns. Alerts include the workflow
+file when available. Shortened examples:
 
 ```text
 ### red-main → @oak — golems RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
@@ -126,16 +132,18 @@ The first visible bad run supplies the time, commit and up to eight failed
 job names from its first 100 jobs. GREEN links to the success. Names are
 limited to 80 characters. The watcher never requests logs. Two consecutive
 failed reads send orc one `READ FAILED twice` line until a good read resets
-the count. A partial read discards all changes for that repository. Watcher
+the count. A failed required read discards all changes for that repository.
+The optional contents lookup is exempt. Watcher
 posts have their own durable queue with pinned destinations. A failed append
 holds later posts for that destination and retries next tick. Each queued
 line records one local outbox copy across retries.
 
 With fewer than 100 runs per page, four green repositories cost eight
 watcher reads, separate from hourly ratchet work. A repository with an open
-or candidate failure adds one inventory check. One new red in each costs
-16 calls overall, then 12 while unchanged. Each list is bounded at 100.
-At most 100 histories and 100 jobs reads bring the upper bound to 203
+or candidate failure adds one inventory check. With workflow paths available,
+one new red in each costs 20 calls overall, then 16 while unchanged (84
+over five ticks). Each list is bounded at 100. At most 100 histories,
+100 workflow files and 100 jobs reads bring the upper bound to 303
 calls per repository. Reads have a 60-second budget
 per repository plus the last in-flight request (10 seconds). More than 100
 listed workflows fails the read. A spell extending beyond the history window

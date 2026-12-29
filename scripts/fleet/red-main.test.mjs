@@ -181,11 +181,74 @@ test('old pending survives, new posts persist before delivery and retry only the
   assert.deepEqual(f.state().branchQueue, []);
 });
 
-test('same name workflows carry distinct file paths without further requests', t => {
+function workflow(f, source) {
+  return { api(endpoint) {
+    if (endpoint.endsWith('/workflows?per_page=100')) {
+      f.calls.push(endpoint);
+      return { total_count: 1, workflows: [{ id: 1, state: 'active', path: '.github/workflows/new name.yml' }] };
+    }
+    if (endpoint.includes('/contents/')) {
+      f.calls.push(endpoint);
+      if (source === null) throw Error('missing');
+      return typeof source === 'string' ? { encoding: 'base64', content: Buffer.from(source).toString('base64') } : source;
+    }
+    return f.options.api(endpoint);
+  } };
+}
+
+test('retired push trigger prevents a new red', t => {
+  for (const source of ['on: pull_request', '"on": [pull_request, "workflow_dispatch"] # push',
+    "name: push\n'on': # push\n  - 'pull_request'\n  - schedule", 'on:\n- pull_request',
+    'on: {pull_request: {}, workflow_dispatch: null}',
+    'on:\n  "pull_request":\n    branches: [push]\n  workflow_dispatch:\njobs:\n  push: {}']) {
+    const f = fixture(t);
+    f.runs.golems = [{ ...run(1), path: '.github/workflows/old.yml' }];
+    f.tick(180, workflow(f, source));
+    assert.deepEqual(f.lines('shared'), [], source);
+    assert.deepEqual(f.state().branches.golems.active, {});
+    assert.ok(f.calls.includes(f.calls[0] + '/contents/.github/workflows/new%20name.yml?ref=stable%2Fv1'));
+    assert.equal(f.calls.length, 10);
+  }
+});
+
+test('retired push trigger closes once even without visible history', t => {
+  for (const visible of [true, false]) {
+    const f = fixture(t);
+    f.runs.golems = [run(1)];
+    f.tick(0, workflow(f, 'on: push'));
+    if (!visible) f.runs.golems = [];
+    f.calls.length = 0;
+    f.tick(120, workflow(f, 'on: pull_request'));
+    assert.equal(f.calls.length, 10);
+    f.tick(135, workflow(f, 'on: pull_request'));
+    for (const host of ['shared', 'golems']) {
+      assert.equal(f.lines(host).length, 2);
+      assert.match(f.lines(host)[1], /CLOSED: workflow no longer runs on pushes/);
+    }
+    assert.deepEqual(f.lines('orc'), []);
+  }
+});
+
+test('push filters, unknown syntax and unavailable files keep alerts', t => {
+  for (const source of ['on: push', 'on: [pull_request, "push"]', "on:\n - schedule\n - 'push'",
+    'on:\n  pull_request:\n  "push":\n    tags: [v*]', 'on: {push: {}, schedule: {}}',
+    'on: *events', 'on:\n  <<: *events', 'on: [pull_request,', 'jobs:\n  on: pull_request',
+    null, { encoding: 'base64', content: 'b246IHB1bGxfcmVxdWVzdA==!' }]) {
+    const f = fixture(t);
+    f.runs.golems = [run(1)];
+    f.tick(0, workflow(f, source));
+    f.tick(120, workflow(f, source));
+    assert.match(f.lines('shared')[0], /RED build/);
+    assert.match(f.lines('orc')[0], /STILL RED/);
+    assert.deepEqual(f.state().readFailures, {});
+  }
+});
+
+test('same name workflows carry distinct file paths with one contents read each', t => {
   const f = fixture(t);
   f.runs.golems = [1, 2].map(id => ({ ...run(id, 'failure', id), name: 'Build', path: `.github/workflows/${id}.yml` }));
   f.tick();
-  assert.equal(f.calls.length, 11);
+  assert.equal(f.calls.length, 13);
   for (const id of [1, 2]) assert.ok(f.lines('shared')[id - 1].includes(`Build (.github/workflows/${id}.yml)`));
 });
 
@@ -225,10 +288,10 @@ test('quarter-hour template polls all four and leaves ratchet hourly', t => {
   assert.match(plist, /StartInterval<\/key>\s*<integer>900</);
   assert.match(plist, /<string>--scheduled<\/string>/);
   const f = fixture(t);
-  for (const name of names) f.runs[name] = [run(1)];
-  f.tick(); assert.equal(f.calls.length, 16);
+  for (const name of names) f.runs[name] = [{ ...run(1), path: '.github/workflows/build.yml' }];
+  f.tick(); assert.equal(f.calls.length, 20);
   for (const minute of [15, 30, 45, 60]) f.tick(minute);
-  assert.equal(f.calls.length, 64);
+  assert.equal(f.calls.length, 84);
   assert.equal(f.ratchet.length, 2);
   assert.equal(f.lines('shared').length, 4);
 });
