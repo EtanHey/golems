@@ -242,6 +242,42 @@ def verify_dispatch_check() -> tuple[bool, str]:
     return True, f"{len(cases)} cases"
 
 
+def verify_measure_first() -> tuple[bool, str]:
+    """A speed or defect brief names its Step 0 and Equal output lines; dispatch-check.test.mjs has the full table."""
+    claude = {"providerInstanceId": "claudeAgent", "model": "claude-opus-5-6", "options": {"effort": "medium"}}
+    step, equal = "Step 0: profile each stage first.", "Equal output: diff old and new output."
+    with tempfile.TemporaryDirectory(prefix="measure-first-") as tmp:
+        def brief(name: str, *lines: str) -> str:
+            path = Path(tmp) / name
+            path.write_text("\n".join(("# Work", *lines, "Report to /collab.md.")) + "\n")
+            return str(path)
+        cases = (
+            ("speed, no lines", brief("a.md", "Kind: speed"), "implementation", "block", "Step 0:"),
+            ("defect, placeholder", brief("b.md", "Kind: defect", step, "Equal output: TBD"), "implementation", "block", "Equal output:"),
+            ("speed, both lines", brief("c.md", "Kind: speed", step, equal), "implementation", "allow", None),
+            ("other", brief("d.md", "Kind: other"), "implementation", "allow", None),
+            ("no kind", brief("e.md"), "implementation", "note", "Kind: line"),
+            ("no kind, no role", brief("f.md"), None, "allow", None),
+            ("review", brief("g.md", "Kind: speed"), "review", "allow", None),
+        )
+        for name, path, role, verdict, part in cases:
+            tool_input = {"title": "skillcreator-w93", "task": f"Read and follow {path}", "target": claude}
+            if role:
+                tool_input["role"] = role
+            payload = {"tool_name": "mcp__t3-code__delegate_task", "tool_input": tool_input}
+            try:
+                proc = subprocess.run([NODE, str(HOOK)], input=json.dumps(payload), text=True, capture_output=True,
+                                      env=child_env(), timeout=TIMEOUT_SECONDS, check=False)
+                parsed = json.loads(proc.stdout)
+            except (subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+                return False, f"{name}: {exc}"
+            got = "block" if parsed.get("decision") == "block" else "note" if "hookSpecificOutput" in parsed else "allow" if parsed == {} else "other"
+            text = parsed.get("reason", "") + json.dumps(parsed.get("hookSpecificOutput", {}))
+            if got != verdict or (part and part not in text):
+                return False, f"{name}: expected {verdict} naming {part!r}, got {parsed!r}"
+    return True, f"{len(cases)} cases"
+
+
 # Seats whose model the transcript shows, plus one whose model cannot be read.
 SEATS = {
     "opus seat": [{"type": "assistant", "message": {"model": "claude-opus-5-5"}}],
@@ -440,6 +476,7 @@ def main() -> int:
         ("malformed-stdin-fail-open", verify_fail_open),
         ("transcript-path-tail", verify_transcript_path_tail),
         ("dispatch-check", verify_dispatch_check),
+        ("measure-first", verify_measure_first),
         ("spawn-pins", verify_spawn_pins),
     ):
         ok, detail = fn()
