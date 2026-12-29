@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, statSync, fstatSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, linkSync, fstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -165,6 +165,79 @@ function routingFor(settings) {
   return { ...routing, fingerprint: createHash('sha256').update(JSON.stringify(routing)).digest('hex') };
 }
 
+function processStart(pid) {
+  const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    encoding: 'utf8', env: { LC_ALL: 'C', TZ: 'UTC' },
+  });
+  return result.status === 0 ? result.stdout.trim() : '';
+}
+
+function ownerGone(text) {
+  let owner;
+  try { owner = JSON.parse(text); } catch { return false; }
+  if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 ||
+      typeof owner.start !== 'string' || !owner.start) return false;
+  try { process.kill(owner.pid, 0); } catch (error) { return error.code === 'ESRCH'; }
+  const start = processStart(owner.pid);
+  return Boolean(start && start !== owner.start);
+}
+
+// Serialize the identity check and replacement on the observed inode, including
+// normal release. The kernel drops this short lock even on abrupt termination.
+function changeObserved(path, fd, replacement) {
+  const result = spawnSync('python3', ['-I', '-c', `
+import fcntl, os, sys
+fcntl.flock(3, fcntl.LOCK_EX)
+try:
+    if not os.path.samestat(os.fstat(3), os.lstat(sys.argv[1])):
+        sys.exit(2)
+    if len(sys.argv) == 3:
+        os.replace(sys.argv[2], sys.argv[1])
+    else:
+        os.unlink(sys.argv[1])
+except FileNotFoundError:
+    sys.exit(2)
+`, path, ...replacement ? [replacement] : []], {
+    stdio: ['ignore', 'ignore', 'pipe', fd], env: { PATH: process.env.PATH },
+  });
+  if (result.status === 2) return false;
+  if (result.status !== 0) throw Error('relay lock change failed');
+  return true;
+}
+
+function acquire(path, now) {
+  const start = processStart(process.pid);
+  if (!start) throw Error('cannot identify relay');
+  const candidate = path + '.' + randomUUID();
+  const fd = openSync(candidate, 'wx', 0o600);
+  let held = false;
+  try {
+    // Publish only a complete record. An empty legacy lock means wait.
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, start }));
+    try {
+      linkSync(candidate, path);
+      held = true;
+      return { fd, recovered: false };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    let prior;
+    try { prior = openSync(path, 'r'); } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    try {
+      if (now - fstatSync(prior).mtimeMs <= 90 * 60000 && !ownerGone(readFileSync(prior, 'utf8'))) return;
+      if (!changeObserved(path, prior, candidate)) return;
+      held = true;
+      return { fd, recovered: true };
+    } finally { closeSync(prior); }
+  } finally {
+    if (!held) closeSync(fd);
+    try { unlinkSync(candidate); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+}
+
 export function executeRelay({ path, now = Date.now(), config = readConfig, fetch = () => run('git', ['fetch', 'origin', 'master']),
   collect: gather = collect, ssh, outbox, dry = false, scheduled = false,
   api = endpoint => JSON.parse(run('gh', ['api', endpoint], undefined, 10000)) }) {
@@ -173,12 +246,15 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
   const save = value => { writeFileSync(`${path}.new`, JSON.stringify(value), { mode: 0o600 }); renameSync(`${path}.new`, path); };
   try {
     if (!dry) {
-      try { lock = openSync(`${path}.lock`, 'wx'); }
-      catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        if (now - statSync(`${path}.lock`).mtimeMs <= 90 * 60000) return 0;
-        unlinkSync(`${path}.lock`); lock = openSync(`${path}.lock`, 'wx'); recovered = true;
+      stage = 'lock acquisition failed';
+      const claim = acquire(`${path}.lock`, now);
+      if (!claim) {
+        console.error('ratchet inbox relay: lock held or changed, skipping this run');
+        return 0;
       }
+      lock = claim.fd;
+      recovered = claim.recovered;
+      stage = 'state read failed';
     }
     try {
       const saved = JSON.parse(readFileSync(path, 'utf8'));
@@ -268,7 +344,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       state.pending.push(settings.owner ? { target: 'owner', text: body } : body);
     };
     if (recovered || state.recoveredLock) {
-      queueHealth('RELAY stale lock recovered (older than 90 minutes)');
+      queueHealth('RELAY stale lock recovered');
       delete state.recoveredLock;
     }
     if (!settings.owner && !state.ownerUnconfiguredNoted) {
@@ -327,9 +403,8 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     return 1;
   } finally {
     if (lock !== undefined) {
-      const held = fstatSync(lock); closeSync(lock);
-      // Do not remove a replacement lock after this run was considered stale.
-      if (statSync(`${path}.lock`).ino === held.ino) unlinkSync(`${path}.lock`);
+      try { changeObserved(`${path}.lock`, lock); }
+      finally { closeSync(lock); }
     }
   }
 }

@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { planRelay, deliverPending } from './ratchet-inbox-relay.mjs';
+import { planRelay, deliverPending, executeRelay } from './ratchet-inbox-relay.mjs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { spawnSync } from 'node:child_process';
 const now = Date.parse('2026-11-12T00:00:00Z');
 const incident = { active: true, causeKey: JSON.stringify(['a'.repeat(40), ['live-tier-freshness']]), firstRunUrl: 'https://github.com/EtanHey/golems/actions/runs/1' };
 const input = { incident, now, rows: [], mergedPR: 1200, guardedHead: 'a'.repeat(40) };
@@ -81,6 +84,85 @@ test('unreadable relay state survives a read failure and drains on retry', async
   assert.equal(posts.at(-1), 'waiting');
   fs.unlinkSync(path);
   fs.rmdirSync(root);
+});
+
+function lockFixture(t) {
+  const root = fs.mkdtempSync(join(tmpdir(), 'relay-lock-'));
+  const path = join(root, 'state');
+  t.after(() => {
+    for (const file of fs.readdirSync(root)) fs.unlinkSync(join(root, file));
+    fs.rmdirSync(root);
+  });
+  const errors = [], posts = [];
+  t.mock.method(console, 'error', line => errors.push(line));
+  const options = { path, now, collect: () => ({ rows: [] }), fetch() {},
+    config: () => ({ sshHost: 'relay.example', remoteInbox: '/srv/inbox' }),
+    ssh: text => posts.push(text) };
+  return { lock: path + '.lock', options, posts, errors };
+}
+
+test('relay owner record distinguishes a live process, reused PID and empty legacy lock', t => {
+  const { lock, options, errors, posts } = lockFixture(t);
+  let record;
+  assert.equal(executeRelay({ ...options, fetch() { record = JSON.parse(fs.readFileSync(lock)); } }), 0);
+  assert.equal(record.pid, process.pid);
+  assert.ok(record.start);
+  for (const text of [JSON.stringify(record), '']) {
+    fs.writeFileSync(lock, text);
+    assert.equal(executeRelay(options), 0);
+    assert.equal(fs.readFileSync(lock, 'utf8'), text);
+    assert.match(errors.shift(), /lock.*skipping/);
+    assert.deepEqual(errors, []);
+  }
+  fs.writeFileSync(lock, JSON.stringify({ ...record, start: 'Mon Jan  1 00:00:00 2001' }));
+  assert.equal(executeRelay(options), 0);
+  assert.equal(fs.existsSync(lock), false);
+  assert.match(posts.at(-1), /stale lock recovered/);
+  assert.doesNotMatch(posts.at(-1), /90 minutes/);
+  fs.writeFileSync(lock, JSON.stringify(record));
+  const old = (now - 91 * 60000) / 1000;
+  fs.utimesSync(lock, old, old);
+  assert.equal(executeRelay(options), 0);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('relay owner race admits one contender after both read the dead owner', t => {
+  const { lock, options, errors } = lockFixture(t);
+  const child = spawnSync(process.execPath, ['-e', ''], { env: {} });
+  assert.equal(child.status, 0);
+  fs.writeFileSync(lock, JSON.stringify({ pid: child.pid, start: 'exited' }));
+  const entered = [];
+  const run = name => executeRelay({ ...options, fetch() { entered.push(name); } });
+  // Suspend the first reader with its descriptor open until the second
+  // reader has acquired, done the work and released the same pathname.
+  const read = fs.readFileSync;
+  let second;
+  const hook = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    const value = read(file, ...args);
+    if (typeof file === 'number') {
+      hook.mock.restore();
+      syncBuiltinESMExports();
+      second = run('second');
+    }
+    return value;
+  });
+  syncBuiltinESMExports();
+  try { assert.equal(run('first'), 0); }
+  finally { hook.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(second, 0);
+  assert.deepEqual(entered, ['second']);
+  assert.equal(errors.length, 1);
+  assert.match(errors[0], /lock.*skipping/);
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('relay owner release preserves a replacement lock', t => {
+  const { lock, options } = lockFixture(t);
+  assert.equal(executeRelay({ ...options, fetch() {
+    fs.unlinkSync(lock);
+    fs.writeFileSync(lock, 'replacement');
+  } }), 0);
+  assert.equal(fs.readFileSync(lock, 'utf8'), 'replacement');
 });
 
 test('stale lock recovery, young lock skip, and consecutive failure recovery', async () => {
@@ -404,7 +486,7 @@ test('real CLI uses the selected config and persists notices before an unchanged
     writeFileSync(join(bin, 'gh'), `#!${process.execPath}\nconst p=process.argv.at(-1); console.log(JSON.stringify([p.includes('?state=all') ? [${JSON.stringify(issue)}] : p.endsWith('/pulls') ? [${JSON.stringify(pull)}] : []]));\n`, { mode: 0o700 });
     const run = () => {
       const result = spawnSync(process.execPath, [new URL('./ratchet-inbox-relay.mjs', import.meta.url).pathname],
-        { env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+        { env: { HOME: root, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
       assert.equal(result.status, 0, result.stderr);
     };
     run(); assert.match(readFileSync(oldInbox, 'utf8'), /config .*\.config\/golems\/ratchet-relay.json/);

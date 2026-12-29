@@ -9,8 +9,12 @@ State is outside the checkout at ~/.golems/ratchet/inbox-relay-state.json.
 Pending posts are persisted before delivery; failed SSH appends a local OUTBOX copy
 and retries from state next hour. OUTBOX is an audit fallback, not a second queue.
 An ambiguous remote failure or crash after append can duplicate a post (at least once).
-Locks older than 90 minutes are recovered automatically and reported in the next post;
-younger locks skip the run. Consecutive failed runs are counted in state. After three
+The relay records its PID and process start time. It recovers a missing or
+reused owner immediately and reports recovery in the next health post.
+Live, unreadable-owner and empty legacy locks expire after 90 minutes.
+A skipped run prints one line to stderr. The relay uses `ps` for identity
+and Python 3's `fcntl.flock` to serialize removal of the observed lock.
+Consecutive failed runs are counted in state. After three
 or more failures, the first successful run reports the count, start time and safe stage name. Failures never echo command stderr.
 The first-observed time is local; the original scheduled run URL is retained.
 
