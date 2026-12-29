@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""End-to-end tests for convergence-gate.sh fleet selection (cmux / T3 / both).
+"""End-to-end tests for convergence-gate.sh.
 
-Runs the real script with stubbed gh, cmux, vm_stat and pgrep on a minimal
+Runs the real script with stubbed gh and vm_stat on a minimal
 PATH, so every gate other than the one under test is deterministic. Stubs and
 fresh snapshots live in pytest's per-test scratch dir (ephemeral by design);
 the durable snapshot fixtures are under evals/fixtures/t3-fleet-state/.
@@ -30,10 +30,7 @@ STUBS = {
         "echo 'Pages inactive:                               0.'\n"
         "echo 'Pages speculative:                            0.'\n"
     ),
-    "pgrep": "#!/bin/sh\nexit 1\n",
 }
-CMUX_IDLE = "#!/bin/sh\necho 'agent-surface:1=idle icon=circle'\n"
-CMUX_BUSY = "#!/bin/sh\necho 'agent-surface:1=working icon=circle'\n"
 
 
 class GateHarness(unittest.TestCase):
@@ -80,16 +77,10 @@ class GateHarness(unittest.TestCase):
 
 
 class T3Fleet(GateHarness):
-    def test_converged_t3_snapshot_passes_without_cmux(self) -> None:
+    def test_converged_t3_snapshot_passes(self) -> None:
         r = self.gate("--fleet", "t3", "--t3-state", str(self.snapshot("converged.json")))
         self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
-        section = r.stdout.split("[2/3]")[1].split("[RAM]")[0]
-        self.assertNotIn("cmux", section, msg=r.stdout)
         self.assertIn("PASSED", r.stdout)
-
-    def test_no_cmux_with_fleet_t3_has_no_cmux_failure(self) -> None:
-        r = self.gate("--fleet", "t3", "--t3-state", str(self.snapshot("working-child.json")))
-        self.assertNotRegex(r.stdout, r"❌ .*cmux")
 
     def test_working_child_blocks(self) -> None:
         r = self.gate("--fleet", "t3", "--t3-state", str(self.snapshot("working-child.json")))
@@ -246,45 +237,20 @@ class FleetSelection(GateHarness):
         self.assertRegex(r.stdout, r"❌ no fleet detected")
 
     def test_auto_inside_t3_without_snapshot_blocks(self) -> None:
-        self._stub("cmux", CMUX_IDLE)
         r = self.gate(env={"T3CODE_CLI_PATH": "/opt/t3"})
         self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
         self.assertRegex(r.stdout, r"❌ T3 fleet selected but no snapshot")
 
-    def test_auto_with_cmux_only_keeps_cmux_path(self) -> None:
-        self._stub("cmux", CMUX_IDLE)
-        r = self.gate()
-        self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
-        self.assertIn("✅ cmux: 1 agent surface(s), 0 working/busy", r.stdout)
-
-    def test_auto_with_cmux_and_snapshot_checks_both(self) -> None:
-        self._stub("cmux", CMUX_BUSY)
+    def test_auto_with_snapshot_judges_it(self) -> None:
         r = self.gate("--t3-state", str(self.snapshot("converged.json")))
-        self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
-        self.assertIn("❌ cmux: 1 of 1 surface(s) working/busy", r.stdout)
-        self.assertRegex(r.stdout, r"✅ T3: ")
-
-    def test_both_needs_both_to_pass(self) -> None:
-        self._stub("cmux", CMUX_IDLE)
-        r = self.gate("--fleet", "both", "--t3-state", str(self.snapshot("working-child.json")))
-        self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
-        self.assertIn("✅ cmux:", r.stdout)
-        self.assertRegex(r.stdout, r"❌ T3: ")
-
-    def test_fleet_cmux_without_cmux_blocks(self) -> None:
-        r = self.gate("--fleet", "cmux")
-        self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
-        self.assertIn("cmux CLI not on PATH", r.stdout)
-
-    def test_fleet_cmux_ignores_snapshot(self) -> None:
-        self._stub("cmux", CMUX_IDLE)
-        r = self.gate("--fleet", "cmux", "--t3-state", str(self.snapshot("working-child.json")))
         self.assertEqual(r.returncode, 0, msg=r.stdout + r.stderr)
-        self.assertNotIn("T3:", r.stdout)
+        r = self.gate("--t3-state", str(self.snapshot("working-child.json")))
+        self.assertEqual(r.returncode, 1, msg=r.stdout + r.stderr)
 
     def test_unknown_fleet_value_is_usage_error(self) -> None:
-        r = self.gate("--fleet", "slack")
-        self.assertEqual(r.returncode, 64, msg=r.stdout + r.stderr)
+        for fleet in ("slack", "both"):
+            r = self.gate("--fleet", fleet)
+            self.assertEqual(r.returncode, 64, msg=r.stdout + r.stderr)
 
     def test_value_flag_without_value_is_usage_error(self) -> None:
         for flag in ("--fleet", "--t3-state", "--t3-projects", "--t3-max-age-min",

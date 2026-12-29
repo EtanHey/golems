@@ -18,7 +18,7 @@ setup() {
   SKILLS="$FAKE_HOME/.claude/skills"
   mkdir -p "$COMMANDS" "$SKILLS" "$FAKE_HOME/.config/golems" "$FAKE_HOME/.agents/skills"
 
-  for name in github context7 coderabbit cmux prd; do
+  for name in github context7 coderabbit cyber prd; do
     mkdir -p "$GOLEMS_DIR/skills/golem-powers/$name"
     printf '# %s\n' "$name" > "$GOLEMS_DIR/skills/golem-powers/$name/SKILL.md"
     ln -s "$GOLEMS_DIR/skills/golem-powers/$name" "$SKILLS/$name"
@@ -69,14 +69,14 @@ run_validate() {
 }
 
 @test "--skills-only fails on the golems-cli backfill commands/<name> -> ~/.claude/skills/<name>" {
-  ln -s "$SKILLS/cmux" "$COMMANDS/cmux"
+  ln -s "$SKILLS/cyber" "$COMMANDS/cyber"
   run_validate
   [ "$status" -eq 1 ]
   [[ "$output" == *"[FAIL] no legacy golem-powers entries in ~/.claude/commands/"* ]]
 }
 
 @test "--skills-only fails on a commands/<name> symlink into golems" {
-  ln -s "$GOLEMS_DIR/skills/golem-powers/cmux" "$COMMANDS/cmux"
+  ln -s "$GOLEMS_DIR/skills/golem-powers/cyber" "$COMMANDS/cyber"
   run_validate
   [ "$status" -eq 1 ]
   [[ "$output" == *"[FAIL] no legacy golem-powers entries in ~/.claude/commands/"* ]]

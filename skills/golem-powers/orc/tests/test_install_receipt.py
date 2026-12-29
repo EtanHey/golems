@@ -116,7 +116,7 @@ def test_receipt_field_names_match_exported_schema(schema):
 def test_mcp_seat_scan_uses_same_session_active_seats():
     text = " ".join(AGENT.read_text().split())
     for required in (
-        "brainlayer, voicelayer, cmuxlayer, brainbar and voicebar",
+        "brainlayer, voicelayer, brainbar and voicebar",
         "`activation.mcp_probe.ok: true`",
         "strictly after `installed.install_finished_at`",
         "`node scripts/t3-mcp-holders.mjs <server>`",
@@ -124,7 +124,7 @@ def test_mcp_seat_scan_uses_same_session_active_seats():
         "Never hand-compute", "needs a fresh thread", "one-shot follow-up receipt",
         "No T3 reconnect exists", "contract #3 remains unchanged",
         "including the session that dispatched you", "Do not exclude your own client",
-        "cmuxlayer refuses `client-processes`", "prior installed version's tag",
+        "prior installed version's tag",
         "Never assume `changed: false`", "shared Codex app-server",
         "(then voicelayer cannot be LIVE: report INSTALLED_NOT_ACTIVE)",
     ):

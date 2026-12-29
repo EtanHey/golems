@@ -1,8 +1,7 @@
 # T3-Native Dispatch
 
 > The child lifecycle for a lead running in a T3 thread. SKILL.md § Routing rules (SSOT) picks the
-> vendors; this file owns the T3 mechanics. Visible cmux fleets follow SKILL.md § Dispatch
-> Boundaries › cmux adapter instead.
+> vendors; this file owns the T3 mechanics.
 
 Why this exists: "Codex seats must not poll collabs; T3 delegate completions already wake you."
 (Etan 2026-10-18, via orc collab)
@@ -128,15 +127,19 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ### Thread groups
 
-- A worker running or awaiting review sits in the group of the repo it works on, not its lead's.
-  `standards/thread-groups.json` names each repo's group; pass its id, name and icon exactly. A repo
-  without an entry uses its lead's group, named for the domain, never a thread title.
-- A lead stays ungrouped until it has such a worker, then joins its own repo's group if listed.
+- Every open top-level worker or seat sits in a group whatever its state: running, waiting, snoozed, or
+  finished and not yet settled. If `standards/thread-groups.json` lists the repo it works on, that is the
+  group, not its lead's; pass its id, name and icon exactly. Any other repo uses the group its lead sits
+  in, so group the lead first.
+- A lead joins its own repo's group if listed. Otherwise it may join the group of the lead that launched
+  it or, once it has an open top-level thread of its own, open a group named for its domain, never for a
+  thread title. A lead in a listed group or its launcher's stays there while it is open.
 - On the other Mac (`environmentId`) the gate passes only an exact entry of that file: it cannot
   read that Mac's threads, so any other group stays refused.
-- Delegate children, orc, triage, coach and owner-created threads always stay ungrouped.
-- Ungroup workers as they settle, plus any group T3 adds at launch against these rules; the lead
-  leaves in the same turn as its last worker. Ungroup only what you can group again.
+- Agents never group delegate children, orc, triage, coach or owner-created threads.
+- Settle a finished worker the same hour. Ungroup workers as they settle, plus any group T3 adds at
+  launch against these rules; a lead leaves a domain group it opened in the same turn as its last worker.
+  Ungroup only what you can group again.
 
 ## 3. Wait
 
@@ -162,7 +165,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 - A lifecycle proof links launch, first wait, completion, interruption and recovery receipts for
   the current task path. Report the first failed transition and surviving owned descendants;
-  spawn success or historical cmux results cannot certify the current T3 lifecycle.
+  spawn success or historical results cannot certify the current T3 lifecycle.
 - Session/helper launch receipts bind the owning task and PID to native process birth identity,
   not an executable basename or PPID alone. Retain ownership-unknown processes for investigation.
   Harvest and settle through the owning harness before claiming helper release. For footprint

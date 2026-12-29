@@ -55,7 +55,7 @@ The authoritative reference is, in priority order:
 
 Hard-won rules (each is a real correction from a prior demo run — see codex-019e6d0f BrainBar demo):
 
-1. **Computer Use is the driver, NOT bash screenshots.** The polished cursor and real interaction only come from Computer Use. `screencapture`/bash screenshots look dead and are disqualified. *("bash screenshots aren't the same.")*
+1. **Computer Use is the driver, NOT bash screenshots.** The polished cursor and real interaction only come from Computer Use. `screencapture`/bash screenshots look dead and are disqualified. *("bash screenshots aren't the same.")* If an element won't click, try coordinates, then System Events through `osascript`, then a keystroke.
 2. **Screen RECORDING, not a few screenshots.** A demo is a continuous video. *("do a video or a screen recording and not just a few screenshots.")*
 3. **Pre-flight a known launch state.** Don't film a cold/ambiguous app. Use the app's reset/toggle hook (e.g. a `/tmp/.<app>-toggle` file, a fresh launch, a seeded fixture) so the walkthrough is reproducible.
 4. **Exercise features at decision points** — open the thing, click the feature, show the result. Narrate what's happening and why it matters.
