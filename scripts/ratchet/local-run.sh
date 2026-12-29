@@ -64,8 +64,17 @@ case "$NODE" in /*) ;; *) die "no absolute node on PATH" ;; esac
 export PATH="$(dirname "$NODE"):$PATH"
 NODE_VERSION="$("$NODE" --version)" || die "cannot read node version: $NODE"
 
-read -r HEAD BRANCH STATE BASE < <(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state,baseRefOid -q '"\(.headRefOid) \(.headRefName) \(.state) \(.baseRefOid)"')
-[ "$STATE" = "OPEN" ] || die "PR #$PR is $STATE; the lease probe needs an open PR"
+for attempt in 0 1 2 3 4 5 6; do
+  read -r HEAD BRANCH STATE BASE < <(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state,baseRefOid -q '"\(.headRefOid) \(.headRefName) \(.state) \(.baseRefOid)"')
+  [ "$STATE" = "OPEN" ] || die "PR #$PR is $STATE; the lease probe needs an open PR"
+  [ -z "$PUSH_HEAD" ] || break
+  remote="$(git ls-remote --exit-code "https://github.com/$REPO_SLUG.git" "refs/heads/$BRANCH")" \
+    || die "cannot read remote branch $BRANCH"
+  remote_head="${remote%%$'\t'*}"
+  [ "$HEAD" != "$remote_head" ] || break
+  [ "$attempt" -lt 6 ] || die "PR #$PR head $HEAD still differs from $BRANCH at $remote_head"
+  sleep 10
+done
 count() { echo "$#"; }
 if [ -n "$PUSH_HEAD" ]; then
   [[ "$PUSH_HEAD" =~ ^[0-9a-f]{40}$ ]] || die "--head must be a full commit SHA"

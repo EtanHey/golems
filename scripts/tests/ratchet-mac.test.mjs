@@ -145,6 +145,11 @@ describe("local-run.sh PR body forwarding", () => {
       fi
       if [ "$1" = -C ]; then shift 2; fi
       case "$1" in
+        ls-remote)
+          [ -z "\${FIXTURE_PENDING:-}" ] || exit 1
+          [ "\${!#}" = refs/heads/fixture-branch ] || exit 1
+          [ -z "\${REMOTE_FAIL:-}" ] || exit 2
+          printf '%s\\trefs/heads/fixture-branch\\n' "\${REMOTE_HEAD:-$FIXTURE_HEAD}" ;;
         merge-base) echo "$2" ;;
         rev-parse)
           if [ "\${!#}" = refs/heads/fixture-branch ] && [ -n "\${NO_LOCAL:-}" ]; then exit 1; fi
@@ -164,7 +169,9 @@ describe("local-run.sh PR body forwarding", () => {
       case "$1 $2" in
         'pr view')
           case "$*" in
-            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch \${PR_STATE:-OPEN} \${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
+            *baseRefOid*)
+              if [ -n "\${STALE_HEAD:-}" ] && [ ! -f "$FIXTURE/sleeps" ]; then FIXTURE_HEAD="$STALE_HEAD"; fi
+              echo "$FIXTURE_HEAD fixture-branch \${PR_STATE:-OPEN} \${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
             *) echo "\${FIXTURE_MOVED:-$FIXTURE_HEAD} fixture-branch OPEN" ;;
           esac ;;
         'api repos/EtanHey/golems/pulls/763')
@@ -178,6 +185,7 @@ describe("local-run.sh PR body forwarding", () => {
       while [ "$1" != -f ]; do shift; done
       : > "$2"
       echo 'ssh-ed25519 fixture' > "$2.pub"`);
+    stub("sleep", 'echo "$*" >> "$FIXTURE/sleeps"');
     stub("chflags", ":");
     stub("python3", ":");
     stub("node", `
@@ -363,6 +371,39 @@ exec "$FIXTURE/native node/node" "$@"
     const f = fixture();
     expect(f.invoke(["--no-post"]).status).toBe(0);
     expect(f.tableArgs()).not.toContain("--pr-body-file");
+  });
+
+  test("remote head agreement runs immediately and a stale PR is reread", () => {
+    for (const stale of ['', 'a'.repeat(40)]) {
+      const f = fixture();
+      const out = f.invoke(['--no-post'], { STALE_HEAD: stale });
+      expect(out.status).toBe(0);
+      const sleeps = join(f.path, 'sleeps');
+      expect(existsSync(sleeps)).toBe(Boolean(stale));
+      if (stale) expect(readFileSync(sleeps, 'utf8')).toBe('10\n');
+      const args = f.tableArgs();
+      expect(args[args.indexOf('--head') + 1]).toBe(H);
+    }
+  });
+
+  test("remote head mismatch stops after six retries and reports both commits", () => {
+    const f = fixture(), remote = 'a'.repeat(40);
+    const out = f.invoke([], { REMOTE_HEAD: remote });
+    expect(out.status).toBe(2);
+    expect(out.stderr.trim().split('\n')).toHaveLength(1);
+    expect(out.stderr).toContain(H);
+    expect(out.stderr).toContain(remote);
+    expect(readFileSync(join(f.path, 'sleeps'), 'utf8')).toBe('10\n'.repeat(6));
+    expect(readFileSync(join(f.path, 'gh-calls'), 'utf8').match(/pr view/g)).toHaveLength(7);
+    expect(out.stdout).not.toContain('run dir');
+  });
+
+  test("remote head lookup failure stops before measurement", () => {
+    const f = fixture();
+    const out = f.invoke([], { REMOTE_FAIL: '1' });
+    expect(out.status).toBe(2);
+    expect(out.stderr).toContain('cannot read remote branch');
+    expect(out.stdout).not.toContain('run dir');
   });
 
   test("pending push installs/posts the exact candidate and probes the current remote lease", () => {

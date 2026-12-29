@@ -19,6 +19,12 @@ test('batch producer refuses wrong or dirty instrument checkout even with --no-p
     writeFileSync(join(dir,'tracked'),'next'); git('add','.'); git('commit','-qm','later'); const later = git('rev-parse','HEAD');
     git('checkout','-q','--detach',later);
     const bin = join(dir,'bin'); mkdirSync(bin);
+    const realGit = spawnSync('sh', ['-c', 'command -v git'], { env, encoding:'utf8' }).stdout.trim();
+    writeFileSync(join(bin,'git'), `#!/bin/sh
+if [ "$1" = ls-remote ]; then printf '%s\\trefs/heads/lease\\n' '${tip}'; exit; fi
+exec "$REAL_GIT" "$@"
+`,{mode:0o755});
+    env.REAL_GIT = realGit;
     const node = realNode;
     writeFileSync(join(bin,'node'), `#!/bin/sh\nexec '${node.replaceAll("'", "'\\''")}' \"$@\"\n`,{mode:0o755});
     writeFileSync(join(bin,'gh'), `#!/bin/sh\nprintf '%s\\n' '${tip} lease OPEN ${tip}'\n`,{mode:0o755});
