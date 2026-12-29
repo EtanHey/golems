@@ -1,6 +1,7 @@
 """Fixture-only old-keg tests. Replace the module constant after loading the real script."""
 import os
 import plistlib
+import subprocess
 import sys
 import time
 import unittest
@@ -51,7 +52,7 @@ class OldKegTests(unittest.TestCase):
             os.utime(link, (1700000000, 1700000000), follow_symlinks=False)
 
     def line(self, args, offset=10, pid=42):
-        stamp = time.strftime('%a %b %e %H:%M:%S %Y', time.localtime(1700000000 + offset))
+        stamp = time.strftime('%a %b %e %H:%M:%S %Y', time.gmtime(1700000000 + offset))
         return f'  {pid} {stamp} python {args} private-marker\n'.encode()
 
     def refused(self, reason, **changes):
@@ -212,6 +213,22 @@ class OldKegTests(unittest.TestCase):
         self.ps.communicate.return_value = (b''.join(lines), None)
         self.preview()
         self.module.Popen.assert_called_once()
+
+    def test_process_clock(self):
+        child = subprocess.Popen(['/bin/sleep', '30'], env={})
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+
+        def own_child(argv, **options):
+            return subprocess.Popen(['/bin/ps', '-ww', *argv[-2:], '-p', str(child.pid)], **options)
+
+        self.module.Popen = own_child
+        self.addCleanup(time.tzset)
+        with mock.patch.dict(os.environ, TZ='Etc/GMT+11'):
+            time.tzset()
+            [(pid, started, _)] = self.module.keg_processes()
+        self.assertEqual(pid, child.pid)
+        self.assertAlmostEqual(started, time.time(), delta=5)
 
     def test_ps_error(self):
         self.ps.returncode = 1

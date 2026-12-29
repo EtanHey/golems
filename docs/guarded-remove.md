@@ -490,7 +490,7 @@ lie strictly between them so a rollback stays available. Both survivors need rea
 
 Preview and apply check pins, running programs, open files, prefix links and LaunchAgents.
 An executable inside the folder or a command line naming that release counts as running.
-Even the formula name alone counts if the program started before the later of the two
+Even the formula name anywhere in a command line counts if the program started before the later of the two
 link updates, with five seconds added for clock precision. It may still use the old
 release. Restart the program through the current link or restart the Mac to clear that
 uncertainty. A command that still names the old release continues to block removal.

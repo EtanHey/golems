@@ -4826,7 +4826,7 @@ def keg_references(bound, home):
 def keg_processes():
     """Keep command text out of diagnostics, including decoding and date errors."""
     try:
-        with Popen(['/bin/ps', '-axww', '-o', 'pid=,lstart=,command='], env={'LC_ALL': 'C'},
+        with Popen(['/bin/ps', '-axww', '-o', 'pid=,lstart=,command='], env={'LC_ALL': 'C', 'TZ': 'UTC0'},
                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as ps:
             try:
                 output, _ = ps.communicate(timeout=15)
@@ -4837,7 +4837,7 @@ def keg_processes():
             raise ValueError
         for line in output.decode().removesuffix('\n').split('\n'):
             pid, day, month, date, clock, year, args = line.split(None, 6)
-            stamp = datetime.strptime(' '.join((day, month, date, clock, year)), '%a %b %d %H:%M:%S %Y')
+            stamp = datetime.strptime(f'{day} {month} {date} {clock} {year} +0000', '%a %b %d %H:%M:%S %Y %z')
             if not pid.isascii() or not pid.isdigit() or not args.strip():
                 raise ValueError
             if int(pid) not in (os.getpid(), ps.pid):
