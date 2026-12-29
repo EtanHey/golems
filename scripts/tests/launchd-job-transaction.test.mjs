@@ -8,13 +8,13 @@ const root = resolve(import.meta.dir, '../..');
 const scratchRoot = join(root, 'docs.local/w171/round2');
 mkdirSync(scratchRoot, { recursive: true });
 
-function fixture() {
+function fixture(label = 'com.golems.stream-watcher', policy = '<key>KeepAlive</key><true/>') {
   const home = mkdtempSync(join(scratchRoot, 'transaction-'));
   const bin = join(home, 'bin'); mkdirSync(bin);
   const agents = join(home, 'Library/LaunchAgents'); mkdirSync(agents, { recursive: true });
-  const plist = join(agents, 'com.golems.stream-watcher.plist');
+  const plist = join(agents, label + '.plist');
   const oldWrapper = join(home, 'previous-wrapper'); writeFileSync(oldWrapper, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  const old = `<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>com.golems.stream-watcher</string><key>ProgramArguments</key><array><string>${oldWrapper}</string></array><key>KeepAlive</key><true/><!-- OLD-DEFINITION --></dict></plist>\n`;
+  const old = `<?xml version="1.0"?><plist version="1.0"><dict><key>Label</key><string>${label}</string><key>ProgramArguments</key><array><string>${oldWrapper}</string></array>${policy}<!-- OLD-DEFINITION --></dict></plist>\n`;
   writeFileSync(plist, old); writeFileSync(join(home, 'state'), 'loaded');
   writeFileSync(join(bin, 'launchctl'), `#!/bin/bash
 printf '%s\\n' "$*" >> "$HOME/calls"
@@ -26,6 +26,13 @@ case "$1" in
         busy=0
         if [[ -f "$HOME/busy" ]]; then busy=$(cat "$HOME/busy"); fi
         echo "$2 = {"
+        if [[ "$TRIGGERS" == 1 ]]; then
+          echo "  event triggers = {"
+          echo "    timer => {"
+          echo "      program = hidden"
+          echo "    }"
+          echo "  }"
+        fi
         if (( busy > 0 )); then
           echo "  state = running"
           echo "$((busy - 1))" > "$HOME/busy"
@@ -61,12 +68,28 @@ esac
   writeFileSync(join(bin, 'sleep'), '#!/bin/sh\necho "sleep $1" >> "$HOME/waits"\n', { mode: 0o755 });
   return { home, bin, plist, old, oldWrapper };
 }
+const timed = 'com.golems.marketplace-gc';
+for (const policy of ['<true/>', '<dict><key>SuccessfulExit</key><false/></dict>', 'unreadable']) {
+  test(`replace a running service without waiting (${policy})`, () => {
+    const f = fixture(timed, '<key>KeepAlive</key>' + policy);
+    if (policy === 'unreadable') writeFileSync(f.plist, 'invalid plist!');
+    writeFileSync(join(f.home, 'busy'), '999');
+    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), timed], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(existsSync(join(f.home, 'waits'))).toBe(false);
+    expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+  });
+}
 for (const busy of [2, 121]) {
   test(`busy job waits for completion or stops before unload (${busy})`, () => {
-    const f = fixture();
+    const f = fixture(timed, '<key>StartInterval</key><integer>60</integer>' +
+      (busy === 2 ? '<key>KeepAlive</key><false/>' : ''));
     writeFileSync(join(f.home, 'busy'), String(busy));
-    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), 'com.golems.stream-watcher'], {
-      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), timed], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0', TRIGGERS: '1' },
       stdout: 'pipe', stderr: 'pipe',
     });
     const calls = readFileSync(join(f.home, 'calls'), 'utf8');
@@ -74,7 +97,7 @@ for (const busy of [2, 121]) {
     if (busy > 120) {
       expect(r.exitCode).toBe(1);
       expect(r.stderr.toString().split('\n').filter(line => line.startsWith('ERROR:')))
-        .toEqual(['ERROR: com.golems.stream-watcher still running after 120 seconds, leaving it loaded']);
+        .toEqual([expect.stringContaining(`ERROR: ${timed} still running after 120 seconds, leaving it loaded. Retained ${f.plist}.candidate and ${f.plist}.prev.`)]);
       expect(calls).not.toMatch(/bootout|bootstrap/);
       expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
       expect(readFileSync(join(f.home, 'state'), 'utf8')).toBe('loaded');
@@ -82,7 +105,7 @@ for (const busy of [2, 121]) {
       expect(r.exitCode, r.stderr.toString()).toBe(0);
       expect(calls).toContain('bootstrap-new');
       const output = r.stdout.toString();
-      for (const field of ['label = com.golems.stream-watcher', 'state = not running',
+      for (const field of ['label = ' + timed, 'state = not running',
         'last exit code = 7', 'program = /fixture/job with spaces']) expect(output).toContain(field);
       expect(output + r.stderr.toString()).not.toMatch(/hidden|environment =|pid =/);
     }
