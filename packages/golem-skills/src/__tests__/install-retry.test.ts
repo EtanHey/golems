@@ -267,29 +267,6 @@ describe("publishing a multi-file skill", () => {
     await checkLocalFiles();
   });
 
-  test("an install removes only our own scratch folders older than a day", async () => {
-    const outside = join(root, "outside");
-    const kept = [".golems-install-fresh1", ".golems-install-my-dir", ".golems-install-backup",
-      ".golems-install-saved1", ".golems-install-linked"];
-    await fs.mkdir(join(outside, "next"), { recursive: true });
-    await fs.mkdir(join(commandsDir, ".golems-install-stale1/next"), { recursive: true });
-    await fs.mkdir(join(commandsDir, ".golems-install-empty1"));
-    await fs.mkdir(join(commandsDir, ".golems-install-fresh1/next"), { recursive: true });
-    await fs.mkdir(join(commandsDir, ".golems-install-my-dir/next"), { recursive: true });
-    await fs.mkdir(join(commandsDir, ".golems-install-backup/notes"), { recursive: true });
-    await fs.mkdir(join(commandsDir, ".golems-install-saved1/old"), { recursive: true });
-    const past = new Date(Date.now() - 25 * 60 * 60 * 1000);
-    await fs.utimes(outside, past, past);
-    await fs.symlink(outside, join(commandsDir, ".golems-install-linked"));
-    for (const name of [...kept.slice(1, 4), ".golems-install-stale1", ".golems-install-empty1"]) {
-      await fs.utimes(join(commandsDir, name), past, past);
-    }
-    serve("new");
-    expect((await installSkill("sample", { commandsDir })).installed).toBe(true);
-    expect((await fs.readdir(commandsDir)).sort()).toEqual([...kept, "sample"].sort());
-    expect(await fs.readdir(outside)).toEqual(["next"]);
-  });
-
   test("a read-only skill folder is reported by its error code and keeps the old copy", async () => {
     await seed();
     serve("new");

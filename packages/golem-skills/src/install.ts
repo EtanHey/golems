@@ -1,5 +1,5 @@
 import { cpSync, existsSync, lstatSync, readlinkSync } from "node:fs";
-import { chmod, lstat, mkdir, mkdtemp, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
 import { getSkillFiles, downloadBytes, validateSkillName } from "./github";
@@ -32,17 +32,6 @@ const STAGING_PREFIX = ".golems-install-";
 
 export function isStagingDirectory(name: string) {
   return name.startsWith(STAGING_PREFIX) && /^[A-Za-z0-9]{6}$/.test(name.slice(STAGING_PREFIX.length));
-}
-
-// A killed install leaves its scratch folder behind. Remove it after a day,
-// unless it holds more than "next": "old" can be the user's only copy.
-async function removeStaleScratch(root: string) {
-  for (const name of (await readdir(root)).filter(isStagingDirectory)) {
-    const path = join(root, name);
-    const entry = await lstat(path);
-    if (!entry.isDirectory() || Date.now() - entry.mtimeMs < 24 * 60 * 60 * 1000) continue;
-    if ((await readdir(path)).every(item => item === "next")) await rm(path, { recursive: true, force: true });
-  }
 }
 
 function installedEntry(skillDir: string) {
@@ -95,7 +84,6 @@ export async function installSkill(
   const files = await getSkillFiles(name);
   const prefix = `skills/golem-powers/${name}/`;
   if (!files.length) throw new Error(`No files found for ${name}. Check the skill name and retry.`);
-  await removeStaleScratch(root).catch(() => {}); // A leftover never blocks an install.
   const scratch = await mkdtemp(join(root, STAGING_PREFIX));
   const next = join(scratch, "next");
   const old = join(scratch, "old");
