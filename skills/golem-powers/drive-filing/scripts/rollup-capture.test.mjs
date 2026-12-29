@@ -244,7 +244,7 @@ test("cross-device capture failure keeps both links and never falls back", () =>
   retryConflict(repo, intentOf(repo), { [source]: "original", [target]: "original" });
 });
 
-test("a legacy destination without capture evidence remains unresolved", () => {
+test.each([true, false])("a legacy destination must match the recorded file (same=%s)", (same) => {
   const repo = fixture({ [name]: "original" });
   const crash = apply(repo, moveBarrier("if (capture) process.exit(86);", ""));
   expect(crash.status, crash.stderr).toBe(86);
@@ -252,13 +252,20 @@ test("a legacy destination without capture evidence remains unresolved", () => {
   const progress = read(intent.progressFile);
   const move = { from: source, to: target, identity: intent.moves[0].identity };
   delete intent.moveVersion;
-  delete intent.recoveryIdentity;
   intent.moves = [move];
   progress.moves = [{ ...move, state: "moving", locations: [source, target] }];
   writeFileSync(intent.planFile, JSON.stringify(intent));
   writeFileSync(intent.progressFile, JSON.stringify(progress));
-  renameSync(join(repo, source), join(repo, "unconfirmed"));
-  retryConflict(repo, intent, { [target]: "original" });
+  renameSync(join(repo, source), join(repo, "aside"));
+  if (!same) {
+    renameSync(join(repo, target), join(repo, "original"));
+    writeFileSync(join(repo, target), "replacement");
+    return retryConflict(repo, intent, { [target]: "replacement" });
+  }
+  const result = apply(repo);
+  expect(result.status, result.stderr).toBe(0);
+  expect(read(intent.progressFile)).toMatchObject({ complete: true, moves: [{ state: "moved" }] });
+  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
 });
 
 test.each(["read-only month", "hard-link refusal"])("an unchanged failure retries after %s", (cause) => {

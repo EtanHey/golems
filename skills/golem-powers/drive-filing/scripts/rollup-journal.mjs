@@ -136,13 +136,14 @@ function reconcile(records, eligible) {
       const seen = observe(intent, m);
       const atSource = matches(m, seen[m.from]);
       const atTarget = matches(m, seen[m.to]);
-      const file = seen[m.to]?.kind === "file";
+      // Before v2 the organizer unlinked the source and recorded no capture.
+      const needsProof = intent.moveVersion === 2 && seen[m.to]?.kind === "file";
       if (Object.keys(seen).length !== 1 || !(atSource || atTarget)
-        || (atTarget && file && !verified.has(key(m)))
+        || (atTarget && needsProof && !verified.has(key(m)))
         || (atSource && (verified.has(key(m)) || progress.moves[i]?.state === "moved"))) {
         conflict(record, i, "missing or conflicting move evidence");
       }
-      if (atTarget) setState(record, i, "moved", seen, file ? { captureVerified: true } : {});
+      if (atTarget) setState(record, i, "moved", seen, needsProof ? { captureVerified: true } : {});
       else if (eligible.has(m.from)) setState(record, i, "pending", seen);
       else setState(record, i, "not-moved", seen, { reason: "no longer eligible under current credential/safety checks" });
     }
