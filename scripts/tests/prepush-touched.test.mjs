@@ -5,6 +5,78 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
+function pushHistory(t, marker, depth = 1) {
+  const root = mkdtempSync(join(source, 'docs.local/n4b/history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  function checked(command, ...args) {
+    const r = spawnSync(command, args, { cwd: root, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  }
+  const git = (...args) => checked('git', ...args);
+  git('init', '-q', '-b', 'topic');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.org');
+  mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+  for (const file of ['publish-boundary-policy.yaml', 'publish-boundary-known-violations.sha256',
+    'check-publish-boundary.sh', 'ci/prepush-touched.mjs', 'ci/boundary-history-shards.sh', 'ci/boundary-history-cache.py'])
+    cpSync(join(source, 'scripts', file), join(root, 'scripts', file));
+  // Stop at the next unrelated gate after a successful scan.
+  writeFileSync(join(root, 'scripts/ci/check-model-role-drift.mjs'), 'process.exit(42)');
+  writeFileSync(join(root, '.publish-boundary-allow'), '');
+  git('add', '.publish-boundary-allow', 'scripts/publish-boundary-policy.yaml', 'scripts/publish-boundary-known-violations.sha256');
+  const clean = git('write-tree');
+  writeFileSync(join(root, 'profile.txt'), ['home', 'address: fixture street'].join(' '));
+  git('add', 'profile.txt');
+  const flagged = git('write-tree');
+  const commit = (name, ...parents) => git('commit-tree', marker === name ? flagged : clean,
+    '-m', name, ...parents.flatMap(p => ['-p', p]));
+  const start = commit('start');
+  const old = commit('old', start);
+  git('update-ref', 'refs/remotes/origin/topic', old);
+  let master = start;
+  for (let i = 0; i < depth; i++) master = commit('master-' + i, master);
+  git('update-ref', 'refs/remotes/origin/master', master);
+  const merge = commit('merge', old, master);
+  const tip = commit('tip', merge);
+  git('update-ref', 'HEAD', tip);
+  git('read-tree', tip);
+  const expected = git('rev-list', '--reverse', old + '..HEAD').split('\n');
+  assert.deepEqual(checked('bash', 'scripts/ci/boundary-history-shards.sh', old, '0', '1').split('\n'), expected);
+  function scan(commits) {
+    const r = spawnSync(process.execPath, ['scripts/ci/prepush-touched.mjs'], {
+      cwd: root, env: { ...env, GIT_TRACE: join(root, 'trace') }, encoding: 'utf8',
+      input: `refs/heads/topic ${tip} refs/heads/topic ${old}\n`,
+    });
+    const output = r.stdout + r.stderr;
+    assert.equal(r.status, marker ? 1 : 42, output);
+    assert.ok(output.includes(`history scan: commits=${commits.length} `), output);
+    const trees = [...readFileSync(join(root, 'trace'), 'utf8').matchAll(/ read-tree ([a-f0-9]+)/g)].map(m => m[1]);
+    assert.deepEqual(trees.sort(), [...commits].sort());
+    if (marker) assert.ok(output.includes(`commit ${marker === 'merge' ? merge : tip}:`), output);
+  }
+  scan([merge, tip]);
+  if (!marker) {
+    git('update-ref', '-d', 'refs/remotes/origin/master');
+    git('update-ref', 'refs/heads/origin/master', master);
+    writeFileSync(join(root, 'trace'), '');
+    scan(expected);
+    // An unusable tracking ref must not shrink the range either.
+    git('tag', '-a', 'fixture', '-m', 'fixture', master);
+    git('update-ref', 'refs/remotes/origin/master', git('rev-parse', 'refs/tags/fixture'));
+    const fallback = spawnSync('bash', ['scripts/ci/boundary-history-shards.sh', old], {
+      cwd: root, env: { ...env, PUBLISH_BOUNDARY_PRE_PUSH: '1' }, encoding: 'utf8',
+    });
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.deepEqual(fallback.stdout.trim().split('\n'), expected);
+  }
+}
+
+test('push history scans only two trees after thirty master commits and all without the tracking ref', t => pushHistory(t, null, 30));
+test('push history refuses a marker in the new tip', t => pushHistory(t, 'tip'));
+test('push history refuses a marker repaired after the merge', t => pushHistory(t, 'merge'));
+
 const bunLane = 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json';
 const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });

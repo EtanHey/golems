@@ -362,7 +362,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 84666,
+      "ceiling": 48918,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/agent-routing/SKILL.md"
     },
     {
@@ -371,7 +371,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 35493,
+      "ceiling": 21048,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/large-plan/SKILL.md"
     },
     {
@@ -380,7 +380,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 36495,
+      "ceiling": 22114,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/pr-loop/SKILL.md"
     },
     {

@@ -192,7 +192,7 @@ async function main() {
   const rowTest = 'scripts/tests/ratchet-python-env.test.mjs';
   const checkRows = [...changed].some(p => p.startsWith('scripts/ratchet/'));
   if (!listOnly) {
-    // Always check every added commit, including intermediate trees, as CI does.
+    // Check every unpublished tree, including merges and intermediate commits.
     for (const [base, head] of ranges) {
       const original = git('rev-parse', 'HEAD');
       const target = git('rev-parse', head);
@@ -200,6 +200,7 @@ async function main() {
       if (!available(process.env.PUBLISH_BOUNDARY_RUBY_BIN || 'ruby')) { warnMissing('ruby'); continue; }
       run(['bash', 'scripts/check-publish-boundary.sh'], {
         PUBLISH_BOUNDARY_HISTORY_MODE: 'ratchet', PUBLISH_BOUNDARY_HISTORY_BASE: base,
+        PUBLISH_BOUNDARY_PRE_PUSH: '1',
       });
     }
     if (all || [...changed].some(p => p.endsWith('.bats') || /-parts\/.*\.bash$/.test(p) || /bats-(bash32|dead-asserts|suites)/.test(p))) {

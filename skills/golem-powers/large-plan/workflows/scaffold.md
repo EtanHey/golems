@@ -23,6 +23,11 @@ Ask the user (or parse from description):
 - Name and one-line goal for each
 - Dependencies between phases
 - Which CLI helpers to use for research/code per phase
+- Non-code deliverables alongside the code? Each gets its own phase or parallel track. Common ones:
+  - Data enrichment or content curation (entity files, research docs)
+  - Documentation (READMEs, portfolio pages, design docs)
+  - Configuration (LaunchAgents, hooks, environment)
+  - Research outputs (A/B results, comparisons)
 
 ### 2. Analyze Dependencies and Group into Rounds
 
@@ -186,10 +191,7 @@ Create `STATUS.md` next to it with the Write tool from the [STATUS.md template](
 
 **Source of truth rule:** During execution, the **STATUS.md Task Board** is authoritative for progress. The plan **README.md** progress table is updated after merges as a summary.
 
-**Complexity tier selection:**
-- 2 agents, fully independent → **Lightweight** (~40 lines)
-- 2-3 agents, some dependencies → **Standard** (~100 lines)
-- 3+ agents, multi-repo, round-based → **Complex** (~200 lines)
+**Complexity tier:** choose it from [Complexity Tiers](collab.md#complexity-tiers).
 
 **Validation checklist (after creating collab.md):**
 - [ ] All always-required sections present: Goal, Agents, Task Board, Update Gates, Decisions, Messages

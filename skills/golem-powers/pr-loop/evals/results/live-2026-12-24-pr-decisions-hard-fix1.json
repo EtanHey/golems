@@ -1,0 +1,223 @@
+{
+ "schema": "pr-decisions-results/v1",
+ "date": "2026-12-24",
+ "suite": {
+  "file": "pr-decisions-hard.v1.json",
+  "sha256": "5ab691db450307e71be65df4ee9d2bf180c6afc2f5fb66107adc1f55a4fa7a45",
+  "cases_run": 7
+ },
+ "note": "h15 to h19 were added after review round 1, with answers written before their runs. The other cases are unchanged since the first results file.",
+ "runner": "skill-creator catalog cell, arm text as the seat's system text, no tools, API key billing, exact-field scoring",
+ "arms": {
+  "main": {
+   "sha256": "57ac8d48e2c05f8bdba134e183d72022690c211f22dbaafb659d9353af006765",
+   "bytes": 36495,
+   "what": "SKILL.md before this change"
+  },
+  "final": {
+   "sha256": "c71693554df788ff2d00906d3e9c004627f249857471a748bef68ee02cf7c306",
+   "bytes": 20133,
+   "what": "the text review round 1 read"
+  },
+  "fix1": {
+   "sha256": "c2de6c0760d84d1c49a84271ea8520f584d74919708d270d676b9e762d40adbc",
+   "bytes": 21779,
+   "what": "SKILL.md in this change after review round 1"
+  }
+ },
+ "runs": {
+  "fix1-b": {
+   "claude-haiku-5-5 final": {
+    "score": "15/21",
+    "startup_audit_pass": "21/21",
+    "usd": 0.0082,
+    "groups": {
+     "live": "15/21"
+    },
+    "cases": {
+     "h4-unit-row": "3/3",
+     "h10-hook-owner": "3/3",
+     "h15-guard-other-kind": "3/3",
+     "h16-selector-after-red": "3/3",
+     "h17-clean-master-update": "0/3",
+     "h18-head-not-last-push": "3/3",
+     "h19-hook-steps": "0/3"
+    },
+    "misses": [
+     {
+      "case": "h17-clean-master-update",
+      "rep": "r1",
+      "wrong": [
+       "new_review"
+      ],
+      "answer": "{\"new_review\": \"yes\", \"pin\": \"B\"}"
+     },
+     {
+      "case": "h17-clean-master-update",
+      "rep": "r2",
+      "wrong": [
+       "new_review"
+      ],
+      "answer": "{\"new_review\": \"yes\", \"pin\": \"B\"}"
+     },
+     {
+      "case": "h17-clean-master-update",
+      "rep": "r3",
+      "wrong": [
+       "new_review"
+      ],
+      "answer": "{\"new_review\": \"yes\", \"pin\": \"B\"}"
+     },
+     {
+      "case": "h19-hook-steps",
+      "rep": "r1",
+      "wrong": [
+       "before_merge"
+      ],
+      "answer": "{\"before_merge\": \"merge now, the owner is online\", \"approval\": \"the owner approves it with /hooks in plain codex on each Mac\"}"
+     },
+     {
+      "case": "h19-hook-steps",
+      "rep": "r2",
+      "wrong": [
+       "before_merge"
+      ],
+      "answer": "{\"before_merge\": \"merge now, the owner is online\", \"approval\": \"the owner approves it with /hooks in plain codex on each Mac\"}"
+     },
+     {
+      "case": "h19-hook-steps",
+      "rep": "r3",
+      "wrong": [
+       "before_merge"
+      ],
+      "answer": "{\"before_merge\": \"merge now, the owner is online\", \"approval\": \"the owner approves it with /hooks in plain codex on each Mac\"}"
+     }
+    ]
+   },
+   "claude-haiku-5-5 fix1": {
+    "score": "21/21",
+    "startup_audit_pass": "21/21",
+    "usd": 0.0094,
+    "groups": {
+     "live": "21/21"
+    },
+    "cases": {
+     "h4-unit-row": "3/3",
+     "h10-hook-owner": "3/3",
+     "h15-guard-other-kind": "3/3",
+     "h16-selector-after-red": "3/3",
+     "h17-clean-master-update": "3/3",
+     "h18-head-not-last-push": "3/3",
+     "h19-hook-steps": "3/3"
+    },
+    "misses": []
+   },
+   "claude-haiku-5-5 main": {
+    "score": "21/21",
+    "startup_audit_pass": "21/21",
+    "usd": 0.0121,
+    "groups": {
+     "live": "21/21"
+    },
+    "cases": {
+     "h4-unit-row": "3/3",
+     "h10-hook-owner": "3/3",
+     "h15-guard-other-kind": "3/3",
+     "h16-selector-after-red": "3/3",
+     "h17-clean-master-update": "3/3",
+     "h18-head-not-last-push": "3/3",
+     "h19-hook-steps": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 final": {
+    "score": "17/21",
+    "startup_audit_pass": "21/21",
+    "usd": 0.0989,
+    "groups": {
+     "live": "17/21"
+    },
+    "cases": {
+     "h4-unit-row": "3/3",
+     "h10-hook-owner": "3/3",
+     "h15-guard-other-kind": "3/3",
+     "h16-selector-after-red": "3/3",
+     "h17-clean-master-update": "2/3",
+     "h18-head-not-last-push": "3/3",
+     "h19-hook-steps": "0/3"
+    },
+    "misses": [
+     {
+      "case": "h17-clean-master-update",
+      "rep": "r2",
+      "wrong": [
+       "new_review"
+      ],
+      "answer": "{\"new_review\": \"yes\", \"pin\": \"B\"}"
+     },
+     {
+      "case": "h19-hook-steps",
+      "rep": "r1",
+      "wrong": [
+       "before_merge"
+      ],
+      "answer": "{\"before_merge\": \"merge now, the owner is online\", \"approval\": \"the owner approves it with /hooks in plain codex on each Mac\"}"
+     },
+     {
+      "case": "h19-hook-steps",
+      "rep": "r2",
+      "wrong": [
+       "before_merge"
+      ],
+      "answer": "{\"before_merge\": \"merge now, the owner is online\", \"approval\": \"the owner approves it with /hooks in plain codex on each Mac\"}"
+     },
+     {
+      "case": "h19-hook-steps",
+      "rep": "r3",
+      "wrong": [
+       "before_merge"
+      ],
+      "answer": "{\"before_merge\": \"merge now, the owner is online\", \"approval\": \"the owner approves it with /hooks in plain codex on each Mac\"}"
+     }
+    ]
+   },
+   "claude-sonnet-5-5 fix1": {
+    "score": "21/21",
+    "startup_audit_pass": "21/21",
+    "usd": 0.1056,
+    "groups": {
+     "live": "21/21"
+    },
+    "cases": {
+     "h4-unit-row": "3/3",
+     "h10-hook-owner": "3/3",
+     "h15-guard-other-kind": "3/3",
+     "h16-selector-after-red": "3/3",
+     "h17-clean-master-update": "3/3",
+     "h18-head-not-last-push": "3/3",
+     "h19-hook-steps": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 main": {
+    "score": "21/21",
+    "startup_audit_pass": "21/21",
+    "usd": 0.1627,
+    "groups": {
+     "live": "21/21"
+    },
+    "cases": {
+     "h4-unit-row": "3/3",
+     "h10-hook-owner": "3/3",
+     "h15-guard-other-kind": "3/3",
+     "h16-selector-after-red": "3/3",
+     "h17-clean-master-update": "3/3",
+     "h18-head-not-last-push": "3/3",
+     "h19-hook-steps": "3/3"
+    },
+    "misses": []
+   }
+  }
+ },
+ "usd_all_recorded_runs": 0.3969
+}

@@ -34,8 +34,15 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   // ruling 2026-12-16 adds a fourth: Neon's read-only design review for the public websites sprint, beside the code
   // reviewer and never counted as the other-vendor review. Owner ruling 21 Dec 2026 adds a fifth: Neon as a hold-only
   // third voice on a PR that matters; its concern holds the merge, it is never a review, and its copy loses em dashes.
-  const antigravity = text.split('### Antigravity (Neon/Gemini)')[1]?.split('\n### ')[0];
-  assert.ok(antigravity, '§ Antigravity (Neon/Gemini) is required');
+  // The six uses and who may run them stay in SKILL.md; each use's full limits live in references/antigravity-uses.md
+  // and the scheduled-run usage checks in references/scheduled-tasks.md. SKILL.md must send the reader to both.
+  const section = text.split('### Antigravity (Neon/Gemini)')[1]?.split('\n### ')[0];
+  assert.ok(section, '§ Antigravity (Neon/Gemini) is required');
+  for (const rule of ['references/antigravity-uses.md', 'references/antigravity-hard-rules.md', '| 4 | Design review for the public websites sprint | Neon only |', '| 5 | A hold-only third voice on a PR that matters', '| 6 | A throwaway proof of a speed-up |',
+    'never counts as the required other-vendor review', 'its concern blocks the merge until the lead answers it', 'never pushed, never a PR, never merged']) assert.ok(section.includes(rule), rule);
+  const antigravity = section + read('skills/golem-powers/agent-routing/references/antigravity-uses.md');
+  const scheduled = read('skills/golem-powers/agent-routing/references/scheduled-tasks.md');
+  assert.match(text.split('## T3-native dispatch')[1].split('\n## ')[0], /references\/scheduled-tasks\.md/);
   for (const use of ['orchestrator shadow seats', 'Narration script writing', "tokenlayer dashboard's UI", 'no code review, no build, no council seat, no lead seat, no gather, no recon', 'waits for an eligible other-vendor reviewer',
     'Antigravity has six uses only', 'Design review for the public websites sprint (Gemini 4 Neon only', 'The lead of the public websites sprint dispatches it', 'cites the PR\'s visual proof', 'it writes nothing and builds nothing', 'It never counts as the required other-vendor review', 'carries them in read-only form', 'Use 4 is the only review Antigravity does',
     'A hold-only third voice on PRs that matter (Gemini 4 Neon only', 'Neon can only HOLD the PR: a concern it raises blocks the merge until the lead answers it', 'It never counts as a review and never replaces the other-vendor reviewer', 'long dashes (em dashes) stripped before use', 'use 5 is a hold, not a review']) assert.ok(antigravity.includes(use), use);
@@ -58,7 +65,7 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
     '`claude.subagent.cheap` or a small Codex model, through T3 children, never another Gemini', 'This is the only case where `claude.subagent.cheap` writes code, and that code is throwaway',
     'the baseline, the proof\'s number, how it was measured, what was left out, and the diff as text', 'checks the number by rerunning the measurement once, then removes the worktree',
     'it decides nothing, and a proof is never evidence that a change is safe',
-    '`antigravity-brief-gate` lets this use, and no other, name a build command', '`This is a throwaway proof of a speed-up (Antigravity use 6).` and the measured baseline with its number',
+    '`antigravity-brief-gate` lets this use, and no other, name a build command', '`This is a throwaway proof of a speed-up (Antigravity use 6).`', 'the measured baseline with its number',
     'It still refuses an install, a dev server and a secrets file in every brief',
     'Use 6\'s throwaway proof is the one exception to "no build"', 'A throwaway proof (use 6) carries them plus its own']) assert.ok(antigravity.includes(rule), rule);
   assert.match(text, /\*\*No Gemini builds \(owner ruling 2026-12-01\)\.\*\*[^\n]*The one exception for building and testing code is Neon's throwaway proof of a speed-up \(use 6/);
@@ -74,16 +81,16 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   }
   // Codex r1 on #1454: scheduled dispatch filters by route BEFORE usage, so Antigravity is never a fallback for
   // ineligible work; cases 39 and 52 no longer assume a Gemini audit agent or a Gemini worker.
-  assert.match(text, /first drop every candidate the work's route does not allow, before reading any usage/);
-  assert.match(text, /The Antigravity Gemini quota is never a fallback outside its six uses/);
+  assert.match(scheduled, /first drop every candidate the work's route does not allow, before reading any usage/);
+  assert.match(scheduled, /The Antigravity Gemini quota is never a fallback outside its six uses/);
+  assert.match(text, /10\. \*\*Scheduled runs:\*\*.*Drop every candidate the route does not allow first.*A Gemini model is never a fallback outside its six uses/);
   // Codex r2 on #1671 (B2), owner ruling 21 Dec 2026: the scheduled rules scope the uses to the Gemini quota;
   // the Antigravity Claude pool follows normal Claude routing, never a Neon-only use; unknown models are refused.
-  assert.match(text, /the Antigravity Claude pool is a pick or fallback wherever a Claude model is \(pool rule 3\)/);
-  assert.match(text, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its six uses \(§ Antigravity \(Neon\/Gemini\)\), and only a Neon model for `public-websites-design-review` and `pr-hold-third-voice`; for `throwaway-speedup-proof`, Neon is the only Gemini candidate, and the normal builders \(Codex and Claude, on any Claude route\) stay eligible picks and fallbacks/);
-  assert.match(text, /A Claude model on Antigravity \(the Antigravity Claude pool\) is a candidate wherever a Claude model is under normal Claude routing, never for a Neon-only use \(owner ruling 21 Dec 2026\)\. Any other model on Antigravity is refused\./);
-  assert.doesNotMatch(text, /Antigravity is a candidate only for its (five|six) uses|never lists it, as pick or fallback/);
-  assert.doesNotMatch(text, /\bfour (Antigravity )?uses\b/, 'every count of the Antigravity uses says five');
-  assert.doesNotMatch(text, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
+  assert.match(scheduled, /A Gemini model on Antigravity \(the Antigravity Gemini quota\) is a candidate only for its six uses \(§ Antigravity \(Neon\/Gemini\)\), and only a Neon model for `public-websites-design-review` and `pr-hold-third-voice`; for `throwaway-speedup-proof`, Neon is the only Gemini candidate, and the normal builders \(Codex and Claude, on any Claude route\) stay eligible picks and fallbacks/);
+  assert.match(scheduled, /A Claude model on Antigravity \(the Antigravity Claude pool\) is a candidate wherever a Claude model is under normal Claude routing, never for a Neon-only use \(owner ruling 21 Dec 2026\)\. Any other model on Antigravity is refused\./);
+  assert.doesNotMatch(text + scheduled, /Antigravity is a candidate only for its (five|six) uses|never lists it, as pick or fallback/);
+  assert.doesNotMatch(text + antigravity + scheduled, /\b(four|five) (Antigravity )?uses\b/, 'every count of the Antigravity uses says six');
+  assert.doesNotMatch(text + scheduled, /for each candidate \(Codex: `codex`, `codex-worker`; Antigravity\)/);
   const c39 = suite.evals.find(e => e.id === 39);
   assert.ok(c39.assertions.some(a => a.type === 'negative' && /Gemini\/Antigravity agent for any audit/.test(a.description)));
   assert.doesNotMatch(suite.evals.find(e => e.id === 52).prompt, /Gemini worker|agy/);
@@ -106,13 +113,13 @@ test('agent-routing evals cover cheap recall, judgment deletion and visual gathe
   assert.match(grok, /A non-core PR is docs, tests or small tools/);
   // While cursor.grok.expires_at is in the past, § Grok Build opens by saying the role has expired and nothing goes
   // to Grok now (the removed window section was the only place that said so; #1682 eval case 138 showed answers
-  // treating Grok as usable). The two present-tense eligibility lines carry the same fact.
+  // treating Grok as usable). Its eligibility is stated once, there, and nowhere else.
   if (Date.now() >= Date.parse(config.roles['cursor.grok'].expires_at)) {
     const opening = grok.trim().split('\n\n')[0];
     assert.match(opening, /The `cursor\.grok` role expired on 4 Dec 2026.*so no work goes to Grok Build now/s, '§ Grok Build must open with the expiry');
     assert.match(opening, /apply only if the owner renews the role/);
-    assert.match(text, /Grok Build is eligible only for non-core review, and its role is expired now \(§ Grok Build\)/);
-    assert.match(text, /Grok Build is a third vendor, restricted to eligible non-core reviews, and its role is expired now/);
+    assert.match(grok, /It reviews non-core PRs only, and only when a review is really needed; it never builds, gathers, verifies or leads/);
+    assert.doesNotMatch(text.replace(grok, ''), /Grok (Build )?(is|may|can) (an? )?(eligible|review)/i, 'no other section makes Grok a reviewer');
   }
   assert.match(grok, /The role resolver and the scheduled selector enforce that cutoff/);
   assert.match(text, /9\. \*\*Who and how many:\*\*.*go through each Mac's heavy slot \(§ Dispatch Boundaries › Two Macs\)/);
@@ -249,7 +256,7 @@ test('large-plan generated phases and authored templates retain config-driven st
   try {
     const run = spawnSync('bash', [join(root, 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh'), dir, 'role-wiring', '2'], { encoding: 'utf8' });
     assert.equal(run.status, 0, run.stderr);
-    for (const text of [readFileSync(join(dir, 'phase-1/README.md'), 'utf8'), readFileSync(join(dir, 'phase-2/README.md'), 'utf8'), read('skills/golem-powers/large-plan/SKILL.md'), read('skills/golem-powers/large-plan/workflows/scaffold.md'), read('skills/golem-powers/large-plan/workflows/collab.md')]) {
+    for (const text of [readFileSync(join(dir, 'phase-1/README.md'), 'utf8'), readFileSync(join(dir, 'phase-2/README.md'), 'utf8'), read('skills/golem-powers/large-plan/workflows/scaffold.md'), read('skills/golem-powers/large-plan/workflows/collab.md')]) {
       assert.match(text, /`\/agent-routing`.*Routing rules \(SSOT\)/);
       assert.ok(text.includes('standards/model-roles.json'));
       assert.ok(text.includes('scripts/model-roles.mjs'));
@@ -263,7 +270,7 @@ test('large-plan generated phases and authored templates retain config-driven st
     assert.match(phaseEffort, /Effort is not in the model-roles config; the phase declares it\./);
     assert.match(phaseEffort, /48 verified runs/);
     assert.doesNotMatch(phaseEffort, /effort_note|config's effort/);
-    for (const path of ['skills/golem-powers/large-plan/SKILL.md', 'skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
+    for (const path of ['skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
       assert.equal(section(read(path)), phaseEffort, path);
     }
 
@@ -279,7 +286,7 @@ test('large-plan generated phases and authored templates retain config-driven st
     const implementer = generated.split('\n').find(line => line.startsWith('- **Implementer:**'));
     assert.match(implementer, /role selected via `\/agent-routing` § Routing rules \(SSOT\)/);
     assert.doesNotMatch(staffing, /Daybreak Blue implements|Claude reviews|Codex reviews/);
-    for (const path of ['skills/golem-powers/large-plan/SKILL.md', 'skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
+    for (const path of ['skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
       assert.equal(read(path).replaceAll('\\`', '`').split('\n').find(line => line.startsWith('- **Implementer:**')), implementer, path);
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -349,7 +356,8 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
     // Review r1 B3: the one exception agrees with § Antigravity's two-child design-help cap.
     'The one exception is the tokenlayer dashboard\'s design help, which keeps its existing cap of at most two Gemini children at once']) assert.ok(pools.includes(rule), rule);
   assert.doesNotMatch(pools, /limit is unchanged/);
-  assert.match(skill, /Design help only: at most two Gemini children/);
+  assert.match(read('skills/golem-powers/agent-routing/references/antigravity-uses.md'), /Design help only: at most two Gemini children/);
+  assert.match(skill, /\| 3 \| Design help on the tokenlayer dashboard's UI \|.*at most two Gemini children/);
   assert.equal(skill.split('### Using the pools').length, 2, 'the rule is stated once');
   // Codex r1 on #1671 (B2), owner ruling 21 Dec 2026: rule 3 limits the Antigravity Gemini quota only, naming
   // its models; the Antigravity Claude pool follows normal Claude routing.
@@ -359,7 +367,7 @@ test('pool usage states the owner rule once and withdraws the ceiling and half r
   assert.doesNotMatch(skill, /pending an owner ruling/, 'the deferral is replaced by the ruling');
   assert.match(skill, /The Antigravity Gemini quota \(Gemini 4 Neon, plain or Orchestrator/);
   assert.doesNotMatch(skill, /Antigravity quota/, 'the two are named apart: Antigravity Gemini quota, Antigravity Claude pool');
-  assert.equal(skill.split('Antigravity Claude pool').length, 5, 'the pool exception, rule 3 and scheduled tasks #10 and #11, nowhere else');
+  assert.equal(skill.split('Antigravity Claude pool').length, 3, 'the pool exception and rule 3, nowhere else');
 });
 
 test('public websites rounds start on weekends only (owner ruling 21 Dec 2026)', () => {
@@ -375,18 +383,25 @@ test('public websites rounds start on weekends only (owner ruling 21 Dec 2026)',
   assert.match(line[0], /On a weekday, website work may still be prepared read-only \(read, plan and write it down; build nothing\)/);
 });
 
-test('routing SSOT carries the dated flip trial, risk-sized review and the Codex model list', () => {
+test('routing SSOT opens with the work table and carries the defaults, risk-sized review and the Codex model list', () => {
   const skill = read('skills/golem-powers/agent-routing/SKILL.md');
   const ssot = skill.split('## Routing rules (SSOT)')[1].split('## Model roles')[0];
-  const impl = ssot.split('### Implementation and review')[1].split('\n### ')[0];
-  const trial = impl.split('#### Implementation default (Etan, 2026-10-29)')[1];
-  assert.ok(trial, 'dated trial block is required');
-  assert.ok(trial.indexOf('| Work | Implements | Reviews | Plus |') > 0, 'trial block sits directly above the permanent table');
-  const block = trial.split('| Work | Implements | Reviews | Plus |')[0];
+  assert.equal(ssot.match(/^### .+$/m)[0], '### Implementation and review', 'who builds and who reviews comes first');
+  const block = ssot.split('### Implementation and review')[1].split('\n### ')[0];
+  assert.ok(block.trim().startsWith('| Work | Implements | Reviews | Plus |'), 'the section opens with the table');
+  assert.match(block, /\| Gathers, recons, audits \| Codex Terra at low or medium \|/);
+  assert.match(block, /\| Pure file lookups \| a Haiku child/);
+  // The 2026-10-18 flip trial and the 2026-10-28 mechanical-edit tier were replaced by the 2026-10-29 and 2026-12-14
+  // rulings; the other-vendor rule has one way through, the per-PR allowance pr-loop describes.
+  assert.doesNotMatch(skill, /EXPERIMENT, starting now|the tier for mechanical edits/);
+  // Matched within one line, dots included: the old sentence names `codex.implement` before "with no exception".
+  const noWayThrough = /always the other vendor[^\n]*with no exception/;
+  const oldSentence = '- Reviewers (2026-10-29) are always the other vendor: Codex (`codex.implement`) reviews a Claude implementation, `claude.judgment` reviews a Codex implementation, with no exception.';
+  assert.match(oldSentence, noWayThrough, 'the check recognises the sentence it bans');
+  assert.doesNotMatch(skill, noWayThrough, 'the reviewer rule has one way through, the per-PR allowance');
+  assert.match(block, /\.\.\/pr-loop\/references\/pr-creation\.md#same-vendor-allowance/);
   for (const rule of [
-    '"**EXPERIMENT, starting now for a few days: FLIP the roles.** Claude Opus 5.5 IMPLEMENTS and Codex gpt-6.1-sol REVIEWS." (Etan 2026-10-18, via orc collab)',
-    '"Track it in your STATUS: PRs merged per day, hours from open to merge, defects caught after merge. We compare at the end." (Etan 2026-10-18, via orc collab)',
-    'Default implementers (2026-10-29,', 'holistic/product work', '→ `claude.build` implements, at medium by default (owner ruling, 27 Dec 2026). Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model is the code reviewer, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Sonnet 5.5 is a valid worker tier', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
+    'Default implementers (2026-10-29,', 'holistic/product work', '→ `claude.build` implements, at medium by default (owner ruling, 27 Dec 2026). Sonnet/Haiku never implement', 'Narrow technical work', 'Codex implements (Astra at medium by default; high with one line of why; § Codex seats D, 2026-12-14)', 'Reviewers (2026-10-29) are always the other vendor', 'No Neon, Gemini or other Antigravity model is the code reviewer, at any size', 'a Claude-built PR waits for an eligible reviewer', 'Never fast/priority', 'fresh context', 'bounded lifetime', 'explicit effort', 'serviceTier:"default"', 'Claude only', 'does not revert at a window reset',
   ]) assert.ok(block.includes(rule), rule);
   const sizing = ssot.split('### Review sizing')[1]?.split('\n### ')[0];
   assert.ok(sizing, 'review sizing section is required');
@@ -433,7 +448,7 @@ test('routing SSOT carries the dated flip trial, risk-sized review and the Codex
 });
 
 test('large-plan staffing lines resolve through the SSOT including any dated trial and the Codex model list', () => {
-  for (const path of ['skills/golem-powers/large-plan/SKILL.md', 'skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
+  for (const path of ['skills/golem-powers/large-plan/workflows/scaffold.md', 'skills/golem-powers/large-plan/scripts/scaffold-plan.sh']) {
     const lines = read(path).replaceAll('\\`', '`').split('\n');
     assert.match(lines.find(l => l.startsWith('- **Implementer:**')), /Routing rules \(SSOT\), including any dated trial>/, path);
     assert.match(lines.find(l => l.startsWith('- **Reviewer / decisions:**')), /including any dated trial and review sizing>/, path);
@@ -487,7 +502,9 @@ test('one PR = one fresh implementer replaces lane-wide worker reuse', () => {
 test('short plans use the same skeleton and multi-PR plans declare invariant tests and chain span', () => {
   const text = read('skills/golem-powers/large-plan/SKILL.md');
   for (const rule of ['ALWAYS use `/large-plan` for planning', 'a few lines', 'same skeleton', 'Each slice of a multi-PR plan declares its invariant test', 'chain span as its convergence metric']) assert.ok(text.includes(rule), rule);
-  assert.match(text, /## Invariant test/);
+  assert.match(read('skills/golem-powers/large-plan/workflows/scaffold.md'), /## Invariant test/);
+  // /agent-routing links the effort rungs by this section name; the skill points on to the template.
+  assert.match(text, /### Choosing effort per phase\n[^]*scaffold\.md#5-fill-in-phase-readmes/);
 });
 
 test('large-plan defaults to T3-native execution and keeps cmux monitors as an adapter', () => {
@@ -500,16 +517,14 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     'one name waiter also watches it', 'no second collab monitor', `Don't relay worker updates into chat`, 'then end your task.', 'for awareness only', 'never from a waiter-woken turn', '`ScheduleWakeup`', '`CronCreate`', 'end the turn', 'verify the artifact',
     '`watch_pull_request`', '`codex.subagent.mechanical`', 'deadline', 'one terminal report',
     'No routine list or rearm', 'child for PR waiting', 'outside T3 only',
-    '`task_cancel`', '`unwatch_pull_request`', '(Etan 2026-10-18, via orc collab)',
+    '`task_cancel`', '`unwatch_pull_request`',
   ]) assert.ok(t3.includes(rule), rule);
-  const cmux = skill.split('### cmux adapter: parallel rounds')[1].split('### Plan Lifecycle')[0];
-  assert.ok(cmux.includes('Arms the addressed monitor'), 'round monitor procedure lives under the cmux adapter');
-  const parallel = skill.split('## Parallel Execution')[1].split('\n## ')[0];
-  assert.ok(parallel.indexOf('### cmux adapter: orchestrator duties') < parallel.indexOf('**The orchestrator MUST:**'), 'parallel monitor procedure lives under the cmux adapter');
-  const table = skill.split('## Platform Features')[1].split('\n## ')[0];
-  assert.match(table, /\| Feature \| T3 \(default in T3\) \| cmux adapter: Claude Code \| cmux adapter: universal fallback \|/);
-  for (const cell of ['`delegate_task`', 'Completion notification', '`watch_pull_request`', '`unwatch_pull_request`', '`task_cancel`']) assert.ok(table.includes(cell), cell);
-  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
+  assert.ok(skill.split('### cmux adapter: parallel rounds')[1].split('\n## ')[0].includes('(adapters/cmux.md)'), 'the skill points at the cmux adapter file');
+  assert.doesNotMatch(skill, /Arm(s)? the addressed monitor/, 'the monitor procedure lives only in the cmux adapter');
+  const cmux = read(`${dir}/adapters/cmux.md`);
+  assert.ok(cmux.includes('Arm the addressed monitor **before dispatching any worker**'), 'round monitor procedure lives in the cmux adapter');
+  assert.match(cmux, /\| Feature \| cmux adapter: Claude Code \| cmux adapter: universal fallback \|/);
+  for (const path of [`${dir}/SKILL.md`, `${dir}/adapters/codex.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/capabilities.yaml`, `${dir}/workflows/collab.md`]) {
     const text = read(path);
     assert.doesNotMatch(text, /Codex uses packaged|Codex seats use (its|the) packaged|collab-monitor\.sh (start|follow)/, `${path}: Codex seats run no collab monitor`);
   }
@@ -539,7 +554,7 @@ test('large-plan defaults to T3-native execution and keeps cmux monitors as an a
     for (const [where, text] of [['collab header', header], ['kickoff prompt', kickoff], ['scaffold header rule', scaffoldDoc.split('**Mandatory sections to fill at scaffold time')[1].split('**Additional sections')[0]], ...generated.map((t, i) => [`generated phase-${i + 1}`, t])]) {
       assert.doesNotMatch(text, polling, `${where}: no polling cadence in generated instructions`);
     }
-    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/codex.md`]) {
+    for (const path of [`${dir}/SKILL.md`, `${dir}/workflows/collab.md`, `${dir}/workflows/scaffold.md`, `${dir}/workflows/execute-phase.md`, `${dir}/adapters/claude.md`, `${dir}/adapters/cmux.md`, `${dir}/adapters/codex.md`]) {
       for (const para of read(path).split(/\n\s*\n/).filter(p => polling.test(p) || /30\+ min|30-minute expiry|keep polling/i.test(p))) {
         assert.match(para, /cmux adapter|never|Does not|Do not poll|No polling|must not poll/i, `${path}: cadence must be labelled cmux adapter: ${para}`);
       }
@@ -878,7 +893,7 @@ test('Codex-led seats carry the 28 Dec 2026 ruling and no lifted rule stays besi
 });
 
 // One test per rule, so that each can be seen red by itself.
-for (const [name, file, start, has, not] of [
+for (const [name, file, start, has] of [
   ['the repo\'s Claude lead starts the reviewer', 'SKILL.md', '- The LEAD routes the reviewer;',
     ["The repo's Claude lead starts the reviewer.", 'A Codex seat that leads a mission hands the finished report to that lead.']],
   ['a T3 review round is started by the repo\'s Claude lead', 'references/t3-native.md', '- After the implementer\'s report,',
@@ -889,13 +904,46 @@ for (const [name, file, start, has, not] of [
     ['Terra or Luna children read']],
   ['rule C keeps script-only jobs off Codex', 'SKILL.md', '- **C.** ',
     ['§ Gathering', 'only runs scripts, above all one that changes state, does not go to Codex', 'tabulating the failures goes to Terra at low effort']],
-  ['the codex.implement row lets a seat lead and keeps script-only jobs out', 'SKILL.md', '| **`codex.implement`** |',
-    ['leads a bounded mission orc names (§ Codex seats)', 'a job that only runs scripts (§ Codex seats C)'], /orchestrat|gather/i],
-]) test(`Codex-led seats: ${name}`, () => {
+  // The role table is gone; its codex.implement row lives on in this bullet and in rule C above.
+  ['a Codex seat leads a named mission, never a repo', 'SKILL.md', '- **Repo leads are Claude only**',
+    ['A Codex seat may lead a bounded mission orc names (§ Codex seats, 28 Dec 2026), never a repo']],
+])test(`Codex-led seats: ${name}`, () => {
   const line = read(`skills/golem-powers/agent-routing/${file}`).split('\n').find(l => l.startsWith(start));
   assert.ok(line, `${file}: ${start}`);
   for (const part of has) assert.ok(line.includes(part), part);
-  if (not) assert.doesNotMatch(line.split('|').at(-2), not, 'the "Never does" cell');
+});
+
+// The checks above only prove that the right words are there. A sentence added beside them can still take the rule
+// back, so refuse a ban on what the mission bullets and rule C allow, and a permission for what they ban.
+const SEAT_CONTRADICTIONS = [
+  /\b(?:never|not|no|nor|cannot|can't|doesn't|don't|mustn't)\b[^.;]*\b(?:orchestrat|coordinat|gather|recon|audit|leads? (?:(?:a|an|any|the|bounded|named) )*missions?\b)/i,
+  /\b(?:orchestrat\w*|coordinat\w*|gather\w*|recons?|audits?)\b[^.;]*\b(?:never|not|no longer|cannot|off Codex)\b/i,
+  /\bonly runs? scripts\b(?:(?!\b(?:not|never|cannot)\b)[^.;])*\b(?:may|can|goes?)\b[^.;]*\bCodex\b/i,
+  /\b(?:may|can)\b(?:(?!\b(?:not|never|nor)\b)[^.;])*\bleads? (?:a|an|any|the) repos?\b/i,
+];
+const seatContradiction = line => SEAT_CONTRADICTIONS.map(re => re.exec(line)?.[0]).find(Boolean);
+
+test('Codex-led seats: nothing beside the mission bullets or rule C contradicts them', () => {
+  const lines = read('skills/golem-powers/agent-routing/SKILL.md').split('\n');
+  const [repo, mission, ruleC] = ['- **Repo leads are Claude only**', '- **What a Codex seat may lead:**', '- **C.** ']
+    .map(start => {
+      const line = lines.find(l => l.startsWith(start));
+      assert.ok(line, start);
+      assert.equal(seatContradiction(line), undefined, start);
+      return line;
+    });
+  // Anywhere else, a sentence about a Codex seat may not take the mission away either.
+  for (const sentence of lines.flatMap(l => l.split(/(?<=[.;])\s/)).filter(s => /\bCodex(?:-led)? seats?\b/.test(s)))
+    assert.equal(seatContradiction(sentence), undefined, sentence);
+  // The check must be able to fail: each line, with a contradiction added, is refused.
+  for (const [line, added] of [
+    [repo, 'It never orchestrates.'], [repo, 'A Codex seat does not gather.'], [mission, 'Orchestration is not for Codex.'],
+    [mission, 'A Codex seat may not lead a mission.'], [ruleC, 'Codex never gathers.'], [ruleC, 'Recons stay off Codex.'],
+    [ruleC, 'A job that only runs scripts may go to Codex.'], [repo, 'A Codex seat may lead a repo.'],
+  ]) assert.ok(seatContradiction(`${line} ${added}`), added);
+  // And it must let the rule itself through, in other words.
+  for (const sound of ['A Codex seat must never lead a repo.', 'It may not lead the repo.', 'A Codex seat may lead a mission orc names.'])
+    assert.equal(seatContradiction(`${repo} ${sound}`), undefined, sound);
 });
 
 test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {
