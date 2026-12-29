@@ -19,17 +19,16 @@
 // ruling): credential-shaped basenames are held, and a (folder,
 // month) group -- the YYYY-MM/ folder plus that month's dated siblings --
 // holding ANY credential is held whole: no moves, no upload unit.
-import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readdirSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { credentialNameRule, credentialPathRule, wordName, packageTree, templateName } from "./credential-policy.mjs";
 import { SCAN_TIMEOUT_MS } from "./scan-content.mjs";
 import { withRollupLock } from "./rollup-native.mjs";
-import { randomUUID } from "node:crypto";
+import { apply, PLAN_DIR, describeEntry } from "./rollup-journal.mjs";
 import { basename, join, relative, resolve, sep } from "node:path";
 
 const USAGE =
   "usage: rollup.mjs --repo <path> --keep-months N [--dry-run | --apply] [--json] [--now YYYY-MM-DD]";
-const PLAN_DIR = "_drive-filing";
 const DAY = /^(\d{4})-(\d{2})-(\d{2})(?!\d)/;
 const MONTH = /^(\d{4})-(\d{2})$/;
 // v2 dating (cleanliness-standard.md N1): the first full date anywhere in the
@@ -189,7 +188,7 @@ function collect(abs) {
   return out;
 }
 
-export function buildPlan({ repo, keepMonths, now, mode }) {
+export function buildPlan({ repo, keepMonths, now, mode }, scanned) {
   const scanDeadline = Date.now() + 120_000;
   const scanMembers = [];
   const scanMember = abs => {
@@ -356,7 +355,7 @@ export function buildPlan({ repo, keepMonths, now, mode }) {
     for (const name of readdirSync(dirAbs).sort()) {
       const abs = join(dirAbs, name);
       if (dirAbs === docsLocal && name === PLAN_DIR) continue;
-      const stat = lstatSync(abs);
+      const stat = lstatSync(abs, { bigint: true });
       if (stat.isSymbolicLink()) continue;
       // An exact YYYY-MM name is the month group itself, never a dated item.
       const month = MONTH.test(name) ? null : datedMonth(name);
@@ -365,7 +364,7 @@ export function buildPlan({ repo, keepMonths, now, mode }) {
       if (month || folderMonth) {
         const key = folderMonth ?? month;
         if (!groups.has(key)) groups.set(key, []);
-        groups.get(key).push({ abs, name, found: collect(abs), dated: Boolean(month) });
+        groups.get(key).push({ abs, name, stat, found: collect(abs), dated: Boolean(month) });
       } else if (stat.isDirectory() && (isCredentialDir(name, packageTree(abs)) || isBrowserProfile(abs))) {
         count(collect(abs));
       } else if (stat.isDirectory() && isRegenerableDir(name)) {
@@ -421,6 +420,8 @@ export function buildPlan({ repo, keepMonths, now, mode }) {
             plan.conflicts.push({ from: rel(m.abs), to: rel(target) });
             continue;
           }
+          // Bind the intent to the object seen before the policy scan.
+          scanned?.set(rel(m.abs), describeEntry(m.stat));
           plan.moves.push({ from: rel(m.abs), to: rel(target) });
         }
         unitFiles.push(...m.found.files);
@@ -476,124 +477,6 @@ export function summaryLine(plan) {
   );
 }
 
-function saveJson(path, value) {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, { flag: "wx", flush: true });
-}
-
-function saveProgress(intent, progress) {
-  const staged = `${intent.progressFile}.${randomUUID()}.tmp`;
-  saveJson(staged, progress);
-  renameSync(staged, intent.progressFile);
-}
-
-function identity(path) {
-  const stat = lstatSync(path);
-  return `${stat.dev}:${stat.ino}`;
-}
-
-function readJson(path) {
-  try {
-    return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    throw new Error(`cannot read rollup JSON: ${path}`);
-  }
-}
-
-function completionFile(planFile) {
-  return planFile.replace(/rollup-plan-([^/]+)$/, "rollup-complete-$1");
-}
-
-function reconcile(intent, eligible) {
-  const moves = intent.moves.map((move) => {
-    const locations = [move.from, move.to].filter((p) => existsSync(join(intent.repo, p)));
-    const matches = locations.length === 1 && identity(join(intent.repo, locations[0])) === move.identity;
-    const state = !matches ? "conflict" : locations[0] === move.to ? "moved"
-      : eligible.has(move.from) ? "pending" : "not-moved";
-    return { ...move, locations, state,
-      ...(state === "not-moved" ? { reason: "no longer eligible under current credential/safety checks" } : {}) };
-  });
-  const progress = { planFile: intent.planFile, complete: false, moves };
-  saveProgress(intent, progress);
-  if (moves.some((m) => m.state === "conflict")) throw new Error(`rollup recovery conflict: ${intent.progressFile}`);
-  return progress;
-}
-
-function apply(plan, renameExclusive) {
-  const dir = join(plan.repo, "docs.local", PLAN_DIR);
-  const pending = (existsSync(dir) ? readdirSync(dir) : [])
-    .filter((name) => /^rollup-plan-.*\.json$/.test(name))
-    // Completion markers only appear after both handoff and final progress.
-    .filter((name) => {
-      if (existsSync(completionFile(join(dir, name)))) return false;
-      const handoff = join(dir, name.replace("rollup-plan-", "rollup-handoff-"));
-      const progress = join(dir, name.replace("rollup-plan-", "rollup-progress-"));
-      return !existsSync(handoff) || !existsSync(progress) || !readJson(progress).complete;
-    })
-    .map((name) => readJson(join(dir, name)))
-    .filter((saved) => saved.phase === "intent");
-  if (plan.moves.length === 0 && pending.length === 0) return plan;
-  mkdirSync(dir, { recursive: true });
-  // buildPlan ran all credential/content checks; reconcile old sources and
-  // destinations before the first new move, retaining newly held sources.
-  const eligible = new Set(plan.moves.map((m) => m.from));
-  for (const saved of pending) reconcile(saved, eligible);
-  const id = `${plan.now}-${randomUUID()}`;
-  const intent = plan.moves.length === 0 ? pending[0] : {
-    ...plan, phase: "intent", planFile: join(dir, `rollup-plan-${id}.json`),
-    progressFile: join(dir, `rollup-progress-${id}.json`), handoffFile: join(dir, `rollup-handoff-${id}.json`),
-    moves: plan.moves.map((m) => ({ ...m, identity: identity(join(plan.repo, m.from)) })),
-  };
-  // Exclusive creation before even creating a move's parent directory.
-  if (plan.moves.length > 0) saveJson(intent.planFile, intent);
-  const progress = reconcile(intent, eligible);
-  for (const [i, move] of intent.moves.entries()) {
-    if (progress.moves[i].state !== "pending") continue;
-    const to = join(plan.repo, move.to);
-    mkdirSync(join(to, ".."), { recursive: true });
-    if (existsSync(to)) throw new Error(`rollup destination exists: ${move.to}`);
-    progress.moves[i].state = "moving";
-    progress.moves[i].locations = [move.from, move.to];
-    saveProgress(intent, progress);
-    const from = join(plan.repo, move.from);
-    if (lstatSync(from).isDirectory()) {
-      try {
-        renameExclusive(from, to);
-        if (existsSync(from) || identity(to) !== move.identity) throw new Error("directory changed");
-      } catch (error) {
-        progress.moves[i].state = "conflict";
-        progress.moves[i].locations = [move.from, move.to].filter((path) => existsSync(join(plan.repo, path)));
-        saveProgress(intent, progress);
-        throw new Error(`rollup recovery conflict: ${intent.progressFile} (${error.message})`);
-      }
-    } else {
-      // A link claims the name exclusively. An interruption with both names
-      // still present is a reconciliation conflict, never a completed move.
-      linkSync(from, to);
-      if (identity(from) !== move.identity || identity(to) !== move.identity) {
-        throw new Error(`rollup recovery conflict: ${intent.progressFile}`);
-      }
-      unlinkSync(from);
-    }
-    progress.moves[i].state = "moved";
-    progress.moves[i].locations = [move.to];
-    saveProgress(intent, progress);
-  }
-  const settled = [...new Set([...pending, intent])].map((saved) => [saved, reconcile(saved, eligible)]);
-  // Fresh inventory resolves all upload paths to actual destinations once.
-  const handoff = { ...buildPlan(plan), phase: "handoff", moves: plan.moves,
-    intentFile: intent.planFile, progressFile: intent.progressFile,
-    reconciledIntents: settled.map(([saved]) => ({ planFile: saved.planFile, progressFile: saved.progressFile })),
-    planFile: existsSync(intent.handoffFile) ? join(dir, `rollup-handoff-${id}.json`) : intent.handoffFile };
-  handoff.totals.monthlyMoves = plan.moves.length;
-  saveJson(handoff.planFile, handoff);
-  for (const [saved, status] of settled) {
-    status.complete = true;
-    saveProgress(saved, status);
-    saveJson(completionFile(saved.planFile), { handoffFile: handoff.planFile });
-  }
-  return handoff;
-}
-
 function main(argv) {
   let args;
   try {
@@ -604,7 +487,7 @@ function main(argv) {
   }
   const docs = resolve(args.repo, "docs.local");
   const plan = args.mode === "apply" && existsSync(docs)
-    ? withRollupLock(docs, (renameExclusive) => apply(buildPlan(args), renameExclusive))
+    ? withRollupLock(docs, (renameExclusive) => apply(args, buildPlan, renameExclusive))
     : buildPlan(args);
   if (args.json) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);

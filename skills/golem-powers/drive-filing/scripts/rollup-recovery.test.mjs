@@ -171,18 +171,29 @@ test("an interruption after handoff creation still reconciles progress on rerun"
   const preload = join(repo, "handoff-interrupt.mjs");
   writeFileSync(preload, `
     import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    import childProcess from 'node:child_process';
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = (exe, args, opts) => {
+      const result = spawn(exe, args, opts);
+      if (args.at(-3) === 'rename-exclusive' && result.status === 0
+          && args.at(-1).includes('/rollup-handoff-')) process.exit(86);
+      return result;
+    };
     const write = fs.writeFileSync;
     fs.writeFileSync = (path, ...args) => {
       write(path, ...args);
-      if (String(path).includes('/rollup-handoff-')) process.exit(86);
+      if (String(path).includes('/rollup-handoff-') && String(path).endsWith('.json')) process.exit(86);
     };
     syncBuiltinESMExports();
   `);
   expect(apply(repo, "--import", preload).status).toBe(86);
   const intent = read(intents(repo)[0]);
   expect(read(intent.progressFile).complete).toBe(false);
+  const published = readFileSync(intent.handoffFile, "utf8");
   expect(apply(repo).status).toBe(0);
   expect(read(intent.progressFile).complete).toBe(true);
+  expect(readFileSync(intent.handoffFile, "utf8")).toBe(published);
+  expect(readdirSync(join(repo, "docs.local/_drive-filing")).filter(n => n.startsWith("rollup-handoff-"))).toHaveLength(1);
   const before = listFiles(repo);
   expect(apply(repo).status).toBe(0);
   expect(listFiles(repo)).toEqual(before);
