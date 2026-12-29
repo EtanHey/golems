@@ -195,33 +195,64 @@ RED_SQL_REGEXES = [
 # Only bare search commands with known no-argument flags, one quoted pattern
 # and plain paths. In particular, -E takes a value in rg but not in git grep.
 _SEARCH_PATH = r"[ \t]+[a-zA-Z0-9_./][a-zA-Z0-9_./{},-]*"
+_GREP = r"grep(?:[ \t]+-[niwFEIP]+)*"
+_QUOTED_PATTERN = r"""(?P<pattern>'(?!-)[^'\r\n]+'|"(?!-)[^"$`\\\r\n]+")"""
 _LITERAL_SEARCH = re.compile(
-    r"(?:git[ \t]+grep(?:[ \t]+-[niwFEIP]+)*|rg(?:[ \t]+-[niwFIP]+)*)"
+    rf"(?:(?:git[ \t]+)?{_GREP}|rg(?:[ \t]+-[niwFIP]+)*"
+    r"|(?:ag|ack)(?:[ \t]+-[niw]+)*)"
     r"(?:[ \t]+-e)?[ \t]+"
-    r"""(?P<pattern>'(?!-)[^'\r\n]+'|"(?!-)[^"$`\\\r\n]+")"""
+    rf"{_QUOTED_PATTERN}"
     r"(?:[ \t]+--)?"
     rf"(?:{_SEARCH_PATH})*"
+)
+# A single Git history query. Only a literal revision can precede the path
+# separator. No global options, pager, output file or downstream command.
+_GIT_HISTORY_SEARCH = re.compile(
+    rf"[ \t]*git[ \t]+(?:{_GREP}(?:[ \t]+-e)?[ \t]+"
+    r"|log[ \t]+(?:-[SG][ \t]*|--grep(?:=|[ \t]+)))"
+    rf"{_QUOTED_PATTERN}(?:[ \t]+(?:HEAD|[0-9a-fA-F]{{4,64}}))?"
+    rf"(?:[ \t]+--(?:{_SEARCH_PATH})*)?[ \t\n]*"
 )
 # A batch of independent reads can interleave searches with line excerpts.
 _PRINT_LINES = re.compile(
     r"sed[ \t]+-n[ \t]+'(?:[0-9]+(?:,[0-9]+)?p;)*[0-9]+(?:,[0-9]+)?p'"
     rf"(?:{_SEARCH_PATH})+"
 )
+_APPEND_NOTE = re.compile(
+    r"[ \t]*printf[ \t]+'%s\\n'[ \t]+'[^'\r\n]*'[ \t]*>>[ \t]*[a-zA-Z0-9_./-]+[ \t]*[;\n]"
+)
+_READ_END = re.compile(r"[ \t]*(?:[;\n]|\Z)[ \t\n]*")
 
 
-def sql_scan_text(command):
-    """Mask only pattern spans. Never treat a line in an unknown shell context as argv."""
-    lines = []
-    for line in command.split("\n"):
-        line = line.strip(" \t")
-        match = _LITERAL_SEARCH.fullmatch(line)
-        if match:
-            start, end = match.span("pattern")
-            line = line[:start] + "''" + line[end:]
-        elif line and not _PRINT_LINES.fullmatch(line):
+def sql_scan_text(raw, command):
+    """Mask only patterns in a complete batch of literal, independent reads."""
+    history = _GIT_HISTORY_SEARCH.fullmatch(raw) if raw == command else None
+    if history:
+        start, stop = history.span("pattern")
+        return raw[:start] + "''" + raw[stop:]
+    # The data parser can blank printf's quoted arguments. Keep its verdict
+    # on the note and require the entire following batch to be unchanged.
+    note = _APPEND_NOTE.match(raw)
+    batch = raw[note.end():] if note else raw
+    if not batch or (raw != command and (not note or not command.endswith(batch))):
+        return command
+    parts = [command[:-len(batch)]]
+    pos = len(batch) - len(batch.lstrip(" \t\n"))
+    kept = 0
+    while pos < len(batch):
+        search = _LITERAL_SEARCH.match(batch, pos)
+        read = search or _PRINT_LINES.match(batch, pos)
+        # Consume a whole quoted pattern or sed program before looking for
+        # a separator. Pipes, extra options and unknown commands cancel all masks.
+        end = read and _READ_END.match(batch, read.end())
+        if not end:
             return command
-        lines.append(line)
-    return "\n".join(lines)
+        if search:
+            start, stop = search.span("pattern")
+            parts.extend((batch[kept:start], "''"))
+            kept = stop
+        pos = end.end()
+    return "".join(parts) + batch[kept:]
 
 
 # RED: file access patterns — matched as file paths, not substrings.
@@ -1164,7 +1195,7 @@ def classify_tool(tool_name, tool_input):
                 guardian_reason = dangerous_shell_reason(raw_command, cwd=cwd)
                 # A variable deletion target can also produce the generic move
                 # warning before the Git scanner sees the explicit operation.
-                if '--contains' in command and guardian_reason in (branch.LISTING_REASON, branch.REASON):
+                if guardian_reason == branch.LISTING_REASON or (guardian_reason or '').startswith(branch.MOVE_PREFIX):
                     operation = _git_safety._dangerous_git_reason(command)
                     if operation:
                         return "RED", operation
@@ -1186,8 +1217,7 @@ def classify_tool(tool_name, tool_input):
                 else f"Dangerous command: {guardian_reason}"
             )
             return "RED", reason
-        # Never infer argument boundaries from a rewritten heredoc.
-        sql_text = sql_scan_text(command) if command == raw_command else command
+        sql_text = sql_scan_text(raw_command, command)
         for sql_re, label in RED_SQL_REGEXES:
             if re.search(sql_re, sql_text, re.IGNORECASE):
                 return "RED", f"Dangerous command: {label}"
@@ -1238,6 +1268,20 @@ OPERATION_RULES = {
 }
 
 
+# Only fixed diagnostics may select these messages. Never echo an operand.
+OPERATION_GUIDANCE = {
+    "Dangerous command: Git verification hooks must run. Remove the verification skip flag.":
+        "Blocked: skipping Git verification disables required checks. Remove the verification skip flag and retry.",
+    "Dangerous command: Trash move cannot be verified as a fresh reversible entry":
+        "Blocked: the guard cannot verify that this move to Trash is reversible. "
+        "Use one existing source and an unused name in Trash, or ask the lead.",
+    "Dangerous command: path creation option cannot be resolved safely":
+        "Blocked: a copy, move or link option is incomplete. Supply the missing option value and retry.",
+    "Dangerous command: deletion target affected by earlier path creation cannot be evaluated safely":
+        "Blocked: an earlier step changes the deletion target. Inspect the new path before requesting deletion separately.",
+}
+
+
 def block(reason, rule=None):
     cancel_policy_evaluation_deadline()
     operation = 'a destructive operation'
@@ -1261,9 +1305,14 @@ def block(reason, rule=None):
         rule = 'gg.unparseable'
     subject = 'git command' if 'git ' in (reason or '') or 'reference deletion' in (reason or '') or 'local branch' in (reason or '') else 'operation'
     result_reason = f"Blocked: this {subject} can destroy work ({operation}). Use a safe alternative, or ask the lead."
-    if reason == _git_safety._pkg.branch_move.LISTING_REASON:
+    branch = _git_safety._pkg.branch_move
+    if reason == branch.LISTING_REASON:
         rule = 'gg.unparseable'
-        result_reason = "Blocked: can't resolve the git branch listing. Please write out the commit ID."
+        result_reason = ("Blocked: git branch may move a checked-out branch if the listing value expands "
+                         "to options. Run the lookup first, then write out the commit ID in a second call.")
+    if (reason or '').startswith(branch.MOVE_PREFIX):
+        rule = 'gg.destructive'
+        result_reason = 'Blocked: ' + reason.removeprefix(branch.MOVE_PREFIX)
     if 'git worktree remove --force' in (reason or ''):
         rule = 'gg.worktree-remove-force'
         result_reason = (
@@ -1285,8 +1334,8 @@ def block(reason, rule=None):
     if 'cannot be resolved safely' in (reason or ''):
         result_reason += ' Name the path literally, e.g. rm -r "$TMPDIR/<dir>".'
     if 'update-ref --stdin input is not in the command' in (reason or ''):
-        result_reason += (' git update-ref --stdin reads its input from somewhere this command does not show, '
-                          'so the guard cannot tell which branches it moves; put the lines in a heredoc or printf.')
+        result_reason = ('Blocked: git update-ref --stdin may move a checked-out branch because the input '
+                         'is not visible. Put the lines in a heredoc or printf.')
     if 'protected root' in (reason or ''):
         rule = 'gg.protected-root-move'
         result_reason = f"Blocked: protected root move rule ({reason}). Use a safe alternative, or ask the lead."
@@ -1305,10 +1354,17 @@ def block(reason, rule=None):
             "Blocked: the guard can't check a wildcard or other expanded path for secret files. "
             "Name the paths explicitly, or ask the lead."
         )
-    if (reason or '').startswith(('Dangerous command: nested worktrees:',
+    if reason == branch.UNCLEAR_REMOVAL or (reason or '').startswith(('Dangerous command: nested worktrees:',
                                   'Dangerous command: cannot list worktrees')):
         rule = 'gg.worktree-remove-nested'
         result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ')
+    if (reason or '').startswith(branch.READ_TIMEOUT):
+        rule = 'gg.git-read-timeout'
+        result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Run the command again, or ask the lead.'
+    elif (reason or '').startswith(branch.ALIAS_REASON):
+        rule = 'gg.unparseable'
+        result_reason = 'Blocked: ' + reason.removeprefix('Dangerous command: ') + ' Ask the lead.'
+    result_reason = OPERATION_GUIDANCE.get(reason, result_reason)
     json.dump({"decision": "block", "reason": result_reason}, sys.stdout)
     _record_refusal(given or rule)
     sys.exit(2)

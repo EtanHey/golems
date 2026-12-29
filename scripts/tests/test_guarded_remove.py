@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import socket
 import sqlite3
 import stat
@@ -132,6 +133,283 @@ class GuardedRemoveTests(unittest.TestCase):
         row.update(extra)
         return row
 
+    def runtime_pair(self, suffix='js_runtime/node/1.2.3/bin/node'):
+        shared = self.home / '.local/share/vite-plus' / suffix
+        target = self.home / 'project/home/.local/share/vite-plus' / suffix
+        for path in (target, shared):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'fixture runtime')
+        return target, shared
+
+    def test_runtime_exact_copies(self):
+        self.fixture_git('init', '-q', self.home / 'project')
+        (self.home / 'project/.gitignore').write_text('home/\n')
+        for suffix in ('js_runtime/node/1.2.3/bin/node', 'package_manager/bun/10.20.30/bun/bin/bun.native'):
+            target, shared = self.runtime_pair(suffix)
+            other = target.with_name('keep')
+            other.write_bytes(b'other')
+            row = self.entry(target, 'runtime-copy')
+            del row['reason']
+            result = self.apply_with([row])
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(target.exists())
+            self.assertEqual(shared.read_bytes(), b'fixture runtime')
+            self.assertEqual(other.read_bytes(), b'other')
+
+    def test_runtime_t3_worktree(self):
+        target, shared = self.runtime_pair()
+        checkout = self.home / '.t3/worktrees/project/id'
+        self.fixture_git('init', '-q', checkout)
+        copy = checkout / target.relative_to(self.home / 'project')
+        copy.parent.mkdir(parents=True)
+        target.rename(copy)
+        result = self.apply_with([self.entry(copy, 'runtime-copy')])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(copy.exists())
+        self.assertEqual(shared.read_bytes(), b'fixture runtime')
+
+    def test_runtime_protected_roots(self):
+        target, shared = self.runtime_pair()
+        for root in ('.t3/userdata/project/id', '.t3/worktrees', '.t3/worktrees/project',
+                     '.ssh/worktrees/project/id'):
+            with self.subTest(root=root):
+                copy = self.home / root / shared.relative_to(self.home / '.local/share')
+                copy.parent.mkdir(parents=True)
+                shutil.copyfile(target, copy)
+                self.assert_refused(self.entry(copy, 'runtime-copy'), 'protected root')
+                self.assertTrue(copy.exists())
+
+    def test_runtime_shapes(self):
+        for suffix in ('js_runtime/node/1.2.3/bin/npm', 'js_runtime/node/1.2.3/lib/node',
+                       'js_runtime/node/1.2.3/include/node', 'js_runtime/node/1.2.3/bin/node.lock',
+                       'js_runtime/node/1.2.3/bin/other', 'js_runtime/node/1.2/bin/node',
+                       'js_runtime/node/1.2.3-dev/bin/node', 'package_manager/bun/1.2.3/bun/bin/bun'):
+            with self.subTest(suffix=suffix):
+                target, _ = self.runtime_pair(suffix)
+                self.assert_refused(self.entry(target, 'runtime-copy'), 'runtime-copy: expected')
+        target, _ = self.runtime_pair()
+        outside = target.parents[4].rename(target.parents[4].with_name('other'))
+        self.assert_refused(self.entry(outside / 'js_runtime/node/1.2.3/bin/node', 'runtime-copy'), 'runtime-copy: expected')
+
+    def test_runtime_byte(self):
+        target, shared = self.runtime_pair()
+        shared.write_bytes(b'fixture runtimE')
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'SHA-256')
+
+    def test_runtime_missing(self):
+        target, shared = self.runtime_pair()
+        shared.parents[1].rename(shared.parents[1].with_name('1.2.4'))
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'shared runtime')
+        shared.parents[1].with_name('1.2.4').rename(shared.parents[1])
+        shared.unlink()
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'shared runtime')
+
+    def test_runtime_shared_root(self):
+        _, shared = self.runtime_pair()
+        self.assert_refused(self.entry(shared, 'runtime-copy'), 'inside the shared')
+        nested = shared.parents[4] / 'other' / shared.relative_to(self.home / '.local/share')
+        nested.parent.mkdir(parents=True)
+        nested.write_bytes(shared.read_bytes())
+        self.assert_refused(self.entry(nested, 'runtime-copy'), 'inside the shared')
+        alias = self.home / 'alias'
+        alias.symlink_to(self.home / '.local/share')
+        self.assert_refused(self.entry(alias / shared.relative_to(self.home / '.local/share'), 'runtime-copy'), 'symlink')
+        alternate = self.home / '.LOCAL/share' / shared.relative_to(self.home / '.local/share')
+        self.assert_refused(self.entry(alternate, 'runtime-copy'), 'spelling differs')
+
+    def test_runtime_links(self):
+        target, shared = self.runtime_pair()
+        second = target.with_name('second')
+        os.link(target, second)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'link count')
+        target.unlink()
+        target.symlink_to(second)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'symlink')
+        target.unlink()
+        second.rename(target)
+        real = shared.rename(shared.with_name('other-file'))
+        shared.symlink_to(real)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'symlink')
+        shared.unlink()
+        real.rename(shared)
+        folder = shared.parent.rename(shared.parent.with_name('other'))
+        shared.parent.symlink_to(folder)
+        self.assert_refused(self.entry(target, 'runtime-copy'), 'symlink')
+
+    def test_runtime_owner(self):
+        target, _ = self.runtime_pair()
+        with mock.patch.object(self.module.os, 'getuid', return_value=os.getuid() + 1):
+            result, = self.module.evaluate([self.entry(target, 'runtime-copy')], self.home, None)
+        self.assertEqual(result['verdict'], 'REFUSED')
+        self.assertIn('other owner', result['why'])
+
+    def test_runtime_regular(self):
+        target, shared = self.runtime_pair()
+        for path in (shared, target):
+            path.unlink()
+            path.mkdir()
+            self.assert_refused(self.entry(target, 'runtime-copy'), 'expected one regular file')
+            path.rmdir()
+            path.write_bytes(b'fixture runtime')
+
+    def test_runtime_late_busy(self):
+        target, _ = self.runtime_pair()
+        original = self.module.remove_entry
+
+        def busy(*args, **kwargs):
+            self.stub('lsof', 'exit 0')
+            return original(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', busy)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('busy', result.stderr)
+        self.assertTrue(target.exists())
+
+    @unittest.skipUnless(shutil.which('lsof'), 'needs lsof')
+    def test_runtime_open(self):
+        target, shared = self.runtime_pair()
+        (self.bin / 'lsof').unlink()
+        row = self.entry(target, 'runtime-copy')
+        with target.open('rb'):
+            self.assert_refused(row, 'busy')
+        with shared.open('rb'):
+            result = self.apply_with([row])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('lsof'), 'needs lsof')
+    def test_runtime_running(self):
+        target, shared = self.runtime_pair()
+        # A copied system binary can be killed by macOS before it runs.
+        subprocess.run(['cc', '-x', 'c', '-', '-o', str(target)], check=True, env=self.child_env(stubs=False),
+                       input=b'#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n')
+        shutil.copy(target, shared)
+        (self.bin / 'lsof').unlink()
+        row = self.entry(target, 'runtime-copy')
+        with subprocess.Popen([str(target)], env=self.child_env(stubs=False)) as process:
+            try:
+                result = self.run_tool([row])
+                self.assertIsNone(process.poll())
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('busy', result.stdout)
+            finally:
+                process.terminate()
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(target.exists())
+        self.assertTrue(shared.exists())
+
+    def test_runtime_swaps(self):
+        for which in (0, 1):
+            with self.subTest(which=which):
+                pair = self.runtime_pair()
+                row = self.entry(pair[0], 'runtime-copy')
+                preview = self.run_tool([row])
+                self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+                path = pair[which]
+                replacement = path.with_name('replacement')
+                replacement.write_bytes(path.read_bytes())
+                replacement.replace(path)
+                result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertTrue(all(p.exists() for p in pair))
+
+    def test_runtime_final_check(self):
+        target, shared = self.runtime_pair()
+        original = self.module.remove_entry
+
+        def changed(*args, **kwargs):
+            shared.write_bytes(b'fixture runtimE')
+            return original(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', changed)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_cache_rewrite(self):
+        target, shared = self.runtime_pair()
+        row = self.entry(target, 'runtime-copy')
+        remove = self.module.remove_entry
+
+        def rewrite(*args, **kwargs):
+            before = shared.stat()
+            shared.write_bytes(b'fixture runtimE')
+            os.utime(shared, ns=(before.st_atime_ns, before.st_mtime_ns - 1000000000))
+            self.assertEqual(shared.stat().st_ino, before.st_ino)
+            return remove(*args, **kwargs)
+
+        result = self.apply_with([row], patches=[mock.patch.object(self.module, 'remove_entry', rewrite)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('SHA-256', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_shared_during_busy_check(self):
+        target, shared = self.runtime_pair()
+        remove = self.module.remove_entry
+
+        def late(*args, **kwargs):
+            with mock.patch.object(self.module, 'check_lsof', lambda args: shared.write_bytes(b'changed')):
+                return remove(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', late)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('file changed during verification', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_target_metadata(self):
+        target, _ = self.runtime_pair()
+        row = self.entry(target, 'runtime-copy')
+        preview = self.run_tool([row])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        target.chmod(0o700)
+        result = self.run_tool([row], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_swap_during_busy_check(self):
+        target, _ = self.runtime_pair()
+        original = self.module.check_lsof
+
+        def swap(args):
+            original(args)
+            replacement = target.with_name('replacement')
+            replacement.write_bytes(target.read_bytes())
+            replacement.replace(target)
+
+        remove = self.module.remove_entry
+
+        def late(*args, **kwargs):
+            with mock.patch.object(self.module, 'check_lsof', swap):
+                return remove(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', late)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('changed during busy check', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_manifest_proof(self):
+        target, shared = self.runtime_pair()
+        result = self.run_tool([self.entry(target, 'runtime-copy'), self.entry(shared, 'runtime-copy')])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('shared runtime', result.stdout)
+
+    def test_runtime_batch(self):
+        target, shared = self.runtime_pair()
+        rows = []
+        for i in range(200):
+            file = self.home / str(i // 20) / str(i) / target.relative_to(self.home / 'project')
+            file.parent.mkdir(parents=True)
+            file.write_bytes(shared.read_bytes())
+            rows.append(self.entry(file, 'runtime-copy'))
+        result = self.run_tool(rows)
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'] * 200, result.stderr)
+        result = self.run_tool(rows + [self.entry(target, 'runtime-copy')])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('200 runtime-copy', result.stderr)
+
     def build_output(self, rel='proj/dist'):
         # Not node_modules: a node_modules row must also prove its checkout (test_node_modules_*).
         path = self.home / rel
@@ -201,6 +479,61 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(receipt['drive_id'], 'file_1')
         self.assertEqual(receipt['md5'], entry['md5'])
         self.assertEqual(receipt['ruling_sha256'], hashlib.sha256(ruling.read_bytes()).hexdigest())
+
+    def test_interrupt_after_file_unlink_leaves_apply_receipt(self):
+        target, _, entry = self.raw_fixture()
+        unlink = os.unlink
+
+        def interrupted(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == target.name and 'dir_fd' in kwargs:
+                raise KeyboardInterrupt
+
+        with contextlib.suppress(KeyboardInterrupt):
+            self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', interrupted)])
+        self.assertFalse(target.exists())
+        end = self.receipts()[-1]
+        self.assertEqual((end['mode'], end['path'], end['verdict']), ('apply', str(target), 'FAILED'))
+        self.assertTrue(end['removal_uncertain'])
+        self.assertIn('KeyboardInterrupt', end['why'])
+
+    def test_interrupt_after_folder_removal_stops_before_next_entry(self):
+        first, second = self.build_output(), self.build_output('other/dist')
+        remove = self.module.remove_entry
+
+        def interrupted(*args, **kwargs):
+            remove(*args, **kwargs)
+            raise KeyboardInterrupt
+
+        with contextlib.suppress(KeyboardInterrupt):
+            self.apply_with([self.entry(first), self.entry(second)],
+                            patches=[mock.patch.object(self.module, 'remove_entry', interrupted)])
+        self.assertFalse(first.exists())
+        self.assertTrue(second.exists())
+        end = self.receipts()[-1]
+        self.assertEqual((end['mode'], end['path'], end['verdict']), ('apply', str(first), 'FAILED'))
+        self.assertTrue(end['removal_uncertain'])
+
+    def test_ctrl_c_during_final_row_waits_for_sync(self):
+        target, _, entry = self.raw_fixture()
+        row, sync = self.module.row, os.fsync
+        synced = []
+
+        def interrupt(mode, entry, result, preview_id):
+            if result['verdict'] == 'REMOVED':
+                signal.raise_signal(signal.SIGINT)
+            return row(mode, entry, result, preview_id)
+
+        def record(fd):
+            sync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1]['verdict'])
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.apply_with([entry], patches=[mock.patch.object(self.module, 'row', interrupt),
+                                              mock.patch.object(os, 'fsync', record)])
+        self.assertFalse(target.exists())
+        self.assertEqual(synced, ['REMOVED'])
 
     def test_drive_raw_remote_refusals(self):
         target, _, entry = self.raw_fixture()
@@ -1700,6 +2033,695 @@ class GuardedRemoveTests(unittest.TestCase):
         self.scratch.mkdir()
         (self.scratch / 'note').write_text('synthetic scratch')
 
+    def store_copy(self, name='brainlayer-mask3'):
+        self.copy = self.home / 'Library/Caches' / name
+        self.copy.mkdir(mode=0o700, parents=True)
+        self.live, self.saved = self.home / 'live.db', self.home / 'saved.db'
+        self.db = self.copy / 'nested/copy.db'
+        self.db.parent.mkdir()
+        for path in (self.live, self.saved, self.db):
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                db.execute('CREATE TABLE IF NOT EXISTS fixture (name TEXT)')
+        self.ruling = self.home / 'ruling.txt'
+        self.ruling.write_text(f'{self.copy}\n')
+        os.utime(self.db, (100, 100))
+        os.utime(self.saved, (200, 200))
+        return self.entry(self.copy, 'store-work-copy', ruling_file=str(self.ruling),
+                          live_store=str(self.live), backup=str(self.saved))
+
+    def test_store_copy_preview_and_remove_without_reading_members(self):
+        entry = self.store_copy('brainlayer-mask4')
+        marker = self.copy / 'fixture.key'
+        marker.write_bytes(b'fixture only')
+        (self.copy / 'link').symlink_to('nested/copy.db')
+        os.utime(self.saved, (time.time() + 60,) * 2)
+        sibling = self.copy.with_name('brainlayer-mask3')
+        sibling.mkdir()
+        paths = [self.copy, self.db.parent, self.db, marker, self.copy / 'link']
+        blocks = sum(p.lstat().st_blocks * 512 for p in paths)
+        size = self.db.stat().st_size + marker.stat().st_size
+        opened, reads = [], []
+        real_open, real_read = os.open, os.read
+        live, members = self.live.stat(), [p.stat() for p in (self.db, marker, self.saved)]
+
+        def observe_open(*args, **kwargs):
+            fd = real_open(*args, **kwargs)
+            if any(os.path.samestat(os.fstat(fd), member) for member in members):
+                opened.append(args[0])
+            return fd
+
+        def observe_read(fd, amount):
+            if os.path.samestat(os.fstat(fd), live):
+                reads.append(amount)
+            return real_read(fd, amount)
+
+        self.processes = [(7, str(self.live))]
+        with mock.patch.object(os, 'open', observe_open), mock.patch.object(os, 'read', observe_read):
+            preview = self.run_tool([entry])
+            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+            self.assertIn(f'2 files, {size} bytes by name, {blocks} bytes allocated', preview.stdout)
+            result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(opened, [])
+        self.assertEqual(reads, [16, 16, 16])
+        self.assertFalse(self.copy.exists())
+        self.assertTrue(all(p.exists() for p in (self.live, self.saved, self.ruling, sibling)))
+        self.assertEqual([r['verdict'] for r in self.receipts()], ['ELIGIBLE', 'STARTED', 'REMOVED'])
+
+    def test_receipt_cut_tail(self):
+        log = self.receipts_path()
+        log.parent.mkdir(parents=True)
+        tail = b'{"why":"cut \xe2'
+        log.write_bytes(tail)
+        entry = self.entry(self.build_output())
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = log.read_bytes().splitlines()
+        self.assertEqual(len(lines), 2)
+        before, after = lines
+        self.assertEqual(before, tail)
+        self.assertEqual(json.loads(after)['preview'], self.preview_id(result))
+        self.assertEqual(self.run_tool([entry]).returncode, 0)
+        self.assertEqual(len(log.read_bytes().splitlines()), 3)
+
+    def test_store_copy_closed_list(self):
+        self.assert_refused(self.store_copy('brainlayer-mask5'), 'not on scripts/lib/store-work-copies.txt')
+
+    def test_store_copy_direct_child_only(self):
+        self.assert_refused(self.store_copy('sub/brainlayer-mask4'), 'directly under Library/Caches')
+
+    def test_store_copy_requires_proof_paths(self):
+        entry = self.store_copy()
+        for field in ('ruling_file', 'live_store', 'backup'):
+            with self.subTest(field=field):
+                self.assert_refused({k: v for k, v in entry.items() if k != field}, field)
+                self.assert_refused(dict(entry, **{field: 'relative'}), f'{field} must be an absolute')
+
+    def test_store_copy_exact_ruling(self):
+        entry = self.store_copy()
+        self.ruling.write_text(f'approved {self.copy}\n')
+        self.assert_refused(entry, 'exact target on its own line')
+
+    def test_store_copy_proofs_outside_before_read(self):
+        entry = self.store_copy()
+        with mock.patch.object(self.module, 'read_bound_file', side_effect=AssertionError), \
+                mock.patch.object(self.module, 'check_live_header', side_effect=AssertionError, create=True):
+            for field in ('ruling_file', 'live_store', 'backup'):
+                with self.subTest(field=field):
+                    self.assert_refused(dict(entry, **{field: str(self.db)}), f'{field} is inside')
+
+    def test_store_copy_requires_directory(self):
+        entry = self.store_copy()
+        self.copy.rename(self.home / 'original')
+        self.copy.touch()
+        self.assert_refused(entry, 'not a directory')
+
+    def test_store_copy_linked_root(self):
+        entry = self.store_copy()
+        self.copy.symlink_to(self.copy.rename(self.home / 'original'))
+        self.assert_refused(entry, 'symlink')
+
+    def test_store_copy_linked_ancestor(self):
+        entry = self.store_copy()
+        parent = self.copy.parent
+        parent.symlink_to(parent.rename(self.home / 'original'))
+        self.assert_refused(entry, 'symlink')
+
+    def test_store_copy_owner(self):
+        entry = self.store_copy()
+        with mock.patch.object(os, 'getuid', return_value=self.copy.stat().st_uid + 1), \
+                mock.patch.object(self.module, 'caller', return_value='fixture'):
+            self.assert_refused(entry, 'other owner')
+
+    def test_store_copy_private_mode(self):
+        entry = self.store_copy()
+        self.copy.chmod(0o750)
+        self.assert_refused(entry, 'mode 0700')
+
+    def test_store_copy_home_volume(self):
+        entry = self.store_copy()
+        home, real = self.home.stat(), os.fstat
+
+        def different_volume(fd):
+            info = real(fd)
+            if os.path.samestat(info, home):
+                return types.SimpleNamespace(st_dev=info.st_dev + 1, st_ino=info.st_ino)
+            return info
+
+        with mock.patch.object(os, 'fstat', different_volume):
+            self.assert_refused(entry, 'crosses a mount point')
+
+    def test_store_copy_nested_mount(self):
+        entry = self.store_copy()
+        other = types.SimpleNamespace(st_dev=self.copy.stat().st_dev + 1, st_mode=stat.S_IFDIR)
+        with mock.patch.object(self.module, 'walk_fd', return_value=[('nested', other, None, 'nested')]):
+            self.assert_refused(entry, 'mount point: nested')
+
+    def test_store_copy_git(self):
+        entry = self.store_copy()
+        (self.db.parent / '.git').touch()
+        self.assert_refused(entry, 'Git metadata: nested/.git')
+
+    def test_store_copy_bare_git(self):
+        entry = self.store_copy()
+        self.fixture_git('init', '-q', '--bare', self.db.parent / 'repo')
+        self.assert_refused(entry, 'bare Git repository: nested/repo')
+
+    def test_store_copy_special_files(self):
+        entry = self.store_copy()
+        for mode in (stat.S_IFSOCK, stat.S_IFCHR, stat.S_IFBLK, stat.S_IFIFO):
+            special = types.SimpleNamespace(st_dev=self.copy.stat().st_dev, st_mode=mode)
+            with self.subTest(mode=mode), mock.patch.object(
+                    self.module, 'walk_fd', return_value=[('device', special, None, 'device')]):
+                self.assert_refused(entry, 'special file: device')
+
+    def test_store_copy_hard_link(self):
+        entry = self.store_copy()
+        os.link(self.db, self.home / 'other')
+        self.assert_refused(entry, 'hard link: nested/copy.db')
+
+    def test_store_copy_live_hard_link(self):
+        entry = self.store_copy()
+        os.link(self.live, self.copy / 'alias')
+        self.assert_refused(entry, 'hard link with live_store: alias')
+
+    def test_store_copy_external_symlink(self):
+        entry = self.store_copy()
+        (self.copy / 'alias').symlink_to(self.live)
+        self.assert_refused(entry, 'symlink leaves the work copy (alias)')
+
+    def test_store_copy_preserves_other_name_denials(self):
+        entry = self.store_copy()
+        for name, reason in (('first.bak', 'backup'), ('weights.gguf', 'model'), ('sessions/x.jsonl', 'session history')):
+            with self.subTest(name=name):
+                path = self.copy / name
+                path.parent.mkdir(exist_ok=True)
+                path.touch()
+                self.assert_refused(entry, f'contains {reason}: {name}')
+                path.unlink()
+
+    def test_store_copy_requires_regular_files(self):
+        entry = self.store_copy()
+        alias = self.home / 'alias'
+        alias.symlink_to(self.live)
+        for field in ('live_store', 'backup'):
+            for path in (self.home, alias, self.home / 'missing'):
+                with self.subTest(field=field, path=path):
+                    self.assert_refused(dict(entry, **{field: str(path)}), f'{field} must be a regular file')
+
+    def test_store_copy_nonempty_files(self):
+        entry = self.store_copy()
+        empty = self.home / 'empty'
+        empty.touch()
+        for field in ('live_store', 'backup'):
+            with self.subTest(field=field):
+                self.assert_refused(dict(entry, **{field: str(empty)}), f'{field} is empty')
+
+    def test_store_copy_separate_backup(self):
+        entry = self.store_copy()
+        self.assert_refused(dict(entry, backup=str(self.live)), 'backup is the same file as live_store')
+
+    def test_store_copy_manifest_proofs(self):
+        entry = self.store_copy()
+        other = self.home / '.cache/pip'
+        other.mkdir(parents=True)
+        proof = other / 'proof'
+        proof.touch()
+        for field in ('live_store', 'backup', 'ruling_file'):
+            with self.subTest(field=field):
+                result = self.run_tool([dict(entry, **{field: str(proof)}), self.entry(other, 'cache')])
+                self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+                self.assertIn('manifest conflict', result.stdout)
+                self.assertIn(str(proof), result.stdout)
+
+    def test_store_copy_live_outside_even_invalid_row(self):
+        entry = self.store_copy()
+        other = self.home / 'other'
+        other.mkdir()
+        self.live.rename(other / 'live.db')
+        result = self.run_tool([dict(entry, live_store=str(other / 'live.db')), self.entry(other, 'cache')])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('live_store overlaps another manifest target', result.stdout)
+
+    def test_store_copy_live_header(self):
+        entry = self.store_copy()
+        self.live.write_bytes(b'x' * self.live.stat().st_size)
+        self.assert_refused(entry, 'live_store has no SQLite header')
+
+    def test_store_copy_size_boundary(self):
+        entry = self.store_copy()
+        (self.copy / 'small.db').touch()
+        os.utime(self.copy / 'small.db', (100, 100))
+        with self.db.open('ab') as handle:
+            handle.truncate(10000)
+        os.utime(self.db, (100, 100))
+        with self.live.open('ab') as handle:
+            handle.truncate(8999)
+            self.assert_refused(entry, 'smaller than 90% of nested/copy.db')
+            handle.truncate(9000)
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_store_copy_requires_database(self):
+        entry = self.store_copy()
+        self.db.rename(self.copy / 'other')
+        self.assert_refused(entry, 'no regular *.db')
+
+    def test_store_copy_newest_file(self):
+        entry = self.store_copy()
+        sidecar = self.db.parent / 'copy.db-wal'
+        sidecar.touch()
+        for stamp in (200, 201):
+            with self.subTest(stamp=stamp):
+                os.utime(sidecar, (stamp, stamp))
+                self.assert_refused(entry, 'backup must be newer than nested/copy.db-wal')
+
+    def test_store_copy_unfinished_backup(self):
+        entry = self.store_copy()
+        self.stub('lsof', 'if [ "$2" = "--" ]; then exit 0; fi; exit 1')
+        self.assert_refused(entry, 'cannot prove backup finished')
+
+    def test_store_copy_open_member(self):
+        entry = self.store_copy()
+        self.stub('lsof', 'if [ "$2" = "+D" ]; then exit 0; fi; exit 1')
+        self.assert_refused(entry, 'a process has a file open')
+
+    def test_store_copy_lsof_failure(self):
+        entry = self.store_copy()
+        self.stub('lsof', 'if [ "$2" = "+D" ]; then echo unreadable >&2; fi; exit 1')
+        self.assert_refused(entry, 'lsof error')
+
+    def test_store_copy_running_process(self):
+        entry = self.store_copy()
+        self.processes = [(81, str(self.copy / 'program'))]
+        self.assert_refused(entry, 'process 81 runs')
+
+    def test_store_copy_unreadable_process(self):
+        entry = self.store_copy()
+        with mock.patch.object(self.module, 'process_executables',
+                               side_effect=self.module.Refused('cannot read the executable of process 82')):
+            self.assert_refused(entry, 'cannot read the executable of process 82')
+
+    def test_store_copy_listing_drift(self):
+        entry = self.store_copy()
+        for change in ('size', 'time', 'rename'):
+            with self.subTest(change=change):
+                preview = self.preview_id(self.run_tool([entry]))
+                if change == 'size':
+                    with self.db.open('ab') as handle:
+                        handle.write(b'x')
+                    os.utime(self.db, (100, 100))
+                elif change == 'time':
+                    os.utime(self.db, (101, 101))
+                else:
+                    self.db.rename(self.db.parent / 'different.db')
+                result = self.run_tool([entry], '--apply', '--preview', preview)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('tree changed since the preview', result.stderr)
+                self.assertTrue(self.copy.exists())
+
+    def test_store_copy_restored_mtime(self):
+        entry = self.store_copy()
+        preview = self.preview_id(self.run_tool([entry]))
+        before = self.db.stat()
+        with self.db.open('r+b') as handle:
+            handle.write(b'x')
+        os.utime(self.db, ns=(before.st_atime_ns, before.st_mtime_ns))
+        result = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('tree changed since the preview', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_unlink_rechecks_member(self):
+        entry = self.store_copy()
+        remove = self.module.remove_bound
+
+        def change(*args):
+            os.link(self.db, self.home / 'another')
+            return remove(*args)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'remove_bound', change)])
+        self.assertIn('tree changed during removal: nested/copy.db', result.stderr)
+        self.assertTrue(self.db.exists())
+        self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
+
+    def test_receipt_store_refusal_before_unlink(self):
+        entry = self.store_copy()
+        for step in ('confirm_root', 'require_checked', 'unlink'):
+            with self.subTest(step=step):
+                real = self.module.remove_bound
+
+                def refuse(*args):
+                    owner = os if step == 'unlink' else self.module
+                    error = PermissionError if step == 'unlink' else self.module.Refused
+                    with mock.patch.object(owner, step, side_effect=error('fixture refusal')):
+                        return real(*args)
+
+                result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'remove_bound', refuse)])
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertTrue(self.db.exists())
+                end = self.receipts()[-1]
+                self.assertEqual(end['verdict'], 'FAILED')
+                self.assertFalse(end['during_removal'])
+                self.assertIn('nothing removed', end['why'])
+                self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_store_copy_final_checks(self):
+        entry = self.store_copy()
+        for action, why in (
+                (lambda: self.ruling.write_text(f'{self.copy}\nchanged\n'), 'ruling_file changed'),
+                (lambda: os.utime(self.db, (102, 102)), 'listing changed since preview'),
+                (lambda: self.saved.touch(), 'backup changed during the busy check'),
+                (lambda: self.live.write_bytes(b'x' * self.live.stat().st_size), 'SQLite header')):
+            with self.subTest(why=why):
+                result = self.apply_with([entry], patches=[self.unused_hook(2, action)])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(why, result.stderr)
+                self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
+                self.assertTrue(self.db.exists())
+
+    def test_store_copy_busy_check_change(self):
+        entry = self.store_copy()
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: (self.copy / 'new').touch())])
+        self.assertIn('target changed during the busy check', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_external_file_change(self):
+        entry = self.store_copy()
+        real = getattr(self.module, 'check_live_header', None)
+
+        def change(*args):
+            real(*args)
+            self.saved.touch()
+
+        with mock.patch.object(self.module, 'check_live_header', change, create=True):
+            self.assert_refused(entry, 'backup changed during verification')
+
+    def test_store_copy_last_listing(self):
+        entry = self.store_copy()
+        real = getattr(self.module, 'check_live_header', None)
+        calls = []
+
+        def change(*args):
+            real(*args)
+            calls.append(True)
+            if len(calls) == 2:
+                (self.db.parent / 'late').touch()
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'check_live_header', change)])
+        self.assertIn('listing changed during verification', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_interrupted(self):
+        entry = self.store_copy()
+        synced = []
+        fsync, unlink = os.fsync, os.unlink
+
+        def record(fd):
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1]['verdict'])
+
+        def interrupt(name, **kwargs):
+            unlink(name, **kwargs)
+            if 'dir_fd' in kwargs:
+                raise SystemExit(99)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'fsync', record),
+                                                   mock.patch.object(os, 'unlink', interrupt)])
+        self.assertEqual(result.returncode, 99, result.stdout + result.stderr)
+        self.assertEqual(synced, ['STARTED'])
+        self.assertEqual(self.receipts()[-1]['verdict'], 'STARTED')
+        self.assertTrue(self.copy.is_dir())
+        self.assertFalse(self.db.exists())
+
+    def interrupt_store_copy(self, entry, *, failure=False):
+        unlink = os.unlink
+
+        def after_database(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == self.db.name and 'dir_fd' in kwargs:
+                if failure:
+                    raise OSError('fixture stopped during removal')
+                raise SystemExit(99)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', after_database)])
+        self.assertEqual(result.returncode, 1 if failure else 99, result.stdout + result.stderr)
+        self.assertFalse(self.db.exists())
+        self.assertTrue(self.copy.is_dir())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED' if failure else 'STARTED')
+        return self.receipts()[-1]['preview']
+
+    def test_store_copy_r1_retry_interrupted(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+        self.assertEqual(self.receipts()[-1]['verdict'], 'REMOVED')
+        self.assertTrue(self.live.exists() and self.saved.exists())
+
+    def test_store_copy_r1_retry_failed(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry, failure=True)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_retry_remaining_database(self):
+        entry = self.store_copy()
+        remaining = self.copy / 'remaining.db'
+        shutil.copyfile(self.db, remaining)
+        os.utime(remaining, (100, 100))
+        self.interrupt_store_copy(entry)
+        with self.live.open('r+b') as handle:
+            handle.truncate(4096)
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_retry_requires_start(self):
+        entry = self.store_copy()
+        held = self.db.rename(self.home / 'held')
+        self.assert_refused(entry, 'no regular *.db file to compare')
+        held.rename(self.db)
+        self.interrupt_store_copy(entry)
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+
+    def test_store_copy_r1_retry_same_directory(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        original = self.copy.rename(self.home / 'original')
+        self.copy.mkdir(mode=0o700)
+        self.assert_refused(entry, 'no regular *.db file to compare')
+        self.copy.rename(self.home / 'replacement')
+        original.rename(self.copy)
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+
+    def test_receipt_store_birth(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        start = self.receipts()[-1]
+        info = self.copy.stat()
+        birth = getattr(info, 'st_birthtime_ns', None)
+        if birth is None and hasattr(info, 'st_birthtime'):
+            birth = int(info.st_birthtime * 1_000_000_000)
+        self.assertIn('root_birth_ns', start)
+        self.assertEqual(start['root_birth_ns'], birth)
+        for value in ('missing', (birth or 0) + 1):
+            with self.subTest(value=value):
+                prior = dict(start, root_birth_ns=value)
+                if value == 'missing':
+                    del prior['root_birth_ns']
+                with self.receipts_path().open('a+') as log:
+                    self.module.Receipts.write(log, prior)
+                refused = self.assert_refused(entry, 'birth time')
+                self.assertNotIn('continues an unfinished removal', refused.stdout)
+
+    def test_receipt_store_birth_rebind(self):
+        entry = self.store_copy()
+        original = self.module.check_path
+        # Apply binds twice during evaluation and three times during the last proof.
+        for changed, message in (((1,), 'birth time changed after the manifest'),
+                                 ((2,), 'target changed during the busy check'),
+                                 ((5,), 'target changed during the final busy check'),
+                                 ((3, 4, 5), 'listing changed since preview')):
+            calls = 0
+
+            def rebind(*args, **kwargs):
+                nonlocal calls
+                bound = original(*args, **kwargs)
+                if kwargs.get('store_copy'):
+                    calls += 1
+                    if calls in changed:
+                        fields = {k: getattr(bound.info, k) for k in dir(bound.info) if k.startswith('st_')}
+                        bound.info = types.SimpleNamespace(**dict(fields, st_birthtime_ns=-1))
+                return bound
+
+            result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'check_path', rebind)])
+            self.assertIn(message, result.stderr)
+            self.assertTrue(self.db.exists())
+
+    def test_receipt_store_birth_under_lock(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        preview = self.preview_id(self.run_tool([entry]))
+        start = self.receipts()[-2]
+        original = self.module.evaluate
+
+        def replace(*args, **kwargs):
+            results = original(*args, **kwargs)
+            with self.receipts_path().open('a+') as log:
+                self.module.Receipts.write(log, dict(start, root_birth_ns=-1))
+            return results
+
+        result = self.run_tool([entry], '--apply', '--preview', preview,
+                               patches=[mock.patch.object(self.module, 'evaluate', replace)])
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('unfinished removal changed', result.stderr)
+        self.assertTrue(self.copy.exists())
+
+    def test_store_copy_r1_retry_checks_backup(self):
+        entry = self.store_copy()
+        log = self.copy / 'remaining.log'
+        log.touch()
+        os.utime(log, (100, 100))
+        self.interrupt_store_copy(entry)
+        os.utime(self.saved, (99, 99))
+        self.assert_refused(entry, 'backup must be newer than remaining.log')
+        self.assertTrue(log.exists())
+
+    def test_store_copy_r1_retry_closed(self):
+        entry = self.store_copy()
+        self.interrupt_store_copy(entry)
+        start = self.receipts()[-1]
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+        with self.receipts_path().open('a+') as handle:
+            self.module.Receipts.write(handle, dict(start, verdict='REMOVED'))
+        self.assert_refused(entry, 'no regular *.db file to compare')
+
+    def test_store_copy_r1_retry_after_failed_check(self):
+        entry = self.store_copy()
+        held = self.home / 'held'
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: self.db.rename(held))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+        self.assert_refused(entry, 'no regular *.db file to compare')
+        held.rename(self.db)
+        self.interrupt_store_copy(entry)
+        self.assertEqual(self.verdicts(self.run_tool([entry])), ['ELIGIBLE'])
+
+    def test_receipt_store_two_retries(self):
+        entry = self.store_copy()
+        first = self.interrupt_store_copy(entry)
+        original = os.rmdir
+
+        def stop(name, **kwargs):
+            original(name, **kwargs)
+            if name == 'nested':
+                raise SystemExit(99)
+
+        again = self.apply_with([entry], patches=[mock.patch.object(os, 'rmdir', stop)])
+        self.assertEqual(again.returncode, 99, again.stderr)
+        second = self.receipts()[-1]
+        self.assertEqual(second['verdict'], 'STARTED')
+        self.assertEqual(second['retry_of'], first)
+        self.assertFalse(self.db.parent.exists())
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertEqual(self.receipts()[-1]['retry_of'], second['preview'])
+        self.assertFalse(self.copy.exists())
+
+    def test_receipt_store_retry_failed_check(self):
+        entry = self.store_copy()
+        first = self.interrupt_store_copy(entry)
+        failed = self.apply_with([entry], patches=[self.unused_hook(2, self.saved.touch)])
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn('backup changed during the busy check', failed.stderr)
+        end = self.receipts()[-1]
+        self.assertEqual(end['verdict'], 'FAILED')
+        self.assertFalse(end['during_removal'])
+        self.assertEqual(end['retry_of'], first)
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertEqual(self.receipts()[-1]['retry_of'], end['preview'])
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_unfinished_note(self):
+        entry = self.store_copy()
+        preview = self.interrupt_store_copy(entry)
+        note = f'unfinished removal from preview {preview}'
+        self.stub('lsof', 'if [ "$2" = "+D" ]; then exit 0; fi; exit 1')
+        blocked = self.assert_refused(entry, 'a process has a file open')
+        self.assertIn(note, blocked.stdout)
+        self.stub('lsof', 'exit 1')
+        ready = self.run_tool([entry])
+        self.assertIn('continues an ' + note, ready.stdout)
+        self.assertIn(note, self.receipts()[-1]['why'])
+
+    def store_header_hook(self, action):
+        real = self.module.check_live_header
+
+        def change(*args):
+            real(*args)
+            action()
+
+        return mock.patch.object(self.module, 'check_live_header', change)
+
+    def test_store_copy_r1_live_grows(self):
+        entry = self.store_copy()
+
+        def grow():
+            with self.live.open('ab') as handle:
+                handle.write(b'x' * 4096)
+
+        result = self.apply_with([entry], patches=[self.store_header_hook(grow)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.copy.exists())
+
+    def test_store_copy_r1_live_shrinks(self):
+        entry = self.store_copy()
+
+        def shrink():
+            with self.live.open('r+b') as handle:
+                handle.truncate(4096)
+
+        with self.store_header_hook(shrink):
+            self.assert_refused(entry, 'live_store is smaller than 90%')
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_r1_live_swapped(self):
+        entry = self.store_copy()
+        replacement = self.home / 'replacement.db'
+        shutil.copyfile(self.live, replacement)
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: replacement.replace(self.live))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('live_store changed during the busy check', result.stderr)
+        self.assertTrue(self.db.exists())
+
+    def test_store_copy_r1_open_after_walk(self):
+        entry = self.store_copy()
+        real = self.module.entry_keys
+        walks = []
+
+        def opened(bound):
+            keys = real(bound)
+            walks.append(True)
+            if len(walks) == 2:
+                self.stub('lsof', 'if [ "$2" = "+D" ]; then exit 0; fi; exit 1')
+            return keys
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'entry_keys', opened)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('a process has a file open', result.stderr)
+        self.assertTrue(self.db.exists())
+        self.assertEqual([r['verdict'] for r in self.receipts()[-2:]], ['STARTED', 'FAILED'])
+
+    def test_store_copy_r1_final_busy_rebind(self):
+        entry = self.store_copy()
+        result = self.apply_with([entry], patches=[self.unused_hook(3, lambda: (self.copy / 'late').touch())])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('target changed during the final busy check', result.stderr)
+        self.assertTrue(self.db.exists())
+
     def ruled_folder(self, relative='.cache/t3speak/proof-v0.1.15-nightly.20261206.5799'):
         target = self.home / relative
         target.mkdir(parents=True, exist_ok=True)
@@ -1740,7 +2762,7 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertIn('REMOVED', applied.stdout)
         self.assertFalse(target.exists())
         self.assertEqual((sibling / 'index.html').read_text(), 'keep')
-        self.assertEqual([item['ruling_sha256'] for item in self.receipts()], [ruling_sha256] * 2)
+        self.assertEqual([item['ruling_sha256'] for item in self.receipts()], [ruling_sha256] * 3)
 
     def test_ruled_folder_requires_exact_allowlisted_directory(self):
         for relative, needle in (('.cache/t3speak', 'not on scripts/lib/ruled-folders.txt'),
@@ -2178,6 +3200,30 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertNotIn(key.splitlines()[0], result.stdout + result.stderr)
         self.assertEqual(child.read_text(), key)
 
+    def test_scratch_display_tokens_source(self):
+        self.scratch_worktree()
+        source = self.scratch / 'display-tokens.ts'
+        source.write_text('export const spacing = 8')
+        code, output, _ = self.scratch_preview(self.scratch)
+        self.assertEqual(code, 0, output)
+        source.write_bytes(b' ' * 4096 + b'sk' + b'_live_' + b'f' * 20)
+        self.assert_scratch_refused(self.scratch, 'contains provider token (display-tokens.ts)')
+
+    def test_scratch_display_tokens_neighbors(self):
+        self.scratch_worktree()
+        source = self.scratch / 'display-tokens.ts'
+        source.write_text('export const spacing = 8')
+        for name in ('display-tokens.json', 'display-tokens.yml', 'display-tokens.txt', 'display-tokens.env',
+                     'display-tokens', 'display-tokens.pem', 'display-tokens.key', 'id_display-tokens.ts',
+                     '.env.display-tokens.ts', 'access-tokens.ts'):
+            neighbor = self.scratch / name
+            neighbor.touch()
+            self.assert_scratch_refused(self.scratch, f'contains secret ({name})')
+            neighbor.unlink()
+        source.unlink()
+        source.symlink_to('note')
+        self.assert_scratch_refused(self.scratch, 'contains secret (display-tokens.ts)')
+
     def test_scratch_directory_preview(self):
         self.scratch_worktree()
         (self.scratch / 'link').symlink_to('note')
@@ -2375,6 +3421,7 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def test_scratch_preview_refuses_unreadable_child(self):
         self.scratch_worktree()
+        self.module.published_files()  # Read once, before the patch breaks every read.
         patch = mock.patch.object(self.module, 'read_regular', side_effect=PermissionError)
         code, output, _ = self.scratch_preview(self.scratch, patches=[patch])
         self.assertEqual(code, 1, output)
@@ -3000,6 +4047,1160 @@ class GuardedRemoveTests(unittest.TestCase):
         result = subprocess.run(['git', *args], cwd=self.repo, capture_output=True, env=self.fixture_git_env())
         self.assertEqual(result.returncode, 0)
         return result.stdout
+
+    def released_clone(self, *, manifest=True):
+        self.peer = self.home / 'Gits/sample'
+        self.repo = self.peer
+        self.repo.mkdir(parents=True)
+        self.repo_git('init', '-b', 'main', '--template=')
+        (self.repo / 'file').write_text('first\n')
+        (self.repo / '.gitignore').write_text('dist/\nnode_modules/\nnotes/\n')
+        if manifest:
+            (self.repo / 'package.json').write_text('{}')
+        self.repo_git('add', '.')
+        self.repo_git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.org', 'commit', '-m', 'first')
+        self.remote = self.base / 'remote.git'
+        self.repo_git('clone', '--bare', '.', str(self.remote))
+        self.origin = 'https://github.com/Fixture/sample.git'
+        self.repo_git('remote', 'add', 'origin', self.origin)
+        target = self.home / 'Gits/sample-worktrees/finished'
+        self.repo_git('clone', '--no-local', '--template=', str(self.remote), str(target))
+        self.repo = target
+        self.repo_git('remote', 'set-url', 'origin', self.origin)
+        self.repo_git('config', 'user.name', 'Fixture')
+        self.repo_git('config', 'user.email', 'fixture@example.org')
+        self.tracked = self.repo / 'file'
+        self.tip = self.repo_git('rev-parse', 'HEAD').strip().decode()
+        # The CLI fixture lists real bare refs one per page. No Git network transport is available.
+        self.stub('git', f'GIT_ALLOW_PROTOCOL=file exec "{shutil.which("git")}" "$@"')
+        self.stub('gh', f'''
+test "$1 $2 $3 $4" = "api graphql --hostname github.com" || exit 2
+test "$8" = owner=Fixture && test "${{10}}" = name=sample || exit 3
+git -C "{self.remote}" for-each-ref --format="%(refname) %(objectname)" > "{self.base}/refs" || exit 1
+exec python3 -c '
+import json, sys
+prefix = sys.argv[1].removeprefix("prefix=")
+assert prefix in ("refs/heads/", "refs/tags/")
+start = int(sys.argv[2].removeprefix("after=") or "0")
+nodes = [dict(name=ref[len(prefix):], target=dict(oid=oid)) for ref, oid in
+         (line.split() for line in sys.stdin) if ref.startswith(prefix)]
+page = dict(totalCount=len(nodes), nodes=nodes[start:start+1],
+            pageInfo=dict(hasNextPage=start+1 < len(nodes), endCursor=str(start+1)))
+print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", refs=page)))))
+' "${{12}}" "${{14}}" < "{self.base}/refs"
+''')
+        return self.entry(self.repo, 'released-clone', authority='Fixture decision: "Release the finished clone."')
+
+    def test_clone_interrupted_receipt(self):
+        entry = self.released_clone()
+        preview = self.preview_id(self.run_tool([entry]))
+        synced = []
+        fsync, unlink = os.fsync, os.unlink
+
+        def record(fd):
+            fsync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1])
+
+        def power_loss(name, **kwargs):
+            unlink(name, **kwargs)
+            if 'dir_fd' in kwargs:
+                raise SystemExit(99)  # no chance to write FAILED
+
+        result = self.run_tool([entry], '--apply', '--preview', preview, patches=[
+            mock.patch.object(os, 'fsync', record), mock.patch.object(os, 'unlink', power_loss)])
+        self.assertEqual(result.returncode, 99, result.stderr)
+        self.assertEqual([r['verdict'] for r in synced], ['STARTED'])
+        self.assertEqual(synced[0]['preview'], preview)
+        self.assertEqual(synced[0]['path'], str(self.repo))
+        again = self.run_tool([entry])
+        self.assertIn('unfinished removal', again.stdout)
+        self.assertIn(preview, again.stdout)
+        self.assertIn('unfinished removal', self.receipts()[-1]['why'])
+
+    def test_receipt_clone_warning(self):
+        entry = self.released_clone()
+        preview = self.preview_id(self.run_tool([entry]))
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(self.receipts()[-1], mode='apply', verdict='STARTED'))
+        self.tracked.write_text('changed')
+        warning = self.run_tool([entry])
+        self.assertEqual(warning.returncode, 1, warning.stdout)
+        self.assertIn(f'unfinished removal from preview {preview}', warning.stdout)
+        self.assertIn('by hand', warning.stdout)
+        self.assertIn('successful removal of this path by this tool clears', warning.stdout)
+        self.tracked.write_text('first\n')
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_clone_start_write_failure(self):
+        entry = self.released_clone()
+        preview = self.preview_id(self.run_tool([entry]))
+        with mock.patch.object(os, 'fsync', side_effect=OSError('fixture disk full')):
+            result = self.run_tool([entry], '--apply', '--preview', preview)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('fixture disk full', result.stderr)
+        self.assertTrue(self.tracked.exists())
+        self.assertEqual(self.tracked.read_text(), 'first\n')
+        self.assertEqual(self.repo_git('rev-parse', 'HEAD').strip().decode(), self.tip)
+
+    def double_interrupt_after_unlink(self, entry):
+        unlink, stat = os.unlink, os.stat
+        removed, checked = [], []
+
+        def interrupt_unlink(name, **kwargs):
+            unlink(name, **kwargs)
+            if 'dir_fd' in kwargs:
+                removed.append((name, kwargs['dir_fd']))
+                raise KeyboardInterrupt
+
+        def interrupt_check(name, *args, **kwargs):
+            if removed and (name, kwargs.get('dir_fd')) == removed[0]:
+                checked.append(name)
+                raise KeyboardInterrupt
+            return stat(name, *args, **kwargs)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', interrupt_unlink),
+                                                   mock.patch.object(os, 'stat', interrupt_check)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(len(removed), 1)
+        self.assertEqual(checked, [removed[0][0]])
+        start, end = self.receipts()[-2:]
+        self.assertEqual([start['verdict'], end['verdict']], ['STARTED', 'FAILED'])
+        self.assertEqual(end['preview'], start['preview'])
+        self.assertNotIn('nothing removed', end['why'])
+        self.assertIn('may have been removed', end['why'])
+        again = self.run_tool([entry])
+        self.assertIn(f"unfinished removal from preview {start['preview']}", again.stdout)
+        return again
+
+    def test_receipt_clone_double_interrupt(self):
+        self.double_interrupt_after_unlink(self.released_clone())
+        self.assertEqual(self.tracked.read_text(), 'first\n')
+
+    def test_receipt_store_double_interrupt_keeps_database_checks(self):
+        again = self.double_interrupt_after_unlink(self.store_copy())
+        self.assertFalse(self.db.exists())
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertIn('no regular *.db file to compare', again.stdout)
+        self.assertIsNone(self.receipts()[-1]['retry_of'])
+
+    def test_receipt_clone_check_interrupt(self):
+        entry = self.released_clone()
+        for stop in (KeyboardInterrupt(), SystemExit(99)):
+            with self.subTest(stop=type(stop).__name__):
+                with contextlib.suppress(KeyboardInterrupt):
+                    self.apply_with([entry], patches=[mock.patch.object(
+                        self.module, 'check_clone_borrowers', side_effect=stop)])
+                start, end = self.receipts()[-2:]
+                self.assertEqual([start['verdict'], end['verdict']], ['STARTED', 'FAILED'])
+                self.assertEqual(end['preview'], start['preview'])
+                self.assertIn('nothing removed', end['why'])
+                self.assertEqual(self.tracked.read_text(), 'first\n')
+                self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_receipt_store_check_interrupt(self):
+        entry = self.store_copy()
+
+        def stop():
+            raise SystemExit(99)
+
+        self.apply_with([entry], patches=[self.unused_hook(2, stop)])
+        self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
+        self.assertFalse(self.receipts()[-1]['during_removal'])
+        self.assertIn('nothing removed', self.receipts()[-1]['why'])
+        self.assertTrue(self.db.exists())
+        self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_clone_released(self):
+        entry = dict(self.released_clone(), release_tags=['ready'])
+        self.repo_git('branch', 'topic/ready')
+        self.repo_git('tag', '-a', 'ready', '-m', 'tag')
+        self.repo_git('checkout', '--detach')
+        self.put_tree(self.repo, {'node_modules/pkg/index.js': 'export {}', 'dist/result': 'ok'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+        self.assertEqual(list(self.repo.parent.iterdir()), [])
+        self.assertEqual((self.peer / 'file').read_text(), 'first\n')
+        preview, started, applied = self.receipts()
+        self.assertEqual(started['verdict'], 'STARTED')
+        self.assertEqual(applied['verdict'], 'REMOVED')
+        self.assertGreater(applied['bytes'], 0)
+        self.assertEqual(applied['bytes'], preview['bytes'])
+        for row in (preview, started, applied):
+            self.assertEqual(row['origin'], self.origin)
+            self.assertEqual(row['head'], self.tip)
+            self.assertEqual(row['branches'], {'main': self.tip, 'topic/ready': self.tip})
+            self.assertEqual(row['reflog_only'], 0)
+            self.assertEqual(row['authority'], entry['authority'])
+            self.assertEqual(row['authority_checked'], 'quotation-present')
+
+    def test_clone_many_tags(self):
+        entry = self.released_clone()
+        names = [f'trial-{index:02d}' for index in range(21)]
+        tags = self.repo / '.git/refs/tags'
+        self.put_tree(tags, {name: self.tip + '\n' for name in reversed(names[:20])})
+        small = self.run_tool([entry])
+        self.assertIn('tags=' + json.dumps(dict.fromkeys(names[:20], self.tip)), small.stdout)
+        (tags / names[-1]).write_text(self.tip + '\n')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        saved = self.receipts_path().parent / 'previews' / f'{self.preview_id(result)}.json'
+        for key in ('tags', 'tags_not_on_origin'):
+            self.assertIn(f'{key}=21 (first 20: {json.dumps(names[:20])})', result.stdout)
+            self.assertEqual(self.receipts()[-1][key], dict.fromkeys(names, self.tip))
+            self.assertEqual(json.loads(saved.read_text())['entries'][0][key], dict.fromkeys(names, self.tip))
+        self.assertNotIn(names[-1], result.stdout)
+
+    def test_clone_loss_report(self):
+        entry = self.released_clone()
+        self.repo_git('tag', 'local')
+        self.repo_git('tag', '-a', 'kept', '-m', 'upstream')
+        self.repo_git('push', str(self.remote), 'refs/tags/kept')
+        tag = self.repo_git('rev-parse', 'kept').decode().strip()
+        self.put_tree(self.repo, {'.git/hooks/custom': 'only the name', '.git/hooks/basic.sample': 'example'})
+        self.tracked.write_text('dropped from index')
+        self.repo_git('add', 'file')
+        self.repo_git('restore', '--source=HEAD', '--staged', '--worktree', 'file')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        row = self.receipts()[-1]
+        for key, expected in dict(tags={'kept': tag, 'local': self.tip}, tags_not_on_origin={'local': self.tip},
+                                  hooks=['custom'], unpublished_noncommits=1).items():
+            self.assertEqual(row[key], expected)
+            self.assertIn(f'{key}={json.dumps(expected, sort_keys=True)}', result.stdout)
+        self.assertNotIn('only the name', result.stdout + json.dumps(row))
+
+    def test_clone_release_tags(self):
+        entry = self.released_clone()
+        self.repo_git('tag', '-a', 'note', '-m', 'local message')
+        self.repo_git('push', str(self.remote), 'HEAD:refs/tags/note')
+        oid = self.repo_git('rev-parse', 'note').decode().strip()
+        self.assert_refused(dict(entry, release_tags='note'), 'list of tag names')
+        result = self.assert_refused(dict(entry, release_tags=['other']), 'annotated tag note')
+        self.assertIn(oid, result.stdout)
+        self.assertEqual(self.receipts()[-1]['tags_not_on_origin'], {'note': oid})
+        result = self.run_tool([dict(entry, release_tags=['note'])])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.receipts()[-1]['unpublished_noncommits'], 1)
+
+    def test_clone_path_and_release(self):
+        entry = self.released_clone()
+        for target in (self.peer, self.repo / 'deep', self.home / 'other/sample-worktrees/x',
+                       self.home / 'Gits/other/x', self.home / 'Gits/..-worktrees/x'):
+            self.assert_refused(dict(entry, path=str(target)), 'expected Gits/')
+        self.assert_refused(dict(entry, authority='no quoted release'), 'quote the owner')
+        self.assert_refused(dict(entry, reflog_only=True), 'non-negative integer')
+        alias = self.repo.with_name('alias')
+        alias.symlink_to(self.repo)
+        self.assert_refused(dict(entry, path=str(alias)), 'symlink')
+
+    def test_clone_git_directory(self):
+        entry = self.released_clone()
+        gitdir = self.repo / '.git'
+        actual = self.base / 'metadata'
+        gitdir.rename(actual)
+        gitdir.symlink_to(actual)
+        self.assert_refused(entry, '.git must be a directory')
+        gitdir.unlink()
+        gitdir.write_text(f'gitdir: {actual}\n')
+        self.assert_refused(entry, '.git must be a directory')
+
+    def test_clone_peer(self):
+        entry = self.released_clone()
+        self.repo_git('-C', str(self.peer), 'remote', 'set-url', 'origin', 'https://github.com/Fixture/other.git')
+        self.assert_refused(entry, 'different origin')
+
+    def test_clone_peer_missing(self):
+        entry = self.released_clone()
+        self.peer.rename(self.base / 'other')
+        self.assert_refused(entry, 'path does not exist')
+        self.peer.symlink_to(self.repo)
+        self.assert_refused(entry, 'symlink')
+
+    def test_clone_alternates(self):
+        entry = self.released_clone()
+        (self.repo / '.git/objects/info/alternates').write_text('')
+        self.assert_refused(entry, 'shared object store')
+
+    def test_clone_hook_link_report(self):
+        entry = self.released_clone()
+        hook = self.repo / '.git/hooks/pre-commit'
+        hook.parent.mkdir(exist_ok=True)
+        target = '../missing-hook'
+        hook.symlink_to(target)
+        result = self.assert_refused(entry, 'link in Git metadata (.git/hooks/pre-commit)')
+        self.assertIn(target, result.stdout)
+        self.assertIn(target, self.receipts()[-1]['why'])
+        self.assertTrue(hook.is_symlink())
+
+    def test_clone_metadata_link(self):
+        entry = self.released_clone()
+        (self.repo / '.git/objects/info/link').symlink_to(self.tracked)
+        self.assert_refused(entry, 'link in Git metadata (.git/objects/info/link)')
+
+    def test_clone_metadata_names(self):
+        entry = self.released_clone()
+        for name in ('clip.wav', 'session.txt'):
+            path = self.repo / '.git/objects/info' / name
+            path.write_text('fixture')
+            self.assert_refused(entry, f'(.git/objects/info/{name})')
+            path.unlink()
+
+    def test_clone_peer_identity(self):
+        entry = self.released_clone()
+        # Simulate two filesystem spellings resolving to the same real directory.
+        with mock.patch.object(self.module, 'clone_peer', return_value=self.repo, create=True):
+            self.assert_refused(entry, 'expected a separate main checkout')
+
+    def test_clone_peer_root(self):
+        entry = self.released_clone()
+        real = self.module.retirement_git
+
+        def different_root(repo, *args, **kwargs):
+            if repo == self.peer and args == ('rev-parse', '--show-toplevel'):
+                return os.fsencode(self.peer.parent) + b'\n'
+            return real(repo, *args, **kwargs)
+
+        with mock.patch.object(self.module, 'retirement_git', different_root):
+            self.assert_refused(entry, 'expected a main checkout at the sibling path')
+
+    def test_clone_core_worktree(self):
+        entry = self.released_clone()
+        self.repo_git('config', 'core.worktree', str(self.repo))
+        self.assert_refused(entry, 'unsafe Git config')
+
+    def test_clone_origin_config(self):
+        entry = self.released_clone()
+        self.repo_git('config', '--add', 'remote.origin.url', self.origin)
+        self.assert_refused(entry, 'expected one origin URL')
+        self.repo_git('config', '--unset-all', 'remote.origin.url')
+        self.assert_refused(entry, 'expected one origin URL')
+        self.repo_git('config', 'remote.origin.url', str(self.remote))
+        self.assert_refused(entry, 'invalid raw GitHub remote')
+
+    def test_clone_inside_checkout(self):
+        entry = self.released_clone()
+        self.repo_git('init', '-b', 'main', str(self.repo.parent))
+        self.assert_refused(entry, 'clone parent is inside')
+
+    def test_clone_gitlink(self):
+        entry = self.released_clone()
+        self.repo_git('update-index', '--add', '--cacheinfo', f'160000,{self.tip},module')
+        self.repo_git('commit', '-m', 'gitlink')
+        self.assert_refused(entry, 'submodule path (module)')
+
+    def test_clone_borrower(self):
+        entry = self.released_clone()
+        borrower = self.home / 'Gits/another'
+        self.repo_git('clone', '--shared', '.', str(borrower))
+        self.assert_refused(entry, 'borrows')
+        alternate = borrower / '.git/objects/info/alternates'
+        alternate.write_text(os.path.relpath(self.repo / '.git/objects', alternate.parent.parent) + '\n')
+        self.assert_refused(entry, 'borrows')
+
+    def test_clone_worktree(self):
+        entry = self.released_clone()
+        self.repo_git('worktree', 'add', '--detach', str(self.base / 'linked'))
+        self.assert_refused(entry, 'linked worktree')
+
+    def test_clone_borrower_during_final_lookup(self):
+        entry = self.released_clone()
+        real = self.module.origin_refs
+        events = []
+
+        def lookup(slug):
+            refs = real(slug)
+            events.append('lookup')
+            if len(events) == 2:  # apply's repeat check and final proof
+                self.put_tree(self.peer, {'.git/objects/info/alternates': str(self.repo / '.git/objects')})
+            return refs
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'origin_refs', lookup)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('borrows this clone', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_busy_after_borrower_walk(self):
+        entry = self.released_clone()
+        real = self.module.check_clone_borrowers
+        lookup = self.module.origin_refs
+        seen = []
+
+        def record(slug):
+            seen.append(slug)
+            return lookup(slug)
+
+        def walk(bound, home):
+            real(bound, home)
+            if len(seen) == 2:
+                self.stub('lsof', 'echo busy; exit 0')
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'origin_refs', record),
+                                                   mock.patch.object(self.module, 'check_clone_borrowers', walk)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('busy: a process', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_parent_changed_during_last_open_check(self):
+        entry = self.released_clone()
+
+        def replace_parent():
+            old = self.repo.parent.rename(self.home / 'old-parent')
+            self.repo.parent.mkdir()
+            (old / self.repo.name).rename(self.repo)
+
+        result = self.apply_with([entry], patches=[self.unused_hook(3, replace_parent)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('parent changed', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_walk_scope(self):
+        entry = self.released_clone()
+        for path in ('node_modules/pkg', '.build-cache', '.git/logs'):
+            self.put_tree(self.peer / path, {'objects/info/alternates': str(self.repo / '.git/objects')})
+        with mock.patch.object(self.module, 'check_clone_borrowers', create=True,
+                               wraps=getattr(self.module, 'check_clone_borrowers', None)) as walk:
+            result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(walk.call_count, 2)
+
+    def test_clone_walk_errors(self):
+        entry = self.released_clone()
+        scan = os.scandir
+        problem = FileNotFoundError(2, 'gone')
+
+        def changed(path):
+            if not isinstance(path, int) and Path(path) == self.peer:
+                raise problem
+            return scan(path)
+
+        with mock.patch.object(self.module.os, 'scandir', changed):
+            result = self.run_tool([entry])
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            problem = PermissionError(13, 'fixture read failure')
+            self.assert_refused(entry, 'fixture read failure')
+
+    def test_clone_quoted_alternate(self):
+        entry = self.released_clone()
+        self.put_tree(self.peer / '.git/modules/nested', {'objects/info/alternates': '"unresolved"'})
+        self.assert_refused(entry, 'cannot verify quoted alternate')
+
+    def test_clone_operation(self):
+        entry = self.released_clone()
+        (self.repo / '.git/MERGE_HEAD').write_text(self.tip + '\n')
+        self.assert_refused(entry, 'unproven .git/MERGE_HEAD')
+
+    def test_clone_branch(self):
+        entry = self.released_clone()
+        self.repo_git('checkout', '-b', 'topic')
+        self.new_tip()
+        self.repo_git('checkout', 'main')
+        self.assert_refused(dict(entry, reflog_only=1), 'refs/heads/topic is not proven')
+
+    def test_clone_detached_and_tag(self):
+        entry = self.released_clone()
+        self.repo_git('checkout', '--detach')
+        self.new_tip()
+        self.assert_refused(dict(entry, reflog_only=1), 'HEAD is not proven')
+        self.repo_git('tag', '-a', 'only-here', '-m', 'local')
+        self.repo_git('checkout', 'main')
+        self.assert_refused(dict(entry, reflog_only=1), 'refs/tags/only-here is not proven')
+
+    def test_clone_stash(self):
+        entry = self.released_clone()
+        self.tracked.write_text('older')
+        self.repo_git('stash', 'push')
+        self.assert_refused(entry, 'refs/stash is not proven')
+        self.tracked.write_text('newer')
+        self.repo_git('stash', 'push')
+        self.repo_git('push', str(self.remote), 'refs/stash:refs/heads/saved')
+        self.assert_refused(dict(entry, reflog_only=2), 'stash@{1} is not proven')
+
+    def test_clone_reflog(self):
+        entry = self.released_clone()
+        self.new_tip()
+        self.repo_git('commit', '--allow-empty', '-m', 'third')
+        self.repo_git('reset', '--hard', self.tip)
+        self.assert_refused(entry, '2 reflog-only commits')
+        self.assert_refused(dict(entry, reflog_only=1), 'expected reflog_only=2')
+        result = self.run_tool([dict(entry, reflog_only=2)])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('2 reflog-only commits', result.stdout)
+        self.repo_git('reflog', 'expire', '--expire=all', '--all')
+        self.assert_refused(dict(entry, reflog_only=2), 'outside the reflogs')
+
+    def test_clone_origin_diagnostics(self):
+        self.released_clone()
+        detail = 'https://user:fixture-value@example.invalid'
+        for code, error, expected in [(4, 'login required', 'Sign in to gh'),
+                                      (1, 'HTTP 401', 'Sign in to gh'),
+                                      (1, 'connection failed', 'No answer from GitHub')]:
+            with self.subTest(error=error), mock.patch.dict(os.environ, self.child_env(), clear=True):
+                self.stub('gh', f'echo "{error} {detail}" >&2; exit {code}')
+                with self.assertRaises(self.module.Refused) as caught:
+                    self.module.origin_refs('Fixture/sample')
+                self.assertIn(expected, str(caught.exception))
+                self.assertNotIn('fixture-value', str(caught.exception))
+                if code == 1 and error == 'connection failed':
+                    self.assertNotIn('Sign in', str(caught.exception))
+
+    def test_clone_origin_listing_reasons(self):
+        def page(slug='Fixture/sample', count=0):
+            nodes = [dict(name='main', target=dict(oid=COMMIT))] if count else []
+            info = dict(hasNextPage=count > 1, endCursor='next')
+            refs = dict(nodes=nodes, totalCount=count, pageInfo=info)
+            return json.dumps(dict(data=dict(repository=dict(nameWithOwner=slug, refs=refs))))
+
+        for answers, reason in [([page('Fixture/moved')], 'Fixture/sample was renamed to Fixture/moved'),
+                                ([''], 'No answer from GitHub'),
+                                ([page(), page(count=1)], 'no branches'),
+                                ([page(count=2), page(count=3).replace('main', 'topic')], 'changed while reading'),
+                                ([page(count=2), page(count=2)], 'changed while reading'),
+                                ([page('https://user:fixture-value@example.invalid')], 'unreadable')]:
+            with self.subTest(reason=reason), mock.patch.object(self.module, 'gh', side_effect=answers):
+                with self.assertRaises(self.module.Refused) as caught:
+                    self.module.origin_refs('Fixture/sample')
+                self.assertIn(reason, str(caught.exception))
+                self.assertNotIn('fixture-value', str(caught.exception))
+                self.assertNotIn('Sign in', str(caught.exception))
+
+    def test_clone_offline(self):
+        entry = self.released_clone()
+        self.remote.rename(self.base / 'offline')
+        self.assert_refused(entry, 'No answer from GitHub')
+
+    def test_clone_unknown_answer(self):
+        entry = self.released_clone()
+        node = dict(name='main', target=dict(oid=self.tip))
+        page = dict(nodes=[node], totalCount=1, pageInfo=dict(hasNextPage=False, endCursor='end'))
+        for bad in (dict(page, totalCount=2), dict(page, nodes=[dict(name='no target')]),
+                    dict(page, pageInfo=dict(hasNextPage=True, endCursor=None)),
+                    dict(page, nodes=[node, node], totalCount=2)):
+            answer = dict(data=dict(repository=dict(nameWithOwner='Fixture/sample', refs=bad)))
+            with mock.patch.object(self.module, 'gh', return_value=json.dumps(answer)):
+                self.assert_refused(entry, 'origin branch or tag list')
+        self.stub('gh', 'echo unreadable')
+        self.assert_refused(entry, 'unreadable')
+
+    def test_clone_origin_pages(self):
+        entry = self.released_clone()
+        self.repo_git('tag', 'a')
+        self.new_tip()
+        self.repo_git('tag', '-a', 'z', '-m', 'last page')
+        self.repo_git('push', str(self.remote), '--tags')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/tags/z')
+        self.assert_refused(entry, 'not proven on origin')
+
+    def test_clone_remote_change(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'node_modules/pkg/index.js': 'export {}'})
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/heads/main')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('no branches', result.stderr)
+        self.assertEqual(self.repo_git('rev-parse', 'origin/main').strip().decode(), self.tip)
+
+    def saved_clone(self):
+        entry = self.released_clone()
+        # Real temporary roots must refuse. Give just the fixture copies a durable parent.
+        local = SCRIPT.parents[1] / 'docs.local'
+        local.mkdir(exist_ok=True)
+        copies = tempfile.TemporaryDirectory(prefix='clone-copies-', dir=local)
+        self.addCleanup(copies.cleanup)
+        self.saved = Path(copies.name).resolve()
+        return dict(entry, saved_to=str(self.saved))
+
+    def test_clone_saved_removal(self):
+        entry = self.saved_clone()
+        files = {'file': 'edited', 'logs/build.log': 'ok', 'shots/result.png': b'\x89PNG\0\xff'}
+        self.put_tree(self.repo, files)
+        self.put_tree(self.saved, files)
+        self.put_tree(self.repo, {'node_modules/pkg/package.json': '{}', 'node_modules/pkg/index.js': 'export {}'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+        for row in self.receipts():
+            self.assertEqual(row['saved_to'], str(self.saved))
+            self.assertEqual(row['saved_files'], sorted(files))
+        self.assertEqual((self.saved / 'file').read_text(), 'edited')
+        self.assertEqual((self.saved / 'shots/result.png').read_bytes(), files['shots/result.png'])
+
+    def test_clone_saved_missing(self):
+        entry = self.saved_clone()
+        self.put_tree(self.repo, {'logs/a.log': 'a', 'logs/b.log': 'b'})
+        self.put_tree(self.saved, {'logs/a.log': 'a', 'b.log': 'b'})
+        self.assert_refused(entry, 'logs/b.log')
+        self.assertFalse((self.saved / 'logs/b.log').exists())
+
+    def test_clone_saved_differs(self):
+        entry = self.saved_clone()
+        self.tracked.write_text('edit')
+        self.put_tree(self.saved, {'file': 'edIt'})
+        self.assert_refused(entry, 'saved copy differs (file)')
+
+    def test_clone_saved_preview_drift(self):
+        entry = self.saved_clone()
+        self.put_tree(self.repo, {'run.log': 'old'})
+        self.put_tree(self.saved, {'run.log': 'old'})
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        (self.saved / 'run.log').write_text('new')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('run.log', result.stderr)
+        self.assertEqual((self.repo / 'run.log').read_text(), 'old')
+
+    def test_clone_saved_final_check(self):
+        entry = self.saved_clone()
+        self.tracked.write_text('edit')
+        self.put_tree(self.saved, {'file': 'edit'})
+        result = self.apply_with([entry], patches=[self.unused_hook(3, lambda: (self.saved / 'file').unlink())])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('(file)', result.stderr)
+        self.assertEqual(self.tracked.read_text(), 'edit')
+
+    def test_clone_saved_late_change(self):
+        entry = self.saved_clone()
+        self.put_tree(self.repo, {'run.log': 'old'})
+        self.put_tree(self.saved, {'run.log': 'old'})
+        real = self.module.entry_keys
+        walks = 0
+
+        def walk(bound):
+            nonlocal walks
+            keys = real(bound)
+            if self.receipts()[-1]['verdict'] == 'STARTED':
+                walks += 1
+                if walks == 3:
+                    (self.saved / 'run.log').unlink()
+            return keys
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'entry_keys', walk)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('saved copy changed during verification (run.log)', result.stderr)
+        self.assertEqual((self.repo / 'run.log').read_text(), 'old')
+
+    def test_clone_saved_location(self):
+        entry = self.saved_clone()
+        sibling = self.repo.parent / 'other'
+        self.repo_git('init', '--template=', str(sibling))
+        temporary = self.base / 'copies'
+        temporary.mkdir()
+        regular = self.saved / 'ordinary'
+        regular.write_text('file')
+        for path, reason in (('relative', 'absolute'), (None, 'absolute'), (self.repo, 'clone worktrees folder'),
+                             (sibling, 'clone worktrees folder'), (temporary, 'temporary'), (regular, 'directory')):
+            with self.subTest(path=path):
+                self.assert_refused(dict(entry, saved_to=str(path) if path else None), reason)
+
+    def test_clone_saved_manifest(self):
+        entry = self.saved_clone()
+        target = self.build_output()
+        saved = target / 'copies'
+        saved.mkdir()
+        result = self.run_tool([dict(entry, saved_to=str(saved)), self.entry(target)])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('saved_to', result.stdout)
+        # Even a refused row omitted from the conflict pass still names a target.
+        other = dict(self.entry(self.saved, 'build-output'), unknown=True)
+        result = self.run_tool([entry, other])
+        self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
+        self.assertIn('saved_to overlaps a manifest target', result.stdout)
+
+    def test_clone_saved_links(self):
+        entry = self.saved_clone()
+        self.put_tree(self.repo, {'logs/run.log': 'a'})
+        real = self.saved / 'real'
+        self.put_tree(real, {'logs/run.log': 'a'})
+        alias = self.saved / 'alias'
+        alias.symlink_to(real)
+        self.assert_refused(dict(entry, saved_to=str(alias)), 'symlink')
+        (self.saved / 'logs').symlink_to(real / 'logs')
+        self.assert_refused(entry, 'logs/run.log')
+        (self.saved / 'logs').unlink()
+        (self.saved / 'logs').mkdir()
+        copy = self.saved / 'logs/run.log'
+        copy.symlink_to(real / 'logs/run.log')
+        self.assert_refused(entry, 'logs/run.log')
+        copy.unlink()
+        os.link(self.repo / 'logs/run.log', copy)
+        self.assert_refused(entry, 'logs/run.log')
+
+    def test_clone_saved_source_types(self):
+        entry = self.saved_clone()
+        self.put_tree(self.saved, {'link': 'first\n'})
+        link = self.repo / 'link'
+        link.symlink_to('file')
+        self.assert_refused(entry, 'expected a regular loose file (link)')
+        link.unlink()
+        os.mkfifo(link)
+        self.assert_refused(entry, 'special file: link')
+
+    def test_clone_saved_deny(self):
+        entry = self.saved_clone()
+        for rel, data in [('private.key', 'test'), ('run.log', '-----BEGIN ' + 'PRIVATE KEY-----'),
+                          ('notes/work', 'ignored'), ('video.mov', 'movie')]:
+            with self.subTest(rel):
+                self.put_tree(self.repo, {rel: data})
+                self.put_tree(self.saved, {rel: data})
+                why = {'notes/work': 'notes', 'video.mov': 'media bytes absent from HEAD (video.mov)'}
+                self.assert_refused(entry, why.get(rel, rel))
+                (self.repo / rel).unlink()
+                if rel == 'notes/work':
+                    (self.repo / 'notes').rmdir()  # The empty ignored folder would refuse the next case.
+
+    def test_clone_saved_git_state(self):
+        entry = self.saved_clone()
+        self.put_tree(self.saved, {'file': 'edit'})
+        self.tracked.unlink()
+        self.assert_refused(entry, '(file)')
+        self.tracked.write_text('edit')
+        self.repo_git('add', 'file')
+        self.assert_refused(entry, 'staged changes')
+        self.repo_git('stash', 'push')
+        self.repo_git('push', str(self.remote), 'refs/stash:refs/heads/saved')
+        self.assert_refused(entry, 'stash')
+        for marker in ('MERGE_HEAD', 'rebase-merge'):
+            (self.repo / '.git' / marker).mkdir()
+            self.assert_refused(entry, marker)
+            (self.repo / '.git' / marker).rmdir()
+
+    def test_clone_saved_mode(self):
+        entry = self.saved_clone()
+        self.put_tree(self.saved, {'file': 'first\n'})
+        self.tracked.chmod(0o755)
+        self.assert_refused(entry, 'changed tracked file (file)')
+
+    def test_clone_saved_unignored_package(self):
+        entry = self.saved_clone()
+        rel = 'node_modules/pkg/basic-credentials.d.mts'
+        files = {'.gitignore': '', 'node_modules/pkg/package.json': '{}', rel: 'export {}'}
+        self.put_tree(self.repo, files)
+        self.put_tree(self.saved, files)
+        self.assert_refused(entry, rel)
+
+    def test_clone_saved_replaced(self):
+        entry = self.saved_clone()
+        self.put_tree(self.repo, {'run.log': 'old'})
+        self.put_tree(self.saved, {'run.log': 'old', 'replacement': 'old'})
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout)
+        (self.saved / 'replacement').replace(self.saved / 'run.log')
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('changed since preview', result.stderr)
+        self.assertEqual((self.repo / 'run.log').read_text(), 'old')
+
+    def test_clone_changes(self):
+        entry = self.released_clone()
+        self.tracked.write_text('edit')
+        self.assert_refused(entry, 'untracked or changed file (file)')
+        self.repo_git('add', 'file')
+        self.assert_refused(entry, 'staged changes')
+        self.repo_git('restore', '--staged', 'file')
+        self.repo_git('update-index', '--assume-unchanged', 'file')
+        self.assert_refused(entry, 'hidden, unmerged or submodule path (file)')
+
+    def test_clone_untracked(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'new.txt': 'work'})
+        self.assert_refused(entry, 'untracked or changed file (new.txt)')
+
+    def test_clone_file_mode(self):
+        entry = self.released_clone()
+        self.repo_git('config', 'core.filemode', 'false')
+        self.tracked.chmod(0o755)
+        self.assert_refused(entry, 'changed tracked file (file)')
+
+    def test_clone_ignored(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'notes/only-copy': 'work'})
+        self.assert_refused(entry, 'unknown ignored path (notes)')
+
+    def test_clone_package_declaration(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'node_modules/pkg/package.json': '{}',
+                                  'node_modules/pkg/basic-credentials.d.mts': 'export type Basic = string'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+
+    def test_clone_package_key(self):
+        entry = self.released_clone()
+        rel = 'node_modules/pkg/basic-credentials.d.mts'
+        self.put_tree(self.repo, {'node_modules/pkg/package.json': '{}', rel: '-----BEGIN ' + 'PRIVATE KEY-----'})
+        self.assert_refused(entry, f'PEM private key ({rel})')
+        (self.repo / rel).unlink()
+        self.put_tree(self.repo, {'node_modules/pkg/signing.key': 'fixture'})
+        self.assert_refused(entry, '(node_modules/pkg/signing.key)')
+
+    def test_clone_package_scope(self):
+        entry = self.released_clone()
+        for rel in ('node_modules/pkg/basic-credentials.d.mts', 'dist/pkg/basic-credentials.d.mts',
+                    'dist/node_modules/pkg/basic-credentials.d.mts'):
+            with self.subTest(rel):
+                self.put_tree(self.repo, {rel: 'export {}'})
+                if rel.startswith('dist/'):
+                    self.put_tree(self.repo, {str(Path(rel).with_name('package.json')): '{}'})
+                self.assert_refused(entry, rel)
+                (self.repo / rel).unlink()
+
+    def test_clone_package_without_install_manifest(self):
+        entry = self.released_clone(manifest=False)
+        self.put_tree(self.repo, {'node_modules/pkg/package.json': '{}',
+                                  'node_modules/pkg/basic-credentials.d.mts': 'export {}'})
+        self.assert_refused(entry, 'nothing beside this node_modules')
+
+    def published_release(self):
+        release = self.base / 'fixture-release'
+        release.mkdir()
+        shutil.copyfile(SCRIPT, release / 'guarded-remove')
+        for relative in self.release_inputs():
+            if relative.name != 'published-package-files.txt':
+                (release / relative).parent.mkdir(exist_ok=True)
+                shutil.copyfile(SCRIPT.parent / relative, release / relative)
+        self.example = b'-----BEGIN ' + b'PRIVATE KEY-----\n' + b'x' * self.module.SCAN_CHUNK
+        self.published = 'chunks/token.js'
+        rows = ['# chunks 1.2.3', f'{hashlib.sha256(self.example).hexdigest()}  {self.published}',
+                f'{hashlib.sha256(self.example + b".").hexdigest()}  chunks/plain.js']
+        # Also valid under the old eight-row parser, to isolate what starts a scan.
+        for i in range(6):
+            rows.append(f'{hashlib.sha256(bytes([i])).hexdigest()}  chunks/file{i}.js')
+        self.list_file = release / 'lib/published-package-files.txt'
+        self.list_file.write_text('\n'.join(rows) + '\n')
+        self.module = load_module(release / 'guarded-remove')
+        self.module.process_executables = lambda: self.processes
+
+    def published_install(self):
+        self.published_release()
+        modules = self.js_checkout('published')
+        self.put_tree(modules, {'chunks/package.json': '{}', self.published: self.example})
+        entry = self.entry(modules)
+        self.eligible(entry)
+        return entry, modules
+
+    def test_clone_published_build(self):
+        entry, modules = self.published_install()
+        out = {}
+        with self.module.check_path(modules, self.home) as bound:
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output', name_out=out)
+        path = modules / self.published
+        proof = self.module.unlink_key(path.stat()), hashlib.sha512(self.example).hexdigest()
+        self.assertIn(self.published, out['proofs'])
+        self.assertEqual(out['proofs'][self.published], proof)
+        self.assertTrue(out['digest'])
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(modules.exists())
+
+    def test_clone_published_nested(self):
+        self.published_release()
+        entry = self.released_clone()
+        root = self.repo / 'node_modules/.bun/chunks@1.2.3/node_modules'
+        self.put_tree(root, {'chunks/package.json': '{}', self.published: self.example})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+
+    def test_clone_published_changed(self):
+        entry, modules = self.published_install()
+        (modules / self.published).write_bytes(self.example[:-1] + b'y')
+        self.assert_refused(entry, 'PEM private key')
+
+    def test_clone_published_plain_build(self):
+        self.published_release()
+        modules = self.js_checkout('plain')
+        self.put_tree(modules, {'chunks/package.json': '{}', 'chunks/plain.js': self.example + b'!',
+                                'lib/published-package-files.txt': 'not the release list'})
+        result = self.eligible(self.entry(modules))
+        preview = self.home / f'.golems/guarded-remove/previews/{self.preview_id(result)}.json'
+        self.assertIsNone(json.loads(preview.read_text())['entries'][0]['proof_sha256'])
+        # A name that does require a scan still needs no exception when the bytes are clean.
+        (modules / self.published).write_text('export {}')
+        with self.module.check_path(modules, self.home) as bound, mock.patch.object(
+                self.module, 'published_files', create=True) as lookup:
+            self.module.inspect_tree(bound, self.home, None, name_rules='build-output')
+            lookup.assert_not_called()
+
+    def test_clone_published_plain_clone(self):
+        self.published_release()
+        entry = self.released_clone()
+        self.put_tree(self.repo / 'node_modules', {'chunks/package.json': '{}', 'chunks/plain.js': self.example + b'!'})
+        self.eligible(entry)
+
+    def test_clone_published_path(self):
+        entry, modules = self.published_install()
+        self.put_tree(modules, {'other/package.json': '{}', 'other/chunks/token.js': self.example})
+        self.assert_refused(entry, 'PEM private key (other/chunks/token.js)')
+        (modules / 'other/chunks/token.js').unlink()
+        os.link(modules / self.published, modules / 'chunks/token2.js')
+        self.assert_refused(entry, 'PEM private key (chunks/token2.js)')
+
+    def test_clone_published_outside(self):
+        self.published_install()
+        target = self.js_checkout('other', name='.next')
+        self.put_tree(target, {self.published: self.example})
+        self.assert_refused(self.entry(target), 'PEM private key')
+        dist = self.build_output('unproven/dist')
+        self.put_tree(dist / 'node_modules', {'chunks/package.json': '{}', self.published: self.example})
+        self.assert_refused(self.entry(dist), 'PEM private key')
+
+    def test_clone_published_cache(self):
+        self.published_install()
+        cache = self.home / '.bun/install/cache'
+        self.put_tree(cache / 'node_modules', {'chunks/package.json': '{}', self.published: self.example})
+        self.assert_refused(self.entry(cache, 'cache'), 'PEM private key')
+
+    def test_clone_published_unproven(self):
+        self.published_release()
+        entry = self.released_clone(manifest=False)
+        self.put_tree(self.repo / 'node_modules', {'chunks/package.json': '{}', self.published: self.example})
+        self.assert_refused(entry, 'nothing beside this node_modules')
+
+    def test_clone_published_drift(self):
+        entry, modules = self.published_install()
+        path = modules / self.published
+        check = self.module.cleared_credential
+
+        def change(data, pos):
+            hit = check(data, pos)
+            if hit:
+                path.chmod(0o600 if path.stat().st_mode & 0o044 else 0o644)
+            return hit
+
+        with mock.patch.object(self.module, 'cleared_credential', change):
+            self.assert_refused(entry, 'file changed while it was read')
+
+    def test_clone_published_empty(self):
+        self.published_release()
+        entry = self.entry(self.build_output())
+        self.list_file.write_text('')
+        self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn('empty lib/published-package-files.txt', result.stderr)
+
+    def test_clone_published_sizes(self):
+        self.published_release()
+        rows = self.list_file.read_text().splitlines()
+        entry = self.entry(self.build_output())
+        for count in (1, 2):
+            with self.subTest(count=count):
+                self.list_file.write_text('\n'.join(rows[:count + 1]) + '\n')
+                self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+                self.eligible(entry)
+
+    def test_clone_published_invalid(self):
+        self.published_release()
+        rows = self.list_file.read_text().splitlines()
+        entry = self.entry(self.build_output())
+        for bad in (None, rows[:1], rows + ['bad'], rows + [rows[1]], rows[:-1] + [rows[1]], rows[1:],
+                    rows + [rows[0]], rows + ['# other 1.0.0'],
+                    rows[:-1] + ['bad  chunks/a.js'], rows[:-1] + ['a' * 64 + '  chunks/../a.js']):
+            with self.subTest(last=bad and bad[-1]):
+                if bad is None:
+                    self.list_file.unlink()
+                else:
+                    self.list_file.write_text('\n'.join(bad) + '\n')
+                self.module = load_module(self.list_file.parents[1] / 'guarded-remove')
+                result = self.run_tool([entry])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('published-package-files.txt', result.stderr)
+
+    def test_clone_published_list(self):
+        path = SCRIPT.parent / 'lib/published-package-files.txt'
+        self.assertTrue(path.is_file())
+        rows = path.read_text().splitlines()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0], '# bun-types 1.3.11')
+        self.assertRegex(rows[1], r'^[0-9a-f]{64}  bun-types/docs/runtime/secrets\.mdx$')
+        self.assertIn('lib/published-package-files.txt', self.module.INPUT_FILES)
+        self.assertEqual(self.module.published_files(), {'bun-types/docs/runtime/secrets.mdx': rows[1][:64]})
+
+    def publish_media(self, files):
+        self.put_tree(self.repo, files)
+        self.repo_git('add', '--', *files)
+        self.repo_git('commit', '-m', 'demo')
+        self.repo_git('push', str(self.remote), 'main')
+
+    def test_clone_media_demo(self):
+        entry = self.released_clone()
+        self.publish_media({'demo.wav': b'sound\0'})
+        self.put_tree(self.repo, {'dist/renamed.WAV': b'sound\0'})
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(self.repo.exists())
+
+    def test_clone_media_recording(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'dist/screen.mov': 'new recording'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/screen.mov)')
+
+    def test_clone_media_changed(self):
+        entry = self.released_clone()
+        sound = b'x' * (1 << 20)
+        self.publish_media({'demo.wav': sound + b'a'})
+        self.put_tree(self.repo, {'dist/demo.wav': sound + b'b'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/demo.wav)')
+
+    def test_clone_media_index(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'new.wav': 'only staged'})
+        self.repo_git('add', 'new.wav')
+        self.assert_refused(entry, 'staged changes')
+
+    def test_clone_media_drift(self):
+        entry = self.released_clone()
+        self.put_tree(self.repo, {'dist/demo.wav': self.tracked.read_bytes()})
+        copy = self.repo / 'dist/demo.wav'
+        before, fstat = copy.stat(), os.fstat
+
+        def after_read(fd):
+            info = fstat(fd)
+            if os.path.samestat(info, before) and os.lseek(fd, 0, os.SEEK_CUR) == before.st_size:
+                copy.write_bytes(b'later\n')
+            return fstat(fd)
+
+        with mock.patch.object(os, 'fstat', after_read):
+            self.assert_refused(entry, 'tree changed during removal: dist/demo.wav')
+
+    def test_clone_media_history(self):
+        entry = self.released_clone()
+        self.publish_media({'demo.wav': 'old'})
+        self.publish_media({'demo.wav': 'new'})
+        self.put_tree(self.repo, {'dist/demo.wav': 'old'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/demo.wav)')
+
+    def test_clone_media_pointer(self):
+        entry = self.released_clone()
+        data = b'real sound'
+        pointer = f'version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(data).hexdigest()}\nsize 10\n'
+        self.publish_media({'demo.wav': pointer})
+        self.put_tree(self.repo, {'dist/demo.wav': data})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/demo.wav)')
+
+    def test_clone_media_links(self):
+        entry = self.released_clone()
+        (self.repo / 'link').symlink_to('file')
+        self.repo_git('add', 'link')
+        self.repo_git('commit', '-m', 'link')
+        self.repo_git('push', str(self.remote), 'main')
+        self.put_tree(self.repo, {'dist/copy.wav': 'file'})
+        self.assert_refused(entry, 'media bytes absent from HEAD (dist/copy.wav)')
+        (self.repo / 'dist/copy.wav').unlink()
+        (self.repo / 'dist/copy.wav').symlink_to('../file')
+        self.assert_refused(entry, 'recording, archive, certificate or session file (dist/copy.wav)')
+
+    def test_clone_media_protected(self):
+        entry = self.released_clone()
+        self.publish_media({'demo.wav': 'demo'})
+        self.eligible(entry)
+        for name in ('copy.zip', 'copy.crt', 'session.wav'):
+            with self.subTest(name):
+                self.publish_media({name: 'demo'})
+                self.assert_refused(entry, f'({name})')
+                self.repo_git('rm', name)
+                self.repo_git('commit', '-m', 'remove fixture')
+
+    def test_clone_manifest(self):
+        entry = self.released_clone(manifest=False)
+        self.put_tree(self.repo, {'node_modules/pkg/index.js': 'work'})
+        self.assert_refused(entry, 'nothing beside this node_modules')
+
+    def test_clone_deny(self):
+        entry = self.released_clone()
+        for rel in ('dist/run.key', 'dist/state.db', 'dist/clip.wav', 'dist/pack.tar.gz',
+                    'dist/sessions/log.jsonl', 'dist/saved.zip', 'dist/weights.onnx', 'dist/copy.bak'):
+            with self.subTest(rel):
+                self.put_tree(self.repo, {rel: 'fixture'})
+                self.assert_refused(entry, f'({rel})')
+                (self.repo / rel).unlink()
+
+    def test_clone_in_use(self):
+        entry = self.released_clone()
+        self.processes.append((7, str(self.tracked)))
+        self.assert_refused(entry, 'process 7 runs')
+        self.processes.pop()
+        self.stub('lsof', 'echo busy; exit 0')
+        self.assert_refused(entry, 'busy: a process')
+
+    def test_clone_final_remote(self):
+        entry = self.released_clone()
+
+        def withdraw():
+            self.repo_git('-C', str(self.remote), 'update-ref', '-d', 'refs/heads/main')
+
+        result = self.apply_with([entry], patches=[self.unused_hook(2, withdraw)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('no branches', result.stderr)
+        self.assertTrue(self.tracked.exists())
+
+    def test_clone_changed_during_proof(self):
+        entry = self.released_clone()
+        result = self.apply_with([entry], patches=[self.unused_hook(2, lambda: self.tracked.write_text('later'))])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('changed during verification', result.stderr)
+        self.assertEqual(self.tracked.read_text(), 'later')
+
+    def test_clone_partial_stop(self):
+        entry = self.released_clone()
+        original = self.module.os.unlink
+        removed = []
+
+        def interrupt(name, **kwargs):
+            if 'dir_fd' in kwargs:
+                if removed:
+                    raise OSError('fixture interruption')
+                removed.append(name)
+            return original(name, **kwargs)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module.os, 'unlink', interrupt)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('fixture interruption', result.stderr)
+        self.assertEqual(len(removed), 1)
+        self.assertFalse((self.repo / '.git' / removed[0]).exists())
+        self.assertEqual(list(self.repo.parent.iterdir()), [self.repo])
+        self.assertEqual(self.tracked.read_text(), 'first\n')
+        row = self.receipts()[-1]
+        self.assertEqual(row['verdict'], 'FAILED')
+        self.assertEqual(self.receipts()[-2]['verdict'], 'STARTED')
+        self.assertNotIn('unfinished removal', self.run_tool([entry]).stdout)
+        for message in (row['why'], result.stderr):
+            self.assertIn(f'removal stopped in place at {self.repo}', message)
+            self.assertIn('remaining files stay there', message)
+
+    def test_clone_origin_race(self):
+        entry = self.released_clone()
+        real = self.module.gh
+
+        def changed(args):
+            answer = real(args)
+            self.tracked.write_text('edit during lookup')
+            return answer
+
+        with mock.patch.object(self.module, 'gh', changed):
+            self.assert_refused(entry, 'clone changed during the origin check')
+        self.assertEqual(self.tracked.read_text(), 'edit during lookup')
+
+    def test_clone_final_identity(self):
+        entry = self.released_clone()
+        real = self.module.remove_entry
+
+        def changed(*args, **kwargs):
+            # Still eligible by itself. Only the preview digest distinguishes this tree.
+            self.put_tree(self.repo, {'dist/later': 'new'})
+            return real(*args, **kwargs)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(self.module, 'remove_entry', changed)])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('clone changed since preview', result.stderr)
+        self.assertEqual((self.repo / 'dist/later').read_text(), 'new')
 
     def retired(self, *, stash=False, edits=False):
         self.driver_marker = self.base / 'driver-called'
@@ -3669,6 +5870,83 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assert_refused(entry, 'release-asset-copy: release must contain only')
 
     # ------------------------------------------------------------ happy paths
+    def test_folder_start_synced_before_unlink_and_retry_checks_remaining_files(self):
+        folder = self.build_output()
+        entry = self.entry(folder)
+        synced = []
+        sync, unlink = os.fsync, os.unlink
+
+        def record(fd):
+            sync(fd)
+            if os.path.samestat(os.fstat(fd), self.receipts_path().stat()):
+                synced.append(self.receipts()[-1])
+
+        def stop(name, **kwargs):
+            unlink(name, **kwargs)
+            if name == 'pkg.js':
+                raise SystemExit(99)
+
+        result = self.apply_with([entry], patches=[mock.patch.object(os, 'fsync', record),
+                                                   mock.patch.object(os, 'unlink', stop)])
+        self.assertEqual(result.returncode, 99)
+        self.assertFalse((folder / 'pkg.js').exists())
+        self.assertEqual([r['verdict'] for r in synced], ['STARTED'])
+        start = synced[0]
+        self.assertEqual(start['root'], [folder.stat().st_dev, folder.stat().st_ino])
+        self.assertIn('root_birth_ns', start)
+        (folder / 'db.sqlite').touch()
+        blocked = self.assert_refused(entry, 'database')
+        self.assertIn(f"unfinished removal from preview {start['preview']}", blocked.stdout)
+        (folder / 'db.sqlite').unlink()
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+        self.assertEqual(self.receipts()[-1]['retry_of'], start['preview'])
+        self.assertFalse(folder.exists())
+
+    def test_cache_partial_retry_survives_failed_check_and_rejects_stale_start(self):
+        folder = self.home / '.cache/pip'
+        folder.mkdir(parents=True)
+        for name in ('a', 'b'):
+            (folder / name).write_text('fixture')
+        entry = self.entry(folder, 'cache')
+        unlink = os.unlink
+
+        def stop(name, **kwargs):
+            if name == 'b':
+                raise OSError('fixture stop')
+            unlink(name, **kwargs)
+
+        failed = self.apply_with([entry], patches=[mock.patch.object(os, 'unlink', stop)])
+        self.assertIn('fixture stop', failed.stderr)
+        self.assertFalse((folder / 'a').exists())
+        self.assertTrue((folder / 'b').exists())
+        self.assertTrue(self.receipts()[-1].get('during_removal'))
+        prior = self.receipts()[-1]['preview']
+        check = mock.patch.object(self.module, 'remove_bound', side_effect=OSError('fixture check'))
+        failed = self.apply_with([entry], patches=[check])
+        self.assertIn('fixture check', failed.stderr)
+        start, end = self.receipts()[-2:]
+        self.assertFalse(end['during_removal'])
+        self.assertEqual(end['retry_of'], prior)
+        preview = self.run_tool([entry])
+        self.assertIn(f"continues an unfinished removal from preview {start['preview']}", preview.stdout)
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(start, root_birth_ns=-1))
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.returncode, 2, applied.stderr)
+        self.assertTrue((folder / 'b').exists())
+        self.assertNotIn('continues an unfinished removal', self.run_tool([entry]).stdout)
+        with self.receipts_path().open('a+') as log:
+            self.module.Receipts.write(log, dict(start, root=[-1, -1]))
+        self.assertNotIn('continues an unfinished removal', self.run_tool([entry]).stdout)
+
+    def test_folder_start_sync_failure_keeps_contents(self):
+        folder = self.build_output()
+        sync = mock.patch.object(os, 'fsync', side_effect=OSError('fixture sync failure'))
+        result = self.apply_with([self.entry(folder)], patches=[sync])
+        self.assertIn('fixture sync failure', result.stderr)
+        self.assertTrue((folder / 'pkg.js').is_file())
+        self.assertNotIn('unfinished removal', self.run_tool([self.entry(folder)]).stdout)
+
     def test_build_output_preview_then_apply(self):
         target = self.build_output()
         result = self.run_tool([self.entry(target)])
@@ -3680,7 +5958,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertFalse(target.exists())
         self.assertTrue((self.home / 'proj').exists())
         rows = self.receipts()
-        self.assertEqual([r['verdict'] for r in rows], ['ELIGIBLE', 'REMOVED'])
+        self.assertEqual([r['verdict'] for r in rows], ['ELIGIBLE', 'STARTED', 'REMOVED'])
         self.assertEqual(rows[-1]['caller']['t3_thread'], 'thread:fixture')
         self.assertEqual(rows[-1]['authority'], 'test ruling, row 0')
         self.assertGreater(rows[-1]['bytes'], 0)
@@ -5600,6 +7878,30 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertTrue(target.exists())
         self.assertFalse(self.receipts_path().exists())
 
+    def test_receipt_scan_unrelated(self):
+        line = json.dumps(dict(kind='build-output', path='fixture', mode='apply', verdict='REMOVED',
+                               host=socket.gethostname(), preview='a' * 32)).encode() + b'\n'
+        log = self.base / 'log'
+        log.write_bytes(line * 50000)
+        for kind in ('released-clone', 'store-work-copy'):
+            with self.subTest(kind=kind), log.open() as src:
+                with mock.patch.object(json, 'loads', side_effect=AssertionError('parsed an unrelated row')):
+                    self.assertEqual(self.module.Receipts.unfinished_removals(src, {'fixture'}, kind), {})
+
+    def test_receipt_scan_unusual_rows(self):
+        log = self.base / 'log'
+        for kind in ('released-clone', 'store-work-copy'):
+            start = dict(host=socket.gethostname(), mode='apply', kind=kind, path='fixture',
+                         preview='a' * 32, verdict='STARTED')
+            raw = json.dumps(start).replace('-', r'\u002d').encode()
+            damage = [b'\xff', b'[' * 3000, b'null', b'{"kind":', kind.encode() + b'\xff']
+            for line in (raw, json.dumps(start).encode('utf-16-le'), json.dumps(start).encode('utf-32-be')):
+                with self.subTest(kind=kind, line=line[:16]):
+                    log.write_bytes(b'\n'.join([*damage, line]))
+                    with log.open() as src:
+                        self.assertEqual(self.module.Receipts.unfinished_removals(src, {'fixture'}, kind),
+                                         {'fixture': start})
+
     def test_receipt_dir_inside_a_repo_is_refused(self):
         target = self.build_output()
         subprocess.run(['git', 'init', '-q', str(self.home)], check=True, env=self.child_env(stubs=False))
@@ -5939,6 +8241,179 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         preview_id = self.preview_id(self.run_tool([self.entry(target)]))
         record = json.loads((self.home / f'.golems/guarded-remove/previews/{preview_id}.json').read_text())
         self.assertEqual(record['script_sha256'], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+
+    def script_pair(self):
+        current = self.base / 'current'
+        first, second = self.base / 'one', self.base / 'two'
+        for release, tail in ((first, b''), (second, b'\n# second release\n')):
+            release.mkdir()
+            (release / 'guarded-remove').write_bytes(SCRIPT.read_bytes() + tail)
+            for relative in self.release_inputs():
+                (release / relative).parent.mkdir(exist_ok=True)
+                shutil.copyfile(SCRIPT.parent / relative, release / relative)
+            (release / 'lib/trim-build-output-names.txt').write_text('dist\n')
+            (release / 'lib/kept-models.txt').write_text(f'fixture/{release.name}\n')
+        current.symlink_to(first)
+
+        def switch():
+            current.unlink()
+            current.symlink_to(second)
+
+        return current / 'guarded-remove', switch
+
+    def release_inputs(self):
+        return [path.relative_to(SCRIPT.parent) for path in (SCRIPT.parent / 'lib').glob('*.txt')] + [
+            Path('drive/raw-metadata.mjs'), Path('drive/verify-ledger.mjs'), Path('drive/lint-name.mjs'),
+            Path('stalker/stalker-drive-archive.mjs')]
+
+    def test_changed_remover_inputs_need_a_new_preview(self):
+        script, _ = self.script_pair()
+        for index, relative in enumerate(self.release_inputs()):
+            with self.subTest(relative=relative):
+                target = self.build_output(f'proj{index}/dist')
+                rows = [self.entry(target)]
+                self.module = load_module(script)
+                preview = self.preview_id(self.run_tool(rows))
+                before = self.receipts()[-1]
+                with (script.parent / relative).open('ab') as out:
+                    out.write(b'\n')
+                self.module = load_module(script)
+                result = self.run_tool(rows, '--apply', '--preview', preview)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('inputs changed', result.stderr)
+                self.assertTrue(target.exists())
+                self.assertEqual(before['script_sha256'], hashlib.sha256(script.read_bytes()).hexdigest())
+                self.assertNotEqual(before['inputs_sha256'], self.receipts()[-1]['inputs_sha256'])
+
+    def test_startup_edits_after_reading_build_names_refuse(self):
+        script, _ = self.script_pair()
+        read = Path.read_text
+        for edited in (script, script.parent / 'lib/trim-build-output-names.txt'):
+            def after_list(path, *args, **kwargs):
+                data = read(path, *args, **kwargs)
+                if path.name == 'trim-build-output-names.txt':
+                    with edited.open('ab') as out:
+                        out.write(b'\n')
+                return data
+
+            with self.subTest(edited=edited), mock.patch.object(Path, 'read_text', after_list):
+                self.module = load_module(script)
+                with mock.patch.object(self.module, 'evaluate', wraps=self.module.evaluate) as evaluate:
+                    result = self.run_tool([self.entry(self.build_output(f'{edited.name}/dist'))])
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('cannot verify', result.stderr)
+                evaluate.assert_not_called()
+
+    def test_input_change_during_apply_evaluation_keeps_folder(self):
+        script, _ = self.script_pair()
+        self.module = load_module(script)
+        target = self.build_output()
+        evaluate = self.module.evaluate
+
+        def change(*args, **kwargs):
+            results = evaluate(*args, **kwargs)
+            (script.parent / 'lib/kept-models.txt').write_text('changed\n')
+            return results
+
+        applied = self.apply_with([self.entry(target)], patches=[mock.patch.object(self.module, 'evaluate', change)])
+        self.assertIn('inputs changed', applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_preview_uses_the_script_loaded_before_evaluation(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        script, switch = self.script_pair()
+        self.module = load_module(script)
+        evaluate = self.module.evaluate
+
+        def during_evaluation(*args, **kwargs):
+            switch()
+            return evaluate(*args, **kwargs)
+
+        preview = self.run_tool(manifest, patches=(mock.patch.object(self.module, 'evaluate', during_evaluation),))
+        self.assertEqual(preview.returncode, 0, preview.stderr)
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        self.assertEqual(self.module.kept_models(), {'fixture/one'})
+        preview_id = self.preview_id(preview)
+        record = json.loads((self.home / f'.golems/guarded-remove/previews/{preview_id}.json').read_text())
+        self.assertEqual(record['script_sha256'], hashlib.sha256(SCRIPT.read_bytes()).hexdigest())
+        self.module = load_module(script)
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('preview was made by a different guarded-remove', applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_apply_uses_the_loaded_script_before_reading_the_preview(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        script, switch = self.script_pair()
+        self.module = load_module(self.base / 'two/guarded-remove')
+        preview_id = self.preview_id(self.run_tool(manifest))
+        self.module = load_module(script)
+        load = self.module.load_manifest
+
+        def during_load(path):
+            switch()
+            return load(path)
+
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id,
+                                patches=(mock.patch.object(self.module, 'load_manifest', during_load),))
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertIn('preview was made by a different guarded-remove', applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_matching_preview_still_refuses_if_apply_path_changes(self):
+        target = self.build_output()
+        manifest = [self.entry(target)]
+        script, switch = self.script_pair()
+        self.module = load_module(script)
+        preview_id = self.preview_id(self.run_tool(manifest))
+        switch()
+        applied = self.run_tool(manifest, '--apply', '--preview', preview_id)
+        self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
+        self.assertTrue(target.exists())
+
+    def test_changed_release_during_startup_refuses_before_evaluation(self):
+        script, switch = self.script_pair()
+        read = Path.read_text
+
+        def after_list(path, *args, **kwargs):
+            data = read(path, *args, **kwargs)
+            if path.name == 'trim-build-output-names.txt':
+                switch()
+            return data
+
+        with mock.patch.object(Path, 'read_text', after_list):
+            self.module = load_module(script)
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        with mock.patch.object(self.module, 'evaluate', wraps=self.module.evaluate) as evaluate:
+            preview = self.run_tool([self.entry(self.build_output())])
+        self.assertEqual(preview.returncode, 2, preview.stdout + preview.stderr)
+        self.assertIn('cannot verify', preview.stderr)
+        evaluate.assert_not_called()
+
+    def test_unproven_script_refuses_before_evaluation(self):
+        script, switch = self.script_pair()
+        with open(self.base / 'two/guarded-remove', 'ab') as out:
+            out.write(b'\nPREVIEW_VERSION = 999\n')
+        get_code = importlib.machinery.SourceFileLoader.get_code
+
+        def after_compile(loader, fullname):
+            code = get_code(loader, fullname)
+            if loader.path == str(script):
+                switch()
+            return code
+
+        with mock.patch.object(importlib.machinery.SourceFileLoader, 'get_code', after_compile):
+            self.module = load_module(script)
+        self.assertEqual(script.resolve().parent, self.base / 'two')
+        with mock.patch.object(self.module, 'evaluate', wraps=self.module.evaluate) as evaluate:
+            preview = self.run_tool([self.entry(self.build_output())])
+        self.assertEqual(preview.returncode, 2, preview.stdout + preview.stderr)
+        self.assertIn('cannot verify', preview.stderr)
+        evaluate.assert_not_called()
+        self.assertFalse((self.home / '.golems/guarded-remove/previews').exists())
 
     def test_preview_from_a_different_script_is_refused(self):
         for index, other in enumerate(('0' * 64, None)):
@@ -6834,7 +9309,7 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
             (xc + '/prior-build-descriptions.txt', b'1' * 32),
             (desc + '/manifest.json', b'{"client":{},"targets":{},"nodes":{},"commands":{}}'),
             (desc + '/build-request.json', b'{"buildCommand":{},"configuredTargets":[],"parameters":{}}'),
-            (desc + '/task-store.msgpack', b'\xdc\x00'),
+            (desc + '/task-store.msgpack', b'\xdc\x00\x01\x92\x01\xa1x'),
             (desc + '/target-graph.txt', b'Target dependency graph (2 targets)\n'),
             (desc + '/attachments/' + digest, b'/src/Core.swift\n'),
             (pre + '/Core-123ABC456DEF.d', b'moduledependenciestarget: /sdk/Core.h'),
@@ -6963,6 +9438,78 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         ):
             with self.subTest(path):
                 self.assertFalse(self.module.machine_file(path, data[:64], lambda: data))
+
+    def test_closed_output_binary_preview(self):
+        target = self.archived_output()
+        intermediate = 'out/Intermediates.noindex/'
+        desc = intermediate + 'XCBuildData/' + 'a' * 32 + '.xcbuilddata/'
+        note = plistlib.dumps({'note': 'only in this archive'}, fmt=plistlib.FMT_BINARY)
+        for rel in (desc + 'task-store.msgpack', desc + 'description.msgpack',
+                    intermediate + 'ExplicitPrecompiledModules/Core-123ABC456DEF.scan', self.PRODUCTS + '/Core.o.scan'):
+            with self.subTest(rel):
+                path = target / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(note)
+                self.assert_refused(self.entry(target), rel)
+                self.assertEqual(path.read_bytes(), note)
+                path.unlink()
+
+    def test_closed_output_binary_messagepack(self):
+        desc = 'out/Intermediates.noindex/XCBuildData/' + 'a' * 32 + '.xcbuilddata/'
+        record = b'\x92\x81\xa1x\xc4\x02\x00\xff\x93\xc0\xc3\xd1\x00\x01'
+        for name in ('task-store.msgpack', 'description.msgpack'):
+            def matches(data):
+                return self.module.machine_file(desc + name, data[:63], lambda: data)
+
+            for array in (b'\x91', b'\xdc\0\1', b'\xdd\0\0\0\1'):
+                with self.subTest(name, array=array):
+                    data = array + record
+                    self.assertTrue(matches(data))
+                    for end in range(len(data)):
+                        self.assertFalse(matches(data[:end]), end)
+                    self.assertEqual(matches(data + b'\x00'), name == 'task-store.msgpack')
+                    self.assertFalse(matches(data + b'\xc1'))
+            for data in (b'\xc0', b'\x80', b'\x81\x01\x02', b'\xc4\x01\x00', b'\xdb\0\0\0\1x',
+                         b'\x90', b'\xdc\0\0', b'\xdd\0\0\0\0', b'\x91\xc1', b'\x91\xd9\1\xff',
+                         b'\x91\xa1\xff', b'\x91\xde\0\1\x01', b'\x91\xc7\x01\x00', b'\x91\xd4\x00',
+                         b'\x91\xdb\xff\xff\xff\xff', b'\xdd\xff\xff\xff\xff'):
+                with self.subTest(name, data=data):
+                    self.assertFalse(matches(data))
+            self.assertTrue(matches(b'\x94\xd9\x01x\xde\0\1\xc2\xc3\xc7\x01\x00x\xd4\x00x'))
+            self.assertTrue(matches(b'\x93\xca' + bytes(4) + b'\xcb' + bytes(8) + b'\xcf' + bytes(8)))
+
+    def test_closed_output_binary_task_stream(self):
+        target = self.archived_output()
+        desc = target / 'out/Intermediates.noindex/XCBuildData' / ('a' * 32 + '.xcbuilddata')
+        desc.mkdir()
+        store = desc / 'task-store.msgpack'
+        description = desc / 'description.msgpack'
+        first = b'\xdc\0\1\x92\x01\xa1x'
+        stream = first + b'\x81\xa1k\x92\xc0\xc3' + b'\xc4\x02\0\xff' + b'\x01'
+        description.write_bytes(first)
+        for tail in (b'\xc1', b'\xc4\x02x', b'\x92\x01', b'\xde\0\1\xa1k', b'\xd9\x01\xff'):
+            with self.subTest(tail=tail):
+                store.write_bytes(stream + tail)
+                self.assert_refused(self.entry(target), store.name)
+        store.write_bytes(stream)
+        description.write_bytes(stream)
+        self.assert_refused(self.entry(target), description.name)
+        description.write_bytes(first)
+        self.removed_output(target)
+
+    def test_closed_output_binary_scans(self):
+        for path in ('out/Intermediates.noindex/ExplicitPrecompiledModules/Core-123ABC456DEF.scan',
+                     self.PRODUCTS + '/Core.o.scan'):
+            for header in (b'bplist00', b'PK\3\4', b'!<arch>\n', b'Rar!\x1a\x07', b'7z\xbc\xaf\x27\x1c',
+                           bytes(257) + b'ustar', b'070701', b'\x1f\x8b', b'BZh', b'\xfd7zXZ\0', b'\x28\xb5\x2f\xfd',
+                           b'\x50\x2a\x4d\x18', b'\x04\x22\x4d\x18', b'\x89PNG', b'GIF89a', b'RIFF', b'ID3',
+                           b'OggS', b'MThd', b'.snd', b'SQLite format 3', b'\x37\x7f\x06\x82', bytes(8) + b'DUCK',
+                           b'PAR1', b'PARE', b'\x93NUMPY', b'\x80\x02', b'\x80\x04', b'\x80\x05', b'\x80\x06',
+                           b'wOFF', b'wOF2', b'\0\1\0\0', b'true', b'typ1', b'ttcf', b'OTTO', b'\0asm',
+                           bytes(12) + b'\x62\x31\x05\0', b'\x89HDF\r\n\x1a\n'):
+                with self.subTest(path, header=header):
+                    data = header + b'\0payload'
+                    self.assertFalse(self.module.machine_file(path, data[:63], lambda: data))
 
     def test_closed_output_module_files(self):
         target = self.archived_output()
@@ -7509,6 +10056,104 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         if products is None:
             products = [f'{self.PRODUCTS}/GlyphTokenTests{ending}' for ending in self.SWIFT_ENDINGS]
         return self.put_tree(folder, dict.fromkeys(products, 'product'))
+
+    NATIVE_OBJECTS = 'index-build/arm64-apple-macosx/debug/CoreTests.build'
+
+    def package_build(self, backend='native', nested=True, tracked=True):
+        original = self.swiftpm_folder(backend=backend, repository=backend)
+        repo = original.parent.parent
+        package = repo / 'pkg' if nested else repo
+        package.mkdir(exist_ok=True)
+        (repo / '.gitignore').write_text('.build/\n')
+        folder = original.rename(package / '.build')
+        self.put_tree(package, {'Tests/FormatTokenTests.swift': 'struct FormatTokenTests {}'})
+        if tracked:
+            self.fixture_git('-C', package, 'add', 'Tests/FormatTokenTests.swift')
+        native = backend == 'native'
+        store = 'index-build/arm64-apple-macosx/debug/index/store/v5' if native else 'out/v5'
+        objects = self.NATIVE_OBJECTS if native else self.PRODUCTS
+        endings = ('.swift.o', '.d', '.dia', '.swiftdeps', '~partial.swiftmodule') if native else self.SWIFT_ENDINGS
+        files = {f'{objects}/FormatTokenTests{suffix}': b'product' for suffix in endings}
+        for header in ('URLCredentialStorage', 'SharedCredential', 'Secret', 'UserPassword', 'ChangeToken'):
+            files[f'{store}/records/5A/{header}.h-123456785A'] = b'index'
+        unit = 'swift.o' if native else 'o'
+        files[f'{store}/units/FormatTokenTests.{unit}-123456785A'] = b'unit'
+        products = 'arm64-apple-macosx/debug' if native else 'out/Products/Debug'
+        files[f'{products}/Modules/Core.swiftmodule'] = b'module'
+        files[f'{products}/CoreTests.xctest/Contents/MacOS/CoreTests'] = b'fixture'
+        return self.put_tree(folder, files)
+
+    def test_package_build_backends(self):
+        for backend in ('native', 'swiftbuild'):
+            with self.subTest(backend):
+                folder = self.package_build(backend, nested=backend == 'native')
+                self.eligible(self.entry(folder))
+                objects = self.NATIVE_OBJECTS if backend == 'native' else self.PRODUCTS
+                rel = f'{objects}/FormatTokenTests.dia'
+                (folder / rel).write_bytes(b'\0sk' + b'_live_' + b'f' * 20)
+                self.assert_refused(self.entry(folder), f'contains provider token ({rel})')
+                (folder / rel).write_bytes(b'product')
+                store = 'index-build/arm64-apple-macosx/debug/index/store/v5' if backend == 'native' else 'out/v5'
+                record = f'{store}/records/5A/Secret.h-123456785A'
+                (folder / record).write_bytes(self.TOKEN)
+                self.assert_refused(self.entry(folder), f'contains provider token ({record})')
+
+    def test_package_build_fallback(self):
+        repo = self.noindex_repo('pkg')
+        (repo / '.gitignore').write_text('.build/\n')
+        self.put_tree(repo, {'FormatTokenTests.swift': 'code'})
+        self.fixture_git('-C', repo, 'add', 'FormatTokenTests.swift')
+        rel = 'arm64-apple-macosx/debug/Core.build/FormatTokenTests.swift.o'
+        folder = self.put_tree(repo / 'pkg/.build', {
+            'workspace-state.json': json.dumps({'version': 7, 'object': {'dependencies': [], 'artifacts': []}}),
+            rel: b'product'})
+        row = self.entry(folder)
+        self.eligible(row)
+        (folder / 'capture.log').touch()
+        self.assert_refused(row, f'contains secret ({rel})')
+        (folder / 'capture.log').unlink()
+        (folder.parent.parent / '.gitignore').write_text('')
+        self.assert_refused(row, f'contains secret ({rel})')
+        ordinary = self.build_output('other/.build')
+        self.eligible(self.entry(ordinary))
+        link = folder.parent.parent / '.build'
+        link.symlink_to(folder)
+        self.assert_refused(self.entry(link), 'symlink')
+
+    def test_package_build_limits(self):
+        folder = self.package_build()
+        row = self.entry(folder)
+        self.eligible(row)
+        for rel in ('out/extra/Intermediates.noindex/XCBuildData/build.db', 'index-build/extra/build.db',
+                    self.NATIVE_OBJECTS + '/FormatTokenTests.json', self.NATIVE_OBJECTS + '/MissingTokenTests.dia',
+                    self.NATIVE_OBJECTS + '/extra/FormatTokenTests.dia', 'arm64-apple-macosx/debug/FormatTokenTests.dia',
+                    'index-build/other/debug/Core.build/FormatTokenTests.dia',
+                    'index-build/arm64-apple-macosx/other/Core.build/FormatTokenTests.dia',
+                    'index-build/arm64-apple-macosx/debug/notes/FormatTokenTests.dia'):
+            self.put_tree(folder, {rel: b'fixture'})
+            self.assert_refused(row, f'({rel})')
+            (folder / rel).unlink()
+        with mock.patch.object(self.module, 'MAX_SCRATCH_BYTES', 1):
+            self.assert_refused(row, 'contains secret')
+
+    def test_package_build_untracked_source(self):
+        for backend in ('native', 'swiftbuild'):
+            with self.subTest(backend):
+                folder = self.package_build(backend, tracked=False)
+                self.assert_refused(self.entry(folder), 'FormatTokenTests')
+
+    def test_package_build_ignore_rechecked(self):
+        folder = self.package_build()
+        original = self.module.tree_identity
+
+        def change(bound):
+            result = original(bound)
+            (folder.parent.parent / '.gitignore').write_text('')
+            return result
+
+        result = self.apply_with([self.entry(folder)], patches=[mock.patch.object(self.module, 'tree_identity', change)])
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(folder.exists())
 
     def test_compiler_products_of_a_tracked_source_go(self):
         release = self.PRODUCTS.replace('/Debug/', '/Release/').replace('arm64', 'x86_64')
@@ -8174,6 +10819,23 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                                 'Git tracks node_modules/foo/token.js, which only the name rules would clear')
         self.eligible(self.entry(self.put_tree(self.js_checkout('trk-ok', 'dist'), {
             'node_modules/foo/package.json': '{}', 'node_modules/foo/token.js': 'x'})))
+
+    def test_cache_checks_again_just_before_removing(self):
+        for name in ('index.js', 'current'):
+            with self.subTest(name=name):
+                self.new_home(f'cache-{name}')
+                cache = self.put_tree(self.js_checkout('.npm', '_cacache'), {
+                    'node_modules/js-tokens/package.json': '{}', 'node_modules/js-tokens/index.js': 'x'})
+                package = cache / 'node_modules/js-tokens'
+                (package / 'current').symlink_to('index.js')
+
+                def track():
+                    self.fixture_git('-C', cache.parent, 'add', '-f', package / name)
+
+                result = self.apply_with([self.entry(cache, 'cache')], patches=[self.unused_hook(2, track)])
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn(f'Git tracks node_modules/js-tokens/{name}', result.stderr)
+                self.assertEqual((package / 'current').read_text(), 'x')
 
     def test_names_hard_links_in_the_tree_are_bound_together(self):
         # Two names of one inode, one cleared and scanned, one plain: apply must finish, in either order.

@@ -82,7 +82,11 @@ export function main(args = process.argv.slice(2)) {
     body = response.stdout;
   }
   let result;
-  try { result = checkRuleset(JSON.parse(body), { visibleOnly }); }
+  try {
+    const response = JSON.parse(body);
+    if (file && response?.id !== RULESET_ID) throw new Error('saved ruleset ID does not match ' + RULESET_ID);
+    result = checkRuleset(response, { visibleOnly });
+  }
   catch (error) { console.error(`ruleset-tight FAIL: ${error.message}`); return 1; }
   for (const note of result.notes) console.log(`ruleset-tight NOTE: ${note}`);
   if (result.ok) {

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { programForInstall } from "../launchd/job-app-program.mjs";
+import { launchctl, loadJob, unloadJob } from "./hooks/fleet-jobs.mjs";
+const control = args => launchctl(args, "/bin/launchctl");
 
 import { spawn } from "node:child_process";
 import {
@@ -267,7 +269,7 @@ async function install(options, paths) {
     await step("restore legacy runtime", () => putBack(paths.legacyRuntimePath, saved.legacy));
     if (wasLoaded && saved.plist) {
       await step("reload previous job", async () => {
-        if (!(await loadedState(paths.service))) await requireLaunchctl(["bootstrap", paths.domain, paths.plistPath]);
+        if (!(await loadedState(paths.service))) loadJob(control, paths.domain, paths.plistPath, paths.service);
       });
     }
     const note = problems.length ? `; recovery problems: ${problems.join("; ")}` : "; previous files restored";
@@ -292,9 +294,9 @@ async function install(options, paths) {
   }
 
   try {
-    if (wasLoaded) await requireLaunchctl(["bootout", paths.service]);
+    if (wasLoaded) unloadJob(control, paths.service);
     await requireLaunchctl(["enable", paths.service]);
-    await requireLaunchctl(["bootstrap", paths.domain, paths.plistPath]);
+    loadJob(control, paths.domain, paths.plistPath, paths.service);
   } catch (error) {
     throw await restore(error);
   }
@@ -306,7 +308,7 @@ async function uninstall(options, paths) {
   if (options.skipLaunchctl) {
     process.stdout.write(`launchctl bootout ${paths.service}\n`);
   } else if (await loadedState(paths.service)) {
-    await requireLaunchctl(["bootout", paths.service]);
+    unloadJob(control, paths.service);
   }
 
   await rm(paths.plistPath, { force: true });

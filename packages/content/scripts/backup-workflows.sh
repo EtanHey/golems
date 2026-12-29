@@ -16,21 +16,32 @@ mkdir -p "$WORKFLOWS_DIR"
 
 echo "Backing up workflows from $N8N_URL..."
 
-# Get all workflows
-WORKFLOWS=$(curl -s "$N8N_URL/api/v1/workflows" \
-  -H "Content-Type: application/json" 2>/dev/null)
+# Fetch all pages before replacing any saved export.
+python3 -c "
+import json, os, re, subprocess, sys
+from urllib.parse import urlencode
 
-if [ -z "$WORKFLOWS" ]; then
-  echo "Error: Could not connect to n8n at $N8N_URL"
-  exit 1
-fi
-
-# Parse and save each workflow
-echo "$WORKFLOWS" | python3 -c "
-import json, sys, re
-
-data = json.load(sys.stdin)
-workflows = data.get('data', [])
+endpoint, directory = sys.argv[1:]
+url = endpoint
+seen = set()
+workflows = []
+while True:
+    page = subprocess.run(['curl', '-fsS', url, '-H', 'Content-Type: application/json'],
+                          stdout=subprocess.PIPE)
+    if page.returncode:
+        sys.exit('Could not fetch workflow page')
+    data = json.loads(page.stdout)
+    items = data.get('data')
+    if not isinstance(items, list):
+        sys.exit('Expected a workflow list')
+    workflows.extend(items)
+    cursor = data.get('nextCursor')
+    if cursor is None or cursor == '':
+        break
+    if not isinstance(cursor, str) or cursor in seen:
+        sys.exit('Invalid or repeated workflow cursor')
+    seen.add(cursor)
+    url = endpoint + '?' + urlencode({'cursor': cursor})
 
 for wf in workflows:
     wf_id = wf.get('id', 'unknown')
@@ -39,12 +50,12 @@ for wf in workflows:
     safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', name.lower())
     filename = f'{wf_id}_{safe_name}.json'
 
-    with open('$WORKFLOWS_DIR/' + filename, 'w') as f:
+    with open(os.path.join(directory, filename), 'w') as f:
         json.dump(wf, f, indent=2)
 
     print(f'  Saved: {filename}')
 
-print(f'\nBacked up {len(workflows)} workflows to $WORKFLOWS_DIR/')
-"
+print(f'\nBacked up {len(workflows)} workflows to {directory}/')
+" "$N8N_URL/api/v1/workflows" "$WORKFLOWS_DIR"
 
 echo "Backup complete at $TIMESTAMP"

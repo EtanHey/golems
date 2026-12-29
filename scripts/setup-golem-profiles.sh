@@ -52,12 +52,12 @@ create_symlink() {
       warn "$(basename "$link") points to wrong target, fixing..."
       rm "$link"
     fi
-  elif [ -f "$link" ]; then
-    warn "$(basename "$link") is a regular file, replacing with symlink..."
-    rm "$link"
+  elif [ -e "$link" ]; then
+    fail "Move $link aside before creating the symlink." >&2
+    return 1
   fi
 
-  ln -sf "$target" "$link"
+  ln -s "$target" "$link"
   ok "$(basename "$link") -> $(basename "$target")"
 }
 

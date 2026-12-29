@@ -192,6 +192,19 @@ GC_SCRIPT="$(realpath "$PIN/scripts/worktree-gc.sh" 2>/dev/null)" || refuse_pin 
 [[ -f "$GC_SCRIPT" ]] || refuse_pin 'GC script missing'
 log_pin_lag
 echo "worktree-gc-nightly: verified pin SHA $PIN_SHA ($PIN)" >&2
+if [[ "$receipt_kind" == nightly ]]; then
+  # Keep preview logs out of the verified pin and require registry coverage in both modes.
+  export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
+  export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
+  export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
+fi
+# Preview only the verified plan, before marketplace cleanup or re-exec of
+# an older pinned wrapper that could still schedule the apply pass.
+for arg in "$@"; do
+  if [[ "$arg" == --dry-run || "$arg" == --prune-plan ]]; then
+    exec /bin/bash "$GC_SCRIPT" --prune-plan --verdicts-only "$@"
+  fi
+done
 if [[ "$WRAPPER" != "$PIN/"* ]]; then
   # Older pinned drivers could interpret the new mode as a normal worktree pass.
   [[ "$receipt_kind" == nightly ]] || refuse_pin 'hourly driver must run from the pin'
@@ -205,11 +218,6 @@ fi
 
 LOCK="${GOLEMS_WORKTREE_GC_LOCK:-$HOME/.local/state/golems/worktree-gc.lock}"
 if [[ "$receipt_kind" == nightly ]]; then
-  # Nightly must prove registry coverage; standalone GC may omit a registry.
-  # Defaults only: an explicit caller/test override must win (doc: "unless WORKTREE_GC_REPORT_DIR overrides").
-  export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
-  export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
-  export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
   LIMIT="${WORKTREE_GC_NIGHTLY_TIMEOUT:-3600}"
 
   # Refuse upward Git discovery before even trying to take the lock.
@@ -267,7 +275,28 @@ MP_BUDGET="${WORKTREE_GC_MARKETPLACE_BUDGET:-600}"
 [[ "$MP_BUDGET" =~ ^[1-9][0-9]*$ ]] || MP_BUDGET=600
 MP_HARD="${WORKTREE_GC_MARKETPLACE_HARD_TIMEOUT:-$((MP_BUDGET + 30))}"
 [[ "$MP_HARD" =~ ^[1-9][0-9]*$ ]] || MP_HARD=$((MP_BUDGET + 30))
-perl -MPOSIX=:sys_wait_h,:signal_h -e '
+# Reaping the leader alone says nothing about descendants. Inspect states
+# directly: signal 0 can still find zombies (or report EPERM on macOS).
+group_wait='
+  use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
+  sub wait_group {
+    my ($pid, $label) = @_;
+    my $end = clock_gettime(CLOCK_MONOTONIC) + 3;
+    do {
+      my $reaped = waitpid($pid, WNOHANG) != 0;
+      my $live = 0;
+      if (open my $ps, "-|", "ps", "-A", "-o", "pgid=,stat=") {
+        while (<$ps>) {
+          $live = 1 if /^\s*$pid\s+[^Z\s]/;
+        }
+        return if close($ps) && $reaped && !$live;
+      }
+      select undef, undef, undef, 0.05;
+    } while (clock_gettime(CLOCK_MONOTONIC) < $end);
+    warn "$label: could not confirm group $pid stopped within 3s after KILL\n";
+  }
+'
+perl -MPOSIX=:sys_wait_h,:signal_h -e "$group_wait" -e '
   my ($limit, @cmd) = @ARGV;
   # Hold shutdown signals until the child has its own group and the handlers are set.
   my $mask = POSIX::SigSet->new(SIGTERM, SIGINT, SIGHUP);
@@ -286,7 +315,7 @@ perl -MPOSIX=:sys_wait_h,:signal_h -e '
     alarm 0;
     print "marketplace-backups: $reason; killing the step\n";
     kill "TERM", -$pid; sleep 2; kill "KILL", -$pid;
-    waitpid($pid, 0); exit $code;
+    wait_group($pid, "marketplace-backups"); exit $code;
   };
   $SIG{TERM} = sub { $stop->(143, "TERM") };
   $SIG{INT} = sub { $stop->(130, "INT") };
@@ -342,7 +371,7 @@ ROTATE_HOURLY
 fi
 started="$(date +%s)"
 # Capture the actual apply rows and raw exit; KEEP-only 3 is normalized below.
-perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
+perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e "$group_wait" -e '
   my ($lock, $limit, @cmd) = @ARGV;
   my $fh;
   if (!open($fh, ">>", $lock)) {
@@ -374,7 +403,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
     alarm 0;
     print STDERR "worktree-gc-nightly: $reason; killing the prune\n";
     kill "TERM", -$pid; sleep 5; kill "KILL", -$pid;
-    waitpid($pid, 0); flock($fh, LOCK_UN); exit $code;
+    wait_group($pid, "worktree-gc-nightly"); flock($fh, LOCK_UN); exit $code;
   };
   $SIG{TERM} = sub { $stop->(143, "TERM") };
   $SIG{INT} = sub { $stop->(130, "INT") };
@@ -394,7 +423,7 @@ perl -MFcntl=:flock -MPOSIX=:sys_wait_h,:signal_h -e '
   exit $rc;
 ' "$LOCK" "$LIMIT" /bin/bash -c '
   script=$1 plan_deadline=$2 apply_deadline=$3; shift 3
-  WORKTREE_GC_DEADLINE=$plan_deadline /bin/bash "$script" --prune-plan "$@"
+  WORKTREE_GC_DEADLINE=$plan_deadline /bin/bash "$script" --prune-plan --verdicts-only "$@"
   plan_rc=$?
   [[ "$plan_rc" == 0 || "$plan_rc" == 3 || "$plan_rc" == 4 ]] || exit "$plan_rc"
   WORKTREE_GC_NIGHTLY_NOTICE=1 WORKTREE_GC_DEADLINE=$apply_deadline exec /bin/bash "$script" --apply "$@"

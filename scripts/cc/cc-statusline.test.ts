@@ -10,6 +10,30 @@ import {
 // These tests spawn node/bun; a cold CI runner can exceed bun's 5s default.
 setDefaultTimeout(15_000);
 
+it("block timer starts at the transcript head for long and short sessions", async () => {
+  const { unlinkSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const path = tmpdir() + "/block-time-" + crypto.randomUUID() + ".jsonl";
+  const record = (minutes: number) =>
+    JSON.stringify({ timestamp: new Date(Date.now() - minutes * 60_000) }) + "\n";
+  try {
+    for (const long of [true, false]) {
+      const padding = (n: number) => JSON.stringify({ text: "x".repeat(n) }) + "\n";
+      writeFileSync(path, (long ? record(360) + padding(60000) : "") +
+        record(5) + (long ? padding(48000) : ""));
+      const result = Bun.spawnSync([process.execPath, "--no-env-file", "scripts/cc/cc-statusline.ts"], {
+        env: { HOME: path, PATH: process.env.PATH },
+        stdin: Buffer.from(JSON.stringify({ transcript_path: path })),
+        stdout: "pipe",
+      });
+      expect(result.exitCode).toBe(0);
+      expect(result.stdout.toString()).toContain(long ? "📦 expired" : "📦 4hr");
+    }
+  } finally {
+    unlinkSync(path);
+  }
+});
+
 describe("model-context-window", () => {
   it("resolves 1M for current-gen Opus 4.8 (id and display forms)", () => {
     expect(modelContextWindow("claude-opus-4-8[1m]")).toBe(1_000_000);

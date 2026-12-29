@@ -26,6 +26,7 @@
     },
     {
       "id": "mac-display-power",
+      "overlap": true,
       "metric": "Claude and Codex shell hooks refuse display locks and power changes while allowing diagnostics and plain text",
       "kind": "real",
       "runner": "ci",
@@ -103,6 +104,7 @@
     },
     {
       "id": "git-guardian-secret-write-targets",
+      "overlap": true,
       "metric": "real hook separates report data from secret write targets and names forced worktree removal",
       "kind": "unit",
       "runner": "ci",
@@ -360,7 +362,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 84666,
+      "ceiling": 48918,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/agent-routing/SKILL.md"
     },
     {
@@ -369,7 +371,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 35493,
+      "ceiling": 21048,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/large-plan/SKILL.md"
     },
     {
@@ -378,7 +380,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 36495,
+      "ceiling": 22114,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/pr-loop/SKILL.md"
     },
     {
@@ -529,6 +531,7 @@
     },
     {
       "id": "qa-video-tile-noun",
+      "overlap": true,
       "metric": "real visual-batch CLI recovers bare tile nouns, rejects malformed tile punctuation, and preserves executed base verdicts on T-shaped cases",
       "kind": "real",
       "runner": "ci",
@@ -558,6 +561,18 @@
       "bug_sha": "b634e9b462f5467af138bde36fb143c9581ffe0c",
       "fix_sha": "fdbbf21d88b3dbba30646482e856003945e524ca",
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_retina_admission.py"
+    },
+    {
+      "id": "weave-tokens-per-distinct-find",
+      "metric": "Offline CLI counts reader retries and checker tokens per distinct held find across overlapping spans",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "25597937d293ec3ee97ac640074d220c13fc3158",
+      "fix_sha": "a2539175cf28a4492b3b22ee7d3e2b5d42c61da0",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_run_cost.py",
+      "timeout_s": 30
     },
     {
       "id": "weave-indexed-followups",
@@ -597,6 +612,7 @@
     },
     {
       "id": "weave-claude-producer",
+      "overlap": true,
       "metric": "Weave Claude CLI binds native parents, screens complete units and withholds ambiguous or oversized views",
       "kind": "real",
       "runner": "ci",

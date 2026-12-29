@@ -36,7 +36,10 @@ export function readPlist(text) {
     return list;
   };
   if (tokens[at++]?.[3] !== 'plist') throw Error('not a plist');
-  return value();
+  const root = value();
+  if (tokens[at++]?.[3] !== '/plist') throw Error('missing closing plist tag');
+  if (at !== tokens.length) throw Error('unexpected content after plist');
+  return root;
 }
 
 export function jobProblem(label, rendered, { home = homedir(), uid = process.getuid(), run = spawnSync } = {}) {
@@ -46,10 +49,18 @@ export function jobProblem(label, rendered, { home = homedir(), uid = process.ge
   const program = installed.ProgramArguments?.[0];
   const shape = ({ AssociatedBundleIdentifiers, ProgramArguments = [], ...rest }) => ({ ...rest, args: ProgramArguments.slice(1) });
   if (!isDeepStrictEqual(shape(installed), shape(readPlist(readFileSync(rendered, 'utf8'))))) return 'drift: the installed plist is not what this checkout installs';
-  try { accessSync(program, constants.X_OK); } catch { return `its program is missing: ${program}`; }
+  try {
+    if (!statSync(program).isFile()) return `its program is not a file: ${program}`;
+    accessSync(program, constants.X_OK);
+  } catch { return `its program is missing: ${program}`; }
   // A script the job would start must exist too: a release that does not carry it yet fails every run.
   const script = installed.ProgramArguments.slice(1).find(argument => path.isAbsolute(argument));
-  try { if (script) accessSync(script); } catch { return `its script is missing: ${script}`; }
+  try {
+    if (script) {
+      if (!statSync(script).isFile()) return `its script is not a file: ${script}`;
+      accessSync(script);
+    }
+  } catch { return `its script is missing: ${script}`; }
   return run('launchctl', ['print', `gui/${uid}/${label}`], { stdio: 'ignore' }).status === 0 ? undefined : 'not loaded';
 }
 

@@ -65,7 +65,7 @@ test('workflow validates edited bodies through env and preserves default PR even
   const workflow = readFileSync('.github/workflows/ratchet.yml', 'utf8');
   assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled\]/);
   assert.match(workflow, /^  ratchet:/m);
-  const job = workflow.slice(workflow.indexOf('  loop-record:'), workflow.indexOf('  ratchet:'));
+  const job = workflow.slice(workflow.indexOf('  loop-record:'), workflow.indexOf('  ratchet-head:'));
   assert.match(job, /if: github.event_name == 'pull_request'/);
   assert.match(job, /permissions:\n      contents: read/);
   assert.match(job, /pull-requests: read/);

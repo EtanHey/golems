@@ -128,7 +128,7 @@ const checkoutGit = () => (...args) => execFileSync('git', args, {
 
 // merge-preflight runs anywhere, so it names a bare repository of its own ({ dir, url, seconds }).
 // Bring the commits there by full SHA, and answer from there only.
-const historyGit = ({ dir, url, seconds }) => commits => {
+const historyGit = ({ dir, url, seconds, gateGroup = false }) => commits => {
   const end = Date.now() + Math.round(seconds * 1000); // Node refuses a timeout with a fraction
   // The caller's Git settings, attributes files and GIT_* variables, and replace refs, must not
   // change the answer or point Git at another repository.
@@ -138,14 +138,17 @@ const historyGit = ({ dir, url, seconds }) => commits => {
   const run = (...args) => {
     try {
       return execFileSync('git', ['-c', 'core.attributesFile=/dev/null', ...args], {
-        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env, detached: true, killSignal: 'SIGKILL',
+        // Under merge-gate the shorter outer timeout owns the entire group.
+        encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env, detached: !gateGroup, killSignal: 'SIGKILL',
         timeout: Math.max(1, end - Date.now()) }).trim();
     } catch (error) {
       if (error.code !== 'ETIMEDOUT') throw error;
-      // Git is stopped, but not its network helper: they share a process group, so stop that too.
-      try {
-        process.kill(-error.pid, 'SIGKILL');
-      } catch { /* nothing was left */ }
+      // On a manual run only, Git and its helpers have their own group.
+      if (!gateGroup) {
+        try {
+          process.kill(-error.pid, 'SIGKILL');
+        } catch { /* nothing was left */ }
+      }
       throw new HistoryProblem('The time to fetch and compare the commits ran out, so retry in a minute.');
     }
   };
@@ -206,7 +209,7 @@ function compareTrees(base, head, checked, reviewed, openGit = checkoutGit) {
     const landed = git('merge-tree', '--write-tree', base, head);
     if (landed === baseTree)
       return 'The PR change is empty, so add the intended change before review.';
-    const expected = git('merge-tree', '--write-tree', base, checked);
+    const expected = checked === head ? landed : git('merge-tree', '--write-tree', base, checked);
     return landed === expected ? null : 'The PR diff changed after verification, so request review of the current head.';
   } catch (error) {
     if (error.status === 1) return 'The checked commit or PR head conflicts with the base, so resolve it and obtain a fresh verdict.';

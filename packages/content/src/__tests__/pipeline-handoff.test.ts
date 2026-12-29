@@ -32,7 +32,7 @@ it("B21 passes the generated path into the next render only when requested", asy
 
 it("B21 embeds a browser-readable image in a nested scene without editing the plan", async () => {
   const send = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(Response.json({ imageBase64: "YWJj", imagePath: "local.png" }))
+    .mockResolvedValueOnce(Response.json({ mimeType: "image/webp", imageBase64: "YWJj", imagePath: "local.png" }))
     .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "clip.mp4" }));
   const background = { type: "image", value: "$previous" };
   const scenes = [{ type: "title-card", title: "Sky", durationInFrames: 60, background }];
@@ -40,7 +40,7 @@ it("B21 embeds a browser-readable image in a nested scene without editing the pl
     const result = await run(image, { ...video, params: { ...video.params, inputProps: { scenes } } });
     expect(result.success).toBe(true);
     const props = JSON.parse(String(send.mock.calls[1][1]?.body)).inputProps;
-    expect(props.scenes[0].background.value).toBe("data:image/png;base64,YWJj");
+    expect(props.scenes[0].background.value).toBe("data:image/webp;base64,YWJj");
     expect(props.input).toBeUndefined();
     expect(background.value).toBe("$previous");
   } finally {

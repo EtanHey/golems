@@ -18,10 +18,10 @@ it("B20 returns failed video and still jobs as HTTP errors", () => {
   }
 }, 30000);
 
-it("B20 stops on a failed job even with HTTP 200 and keeps earlier outputs", async () => {
+it("B20 stops on an unfinished job even with HTTP 200 and keeps earlier outputs", async () => {
   const send = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "first.mp4" }))
-    .mockResolvedValue(Response.json({ status: "failed", error: "Missing composition" }));
+    .mockResolvedValue(Response.json({ status: "rendering" }));
   try {
     const result = await executePlan({
       success: true, reasoning: "", confidence: 1, isMultiPipeline: true,
@@ -30,7 +30,7 @@ it("B20 stops on a failed job even with HTTP 200 and keeps earlier outputs", asy
       })),
     });
     expect(result.success).toBe(false);
-    expect(result.error).toContain("Missing composition");
+    expect(result.error).toContain("Render did not complete");
     expect(result.outputs.map(output => output.outputPath)).toEqual(["first.mp4"]);
     expect(send).toHaveBeenCalledTimes(2);
   } finally {

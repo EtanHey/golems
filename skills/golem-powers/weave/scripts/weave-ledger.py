@@ -108,9 +108,13 @@ def drop_derived(row):
     return row
 
 
-def load_findings(find_dir: str):
-    rows, malformed, files, empty = [], 0, 0, 0
+def load_findings(find_dir: str, allowed=None):
+    rows, malformed, files, empty, excluded = [], 0, 0, 0, 0
     for fp in sorted(glob.glob(os.path.join(find_dir, "*.jsonl"))):
+        if allowed is not None and os.path.basename(fp) not in allowed:
+            with open(fp, errors="replace") as fh:
+                excluded += sum(1 for line in fh if line.strip())
+            continue
         files += 1
         had_content = False
         with open(fp, errors="replace") as fh:
@@ -135,7 +139,7 @@ def load_findings(find_dir: str):
                 rows.append(drop_derived(o))
         if not had_content:
             empty += 1
-    return rows, malformed, files, empty
+    return rows, malformed, files, empty, excluded
 
 
 def dedup(rows):
@@ -153,7 +157,7 @@ def dedup(rows):
                 applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
         same = same_finding(key, r)
-        if is_skill_text(r) and settle(r)[0] and (
+        if is_skill_text(r) and can_convert(effective_disposition(r)) and settle(r)[0] and (
                 same not in closing or r.get("importance", 0) > closing[same].get("importance", 0)):
             closing[same] = r
     return [closing.get(same_finding(key, r), r) if is_skill_text(r) and not settle(r)[0] else r
@@ -282,12 +286,21 @@ def skill_text_lines(groups):
     return lines + [""]
 
 
+def effective_disposition(row):
+    return row.get("fable_final_disposition") or row.get("disposition")
+
+
+def can_convert(disp):
+    return isinstance(disp, str) and DISPOSITION_CLASS.get(disp) in ("converged", "open")
+
+
 def classify_findings(findings):
     """Keep proposed dispositions intact; count each certified finding once."""
     classes = collections.Counter()
     for row in findings:
-        cls = conversion_class(row["disposition"])
-        if cls in ("converged", "open") and row["disposition"] in DISPOSITION_CLASS:
+        disp = effective_disposition(row)
+        cls = conversion_class(disp) if isinstance(disp, str) else "open"
+        if can_convert(disp):
             landed, closed_by, held = settle(row)
             cls = "converged" if landed else "open"
             row.update(closed_by=closed_by, held_open=held)
@@ -301,18 +314,21 @@ def audit_dispositions(findings):
     every DROPPED finding states a reason. Returns a list of violations."""
     violations = []
     for r in findings:
-        disp = r.get("disposition")
-        if disp not in DISPOSITION_CLASS:
-            violations.append(("unknown-disposition", r.get("id", "?"), disp))
-        if conversion_class(disp) == "dropped":
-            reason = (r.get("reason") or r.get("detail") or "").strip()
-            if not reason:
-                violations.append(("dropped-without-reason", r.get("id", "?"), disp))
+        labels = [r.get("disposition")]
+        if effective_disposition(r) != labels[0]:
+            labels.append(effective_disposition(r))
+        for disp in labels:
+            if not isinstance(disp, str) or disp not in DISPOSITION_CLASS:
+                violations.append(("unknown-disposition", r.get("id", "?"), disp))
+            elif conversion_class(disp) == "dropped":
+                reason = (r.get("reason") or r.get("detail") or "").strip()
+                if not reason:
+                    violations.append(("dropped-without-reason", r.get("id", "?"), disp))
     return violations
 
 
-def build(find_dir, out_dir, title, tokens, strict):
-    rows, malformed, files, empty = load_findings(find_dir)
+def build(find_dir, out_dir, title, tokens, strict, allowed=None):
+    rows, malformed, files, empty, excluded = load_findings(find_dir, allowed)
     findings = dedup(rows)
 
     by_track = collections.Counter(r["track"] for r in findings)
@@ -351,6 +367,7 @@ def build(find_dir, out_dir, title, tokens, strict):
         "raw": len(rows),
         "deduped": len(findings),
         "malformed": malformed,
+        "outside_corpus": excluded,
         "files": files,
         "empty_sessions": empty,
         "by_track": dict(by_track),
@@ -392,6 +409,8 @@ def build(find_dir, out_dir, title, tokens, strict):
         f"> {len(findings)} deduped findings ({len(rows)} raw, {malformed} malformed "
         f"lines skipped) from {files} session findings-files ({empty} empty).\n"
     )
+    if excluded:
+        L.append(f"> Left out rows from sessions outside the present corpus: {excluded}.\n")
     L.append("## Conversion-to-change (the only metric that matters)\n")
     L.append(
         f"- **Conversion-to-change (spec §4, ÷ total): {pct_strict}** — {converged} of "
@@ -627,7 +646,7 @@ def rescore(paths, landings_path, output, offline=False):
             answers.update(zip(urls, pool.map(read_pr, urls)))
     for row in rows:
         entry = evidence.get(row["id"], {})
-        disp = row.get("fable_final_disposition") or row.get("disposition")
+        disp = effective_disposition(row)
         owner = entry.get("owner") or row.get("track") or "unassigned"
         if not isinstance(owner, str):
             raise ValueError(f"owner/track must be a string: {row['id']}")

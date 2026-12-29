@@ -159,7 +159,12 @@ class StateT3:
                     if kinds != ['table']:
                         raise ValueError(f'T3_SCHEMA_CHANGED: {table} is {" ".join(kinds) or "missing"}, '
                                          'expected a table')
-                    found = dict(db.execute('SELECT name, type FROM pragma_table_info(?)', (table,)).fetchall())
+                    found = {}
+                    for name, kind, hidden in db.execute('SELECT name, type, hidden FROM pragma_table_xinfo(?)',
+                                                         (table,)):
+                        if hidden:
+                            raise ValueError(f'T3_SCHEMA_CHANGED: {table}.{name} is hidden or generated')
+                        found[name] = kind
                     if found != columns:
                         diff = ', '.join(f'{c} is {found.get(c, "missing")}, expected {columns.get(c, "absent")}'
                                          for c in sorted(found.keys() | columns.keys())

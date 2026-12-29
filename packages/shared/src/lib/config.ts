@@ -293,6 +293,7 @@ const DEFAULTS: GolemsConfig = {
 
 let cachedConfig: GolemsConfig | null = null;
 let cachedPrunedSeats: PrunedSeat[] = [];
+let configParseFailed = false;
 
 /** A default seat that pruneDefaultOnlySeats dropped, and why. */
 export interface PrunedSeat {
@@ -564,6 +565,7 @@ export function loadConfig(): GolemsConfig {
       const raw = readFileSync(CONFIG_FILE, "utf-8");
       fileConfig = validateFileConfig(parseYaml(raw) || {});
     } catch (err) {
+      configParseFailed = true;
       console.warn(`[Config] Failed to parse ${CONFIG_FILE}:`, err);
     }
   }
@@ -592,6 +594,7 @@ export function loadConfig(): GolemsConfig {
 /** Default seats the user's config pruned in the last loadConfig(), with reasons. */
 export function getPrunedDefaultSeats(): PrunedSeat[] {
   loadConfig();
+  if (configParseFailed) throw new Error("Failed to parse config.yaml. Check the YAML and registry settings.");
   return cachedPrunedSeats.map((p) => ({ ...p }));
 }
 
@@ -657,6 +660,7 @@ function defaultSeatRegistryYaml(options?: { commented?: boolean }): string {
 /** Reset cached config (for testing) */
 export function resetConfig(): void {
   cachedConfig = null;
+  configParseFailed = false;
   cachedPrunedSeats = [];
 }
 

@@ -10,7 +10,7 @@ result says success. An output that is not an expected ROW is red too. Failure,
 cancelled, skipped, a missing part, an unlisted extra part or unreadable NEEDS is red.
 
 The one exception: `--not-needed PART:DETECTOR` lets PART be skipped when DETECTOR
-(itself a named part) said needed=false: an explicit "not needed for this change",
+(itself a named part) said needed=false and PART has no outputs: an explicit "not needed for this change",
 never a guess from an empty value.
 """
 import json
@@ -33,7 +33,7 @@ def verdict(needs, parts, not_needed):
         outputs = entry.get("outputs") if isinstance(entry, dict) else None
         outputs = outputs if isinstance(outputs, dict) else {}
         detector = not_needed.get(part)
-        if detector and result == "skipped":
+        if detector and result == "skipped" and entry.get("outputs", {}) == {}:
             found = needs.get(detector)
             said = found.get("outputs") if isinstance(found, dict) else None
             if isinstance(said, dict) and said.get("needed") == "false":

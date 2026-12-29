@@ -15,16 +15,33 @@ def now():
     return int(os.environ.get("WORKTREE_GC_NOTICE_NOW", time.time()))
 
 
-def read_state(path):
+def read_record(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
             raise ValueError("unsafe or unreadable notice state")
         data = json.load(stream)
-    if data["repo"] != str(repo) or not isinstance(data["entries"], dict):
+    if data["repo"] != str(repo):
+        raise ValueError("wrong repository in notice record")
+    return data
+
+
+def read_state(path):
+    data = read_record(path)
+    if not isinstance(data["entries"], dict):
         raise ValueError("invalid notice state")
     return data
+
+
+def queued_removals():
+    # Only completed removal descriptions live here. They never enter the gate's entries.
+    if not os.path.lexists(queue):
+        return []
+    details = read_record(queue)["removed"]
+    if not isinstance(details, list) or not all(isinstance(detail, str) for detail in details):
+        raise ValueError("invalid removal notice queue")
+    return details
 
 
 def save(path, data):
@@ -56,7 +73,7 @@ def begin():
             if (not os.path.isabs(path) or type(entry["posted"]) is not int
                     or entry["posted"] <= 0 or not re.fullmatch("[0-9a-f]{64}", entry["identity"])):
                 raise ValueError("invalid notice entry")
-    data.update(new={}, removed={})
+    data.update(new={}, retries=len(queued_removals()))
     save(pending, data)
 
 
@@ -145,21 +162,26 @@ def finish(start, stop, only):
             entries[path] = row
         else:
             fresh[path] = row
-    removed = data["removed"]
+    removed = queued_removals()
     if fresh or removed:
         inbox, tag = delivery()
         os.environ["TZ"] = "Asia/Jerusalem"
         time.tzset()
         stamp = time.strftime("%H:%M IST %a %d %b", time.localtime(now()))
+        retries = data["retries"]
         lines = [f"### worktree-gc -> {tag} ({stamp}) {repo.name}: "
-                 f"{len(fresh)} worktrees go tomorrow, {len(removed)} removed today"]
+                 f"{len(fresh)} worktrees go tomorrow, {len(removed) - retries} removed today"]
+        if retries:
+            lines[0] += f", {retries} removed earlier"
         for path, row in fresh.items():
             lines.append("- Tomorrow · " + describe(path, row["branch"], row["head"]))
-        for path, detail in removed.items():
+        for detail in removed:
             lines.append(f"- Removed · {detail}")
-        lines.append("Keep one with golems-keep.json or add its path or branch to "
-                     "~/.config/golems/worktree-gc-pins.txt.")
+        lines.append("For .worktrees/ use golems-keep.json in the worktree Git admin directory. "
+                     'For T3 use git worktree lock --reason "why" <path>.')
         check_or_append(inbox, "\n" + "\n".join(lines) + "\n")
+        if removed:
+            queue.unlink()
         posted = now()
         for path, row in fresh.items():
             entries[path] = dict(identity=row["identity"], posted=posted)
@@ -174,16 +196,18 @@ if __name__ == "__main__":
                                Path.home() / ".local/state/golems/worktree-gc"))
     state = root / ("notice-" + hashlib.sha256(os.fsencode(repo)).hexdigest() + ".json")
     pending = state.with_suffix(".json.pending")
+    queue = state.with_suffix(".removed")
     try:
         if action == "begin":
             begin()
         elif action == "gate":
             gate(*args)
-        elif action == "removed":
+        elif action == "queue-removed":
             path, branch, head, archive = args
-            data = read_state(pending)
-            data["removed"][path] = describe(path, branch, head) + " · " + archive
-            save(pending, data)
+            read_state(pending)
+            removed = queued_removals()
+            removed.append(describe(path, branch, head) + " · " + archive)
+            save(queue, dict(repo=str(repo), removed=removed))
         elif action == "finish":
             try:
                 finish(*args)

@@ -35,7 +35,7 @@ describe("installSkill()", () => {
 
   function mockGitHub(
     skillName: string,
-    files: { path: string; content: string }[],
+    files: { path: string; content: string | Uint8Array<ArrayBuffer> }[],
   ) {
     global.fetch = mock(async (url: string | URL | Request) => {
       const u = typeof url === "string" ? url : url.toString();
@@ -61,6 +61,18 @@ describe("installSkill()", () => {
       return new Response("Not Found", { status: 404 });
     }) as unknown as typeof fetch;
   }
+
+  test("preserves PNG and Markdown bytes in the same skill", async () => {
+    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10, 0, 255]);
+    mockGitHub("sample", [
+      { path: "images/icon.png", content: png },
+      { path: "SKILL.md", content: "# Café" },
+    ]);
+    await installSkill("sample", { commandsDir });
+    const dir = join(commandsDir, "sample");
+    expect(await readFile(join(dir, "images/icon.png"))).toEqual(Buffer.from(png));
+    expect(await readFile(join(dir, "SKILL.md"), "utf8")).toBe("# Café");
+  });
 
   test("creates skill directory and writes SKILL.md", async () => {
     mockGitHub("cmux", [{ path: "SKILL.md", content: "# cmux skill" }]);
@@ -351,7 +363,7 @@ await installSkill("cmux", { commandsDir: process.env.TARGET_DIR });
     const proc = Bun.spawn([...testBun, runner], {
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, HOME: home, TARGET_DIR: target },
+      env: { PATH: process.env.PATH, HOME: home, TARGET_DIR: target },
     });
     const stderr = await new Response(proc.stderr).text();
     const exitCode = await proc.exited;

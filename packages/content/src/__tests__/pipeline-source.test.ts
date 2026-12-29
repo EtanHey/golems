@@ -16,7 +16,7 @@ it("B18 routes a brain report through the data endpoint with or without explicit
     expect(router.mock.calls[0][0]).toContain('params.type "brain"');
     plan.steps[0].params = {};
     const result = await executePlan(plan);
-    expect(JSON.parse(String(send.mock.calls[0][1]?.body)).type).toBe("brain");
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).not.toHaveProperty("type");
     expect(result.error).toContain("503");
     expect(result.error).toContain("brain data unavailable");
   } finally {

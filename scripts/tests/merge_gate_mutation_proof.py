@@ -32,8 +32,7 @@ MUTANTS = [
     ('unreadable text refused', "            if STRICT.search(command):\n", "            if True:\n"),
     ('short SHA accepted', "SHA = re.compile(r'[0-9a-f]{40}')", "SHA = re.compile(r'[0-9a-fA-F]{7,40}')"),
     ('GraphQL auto-merge allowed', "'enablePullRequestAutoMerge': 'auto'", "'enablePullRequestAutoMerge': None"),
-    ('preflight never times out', "cwd=scratch, capture_output=True, text=True, timeout=remaining)",
-     "cwd=scratch, capture_output=True, text=True)"),
+    ('preflight never times out', "proc.communicate(timeout=remaining)", "proc.communicate()"),
     ('stack merge allowed', "    if merge.stack:\n", "    if False:\n"),
     ('help treated as a merge', "    if flags.get('help') or flags.get('disable-auto'):\n",
      "    if flags.get('disable-auto'):\n"),
@@ -97,9 +96,9 @@ MUTANTS = [
     ('receipt for an older base accepted', "    if receipt.get('base_commit') != base_commit:\n",
      "    if False:\n"),
     ('missing base commit accepted', "        if not SHA.fullmatch(str(base_commit or '')):\n", "        if False:\n"),
-    ('two merges into one default branch allowed', "        if repo.casefold() in landed:\n", "        if False:\n"),
-    ('two merges counted across repositories', "        landed.add(repo.casefold())\n", "        landed.update(('etanhey/golems', 'etanhey/brainlayer'))\n"),
-    ('repo spelling hides the second merge', "        if repo.casefold() in landed:\n", "        if repo in landed:\n"),
+    ('two merges into one default branch allowed', "    if repo.casefold() in landed:\n", "    if False:\n"),
+    ('two merges counted across repositories', "    landed.add(repo.casefold())\n", "    landed.update(('etanhey/golems', 'etanhey/brainlayer'))\n"),
+    ('repo spelling hides the second merge', "    if repo.casefold() in landed:\n", "    if repo in landed:\n"),
     ('base commit not read', "'number,url,baseRefName,baseRefOid,headRefOid'", "'number,url,baseRefName,headRefOid'"),
     ('symlinked receipt followed', "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
     ('FIFO receipt blocks the check', "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NOFOLLOW"),
@@ -132,15 +131,17 @@ def run(tree, source):
     (tree / HOOK_REL).write_text(source)
     proc = subprocess.run([sys.executable, '-m', 'pytest', 'scripts/tests/test_merge_gate.py', '-q', '-x', '-n', '4',
                            '-p', 'no:cacheprovider'], capture_output=True, text=True, env=child_env(), cwd=tree)
-    return proc.returncode
+    return proc
 
 
 def main():
     original = (REPO / HOOK_REL).read_text()
     with tempfile.TemporaryDirectory() as scratch:
         tree = export(scratch)
-        if run(tree, original) != 0:
+        baseline = run(tree, original)
+        if baseline.returncode != 0:
             print('BASELINE FAILED: the unmutated export does not pass')
+            print(baseline.stdout, baseline.stderr, sep='\n', file=sys.stderr)
             return 1
         print('baseline: unmutated export passes')
         survivors = 0
@@ -149,9 +150,16 @@ def main():
                 print(f'NOT APPLIED  {name}: pattern found {original.count(old)} times')
                 survivors += 1
                 continue
-            caught = run(tree, original.replace(old, new)) != 0
-            survivors += not caught
-            print(f'{"CAUGHT  " if caught else "SURVIVED"}  {name}', flush=True)
+            result = run(tree, original.replace(old, new))
+            if result.returncode == 1:  # pytest reported a test failure
+                print(f'CAUGHT    {name}', flush=True)
+                continue
+            survivors += 1
+            if result.returncode == 0:
+                print(f'SURVIVED  {name}', flush=True)
+            else:
+                print(f'INCOMPLETE  {name}: pytest exit {result.returncode}', flush=True)
+                print(result.stdout, result.stderr, sep='\n', file=sys.stderr)
         print(f'{len(MUTANTS) - survivors}/{len(MUTANTS)} mutants caught')
         return 1 if survivors else 0
 

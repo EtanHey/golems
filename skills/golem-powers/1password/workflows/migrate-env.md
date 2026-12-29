@@ -193,13 +193,13 @@ mkdir -p "$HOME/.config/myapp" &&
 Some vars are global (not project-specific):
 
 - `EDITOR`, `VISUAL`
-- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`
+- `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL`
 - `PATH`, `HOME`, `USER`, `SHELL`, `TERM`, `LANG`, `LC_ALL`
 
-These go to `_global/{service}/{key}`:
+The script keeps each full key under `_global/misc/`.
 ```bash
-# EDITOR=vim → skip (system var)
-# GIT_AUTHOR_EMAIL=me@example.com → _global/git/AUTHOR_EMAIL
+# EDITOR=vim → _global/misc/EDITOR
+# GIT_AUTHOR_EMAIL=me@example.com → _global/misc/GIT_AUTHOR_EMAIL
 ```
 
 ---
@@ -235,10 +235,10 @@ op item list --vault "Private" | grep "^myproject/"
 
 Run:
 ```bash
-op inject -i .env.template | head -5
+op run --env-file .env.template -- true >/dev/null 2>&1
 ```
 
-Verify: Values are correctly resolved.
+Check the exit status. Zero means the template resolved.
 
 ### Step 3: Test application
 

@@ -988,6 +988,15 @@ class CodexReceipt(Base):
         self.fx.receipt(base_commit=None)
         self.refused('older base commit')
 
+    def test_live_preflight_needs_separate_calls_for_one_default_branch(self):
+        repo = self.fx.state['cwd_repo']
+        self.fx.state['prs'][f'{repo}#8'] = {'base': 'master', 'head': OTHER, 'base_oid': BASE_OID}
+        second = f'gh pr merge 8 --merge --match-head-commit {OTHER}'
+        self.assertDenied(self.claude(command=f'{self.MERGE} && {second}'),
+                          'first merge moves', 'Merge one PR per call', '#8')
+        self.assertInstalledPreflight(repo, '5', '--head', HEAD)
+        self.assertAllowed(self.claude(command=second))
+
     def test_two_merges_into_one_default_branch_need_two_calls(self):
         """The first merge moves the branch, so the second one's receipt is for a commit that is gone."""
         self.fx.state['prs']['EtanHey/golems#8'] = {'base': 'master', 'head': OTHER, 'base_oid': BASE_OID}
@@ -1012,6 +1021,35 @@ class CodexReceipt(Base):
                         f'{self.MERGE} || {self.MERGE}'):  # the same PR again: once merged, a repeat changes nothing
             with self.subTest(command=command):
                 self.assertAllowed(self.codex(command))
+
+    def test_retry_with_reordered_flags(self):
+        self.fx.receipt()
+        pin = f'--match-head-commit {HEAD}'
+        repo = self.fx.state['cwd_repo']
+        for first, retry in (
+                (self.MERGE, f'gh pr merge 5 {pin} --merge'),
+                (f'gh pr merge -R {repo} 5 --subject "two words" -m {pin}',
+                 f'gh -R {repo} pr merge {pin} -m 5 --subject "two words"')):
+            with self.subTest(retry=retry):
+                self.assertAllowed(self.codex(f'{first} || {retry}'))
+
+    def test_retry_with_different_options_is_a_separate_merge(self):
+        self.fx.receipt()
+        pin = f'--match-head-commit {HEAD}'
+        for retry in (f'{pin} --squash', f'{pin} --merge --subject new', f'{pin} --merge --admin=false',
+                      f'{pin} --merge --merge'):
+            with self.subTest(retry=retry):
+                self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 5 {retry}'), 'more than one PR')
+        first = f'{self.MERGE} --subject title --body text'
+        self.assertDenied(self.codex(f'{first} || {self.MERGE} --body title --subject text'), 'more than one PR')
+        self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 5 --match-head-commit {OTHER} --merge'),
+                          'moved from')
+        repo = self.fx.state['cwd_repo']
+        self.fx.state['prs'][f'{repo}#8'] = self.fx.state['prs'][f'{repo}#5']
+        self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 8 {pin} --merge'), 'more than one PR')
+        self.assertDenied(self.codex(f'{self.MERGE} || gh pr merge 5 {pin} --merge -R {repo}'), 'more than one PR')
+        self.assertDenied(self.codex(f'{self.MERGE}; gh pr edit 5 --base main; gh pr merge 5 {pin} --merge'),
+                          'changes a PR')
 
     def test_a_running_or_killed_preflight(self):
         self.fx.receipt(verdict='RUNNING')
@@ -1177,6 +1215,12 @@ class CodexT3Tool(Base):
         codex = [self.t3(case) for case in cases]
         self.assertNoPreflight()
         claude = [self.claude('mcp__t3-code__pull_request_merge', case) for case in cases]
+        # A repository that is not text crashes the check; each launcher has its own words for that.
+        crashed = next(i for i, case in enumerate(cases) if case.get('repository') == 7)
+        self.assertEqual(codex[crashed][0], claude[crashed][0])
+        self.assertIn('It crashed. Report this to the lead.', codex[crashed][1])
+        self.assertIn("a golems safety check couldn't run.", claude[crashed][1])
+        codex[crashed] = claude[crashed]
         self.assertEqual(codex, claude)
         self.assertEqual([verdict for verdict, _ in codex].count('allow'), 7, codex)
 
@@ -1204,6 +1248,30 @@ class CodexT3Tool(Base):
         self.assertAllowed(self.t3(None, raw=event + ' ' * (limit - len(event))))  # exactly the limit: judged
         # One past it, still a complete event up to the read's cut, junk only after: refused on length.
         self.assertDenied(self.t3(None, raw=event + ' ' * (limit + 1 - len(event)) + 'junk'), "couldn't run")
+
+    def test_static_single_pr_lookup_budget(self):
+        from io import StringIO
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('merge_gate_budget', HOOK)
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        event = {'tool_name': self.TOOL, 'tool_input': dict(T3_PIN, number=6), 'cwd': str(self.fx.work)}
+        repo = T3_PIN['repository']
+        pr = dict(number=6, url=f'https://github.com/{repo}/pull/6', baseRefName='side', headRefOid=HEAD)
+        for elapsed, code in ((2.6, 0), (4.6, 2)):
+            with self.subTest(elapsed=elapsed), patch.object(gate, 'time') as clock, \
+                    patch.object(gate.subprocess, 'run') as run, patch.object(sys, 'stdin', StringIO(json.dumps(event))), \
+                    patch.object(sys, 'stdout', StringIO()) as output:
+                clock.monotonic.side_effect = lambda: elapsed if run.called else 0
+                run.side_effect = [subprocess.CompletedProcess([], 0, json.dumps(pr)),
+                                   subprocess.CompletedProcess([], 0, 'main')]
+                self.assertEqual(gate.main(['--static']), code, output.getvalue())
+                if code:
+                    self.assertEqual(run.call_count, 1)
+                    self.assertIn('before starting the lookup', output.getvalue())
+                else:
+                    self.assertEqual(run.call_args.args[0][1], 'api')
+                    self.assertAlmostEqual(run.call_args.kwargs['timeout'], gate.STATIC_LOOKUP_SECONDS)
 
     def test_no_side_branch_pass_without_githubs_default_branch(self):
         """Codex T3 only: a base counts as a side branch only when the default branch was really read."""

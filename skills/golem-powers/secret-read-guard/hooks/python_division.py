@@ -206,6 +206,27 @@ def _data_values(stmt):
     return None
 
 
+def literal_source_write(code):
+    """Recognize exactly a Path import and one write_text of a literal."""
+    try:
+        if any(_CODING.search(line) for line in code.splitlines()[:2]):
+            return None
+        body = _parse(code).body
+        if len(body) != 2 or not isinstance(body[0], ast.ImportFrom) or _data_values(body[0]) != []:
+            return None
+        stmt = body[1]
+        if not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Attribute) and _data_values(stmt)):
+            return None
+        target = stmt.value.func.value.args[0].value
+        data = stmt.value.args[0]
+        if isinstance(target, str) and isinstance(data, ast.Constant) and isinstance(data.value, str):
+            return target, ast.get_source_segment(code, data), data.value
+    except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError):
+        pass
+    return None
+
+
 def documentation_text(code):
     """Mask only doc delimiters in passive data. A later unknown use of a
     variable anywhere in the program cancels the entire exemption.

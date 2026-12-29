@@ -1,3 +1,4 @@
+import { nodePath } from './lib/node-home.mjs';
 import { test, expect, setDefaultTimeout } from 'bun:test';
 import { mkdtempSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync, readdirSync, statSync, utimesSync, chmodSync, openSync, closeSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -32,7 +33,7 @@ function fixture(check, { pythonRow = false, indirectRow = false } = {}) {
     writeFileSync(join(dir, 'scripts/ratchet/indirect-row.sh'), 'command -v python3 >> "$ROW_WHICH"\nif [ ! -f indirect-attempt ]; then touch indirect-attempt; exit 7; fi\n');
     writeFileSync(join(dir, 'scripts/ci/prepush-touched.sh'), '#!/bin/bash\nrefs="$(cat)"\nprintf "touched held=%s refs=%s\\n" "${GOLEMS_HEAVY_SUITE_HELD:-}" "$refs" >> "$CALL_LOG"\nexit "${TOUCHED_FAIL:-0}"\n');
     writeFileSync(join(dir, 'scripts/ratchet/local-run.sh'), `#!/bin/bash
-set -e
+set -e # Like the real one it knows the line: take_line mac-table
 if [ "\${REQUIRE_MAC_OWN_LEASE:-0}" = 1 ]; then
 python3 - <<'PY'
 import errno, fcntl, os
@@ -70,7 +71,7 @@ if(name==='git') {
   else if(a[0]==='rev-parse') console.log(a.some(x=>x.includes('origin/master'))?'${base}':'${head}');
   else if(a[0]==='merge-base') console.log('${base}');
   else if(a[0]==='check-ignore') {} // the fixture ignores docs.local, as the repository does
-  else if(a[0]==='status') {}
+  else if(a[0]==='status') { if(e.DIRTY) console.log(' M tracked'); }
   else if(a[0]!=='cat-file') process.exit(8);
 }
 `;
@@ -80,7 +81,7 @@ if(name==='git') {
       writeFileSync(log, '');
       const result = spawnSync('bash', ['.githooks/pre-push'], { cwd: dir, input, encoding: 'utf8',
         // Model a fresh push; the fake coordinator supplies the fixture's lease.
-        env: { ...process.env, GOLEMS_HEAVY_SUITE_HELD: '', HOME: dir, PATH: join(dir, 'bin') + ':' + process.env.PATH,
+        env: { GOLEMS_HEAVY_SUITE_HELD: '', HOME: dir, PATH: join(dir, 'bin') + ':' + nodePath,
           CALL_LOG: log, ROW_CALLS: join(dir, 'row-calls'), ROW_PASS_CALLS: join(dir, 'pass-calls'), ROWS_FILE: join(dir, 'scripts/ratchet/rows.json'), SCRIPTS_ROOT: join(dir, 'scripts'), ...extra } });
       return { ...result, output: result.stdout + result.stderr, calls: readFileSync(log, 'utf8') };
     };
@@ -166,6 +167,17 @@ test('multiple live refs measure each candidate, isolating another SHA from the 
   expect(failed.output).toContain('cleanup failed; retained');
 }));
 
+test('a dirty checkout reports the candidate and row command after cleanup', () => fixture((run, dir) => {
+  const r = run({ DIRTY: '1', ROW_FAIL: '1' });
+  expect(r.status).toBe(1);
+  expect(r.calls).toContain('worktree remove');
+  expect(readdirSync(join(dir, 'docs.local/prepush-ratchet'))).toEqual([]);
+  const row = JSON.parse(readFileSync(join(dir, 'scripts/ratchet/rows.json'))).rows[0];
+  const reason = r.output.split('\n').find(line => line.includes('BLOCKED fixture-ci FAIL'));
+  expect(reason).toContain(`from a clean checkout of ${head} run: ${row.command}`);
+  expect(reason).not.toContain('prepush-ratchet/');
+}));
+
 test('CI rows retry only failures once and record recovered rows in the FLK-L ledger', () => fixture((run, dir) => {
   const r = run({ ROW_FLAKE: '1' });
   expect(r.status).toBe(0);
@@ -181,6 +193,41 @@ test('CI rows retry only failures once and record recovered rows in the FLK-L le
   expect(entry.command).toContain('ROW_FLAKE'); expect(entry.host.length).toBeGreaterThan(0);
   expect(Number.isNaN(Date.parse(entry.ts))).toBe(false);
 }));
+function batchRetry(missing) {
+  fixture((_, dir) => {
+    const rows = ['left', 'right'].map(id => ({
+      id, metric: id, kind: 'unit', runner: 'ci', direction: 'max', ceiling: 1,
+      command: 'python3 scripts/ratchet/measure-code.py --lines ' + id,
+    }));
+    writeFileSync(join(dir, missing === 'left' ? 'right' : 'left'), 'ready\n');
+    // The next row restores the missing file before the single-row retry.
+    rows.push({ id: 'restore', metric: 'restore', kind: 'unit', runner: 'ci',
+      direction: 'pass', ceiling: true, command: 'touch ' + missing });
+    const file = join(dir, 'scripts/ratchet/rows.json');
+    writeFileSync(file, JSON.stringify({ schema: 1, rows }));
+    copyFileSync(resolve('scripts/ratchet/measure-code.py'), join(dir, 'scripts/ratchet/measure-code.py'));
+    const userBase = spawnSync('python3', ['-m', 'site', '--user-base'], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME },
+    }).stdout.trim();
+    const result = spawnSync('node', ['scripts/ratchet/pre-push.mjs', '--ci'], {
+      cwd: dir, encoding: 'utf8', env: {
+        HOME: dir, PATH: join(dir, 'bin') + ':' + nodePath, PYTHON_BIN: 'python3', PYTHONUSERBASE: userBase,
+        CALL_LOG: join(dir, 'calls'), ROWS_FILE: file, GOLEMS_PREPUSH_UPDATES: `HEAD ${head} refs/tags/test ${old}`,
+      },
+    });
+    expect(result.stdout).toContain(`row ${missing}: exit 1 (size batch)`);
+    expect(result.stdout).toContain(`row ${missing}: exit 0 in`);
+    expect(result.status, result.stderr).toBe(0);
+    const entry = JSON.parse(readFileSync(join(dir, '.golems/prepush-flakes.jsonl'), 'utf8'));
+    expect(entry.row).toBe(missing);
+    expect(entry.first_exit).toBe(1);
+    expect(entry.first_tail).toContain('ratchet measure-code:');
+    expect(entry.first_tail).toContain(`'${missing}'`);
+  });
+}
+test('size retry preserves the first batch error before a successful neighbor', () => batchRetry('left'));
+test('size retry preserves the last batch error after a successful neighbor', () => batchRetry('right'));
+
 test('CI passing rows run once and persistent failures run twice before blocking', () => fixture((run, dir) => {
   expect(run().status).toBe(0);
   expect(readFileSync(join(dir, 'row-calls'), 'utf8').trim().split('\n')).toHaveLength(1);
@@ -252,6 +299,22 @@ test('a missing tool is named on the last lines of a refusal', () => fixture((ru
   expect(lines.at(-2)).toStartWith('ratchet: BLOCKED fixture-py CANNOT RUN HERE pytest: ');
   expect(lines.at(-3)).toBe('ratchet: CI ratchet failed before push');
 }, { pythonRow: true }));
+test('Mac rows that never got a slot block the push as not run, not as failed', () => fixture(run => {
+  const r = run({ HOST_NAME: 'MacBook-Pro', MAC_FAIL: '75' });
+  expect(r.status).toBe(75); expect(r.output).toContain(`Mac rows NOT RUN for ${head}`);
+  expect(r.output).toContain('BLOCKED mac-rows NOT RUN'); expect(r.output).not.toContain('mac-rows FAIL');
+}));
+test('a branch whose table script is older than the line stops before anything is measured', () => fixture((run, dir) => {
+  // The script as it was before the line, where this checkout has that commit. The first lines keep a red run harmless.
+  const before = spawnSync('git', ['show', 'd631857eccee0aed379cf4a41d758cfc4dc7aaac:scripts/ratchet/local-run.sh'], { encoding: 'utf8' });
+  writeFileSync(join(dir, 'scripts/ratchet/local-run.sh'), `#!/bin/bash\necho "mac $*" >> "$CALL_LOG"\nexit 1\n${before.status === 0 ? before.stdout : ''}`);
+  const r = run({ HOST_NAME: 'MacBook-Pro' });
+  expect(r.output).toContain("NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.");
+  expect(r.status).toBe(1); expect(r.output).not.toContain('mac-rows FAIL');
+  expect(r.calls).not.toContain('mac --pr'); expect(existsSync(join(dir, 'row-calls'))).toBe(false);
+  // Where no Mac table would run, its age does not matter.
+  expect(run({ HOST_NAME: 'MacBook-Pro', NO_PR: '1' }).status).toBe(0);
+}));
 test('each failing step keeps its exit code and its log; a pass leaves none', () => fixture((run, dir) => {
   const kept = () => { try { return readdirSync(join(dir, 'docs.local/prepush-logs')); } catch { return []; } };
   expect(run().status).toBe(0); expect(kept()).toEqual([]);
@@ -271,7 +334,7 @@ function repo(check) {
   mkdirSync(resolve('docs.local/n4-tests'), { recursive: true });
   const dir = mkdtempSync(resolve('docs.local/n4-tests/real-'));
   const work = join(dir, 'work');
-  const env = { PATH: join(dir, 'bin') + ':' + process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
+  const env = { PATH: join(dir, 'bin') + ':' + nodePath, HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(dir, 'gitconfig'),
     GIT_AUTHOR_NAME: 'fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid', GIT_COMMITTER_NAME: 'fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
     CALL_LOG: join(dir, 'calls') };
   const git = (...args) => {
@@ -348,6 +411,15 @@ if [ -n "\${TOUCHED_FAIL:-}" ]; then echo "touched-reason" >&2; exit "$TOUCHED_F
 }
 // After "CI ratchet failed before push" come only the causes, then the log path.
 const causes = r => r.lines.slice(r.lines.lastIndexOf('ratchet: CI ratchet failed before push') + 1, -1);
+
+test('repeated performance samples render one row on push', () => repo(({ scenario, row }) => {
+  const r = scenario({ behind: false, branch: list => [...list, row('sample', {
+    metric: 'latency_p50_ms', kind: 'perf', direction: 'max', ceiling: 10, repeats: 2, command: 'echo 4',
+  })] });
+  expect(r.status).toBe(0);
+  expect(r.stdout.match(/ratchet row sample: exit 0/g)).toHaveLength(2);
+  expect(r.stdout).toContain('| `sample` latency_p50_ms | perf |');
+}));
 
 test('a branch behind master is not refused for the rows master added since', () => repo(({ scenario }) => {
   const r = scenario();
@@ -442,7 +514,7 @@ test('a slow log writer still puts the reason before the last line, on the termi
   // hook's grace for its writers.
   mkdirSync(join(dir, 'slow'));
   writeFileSync(join(dir, 'slow/tee'), '#!/bin/sh\nbuf="$0.$$"\ncat > "$buf"\nsleep 0.5\n/usr/bin/tee "$@" < "$buf"\nrm -f "$buf"\n', { mode: 0o755 });
-  const PATH = `${join(dir, 'slow')}:${join(dir, 'bin')}:${process.env.PATH}`;
+  const PATH = `${join(dir, 'slow')}:${join(dir, 'bin')}:${nodePath}`;
   for (let i = 0; i < 2; i++) {
     const r = await pushToFiles({ PATH, TOUCHED_NOISE: '300000', TOUCHED_FAIL: '7' }).done;
     expect(r.status).toBe(7);

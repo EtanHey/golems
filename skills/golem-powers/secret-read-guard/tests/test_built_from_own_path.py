@@ -178,6 +178,47 @@ def test_more_paths_built_from_an_allowed_file_are_refused(results, command, tar
     assert "stay readable by their exact paths" in why(proc)
 
 
+@HOSTS
+@pytest.mark.parametrize("search", ["grep -- -l", "grep -in -- --with-filename", "grep -F -- -H"])
+def test_grep_literal_pattern_after_separator(results, codex, search):
+    proc = bash(results, 'test -n "$(' + search + ' {res})"', codex=codex)
+    assert proc.returncode == 0 and verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@HOSTS
+@pytest.mark.parametrize("search", [
+    "grep -l -- -l {res}", "grep --with-filename -- x {res}",
+    "grep -e -- -l {res}", "grep -ie -- -H {res}",
+    "grep -- -l {repo}/README.md {res}", "grep -e x -- -l {res}",
+    "grep -- -l {other_res}", "grep -- -l* {res}", "strings -- -f {res}",
+])
+def test_grep_separator_keeps_name_and_path_checks(results, codex, search):
+    proc = bash(results, 'test -n "$(' + search + ')"', codex=codex)
+    assert verdict(proc) == "deny", proc.stdout + proc.stderr
+
+
+@HOSTS
+@FILES
+@pytest.mark.parametrize("reader", ["awk", "gawk", "nawk", "mawk"])
+def test_awk_family_first_line_only(results, target, codex, reader):
+    command = f"test -n \"$({reader} 'NR==1 {{print $1}}' {target})\""
+    proc = bash(results, command, codex=codex)
+    assert proc.returncode == 0 and verdict(proc) == "allow", proc.stdout + proc.stderr
+
+
+@HOSTS
+@FILES
+@pytest.mark.parametrize("reader", ["awk", "gawk", "nawk", "mawk"])
+@pytest.mark.parametrize("program", [
+    "'{print FILENAME}'", "-f {repo}/p.awk", "'{print > \"/dev/stdout\"}'",
+    pytest.param("'@include \"x\"; NR==1{print}'", id="external"),
+    pytest.param("'NR==1{@f()}'", id="indirect"),
+])
+def test_awk_family_still_checks_programs(results, target, codex, reader, program):
+    proc = bash(results, f'test -n "$({reader} {program} {target})"', codex=codex)
+    assert verdict(proc) == "deny" and "agent session folder" in why(proc)
+
+
 # Ordinary reads: a substitution that only reads the file (its quoted program
 # may hold `|`, `>`, `;`), inline code whose strings or comments hold the
 # letter of a name, printing the name, `Path(...)` in a name, and a variable

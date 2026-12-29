@@ -203,7 +203,9 @@ def expand(findings, row_map, chunk):
     source = rows(chunk)
     saved = decode(Path(row_map).read_text())
     expected = {'sha256': hashlib.sha256(Path(chunk).read_bytes()).hexdigest(), 'rows': mapping(source)}
-    if saved != expected:
+    # JSON true and 1.0 compare equal to 1 in Python, but neither is a line number.
+    if saved != expected or any(type(row[key]) is not int for row in saved['rows'].values()
+                                for key in ('line', 'raw_line')):
         raise Invalid('map_mismatch')
     accepted, rejected = [], collections.Counter()
     for value in Path(findings).read_text().split('\n'):

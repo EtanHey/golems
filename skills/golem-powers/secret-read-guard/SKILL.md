@@ -98,6 +98,11 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   runs, so a link made in it is invisible to a later read: every name this
   command links (or copies a listed file to) is an alias, and reading it later
   in the same command is refused.
+  One exception lets you run `mv -n /repo/a.env ~/.config/tool/` alone. Use literal paths
+  to singly linked, listed files in a repo. The existing destination must be your own
+  700 folder outside Git on the same volume, with no symlinks or name collisions.
+  The check sees only ordinary repositories, so if you keep your home folder in a bare
+  repository, check the destination yourself first.
 - **A file it can't name.** A printing command whose file is only known at
   run time (`f=$(grep -l ...); cat "$f"`, xargs input, `while read f`) is
   refused: fail-closed. The refusal says to run the lookup first and name the

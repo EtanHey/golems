@@ -34,10 +34,7 @@ export async function planToday(): Promise<DailyPlan> {
 }
 
 /** Return the morning plan; this API does not deliver notifications. */
-export async function morningNudge(): Promise<DailyPlan> {
-  const plan = await planToday();
-  return plan;
-}
+export { planToday as morningNudge };
 
 /** Get CoachGolem's own status */
 export async function getStatus(): Promise<GolemStatus> {

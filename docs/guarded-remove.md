@@ -35,7 +35,9 @@ refuses to run on anything older. The shebang is `/usr/bin/env python3`, which i
 3.14 on both Macs; macOS's own `/usr/bin/python3` is 3.9 and is refused.
 
 The release ships the lists it reads next to itself, `scripts/lib/trim-build-output-names.txt`,
-`scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt` and `scripts/lib/kept-models.txt` (`scripts/release/shipped-paths.json`). It finds them
+`scripts/lib/retired-checkouts.txt`, `scripts/lib/ruled-folders.txt`, `scripts/lib/store-work-copies.txt`,
+`scripts/lib/published-package-files.txt`
+and `scripts/lib/kept-models.txt` (`scripts/release/shipped-paths.json`). It finds them
 through its resolved path, so `~/.golems/current/scripts/guarded-remove` reads them from the
 release directory `current` points at.
 
@@ -67,7 +69,7 @@ regular file each).
 }]
 ```
 
-`path`, `kind`, `reason` and `authority` are required non-empty strings; unknown fields are
+`path`, `kind`, `reason` and `authority` are non-empty strings. Only `runtime-copy` may omit `reason`. Unknown fields are
 refused. Paths are literal and absolute: no `~`, `$`, glob characters, `..` or trailing
 slash. Every component must be spelled exactly as it is stored on disk: APFS opens
 `.CODEX` or a differently normalised `café` as the real folder, so a spelling that differs
@@ -78,7 +80,8 @@ names (case-folded, NFC), so a parent folder can never sweep the entries below i
 A manifest may mix kinds. Some rows keep proof files: a `retired-checkout` row's bundles and
 patches, a `verified-archive` or `archive-work-copy` row's six receipt files and its `receipt_dir`, an
 `unreleased-bundle` row's `authority_file`, and the `ruling_file` of any `ruled-folder`, `ignored-eval-run`,
-`drive-verified-raw`, `hub-model` or `archive-work-copy` row.
+`drive-verified-raw`, `hub-model`, `store-work-copy` or `archive-work-copy` row. A `store-work-copy`
+row also protects its `live_store` and `backup`. A `runtime-copy` row protects its shared executable.
 Before any row's own checks, one pass over the whole
 manifest compares every target with every other row's proofs: a target that is another row's
 proof file (the same device and inode, so a hard link counts), contains one or that row's
@@ -96,8 +99,11 @@ refused for another reason still refuses the rows it conflicts with.
 | `hub-model` | Exactly `~/.cache/huggingface/hub/models--<org>--<name>`, not on `scripts/lib/kept-models.txt`, named by a `ruling_file`. Every file is [proven public by content](#hub-model-a-downloaded-hugging-face-model) against the hub's public listing for its snapshot's commit, and downloadable with no login (not private, gated or disabled). Its shared files in the hub's `blobs/` go with it when nothing else links them. |
 | `ignored-eval-run` | One Git-ignored file or directory at `docs.local/evals/<set>/<name>` in a registered linked worktree. The [ruling file](#ignored-eval-run) must name the exact target, and the scratch checks apply. |
 | `release-asset-copy` | The directory contains at least one file and only regular files directly inside it. Each file's exact name matches a single asset on the published GitHub release, and its SHA-256 matches that asset's `sha256:` digest. A missing digest, extra local file, subfolder or symlink refuses the whole directory. All deny lists apply. |
+| `runtime-copy` | One unused Node or Bun file outside the shared Vite+ folder matches the same version there by SHA-256. [Runtime copies](#runtime-copies) |
 | `retired-checkout` | The exact home-relative root appears in `scripts/lib/retired-checkouts.txt`. All local commits, edits and stashes pass the archive checks below. No linked worktrees, matching open PRs, untracked files or unexpected ignored paths. All deny lists apply. |
+| `released-clone` | One [finished stand-alone clone](#released-clone) under `Gits/<repo>-worktrees/` with the owner's written release, a matching main checkout and live proof of its history on origin. The tree must be clean unless `saved_to` proves copies of loose files. |
 | `ruled-folder` | One directory outside Git whose exact home-relative path is in `scripts/lib/ruled-folders.txt`. The [ruling file](#ruled-folder) names the exact directory and binds each accepted web asset by path and SHA-256. |
+| `store-work-copy` | One [listed database rehearsal directory](#store-work-copy) with an exact ruling, a live SQLite store and a newer, finished backup. |
 | `unreleased-bundle` | An app bundle with no release (a local candidate build). All five checks below pass. |
 | `verified-archive` | One regular file with one link under a Git checkout's ignored `docs.local/`. A clear scanner result, pack, Brain Drive verification, downloaded member and manifest must agree. The file must still match the recorded size and SHA-256 through its open descriptor. |
 | `drive-verified-raw` | One owner-approved recording outside Git with matching local hashes and fresh Drive metadata. See [raw recordings](#raw-recordings). |
@@ -201,7 +207,7 @@ same-size rewrite with the mtime put back, a new hard link) stops the removal be
 A hard-linked group with a name the proof did not hash (outside `files/` and `links/`, such as
 `index.db`) refuses before the first unlink, with nothing removed.
 
-Hard links in general: no directory kind refuses a file with more than one link. The remover
+For directory kinds that permit hard links, the remover
 unlinks the names inside the tree. A file also linked from outside the tree keeps its other name
 and its data. The preview counts its bytes only when every one of its links is inside the tree.
 Single-file targets must have a link count of one.
@@ -390,6 +396,7 @@ and no other kind changes.
   A SwiftPM index record `…/index/store/v<N>/records/<BB>/<name>-<hash>` or unit `…/index/store/v<N>/units/<name>-<hash>`
   (the shape [above](#build-output-inside-buildnoindex)) is cleared the same way when that index store sits inside a
   `.build`, wherever the `.build` sits: at a checkout root or in a package subfolder.
+  An ignored `.build` that passes the [SwiftPM layout checks](#build-output-inside-buildnoindex) gets the same build database, index and compiler product rules, including a full scan of native token-named products matched to tracked Swift sources.
 - **A folder** with such a name is cleared when it is a package folder: a package slot (`node_modules/<pkg>`,
   `node_modules/@scope/<pkg>`) or a bun cache package holding a `package.json`; a package with its own
   `package.json` vendored inside another (`next/dist/compiled/jsonwebtoken`, `effect/Secret`); a crate holding a
@@ -427,24 +434,28 @@ and no other kind changes.
     algorithm with an OID. This is a shape check, not a full X.509 parse; a private key opens with an INTEGER and
     fails at once.
 - **The credential scan.** Every file cleared by these rules is read in full, with no size limit, in 1 MiB pieces
-  that overlap by 64 KiB, so a match across a piece edge is found; one read per inode. It refuses on the scratch
+  that overlap by 64 KiB, so a match across a piece edge is found. It refuses on the scratch
   credential forms (a PEM, PGP or PuTTY private key, a JSON `private_key` field, a provider token starting `sk-`,
   `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`, `sbp_`, `xoxb-`, `xoxa-`, `xoxp-`, `xoxr-`, `xoxs-`, `AKIA` or
   `ASIA`) and, for these files only, on three more shapes: Stripe live keys `sk_live_` and `rk_live_`, npm tokens
   `npm_` (36 characters) and Hugging Face tokens `hf_`. The other kinds keep their scan as it was. `secret-read-guard`
   also masks `glpat-`, `sb_secret_`, `AIza`, `pk_` keys, JWTs (`eyJ…`) and long random words; those shapes live in
   that skill's script, which the remover does not ship, and JWT and random-word shapes match ordinary minified code
-  and test fixtures, so they are not added. Package files do hold fake keys. On the M4 on 23 Dec 2026 the scan
-  refused, among files the name rules would otherwise clear: `bun-types/docs/runtime/secrets.mdx` (a provider-token
-  example; one copy per installed `bun-types`) and `google/oauth2/gdch_credentials.py` (a JSON `private_key` field in
-  code). The scan is not weakened for them.
+  and test fixtures, so they are not added.
+- **Published example.** The remover's `lib/published-package-files.txt` never starts a scan. When the
+  credential scan already finds a hit in a proven ignored `node_modules` of a `build-output` or
+  `released-clone` row, the remover reads to the end and checks the regular file's exact path after the
+  last `node_modules/` and its whole-file SHA-256. Only the published `bun-types` 1.3.11 page at
+  `bun-types/docs/runtime/secrets.mdx` is listed. Preview and unlink checks still apply. A missing or
+  empty list, a malformed line or a duplicate refuses the run.
 - **Bound from preview to unlink.** The preview records a digest over every cleared file's path and sha512 and every
   cleared link's path and target text (`proof_sha256`); apply scans again and refuses when the digest differs, so a
   cleared file with other bytes, even with the same size and its time stamp put back, or a retargeted link, stops the
   apply before anything goes. Apply then unlinks each
   cleared file only while its stat still matches what its own scan read, ctime included, as in
-  [the pnpm store](#the-pnpm-store-v11-only). Two names of one file (hard links) in the same tree are read once and
-  both bound, so apply counts the names it unlinks and never stops half way; a link into a package manager's store
+  [the pnpm store](#the-pnpm-store-v11-only). Hard links are normally read once. Inside a proven `node_modules`, the
+  credential scan reads two of them separately when their paths after the last `node_modules/` differ.
+  Both names stay bound, so apply counts the names it unlinks. A link into a package manager's store
   outside the tree stays allowed and keeps the store's copy.
 - **Untracked.** A build folder may hold no tracked file at all ([above](#node_modules-and-next-must-be-regenerable)).
   In a cache, Git must track none of the files and links these rules newly clear: the remover asks every checkout
@@ -467,6 +478,21 @@ database name such as `backup.db`), a folder named `Backup` or `backups`, the ot
 (`*.bak`, `*.sparsebundle`, `*.key`, …), and the database, model and session-history classes. A `Backup` folder in
 the Homebrew cache refuses with advice: look at what it holds and have the owner remove that one folder by hand
 before the cache goes.
+
+## Runtime copies
+
+Use up to 200 `runtime-copy` rows per manifest. Each names one file under a folder called
+`vite-plus`, either `js_runtime/node/<version>/bin/node` or
+`package_manager/bun/<version>/bun/bin/bun.native`. A version has three decimal parts separated by dots.
+The matching path under `~/.local/share/vite-plus` must be readable. Both files must be regular,
+owned by the caller and reached without symlinks. The target must have one hard link and be outside
+the shared folder even by directory identity. Only the target must be unused.
+Under `~/.t3`, the `vite-plus` folder must be below `worktrees/<project>/<id>/`.
+
+Preview and apply compare full SHA-256 hashes. Apply checks the target again before unlinking it.
+The shared hash can be reused within a run while the file identity is unchanged. Neither file may
+change since preview. This frees disk space only. To prevent new copies, put the real Node and Bun
+programs ahead of the Vite+ shims in `PATH` before launching tests with an empty home.
 
 ## `release-asset-copy`: copies of published files
 
@@ -724,6 +750,98 @@ The list takes one exact home-relative path per line. `#` starts a comment. Only
   from EtanHey or a configured owner matching a local branch name or commit refuses.
   Unknown remote formats, failed queries, incomplete results and reaching the 1,000-PR
   query limit refuse. Archive and PR checks repeat before removal.
+
+## `released-clone`
+
+One row names one finished clone. Give the absolute path to `Gits/<repo>-worktrees/<name>` under
+the home. In `authority`, quote the owner's written release between double quotation marks.
+The receipt records the quotation and `authority_checked: quotation-present` when the
+manifest row passes validation. This checks only for a nonempty quotation. The caller checks
+who wrote it and that it releases this clone.
+
+- **Two checkouts.** The clone and `Gits/<repo>` must be separate real folders with real
+  `.git` directories and the same single GitHub origin. SSH and HTTPS spellings of the same
+  repository agree. The clone must stand outside every other checkout. The metadata and
+  configuration checks for a [retired checkout](#retired-checkout) apply. A linked worktree,
+  a submodule, an unfinished operation, a link inside Git metadata or even an empty
+  `.git/objects/info/alternates` refuses it. For a symlink under `.git/hooks`, the refusal
+  shows the hook path and the link text without opening its target.
+- **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
+  `objects` directories, including bare repositories. It checks the directory itself and
+  each path in `objects/info/alternates` by folder identity, resolving relative names from
+  the borrowing object directory. The walk skips folders that disappear. Other read errors
+  and unresolved alternates refuse. Each row walks both roots once in preview and once just
+  before removal, after the final GitHub lookup and before the final open-file check.
+  Time grows with the number of folders, even for a small clone. It skips
+  `node_modules`, `.build*` and everything in `.git` except the object store check and
+  `modules` and `worktrees`. It does not descend through symlinked folders,
+  search other roots or inspect object paths supplied to other processes in their environment.
+- **History on origin.** Each check uses `gh` to read all pages of GitHub branches and tags
+  for the checked origin, public or private. Sign in to `gh` with access to that repository.
+  An origin with no branches, a rename, a changed or missing page, or a failed or unreadable
+  answer refuses. Retry a changed listing once it settles. Only tips
+  the clone holds count. Git follows an annotated tag from its local object to its commit.
+  Every ref, including tags and tracking refs, HEAD even when detached, and every stash entry
+  must lead to a commit in that history. A tracking ref alone proves nothing. The preview
+  counts unpublished commits reachable only through reflogs. To release those too, give that
+  exact integer in `reflog_only`. Omit it for zero. An unpublished commit outside even the
+  reflogs always refuses.
+- **What goes with the clone.** Preview and receipt list local tag names and object IDs
+  (`tags`), those missing or different on origin (`tags_not_on_origin`), non-sample hook
+  names (`hooks`) and the count of local non-commit objects outside the proven history
+  (`unpublished_noncommits`). For each tag list longer than 20, the terminal shows the count
+  and the first 20 names in sorted order. The receipt and saved preview keep every name and
+  object ID. An annotated tag can carry a message or signature. If origin
+  lacks that exact name and object, list its short name in `release_tags`, for example
+  `"release_tags": ["trial"]`, or the row refuses. Its commit still needs proof. Local
+  lightweight tag names, unreferenced blobs and trees, hooks, config and exclude rules
+  go with the clone without separate approval.
+- **Clean and unused.** The index must match HEAD. By default each tracked file or link must
+  match its Git blob and any untracked file refuses. The only ignored paths allowed are
+  real folders on the build-output list that pass the [build checks](#node_modules-and-next-must-be-regenerable),
+  including the manifest or lockfile beside `node_modules` and `.next`. Only inside a proven
+  ignored `node_modules` does the [build-output name rule](#names-judged-by-place-build-output-and-cache)
+  apply. For example, a package's `basic-credentials.d.mts` needs a package manifest and a
+  full credential scan. The common deny lists still apply elsewhere. Archives, certificates and
+  session files refuse even when tracked. Audio and video files must be regular files whose raw
+  bytes match a regular Git blob in the exact HEAD proven on origin. This covers a tracked demo
+  and its copy in an ignored build folder. A staged file, an older commit or a Git LFS pointer
+  cannot prove the recording's bytes. An open file or a process running
+  from the clone refuses it.
+- **Optional saved copies.** To release unstaged edits or untracked files, first save them
+  yourself. Set `saved_to` to the absolute, normalized path of the folder holding those copies.
+  For example, `logs/run.log` in the clone needs `logs/run.log` under that folder. Use a
+  permanent folder outside the entire sibling `-worktrees` directory. No manifest target may
+  contain that folder or sit inside it. Links anywhere in the copy path refuse.
+  Each loose file and its copy must be regular files with one link. The remover opens both
+  without following links, scans their contents for credentials and compares their SHA-512
+  digests. A missing or different copy refuses by name. The preview binds the copies' identities
+  and contents. The receipt records `saved_to` and the relative paths in `saved_files`.
+  The tool never creates copies. Denied names, ignored paths outside approved build output,
+  staged changes, deleted tracked files, mode changes, hidden or unmerged entries and
+  unfinished Git operations still refuse. With `saved_to`, any stash also refuses.
+  The last check of the copies runs just before the removal starts. Leave the copies alone until
+  it ends, and keep them on a normal folder, not on a mount that shows the clone itself.
+
+Except for the borrower walk, preview, apply's first pass and the last check before removal
+each repeat the proof.
+The receipt records `origin`, `head`, `branches` (each local branch name and commit),
+`reflog_only` and allocated `bytes`. As for other rows, snapshots can reduce the space recovered.
+
+Apply flushes a `STARTED` receipt to disk before the final checks and removal. If that write
+fails, the clone stays put. If a run stops without a matching `REMOVED` or `FAILED` row,
+the next preview of that path flags the unfinished removal and names the earlier preview.
+Ctrl-C during the final checks for a clone or store work copy writes `FAILED` with “nothing removed”, stops at that folder and exits with code 1.
+A hard kill can leave only `STARTED`, even before any file was removed. Inspect the clone before retrying.
+If the remaining clone cannot pass the checks, save any files you need and finish cleanup
+by hand. Manual cleanup leaves the receipt history unchanged. A later successful removal
+of the same path by this tool on this host clears the warning. Its new `STARTED` replaces
+the earlier one and its `REMOVED` closes it.
+
+Apply removes files in place through the same checked directory descriptors as the other
+directory kinds. It needs no space for a second copy. If removal stops partway, the error
+and receipt name the original path. What remains stays there, including any surviving Git
+metadata. Files already removed are gone. Keep writers stopped throughout.
 
 ## `worktree-scratch`
 
@@ -996,6 +1114,56 @@ hash in the preview and receipt. Apply repeats the checks before deletion and re
 same ruling bytes and tree as preview. After the content scan it checks for open files once more,
 asks Git, lists the folder and reads the ruling, and last compares every entry with the one it scanned.
 
+## `store-work-copy`
+
+Use one row for each finished database rehearsal. Set `path` to the exact absolute path
+of a directory directly under `Library/Caches` in the home. Its home-relative name must
+appear in `scripts/lib/store-work-copies.txt`. The ordinary `reason` and `authority` fields
+are required. Supply three distinct regular files by absolute path, without symlinks,
+outside all removal targets.
+
+- Put the exact absolute directory path on its own line in `ruling_file`, as for
+  [ruled-folder](#ruled-folder). The preview binds the ruling's SHA-256.
+- Set `live_store` to the original database. It may be open. The remover reads only its
+  first 16 bytes to check the SQLite signature. Its size must be at least 90% of the
+  largest regular `*.db` file anywhere in the copy. A first removal requires such a file.
+  Writes to the same live store are allowed. The remover checks its latest size again
+  and refuses a different file at that path during verification.
+- Set `backup` to a finished backup. It must be nonempty, closed, and have a modification
+  time strictly later than every file and symlink in the copy, including sidecars.
+  These checks cannot establish whether a backup will restore successfully.
+
+The directory must belong to the current user, have mode `0700` and be on the home
+volume. The path may contain no symlink. Inside, symlinks must resolve within the
+directory. Mounts, Git metadata, bare repositories, special files and extra hard links
+are refused. The remover checks for open files and running programs and refuses if it
+cannot inspect a process. Apply repeats the process checks after the last listing,
+then reopens the same directory and rechecks the external files before removal.
+
+The remover never reads the contents of files in this directory. Only this kind permits
+database and secret names together without a content scan. The backup, model and
+session history name checks still apply. Preview reports the regular file count,
+their total size by name and allocated bytes. Shared blocks and snapshots can reduce
+the space actually recovered.
+
+The preview ID binds the relative names, sizes, modification and change times and
+file identities. Apply repeats the checks and writes a synced `STARTED` receipt before
+the final checks and removal in place. It records `REMOVED` or `FAILED` afterwards.
+If the run stops, inspect the remaining files and preview again. The `STARTED` row
+records the directory's device, inode and birth time where available. Only that same
+directory at the same path on the same host can continue an unfinished removal.
+An older receipt without the birth time field requires all the usual database checks.
+On systems without a birth time, new receipts record an explicit `null` and the
+device and inode must still match. A stop during deletion can
+leave just `STARTED` or a `FAILED` row marked `during_removal`. A failed check before
+deletion cannot start a retry. A `REMOVED` row closes it.
+
+The next preview names the unfinished removal by its earlier preview ID, even if
+an open file still blocks it. On a retry the last database may already be gone.
+The remover skips the requirement
+for a regular `*.db` and the 90% comparison. It still checks the live header, the
+backup against every remaining file, the new preview's listing and all other conditions.
+
 ## `hub-model`: a downloaded Hugging Face model
 
 A model the Hugging Face client downloaded lives in two places: its own folder,
@@ -1083,7 +1251,8 @@ The row is eligible only when all of these hold. Anything the tool cannot judge 
    outside this manifest's `hub-model` rows links it and it has one link. If another folder uses it, it
    STAYS and the row is still eligible; the reason says how many shared files and bytes stay and for whom.
    When two rows in one manifest share a file, it goes with the last of them, and only when every one of
-   them is eligible (and, at apply, removed first). Its `.lock` and `.refs` go with it.
+   them is eligible (and, at apply, removed first). The preview lists each deferred file by its Xet hash
+   beside the row that will remove it. Its `.lock` and `.refs` go with it.
    The same scan resolves each link from another folder name by name, as the kernel does (each link met
    spliced in, `..` taken from the real folder reached): a link whose chain passes this model's folder or
    any name in it (a folder, a link, a file: `snapshots/<commit>`, `refs/main`, a blob, the folder itself)
@@ -1119,9 +1288,11 @@ model that turned gated or private after the preview) or its proof, or the set o
 it, changed: a new user of a shared file that appeared after the preview keeps it. Then, per row: the busy
 check, the bound folder against the preview (root, ruling hash, the hub folder's identity, the tree
 identity), the folder's removal with each regular file unlinked only while its stat still equals the one
-the proof hashed, then one more scan for users. A shared file that a folder started to link, that has a new
-hard link or that changed since its proof stays, and the receipt says so (`1 shared file kept: ...`).
-Each shared file and its `.lock` and `.refs` are unlinked through held descriptors.
+the proof hashed, then a fresh scan for users before each shared file. The tool keeps a shared file if
+any of those scans finds a user, if it has a new hard link or if it changed since its proof. The receipt
+says so (`1 shared file kept: ...`).
+Each shared file and its `.lock` and `.refs` are unlinked through held descriptors. If a later scan fails,
+the receipt counts the folder and only the shared files and sidecars already removed.
 
 Cost: every file is read once per run, in 8 MiB blocks, and a shared file used by two rows is hashed once.
 The download proof is one ranged GET per hop (two for most files), one file at a time. On the M4 (23 Dec
@@ -1229,9 +1400,10 @@ refusals below still apply.
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
-  The only exception under `~/.t3` is eligible [worktree scratch](#worktree-scratch).
+  Exceptions under `~/.t3` are eligible [worktree scratch](#worktree-scratch) and
+  [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
-  inside (only `retired-checkout` permits its own root and immediate `.git` directory);
+  inside (only `retired-checkout` and `released-clone` permit their own root and immediate `.git` directory);
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
@@ -1384,7 +1556,8 @@ build-database and index-store names [inside `.build.noindex`](#build-output-ins
 (except also pnpm's own index files and hash-proven store files in [the pnpm store](#the-pnpm-store-v11-only),
 never for a file ending in a database suffix or the key and credential names listed there, the SwiftPM cache's
 `manifests/manifest.db`, and the names judged by place),
-`retired-checkout` and `release-asset-copy`. A `node_modules` tree with
+`retired-checkout`, `released-clone` (except names judged by place inside its proven ignored
+`node_modules`) and `release-asset-copy`. A `node_modules` tree with
 a file such as `token.js` directly in it (outside any package) is refused. For `app-bundle-with-release` the content lists are
 replaced by the exact release comparison: a VoiceBar bundle ships `silero_vad.onnx` and
 `node_modules` files named `*token*`, and every one of those bytes is in the public release
@@ -1398,7 +1571,10 @@ Preview evaluates every entry and prints `verdict, bytes, kind, path, why`. It w
 the host, the sha256 of the remover script's own bytes (`script_sha256`), and for each
 eligible entry the root directory's device and inode plus a digest of its tree identity (the
 root's device, and every entry's inode, mtime, size and mode). The id is a hash of that
-record. A preview from an earlier version of the tool is refused.
+record. At startup the remover reads its script once and checks that it compiles to the running
+code. If it cannot verify that match, it refuses before evaluating any entry. Preview and apply
+use that startup hash and look up helper files in the same release directory throughout the run.
+A preview from an earlier version of the tool is refused.
 
 The previews and receipts live in the home, not in a release, so a `~/.golems/current` flip
 leaves them in place. A preview made by one copy of the remover applies only with a copy
@@ -1456,7 +1632,8 @@ directory must be outside every repository: the tool runs `git rev-parse` there 
 `GIT_*` variable removed and the C locale, and only git's own answer that neither the folder nor
 any folder above it is a repository (exit 128) counts. Any other exit or output refuses, such as
 the one for a `.git` file that leads nowhere, and so does a work tree, a bare
-repository or Git metadata at or above the directory. One JSON row per entry per run,
+repository or Git metadata at or above the directory. One JSON row per entry per run
+(plus a `STARTED` row when applying an eligible `released-clone` or `store-work-copy`),
 previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
 parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,

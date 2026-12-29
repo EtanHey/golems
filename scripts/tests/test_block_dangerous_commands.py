@@ -19,6 +19,28 @@ import pytest
 HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "block-dangerous-commands.py"
 
 
+@pytest.mark.parametrize("stage", ["branch", "check-ref-format"])
+def test_push_timeout_reason(stage, monkeypatch, capsys):
+    import runpy
+
+    check = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(check.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(check.__globals__, "_record_refusal", lambda rule: None)
+
+    def lookup(argv, **kwargs):
+        if argv[1] == stage:
+            raise subprocess.TimeoutExpired(argv, 5)
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", lookup)
+    with pytest.raises(SystemExit) as error:
+        check("git push origin HEAD:refs/heads/topic")
+    assert error.value.code == 2
+    message = json.loads(capsys.readouterr().out)["reason"].lower()
+    assert "timed out" in message and "retry" in message
+    assert "main" not in message and "master" not in message
+
+
 def _repo(tmp_path, branch):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
@@ -182,6 +204,15 @@ def test_empty_quoted_argument_still_blocks(tmp_path, _run):
             result = _run(repo, "Bash", {"command": command})
             assert result.returncode == 2, (repo.parent.name, command, result.stderr)
             assert json.loads(result.stdout)["decision"] == "block", (command, result.stdout)
+
+
+def test_numeric_branch_before_redirection(tmp_path, _run):
+    main = _repo(tmp_path, "main")
+    for tail, named in (("123 >out", True), ("2\t>>out", True), ("2>out", False), ("123>>out", False)):
+        result = _run(main, "Bash", {"command": f"git push origin {tail}"})
+        assert result.returncode == 2
+        reason = json.loads(result.stdout)["reason"]
+        assert reason.startswith(NAME_THE_BRANCH) == (not named), (tail, reason)
 
 
 def test_push_with_no_branch_named_says_name_the_branch(tmp_path, _run):

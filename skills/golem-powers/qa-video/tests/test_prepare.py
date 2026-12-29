@@ -282,3 +282,31 @@ def test_wait_budget_is_a_bounded_wait_not_a_wake():
                      'Zero valid reads means TOOLING FAILURE']:
         assert required in skill,required
     assert 'first wake past' not in skill
+
+
+@pytest.mark.parametrize("mode", ["debrief", "review"])
+def test_judge_startup_command_uses_declared_mode(tmp_path, mode):
+    skill = SCRIPT.parents[1]
+    intro = (skill / "SKILL.md").read_text().split("**Declare mode")[0]
+    command = re.search(r"`(bash scripts/default.sh plan [^`]+)`", intro)[1].split()
+    values = {"<video>": "unused.mp4", "<workdir>": str(tmp_path), "<mode>": mode}
+    result = subprocess.run([values.get(word, word) for word in command], cwd=skill,
+                            env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert f"--mode {mode}" in result.stdout and "dense-windows.sh" not in result.stdout
+    assert not (tmp_path / ".qa-mode").exists()
+    assert "workflows/gems.md" in intro
+
+
+@pytest.mark.parametrize("mode", ["review", "debrief", "qa"])
+def test_transcript_plan_shares_the_parent_deadline(tmp_path, mode):
+    plan = subprocess.run(["bash", SCRIPT.parent / "default.sh", "plan", "unused.mp4", tmp_path, mode],
+                          env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)}, capture_output=True, text=True)
+    assert plan.returncode == 0, plan.stderr
+    if mode == "qa":
+        assert "+ 300 s synthesis" in plan.stdout and "--budget-seconds" not in plan.stdout
+        return
+    assert "max(600, 24 x video minutes) s total including synthesis" in plan.stdout
+    assert "parent deadline overrides" in plan.stdout and "+ 300" not in plan.stdout
+    command = next(line for line in plan.stdout.splitlines() if "debrief.py" in line)
+    assert '--budget-seconds "${remaining_seconds:?}"' in command

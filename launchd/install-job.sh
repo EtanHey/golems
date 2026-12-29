@@ -13,7 +13,10 @@ if [[ $label == com.golems.actions-minutes ]]; then
   [[ $(/usr/sbin/sysctl -n machdep.cpu.brand_string) == *M4* ]] || { echo 'Actions minutes installs only on the M4 owner Mac' >&2; exit 2; }
 fi
 [[ $# == 1 || ( $# == 2 && $2 == --skip-launchctl ) ]] || exit 2
-if [[ $label == com.golems.disk-keeper ]]; then mkdir -p "$HOME/.golems/fleet"; fi  # its log directory
+if [[ $label == com.golems.disk-keeper ]]; then
+  bash "$script_dir/check-disk-keeper.sh"
+  mkdir -p "$HOME/.golems/fleet"  # its log directory
+fi
 installed="$HOME/Library/LaunchAgents/$label.plist"
 candidate="$installed.candidate"
 "$script_dir/render-plist.sh" "$source_plist" "$candidate"

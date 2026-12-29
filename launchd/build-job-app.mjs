@@ -16,6 +16,14 @@ function absolute(value, kind) {
   if (!value || !path.isAbsolute(value) || /[\x00-\x1f]/.test(value)) throw Error(`${kind} must be an absolute path without control characters`);
   return path.resolve(value);
 }
+const interpreter = value => /^(?:ba|z|k|da|a|c|tc)?sh$|^(?:python(?:\d+(?:\.\d+)*)?|bun|node(?:js)?|pypy\d*|perl|ruby|php|lua|deno|fish|osascript|env|xargs|awk)$/i.test(path.basename(value));
+
+export function checkLocalInterpreter(program, allowed) {
+  const bare = interpreter(program) || interpreter(realpathSync(program));
+  if (bare && !allowed) throw Error('bare interpreter target requires --allow-interpreter');
+  return bare;
+}
+
 function parse(args) {
   const options = {};
   for (let i = 0; i < args.length; i++) {
@@ -26,7 +34,6 @@ function parse(args) {
   }
   if (!/^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(options['--label'] ?? '')) throw Error('label must be a reverse-DNS identifier');
   if (!options['--name']?.trim() || /[/\x00-\x1f:]/.test(options['--name']) || ['.', '..'].includes(options['--name'])) throw Error('invalid name');
-  const interpreter = value => /^(?:ba|z|k|da|a|c|tc)?sh$|^(?:python(?:\d+(?:\.\d+)*)?|bun|node(?:js)?|pypy\d*|perl|ruby|php|lua|deno|fish|osascript|env|xargs|awk)$/i.test(path.basename(value));
   let isInterpreter;
   if (options['--for-host']) {
     // Build-only for another Mac: the program lives there, so nothing about it can be checked here. Take the literal
@@ -39,14 +46,14 @@ function parse(args) {
     const job = forHostJob(options);
     // No realpath on this Mac: trust the manifest's interpreter flag as well as the name.
     isInterpreter = job.interpreter || interpreter(program);
+    if (isInterpreter && !options['--allow-interpreter']) throw Error('bare interpreter target requires --allow-interpreter');
   } else {
     options['--program'] = absolute(options['--program'], 'program');
     try { accessSync(options['--program'], constants.X_OK); if (!statSync(options['--program']).isFile()) throw Error('not a file'); }
     catch { throw Error('program must be an existing executable file'); }
-    isInterpreter = interpreter(options['--program']) || interpreter(realpathSync(options['--program']));
+    isInterpreter = checkLocalInterpreter(options['--program'], options['--allow-interpreter']);
   }
   if (isInterpreter) {
-    if (!options['--allow-interpreter']) throw Error('bare interpreter target requires --allow-interpreter');
     console.error('WARNING: bare interpreter; arguments remain caller-controlled. NEVER grant this app Full Disk Access, Accessibility or other privacy access.');
   }
   options['--out'] = absolute(options['--out'], 'out');

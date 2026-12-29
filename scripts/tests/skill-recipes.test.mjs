@@ -43,6 +43,40 @@ test("splits a block into commands, joining continuations, compounds and heredoc
   ]);
 });
 
+test("a final do argument leaves the next command on its own line", () => {
+  const [block] = shellBlocks("```bash\necho do\npwd\n```");
+  expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([[2, "echo do"], [3, "pwd"]]);
+});
+
+test("then and else arguments do not join recipes but compound commands stay together", () => {
+  const loop = "for x in a b; do\n  echo \"$x\"\ndone";
+  const branch = "if true; then\n  echo yes\nelse\n  echo no\nfi";
+  const lines = ["printf then", "echo else # advice", "echo to-do", "echo do do", loop, branch, "pwd"];
+  expect(commandsOf(["```sh", ...lines, "```"].join("\n"))).toEqual(lines);
+});
+
+test("a loop following a shell operator stays together through done", () => {
+  const loop = "true && for x in a b; do\n  echo \"$x\"\ndone";
+  expect(commandsOf(["```bash", loop, "pwd", "```"].join("\n"))).toEqual([loop, "pwd"]);
+});
+
+test("a here-string leaves the next recipe on its own line", () => {
+  const [block] = shellBlocks("```bash\ncat <<< sample\necho next\n```");
+  expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([
+    [2, "cat <<< sample"],
+    [3, "echo next"],
+  ]);
+});
+
+test("a here-string still scans quotes and a following heredoc", () => {
+  const [block] = shellBlocks("```bash\ncat <<<word; cat <<END\nbody\nEND\ncat <<<'two\nlines'\nls\n```");
+  expect(blockCommands(block).map(c => [c.line, c.command])).toEqual([
+    [2, "cat <<<word; cat <<END\nbody\nEND"],
+    [5, "cat <<<'two\nlines'"],
+    [7, "ls"],
+  ]);
+});
+
 // C2: fences as Markdown reads them.
 test("a shell fence inside a blockquote counts", () => {
   expect(commandsOf("> Run:\n>\n> ```bash\n> pgrep -fl x\n> ```\n")).toEqual(["pgrep -fl x"]);

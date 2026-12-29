@@ -117,8 +117,9 @@ test('tokenlayer: a window projected to empty before fire time counts as exhaust
 test('tokenlayer: rejected and disabled accounts give the earliest reset across accounts', () => {
   const rejected = account({ status: 'rejected', five_hour: { used_pct: 100, resets_at: '2026-11-19T21:00:00.000Z' } });
   const disabled = account({ disabled: true });
-  assert.deepEqual(usageFromTokenlayer(tokenlayer([rejected, disabled]), FIRE).claudeAgent,
-    { state: 'exhausted', resets_at: '2026-11-22T00:00:00.000Z' });
+  const slower = account({ status: 'rejected', weekly: { used_pct: 100, resets_at: '2026-11-20T00:00:00.000Z' } });
+  assert.deepEqual(usageFromTokenlayer(tokenlayer([slower, rejected, disabled]), FIRE).claudeAgent,
+    { state: 'exhausted', resets_at: rejected.five_hour.resets_at });
 });
 
 test('tokenlayer: stale or empty usage is unknown, never ok', () => {
@@ -482,6 +483,37 @@ import * as sp from '../schedule-provider.mjs';
 const claudeCaller = { provider: 'claudeAgent', model: 'claude-opus-5-5' };
 const fullClaude = account({ five_hour: { used_pct: 100, resets_at: '2026-11-19T22:00:00.000Z' } });
 
+const rejected = { ...fullClaude, status: 'rejected' };
+const scheduleRejected = over => sp.checkScheduleCaller(tokenlayer([{ ...rejected, ...over }]), claudeCaller, FIRE);
+
+test('rejected accounts wait only for full windows', () => {
+  const short = rejected.five_hour;
+  const week = rejected.weekly;
+  const result = scheduleRejected({});
+  assert.equal(result.decision, 'schedule-after-reset');
+  assert.equal(result.run_at, short.resets_at);
+  assert.equal(scheduleRejected({ weekly: { ...week, resets_at: null } }).run_at, short.resets_at);
+  assert.equal(scheduleRejected({ five_hour: week, weekly: { ...short, used_pct: 101 } }).run_at, short.resets_at);
+  assert.equal(scheduleRejected({ weekly: { ...week, used_pct: 100 } }).run_at, week.resets_at);
+  assert.equal(scheduleRejected({ weekly: { used_pct: 100, resets_at: null } }).decision, 'refuse');
+  assert.equal(sp.checkScheduleCaller(tokenlayer([rejected]), claudeCaller, short.resets_at).decision, 'schedule-now');
+});
+
+test('unexplained rejections wait for both resets', () => {
+  assert.equal(scheduleRejected({ five_hour: { ...rejected.five_hour, used_pct: 99 } }).run_at, rejected.weekly.resets_at);
+});
+
+test('incomplete rejection readings keep the later reset', () => {
+  for (const used_pct of [undefined, null, '40', NaN, Infinity]) {
+    assert.equal(scheduleRejected({ weekly: { ...rejected.weekly, used_pct } }).run_at, rejected.weekly.resets_at);
+  }
+  assert.equal(scheduleRejected({ weekly: null }).run_at, rejected.five_hour.resets_at);
+});
+
+test('projected weekly exhaustion can extend a rejection', () => {
+  assert.equal(scheduleRejected({ projected_weekly_empty_at: rejected.five_hour.resets_at }).run_at, rejected.weekly.resets_at);
+});
+
 test('schedule time: Claude caller exhausted at fire time, codex fine -> schedule after Claude resets', () => {
   const usage = { ...tokenlayer([fullClaude]), vendors: { codex: vendor() } };
   // The fire-time pick happily says codex; that is not the provider the scheduled run uses.
@@ -571,13 +603,27 @@ const earlier = '2026-11-19T18:00:00.000Z';
 const later = '2026-11-19T23:00:00.000Z';
 const exhausted = resets_at => ({ state: 'exhausted', resets_at });
 
+test('a manual reset cannot certify stale or missing caller usage', () => {
+  for (const reset of [earlier, later]) {
+    const extra = { [codex.provider]: exhausted(reset) };
+    for (const usage of [null, withVendors({ codex: vendor({ stale: true }) })]) {
+      const result = sp.checkScheduleCaller(usage, codex, FIRE, extra);
+      assert.equal(result.decision, 'refuse');
+      assert.match(result.reason, /^unknown:/);
+    }
+    const healthy = sp.checkScheduleCaller(withVendors({ codex: vendor() }), codex, FIRE, extra);
+    assert.equal(healthy.decision, reset === earlier ? 'schedule-now' : 'schedule-after-reset');
+  }
+});
+
 test('provider and model exhaustions retain every block in either order', () => {
   for (const [providerReset, modelReset] of [[earlier, later], [later, earlier], [earlier, null], [null, earlier]]) {
     const usage = { 'codex-worker': exhausted(providerReset), 'codex-worker/gpt-6.1-sol': exhausted(modelReset) };
     const r = pickScheduleProvider(usage, [codex], FIRE);
     assert.equal(r.ok, false);
     assert.equal(r.retry_after, providerReset === null || modelReset === null ? null : later);
-    const caller = sp.checkScheduleCaller(null, codex, FIRE, usage);
+    const caller = sp.checkScheduleCaller(withVendors({ codex: vendor() }), codex, FIRE, usage);
+    assert.equal(sp.checkScheduleCaller(null, codex, FIRE, usage).decision, 'refuse');
     assert.equal(caller.decision, providerReset === null || modelReset === null ? 'refuse' : 'schedule-after-reset');
     if (caller.decision === 'schedule-after-reset') assert.equal(caller.run_at, later);
   }

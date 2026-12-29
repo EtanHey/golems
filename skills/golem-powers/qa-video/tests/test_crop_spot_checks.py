@@ -23,6 +23,26 @@ spec.loader.exec_module(p)
 SEEN = 'Judge sees the grid drawn over the label.'
 
 
+@pytest.mark.parametrize('level', ['wrapper', 'result', 'decoded', 'image'])
+@pytest.mark.parametrize('failure', [{'is_error': True}, {'success': False}])
+def test_wrapped_read_failure(tmp_path, level, failure):
+    module = importlib.util.spec_from_file_location('must_read', S/'must-read.py')
+    reader = importlib.util.module_from_spec(module)
+    module.loader.exec_module(reader)
+    frame = str((tmp_path/'crop.png').resolve())
+    call = dict(type='function_call', name='view_image', call_id='a', arguments={'path': frame})
+    image = dict(type='input_image')
+    decoded = dict(content=[image])
+    result = dict(type='function_call_output', call_id='a')
+    wrapper = dict(payload=result)
+    session = tmp_path/'judge.jsonl'
+    for flags in ({}, failure):
+        dict(wrapper=wrapper, result=result, decoded=decoded, image=image)[level].update(flags)
+        result['output'] = json.dumps(decoded)
+        session.write_text(json.dumps(call)+'\n'+json.dumps(wrapper))
+        assert reader.image_reads(session, successful=True) == (set() if flags else {frame})
+
+
 class Run:
     """One finished QA run: gathered reads are verified, two full-size frames are recorded."""
 

@@ -149,7 +149,7 @@ test('waiting policy: ownership survives settle and covers worker and bot PRs', 
 test('waiting policy: a hold is a draft plus a plain HELD comment', () => {
   const paragraph = policyParagraph('**Held is visible, never silent.**');
   for (const text of ['is a draft', '`**Held on purpose`', 'why it is held', 'next step', 'owner',
-    'when the head moves', 'mark the PR ready, get the current-head checks and the routed review',
+    'when the head moves', 'the routed review on the draft first, then the ready flip and the current-head checks',
     'Never merge a held draft', 'not visibly held is unnoticed']) assert.ok(paragraph.includes(text), text);
   assert.ok(waitingPolicy().includes('mark the PR held (above)'), 'BLOCKED marks the PR held');
 });
@@ -207,7 +207,7 @@ test('waiting policy: the one wake fires at the earlier of the bound and the 20-
     'If the rerun is still queued 20 minutes later, report BLOCKED with its runner label; never a second rerun'])
     assert.ok(policy.includes(text), text);
   const plan = doc('skills/golem-powers/large-plan/SKILL.md').replace(/\s+/g, ' ');
-  assert.ok(plan.includes("the earlier of the wait's time bound and its 20-minute queue mark"), 'large-plan row agrees');
+  assert.ok(plan.includes("the earlier of the wait's time bound and its 20-minute queue mark"), 'large-plan agrees');
 });
 // Review r1 2026-12-11: `nohup <cmd> > file &` kept output but no exit status. Run the documented recipe itself.
 const detachedRecipe = () => {
@@ -288,11 +288,11 @@ test('never-fabricate lists the watched claim and links the waiting policy', () 
 });
 test('large-plan PR waiting points at the readback rule in the waiting policy', () => {
   const skill = doc('skills/golem-powers/large-plan/SKILL.md');
-  const row = skill.split('\n').find((line) => line.startsWith('| **PR waiting** |'));
-  assert.ok(row, 'PR waiting row exists');
-  assert.ok(row.includes(`../${policyLink}`), 'row links the waiting policy');
-  assert.ok(row.includes('`watching:true` receipt'), 'row names the watch receipt');
-  assert.ok(row.includes('no routine list or rearm'), 'no redundant readback or rearm');
+  const step = skill.split('\n').find((line) => line.startsWith('4. **PR waiting:**'));
+  assert.ok(step, 'T3-native PR waiting step exists');
+  assert.ok(step.includes(`../${policyLink}`), 'step links the waiting policy');
+  assert.ok(step.includes('`watching:true` receipt'), 'step names the watch receipt');
+  assert.ok(step.includes('No routine list or rearm'), 'no redundant readback or rearm');
 });
 test('PR-watch wake steps defer to the waiting policy instead of contradicting it', () => {
   for (const [path, prefix] of [

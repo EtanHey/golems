@@ -364,7 +364,7 @@ function leadSelfSnooze(read) {
 test("large-plan turn end snoozes the lead's own idle thread", () => expect(leadSelfSnooze(readRepo)).toEqual([]));
 for (const [label, read] of [
   ["the rule removed", withEdit(LARGE_PLAN, SNOOZE_RULE, "**Then nothing.**")],
-  ["the rule moved out of the turn-end section", withEdit(LARGE_PLAN, `\n\n${SNOOZE_RULE}`, `\n\n## Moved\n${SNOOZE_RULE}`)],
+  ["the rule moved out of the turn-end section", withEdit(LARGE_PLAN, `\n4. ${SNOOZE_RULE}`, `\n\n## Moved\n${SNOOZE_RULE}`)],
   ["the lead settles itself", withEdit(LARGE_PLAN, "Never settle your own lead thread: the seat stays open.", "Then settle your own lead thread.")],
   ["Etan's own snooze overridden", withEdit(LARGE_PLAN, "If Etan snoozed your thread himself, leave it as he left it (#7 there).", "Re-snooze it even if Etan snoozed it.")],
   ["the mail waiter counted as active work", withEdit(LARGE_PLAN, "it never keeps you awake, and it stays armed", "it counts as running, so stay awake")],

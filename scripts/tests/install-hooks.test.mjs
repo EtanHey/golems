@@ -1,6 +1,6 @@
 import { boundaryFiles } from "../ci/boundary-clones.mjs";
 import { Database } from "bun:sqlite";
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
@@ -33,10 +33,15 @@ function copyInstallerSupport(destinationRoot) {
 }
 
 const dirs = [];
+let seedRoot;
+afterAll(() => {
+  if (seedRoot) rmSync(seedRoot, { recursive: true, force: true });
+});
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
 const git = (cwd, ...args) => {
-  const r = spawnSync("git", ["-c", "user.name=F", "-c", "user.email=f@localhost", ...args], { cwd, encoding: "utf8" });
+  const r = spawnSync("git", ["-c", "user.name=F", "-c", "user.email=f@localhost", ...args],
+    { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: cwd } });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.trim();
 };
@@ -65,6 +70,53 @@ test("MCP result warnings register PostToolUse and PostToolUseFailure, fail open
       expect(once[e.event]).toEqual([{ matcher: "mcp__.*", hooks: [{ type: "command", command: e.command, timeout: 5 }] }]);
     }
   }
+});
+
+test("command guard replaces its old file matcher and keeps shell and SQL", () => {
+  const entry = realManifest.hosts.mbp.find(e => e.id === "block-dangerous-commands");
+  const managed = { ...entry, cmd: entry.command };
+  const old = desiredHooks({}, [{ ...managed, matcher: "Bash|Write|Edit|mcp__supabase__execute_sql" }]);
+  const plan = desiredHooks(old, [managed]);
+  expect(plan.PreToolUse).toHaveLength(1);
+  for (const tool of ["Bash", "mcp__supabase__execute_sql", "Edit", "Write"]) {
+    const calls = plan.PreToolUse.filter(group => new RegExp(group.matcher).test(tool)).flatMap(group => group.hooks);
+    expect(calls).toHaveLength(["Edit", "Write"].includes(tool) ? 0 : 1);
+  }
+  expect(desiredHooks(plan, [managed])).toEqual(plan);
+});
+
+test("misplaced commands leave foreign handlers and both declared events intact", () => {
+  const cmd = "/fixture/demo.py";
+  const managed = ["PreToolUse", "PostToolUse"].map(event => ({ event, match: cmd, cmd }));
+  const ours = { type: "command", command: cmd };
+  const foreign = { type: "command", command: "echo " + cmd };
+  const declared = [{ extra: "preserve", hooks: [ours] }];
+  const hooks = desiredHooks({ PreToolUse: declared, Stop: [{ matcher: "x", hooks: [ours, foreign] }] }, managed);
+  expect(hooks.Stop).toEqual([{ matcher: "x", hooks: [foreign] }]);
+  expect(hooks.PreToolUse).toEqual(declared);
+  expect(hooks.PostToolUse).toEqual([{ hooks: [ours] }]);
+  expect(desiredHooks(hooks, managed)).toEqual(hooks);
+});
+
+test("apply moves stale managed commands and status accepts two declared events", () => {
+  const fx = fixture();
+  const manifest = manifestFor();
+  const entries = manifest.hosts.mbp;
+  entries.push({ ...entries[0], id: "second", event: "PostToolUse" });
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  expect(run(fx, "--apply").status).toBe(0);
+  const settings = JSON.parse(readFileSync(fx.settingsPath));
+  const moved = settings.hooks.PreToolUse[0].hooks[0];
+  delete settings.hooks.PreToolUse;
+  settings.hooks.Stop = [{ hooks: [{ ...moved, command: moved.command + " --old" }, EXTERNAL] }];
+  writeFileSync(fx.settingsPath, JSON.stringify(settings, null, 2) + "\n");
+  expect(run(fx, "--apply").status).toBe(0);
+  const { hooks } = JSON.parse(readFileSync(fx.settingsPath));
+  expect(hooks.Stop).toEqual([{ hooks: [EXTERNAL] }]);
+  for (const event of ["PreToolUse", "PostToolUse"]) expect(hooks[event]).toEqual([{ matcher: "Bash", hooks: [moved] }]);
+  const status = run(fx, "--status");
+  expect(status.status, status.out).toBe(0);
+  expect(status.out).toContain("settings-drift=0");
 });
 
 function manifestFor() {
@@ -134,16 +186,9 @@ function fakePython(fx, name, version) {
   return at;
 }
 
-function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
-  const scratch = path.join(here, "../../docs.local/install-hooks-fixtures");
-  mkdirSync(scratch, { recursive: true });
-  const root = realpathSync(mkdtempSync(path.join(scratch, "install-hooks-")));
-  dirs.push(root);
+function buildSeed(root) {
   const origin = path.join(root, "origin.git");
-  const home = path.join(root, "home");
-  // ownerLayout: the repo sits at ~/Gits/golems, where the recovery hint points.
-  const repo = ownerLayout ? path.join(home, "Gits/golems") : path.join(root, "golems");
-  mkdirSync(path.dirname(repo), { recursive: true });
+  const repo = path.join(root, "golems");
   git(root, "init", "-q", "--bare", "-b", "master", origin);
   git(root, "clone", "-q", origin, repo);
   mkdirSync(path.join(repo, "skills/golem-powers/demo-gate/hooks"), { recursive: true });
@@ -169,6 +214,30 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   git(repo, "add", ".");
   git(repo, "commit", "-qm", "seed");
   git(repo, "push", "-q", "origin", "HEAD:master");
+}
+
+function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
+  const scratch = path.join(here, "../../docs.local/install-hooks-fixtures");
+  mkdirSync(scratch, { recursive: true });
+  if (!seedRoot) {
+    const seed = realpathSync(mkdtempSync(path.join(scratch, "seed-")));
+    // A failed build belongs to this test. Only keep a complete seed until afterAll.
+    dirs.push(seed);
+    buildSeed(seed);
+    dirs.pop();
+    seedRoot = seed;
+  }
+  const root = realpathSync(mkdtempSync(path.join(scratch, "install-hooks-")));
+  dirs.push(root);
+  const origin = path.join(root, "origin.git");
+  const home = path.join(root, "home");
+  // ownerLayout: the repo sits at ~/Gits/golems, where the recovery hint points.
+  const repo = ownerLayout ? path.join(home, "Gits/golems") : path.join(root, "golems");
+  mkdirSync(path.dirname(repo), { recursive: true });
+  // Copy both object stores independently. A local clone can hardlink objects.
+  cpSync(path.join(seedRoot, "origin.git"), origin, { recursive: true });
+  cpSync(path.join(seedRoot, "golems"), repo, { recursive: true });
+  git(repo, "remote", "set-url", "origin", origin);
   mkdirSync(path.join(home, ".claude/hooks"), { recursive: true });
   const text = settings ?? `${JSON.stringify({ ...UNRELATED, hooks: { SessionStart: [{ hooks: [EXTERNAL] }] } }, null, 2)}\n`;
   writeFileSync(path.join(home, ".claude/settings.json"), text);
@@ -184,6 +253,42 @@ function fixture({ settings, privateSuite = true, ownerLayout = false } = {}) {
   return { root, repo, home, manifest, settingsPath: path.join(home, ".claude/settings.json") };
 }
 
+test("installer fixtures reuse one seed with independent files and origins", () => {
+  const a = fixture();
+  const seed = seedRoot;
+  expect(seed).toBeDefined();
+  const b = fixture({ ownerLayout: true });
+  expect(seedRoot).toBe(seed);
+  const catalog = "skills/catalog.json";
+  const file = fx => path.join(fx.repo, catalog);
+  const original = readFileSync(file(a), "utf8");
+  const initial = git(a.repo, "rev-parse", "HEAD");
+  function origin(fx) {
+    const bare = path.join(fx.root, "origin.git");
+    expect(realpathSync(bare)).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--all", "origin")).toBe(bare);
+    expect(git(fx.repo, "remote", "get-url", "--push", "--all", "origin")).toBe(bare);
+    return bare;
+  }
+  const remote = origin(a);
+  writeFileSync(file(a), "{}\n");
+  git(a.repo, "commit", "-qm", "only A", "--", catalog);
+  git(a.repo, "push", "-q", "origin", "HEAD:master");
+  expect(git(remote, "show", "master:" + catalog)).toBe("{}");
+
+  const c = fixture({ privateSuite: false });
+  expect(seedRoot).toBe(seed);
+  expect(new Set([a, b, c].map(fx => statSync(file(fx)).ino)).size).toBe(3);
+  for (const fx of [b, c]) {
+    expect(readFileSync(file(fx), "utf8")).toBe(original);
+    expect(git(fx.repo, "rev-parse", "HEAD")).toBe(initial);
+    expect(git(origin(fx), "rev-parse", "master")).toBe(initial);
+  }
+  writeFileSync(file(b), "only B");
+  expect(readFileSync(file(a), "utf8")).toBe("{}\n");
+  expect(readFileSync(file(c), "utf8")).toBe(original);
+});
+
 function run(fx, ...args) {
   const env = fixtureEnv(fx);
   const r = spawnSync("node", [installer, "--repo", fx.repo, "--manifest", fx.manifest, "--host", fx.host ?? "mbp", ...args], {
@@ -193,11 +298,11 @@ function run(fx, ...args) {
 }
 
 const live = (fx) => path.join(fx.repo, ".worktrees/hooks-live");
-const bakFiles = (fx) => spawnSync("ls", [path.join(fx.home, ".claude")], { encoding: "utf8" }).stdout
+const bakFiles = (fx) => spawnSync("ls", [path.join(fx.home, ".claude")], { encoding: "utf8", env: { PATH: process.env.PATH } }).stdout
   .split("\n").filter((f) => f.startsWith("settings.json.bak-"));
 
 function fixtureEnv(fx) {
-  const env = { ...process.env, HOME: fx.home, CODEX_HOME: path.join(fx.home, ".codex"),
+  const env = { PATH: process.env.PATH, HOME: fx.home, CODEX_HOME: path.join(fx.home, ".codex"),
     RATCHET_SKILL_CONFIG: path.join(fx.home, 'fixture-parity-not-configured.json'),
     GOLEMS_HEAVY_LOCK: path.join(fx.root, "fixture-heavy.lock"),
     GOLEMS_HEAVY_MIN_FREE_GB: "0", GOLEMS_WORKTREE_MIN_FREE_GB: "0", ...(fx.env ?? {}) };
@@ -253,7 +358,7 @@ function guardedFixture({ privateSuite = "absent", candidate = "pass" } = {}) {
   for (const name of ["skills/golem-powers/_shared/tests/test_public.py",
     "skills/golem-powers/tmp-block/tests/test_public.py", "skills/golem-powers/tmp-block/hooks/tests/test_public.py",
     "skills/golem-powers/git-guardian/tests/test_public.py", "skills/golem-powers/git-guardian/hooks/tests/test_public.py",
-    "scripts/tests/test_codex_policy_hook.py"]) {
+    "scripts/tests/test_codex_policy_hook.py", "scripts/tests/test_codex_policy_parity.py"]) {
     const file = path.join(fx.repo, name); mkdirSync(path.dirname(file), { recursive: true });
     const unique = file.endsWith("test_public.py") ? file.replace("test_public.py", "test_public_" + name.split("/").slice(2, -1).join("_") + ".py") : file;
     writeFileSync(unique, "import os\nfrom pathlib import Path\ndef test_public(tmp_path):\n" +
@@ -1208,7 +1313,9 @@ function pinnedManifestFixture() {
   cpSync(wrapper, path.join(directory, 'fail-open.py'));
   cpSync(path.join(here, '../hooks/private-regression-gate.py'), path.join(directory, 'private-regression-gate.py'));
   cpSync(path.join(here, '../hooks/heavy-suite.py'), path.join(directory, 'heavy-suite.py'));
-  cpSync(path.join(here, '../hooks/heavy_queue.py'), path.join(directory, 'heavy_queue.py'));
+  for (const name of ['heavy_queue.py', 'heavy_lane.py', 'heavy_records.py', 'heavy_watchdog.py']) {
+    cpSync(path.join(here, '../hooks', name), path.join(directory, name));
+  }
   cpSync(path.join(here, '../hooks/proc_identity.py'), path.join(directory, 'proc_identity.py'));
   writeFileSync(path.join(directory, 'manifest.json'), JSON.stringify(manifestFor()));
   fx.defaultInstaller = path.join(directory, 'install-hooks.mjs');
@@ -1229,6 +1336,55 @@ function runDefault(fx, ...args) {
     { env: fixtureEnv(fx), encoding: 'utf8' });
   return { status: r.status, out: r.stdout + r.stderr };
 }
+test("installer timeout covers admission and both suites with room for cleanup", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  const dir = path.dirname(fx.defaultInstaller);
+  const queue = path.join(dir, "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS += 1234\n");
+  const gate = path.join(dir, "private-regression-gate.py");
+  writeFileSync(gate, readFileSync(gate, "utf8").replace(/^PRIVATE_SECONDS = \d+/m, "PRIVATE_SECONDS = 1100")
+    .replace(/^PUBLIC_SECONDS = \d+/m, "PUBLIC_SECONDS = 1200"));
+  const probe = spawnSync("python3", ["-I", "-B", "-c",
+    "import runpy,sys; g=runpy.run_path(sys.argv[1]); print(g['heavy_suite'].DEFAULT_MAX_WAIT_SECONDS)",
+    path.join(dir, "private-regression-gate.py")], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: fx.home } });
+  expect(probe.status).toBe(0);
+  const preload = path.join(fx.root, "timeout.cjs");
+  writeFileSync(preload, `const cp = require("node:child_process"), spawn = cp.spawnSync;
+cp.spawnSync = (file, args, opts) => {
+  if (args?.[2]?.endsWith("private-regression-gate.py")) console.log("gate-ms=" + opts.timeout);
+  return spawn(file, args, opts);
+};
+require("node:module").syncBuiltinESMExports();`);
+  fx.env = { NODE_OPTIONS: "--require=" + preload };
+  const result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(0);
+  const ms = Number(/gate-ms=(\d+)/.exec(result.out)?.[1]);
+  expect(ms).toBeGreaterThan((Number(probe.stdout) + 1100 + 1200) * 1000);
+  const source = readFileSync(gate, "utf8");
+  for (const bad of ["INSTALL_TIMEOUT_SECONDS = 0", "INSTALL_TIMEOUT_SECONDS = 'invalid'", "print(42); sys.exit(1)"]) {
+    writeFileSync(gate, source + "\n" + bad + "\n");
+    const invalid = runDefault(fx, "--apply");
+    expect(invalid.status).toBe(1);
+    expect(invalid.out).toContain("cannot determine private regression gate timeout");
+    expect(invalid.out).not.toContain("gate-ms=");
+  }
+});
+
+test("a private gate that never got a heavy slot ends the installer with 75 and changes nothing", () => {
+  const fx = pinnedManifestFixture();
+  commitManifest(fx);
+  // The real gate, without patience, below a memory floor that no machine reaches.
+  const queue = path.join(path.dirname(fx.defaultInstaller), "heavy_queue.py");
+  writeFileSync(queue, readFileSync(queue, "utf8") + "\nDEFAULT_TIMEOUT_SECONDS = -300\n");
+  fx.env = { GOLEMS_HEAVY_MIN_FREE_GB: "999999" };
+  const before = readFileSync(fx.settingsPath, "utf8"), result = runDefault(fx, "--apply");
+  expect(result.status, result.out).toBe(75);
+  expect(result.out).toContain("private regression gate: WAIT EXPIRED: memory=");
+  expect(result.out).toContain("install-hooks: NOT RUN"); expect(result.out).not.toContain("gate refused");
+  expect(existsSync(live(fx))).toBe(false); expect(readFileSync(fx.settingsPath, "utf8")).toBe(before);
+});
+
 test("tdd-guard retirement: selected manifest removes stale PreToolUse wiring on update and reapply", () => {
   const fx = pinnedManifestFixture();
   const manifest = manifestFor();
@@ -1412,6 +1568,69 @@ for (const removed of ["absent", "renamed"]) {
     expect(bakFiles(fx)).toHaveLength(0);
   });
 }
+
+function applyWhileGateChangesSettings(action) {
+  const fx = fixture();
+  chmodSync(fx.settingsPath, 0o644);
+  const manifest = path.join(fx.repo, "docs.local/private-guard-suites/manifest.json");
+  const suite = JSON.parse(readFileSync(manifest));
+  const file = suite.fixtures[0].path;
+  const source = readFileSync(file, "utf8") +
+    `    if i == 0:\n        from pathlib import Path\n        Path(${JSON.stringify(fx.settingsPath)}).${action}\n`;
+  writeFileSync(file, source);
+  suite.fixtures[0].sha256 = createHash("sha256").update(source).digest("hex");
+  writeFileSync(manifest, JSON.stringify(suite));
+  const before = readFileSync(fx.settingsPath, "utf8");
+  const result = run(fx, "--apply");
+  expect(result.out).toContain("PASS 96 private cases");
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(bakFiles(fx)).toEqual([]);
+  expect(existsSync(live(fx))).toBe(false);
+  return { before, after: readFileSync(fx.settingsPath, "utf8"), mode: statSync(fx.settingsPath).mode & 0o777 };
+}
+
+test("apply preserves a settings mode change made during the gate", () => {
+  const { before, after, mode } = applyWhileGateChangesSettings("chmod(0o600)");
+  expect(after).toBe(before);
+  expect(mode).toBe(0o600);
+});
+
+test("apply preserves a settings edit made during live checkout", () => {
+  const fx = fixture({ privateSuite: false });
+  fx.host = "m1";
+  const manifest = manifestFor();
+  manifest.hosts.m1 = manifest.hosts.mbp;
+  writeFileSync(fx.manifest, JSON.stringify(manifest));
+  // This synthetic checkout has no suites to run, just like the clone wiring fixture.
+  fx.env = { GOLEMS_HEAVY_MAX_LOAD: "1000" };
+  git(fx.repo, "worktree", "add", "-q", "--detach", live(fx), "HEAD");
+  git(fx.repo, "commit", "--allow-empty", "-qm", "next pin");
+  const sha = git(fx.repo, "rev-parse", "HEAD");
+  const hooks = path.join(fx.root, "checkout-hooks");
+  mkdirSync(hooks);
+  git(fx.repo, "config", "core.hooksPath", hooks);
+  const edited = JSON.stringify({ theme: "dark" }, null, 2) + "\n";
+  writeFileSync(path.join(hooks, "post-checkout"),
+    `#!/bin/sh\n[ "\${PWD##*/}" = hooks-live ] || exit 0\nprintf '%s' '${edited}' > "$HOME/.claude/settings.json"\n`, { mode: 0o755 });
+  const result = run(fx, "--update", sha, "--apply");
+  expect(git(live(fx), "rev-parse", "HEAD"), result.out).toBe(sha);
+  expect(readFileSync(fx.settingsPath, "utf8")).toBe(edited);
+  expect(result.status).toBe(1);
+  expect(result.out).toContain("run the installer again");
+  expect(existsSync(fx.settingsPath + ".install-hooks-tmp")).toBe(false);
+  expect(run(fx, "--update", sha, "--apply").status).toBe(0);
+  const settings = JSON.parse(readFileSync(fx.settingsPath));
+  expect(settings.theme).toBe("dark");
+  expect(settings.hooks).toBeDefined();
+}, 60_000);
+
+test("apply preserves a settings edit made during the gate", () => {
+  const edited = JSON.stringify({ theme: "new" }, null, 2) + "\n";
+  const { after, mode } = applyWhileGateChangesSettings(`write_text(${JSON.stringify(edited)})`);
+  expect(after).toBe(edited);
+  expect(mode).toBe(0o644);
+});
 
 for (const mode of ["keep", "same-sha", "new-sha", "gate-refused"]) {
   test(`derived bytecode is purged before and after concurrent gate write on ${mode}`, () => {
@@ -1844,6 +2063,25 @@ test("thread-group-gate keeps a worker out of its lead's group when its repo has
     expectGroupRefusal(invoke, "repo has its own group", { action: "group", group: asGroup(voiceGroup), threadId }));
 });
 
+test("thread-group-gate uses the repository of a T3 worktree project", () => {
+  groupingFixture(({ db, thread, launch, invoke }) => {
+    thread("lead", "Lead", { group: asGroup(voiceGroup) }, { project: "voicelayer" });
+    launch("worker", "lead");
+    const join = group => ({ action: "group", group: asGroup(group), threadId: "worker" });
+    for (const root of ["/work/.t3/worktrees/brainlayer/feat-a", "/work/.t3/worktrees/BrainLayer/voicelayer/"]) {
+      db.run("UPDATE projection_projects SET workspace_root = ? WHERE project_id = 'project'", [root]);
+      expect(invoke(join(brainGroup))).toEqual(allowed);
+      expectGroupRefusal(invoke, "repo has its own group", join(voiceGroup));
+    }
+    for (const root of ["/work/worktrees/brainlayer/feat-a", "/work/.t3/worktrees/brainlayer/feat-a/subdir",
+      "/work/.t3/worktrees/other/brainlayer/subdir", "/work/.t3/worktrees/brainlayer/.."]) {
+      db.run("UPDATE projection_projects SET workspace_root = ? WHERE project_id = 'project'", [root]);
+      expect(invoke(join(voiceGroup))).toEqual(allowed);
+      expectGroupRefusal(invoke, "ask the skills lead", join(brainGroup));
+    }
+  });
+});
+
 test("thread-group-gate lets a worker of any lead, even orc, join its repo's group", () => {
   groupingFixture(({ thread, launch, invoke }) => {
     thread("orc", "orc — fleet");
@@ -2145,7 +2383,7 @@ function policyFixture() {
       filter: (s) => !/\/(tests|evals|__pycache__)(\/|$)|\.pyc$/.test(s.slice(sourceRepo.length)) });
   }
   for (const name of ["install-hooks.mjs", "fleet-jobs.mjs", "firecrawl-services.mjs", "hook-paths.mjs", "machine-host.mjs", "install-hooks.sh", "hook-interpreters.mjs", "command-guards.mjs", "codex-hooks-install.mjs", "fail-open.py",
-    "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
+    "private-regression-gate.py", "heavy-suite.py", "heavy_queue.py", "heavy_lane.py", "heavy_records.py", "heavy_watchdog.py", "proc_identity.py", "codex-policy-hook.py", "codex-gate.sh"]) {
     cpSync(path.join(sourceRepo, "scripts/hooks", name), path.join(fx.repo, "scripts/hooks", name));
   }
   mkdirSync(path.join(fx.repo, "scripts/repogolem"), { recursive: true });
@@ -2157,6 +2395,7 @@ function policyFixture() {
   }
   mkdirSync(path.join(fx.repo, "scripts/tests"), { recursive: true });
   writeFileSync(path.join(fx.repo, "scripts/tests/test_codex_policy_hook.py"), "def test_public():\n    pass\n");
+  writeFileSync(path.join(fx.repo, "scripts/tests/test_codex_policy_parity.py"), "def test_public():\n    pass\n");
   const manifest = { hosts: { mbp: realManifest.hosts.mbp.filter((e) => ["tmp-block", "pre_tool_use"].includes(e.id)) } };
   writeFileSync(fx.manifest, JSON.stringify(manifest));
   writeFileSync(path.join(fx.repo, "scripts/hooks/manifest.json"), JSON.stringify(manifest));

@@ -249,6 +249,7 @@ function workflowCounts(script) {
   const calls = [];             // one entry per agent( call, in source order
   let lastString = null;        // last completed simple string, for quoted `"model":` keys
   let lastStringEnd = -1;
+  let quotedTarget = "";
   let lastSignificant = "";     // previous non-whitespace char, to tell a shorthand key from a value
   let lastWord = "";            // previous identifier, to tell `return /re/` from `a / b`
   let i = 0;
@@ -312,6 +313,13 @@ function workflowCounts(script) {
       // quoted key: "model": / 'model':
       if (lastString === "model" && !source.slice(lastStringEnd, i).trim()) {
         pinOwningAgentCall(brackets, calls);
+        if (!quotedTarget && brackets.at(-1)?.char === "{") {
+          const start = skipTrivia(source, i + 1);
+          if (/["'`]/.test(source[start])) {
+            const value = source.slice(start + 1, skipStringLiteral(source, start) - 1);
+            if (isFableModel(value)) quotedTarget = value;
+          }
+        }
       }
       lastSignificant = ch;
       lastWord = "";
@@ -346,6 +354,7 @@ function workflowCounts(script) {
   return {
     agentCalls: calls.length,
     modelPins: calls.filter((call) => call.pinned).length,
+    quotedTarget,
   };
 }
 
@@ -506,7 +515,8 @@ function detectFablePolicy(payload, context, options = {}) {
     };
   }
   const cmuxTarget = cmuxFableTarget(tool, input);
-  const workflowTarget = tool === "Workflow" ? workflowFablePin(input) : "";
+  const workflow = tool === "Workflow" ? workflowCounts(input.script) : null;
+  const workflowTarget = workflow ? workflowFablePin(input) || workflow.quotedTarget : "";
   const fableTarget = cmuxTarget || workflowTarget || (isFableModel(pinnedModel) ? pinnedModel : "");
 
   // Original protection, no amnesty: a non-apex seat may not target Fable at all.
@@ -594,7 +604,7 @@ function detectFablePolicy(payload, context, options = {}) {
   }
 
   if (tool === "Workflow") {
-    const { agentCalls, modelPins } = workflowCounts(input.script);
+    const { agentCalls, modelPins } = workflow;
     if (agentCalls > modelPins) {
       const evidence = `Workflow script has ${agentCalls} agent() calls, ${modelPins} of which carry a model: pin inside their own argument list (${agentCalls - modelPins} unpinned)`;
       const action = "ensure every agent() call carries model:'opus'|'sonnet'|'haiku'";

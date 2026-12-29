@@ -62,7 +62,7 @@ export function programForInstall(file, { env = process.env, host, owner, accoun
     writeFileSync(file, nameProgram(text, home));
     return 'wrapper';
   };
-  // Every decision that can end on the wrapper comes before the first native command (Codex r1 of #1439).
+  // Portable and synthetic installs must choose the wrapper before the first native command.
   if (!golemsInstalled(job) && !(owner !== undefined && job.installer_emits_app)) return wrapper();
   if (adhocForTest && home === accountHome) throw Error('adhocForTest needs a synthetic HOME; installed jobs use the Developer ID identity');
   if (!adhocForTest && home !== accountHome) return wrapper(`${job.label} skipped (HOME is not the account home)`);
@@ -75,6 +75,8 @@ export function programForInstall(file, { env = process.env, host, owner, accoun
   const plan = planAdoption(c);
   if (plan.state === 'already-adopted') throw Error(`${file} already points at ${c.launcher}; render from source instead`);
   if (plan.state === 'build') {
+    // This host has no signing identity. Keep reusing a matching signed app when one is present.
+    if (host === 'm1' && job.label === 'com.golems.disk-keeper') return wrapper(`${job.label} needs local signing on ${host}`);
     mkdirSync(c.appsDir, { recursive: true });
     const icon = iconFile(c);
     log(buildJobApp([...builderArgs(c, plan.program), ...(icon ? ['--icon', icon] : []), ...(adhocForTest ? ['--adhoc-for-test'] : ['--sign', manifest.signingIdentity])]).trim());

@@ -117,6 +117,9 @@ async function executeStep(
   }
 
   const result = (await response.json()) as Record<string, unknown>;
+  if (result.status === "failed") {
+    throw new Error(String(result.error ?? "Render failed"));
+  }
   if (step.pipelineId === "remotion" && result.status !== "done") {
     throw new Error(String(result.error ?? "Render did not complete"));
   }
@@ -125,7 +128,7 @@ async function executeStep(
     pipelineId: step.pipelineId,
     outputPath: (result.outputPath ?? result.imagePath) as string | undefined,
     outputBase64: result.imageBase64 as string | undefined,
-    mimeType: getMimeType(step.outputFormat),
+    mimeType: typeof result.mimeType === "string" ? result.mimeType : getMimeType(step.outputFormat),
     durationMs: 0, // Set by caller
     qualityScore: result.qualityPassed ? 1 : undefined,
     metadata: {
@@ -189,7 +192,7 @@ function buildRequestBody(
 
     case "dataviz":
       return {
-        type: params.type ?? "brain",
+        type: params.type,
         format: params.format ?? "linkedin",
         project: context.project,
       };

@@ -9,10 +9,55 @@ candidate() {
 }
 
 night() {
-  run env WORKTREE_GC_NOTICE_NOW="$((1700000000 + $1 * 3600))" \
-    "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo"
+  local key
+  local -a fixture_env=()
+  for key in PATH HOME CODEX_HOME GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM TEST_ROOT REPO_ROOT \
+      GC_ENV_SCRUB GC_FIXTURE_HELPERS GC_FIXTURE_ROOT GC_FIXTURE_AGE GC_SOURCE WORKTREE_GC \
+      WORKTREE_GC_NOTICE_DIR WORKTREE_GC_REPORT_DIR WORKTREE_GC_T3_DB WORKTREE_GC_CMUX_REGISTRY \
+      GOLEMS_HEAVY_LOCK GOLEMS_WORKTREE_GC_LOCK NOTICE_INBOX REAL_PYTHON; do
+    fixture_env+=("$key=${!key:-}")
+  done
+  run env -i "${fixture_env[@]}" WORKTREE_GC_NOTICE_NOW="$((1700000000 + $1 * 3600))" \
+    "$WORKTREE_GC_NIGHTLY" --idle-hours 0 --repo "$repo" "${@:3}"
   printf '%s\n' "$output"
   [ "$status" -eq "${2:-0}" ]
+}
+
+@test "nightly preview leaves an announced checkout and skips marketplace cleanup" {
+  candidate
+  night 0
+  [[ "$output" == *KEEP-announced* ]] || false
+  night 24 0 --dry-run
+  [ -d "$tree" ]
+  [[ "$output" == *" · REMOVE · "* && "$output" != *"marketplace-backups:"* ]] || false
+  night 24
+  [ ! -e "$tree" ]
+}
+
+@test "ordinary preview refuses apply in either order" {
+  candidate
+  python3 "$GC_FIXTURE_AGE" "$GC_FIXTURE_ROOT"
+  for flags in '--dry-run --apply' '--apply --dry-run' '--dry-run'; do
+    run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" \
+      "$GC_SOURCE" --repo "$repo" --idle-hours 0 $flags
+    if [[ "$flags" == --dry-run ]]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *" · REMOVE · "* ]] || false
+    else
+      [ "$status" -eq 2 ]
+    fi
+    [ -d "$tree" ]
+  done
+}
+
+@test "nightly logs both verdicts without writing a manual inventory" {
+  candidate
+  echo dirty > "$tree/local.txt"
+  night 0
+  logs="$HOME/Gits/golems/docs.local"
+  [ "$(grep -hF " · $tree · topic · " "$logs"/worktree-gc-*.log | grep -c KEEP-dirty)" -eq 2 ]
+  if compgen -G "$logs/worktree-gc-*.log.plan.tsv"; then return 1; fi
 }
 
 @test "nightly posts once then reports the actual archive after 24 hours" {
@@ -26,7 +71,9 @@ night() {
   grep -F '### worktree-gc -> @sample (' "$NOTICE_INBOX"
   grep -F 'sample: 1 worktrees go tomorrow, 0 removed today' "$NOTICE_INBOX"
   grep -F "$tree" "$NOTICE_INBOX" | grep topic | grep "$(git -C "$tree" rev-parse --short=12 HEAD)"
-  tail -1 "$NOTICE_INBOX" | grep golems-keep.json | grep worktree-gc-pins.txt
+  advice="$(tail -1 "$NOTICE_INBOX")"
+  [[ "$advice" == *".worktrees/"*"golems-keep.json"*"T3"*"git worktree lock --reason"* ]] || false
+  [[ "$advice" != *worktree-gc-pins.txt* ]] || false
   night 24
   [ ! -e "$tree" ]
   archive="$repo/docs.local/worktree-archive/topic-worktree"
@@ -147,8 +194,7 @@ bad_delivery() {
 @test "missing inbox blocks deletion" { bad_delivery missing; }
 @test "read-only inbox blocks deletion" { bad_delivery readonly; }
 
-@test "failed append after preparation cannot authorize the following night" {
-  candidate
+fail_append() {
   export REAL_PYTHON="$(command -v python3)"
   mkdir -p "$TEST_ROOT/bin"
   cat > "$TEST_ROOT/bin/python3" <<'SH'
@@ -159,12 +205,52 @@ fi
 exec "$REAL_PYTHON" "$@"
 SH
   chmod +x "$TEST_ROOT/bin/python3"
-  PATH="$TEST_ROOT/bin:$PATH" night 0 2
-  [ ! -s "$NOTICE_INBOX" ]
+  PATH="$TEST_ROOT/bin:$PATH" night "$1" 2
   chmod 600 "$NOTICE_INBOX"
+}
+
+@test "failed append after preparation cannot authorize the following night" {
+  candidate
+  fail_append 0
+  [ ! -s "$NOTICE_INBOX" ]
   night 24
   [ -d "$tree" ]
   grep -F "$tree" "$NOTICE_INBOX"
+}
+
+@test "a failed removal post retries the archive once even with no linked worktrees" {
+  candidate
+  printf 'docs.local/\n' >> "$repo/.git/info/exclude"
+  mkdir "$tree/docs.local"
+  echo saved > "$tree/docs.local/data"
+  night 0
+  fail_append 24
+  [ ! -e "$tree" ]
+  archive="$repo/docs.local/worktree-archive/topic-worktree"
+  [ "$(cat "$archive/docs.local/data")" = saved ]
+  [ "$(grep -c '^###' "$NOTICE_INBOX")" = 1 ]
+  fail_append 48
+  night 72
+  grep -F '0 removed today, 1 removed earlier' "$NOTICE_INBOX"
+  grep -F -- "- Removed · $tree" "$NOTICE_INBOX" | grep -F "$archive"
+  night 96
+  [ "$(grep -c '^###' "$NOTICE_INBOX")" = 2 ]
+}
+
+@test "retrying a removal post gives a new candidate no permission" {
+  candidate
+  night 0
+  other="$(add_branch_worktree "$repo" second)"
+  fail_append 24
+  [ ! -e "$tree" ]
+  [ -d "$other" ]
+  night 48
+  [ -d "$other" ]
+  grep -F -- "- Removed · $tree" "$NOTICE_INBOX"
+  grep -F -- "- Tomorrow · $other" "$NOTICE_INBOX"
+  night 49
+  [ -d "$other" ]
+  [ "$(grep -c '^###' "$NOTICE_INBOX")" = 2 ]
 }
 
 @test "an expired budget leaves untouched candidates for the cursor" {

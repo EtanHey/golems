@@ -1,4 +1,4 @@
-import { expect, it, spyOn } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import * as llm from "@golems/shared/lib/llm";
 import { executePlan, routeIdea, type RoutingResult } from "../pipeline";
 
@@ -71,4 +71,51 @@ it("preserves service diagnostics and skips invalid plans without sending reques
     send.mockRestore();
     router.mockRestore();
   }
+});
+
+describe("executePlan", () => {
+  const plan: RoutingResult = {
+    success: true, reasoning: "Render a chart and video", confidence: 1, isMultiPipeline: true,
+    steps: [
+      { pipelineId: "dataviz", input: "chart", reason: "plot", outputFormat: "png", params: { type: "bar" } },
+      { pipelineId: "remotion", input: "video", reason: "animate", outputFormat: "mp4", params: { compositionId: "Preview" } },
+    ],
+  };
+  const context = { serviceUrl: "https://render.invalid", project: "sample" };
+
+  it("posts the steps in order and returns each render in that order", async () => {
+    const request = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ outputPath: "chart.png", qualityPassed: true }))
+      .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "clip.mp4" }));
+    try {
+      const result = await executePlan(plan, context);
+      expect(request.mock.calls.map(([url, options]) => [
+        url, options?.method, JSON.parse(options?.body as string),
+      ])).toEqual([
+        ["https://render.invalid/api/dataviz/render", "POST", { type: "bar", format: "linkedin", project: "sample" }],
+        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "Preview", inputProps: {} }],
+      ]);
+      expect(result.success).toBe(true);
+      expect(result.outputs).toHaveLength(2);
+      expect(result.outputs[0]).toMatchObject({ pipelineId: "dataviz", outputPath: "chart.png", mimeType: "image/png", qualityScore: 1 });
+      expect(result.outputs[1]).toMatchObject({ pipelineId: "remotion", outputPath: "clip.mp4", mimeType: "video/mp4" });
+    } finally {
+      request.mockRestore();
+    }
+  });
+
+  it("stops at the failed render and keeps only completed outputs", async () => {
+    const request = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ outputPath: "chart.png" }))
+      .mockResolvedValueOnce(Response.json({ status: "failed", error: "bad frame" }));
+    try {
+      const result = await executePlan({ ...plan, steps: [...plan.steps, plan.steps[0]] }, context);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe("Step remotion failed: bad frame");
+      expect(result.outputs.map(output => output.outputPath)).toEqual(["chart.png"]);
+    } finally {
+      request.mockRestore();
+    }
+  });
 });

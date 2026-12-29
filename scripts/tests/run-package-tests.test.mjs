@@ -16,9 +16,27 @@ const which = name => process.env.PATH.split(':').map(dir => join(dir, name)).fi
 const HELPER = 'Gits/golems/.worktrees/hooks-live/scripts/hooks';
 const DELETE_ONLY = `(delete) ${'0'.repeat(40)} refs/heads/gone ${'c'.repeat(40)}\n`;
 const REAL_PUSH = `refs/heads/x ${'a'.repeat(40)} refs/heads/x ${'c'.repeat(40)}\n`;
-// Logs one line per start, then waits for $HANG to exist (if set) and exits with $EXIT.
+// For Ctrl-C, keep the logged PID. On Linux a sleep forked between scans can
+// outlive its shell and correctly be reported as a process without lineage.
 const FAKE_BUN = `#!/bin/sh
 printf '%s|%s|%s|%s\\n' "$$" "\${GOLEMS_HEAVY_SUITE_HELD:-}" "$*" "$( (ps -o pgid= -p $$ | tr -d ' ') 2>/dev/null)" >> "$RAN"
+if [ "\${HANG:-}" = forever ]; then exec sleep 300; fi
+if [ -n "$SLEEPER" ]; then
+  exec python3 -c '
+import os, signal, subprocess
+# Keep the parent available to establish lineage and reap the child on both platforms.
+for sig in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, lambda *_: None)
+child = subprocess.Popen(["sleep", "300"], start_new_session=True,
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    env={k: os.environ[k] for k in ("PATH", "GOLEMS_HEAVY_SUITE_ID")})
+ready = os.environ["SLEEPER"]
+with open(ready + ".new", "w") as f:
+    f.write(str(child.pid))
+os.replace(ready + ".new", ready)
+child.wait()
+'
+fi
 if [ -n "\${HANG:-}" ]; then while [ ! -f "$HANG" ]; do sleep 0.05; done; fi
 exit "\${EXIT:-0}"
 `;
@@ -169,9 +187,34 @@ test('the suite\'s exit code and extra arguments come back unchanged on every pa
   }
 });
 
+test('Ctrl-C accounts for a newly started sleeper outside the suite group', async () => {
+  const f = fixture(), ready = join(f.root, 'sleeper');
+  const run = f.start(TEST(), { SLEEPER: ready });
+  try {
+    await until(() => existsSync(ready) || run.done, 'sleeper started');
+    assert.ok(existsSync(ready), run.output);
+    const pid = Number(readFileSync(ready, 'utf8'));
+    assert.ok(pid > 1 && alive(pid));
+    process.kill(-run.child.pid, 'SIGINT');
+    const stopped = await run.exit;
+    assert.ok(stopped.code === 130 || stopped.signal === 'SIGINT', run.output);
+    if (alive(pid)) {
+      assert.match(run.output, /SUITE DONE .*exit=130 reason=cancelled cleanup=failed/);
+      assert.ok(run.output.includes(`unattributed marker process (not signalled):${pid}`), run.output);
+    } else {
+      assert.match(run.output, /SUITE DONE .*exit=130 reason=cancelled cleanup=ok/);
+    }
+  } finally {
+    if (existsSync(ready)) {
+      const pid = Number(readFileSync(ready, 'utf8'));
+      if (pid > 1 && alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch {} }
+    }
+  }
+});
+
 test('Ctrl-C stops a running suite and frees the slot; Ctrl-C while waiting starts nothing', async () => {
   const f = fixture();
-  const running = f.start(TEST(), { HANG: join(f.root, 'never') });
+  const running = f.start(TEST(), { HANG: 'forever' });
   await until(() => f.ran().length || running.done, 'suite start');
   const [{ pid }] = f.ran();
   const waiterLog = join(f.root, 'waiter-ran');
