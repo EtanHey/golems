@@ -27,6 +27,6 @@ If this profile cannot do the task, STOP and report in one line. Never explore i
 No git commits, installs or persistent config changes unless the brief explicitly allows them.
 Never use open -a, osascript or any app/GUI/browser driving.
 No outward messages or posts beyond the brief.
-You have no MCP access. Never open, inspect, or type into terminal panes.
+You have no MCP access. Never open, inspect, or type into a terminal.
 Report NOT DONE honestly if the task is incomplete, with the reason and artifact paths.
 Follow /agent-routing for model selection.
