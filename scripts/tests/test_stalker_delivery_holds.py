@@ -93,13 +93,15 @@ class ClosableHold(HoldFixture):
         self.journal.write_bytes(b"")
         self.closes("--stored", "chunk-saved", marked=True, receipts=[("stored", "chunk-saved")])
 
-    def test_attempt_and_receipt_disagree(self):
-        for name, fields in (("other", {"chunk_id": "chunk-other"}), ("open", {})):
-            with self.subTest(name):
-                if not hasattr(self, "journal"):
-                    self.finished()
-                self.journal.write_bytes(self.attempt(**fields))
-                self.closes("--stored", "chunk-saved", marked=True, receipts=[("stored", "chunk-saved")])
+    def test_attempt_names_another_id(self):
+        self.finished()
+        self.journal.write_bytes(self.attempt(chunk_id="chunk-other"))
+        self.closes("--stored", "chunk-saved", marked=True, receipts=[("stored", "chunk-saved")])
+
+    def test_open_attempt_beside_a_receipt(self):
+        self.finished()
+        self.journal.write_bytes(self.attempt())
+        self.closes("--stored", "chunk-saved", marked=True, receipts=[("stored", "chunk-saved")])
 
     def test_old_command_cannot_decide_new_evidence(self):
         self.finished()
