@@ -143,7 +143,7 @@ Plus optional **HONESTY DISCLAIMER** + **GAP REPORT** when claims don't match da
 
 ## When NOT to use this workflow
 
-- Live session monitoring (use cmux read_screen / orc instead)
+- Live session monitoring (use `t3_thread_read` or orc)
 - Current-state recall for the active session (use the harness's own git status/diff or briefing flow)
 - Mining a Codex session (different log format — Codex sessions live in `~/.codex/sessions/`, not `.claude/projects/`)
 - Producing the final handoff prose (this workflow produces structured digest material; the prose is a downstream step)

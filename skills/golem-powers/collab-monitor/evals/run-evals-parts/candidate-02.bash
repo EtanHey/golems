@@ -65,11 +65,11 @@
   watched_read_screen_calls="$(grep -c '^read_screen ' "$FIXTURES/supervisor-watch-once.txt" 2>/dev/null || true)"
   if [[ "$repeated_read_screen_calls" -gt 1 ]] && [[ "$watched_read_screen_calls" -eq 1 ]] &&
     grep -Eq '^skills/golem-powers/codex-workflows/scripts/codex-workflows\.sh watch --run-id [[:alnum:]_.-]+$' "$FIXTURES/supervisor-watch-once.txt" &&
-    grep -Fq "MUST NOT poll \`read_screen\` in a loop" "$SKILL_DIR/SKILL.md" &&
+    grep -Fq "MUST NOT poll a worker in a loop" "$SKILL_DIR/SKILL.md" &&
     grep -Fq "\`codex-workflows\`" "$SKILL_DIR/SKILL.md" && grep -Fq "\`watch\`" "$SKILL_DIR/SKILL.md"; then
     pass "15 supervisor-watch-not-poll GREEN"
   else
-    fail "15 supervisor-watch-not-poll" "repeated read_screen polling was not rejected or codex-workflows watch was not taught"
+    fail "15 supervisor-watch-not-poll" "repeated screen polling was not rejected or codex-workflows watch was not taught"
   fi
 
   if /bin/bash "$SCRIPT_DIR/detached-launch.sh" > "$TMP_ROOT/detached-launch.out" 2>&1; then

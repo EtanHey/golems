@@ -127,7 +127,7 @@ class Cases02:
         self.assertLess(len(description_line.removeprefix("description:").strip()), 300)
         for required in (
             "NOT for",
-            "cmux",
+            "A T3 child remains the default",
             "$HOME/.local/bin/codex",
             "git remote show origin",
             "Never live-grep",

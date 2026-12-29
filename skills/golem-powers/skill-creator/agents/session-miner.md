@@ -184,7 +184,7 @@ Optionally `brain_store` the mining outcome with `importance: 6`, tags `[milesto
 
 5. **No git operations.** This agent reads JSONLs and writes one markdown file. It does not commit, push, branch, or PR. If the user asks for a PR with the digest, surface the file and let them decide.
 
-6. **No async sleep-polling.** If you spawn a sub-process, use `run_in_background` + completion notification, or `wait_for`. Never `sleep N && check` (this rule applies project-wide).
+6. **No async sleep-polling.** If you spawn a sub-process, use `run_in_background` + completion notification. Never `sleep N && check` (this rule applies project-wide).
 
 7. **Do not call brain_search at the start.** This agent's job is to extract from a specific known JSONL, not to gather prior context. Skip the boot-time BL search step that other agents use.
 

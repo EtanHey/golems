@@ -8,8 +8,8 @@
 #
 # The 4-condition gate (gen-9 blessed 2026-05-29), ALL must be true:
 #   1. 0 open PRs across golems + brainlayer + voicelayer   [MECHANICAL — gh]
-#   2. All workers idle/settled                             [cmux and/or T3 fleet]
-#   3. No in-flight Codex                                   [cmux/pgrep, or T3 snapshot]
+#   2. All workers idle/settled                             [T3 snapshot]
+#   3. No in-flight Codex                                   [T3 snapshot]
 #   4. Etan has SEEN + APPROVED the demo                    [OPERATOR ACK — not script-checkable]
 # Plus a RAM gate (same lesson as content-demo's ram-gate.sh).
 #
@@ -20,8 +20,7 @@
 # assert the operator confirmed it. Without the ack the gate is BLOCKED by design —
 # never auto-fire.
 #
-# Conditions 2/3 depend on how the fleet runs (--fleet / WEAVE_FLEET):
-#   cmux  — `cmux list-status` pane idleness + a pgrep codex heuristic (warn only).
+# Conditions 2/3 (--fleet / WEAVE_FLEET):
 #   t3    — a JSON snapshot of T3 threads + delegated tasks (--t3-state /
 #           WEAVE_T3_STATE), judged by t3-fleet-state.py against the fleet's
 #           T3 projectIds (--t3-projects / WEAVE_T3_PROJECTS). The script cannot
@@ -34,14 +33,12 @@
 #           workers print as ONE summary line, their ids in
 #           <snapshot>.unsettled.tsv. A finished createdBy:user thread (Etan's
 #           own conversation) is a note, not a blocker.
-#   both  — both checks; each must pass.
 #   auto  — (default) t3 if a snapshot is given or the gate runs inside T3
-#           (T3CODE_CLI_PATH set), cmux if the cmux CLI is on PATH, both if both.
-#           Nothing detectable = BLOCKED, never a pass.
+#           (T3CODE_CLI_PATH set). Nothing detectable = BLOCKED, never a pass.
 #
 # Usage:
 #   convergence-gate.sh [--ack-demo] [--min-free-gb N] [--repos "a b c"]
-#                       [--fleet auto|cmux|t3|both] [--t3-state FILE]
+#                       [--fleet auto|t3] [--t3-state FILE]
 #                       [--t3-projects "ID ..."] [--t3-max-age-min N]
 set -uo pipefail
 
@@ -70,14 +67,14 @@ while [[ $# -gt 0 ]]; do
     --t3-state) need_value "$@"; T3_STATE="$2"; shift 2 ;;
     --t3-projects) need_value "$@"; T3_PROJECTS="$2"; shift 2 ;;
     --t3-max-age-min) need_value "$@"; T3_MAX_AGE_MIN="$2"; shift 2 ;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,42p' "$0"; exit 0 ;;
     *) echo "unknown arg: $1" >&2; exit 64 ;;
   esac
 done
 
 case "$FLEET" in
-  auto|cmux|t3|both) ;;
-  *) echo "ERROR: --fleet must be auto|cmux|t3|both (got '$FLEET')" >&2; exit 64 ;;
+  auto|t3) ;;
+  *) echo "ERROR: --fleet must be auto|t3 (got '$FLEET')" >&2; exit 64 ;;
 esac
 if ! [[ "$T3_MAX_AGE_MIN" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
   echo "ERROR: --t3-max-age-min must be a positive number (got '$T3_MAX_AGE_MIN')" >&2
@@ -127,51 +124,12 @@ else
 fi
 
 # ---- 2/3. workers idle/settled + no in-flight Codex (per fleet) ------------
-check_cmux=0
 check_t3=0
-case "$FLEET" in
-  cmux) check_cmux=1 ;;
-  t3) check_t3=1 ;;
-  both) check_cmux=1; check_t3=1 ;;
-  auto)
-    if [[ -n "$T3_STATE" || -n "${T3CODE_CLI_PATH:-}" ]]; then check_t3=1; fi
-    if command -v cmux >/dev/null 2>&1; then check_cmux=1; fi
-    ;;
-esac
-selected=()
-[[ "$check_cmux" -eq 1 ]] && selected+=(cmux)
-[[ "$check_t3" -eq 1 ]] && selected+=(t3)
-echo "[2/3] workers idle/settled + no in-flight Codex (fleet: ${selected[*]:-none})"
+if [[ "$FLEET" == t3 || -n "$T3_STATE" || -n "${T3CODE_CLI_PATH:-}" ]]; then check_t3=1; fi
+echo "[2/3] workers idle/settled + no in-flight Codex"
 
-if [[ "$check_cmux" -eq 0 && "$check_t3" -eq 0 ]]; then
-  fail "no fleet detected (no --t3-state, not inside T3, no cmux CLI) — cannot confirm workers idle (fail-safe: BLOCKED; pass --fleet and its input)"
-fi
-
-# cmux fleet: pane idleness + codex-process heuristic
-if [[ "$check_cmux" -eq 1 ]]; then
-  if command -v cmux >/dev/null 2>&1; then
-    status_out=$(cmux list-status 2>/dev/null); rc=$?
-    if [[ $rc -ne 0 || -z "$status_out" ]]; then
-      fail "cmux list-status failed (rc=$rc) — cannot confirm panes idle (fail-safe: BLOCKED)"
-    else
-      # list-status lines look like:  agent-surface:4=idle icon=circle color=...
-      surfaces=$(printf '%s\n' "$status_out" | grep -c '=' || true)
-      busy=$(printf '%s\n' "$status_out" | grep -cE '=(working|busy|running|active)' || true)
-      if [[ "$busy" -eq 0 ]]; then
-        pass "cmux: $surfaces agent surface(s), 0 working/busy"
-      else
-        fail "cmux: $busy of $surfaces surface(s) working/busy — not converged"
-      fi
-    fi
-  else
-    fail "cmux CLI not on PATH — cannot confirm pane idleness (fail-safe: BLOCKED; verify manually or use 'weave now')"
-  fi
-  # independent codex-process heuristic (in-cmux codex workers are already covered above)
-  if pgrep -fl 'codex' >/dev/null 2>&1; then
-    warn "codex-matching process(es) present (pgrep) — confirm none is an in-flight worker"
-  else
-    pass "no codex processes found via pgrep"
-  fi
+if [[ "$check_t3" -eq 0 ]]; then
+  fail "no fleet detected (no --t3-state, not inside T3) — cannot confirm workers idle (fail-safe: BLOCKED; pass --fleet t3 and its input)"
 fi
 
 # T3 fleet: threads + delegated tasks from the lead's snapshot (Codex delegates included)

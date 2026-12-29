@@ -30,9 +30,9 @@ Succession is **routine** (gen-12 evening: orc → gen-13 path, vl LEAD v1→v2,
 1. **Hand off completely** — live-watch transfer list written (see `/session-handoff`); successor brief posted; grill answered (monitors still running during transfer).
 2. **Stop monitors** — kill every cron/monitor you own so compaction doesn't fire on stale loops (`71a8e3f5 [5418]`).
 3. **Final dashboard** (if fleet-wide wrap via this skill).
-4. **Kill your own pane** — do not linger as a zombie orc writing duplicate handoffs.
+4. **End your last turn** — do not linger as a zombie orc writing duplicate handoffs.
 
-Order: handoff → stop monitors → final dashboard (if fleet-wide wrap) → close pane.
+Order: handoff → stop monitors → final dashboard (if fleet-wide wrap) → end your turn.
 
 ## The protocol (in order)
 
@@ -73,7 +73,7 @@ Order: handoff → stop monitors → final dashboard (if fleet-wide wrap) → cl
 | Planned overnight mechanism broke, so orc kept polling with zero workers | Inverted fleet-wrap: delegate real work or stand down silent |
 | Leaving the fleet-monitor cron running after wrap | "Why didn't you stop?" — polling crons outlive their sprint |
 | "One more status update" after the final message | One message means one |
-| Keeping idle worker panes alive "just in case" | Wasted-money panes, gen-7 `f3231646:[2655]` |
+| Keeping idle workers alive "just in case" | Wasted money, gen-7 `f3231646:[2655]` |
 | Wrapping without verifying worker claims | A "wrapped" fleet with an unverified worker is an unwrapped fleet |
 
 ## Integration

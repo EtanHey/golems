@@ -22,7 +22,6 @@ const EXCEPTIONS = {
   "agent-routing": 278 /* 279 -> 278 (PR15: "Invoke before any git/gh/grep, even for context" lead names the competing first action; "pick provider/model" and the "Triggers:" label dropped); 285 -> 279 (skill-edits PR1: ordinary dispatch phrases front-loaded, "Route work…" lead and "routing"/"worker assignment"/"delegate"/"parallel agents" dropped as covered by the skill name, "Dispatch a worker", "delegate_task" and "in parallel"/"fan out"); earlier: absorbed cursor-multitask (pinned 222) and its fan-out triggers: 119 + 222 -> 259; +26 for the #208 Gemini-gatherer ruling ("who gathers", "gemini gatherer"; bare "multitask" dropped as a substring of "/multitask") */,
   "ecosystem-health": 199 /* absorbed context-check (109) and its triggers: 105 + 109 -> 199 */,
   "codex-workflows": 142,
-  "collab-monitor": 286 /* absorbed cron-payload-discipline (107) and its triggers: 185 + 107 -> 286 */,
   "cyber": 256 /* absorbed shell-hardening (104) and launchd-secret-linter (151): 109 + 104 + 151 -> 256 */,
   "convention-audit": 237,
   eli5: 126 /* 138 -> 126: "catch me up" moved to catch-up (one thread) and orc (fleet-wide) */,

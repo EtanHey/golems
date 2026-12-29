@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Keep explicit T3 thread grouping tied to locally verifiable worker activity."""
+"""Keep each open T3 thread in the group of its repo or of the lead that launched it."""
 
 import os
 import sys
@@ -16,7 +16,9 @@ from pathlib import Path
 
 TOOL = re.compile(r"mcp__(?:t3_code|t3-code|t3_code_direct|t3-code-direct|t3code)__t3_thread_group")
 PROTECTED_SEAT = re.compile(r"^(orc|triage|coach)(?:\b|_)")
-UNKNOWN = "Grouping is only for a lead with a running top-level worker or one awaiting review. If that is true here, ask the skills lead."
+UNKNOWN = "This thread is settled, or its facts cannot be read here. If it is open, ask the skills lead."
+NO_GROUP = ("This thread fits only the group its lead sits in now; group the lead first. A new group is only for "
+            "a lead with an open top-level thread of its own. If that is true here, ask the skills lead.")
 THREADS = "orchestration_v2_projection_threads"
 # The repo groups ship with the release beside the skills tree:
 # <root>/skills/golem-powers/thread-group-gate/hooks -> <root>/standards.
@@ -30,7 +32,7 @@ REMOTE = ("Another Mac's threads cannot be read here, so its worker state, repo 
 # evidence. Delegates, forks, side chats and linked launches are excluded.
 # Keep threads first so SQLite does a primary-key lookup for each launch
 # message instead of scanning the partial index of all user-role messages.
-ACTIVE_WORKERS = """
+OPEN_LAUNCHES = """
     SELECT t.thread_id, json_extract(m.payload_json, '$.senderThreadId')
     FROM orchestration_v2_projection_threads AS t
     CROSS JOIN orchestration_v2_projection_messages AS m
@@ -52,21 +54,6 @@ ACTIVE_WORKERS = """
       AND json_extract(m.payload_json, '$.linkedSender') IS NULL
       AND json_type(m.payload_json, '$.senderThreadId') = 'text'
       AND json_extract(m.payload_json, '$.senderThreadId') <> t.thread_id
-      AND (
-        EXISTS (
-          SELECT 1 FROM orchestration_v2_projection_runs AS r
-          WHERE r.thread_id = t.thread_id AND r.status = 'running' AND r.completed_at IS NULL
-        ) OR (
-          EXISTS (
-            SELECT 1 FROM json_each(t.payload_json, '$.pullRequests') AS pr
-            WHERE json_extract(pr.value, '$.snapshot.state') = 'open'
-              AND json_extract(pr.value, '$.source') IS NOT 'stack-dismissed'
-          ) AND (
-            SELECT r.completed_at IS NOT NULL FROM orchestration_v2_projection_runs AS r
-            WHERE r.thread_id = t.thread_id ORDER BY r.ordinal DESC LIMIT 1
-          )
-        )
-      )
 """
 
 
@@ -124,7 +111,7 @@ def repo_groups():
 
 
 def same_group(entry, group):
-    return entry is not None and (entry["id"], entry["name"]) == (group.get("id"), group.get("name"))
+    return entry is not None and (entry.get("id"), entry.get("name")) == (group.get("id"), group.get("name"))
 
 
 def repo_group(db, thread_id, groups):
@@ -148,37 +135,26 @@ def grouping_reason(db, target, group, groups):
     reason = ineligible(title, state)
     if reason:
         return reason
-    name = normalized(group["name"])
-    exact = any(same_group(entry, group) for entry in groups.values())
-    if not exact and any(name == normalized(title) for (title,) in db.execute(
-            f"SELECT title FROM {THREADS} WHERE deleted_at IS NULL")):
-        return "The group name matches a thread title. Use the domain name."
-    workers = dict(db.execute(ACTIVE_WORKERS))
-    lead_title, lead_state = None, None
-    if target in workers and target not in workers.values():
-        # A thread that counts only as a worker needs a readable launcher (orc, owner and settled
-        # ones are readable); a lead needs none.
-        lead_title, lead_state = thread(db, workers[target])
-        if not isinstance(lead_state, dict):
-            return UNKNOWN
-    if target in workers.values() or target in workers:
-        own = repo_group(db, target, groups)
-        if own == UNKNOWN:
-            return UNKNOWN
-        if own is not None:
-            if same_group(own, group):
-                return None
-            return (f"This thread's repo has its own group: id {own['id']}, name {own['name']}"
-                    " (standards/thread-groups.json). Use that one.")
-    if target in workers.values():
+    own = repo_group(db, target, groups)
+    if own == UNKNOWN:
+        return UNKNOWN
+    if own is not None:
+        if same_group(own, group):
+            return None
+        return (f"This thread's repo has its own group: id {own['id']}, name {own['name']}"
+                " (standards/thread-groups.json). Use that one.")
+    launches = dict(db.execute(OPEN_LAUNCHES))
+    _, lead = thread(db, launches.get(target))
+    if isinstance(lead, dict) and isinstance(lead.get("group"), dict) and same_group(lead["group"], group):
         return None
-    if target in workers:
-        if not ineligible(lead_title, lead_state):
-            lead_group = lead_state.get("group")
-            if isinstance(lead_group, dict) and (lead_group.get("id"), lead_group.get("name")) == (
-                    group["id"], group["name"]):
-                return None
-    return UNKNOWN
+    name = normalized(group["name"])
+    if not any(same_group(entry, group) for entry in groups.values()) and any(
+            name == normalized(title) for (title,) in db.execute(
+                f"SELECT title FROM {THREADS} WHERE deleted_at IS NULL")):
+        return "The group name matches a thread title. Use the domain name."
+    # A lead with an open thread of its own may open a domain group even beside its launcher's:
+    # its workers belong with it, and a launcher that is gone must not leave them loose.
+    return None if target in launches.values() else NO_GROUP
 
 
 def check(tool_input):

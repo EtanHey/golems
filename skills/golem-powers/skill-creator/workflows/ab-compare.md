@@ -26,32 +26,23 @@ For quick checks, run the `strongest_discriminators` subset.
 
 ### Step 3: Run Variable A
 
-```bash
-# Spawn agent with Variable A configuration
-spawn-agent <repo> <surface> "ab-var-a-${EVAL_ID}" \
-  "<skill content or instructions for Variable A>
+Start a T3 child with `delegate_task`: title `ab-var-a-<eval id>`, `target` = the platform's eval
+instance (`claude-eval` for Claude; see [Eval Auth](../SKILL.md#eval-auth--api-keys-never-a-login)) and model A, and this task:
+
+```text
+<skill content or instructions for Variable A>
 
 TASK: <eval prompt>
 
-RESPONSE_START / RESPONSE_END markers. DONE_EVAL when finished." \
-  --model <model-a> [--cli <platform-a>]
+RESPONSE_START / RESPONSE_END markers. DONE_EVAL when finished.
 ```
 
 Capture output. Score all assertions.
 
 ### Step 4: Run Variable B
 
-Same prompt, different configuration:
-
-```bash
-spawn-agent <repo> <surface> "ab-var-b-${EVAL_ID}" \
-  "<skill content or instructions for Variable B>
-
-TASK: <eval prompt>
-
-RESPONSE_START / RESPONSE_END markers. DONE_EVAL when finished." \
-  --model <model-b> [--cli <platform-b>]
-```
+Start a second `delegate_task` child the same way: title `ab-var-b-<eval id>`, model B on its platform's
+eval instance, the same task text with the skill content or instructions for Variable B.
 
 Capture output. Score all assertions.
 

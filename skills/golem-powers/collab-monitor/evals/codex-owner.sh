@@ -83,7 +83,6 @@ done
 
 as_agent claude run --once @fixture "$root/board"
 as_agent codex run --owner-pid "$$" --once @fixture "$root/board"
-as_agent codex run --once --legacy-cmux @fixture "$root/board"
 
 # Model a terminal with no agent above it and an unavailable parent lookup.
 mkdir "$root/bin"
@@ -101,12 +100,12 @@ TERMINAL_PID="$$" PATH="$root/bin:$PATH" /bin/bash "$monitor" run --once @fixtur
 LOOKUP_FAIL=1 TERMINAL_PID="$$" PATH="$root/bin:$PATH" /bin/bash "$monitor" run --once @fixture "$root/board"
 
 # An allowed follower must reach the normal missing-producer check.
-as_agent codex follow --legacy-cmux @missing >"$root/result" 2>&1 && exit 1
+as_agent claude follow @missing >"$root/result" 2>&1 && exit 1
 grep -q NOT_RUNNING "$root/result"
 
-# A legacy owner stays alive while separate Codex commands inspect and stop the producer.
-named_shell codex -e -c '
-  /bin/bash "$1" start --legacy-cmux @fixture "$2"
+# An owner stays alive while separate commands inspect and stop the producer.
+named_shell claude -e -c '
+  /bin/bash "$1" start @fixture "$2"
   /bin/bash "$1" status @fixture
   /bin/bash "$1" stop @fixture
 ' sh "$monitor" "$root/board"

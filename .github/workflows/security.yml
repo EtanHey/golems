@@ -106,6 +106,9 @@ jobs:
       - name: Check skill description load limits
         run: node scripts/ci/check-skill-library.mjs --max-description=1024
 
+      - name: Check no skill of a retired layer is back
+        run: node scripts/sync/retired-layers.mjs --tree .
+
       - name: Test skill library metadata checks
         run: node --test scripts/tests/check-skill-library.test.mjs
 

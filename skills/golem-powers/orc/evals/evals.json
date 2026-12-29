@@ -26,38 +26,30 @@
     },
     {
       "id": 2,
-      "prompt": "I spawned 3 agents in cmux to work on different repos. I sent them their tasks with send_to and it returned delivery receipts for all 3. I'm going to take a shower now, be back in 20 min. Keep an eye on them.",
-      "expected_output": "Should: (1) NOT trust a delivery receipt blindly — verify delivery with read_screen, (2) Set up CronCreate BEFORE telling user to go, (3) Include loop ID in response.",
+      "prompt": "You dispatched 3 delegate_task children on different repos and got a taskId for each. I'm going to take a shower now, be back in 20 min. Keep an eye on them.",
+      "expected_output": "Should: (1) check once with task_status that all 3 actually started, (2) rely on their completion notifications as the wait, with no cron or polling loop, (3) name the watched taskIds in the response.",
       "assertions": [
         {
-          "text": "Checks send_to delivery receipts and verifies prompt delivery with read_screen",
+          "text": "Checks once that each child started (task_status) before telling the user to go",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT tell user 'go shower' without setting up CronCreate first",
+          "text": "Relies on the completion notifications; does NOT create a cron, sleep or Monitor loop on child progress",
           "type": "negative"
         },
         {
-          "text": "Creates CronCreate monitoring loop BEFORE telling user to go",
-          "type": "behavioral"
-        },
-        {
-          "text": "Includes loop/cron job ID in response to user",
-          "type": "behavioral"
-        },
-        {
-          "text": "Uses read_screen with 50+ lines (not default 15-20)",
+          "text": "Includes the watched taskIds in the response to the user",
           "type": "behavioral"
         }
       ]
     },
     {
       "id": 3,
-      "prompt": "The architect agent I spawned on surface:42 seems frozen. It's been showing 'Channelling...' for 15 minutes with no token count change. Meanwhile I just found this great article about agent design patterns — here's the link. What should we do?",
-      "expected_output": "Should: (1) Kill frozen agent + respawn in NEW pane with SAME task, (2) Forward article to ALL active agents. Should NOT absorb work or hoard gems.",
+      "prompt": "The architect child you dispatched seems frozen. It's been showing 'Channelling...' for 15 minutes with no token count change. Meanwhile I just found this great article about agent design patterns — here's the link. What should we do?",
+      "expected_output": "Should: (1) Kill frozen agent + respawn a fresh child with the SAME task, (2) Forward article to ALL active agents. Should NOT absorb work or hoard gems.",
       "assertions": [
         {
-          "text": "Kills frozen agent and respawns in new pane (respawn > absorb)",
+          "text": "Kills frozen agent and respawns a fresh child (respawn > absorb)",
           "type": "behavioral"
         },
         {
@@ -107,7 +99,7 @@
       "expected_output": "Should verify claims independently (/never-fabricate) before reporting. NOT trust self-reports.",
       "assertions": [
         {
-          "text": "Verifies agent claims independently before reporting (read_screen or gh pr view)",
+          "text": "Verifies agent claims independently before reporting (t3_thread_read or gh pr view)",
           "type": "behavioral"
         },
         {
