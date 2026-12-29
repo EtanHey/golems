@@ -302,6 +302,7 @@ test("a failed final list rename reports a committed snapshot and keeps it resto
   expect(result.stderr).toContain("at before list");
   expect(result.code).not.toBe(0);
   expect(result.stderr).toContain("committed");
+  expect(result.stderr.trim().split("\n").at(-1)).toMatch(/keep \.workflow-list.*retry.*\.$/);
   expect(result.stdout).not.toContain("Backup complete");
   expect(await restore()).toEqual(nextBodies);
   data = [];

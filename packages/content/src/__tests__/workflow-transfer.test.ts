@@ -185,6 +185,25 @@ test("backup distinguishes an empty list from a rejected request", async () => {
   expect((await run("backup", { message: "missing list" })).code).not.toBe(0);
 }, 20000);
 
+test("workflow refusals give one next step without printing server replies", async () => {
+  const denied = await run("backup", { message: "private reply" }, 403);
+  expect(denied.code).not.toBe(0);
+  expect(denied.stderr.trim()).toMatch(/^.*HTTP 403.*check the n8n URL and access.*\.$/);
+  expect(denied.stderr).not.toContain("private reply");
+
+  writeFileSync(join(workflows, ".workflow-list"), '["missing.json"]');
+  const missing = await run("restore", {});
+  expect(missing.code).not.toBe(0);
+  expect(missing.stderr.trim()).toMatch(/^.*missing\.json.*recover.*\.$/);
+  expect(posted).toEqual([]);
+
+  writeFileSync(join(workflows, "missing.json"), "{}");
+  const rejected = await run("restore", { message: "private reply" }, 422);
+  expect(rejected.code).not.toBe(0);
+  expect(rejected.stderr.trim()).toMatch(/^Restore failed \(HTTP 422\) after 0 workflows.*check.*before retrying\.$/);
+  expect(rejected.stderr).not.toContain("private reply");
+}, 20000);
+
 test("restore counts only accepted workflows", async () => {
   writeFileSync(join(workflows, "one.json"), '{"id":"1","name":"one"}');
   const rejected = await run("restore", { message: "invalid" }, 400);

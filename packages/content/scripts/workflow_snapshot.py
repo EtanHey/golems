@@ -13,27 +13,43 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
-
 MANIFEST = ".workflow-list"
 FORMAT = "workflow-snapshot-v1"
+
+
+def refuse(message):
+    sys.exit(" ".join(message.splitlines()) + ".")
+
+
+def request(url, body=None, count=0):
+    args = ["curl", "-s", "-w", "\n%{http_code}", "-H", "Content-Type: application/json", url]
+    if body is not None:
+        args.extend(["-o", os.devnull, "-d", "@-"])
+    try:
+        result = subprocess.run(args, input=body, capture_output=True)
+    except FileNotFoundError:
+        refuse("Make curl available on PATH before running the workflow scripts")
+    payload, _, code = result.stdout.rpartition(b"\n")
+    if result.returncode or not re.fullmatch(rb"2[0-9]{2}", code):
+        reason = "connection error" if result.returncode else f"HTTP {code.decode()}"
+        if body is None:
+            refuse(f"Workflow request failed ({reason}) — check the n8n URL and access before retrying")
+        refuse(f"Restore failed ({reason}) after {count} workflows — check accepted imports before retrying")
+    return payload
 
 
 def fetch(endpoint):
     url, seen, workflows = endpoint, set(), []
     while True:
-        page = subprocess.run(["curl", "-fsS", url, "-H", "Content-Type: application/json"],
-                              stdout=subprocess.PIPE)
-        if page.returncode:
-            raise ValueError("Could not fetch workflow page")
-        data = json.loads(page.stdout)
-        if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-            raise ValueError("Expected a workflow list")
-        workflows.extend(data["data"])
-        cursor = data.get("nextCursor")
-        if cursor is None or cursor == "":
+        page = json.loads(request(url))
+        if not isinstance(page, dict) or not isinstance(page.get("data"), list):
+            refuse("Check that the n8n endpoint returns a workflow list in data")
+        workflows.extend(page["data"])
+        cursor = page.get("nextCursor")
+        if cursor in (None, ""):
             return workflows
         if not isinstance(cursor, str) or cursor in seen:
-            raise ValueError("Invalid or repeated workflow cursor")
+            refuse("Fix the invalid or repeated nextCursor in the n8n response before retrying")
         seen.add(cursor)
         url = endpoint + "?" + urlencode({"cursor": cursor})
 
@@ -41,16 +57,15 @@ def fetch(endpoint):
 def check_name(name):
     if (not isinstance(name, str) or name.startswith(".") or not name.endswith(".json")
             or "/" in name or "\0" in name):
-        raise ValueError("Invalid workflow filename")
+        refuse("Use a visible JSON filename without directory components for each workflow")
+    return name
 
 
 def export_name(row):
     if not isinstance(row, dict) or not isinstance(row.get("name", ""), str):
-        raise ValueError("Invalid workflow")
+        refuse("Supply each workflow as a JSON object with a text name")
     slug = re.sub(r"[^a-zA-Z0-9_-]", "_", row.get("name", "untitled").lower())
-    name = f"{row.get('id', 'unknown')}_{slug}.json"
-    check_name(name)
-    return name
+    return check_name(f"{row.get('id', 'unknown')}_{slug}.json")
 
 
 def updated_at(value):
@@ -63,17 +78,20 @@ def updated_at(value):
         return None
 
 
-def select(files):
+def select(files, embedded=False):
     """Validate the whole capture, then keep the newest per ID in glob order."""
     groups = {}
     for name, item in files.items():
+        if (not isinstance(item, dict) or not isinstance(item.get("body"), str)
+                or type(item.get("mtime_ns")) is not int):
+            refuse("Recover .workflow-list from a complete backup to replace invalid snapshot data")
         workflow = json.loads(item["body"])
-        if not isinstance(workflow, dict):
-            raise ValueError(f"Invalid workflow in {name}")
+        if not isinstance(workflow, dict) or (embedded and name != export_name(workflow)):
+            refuse(f"Recover the invalid workflow {name} from a complete backup")
         workflow_id = workflow.get("id")
         key = ("file", name) if workflow_id is None else ("id", str(workflow_id))
-        groups.setdefault(key, []).append((updated_at(workflow.get("updatedAt")),
-                                           item["mtime_ns"], name, workflow.get("name", "unknown")))
+        groups.setdefault(key, []).append((updated_at(workflow.get("updatedAt")), item["mtime_ns"], name,
+                                           workflow.get("name", "unknown")))
 
     selected = {}
     for exports in groups.values():
@@ -81,42 +99,10 @@ def select(files):
         newest = max(row[field] for row in exports)
         winners = [row for row in exports if row[field] == newest]
         if len(winners) != 1:
-            raise ValueError("Cannot identify the newest export for a duplicate workflow ID")
+            refuse("Resolve the timestamp tie by keeping one newest export for each workflow ID")
         _, _, name, title = winners[0]
         selected[name] = (title, files[name]["body"].encode("utf-8"))
     return [selected[name] for name in sorted(selected, key=locale.strxfrm)]
-
-
-def read_manifest(source):
-    doc = json.load(source)
-    if isinstance(doc, list):
-        for name in doc:
-            check_name(name)
-        return doc
-    if not (isinstance(doc, dict) and doc.get("format") == FORMAT
-            and isinstance(doc.get("files"), dict)):
-        raise ValueError("Invalid workflow list")
-    for name, item in doc["files"].items():
-        check_name(name)
-        if (not isinstance(item, dict) or not isinstance(item.get("body"), str)
-                or type(item.get("mtime_ns")) is not int
-                or name != export_name(json.loads(item["body"]))):
-            raise ValueError("Invalid committed workflow snapshot")
-    return doc
-
-
-def capture_flat(directory, names):
-    if names is None:
-        names = [p.name for p in directory.glob("*.json") if not p.name.startswith(".") and p.is_file()]
-    files = {}
-    for name in sorted(set(names), key=locale.strxfrm):
-        path = directory / name
-        if not path.is_file():
-            raise ValueError("Missing workflow export from backup list")
-        with path.open("rb") as source:
-            files[name] = {"body": source.read().decode("utf-8"),
-                           "mtime_ns": os.fstat(source.fileno()).st_mtime_ns}
-    return select(files)
 
 
 @contextmanager
@@ -132,37 +118,41 @@ def locked(directory, mode):
 def capture(directory):
     with locked(directory, fcntl.LOCK_SH):
         manifest = directory / MANIFEST
-        if not os.path.lexists(manifest):
+        if os.path.lexists(manifest):
+            names = json.loads(manifest.read_bytes())
+            if (isinstance(names, dict) and names.get("format") == FORMAT
+                    and isinstance(names.get("files"), dict)):
+                return select(names["files"], embedded=True)
+            if not isinstance(names, list):
+                refuse("Recover the invalid .workflow-list from a complete backup")
+        else:
             print("Warning: no workflow list found, restoring legacy exports", file=sys.stderr)
-            return capture_flat(directory, None)
-        with manifest.open("rb") as source:
-            doc = read_manifest(source)
-        return select(doc["files"]) if isinstance(doc, dict) else capture_flat(directory, doc)
+            names = [p.name for p in directory.glob("*.json") if not p.name.startswith(".") and p.is_file()]
+        files = {}
+        for name in sorted(set(map(check_name, names)), key=locale.strxfrm):
+            path = directory / name
+            if not path.is_file():
+                refuse(f"Missing workflow export from backup list ({name}) — recover it from the same backup as .workflow-list")
+            with path.open("rb") as source:
+                files[name] = {"body": source.read().decode("utf-8"),
+                               "mtime_ns": os.fstat(source.fileno()).st_mtime_ns}
+        return select(files)
 
 
 def restore(endpoint, directory):
     count = 0
     for title, body in capture(directory):
         print(f"  Importing: {title}", flush=True)
-        result = subprocess.run(["curl", "-sS", "-o", os.devnull, "-w", "%{http_code}",
-                                 "-X", "POST", endpoint, "-H", "Content-Type: application/json",
-                                 "-d", "@-"], input=body, stdout=subprocess.PIPE)
-        if result.returncode:
-            raise ValueError(f"Restore failed (connection error) after {count} workflows")
-        code = result.stdout.decode()
-        if not re.fullmatch("2[0-9]{2}", code):
-            raise ValueError(f"Restore failed (HTTP {code}) after {count} workflows")
+        request(endpoint, body, count)
         count += 1
     print(f"Restored {count} workflows")
 
 
-def check_destination(path):
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise ValueError(f"Not a regular workflow destination: {path.name}")
-
-
 def write_stage(path, text):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        refuse(f"Rename the workflows that produce the same export filename {path.name} before retrying")
     with os.fdopen(fd, "wb") as out:
         out.write(text.encode("utf-8"))
         out.flush()
@@ -170,14 +160,21 @@ def write_stage(path, text):
     return path.stat().st_mtime_ns
 
 
-def install(directory, fd, files):
-    committed = False
+def publish(directory, workflows):
+    directory.mkdir(parents=True, exist_ok=True)
+    files, committed = {}, False
     try:
-        with TemporaryDirectory(dir=directory, prefix=".workflow-stage-") as folder:
+        with locked(directory, fcntl.LOCK_EX) as fd, \
+                TemporaryDirectory(dir=directory, prefix=".workflow-stage-") as folder:
             work = Path(folder)
-            for name, item in files.items():
-                check_destination(directory / name)
-                item["mtime_ns"] = write_stage(work / name, item["body"])
+            for row in workflows:
+                name = export_name(row)
+                body = json.dumps(row, indent=2, allow_nan=False)
+                files[name] = {"body": body, "mtime_ns": write_stage(work / name, body)}
+            for name in [MANIFEST, *files]:
+                path = directory / name
+                if path.is_symlink() or (path.exists() and not path.is_file()):
+                    refuse(f"Move the non-regular entry {name} out of the export folder before retrying")
             select(files)
             write_stage(work / ".list", json.dumps(list(files)))
             write_stage(work / ".commit", json.dumps({"format": FORMAT, "files": files}))
@@ -190,37 +187,29 @@ def install(directory, fd, files):
             os.fsync(fd)
             os.replace(work / ".list", directory / MANIFEST)
             os.fsync(fd)
-    except (OSError, ValueError) as error:
-        if not committed:
-            raise
-        raise ValueError(f"Workflow snapshot committed, finalization or sync incomplete: {error}") from error
-
-
-def publish(directory, workflows):
-    manifest = directory / MANIFEST
-    with locked(directory, fcntl.LOCK_EX) as fd:
-        check_destination(manifest)
-        files = {}
-        for row in workflows:
-            name = export_name(row)
-            if name in files:
-                raise ValueError(f"Duplicate workflow filename: {name}")
-            files[name] = {"body": json.dumps(row, indent=2, allow_nan=False)}
-        install(directory, fd, files)
+    except OSError as error:
+        if committed:
+            refuse(f"Snapshot committed but installation or sync failed ({error}) — keep .workflow-list and retry backup")
+        raise
     for name in files:
         print(f"  Saved: {name}")
     print(f"\nBacked up {len(files)} workflows to {directory}/")
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 4 or sys.argv[1] not in ("backup", "restore"):
+        refuse("Run the backup or restore script")
     action, endpoint, folder = sys.argv[1:]
     try:
         locale.setlocale(locale.LC_COLLATE, "")
         if action == "backup":
             publish(Path(folder), fetch(endpoint))
-        elif action == "restore":
-            restore(endpoint, Path(folder))
         else:
-            sys.exit("Expected backup or restore")
-    except (ValueError, OSError) as error:
-        sys.exit(str(error))
+            restore(endpoint, Path(folder))
+    except locale.Error:
+        refuse("Choose an available locale for filename ordering and retry")
+    except ValueError:
+        source = "the n8n response" if action == "backup" else ".workflow-list and the listed exports"
+        refuse(f"Check {source} for invalid JSON before retrying")
+    except OSError as error:
+        refuse(f"Workflow {action} failed ({error}) — check the path, permissions and space before retrying")
