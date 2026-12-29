@@ -24,6 +24,32 @@ def test_program_context(statement):
     assert documentation_text(code) == code
 
 
+@pytest.mark.parametrize("statement", [
+    "import other", "import re as regex", "from os import getcwd", "from pathlib import Path as P",
+    "from pathlib import PurePath", "from .pathlib import Path", "obj.other", "obj.__name__",
+    "some__name", 'type("T", (), {})', 'unknown[3] = "x"', "del unknown[3]",
+])
+def test_closed_program(world, statement):
+    code = BOUND + statement + "\n" + SEARCH
+    assert documentation_text(code) == code
+    assert verdict(bash(world, document(code))) == "deny", statement
+
+
+def test_ordinary_edit(world):
+    code = r'''import pathlib, re, sys, json
+path = pathlib.Path(sys.argv[1])
+if not path.exists():
+    sys.exit(1)
+text = path.read_text()
+pos = text.find("/**")
+text = text.replace("/**\n * Old", "// Old")
+path.write_text(text)
+print(json.dumps([pos, re.search("Old", text).group()]), file=sys.stdout)
+'''
+    proc = bash(world, document(code))
+    assert verdict(proc) == "allow", why(proc)
+
+
 @pytest.mark.parametrize("prefix", [
     "", "class C: pass\ntext = C()", "class C(str):\n def find(self, term): pass\ntext = C()",
     "text = types.SimpleNamespace(find=fn)", "def text(): pass\ntext.find = fn",

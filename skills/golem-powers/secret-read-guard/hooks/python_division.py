@@ -231,7 +231,10 @@ def literal_source_write(code):
 _SEARCH = {"replace", "find", "rfind", "index", "count", "startswith", "endswith", "split"}
 _TRANSFORMS = {"replace", "strip", "lstrip", "rstrip", "lower", "upper"}
 _DYNAMIC = set("""exec eval compile globals locals vars setattr delattr getattr __import__
-importlib builtins __builtins__ types ctypes""".split())
+importlib builtins __builtins__ types ctypes type""".split())
+_MODULES = {"pathlib", "re", "sys", "json"}
+_ATTRIBUTES = _SEARCH | _TRANSFORMS | set("""read write read_text write_text exists Path
+argv exit stdin stdout stderr loads dumps sub search match group""".split())
 _OPENING = re.compile(rb"(?:^|(?<=\n)|(?<=\\n))(/\*\*)(?=$|\s|\\n)")
 
 
@@ -245,23 +248,25 @@ def _text_receiver(tree, raw, starts):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda,
                              ast.Global, ast.Nonlocal)):
             return None
-        if isinstance(node, ast.Attribute) and not isinstance(node.ctx, ast.Load):
+        if isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
+            return None
+        if isinstance(node, ast.Attribute) and node.attr not in _ATTRIBUTES:
             return None
         if not isinstance(node, ast.Constant) and any(
-                part in _DYNAMIC for _, value in ast.iter_fields(node)
+                part in _DYNAMIC or "__" in part for _, value in ast.iter_fields(node)
                 if isinstance(value, str) for part in value.split(".")):
             return None
         if isinstance(node, ast.alias):
-            if node.name == "*":
+            if node.asname:
                 return None
-            name = node.asname or node.name.split(".")[0]
-            value = None
-            if isinstance(parent, ast.Import) and node.name == "pathlib" and not node.asname:
+            if isinstance(parent, ast.Import) and node.name in _MODULES:
                 value = "module"
-            if (isinstance(parent, ast.ImportFrom) and not parent.level and parent.module == "pathlib"
-                    and node.name == "Path" and not node.asname):
+            elif (isinstance(parent, ast.ImportFrom) and not parent.level and parent.module == "pathlib"
+                  and node.name == "Path"):
                 value = "constructor"
-            bound.setdefault(name, []).append(value)
+            else:
+                return None
+            bound.setdefault(node.name, []).append(value)
         elif isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             bound.setdefault(node.id, []).append(parent)
         elif isinstance(node, ast.ExceptHandler) and node.name:
