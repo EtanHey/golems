@@ -53,9 +53,9 @@ Template:
 - §EDITS application table state: {applied/dispatched per item, links}
 
 ## Agent State
-| Agent | T3 thread id / taskId | Task | Status | Context % | Launcher |
+| Agent | T3 thread id (delegate: and taskId) | Task | Status | Context % | Launcher |
 |-------|----------|------|--------|-----------|----------|
-| {name} | {thread id / taskId} | {task} | {idle/ready/learning/working/blocked/done/signed-off} | {%} | {launcher -flags} |
+| {name} | {thread id, taskId} | {task} | {idle/ready/learning/working/blocked/done/signed-off} | {%} | {launcher -flags} |
 
 ## Open PRs
 | Repo | PR # | Status | What |
@@ -210,7 +210,7 @@ When the outgoing window includes a weave doc, the successor orc boot doc MUST r
 |-------|-----------|
 | Send handoff as raw message text | Write structured file, new agent reads it |
 | Wait for user to answer grill | Outgoing agent answers from its own context (Step 4) |
-| Forget to set up monitoring | BEFORE telling user handoff is done, record the successor's thread id / `taskId` and confirm it is working with one `t3_thread_read` |
+| Forget to set up monitoring | BEFORE telling user handoff is done, record the successor's thread id and confirm it is working with one `t3_thread_read` |
 | Skip brain_store | Always store — file can be deleted, BrainLayer persists |
 | Start new session fresh without handoff | Even a 5-line handoff is better than cold start |
 | Declare handoff "complete" without verification | Check: new agent working, monitoring active, corrections stored (Step 5) |
