@@ -4,11 +4,9 @@ lock_install() {
     local agents="$HOME/Library/LaunchAgents"
     install_lock="$agents/$1.plist.install-lock"
     mkdir -p "$agents"
-    if ! mkdir -m 700 "$install_lock"; then
-        echo "ERROR: cannot lock $install_lock; check whether another install holds $1" >&2
-        return 1
-    fi
-    trap 'rmdir "$install_lock"' EXIT
+    install_owner=$(exec "${NODE_BIN:-node}" "$(dirname "${BASH_SOURCE[0]}")/install-lock.mjs" "$agents/$1.plist") || return 1
+    [[ -n "$install_owner" && -d "$install_owner" ]] || return 1
+    trap 'rmdir "$install_owner" && rmdir "$install_lock"' EXIT
 }
 
 # Shared launchd departure barrier. Caller supplies domain.

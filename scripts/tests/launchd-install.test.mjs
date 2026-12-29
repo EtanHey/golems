@@ -41,7 +41,7 @@ function runInstaller({ loaded = false, failBootstrap = "", failBootout = false,
   mkdirSync(bin);
   mkdirSync(agents, { recursive: true });
   // The OAuth helper invokes /bin/launchctl directly: never execute it in this fixture.
-  writeFileSync(join(bin, "node"), '#!/bin/bash\nif [[ $1 == *named-program.mjs || $1 == *job-app-program.mjs ]]; then exec "$REAL_NODE" "$@"; fi\nprintf "%s\\n" "$2" >> "$NODE_LOG"\n', { mode: 0o755 });
+  writeFileSync(join(bin, "node"), '#!/bin/bash\nif [[ $1 == *named-program.mjs || $1 == *job-app-program.mjs || $1 == *install-lock.mjs ]]; then exec "$REAL_NODE" "$@"; fi\nprintf "%s\\n" "$2" >> "$NODE_LOG"\n', { mode: 0o755 });
   // This fixture tests lifecycle ordering on every OS. Native plist validation
   // is covered by the separate macOS rendering tests, not this command stub.
   writeFileSync(join(bin, "plutil"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PLUTIL_LOG"\n[[ "$1" == -lint && -f "$2" ]] && grep -q "<plist" "$2"\n', { mode: 0o755 });
@@ -147,7 +147,7 @@ function timedInstall({ states, rival, batch = false, label = timedLabel, failFi
     // Never run the OAuth installer, which uses an absolute launchctl path.
     stub("node", `case "$1" in
       */install-google-drive-oauth-guard.mjs) exit 0 ;;
-      */job-app-program.mjs) exec "$REAL_NODE" "$@" ;;
+      */job-app-program.mjs|*/install-lock.mjs) exec "$REAL_NODE" "$@" ;;
       *) exit 99 ;;
     esac`);
     stub("plutil", `case "$1" in

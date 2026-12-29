@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildJobApp, checkLocalInterpreter } from './build-job-app.mjs';
+import { claimInstall } from './install-lock.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -665,10 +666,9 @@ export function relocate(c, options, log = console.log) {
   if (options['dry-run']) return relocateLocked(c, options, log);
   return withLock(c, () => {
     // An owner installer may still need the old launcher for rollback.
-    // Use the same directory as lock_install in unload-label.sh.
-    const lock = c.plist + '.install-lock';
-    mkdirSync(lock, { mode: 0o700 });
-    try { return relocateLocked(c, options, log); } finally { rmdirSync(lock); }
+    const marker = claimInstall(c.plist);
+    try { return relocateLocked(c, options, log); }
+    finally { rmdirSync(marker); rmdirSync(path.dirname(marker)); }
   });
 }
 function relocateLocked(c, options, log) {
@@ -913,6 +913,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (process.platform !== 'darwin') throw Error('macOS required');
     const options = parse(process.argv.slice(2));
     const c = context(options);
+    // Finish unwinding both synchronous lock scopes when Ctrl-C interrupts a child.
+    if (options.relocate) process.once('SIGINT', () => { process.exitCode = 130; });
     (options.retire ? retireJob : options.rollback ? rollback : options.relocate ? relocate : options.reprogram ? reprogram : adopt)(c, options);
   } catch (error) { console.error(`adopt-job-app: ${error.message}`); process.exitCode = 1; }
 }

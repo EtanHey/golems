@@ -60,8 +60,10 @@ cleanup have no tracked golems plist/installer and are outside this installation
 
 Both installers and `--relocate` claim `<label>.plist.install-lock` in `~/Library/LaunchAgents`
 before staging or moving a job. A competing install of that label exits before changing
-its candidate or loaded job. Retry after the first finishes. If a crash left
-the empty lock directory behind, confirm no installer or relocation is active before removing it.
+its candidate or loaded job. The message gives the holder's PID and when it
+took the lock. Retry after it finishes. If that process died, a new installer
+can take over by renaming its unique owner marker. For an empty lock left by
+an older installer, confirm no install or relocation is active before using `rmdir`.
 Both entrypoints let a running finite job finish before replacing it. If it
 is still running after 120 seconds, they exit with the job loaded and the
 installed definition intact. An untimed ComfyUI server or stream watcher
