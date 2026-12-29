@@ -1,7 +1,7 @@
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { listSkills } from "./github";
-import { DEFAULT_COMMANDS_DIR, STAGING_PREFIX } from "./install";
+import { DEFAULT_COMMANDS_DIR, isStagingDirectory } from "./install";
 
 export interface InstalledSkillEntry {
   name: string;
@@ -23,7 +23,7 @@ export async function listInstalledSkillEntries(
     if (!entryStat) continue;
     if (entryStat.isSymbolicLink()) {
       skills.push({ name: entry, source: "local" });
-    } else if (entryStat.isDirectory() && !entry.startsWith(STAGING_PREFIX)) {
+    } else if (entryStat.isDirectory() && !isStagingDirectory(entry)) {
       skills.push({ name: entry, source: "github" });
     }
   }

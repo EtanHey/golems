@@ -47,6 +47,11 @@ describe("list module", () => {
       expect(skills).toEqual([]);
     });
 
+    test("a similarly named skill is not a staging directory", async () => {
+      await mkdir(join(commandsDir, ".golems-install-notes"));
+      expect(await listInstalledSkills(commandsDir)).toEqual([".golems-install-notes"]);
+    });
+
     test("refreshes the surviving skill when a later entry vanishes", async () => {
       await mkdir(join(commandsDir, "alpha"));
       await mkdir(join(commandsDir, "bravo"));

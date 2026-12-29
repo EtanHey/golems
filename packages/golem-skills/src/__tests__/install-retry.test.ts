@@ -192,4 +192,78 @@ describe("publishing a multi-file skill", () => {
     await checkTree("winner");
     await checkLocalFiles();
   });
+
+  test("a late winner at the rename boundary is skipped and staging stays private", async () => {
+    serve("new");
+    const publish = fs.rename;
+    const rename = spyOn(fs, "rename").mockImplementationOnce(async (from, to) => {
+      expect(await listInstalledSkills(commandsDir)).toEqual([]);
+      await seed();
+      return publish(from, to);
+    });
+    try {
+      expect(await installSkill("sample", { commandsDir })).toMatchObject({
+        installed: false, skipped: true, filesWritten: 0,
+      });
+      expect(rename).toHaveBeenCalledTimes(1);
+    } finally {
+      rename.mockRestore();
+    }
+    await checkTree("old", 0o751);
+    await checkLocalFiles();
+  });
+
+  test("a failed first publication cleans up and can be retried", async () => {
+    serve("new");
+    const rename = spyOn(fs, "rename").mockRejectedValueOnce(new Error("publish failed"));
+    try {
+      await expect(installSkill("sample", { commandsDir })).rejects.toThrow("publish failed");
+    } finally {
+      rename.mockRestore();
+    }
+    expect(await fs.readdir(commandsDir)).toEqual([]);
+    expect((await installSkill("sample", { commandsDir })).installed).toBe(true);
+    await checkTree("new");
+  });
+
+  test("local additions and edits made during staging survive a forced refresh", async () => {
+    await seed();
+    const added = join(folder, "new-note");
+    const note = join(folder, "scripts/notes");
+    await writeFile(note, "initial");
+    serve("new");
+    const setMode = fs.chmod;
+    const chmod = spyOn(fs, "chmod").mockImplementationOnce(async (file, mode) => {
+      await writeFile(added, "user edit");
+      await writeFile(note, "new user edit");
+      return setMode(file, mode);
+    });
+    try {
+      expect((await installSkill("sample", { commandsDir, force: true })).installed).toBe(true);
+    } finally {
+      chmod.mockRestore();
+    }
+    expect([await readFile(note, "utf8"), await readFile(added, "utf8").catch(() => "missing")])
+      .toEqual(["new user edit", "user edit"]);
+    await checkTree("new");
+  });
+
+  test("cleanup trouble after publication cannot turn success into a failed refresh", async () => {
+    await seed();
+    serve("new");
+    const cleanup = spyOn(fs, "rm").mockRejectedValueOnce(new Error("cleanup denied"));
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const result = await installSkill("sample", { commandsDir, force: true });
+      expect(result.installed).toBe(true);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("cleanup denied"));
+    } finally {
+      cleanup.mockRestore();
+      warn.mockRestore();
+    }
+    expect(await listInstalledSkills(commandsDir)).toEqual(["sample"]);
+    expect(await readFile(manifest, "utf8")).toBe("new guide");
+    expect(await readFile(script, "utf8")).toBe("new script");
+    await checkLocalFiles();
+  });
 });
