@@ -345,9 +345,10 @@ function provenCheckout(at) {
   }
   return join(at, 'skills/golem-powers');
 }
-function plantRetired() {
-  const dir = home(), gone = [], main = provenCheckout(join(dir, 'Gits/golems')), worktree = provenCheckout(join(dir, 'worktrees/golems/t3-example'));
-  for (const client of ['.claude', '.agents', '.codex']) {
+function plantRetired(dir = home()) {
+  const gone = [], main = provenCheckout(join(dir, 'Gits/golems')), worktree = provenCheckout(join(dir, 'worktrees/golems/t3-example'));
+  // After an install the Codex root is a link to the agents root: nothing more to plant there.
+  for (const client of existsSync(join(dir, '.codex/skills')) ? ['.claude', '.agents'] : ['.claude', '.agents', '.codex']) {
     const skills = join(dir, client, 'skills'); mkdirSync(skills, { recursive: true });
     symlinkSync(join(main, 'cmux'), join(skills, 'cmux'));
     symlinkSync(`${worktree}/cmux-agents/`, join(skills, 'cmux-agents'));
@@ -398,6 +399,41 @@ test("Codex links that forward to the agents folder go with a retired layer's ag
     const paths = [agents, skills].flatMap(at => [join(at, 'cmux'), join(at, 'cmux-agents')]);
     ok(install(dir)); expect(present(paths)).toEqual(goes ? [] : paths);
   }
+});
+test('a retired list that is not whole or cannot be read stops the install before activation and is named', () => {
+  const list = 'standards/retired-layers.json', whole = readFileSync(join(repo, list), 'utf8');
+  const stopped = (dir, tarball, sums) => {
+    const { gone } = plantRetired(dir), result = install(dir, [], tarball, sums);
+    expect(result.status).toBe(1); expect(result.stderr.trim().split('\n')).toEqual([expect.stringContaining(list)]);
+    expect(present(gone)).toEqual(gone);
+  };
+  // Cut off right after the first skills array; valid JSON without the layers; a layer without its skills.
+  for (const text of [whole.slice(0, whole.indexOf(']') + 1), '{"schema": 1}', '{"schema": 1, "layers": [{"name": "cmux"}]}']) {
+    const dir = home(), [tarball, sums] = repack(payload => {
+      writeFileSync(join(payload, list), text);
+      const at = join(payload, 'MANIFEST.json'), manifest = JSON.parse(readFileSync(at));
+      manifest.files.find(file => file.path === list).sha256 = createHash('sha256').update(text).digest('hex');
+      writeFileSync(at, JSON.stringify(manifest));
+    });
+    stopped(dir, tarball, sums); expect(existsSync(join(dir, '.golems/current'))).toBe(false);
+  }
+  const dir = home(); ok(install(dir));
+  const at = join(dir, '.golems/releases', release.version, list), before = readFileSync(join(dir, '.golems/release.json'), 'utf8');
+  chmodSync(at, 0o000);
+  try { stopped(dir); } finally { chmodSync(at, 0o644); }
+  expect(readFileSync(join(dir, '.golems/release.json'), 'utf8')).toBe(before);
+});
+test('an older release without the list installs again as the way back and removes no layer link', () => {
+  const list = join(source, 'standards/retired-layers.json'), original = readFileSync(list);
+  const at = join(source, 'scripts/release/install.sh'), script = readFileSync(at, 'utf8');
+  try {
+    // Without split phases the running installer applies its own rules, but not its own list.
+    const older = upgrade(() => { rmSync(list); writeFileSync(at, script.replace(/^# GOLEMS_(LINK_PHASE_PROTOCOL|SPLIT_LINK_PHASES)=1\n/gm, '')); });
+    const dir = home(); ok(install(dir)); const { gone } = plantRetired(dir);
+    ok(install(dir, [], older.tarball, join(dirname(older.tarball), 'SHA256SUMS')));
+    expect(readlinkSync(join(dir, '.golems/current'))).toBe(`releases/${older.version}`);
+    expect(present(gone)).toEqual(gone);
+  } finally { writeFileSync(list, original); writeFileSync(at, script); git('add', '.'); git('commit', '-m', 'restore list fixture'); }
 });
 test("a retired layer's links into a release go, and only links into golems go", () => {
   const plant = () => {
