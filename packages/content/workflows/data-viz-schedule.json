@@ -24,27 +24,6 @@
         "sendBody": true,
         "bodyParameters": {
           "parameters": [
-            { "name": "type", "value": "jobs" },
-            { "name": "format", "value": "linkedin" }
-          ]
-        },
-        "options": {
-          "timeout": 60000,
-          "retry": { "maxRetries": 3, "retryInterval": 10000 }
-        }
-      },
-      "id": "render-jobs",
-      "name": "Render Job Stats",
-      "type": "n8n-nodes-base.httpRequest",
-      "position": [400, 200]
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3001/api/dataviz/render",
-        "sendBody": true,
-        "bodyParameters": {
-          "parameters": [
             { "name": "type", "value": "brain" },
             { "name": "format", "value": "linkedin" }
           ]
@@ -65,21 +44,11 @@
       "main": [
         [
           {
-            "node": "Render Job Stats",
-            "type": "main",
-            "index": 0
-          },
-          {
             "node": "Render Brain Stats",
             "type": "main",
             "index": 0
           }
         ]
-      ]
-    },
-    "Render Job Stats": {
-      "main": [
-        []
       ]
     },
     "Render Brain Stats": {

@@ -1,0 +1,58 @@
+import { expect, it, spyOn } from "bun:test";
+import * as llm from "@golems/shared/lib/llm";
+import { executePlan, getRegistry, routeIdea } from "../pipeline";
+import { handleRequest } from "../http-service";
+import schedule from "../../workflows/data-viz-schedule.json";
+
+it("B18 routes a brain report through the data endpoint with or without explicit params", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  const previous = process.env.BRAINLAYER_OBSERVABILITY_PATH;
+  process.env.BRAINLAYER_OBSERVABILITY_PATH = import.meta.path + ".missing";
+  const send = spyOn(globalThis, "fetch").mockImplementation(((url, init) =>
+    handleRequest(new Request(url, init))) as typeof fetch);
+  try {
+    const plan = await routeIdea({ idea: "Brain report" });
+    expect(plan.steps[0].params.type).toBe("brain");
+    expect(router.mock.calls[0][0]).toContain('params.type "brain"');
+    plan.steps[0].params = {};
+    const result = await executePlan(plan);
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).not.toHaveProperty("type");
+    expect(result.error).toContain("503");
+    expect(result.error).toContain("brain data unavailable");
+  } finally {
+    send.mockRestore();
+    router.mockRestore();
+    if (previous === undefined) delete process.env.BRAINLAYER_OBSERVABILITY_PATH;
+    else process.env.BRAINLAYER_OBSERVABILITY_PATH = previous;
+  }
+});
+
+it("B18 declines retired reports and keeps chart routing distinct from art", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  try {
+    for (const idea of ["jobs chart", "finance report", "activity report"]) {
+      const plan = await routeIdea({ idea });
+      expect(plan.success).toBe(false);
+      expect(plan.steps).toEqual([]);
+      expect(plan.reasoning).toContain("Unsupported data source");
+    }
+    expect((await routeIdea({ idea: "Brain activity chart" })).steps[0].pipelineId).toBe("dataviz");
+    expect((await routeIdea({ idea: "abstract art" })).steps[0].pipelineId).toBe("comfyui");
+    const plan = await routeIdea({ idea: "brain report" });
+    plan.steps[0].params.type = "jobs";
+    router.mockResolvedValueOnce(plan);
+    expect((await routeIdea({ idea: "report" })).success).toBe(false);
+    router.mockResolvedValueOnce({ ...plan, success: false, steps: [] });
+    expect((await routeIdea({ idea: "report" })).success).toBe(false);
+  } finally {
+    router.mockRestore();
+  }
+});
+
+it("B18 schedules and advertises only the supported source", () => {
+  expect(getRegistry().get("dataviz")?.config?.types).toEqual(["brain"]);
+  const sources = schedule.nodes.flatMap(node =>
+    node.parameters.bodyParameters?.parameters.filter(p => p.name === "type").map(p => p.value) ?? []);
+  expect(sources).toEqual(["brain"]);
+  expect(schedule.connections["Every Monday 9am"].main[0].map(edge => edge.node)).toEqual(["Render Brain Stats"]);
+});
