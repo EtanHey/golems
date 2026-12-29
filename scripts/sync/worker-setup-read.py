@@ -41,7 +41,7 @@ def settings():
 def version(binary):
     banner = subprocess.run([os.path.expanduser(binary), "--version"], stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=20, check=True).stdout
-    return re.search(r"[0-9][A-Za-z0-9.+-]*", banner)[0]  # only the number; no number is an error
+    return re.search(r"(?<![\w.-])\d+\.\d[A-Za-z0-9.+-]*", banner)[0]  # only "1.2…"; without one it is an error
 
 
 def toml_value(raw):

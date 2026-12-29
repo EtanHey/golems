@@ -95,9 +95,10 @@ function append(file, line) {
 try {
   const now = new Date();
   const day = now.toDateString(); // local date
-  const last = lastRun();
-  if (process.argv.includes("--daily") && (now.getHours() * 60 + now.getMinutes() < 6 * 60 + 40 ||
-      last?.day === day || !statSync(CONFIG, { throwIfNoEntry: false }))) process.exit(0);
+  const daily = process.argv.includes("--daily");
+  if (daily && (now.getHours() * 60 + now.getMinutes() < 6 * 60 + 40 || !statSync(CONFIG, { throwIfNoEntry: false }))) process.exit(0);
+  const last = lastRun(); // after the lines above: a Mac without the check says nothing about a broken state
+  if (daily && last?.day === day) process.exit(0);
   const { macs, inbox, to, maxFullWorkers } = config();
   const allowed = JSON.parse(readFileSync(new URL("../../standards/worker-setup.json", import.meta.url), "utf8"));
   const problems = [];

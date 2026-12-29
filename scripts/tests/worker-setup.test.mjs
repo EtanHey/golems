@@ -200,7 +200,7 @@ test("a reader that fails is not believed, whatever it printed", () => {
 }, LONG);
 
 test("of a version banner only the number is kept, and no number is unknown", () => {
-  put("m1", ".local/bin/claude", `#!/bin/sh\necho 'Claude 4.5.6-beta.1+b2 ${KEY}'\n`, 0o755);
+  put("m1", ".local/bin/claude", `#!/bin/sh\necho 'Claude 64-bit 7example 4.5.6-beta.1+b2 ${KEY}'\n`, 0o755);
   expect(only(run())).toContain("version ~/.local/bin/claude m1: 4.5.6-beta.1+b2 m4: 4.5.6");
   put("m1", ".local/bin/claude", "#!/bin/sh\necho none\n", 0o755);
   expect(only(run())).toContain("m1: unknown, the version of ~/.local/bin/claude cannot be read");
@@ -223,6 +223,7 @@ test("when nothing on either Mac can be read, nothing is saved and the next call
 test("a state that cannot be read or replaced stops the run before the line", () => {
   both(".codex/config.toml", `${TOML}\n[mcp_servers.shiny]\n`);
   mkdirSync(f.state);
+  expect(run({ daily: "2026-12-29T06:00" })).toEqual([]);
   expect(run({ status: 2 })).toEqual([]);
   rmdirSync(f.state);
   expect(only(run())).toContain("shiny");
