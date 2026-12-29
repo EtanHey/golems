@@ -72,8 +72,9 @@ def compute_aesthetic_score(image: Image.Image) -> float:
         # A proper implementation uses the LAION aesthetic predictor weights
         # For now, use feature statistics as a proxy
         feat_np = features.cpu().numpy().flatten()
-        # Higher variance and magnitude in features correlates with aesthetic quality
-        score = float(np.mean(np.abs(feat_np)) * 20)  # Scale to ~1-10 range
+        # A unit vector of length n has mean absolute value at most 1/sqrt(n).
+        # Scale that maximum to 10 regardless of the embedding dimension.
+        score = float(np.mean(np.abs(feat_np)) * len(feat_np) ** 0.5 * 10)
         return float(max(1, min(10, score)))
     except Exception as e:
         print(f"Aesthetic scoring failed: {e}", file=sys.stderr)

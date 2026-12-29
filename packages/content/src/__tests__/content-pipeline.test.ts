@@ -2,6 +2,30 @@ import { describe, expect, it, spyOn } from "bun:test";
 import * as llm from "@golems/shared/lib/llm";
 import { executePlan, routeIdea, type RoutingResult } from "../pipeline";
 
+it("scales a dense unit embedding to the top of the aesthetic range", () => {
+  const probe = Bun.spawnSync(["python3", "-c", `
+import contextlib, runpy, sys
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+sys.modules["numpy"] = SimpleNamespace(abs=lambda xs: list(map(abs, xs)), mean=lambda xs: sum(xs)/len(xs))
+sys.modules["PIL"] = SimpleNamespace(Image=SimpleNamespace(Image=object))
+sys.modules["torch"] = SimpleNamespace(no_grad=contextlib.nullcontext)
+backend = sys.modules["transformers"] = MagicMock()
+backend.CLIPProcessor.from_pretrained.return_value.return_value = {}
+features = backend.CLIPModel.from_pretrained.return_value.get_image_features.return_value
+vector = features.__truediv__.return_value.cpu.return_value.numpy.return_value
+score = runpy.run_path("quality-score.py")["compute_aesthetic_score"]
+for values in ([768**-0.5] * 768, [1] + [0] * 767):
+    vector.flatten.return_value = values
+    print(score(None))
+`], { cwd: import.meta.dir + "/../../scripts", env: { PATH: process.env.PATH } });
+  expect(probe.exitCode).toBe(0);
+  const [dense, sparse] = probe.stdout.toString().trim().split("\n").map(Number);
+  expect(dense).toBeCloseTo(10);
+  expect(sparse).toBe(1);
+});
+
 it("routes a composition and sends its props and output directory to the renderer", async () => {
   const plan: RoutingResult = {
     success: true, steps: [{
