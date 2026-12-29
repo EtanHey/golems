@@ -127,7 +127,7 @@ Round M (parallel with Phase X, Phase Y) OR Round M (sequential)
 - **Gatherer:** <role selected via `/agent-routing` § Gathering> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Implementer:** <role selected via `/agent-routing` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
-- **Lookup / pane mechanics / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Lookup / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Config:** golems `standards/model-roles.json`; resolve each required field with `node scripts/model-roles.mjs <role> --field <field>`. Candidate roles require their bench gate before use. Codex dispatches use only the allowed Codex models in `/agent-routing` § Model pins and dispatch.
 - **MCPs:** [list relevant MCP servers]
 
@@ -171,7 +171,7 @@ If step 2 identified any round with 2+ phases, create `collab.md` at the plan ro
 Create `STATUS.md` next to it with the Write tool from the [STATUS.md template](collab.md#statusmd-template): one Task Board row per phase (owner = assigned agent, status = `pending`) and one Agent state row per agent (status = `idle`). The collab's `## Task Board` stays a one-line pointer to this file; never copy the tables into `collab.md`.
 
 **Mandatory sections to fill at scaffold time (all tiers):**
-1. **Header** — one-line purpose + wake rule, never a polling cadence (T3: `delegate_task` completion notification and the parent's `watch_pull_request`; cmux adapter: addressed watch per `/collab-monitor`)
+1. **Header** — one-line purpose + wake rule, never a polling cadence (T3: `delegate_task` completion notification and the parent's `watch_pull_request`)
 2. **Goal** — copy from plan description
 3. **Agents** — one row per parallel agent (Agent, Role, Phases, Repo/CWD; no Status column)
    - Agent state goes in `STATUS.md`: one Agent state row per agent, status = `idle`

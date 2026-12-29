@@ -32,7 +32,7 @@ skillCreatorClaude reads the workflow doc, then designs evals → runs RED basel
 
 ### live-eval
 
-Uses cmux MCP (`mcp__cmuxlayer__spawn_agent`) to dispatch the with_skill / without_skill agents in parallel surfaces. Scores via `live-eval-runner.sh report`. Claude is the only runtime that can do this fan-out because of typed agent dispatch + cmux integration.
+Dispatches the with_skill / without_skill agents as parallel `delegate_task` children. Scores via `live-eval-runner.sh report`. Claude is the only runtime that can do this fan-out.
 
 ### ab-compare
 
@@ -68,7 +68,7 @@ python3 "$SKILL_CREATOR_REPO/scripts/session-miner.py" --src <jsonl> --out <md> 
 
 ```
 orcClaude (cwd=$ORCHESTRATOR_REPO/)
-  └─ Agent(subagent_type=skill-creator) OR cmux spawn skillCreatorClaude  
+  └─ Agent(subagent_type=skill-creator)
       └─ Agent(subagent_type=session-miner) × N  (parallel mining wave)
           └─ each runs scripts/session-miner.py
 ```
@@ -82,7 +82,7 @@ orc cannot skip skillCreator because `session-miner` is repo-scoped to `$SKILL_C
 - /never-fabricate every step — Read() outputs, don't trust system-reminder diffs.
 - /pr-loop when shipping skill changes (no commit without explicit user approval, per global CLAUDE.md).
 - brain_search before starting, brain_store after — Claude has BrainLayer MCP integration; use it.
-- No sleep-polling — use `mcp__cmuxlayer__wait_for` or `run_in_background`.
+- No sleep-polling — use completion notifications or `run_in_background`.
 
 ## Cost calibration
 

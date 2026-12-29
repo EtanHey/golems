@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 scripts="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+hold_on_filing_error=0
+if [[ "${1:-}" == --hold-on-filing-error ]]; then
+  hold_on_filing_error=1
+  shift
+fi
 target="${1:?worktree path required}"
 source "$scripts/lib/worktree-git-env.sh"
 common="$(git rev-parse --path-format=absolute --git-common-dir)"
@@ -43,7 +48,14 @@ case "$file_rc" in
   0) ;;
   3) printf 'settle-worktree: not merged, kept %s\n' "$target" ;;
   *)
-    printf 'settle-worktree: filing held for %s; retry through T3 settlement after resolving the reported hold\n' "$target" >&2
+    printf 'settle-worktree: filing held for %s. Resolve the reported error before retrying settlement.\n' "$target" >&2
+    # T3's settle command keeps the terminal open on exit 4. Direct callers
+    # still receive the original filing status, even when trimming failed too.
+    if [[ "$hold_on_filing_error" -eq 1 ]]; then
+      printf '%s\n' 'T3 keeps this terminal open to protect unfiled notes.' \
+        'If an archive already exists for today, retry on a later day or save the newer notes by hand before closing the terminal.' >&2
+      exit 4
+    fi
     exit "$file_rc"
     ;;
 esac

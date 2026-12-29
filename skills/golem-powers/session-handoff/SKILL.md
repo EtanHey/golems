@@ -13,7 +13,7 @@ A handoff fails when the outgoing agent sends an unstructured wall of text, omit
 
 ### Step 1: Write the Handoff File
 
-**NEVER send handoff as raw cmux text.** Write a structured file that the new agent reads.
+**NEVER send a handoff as raw message text.** Write a structured file that the new agent reads.
 
 Location: `docs.local/handoffs/handoff-{date}-{session-summary}.md`
 
@@ -53,9 +53,9 @@ Template:
 - §EDITS application table state: {applied/dispatched per item, links}
 
 ## Agent State
-| Agent | T3 thread id / taskId (cmux: agent_id) | Surface (cmux only) | Task | Status | Context % | Launcher |
-|-------|----------|---------|------|--------|-----------|----------|
-| {name} | {thread id / taskId, or agent_id} | surface:{N} or n/a | {task} | {idle/ready/learning/working/blocked/done/signed-off} | {%} | {launcher -flags} |
+| Agent | T3 thread id (delegate: and taskId) | Task | Status | Context % | Launcher |
+|-------|----------|------|--------|-----------|----------|
+| {name} | {thread id, taskId} | {task} | {idle/ready/learning/working/blocked/done/signed-off} | {%} | {launcher -flags} |
 
 ## Open PRs
 | Repo | PR # | Status | What |
@@ -100,15 +100,14 @@ and retained obligations.
 
 At generation handover:
 
-1. **Mark yourself outgoing.** T3: skip this step (t3-native.md documents no thread-title step); the SUCCESSION line below is the signal. Terminal (cmux) seats only: rename your pane to `{name}-OUTGOING` or `{name}-RETIRED` via `update_surface({action:"rename", surface, title})`.
-2. **Broadcast one line** to the active collab: `SUCCESSION: {outgoing} → {successor} | handoff: {absolute path} | watches: {N} items transferred`.
-3. Successor ACKs the handoff path + watch table before spawning parallel work; this prevents two orcs from creating duplicate generation handoffs.
+1. **Broadcast one line** to the active collab: `SUCCESSION: {outgoing} → {successor} | handoff: {absolute path} | watches: {N} items transferred`. It marks you as outgoing.
+2. Successor ACKs the handoff path + watch table before spawning parallel work; this prevents two orcs from creating duplicate generation handoffs.
 
 ## What the New Agent Should Do First
 1. brain_search("handoff session {date}") to verify this was stored
 2. Read this file
-3. Check active agents. T3: the open `delegate_task` taskIds and thread ids in this file. cmux seats: `list_agents`, or `list_agents({mine:true})` for your own children
-4. Resume monitoring. T3: completion notifications wake you, no polling. cmux seats: `wait_for`, or `list_agents({agent_ids:[id], detail:"full"})` for a state snapshot
+3. Check active agents: the open `delegate_task` taskIds and thread ids in this file
+4. Resume monitoring: completion notifications wake you, no polling
 5. Pick up from Next Steps #1
 ```
 
@@ -126,31 +125,15 @@ This ensures the new agent can find the handoff via brain_search even if the fil
 
 ### Step 3: Spawn the New Agent
 
-**T3 (default):** a successor lead is a new thread, `t3_thread_launch` with "Read and follow <handoff path>"; a continuation worker is an async `delegate_task` with the same one-line prompt. Record the successor's thread id (and `taskId` for a delegate) in the handoff notes and the BrainLayer entry. `t3_thread_launch` has no idempotency key: after a lost response, check `t3_thread_list` before retrying.
-
-**cmux (terminal seats only):**
-
-```
-1. `spawn_agent({repo, cli, model, prompt})`
-2. Capture the returned `agent_id`
-3. `wait_for({agent_id, target_state:"ready", timeout_ms:120000})`
-4. If `wait_for` times out but `read_screen` shows a prompt, treat it as FR-06 parser ambiguity and continue
-```
-
-**CRITICAL:** Spawn the continuation agent through `spawn_agent`, not by typing a raw launcher into a fresh pane. Keep the `agent_id` in the handoff notes so the next monitor loop does not depend on a remembered surface number.
+A successor lead is a new thread, `t3_thread_launch` with "Read and follow <handoff path>"; a continuation worker is an async `delegate_task` with the same one-line prompt. Record the successor's thread id (and `taskId` for a delegate) in the handoff notes and the BrainLayer entry. `t3_thread_launch` has no idempotency key: after a lost response, check `t3_thread_list` before retrying.
 
 ### Step 4: Answer the Grill (OUTGOING agent's job)
 
 The new agent will ask orientation questions ("What's the current state?", "What should I focus on?"). The OUTGOING agent must answer these — NOT the user.
 
-**T3:** a delegate child's question surfaces as a pending request: read it with `t3_pending_request_read` and answer with `t3_pending_request_respond`. A launched successor thread is answered with `t3_thread_send`, only to a thread id from your brief or one returned by your own `t3_thread_launch`/`delegate_task` call in this handoff. Never invent or guess one. Track it by that id.
+A delegate child's question surfaces as a pending request: read it with `t3_pending_request_read` and answer with `t3_pending_request_respond`. A launched successor thread is answered with `t3_thread_send`, only to a thread id from your brief or one returned by your own `t3_thread_launch`/`delegate_task` call in this handoff. Never invent or guess one. Track it by that id.
 
-**cmux process (terminal seats only):**
-1. Track the new agent by `agent_id`, not by surface index
-2. Use `wait_for({agent_id, target_state:"idle", timeout_ms:120000})` or `list_agents({agent_ids:[agent_id], detail:"full"})` to catch the moment it is waiting for input
-3. When the new agent asks questions → answer via `send_to({agent_id, text, press_enter:true})`
-4. Continue answering until the new agent says "oriented" or starts working independently
-5. ONLY THEN tell the user the handoff is complete
+Continue answering until the new agent says "oriented" or starts working independently. ONLY THEN tell the user the handoff is complete.
 
 The outgoing agent must answer from its existing context instead of delegating orientation back to the user.
 
@@ -158,12 +141,12 @@ The outgoing agent must answer from its existing context instead of delegating o
 
 Before declaring handoff complete:
 
-1. **New agent is working** — T3: one `t3_thread_read` of the successor thread shows it working. cmux: `wait_for` or `list_agents({agent_ids:[id], detail:"full"})` shows active progress, not a waiting prompt
-2. **Monitoring is active** — the new agent is tracked by its T3 thread id (cmux: `agent_id`) and has a state-check path (T3: completion notification or one `t3_thread_read`; cmux: `wait_for`)
+1. **New agent is working** — one `t3_thread_read` of the successor thread shows it working
+2. **Monitoring is active** — the new agent is tracked by its T3 thread id and has a state-check path (completion notification or one `t3_thread_read`)
 3. **Corrections are stored** — brain_search("user-correction") returns the corrections from this session
 4. **Handoff file exists** — Read the file to verify it was written correctly
 
-Then: `brain_store("Handoff complete to {new-agent} ({thread id or agent_id}). Verified: working, monitoring active, corrections stored.")` and notify user.
+Then: `brain_store("Handoff complete to {new-agent} ({thread id}). Verified: working, monitoring active, corrections stored.")` and notify user.
 
 ---
 
@@ -171,7 +154,7 @@ Then: `brain_store("Handoff complete to {new-agent} ({thread id or agent_id}). V
 
 ### Measuring context
 
-For a saved Codex or Claude JSONL, run `scripts/context-occupancy.sh <session.jsonl>` from this skill directory. For a live pane, prefer cmuxlayer `read_screen(parsed_only)` and use its `context_pct` / `token_count`. Never use Codex `total_token_usage`: it is cumulative session input, not current occupancy. Canonical fields and model windows: sibling repo `cmuxlayer/docs/reference/harness-jsonl-field-map.md`.
+For a saved Codex or Claude JSONL, run `scripts/context-occupancy.sh <session.jsonl>` from this skill directory. Never use Codex `total_token_usage`: it is cumulative session input, not current occupancy. Canonical fields and model windows: sibling repo `cmuxlayer/docs/reference/harness-jsonl-field-map.md`.
 
 | Signal | Action |
 |--------|--------|
@@ -205,11 +188,10 @@ session) and read ALL of them, (3) ACKed item-by-item on the §EDITS and correct
 lists. Highlights are orientation only — the dropped tail is where re-violations
 come from (gen-11 re-violated gen-10's captured-but-unapplied edits, 2026-06-05).
 
-**Continuation/lead spawns use `claude.judgment` at 1M:** in T3 through `t3_thread_launch` / `delegate_task` with that model pinned; on a terminal (cmux) seat via proper repoGolem launchers.
+**Continuation/lead spawns use `claude.judgment` at 1M:** through `t3_thread_launch` / `delegate_task` with that model pinned.
 Resolve its model with `node scripts/model-roles.mjs claude.judgment --field model` from
-the golems checkout and verify the bare `{repo}Claude -s` pin against it. NEVER
-pass a model param at spawn (`spawn_agent {model}` overrides the pin — 2026-06-05
-incident booted a lead at 200K). Verify `model` + `context_window` post-boot.
+the golems checkout. Verify `model` + `context_window` post-boot (2026-06-05
+incident booted a lead at 200K).
 
 ### Gen-N successor orc seed mandate (gen-13+, operator-direct)
 
@@ -226,15 +208,15 @@ When the outgoing window includes a weave doc, the successor orc boot doc MUST r
 
 | Don't | Do Instead |
 |-------|-----------|
-| Send handoff as raw cmux text | Write structured file, new agent reads it |
+| Send handoff as raw message text | Write structured file, new agent reads it |
 | Wait for user to answer grill | Outgoing agent answers from its own context (Step 4) |
-| Forget to set up monitoring | BEFORE telling user handoff is done: T3, record the successor's thread id / `taskId` and confirm it is working with one `t3_thread_read`; terminal (cmux) seats only, establish `wait_for` / `list_agents(detail:"full")` coverage |
+| Forget to set up monitoring | BEFORE telling user handoff is done, record the successor's thread id and confirm it is working with one `t3_thread_read` |
 | Skip brain_store | Always store — file can be deleted, BrainLayer persists |
 | Start new session fresh without handoff | Even a 5-line handoff is better than cold start |
 | Declare handoff "complete" without verification | Check: new agent working, monitoring active, corrections stored (Step 5) |
 | Compact or hand off because context crossed a % | Let auto-compaction happen; hand off only when Etan asks or at a /large-plan phase boundary |
 | Relay only "the top things" from a weave/retro | Full-relay: link the entire weave doc, mandate full read + item-by-item ACK |
-| Spawn continuation with an unpinned or wrong model | T3: `t3_thread_launch` / `delegate_task` with the resolved `claude.judgment` model pinned; terminal (cmux) seats: launcher-only (`{repo}Claude -s`). Verify the model and 1M context after boot |
+| Spawn continuation with an unpinned or wrong model | `t3_thread_launch` / `delegate_task` with the resolved `claude.judgment` model pinned. Verify the model and 1M context after boot |
 | Assume a `-c` resume continues the pre-death turn's duties | Treat resume as fresh — re-derive duties from durable artifacts; encode standing orders as machinery (watch-v6 pattern) |
 
 ---
@@ -246,7 +228,6 @@ When the outgoing window includes a weave doc, the successor orc boot doc MUST r
 | `/frustration-capture` | Corrections section in handoff file — most valuable knowledge to transfer |
 | `/agent-routing` | Agent State table includes routing assignments (which agent has which workers) |
 | `/orc` | W6 is the minimal version — this skill is the complete version |
-| `/cmux-agents` | Spawn-and-verify pattern from `spawn_agent` / `wait_for` for the new agent |
 | `/never-fabricate` | Verify handoff file contents before declaring complete |
 
 ---

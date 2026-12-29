@@ -217,7 +217,7 @@ build_mode() {
 ===============================================================
 BUILD MODE — PHASE 1 dispatch (manual step)
 ===============================================================
-Spawn the following judges in cmux panes:
+Start the following judges, one T3 child each (delegate_task):
 EOF
   IFS=',' read -r -a JUDGE_ARRAY <<< "${JUDGES}"
   for j in "${JUDGE_ARRAY[@]}"; do

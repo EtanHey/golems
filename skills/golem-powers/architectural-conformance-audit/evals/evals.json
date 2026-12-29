@@ -1,7 +1,7 @@
 {
   "skill_name": "architectural-conformance-audit",
   "skill_kind": "skill",
-  "notes": "Evals reproduce the AP1 root-cause class (FastAPI misclassification, 36h cost) + 4 sibling architectural-conformance scenarios. Scenario 1 is load-bearing — a real-world regression replay using an excerpt from the May 2026 brainlayer-readpath research output + a synthetic FastAPI daemon snippet mimicking the deleted PR-α daemon.py. Run via skillCreatorClaude on a separate cmux pane per AP-NEW#12 (do NOT self-eval). Multi-agent eval encouraged: run on both a Claude pane and a Codex pane for stronger coverage.",
+  "notes": "Evals reproduce the AP1 root-cause class (FastAPI misclassification, 36h cost) + 4 sibling architectural-conformance scenarios. Scenario 1 is load-bearing — a real-world regression replay using an excerpt from the May 2026 brainlayer-readpath research output + a synthetic FastAPI daemon snippet mimicking the deleted PR-α daemon.py. Run via skillCreatorClaude in a separate session per AP-NEW#12 (do NOT self-eval). Multi-agent eval encouraged: run on both a Claude and a Codex session for stronger coverage.",
   "fixtures_dir": "fixtures/",
   "evals": [
     {

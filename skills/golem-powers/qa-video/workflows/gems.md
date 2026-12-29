@@ -42,7 +42,7 @@ mandatory pointer/level evidence remains governed by SKILL.md.
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a
 Gemini worker using `agy --agent video-qa` (golems#563). That worker owns the
 same loop in its own shell and views the images itself, like the runner. **Never open a terminal pane**
-or type into another surface to run media tools; never `send_to` media commands.
+to run media tools.
 If the selected profile has no shell, stop and ask the lead for the shell-enabled
 pipeline profile (or `video-qa` for the explicitly requested visible route).
 

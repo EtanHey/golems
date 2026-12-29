@@ -45,5 +45,7 @@ def verify(path, expected):
     except (OSError, ValueError) as error:
         raise Mismatch("resource replaced since bind: " + str(error)) from error
     if observed != expected:
-        raise Mismatch("resource replaced since bind: filesystem, gitdir or branch differs")
+        error = Mismatch("resource replaced since bind: filesystem, gitdir or branch differs")
+        error.only_branch = dict(observed, branch=expected.get("branch")) == expected
+        raise error
     return observed

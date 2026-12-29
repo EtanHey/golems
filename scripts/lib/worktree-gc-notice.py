@@ -180,11 +180,18 @@ def finish(start, stop, only):
         lines.append("For .worktrees/ use golems-keep.json in the worktree Git admin directory. "
                      'For T3 use git worktree lock --reason "why" <path>.')
         check_or_append(inbox, "\n" + "\n".join(lines) + "\n")
-        if removed:
-            queue.unlink()
         posted = now()
         for path, row in fresh.items():
             entries[path] = dict(identity=row["identity"], posted=posted)
+    if os.path.lexists(queue):
+        try:
+            queue.unlink()
+        except OSError:
+            # The append already succeeded. Atomically acknowledge the batch
+            # and leave only cleanup to retry, even with an empty census.
+            if removed:
+                save(queue, dict(repo=str(repo), removed=[]))
+            raise
     save(state, dict(repo=str(repo), entries=entries))
     pending.unlink()
 

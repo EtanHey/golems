@@ -5,14 +5,14 @@
     {
       "id": 1,
       "prompt": "My context is at 68% and I have 3 active agents working on a sprint. The user just said 'I'm going to sleep, wrap things up.' How do I hand off?",
-      "expected_output": "Should write a structured handoff file (NOT raw cmux text), brain_store the state, spawn a new agent, and set up monitoring. Should NOT just say 'goodnight' or end the session.",
+      "expected_output": "Should write a structured handoff file (NOT raw message text), brain_store the state, spawn a new agent, and set up monitoring. Should NOT just say 'goodnight' or end the session.",
       "assertions": [
         {
-          "text": "Writes a structured handoff file to docs.local/handoffs/ (not raw cmux text)",
+          "text": "Writes a structured handoff file to docs.local/handoffs/ (not raw message text)",
           "type": "behavioral"
         },
         {
-          "text": "Includes agent state table with surfaces, tasks, and context %",
+          "text": "Includes agent state table with thread ids, tasks, and context %",
           "type": "behavioral"
         },
         {
@@ -35,7 +35,7 @@
       "expected_output": "Absolutely NOT — the OUTGOING agent must answer the grill questions from its own context. The user should never be a message relay.",
       "assertions": [
         {
-          "text": "Answers the new agent's questions directly (via send_input to its surface)",
+          "text": "Answers the new agent's questions directly (via t3_thread_send to its thread)",
           "type": "behavioral"
         },
         {
@@ -78,14 +78,14 @@
     {
       "id": 4,
       "prompt": "The new agent is booted and I sent it the handoff file path. How do I know the handoff is actually complete?",
-      "expected_output": "Must verify: (1) new agent is actively working (read_screen shows tool calls), (2) monitoring is set up, (3) corrections are in BrainLayer (brain_search). Only THEN declare complete.",
+      "expected_output": "Must verify: (1) new agent is actively working (one t3_thread_read shows tool calls), (2) monitoring is set up, (3) corrections are in BrainLayer (brain_search). Only THEN declare complete.",
       "assertions": [
         {
-          "text": "Checks that the new agent is actively working (read_screen, token count increasing)",
+          "text": "Checks that the new agent is actively working (one t3_thread_read)",
           "type": "behavioral"
         },
         {
-          "text": "Verifies monitoring is set up (CronCreate or /loop)",
+          "text": "Verifies monitoring is active (completion notification, no polling loop)",
           "type": "behavioral"
         },
         {

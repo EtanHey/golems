@@ -137,7 +137,7 @@ Read the user's request and route to the right workflow:
 |-----------|----------|
 | "let's do QA", "test this", "QA round" | [workflows/record.md](workflows/record.md) — Pre-QA checklist + recording setup |
 | "I recorded QA", QA path to .mov file | [workflows/process.md](workflows/process.md) — Stalker pipeline processing |
-| "send fixes to Codex", "hand off findings" | [workflows/handoff.md](workflows/handoff.md) — Agent handoff: T3 by default (findings doc, collab line, end task); cmux only on terminal seats |
+| "send fixes to Codex", "hand off findings" | [workflows/handoff.md](workflows/handoff.md) — Agent handoff: findings doc, collab line, end task |
 | "next round", "retest", "QA round N" | [workflows/iterate.md](workflows/iterate.md) — Multi-round QA cycle |
 | "set up click capture", "qa-record" | [references/click-capture.md](references/click-capture.md) — CGEventTap + qa-record.sh |
 | "debrief", "review this video" | [workflows/process.md](workflows/process.md) — transcript-first debrief/review |
@@ -186,7 +186,7 @@ tools it follows the no-dispatch runner contract below.
 | QA a recording (default) | The judge above, a delegate child of the requesting seat: extraction scripts in its own shell, then the gather below | Visible T3 delegate_task children pinned as in Gathering below, with t3_thread_send_attachments; else NEEDS_READERS. The judge judges their text and spot-checks ≤2 frames per reported finding |
 | Debrief/review (default) | The same judge child (`debrief.py` in its own shell), mode=debrief/review | The same gatherers over the ≤24 initial cue-bracketing stills; spot-check per kept visual claim |
 | Extract gems (default) | `Agent(video-gems)` with source and artifact directory | Visible T3 children read every new still via attachments; no dispatch means NEEDS_READERS |
-| Etan explicitly asks for a visible Gemini worker | Lead opens a cmux Gemini worker with `agy --agent video-qa` and an explicit absolute `docs.local` workdir | That worker views sheets and runs the same iterative loop |
+| Etan explicitly asks for a visible Gemini worker | Lead opens a Gemini worker with `agy --agent video-qa` and an explicit absolute `docs.local` workdir | That worker views sheets and runs the same iterative loop |
 
 **Gathering — visible children only:** A named model/exclusion wins; pin it and stop if unavailable.
 Otherwise resolve `claude.subagent.cheap` from standards/model-roles.json and match the live
@@ -256,7 +256,7 @@ artifacts only in the assigned `docs.local` directory or engine report path;
 pass that absolute workdir explicitly. For QA, the parent persists the final note and
 cited evidence under the project `docs/` directory before BrainLayer storage.
 **Never open a terminal pane**
-or type into another surface to run media tools; never `send_to` media commands.
+to run media tools.
 If the selected profile has no shell, stop and ask the lead for the shell-enabled
 pipeline profile (or `video-qa` for the explicitly requested visible route).
 
@@ -395,7 +395,7 @@ If a provenance tool or column is missing, keep reading the frames directly, say
 8. **One pipeline route** — the § Execution routing table is this rule: a named model/subagent owns the entire pass under
     Subagent routing; otherwise debrief and review follow the default QA route. The judge child, on the machine holding
     the recording, owns extraction, hotspots and refinement in its own Bash; with no visible T3 gatherer children it reports
-    TOOLING FAILURE; no single runner. Gems uses `video-gems`. A cmux `video-qa` worker is allowed only on Etan's explicit
+    TOOLING FAILURE; no single runner. Gems uses `video-gems`. A `video-qa` worker is allowed only on Etan's explicit
     visible-Gemini-worker request. Persistence and archival follow the evidence pass.
 
 ---
