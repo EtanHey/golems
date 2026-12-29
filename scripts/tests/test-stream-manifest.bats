@@ -1,5 +1,26 @@
 #!/usr/bin/env bats
 
+@test "clip annotations keep separate context at a repeated timestamp" {
+    cd "$BATS_TEST_TMPDIR"
+    mkdir clips
+    printf '%s\n' '#!/bin/bash' 'for out; do :; done' 'touch "$out"' > ffmpeg
+    printf '%s\n' '#!/bin/bash' 'printf "%s\n" "$3" > "$4"' > annotate-clip.sh
+    chmod +x ffmpeg annotate-clip.sh
+    for word in first second; do
+        printf '### [00:05] Sample\n**Score:** 9/10 | **Type:** demo\n**Context**: %s\n\n' "$word" >> gems.md
+    done
+    run env -i PATH="$PWD:$PATH" HOME="$PWD" bash -euo pipefail -c '
+        source "$1/lib/stream-helpers.sh"
+        source "$1/stalker/process/outputs.sh"
+        log() { :; }
+        OUT_DIR=. GEMS_FILE=gems.md VIDEO=video.mp4
+        run_clip_stage
+    ' "$PWD/process-stream.sh" "$BATS_TEST_DIRNAME/.."
+    [ "$status" -eq 0 ]
+    [ "$(cat clips/clip-00m05s-annotated.mp4)" = first ]
+    [ "$(cat clips/clip-00m05s-annotated-2.mp4)" = second ]
+}
+
 @test "manifest keeps the spoken line for each scored moment" {
     cd "$BATS_TEST_TMPDIR"
     printf '%s\n' '#!/bin/bash' 'echo 90' > ffprobe

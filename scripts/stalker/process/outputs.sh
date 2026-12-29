@@ -62,9 +62,11 @@ with open(gems_path) as f:
     text = f.read()
 
 # Find gems: ### [timestamp] title
-gems = re.findall(r'### \[([^\]]+)\]\s+(.+?)$\n\*\*Score:\*\*\s+(\d+/10)\s+\|\s+\*\*Type:\*\*\s+(\w+[/\w]*)', text, re.MULTILINE)
+gems = re.finditer(r'### \[([^\]]+)\]\s+(.+?)$\n\*\*Score:\*\*\s+(\d+/10)\s+\|\s+\*\*Type:\*\*\s+(\w+[/\w]*)', text, re.MULTILINE)
 
-for ts, title, score, gtype in gems:
+occurrences = {}
+for match in gems:
+    ts, title, score, gtype = match.groups()
     # Find matching clip
     ts_clean = ts.replace(':', 'm') + 's'
     matches = glob.glob(f'{clips_dir}/clip-{ts_clean}*.mp4')
@@ -72,7 +74,9 @@ for ts, title, score, gtype in gems:
     if not matches:
         continue
     clip = matches[0]
-    out = clip.replace('.mp4', '-annotated.mp4')
+    occurrences[ts] = occurrences.get(ts, 0) + 1
+    suffix = '' if occurrences[ts] == 1 else f'-{occurrences[ts]}'
+    out = clip.replace('.mp4', f'-annotated{suffix}.mp4')
     if os.path.exists(out):
         continue
 
@@ -83,6 +87,8 @@ for ts, title, score, gtype in gems:
     if idx >= 0:
         lines_after = text[idx:idx+500].split('\n')
         for line in lines_after[2:]:
+            if line.startswith('### [') or line.startswith('---'):
+                break
             if line.startswith('**') and 'Transcript' in line:
                 continue
             if line.startswith('**') and 'Screen' in line:
@@ -157,7 +163,7 @@ for match in re.finditer(pattern, text, re.MULTILINE):
     frame_path = f'frames/{frame_name}' if os.path.exists(os.path.join('$OUT_DIR', 'frames', frame_name)) else None
 
     # Extract transcript snippet from gems.md
-    idx = text.find(f'### [{ts}]')
+    idx = match.start()
     transcript = ''
     if idx >= 0:
         block = text[idx:idx+1000]
