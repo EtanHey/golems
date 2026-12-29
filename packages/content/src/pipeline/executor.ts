@@ -162,7 +162,10 @@ function renderProps(step: PipelineStep, previous?: StepOutput) {
   }
 
   const props = resolve(step.params.inputProps ?? {}) as Record<string, unknown>;
-  if (step.input === "$previous" && !referenced) props.input = resolve(step.input);
+  if (step.input === "$previous" && !referenced) {
+    if (!previous) throw new Error("Missing previous output");
+    throw new Error("Place $previous in params.inputProps at the scene property that consumes it");
+  }
   return props;
 }
 

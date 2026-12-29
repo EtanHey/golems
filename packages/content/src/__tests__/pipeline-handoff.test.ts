@@ -14,17 +14,37 @@ function run(...steps: PipelineStep[]) {
   return executePlan({ steps, success: true, confidence: 1, reasoning: "", isMultiPipeline: steps.length > 1 });
 }
 
+it("rejects an input-only ProductHero handoff before rendering the stock scene", async () => {
+  const send = spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(Response.json({ imageBase64: "c2t5", mimeType: "image/png" }))
+    .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "stock.mp4" }));
+  try {
+    const result = await run(image, video);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("Place $previous in params.inputProps");
+    expect(result.outputs).toHaveLength(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    send.mockRestore();
+  }
+});
+
 it("B21 passes the generated path into the next render only when requested", async () => {
   const send = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ imagePath: "generated.png" }))
     .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "first.mp4" }))
     .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "second.mp4" }));
   try {
-    const result = await run(image, video, { ...video, input: "independent" });
+    const scene = { type: "title-card", title: "Sky", durationInFrames: 60, background: { type: "image", value: "$previous" } };
+    const dependent = { ...video, params: { ...video.params, inputProps: { scenes: [scene] } } };
+    const result = await run(image, dependent, { ...video, input: "independent" });
     expect(result.success).toBe(true);
     expect(result.outputs[0].outputPath).toBe("generated.png");
     const props = send.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init?.body)).inputProps);
-    expect(props).toEqual([{ title: "Sky", input: "generated.png" }, { title: "Sky" }]);
+    expect(props).toEqual([
+      { scenes: [{ ...scene, background: { type: "image", value: "generated.png" } }] },
+      { title: "Sky" },
+    ]);
   } finally {
     send.mockRestore();
   }
