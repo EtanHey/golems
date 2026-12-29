@@ -304,9 +304,30 @@ class SourceCopyTests(unittest.TestCase):
                 self.refused(f'contains {label} ({rel})', row)
                 self.put(self.copy, {rel: 'tracked\n'})
 
-    def test_bytecode_keeps_the_name_lists(self):
-        self.put(self.copy, {'src/__pycache__/token_store.cpython-314.pyc': 'code'})
-        self.refused('contains secret (src/__pycache__/token_store.cpython-314.pyc)')
+    def test_listed_bytecode_of_a_proven_source(self):
+        self.put(self.copy, {f'src/__pycache__/backup_daily.{tag}.pyc': 'code' for tag in (
+            'cpython-314', 'cpython-314.opt-1', 'cpython-314-pytest-9.0.2', 'cpython-314-pytest-9.0.2.opt-2')})
+        self.removed()
+
+    def test_listed_bytecode_without_a_proven_source(self):
+        """A saved copy proves the bytecode itself, so only the name list is left to refuse it."""
+        rel, saved = 'src/__pycache__/backup_daily.cpython-314.pyc', self.saved()
+        for root in (self.copy, saved):
+            self.put(root, {rel: 'code', 'src/backup_daily.py': 'edited\n'})
+        row = self.row(saved_to=str(saved))
+        with self.subTest(source='edited'):
+            self.refused(f'contains backup ({rel})', row)
+        (self.copy / 'src/backup_daily.py').unlink()
+        with self.subTest(source='missing'):
+            self.refused(f'contains backup ({rel})', row)
+
+    def test_listed_bytecode_with_another_name(self):
+        for name in ('backup_daily.pyc', 'backup_daily.secret.cpython-314.pyc', 'backup_daily.cpython-314.opt-9.pyc',
+                     'backup_daily.cpython-314-mine.pyc'):
+            with self.subTest(name=name):
+                self.put(self.copy, {f'src/__pycache__/{name}': 'code'})
+                self.refused(f'(src/__pycache__/{name})')
+                (self.copy / 'src/__pycache__' / name).unlink()
 
     def test_listed_folder_in_no_commit(self):
         (self.copy / 'src/backups').mkdir()
