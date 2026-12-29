@@ -407,6 +407,25 @@ esac
     }
   });
 
+  test("linked checkout status checks all active jobs through install.sh", () => {
+    const home = mkdtempSync(join(tmpdir(), "linked-installer-"));
+    try {
+      const linked = join(home, "linked checkout"), bin = join(home, "bin");
+      symlinkSync(repoRoot, linked, "dir");
+      mkdirSync(join(home, "Library/LaunchAgents"), { recursive: true });
+      mkdirSync(bin);
+      writeFileSync(join(bin, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const result = Bun.spawnSync(["bash", join(linked, "launchd/install.sh"), "--status"], {
+        env: { HOME: home, TMPDIR: home, PATH: `${bin}:${nodePath}` }, stdout: "pipe", stderr: "pipe",
+      });
+      expect(result.stdout.toString().trim().split("\n"), "linked installer skipped job status")
+        .toEqual(activeLabels.map(label => `${label}: not installed`));
+      expect(result.exitCode).toBe(1);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 15000);
+
   test("--status names a missing, drifted, scriptless or unloaded job and changes nothing", () => {
     const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-status-"));
     try {
