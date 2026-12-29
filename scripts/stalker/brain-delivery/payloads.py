@@ -9,6 +9,10 @@ stream_dir = Path(sys.argv[1])
 agent_tag = sys.argv[2]
 project = sys.argv[3]
 default_importance = int(sys.argv[4])
+if "DELIVERY_LOCK_FD" in os.environ:
+    import fcntl
+    fcntl.flock(int(os.environ["DELIVERY_LOCK_FD"]), fcntl.LOCK_EX)
+
 name = stream_dir.name
 date_match = re.search(r"(\d{4}-\d{2}-\d{2})", name)
 run_date = date_match.group(1) if date_match else "unknown-date"

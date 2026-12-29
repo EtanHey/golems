@@ -47,7 +47,12 @@ elif name == "brain-store":
     record["stdin"] = sys.stdin.read()
 with (data / "commands.jsonl").open("a") as f: f.write(json.dumps(record) + "\\n")
 if name == "python3":
-    sys.exit(subprocess.run([os.environ["REAL_PYTHON"], *args], input=source).returncode)
+    inherited = (int(os.environ["DELIVERY_LOCK_FD"]),) if "DELIVERY_LOCK_FD" in os.environ else ()
+    keys = ("PATH", "HOME", "LC_ALL", "TZ", "DATA", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE",
+            "STORE_MODE", "DELIVERY_LOCK_FD", "PAYLOAD_JSON", "STALKER_CHUNK_ID", "STALKER_DIGEST_DATA_PATH")
+    child_env = {key: os.environ[key] for key in keys if key in os.environ}
+    sys.exit(subprocess.run([os.environ["REAL_PYTHON"], *args], input=source,
+                            pass_fds=inherited, env=child_env).returncode)
 if name == "brain-store":
     counter = data / "store-count"
     count = int(counter.read_text()) + 1 if counter.exists() else 1

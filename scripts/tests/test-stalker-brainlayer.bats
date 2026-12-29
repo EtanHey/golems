@@ -433,6 +433,31 @@ EOF
     printf '%s\n' "$output" | jq -s -e 'any(.[]; (.content | contains("Grounded learning.")) and any(.tags[]; startswith("record:human-digest:")))'
 }
 
+@test "concurrent starters hold the run lock through digest acknowledgement" {
+    dir="$(make_processed_run example-2026-06-18)"
+    printf 'Sample digest\n' > "$dir/digest.md"
+    printf '%s\n' '#!/usr/bin/env python3' 'import fcntl, json, os, sys' \
+        'payload = json.load(sys.stdin)' \
+        'if any(t.startswith("record:human-digest:") for t in payload["tags"]):' \
+        '    fd = os.open(os.environ["RUN_DIR"], os.O_RDONLY)' \
+        '    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+        '    except BlockingIOError: result = "held"' \
+        '    else: result = "unlocked"' \
+        '    with open(os.environ["CAPTURE"], "a") as out: print(result, file=out)' \
+        'print("fixture-id")' > "$FAKE_BIN/check-lock"
+    chmod +x "$FAKE_BIN/check-lock"
+    start_delivery() {
+        env -i PATH="$PATH" HOME="$TMPDIR_" RUN_DIR="$dir" CAPTURE="$TMPDIR_/seen" \
+            STALKER_BRAIN_STORE_CMD="$FAKE_BIN/check-lock" "$CONTRACT" ingest-run "$dir"
+    }
+    start_delivery &
+    first=$!
+    start_delivery
+    wait "$first"
+    [ "$(cat "$TMPDIR_/seen")" = held ]
+    jq -se '[.[] | select(.record | startswith("human-digest:"))] | length == 1' "$dir/.brainlayer-store-state.jsonl"
+}
+
 @test "custom store success without a returned id remains queued" {
     run_dir="$(make_processed_run examplechannel-2026-06-18-005309)"
     printf '#!/bin/bash\ncat >/dev/null\nexit 0\n' > "$FAKE_BIN/empty-ack"
