@@ -14,7 +14,7 @@ from contextlib import contextmanager
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from batch import append_stored, record_key, stored_row
-from deadline import Expired, deadline, managed
+from deadline import Expired, TIMEOUT_MESSAGE, deadline, managed
 
 # Same open file description as the CLI. Never explicitly unlock either copy.
 LOCK = 9
@@ -106,12 +106,16 @@ class Digest:
             return
         self.check_version()
         attempt = dict(run=self.run.name, record=self.key, attempt=token, payload=payload)
-        publish(self.journal, json.dumps(attempt).encode())
+        try:
+            publish(self.journal, json.dumps(attempt).encode())
+        except (OSError, Expired):
+            # Even if replace succeeded and directory sync failed, this
+            # writer knows send was never called. A later starter cannot.
+            self.journal.unlink(missing_ok=True)
+            raise
         chunk = send(token, payload)
         if not isinstance(chunk, str) or not chunk.strip():
             raise ValueError("no durable digest ID")
-        if json.loads(self.journal.read_bytes()) != attempt:
-            raise ValueError("attempt changed while awaiting ID")
         attempt["chunk_id"] = chunk
         publish(self.journal, json.dumps(attempt).encode())
         self.recover()
@@ -192,7 +196,7 @@ if __name__ == "__main__":
     try:
         main()
     except Expired:
-        print("BrainLayer store timed out", file=sys.stderr)
+        print(TIMEOUT_MESSAGE, file=sys.stderr)
         sys.exit(124)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         print(f"Digest delivery: {error}", file=sys.stderr)

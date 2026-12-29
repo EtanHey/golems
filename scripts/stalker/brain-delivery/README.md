@@ -37,6 +37,9 @@ Stores select the BrainLayer source environment's `.venv/bin/python` when presen
 `STALKER_BRAIN_STORE_CMD` must return one plain chunk-ID token on stdout.
 Ordinary records without an ID stay queued. A failure to launch the store
 or open the batch connection leaves every pending record eligible for replay.
+If saving the initial attempt fails before dispatch, the writer removes
+the unsent attempt so the next ingest can proceed. If the lock is busy,
+retry the same command once the active ingest finishes.
 
 The human digest is keyed by the SHA-256 of the captured `digest.md` bytes.
 For a pending digest, `digest_writer.py` shares the CLI's run lock and sends
@@ -49,7 +52,8 @@ after an interruption.
 
 Once the store could have accepted a digest, a lost or malformed response
 leaves delivery `unresolved` (exit 75). Neither command sends or queues that
-version again. Keep the journal for reconciliation against the store. A
+version again. Keep the journal and check the store by run and digest hash
+for the original chunk ID before retrying. A
 process exit alone cannot prove whether a write committed. Historical replay
 rows do not establish delivery. Only the current digest's confirmed ID does.
 

@@ -62,6 +62,7 @@ class BoundedDelivery(DeliveryFixture):
                               .replace(marker, "    " + condition + "\n" + marker))
         code, output = self.bounded(self.command)
         self.assertEqual(code, 124, output)
+        self.assertIn("retry", output, "no timeout instructions")
         self.assertFalse(self.stage.exists())
         self.env.pop("STALKER_BRAINLAYER_INGEST_TIMEOUT")
         if digest:

@@ -31,6 +31,8 @@ def pause(fd):
     step = "intent"
     if "chunk_id" in attempt:
         step = "receipt" if attempt["record"] in receipt.read_text() else "ack"
+    if step == "intent" and os.environ["CRASH"] == "sync-error":
+        raise OSError("fixture could not sync intent")
     if step == os.environ["CRASH"]:
         (root / "events").write_bytes(b"B")
         signal.alarm(30)
@@ -115,13 +117,38 @@ class JournalRestart(DeliveryFixture):
 
 
 class WriterDeath(DeliveryFixture):
-    def crash(self, step, custom):
+    def install_barrier(self, custom):
         self.prepare(custom)
         (self.root / "barrier.py").write_text(BARRIER)
         (self.root / "python3").write_text(
             '#!/bin/sh\nfor arg in "$@"; do\n'
             '  case "$arg" in */digest_writer.py) WRITER="$arg" exec "$FIXTURE_PYTHON" -I -S -B '
             '"$HOME/barrier.py" "$@" ;; esac\ndone\nexec "$FIXTURE_PYTHON" -S "$@"\n')
+
+    def failed_sync(self, custom):
+        self.install_barrier(custom)
+        self.env["CRASH"] = "sync-error"
+        failed = self.ingest("unsent")
+        self.assertIn("fixture could not sync intent", failed.stderr)
+        self.assertFalse((self.root / "calls").exists())
+        self.assertFalse(self.stage.exists())
+        self.env["CRASH"] = "off"
+        retry = self.ingest("healthy")
+        self.assertEqual(retry.returncode, 0, "unsent digest blocked retry")
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        self.assertEqual(self.receipts(), [("queued", None), ("stored", "chunk-healthy")])
+        self.assertEqual(self.calls(), [f"healthy {KEY}"])
+        self.assertTrue(self.stage.exists())
+        self.assertFalse(self.journal.exists())
+
+    def test_batch_failed_sync(self):
+        self.failed_sync(False)
+
+    def test_command_failed_sync(self):
+        self.failed_sync(True)
+
+    def crash(self, step, custom):
+        self.install_barrier(custom)
         late = step == "late"
         first = subprocess.Popen(self.command, cwd=self.root, start_new_session=True,
                                  env=dict(self.env, CRASH=step, ATTEMPT="first" if late else "saved"),

@@ -132,6 +132,7 @@ class DigestRecovery(DeliveryFixture):
         for proc in (first, queued, again):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("reconcil", proc.stderr.lower())
+            self.assertIn("digest hash", proc.stderr, "no reconciliation instructions")
         self.assertFalse(self.stage.exists())
         self.assertFalse(self.replay.exists(), "ambiguous digest entered the replay queue")
         self.assertEqual(self.receipts(), [])

@@ -19,10 +19,10 @@ if "DELIVERY_LOCK_FD" in os.environ:
         # The stdin entry has no usable __file__. Use the CLI's adjacent
         # deadline helper and count lock wait and payload hashing against it.
         sys.path.insert(0, os.environ["DELIVERY_CODE_DIR"])
-        from deadline import deadline as delivery_deadline
+        from deadline import TIMEOUT_MESSAGE, deadline as delivery_deadline
 
         def timed_out(*_):
-            print("BrainLayer delivery timed out", file=sys.stderr)
+            print(TIMEOUT_MESSAGE, file=sys.stderr)
             sys.exit(124)
 
         signal.signal(signal.SIGALRM, timed_out)

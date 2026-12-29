@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+TIMEOUT_MESSAGE = "BrainLayer delivery timed out, so check the store and retry the same command."
+
 
 class Expired(Exception):
     pass
@@ -20,7 +22,7 @@ def deadline():
     value = os.environ.get("STALKER_BRAINLAYER_INGEST_TIMEOUT") or "15m"
     match = re.fullmatch(r"([1-9][0-9]*)([smhd]?)", value)
     if not match:
-        sys.exit("Invalid BrainLayer ingest timeout")
+        sys.exit("Set STALKER_BRAINLAYER_INGEST_TIMEOUT to a positive duration such as 15m and retry.")
     seconds = int(match[1]) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match[2]]
     return float(os.environ.get("DELIVERY_STARTED", time.monotonic())) + seconds
 
@@ -72,5 +74,5 @@ if __name__ == "__main__":
     try:
         sys.exit(main())
     except Expired:
-        print("BrainLayer delivery timed out", file=sys.stderr)
+        print(TIMEOUT_MESSAGE, file=sys.stderr)
         sys.exit(124)

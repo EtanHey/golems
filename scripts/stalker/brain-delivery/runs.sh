@@ -20,7 +20,7 @@ finish_delivery() {
     if [ "$unresolved" = 1 ]; then
         status=unresolved
         rm -f "$stream_dir/.stage-brainlayer.done"
-        echo "Digest delivery requires reconciliation before retry" >&2
+        echo "Rerun ingest-run if the file changed, otherwise reconcile this run and digest hash with the store before retrying." >&2
     fi
     write_brainlayer_status "$stream_dir" "$status" "$stored_count" "$queued_count" "$total_count" "$replay_file"
     case "$status" in
