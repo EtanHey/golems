@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><link rel="stylesheet" href="base.css">
+<style>
+[data-state] { display: none; }
+.cover { height: 220px; border-radius: 10px; margin-bottom: 20px; }
+.spin { width: 36px; height: 36px; margin: 40px auto; border: 4px solid #dfe3e8; border-top-color: #1f5fd0; border-radius: 50%; }
+.inner { position: absolute; width: 380px; margin: 90px 0 0 90px; }
+.phone { background: #e9ecf0; min-height: 100vh; padding: 48px 28px; }
+.phone .card { background: #fff; border: 1px solid #ccd1d8; border-radius: 12px; padding: 20px; box-shadow: 0 6px 20px rgb(0 0 0 / 15%); }
+.phone label { display: block; margin: 14px 0 6px; font-weight: 500; }
+.phone button { margin-top: 18px; padding: 8px 14px; font-size: 13px; }
+</style>
+<body>
+<main data-state="loading">
+  <header><h1>Albums</h1><button>New album</button></header>
+  <div class="spin"></div>
+</main>
+<main data-state="partial">
+  <header><h1>Albums</h1><button>New album</button></header>
+  <ul>
+    <li class="row"><div class="grow"><div class="name">Lisbon</div><div class="meta">212 photos</div></div><span class="chev">›</span></li>
+    <li class="row"><div class="grow"><div class="name">Garden</div><div class="meta">48 photos</div></div><span class="chev">›</span></li>
+    <li class="row"><div class="grow"><div class="name">Birthday</div><div class="meta">130 photos</div></div><span class="chev">›</span></li>
+  </ul>
+</main>
+<main data-state="loaded">
+  <header><h1>Albums</h1><button>New album</button></header>
+  <div class="cover t1"></div>
+  <ul>
+    <li class="row"><div class="thumb t1"></div><div class="grow"><div class="name">Lisbon</div><div class="meta">212 photos</div></div><span class="chev">›</span></li>
+    <li class="row"><div class="thumb t3"></div><div class="grow"><div class="name">Garden</div><div class="meta">48 photos</div></div><span class="chev">›</span></li>
+    <li class="row"><div class="thumb t2"></div><div class="grow"><div class="name">Birthday</div><div class="meta">130 photos</div></div><span class="chev">›</span></li>
+  </ul>
+</main>
+<div data-state="modal">
+  <main><header><h1>Albums</h1><button>New album</button></header></main>
+  <div class="shade">
+    <div class="modal">
+      <h2>New album</h2>
+      <p class="meta">Albums help you organise your photos into meaningful collections. Once you create an album you can add photos to it, share it with other people, and change its settings at any time from the album page.</p>
+      <label>Name</label><div class="field">Summer</div>
+      <label>Shared with</label><div class="field">Choose people <span>…</span></div>
+      <div class="actions"><button class="quiet">Cancel</button><button>Create</button></div>
+    </div>
+    <div class="shade">
+      <div class="modal inner">
+        <h2>Choose people</h2>
+        <ul><li class="row">Noa</li><li class="row">Daniel</li></ul>
+        <div class="actions"><button class="quiet">Cancel</button><button>Done</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+<div data-state="phone" class="phone">
+  <div class="card">
+    <h2>Edit album</h2>
+    <label>Name</label><div class="field">Lisbon</div>
+    <label>Sort by</label><div class="field">Date taken <span>▾</span></div>
+    <button>Save</button>
+  </div>
+</div>
+<script src="state.js"></script>
+</body></html>

@@ -90,8 +90,6 @@ async function ensureBundle(): Promise<string> {
 
   bundleLocation = await bundle({
     entryPoint: REMOTION_ENTRY,
-    // Disable webpack caching in dev for fresh builds
-    webpackOverride: (config) => config,
   });
 
   return bundleLocation;
@@ -104,43 +102,56 @@ export function clearBundleCache(): void {
 
 // --- Render Functions ---
 
-/**
- * Render a video/GIF from a composition.
- */
-export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
-  const jobId = createJobId();
+async function runRender(
+  opts: RenderOptions | StillOptions,
+  render: (
+    serveUrl: string,
+    composition: Awaited<ReturnType<typeof selectComposition>>,
+    job: RenderJob,
+  ) => Promise<void>,
+): Promise<RenderJob> {
   const job: RenderJob = {
-    id: jobId,
+    id: createJobId(),
     compositionId: opts.compositionId,
     status: "queued",
     progress: 0,
     startedAt: Date.now(),
   };
-  jobs.set(jobId, job);
+  jobs.set(job.id, job);
 
   try {
-    // Bundle
     job.status = "bundling";
     const bundled = await ensureBundle();
-
-    // Select composition
     const composition = await selectComposition({
       serveUrl: bundled,
       id: opts.compositionId,
       inputProps: opts.inputProps ?? {},
     });
 
-    // Determine codec
+    job.status = "rendering";
+    await render(bundled, composition, job);
+    job.status = "done";
+    job.progress = 100;
+    job.outputPath = opts.outputPath;
+  } catch (err) {
+    job.status = "failed";
+    job.error = err instanceof Error ? err.message : String(err);
+  }
+  job.completedAt = Date.now();
+  return job;
+}
+
+/** Render a video/GIF from a composition. */
+export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
+  return runRender(opts, async (serveUrl, composition, job) => {
     const codec = opts.format === "gif" ? "gif"
       : opts.format === "webm" ? (opts.codec ?? "vp8")
       : (opts.codec ?? "h264");
 
-    // Render
-    job.status = "rendering";
     await renderMedia({
       composition,
-      serveUrl: bundled,
-      codec: codec as any,
+      serveUrl,
+      codec,
       outputLocation: opts.outputPath,
       inputProps: opts.inputProps ?? {},
       everyNthFrame: opts.everyNthFrame ?? (opts.format === "gif" ? 2 : 1),
@@ -149,65 +160,21 @@ export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
         opts.onProgress?.(job.progress);
       },
     });
-
-    job.status = "done";
-    job.progress = 100;
-    job.outputPath = opts.outputPath;
-    job.completedAt = Date.now();
-  } catch (err) {
-    job.status = "failed";
-    job.error = err instanceof Error ? err.message : String(err);
-    job.completedAt = Date.now();
-  }
-
-  return job;
+  });
 }
 
-/**
- * Render a single frame (thumbnail/still).
- */
+/** Render a single frame (thumbnail/still). */
 export async function renderThumbnail(opts: StillOptions): Promise<RenderJob> {
-  const jobId = createJobId();
-  const job: RenderJob = {
-    id: jobId,
-    compositionId: opts.compositionId,
-    status: "queued",
-    progress: 0,
-    startedAt: Date.now(),
-  };
-  jobs.set(jobId, job);
-
-  try {
-    job.status = "bundling";
-    const bundled = await ensureBundle();
-
-    const composition = await selectComposition({
-      serveUrl: bundled,
-      id: opts.compositionId,
-      inputProps: opts.inputProps ?? {},
-    });
-
-    job.status = "rendering";
+  return runRender(opts, async (serveUrl, composition) => {
     await renderStill({
       composition,
-      serveUrl: bundled,
+      serveUrl,
       output: opts.outputPath,
       frame: opts.frame ?? 60,
       inputProps: opts.inputProps ?? {},
       imageFormat: opts.format ?? "png",
     });
-
-    job.status = "done";
-    job.progress = 100;
-    job.outputPath = opts.outputPath;
-    job.completedAt = Date.now();
-  } catch (err) {
-    job.status = "failed";
-    job.error = err instanceof Error ? err.message : String(err);
-    job.completedAt = Date.now();
-  }
-
-  return job;
+  });
 }
 
 /**

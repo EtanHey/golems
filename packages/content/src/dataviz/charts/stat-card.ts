@@ -2,6 +2,7 @@
  * SVG stat card — big number with label and optional delta indicator.
  */
 
+import { escapeXml } from "../templates/svg-utils";
 import { DEFAULT_THEME, type ChartTheme, type StatCardData } from "./types";
 
 export interface StatCardOptions {
@@ -12,14 +13,14 @@ export interface StatCardOptions {
   columns?: number;
 }
 
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
 export function renderStatCards(opts: StatCardOptions): string {
   const theme = opts.theme ?? DEFAULT_THEME;
   const width = opts.width ?? 800;
+  if (opts.stats.length === 0) throw new RangeError("At least one stat is required");
   const cols = opts.columns ?? Math.min(opts.stats.length, 4);
+  if (!Number.isInteger(cols) || cols < 1) {
+    throw new RangeError("Stat card columns must be a positive integer");
+  }
   const cardW = (width - (cols + 1) * 16) / cols;
   const cardH = 100;
   const height = opts.height ?? Math.ceil(opts.stats.length / cols) * (cardH + 16) + 16;
