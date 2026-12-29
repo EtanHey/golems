@@ -1,5 +1,4 @@
 import { dlopen } from "bun:ffi";
-import { rename, rm } from "node:fs/promises";
 
 // rename(2) cannot replace a nonempty directory. These two platforms can
 // exchange directories in one operation, leaving the old tree at "next".
@@ -16,6 +15,7 @@ function exchange(next: string, current: string): number {
       libc.close();
     }
   }
+  if (process.platform !== "linux") return -1;
   const libc = dlopen("libc.so.6", {
     renameat2: { args: ["i32", "ptr", "i32", "ptr", "u32"], returns: "i32" },
   });
@@ -27,27 +27,13 @@ function exchange(next: string, current: string): number {
   }
 }
 
-export async function replaceSkillDirectory(next: string, current: string) {
-  if (process.platform === "darwin" || process.platform === "linux") {
-    if (exchange(next, current) !== 0) {
-      throw new Error(`Cannot exchange directories at ${current}. Previous skill unchanged.`);
-    }
-    return;
-  }
-
-  // On platforms without directory exchange, keep the backup outside
-  // scratch so a failed rollback can never delete the original.
-  const backup = `${current}.previous-${crypto.randomUUID()}`;
-  await rename(current, backup);
+export function replaceSkillDirectory(next: string, current: string) {
+  // Two renames would strand the installed skill if interrupted between them.
+  const message = `Cannot safely replace ${current} here, so retry skills install with --skills-dir pointing to a new folder.`;
   try {
-    await rename(next, current);
-  } catch (error) {
-    try {
-      await rename(backup, current);
-    } catch {
-      throw new Error(`Could not restore ${current}. Previous skill saved at ${backup}`, { cause: error });
-    }
-    throw error;
+    if (exchange(next, current) === 0) return;
+  } catch (cause) {
+    throw new Error(message, { cause });
   }
-  await rm(backup, { recursive: true });
+  throw new Error(message);
 }

@@ -50,7 +50,7 @@ function skipped(name: string, source: InstallResult["source"]): InstallResult {
 
 function refuseLink(path: string): never {
   const target = resolve(dirname(path), readlinkSync(path));
-  throw new Error(`Move the link at ${path} to ${target} aside before retrying.`);
+  throw new Error(`Move the symlink at ${path} (points to ${target}) aside and retry.`);
 }
 
 // Only fill gaps in the finished download. Nothing writes through a copied
@@ -104,11 +104,11 @@ export async function installSkill(
     const current = installedEntry(skillDir);
     if (!force && current) return skipped(name, current.source);
     if (current?.dev !== before?.dev || current?.ino !== before?.ino) {
-      throw new Error(`Skill ${name} changed during installation. Please retry.`);
+      throw new Error(`Skill ${name} changed during installation, so retry the command.`);
     }
     if (current) {
       keepLocalFiles(skillDir, next);
-      await replaceSkillDirectory(next, skillDir);
+      replaceSkillDirectory(next, skillDir);
     } else {
       try {
         await rename(next, skillDir);

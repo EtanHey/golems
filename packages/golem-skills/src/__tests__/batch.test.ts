@@ -130,6 +130,22 @@ test("install all retries a failed second download and installs the executable",
   expect(batch(...args).stdout).toContain("0 installed, 1 skipped, 0 failed.");
 });
 
+test("without directory exchange a refresh leaves the old skill usable", async () => {
+  await appendFile(join(home, "offline.js"),
+    'Object.defineProperty(process, "platform", { value: "freebsd" });');
+  await mkdir(join(skills, "working"), { recursive: true });
+  const manifest = join(skills, "working/SKILL.md");
+  await writeFile(manifest, "old");
+  const result = batch("skills", "install", "working", "--force");
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain("--skills-dir");
+  expect(await readFile(manifest, "utf8")).toBe("old");
+  expect(await readdir(skills)).toEqual(["working"]);
+  const alternate = join(home, "alternate");
+  expect(batch("skills", "install", "working", "--skills-dir", alternate).exitCode).toBe(0);
+  expect(await readFile(join(alternate, "working/SKILL.md"), "utf8")).toBe("new");
+});
+
 for (const args of [["skills", "list", "--installed"], ["skills", "update"], ["update"]]) {
   test(`${args.join(" ")} reports an unreadable skills root`, async () => {
     await mkdir(join(home, ".claude"));
