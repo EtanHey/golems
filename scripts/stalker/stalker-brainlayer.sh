@@ -3,6 +3,7 @@
 #
 # Subcommands:
 #   ingest-run <stream-dir> [--dry-run]
+#   reconcile-digest <stream-dir> <attempt> (--stored ID | --resend)
 #   queue-run <stream-dir> <reason>
 #   digest <stalker-root> <YYYY-MM-DD> [--dry-run]
 
@@ -76,6 +77,15 @@ main() {
                 shift
             done
             ingest_run "$stream_dir" "$dry_run"
+            ;;
+        reconcile-digest)
+            if is_dry_run_env || [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+                echo "Outside dry run, use reconcile-digest <stream-dir> <attempt> with --stored ID or --resend." >&2
+                return 2
+            fi
+            local stream_dir="$1"
+            shift
+            ingest_run "$stream_dir" 0 "$@"
             ;;
         queue-run)
             [ "$#" -eq 2 ] || { usage; exit 2; }

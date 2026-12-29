@@ -1,7 +1,7 @@
 # Stalker brain delivery
 
 `stalker-brainlayer.sh` remains the public entry for `ingest-run`,
-`queue-run`, and `digest`. It sources `store.sh`, `runs.sh`, and `digest.sh`
+`queue-run`, `reconcile-digest`, and `digest`. It sources `store.sh`, `runs.sh`, and `digest.sh`
 from its own directory. The Python payload and digest renderers run as
 `python3 - ... < file` so the caller's argument order, stdin EOF, and
 shell-facing command boundary match the original heredocs.
@@ -52,10 +52,19 @@ after an interruption.
 
 Once the store could have accepted a digest, a lost or malformed response
 leaves delivery `unresolved` (exit 75). Neither command sends or queues that
-version again. Keep the journal and check the store by run and digest hash
-for the original chunk ID before retrying. A
-process exit alone cannot prove whether a write committed. Historical replay
-rows do not establish delivery. Only the current digest's confirmed ID does.
+version again. Check BrainLayer or the configured store for the run and
+`record:human-digest:<hash>` tag printed by the retry. Use the command in
+that message with the original attempt identifier.
+
+- If it arrived, use `reconcile-digest <stream-dir> <attempt> --stored ID`
+  with the verified chunk ID to finish the receipt without sending again.
+- Only after ruling out both a committed write and a late commit, use
+  `reconcile-digest <stream-dir> <attempt> --resend` to retry delivery.
+
+Each decision applies only to the pending attempt for the current file.
+An old command cannot release a later hold. If the outcome remains unknown,
+leave the hold in place. Other records and other runs still proceed.
+Process exit and historical replay rows cannot establish delivery.
 
 `STALKER_BRAINLAYER_INGEST_TIMEOUT` defaults to `15m`. A standalone store
 shares one budget across all pending records, including time already spent

@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import socket
 import subprocess
 import sys
@@ -49,6 +50,10 @@ def confirmed_id(rows, key):
     return found
 
 
+def current_key(run):
+    return "human-digest:" + hashlib.sha256((run / "digest.md").read_bytes()).hexdigest()
+
+
 class Digest:
     def __init__(self, state, key):
         self.state = state
@@ -60,7 +65,7 @@ class Digest:
             raise ValueError("invalid digest key")
         self.journal = self.run / (".brainlayer-digest-" + key.split(":")[1] + ".json")
 
-    def recover(self):
+    def recover(self, decision=None):
         try:
             rows = self.state.read_bytes()
         except FileNotFoundError:
@@ -69,14 +74,34 @@ class Digest:
         try:
             attempt = json.loads(self.journal.read_bytes())
         except FileNotFoundError:
+            if decision:
+                raise ValueError("no pending decision for the current digest")
             return stored
         if (attempt["run"] != self.run.name or attempt["record"] != self.key
                 or not re.fullmatch("[0-9a-f]{32}", attempt["attempt"])
                 or record_key(attempt["payload"]) != self.key):
             raise ValueError("attempt does not match run and digest")
+        if decision:
+            # A copied command must never decide a later attempt, even for
+            # identical file bytes. Only the operator can rule out a late write.
+            if attempt["attempt"] != decision[0] or stored or "chunk_id" in attempt:
+                raise ValueError("stale decision or already confirmed receipt")
+            if decision[1:] == ["--resend"]:
+                self.journal.unlink()
+                os.fsync(LOCK)
+                return
+            if (len(decision) != 3 or decision[1] != "--stored"
+                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", decision[2])):
+                raise ValueError("expected --stored ID or --resend")
+            attempt["chunk_id"] = decision[2]
+            publish(self.journal, json.dumps(attempt).encode())
         chunk = attempt.get("chunk_id")
         if not isinstance(chunk, str) or not chunk.strip():
-            raise ValueError("store outcome unknown")
+            command = shlex.join([str(HERE.parent / "stalker-brainlayer.sh"), "reconcile-digest",
+                                  str(self.run.resolve()), attempt["attempt"]])
+            sys.exit(f"Check BrainLayer or the configured store for run {self.run.name} and digest hash "
+                     f"{self.key.split(':')[1]}, then run {command} --stored ID if it arrived or use "
+                     "--resend instead only if it did not arrive and cannot still commit.")
         if stored is not None and stored != chunk:
             raise ValueError("receipt disagrees with acknowledged ID")
         if stored is None:
@@ -88,8 +113,7 @@ class Digest:
         return chunk
 
     def check_version(self):
-        digest = (self.run / "digest.md").read_bytes()
-        if self.key != "human-digest:" + hashlib.sha256(digest).hexdigest():
+        if self.key != current_key(self.run):
             raise ValueError("digest changed during delivery")
 
     def write(self, payload, send):
@@ -175,7 +199,11 @@ def store_pending(digest, pending, source, python):
 
 
 def main():
-    mode, state, key, *args = sys.argv[1:]
+    mode, state, *args = sys.argv[1:]
+    if mode == "reconcile":
+        Digest(Path(state), current_key(Path(state).parent)).recover(args)
+        return
+    key, *args = args
     if mode == "confirm" and not key:
         if Path(state).with_name("digest.md").read_text(errors="replace").strip():
             raise ValueError("digest appeared during delivery")
@@ -199,5 +227,6 @@ if __name__ == "__main__":
         print(TIMEOUT_MESSAGE, file=sys.stderr)
         sys.exit(124)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
-        print(f"Digest delivery: {error}", file=sys.stderr)
+        print(f"Digest delivery failed ({error}), check the receipt and retry ingest-run for the current file.",
+              file=sys.stderr)
         sys.exit(75)

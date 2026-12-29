@@ -227,5 +227,82 @@ class DigestRecovery(DeliveryFixture):
         self.assertTrue(self.stage.exists())
 
 
+class ReconcileDigest(DeliveryFixture):
+    def decide(self, token, *action, attempt="manual"):
+        return subprocess.run([self.command[0], "reconcile-digest", str(self.run_dir), token, *action],
+                              cwd=self.root, env=dict(self.env, ATTEMPT=attempt),
+                              capture_output=True, text=True, timeout=15)
+
+    def test_hold_only_this_digest(self):
+        self.prepare(False)
+        self.store.write_text(self.store.read_text().replace(
+            '    if not key.startswith', '    if key == "curated-gems" and os.environ["ATTEMPT"] == "lost":\n'
+            '        raise RuntimeError("fixture outage")\n    if not key.startswith'))
+        first = self.ingest("lost")
+        token = json.loads(self.journal.read_bytes())["attempt"]
+        later = [self.ingest("repair"), self.queue(), self.ingest("again")]
+        self.assertEqual(self.calls(), [f"lost {KEY}"])
+        self.assertFalse(self.stage.exists())
+        self.assertIn("stored_count=3\nqueued_count=0", (self.run_dir / ".brainlayer-status").read_text())
+        self.assertIn("record:curated-gems", json.loads(self.replay.read_text())["payload"]["tags"])
+        tomorrow = self.root / "fixture-2026-01-03"
+        tomorrow.mkdir()
+        (tomorrow / "digest.md").write_bytes(DIGEST)
+        self.command[-1] = str(tomorrow)
+        self.assertEqual(self.ingest("tomorrow").returncode, 0)
+        self.assertTrue((tomorrow / ".stage-brainlayer.done").exists())
+        self.assertEqual(self.calls(), [f"lost {KEY}", f"tomorrow {KEY}"])
+        for run in [first, *later]:
+            self.assertEqual(run.returncode, 75)
+            lines = [line for line in run.stderr.splitlines() if "reconcile-digest" in line]
+            self.assertEqual(len(lines), 1, "missing one actionable hold instruction")
+            for detail in ("BrainLayer", str(self.run_dir), KEY.split(":")[1], token, "--stored ID", "--resend"):
+                self.assertIn(detail, lines[0])
+            self.assertIn(lines[0], first.stderr)
+
+    def test_record_verified_id(self):
+        self.prepare(True)
+        self.ingest("lost")
+        journal = self.journal.read_bytes()
+        token = json.loads(journal)["attempt"]
+        self.assertNotEqual(self.decide(token, "--stored", " ").returncode, 0)
+        self.env["STALKER_BRAINLAYER_DRY_RUN"] = "1"
+        self.assertNotEqual(self.decide(token, "--resend").returncode, 0)
+        del self.env["STALKER_BRAINLAYER_DRY_RUN"]
+        self.assertEqual(self.journal.read_bytes(), journal)
+        saved = self.decide(token, "--stored", "original-id")
+        self.assertEqual(saved.returncode, 0, "could not record a verified ID")
+        self.assertNotEqual(self.decide(token, "--resend").returncode, 0)
+        self.assertEqual(self.ingest("again").returncode, 0)
+        self.assertEqual(self.queue().returncode, 0)
+        self.assertEqual(self.calls(), [f"lost {KEY}"])
+        self.assertEqual(self.receipts(), [("stored", "original-id")])
+        self.assertTrue(self.stage.exists())
+        self.assertFalse(self.journal.exists())
+
+    def test_resend_requires_current_attempt(self):
+        self.prepare(False)
+        self.ingest("lost")
+        token = json.loads(self.journal.read_bytes())["attempt"]
+        (self.run_dir / "digest.md").write_text("new")
+        self.assertNotEqual(self.decide(token, "--resend").returncode, 0)
+        (self.run_dir / "digest.md").write_bytes(DIGEST)
+        # The operator rules out a commit, but the next call also loses its reply.
+        self.assertNotEqual(self.decide(token, "--resend", attempt="lost").returncode, 0)
+        current = self.journal.read_bytes()
+        new_token = json.loads(current)["attempt"]
+        self.assertNotEqual(token, new_token, "authorized retry never dispatched")
+        self.assertNotEqual(self.decide(token, "--resend").returncode, 0, "stale decision repeated a send")
+        self.assertNotEqual(self.decide(token, "--stored", "old").returncode, 0)
+        self.assertEqual(self.journal.read_bytes(), current)
+        self.assertEqual(self.decide(new_token, "--resend").returncode, 0)
+        self.assertEqual(self.ingest("again").returncode, 0)
+        self.assertEqual(self.queue().returncode, 0)
+        self.assertEqual(self.calls(), [f"lost {KEY}", f"lost {KEY}", f"manual {KEY}"])
+        self.assertEqual(self.receipts(), [("stored", "chunk-manual")])
+        self.assertTrue(self.stage.exists())
+        self.assertFalse(self.journal.exists())
+
+
 if __name__ == "__main__":
     unittest.main()

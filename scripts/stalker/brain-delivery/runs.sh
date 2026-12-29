@@ -20,7 +20,6 @@ finish_delivery() {
     if [ "$unresolved" = 1 ]; then
         status=unresolved
         rm -f "$stream_dir/.stage-brainlayer.done"
-        echo "Rerun ingest-run if the file changed, otherwise reconcile this run and digest hash with the store before retrying." >&2
     fi
     write_brainlayer_status "$stream_dir" "$status" "$stored_count" "$queued_count" "$total_count" "$replay_file"
     case "$status" in
@@ -48,6 +47,11 @@ ingest_run() {
         cat "$payloads_file"
         rm -f "$payloads_file" "$pending_file"
         return 0
+    fi
+    # Resolve the operator's decision and retry under the same run lock.
+    if [ "$#" -gt 2 ] && ! digest_writer reconcile "$state_file" "${@:3}"; then
+        rm -f "$payloads_file" "$pending_file"
+        return 75
     fi
 
     while IFS= read -r payload; do
