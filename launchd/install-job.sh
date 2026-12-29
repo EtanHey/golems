@@ -103,7 +103,7 @@ if ! launchctl bootstrap "$domain" "$installed"; then
 fi
 [[ -z "$backup" ]] || rm "$backup"
 if [[ $label == com.golems.disk-keeper ]]; then  # it replaced this job, whose script is gone (install.sh: RETIRED)
-  unload_idle com.golems.disk-guard
+  unload_label com.golems.disk-guard
   old_job="$HOME/Library/LaunchAgents/com.golems.disk-guard.plist"
   if [[ -f "$old_job" ]]; then rm "$old_job"; fi
 fi
