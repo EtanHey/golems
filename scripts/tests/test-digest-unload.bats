@@ -12,7 +12,11 @@ setup() {
         'case "$1" in' \
         '  bootout) touch pending; exit 1 ;;' \
         '  print) test ! -f gone ;;' \
-        '  bootstrap) test -f gone ;;' \
+        '  bootstrap) test -f gone || exit 5' \
+        '    if [[ -f fail-new ]]; then' \
+        '      grep -qx previous "$3" || exit 5' \
+        '      cp "$3" reloaded' \
+        '    fi ;;' \
         'esac' > launchctl
     printf '%s\n' '#!/bin/bash' 'if [[ -f pending && -f delayed ]]; then touch gone; fi' > sleep
     printf '%s\n' '#!/bin/bash' 'exit 0' > plutil
@@ -32,6 +36,18 @@ digest_job() {
     grep -qx bootout calls
 }
 
+@test "digest uninstall refuses an install lock even when skipping launchctl" {
+    mkdir -p "$plist.install-lock/owner-$$-1-aaaaaaaa"
+    touch delayed
+    for option in '' --skip-launchctl; do
+        run digest_job --uninstall ${option:+"$option"}
+        [ -f "$plist" ]
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"another install holds com.golems.stalker-morning-digest (PID $$ "* ]] || false
+        [ ! -f calls ]
+    done
+}
+
 @test "install waits for the previous digest job to depart before bootstrap" {
     touch delayed
     run digest_job
@@ -46,4 +62,14 @@ digest_job() {
     [[ "$output" == *"still loaded"* ]] || false
     [ "$(cat "$plist")" = previous ]
     ! grep -qx bootstrap calls
+}
+
+@test "digest reinstall restores its previous job after a failed bootstrap" {
+    touch delayed fail-new
+    run digest_job
+    [ "$status" -ne 0 ]
+    [ -f gone ]
+    [ "$(grep -cx bootstrap calls)" -eq 2 ]
+    [ "$(cat "$plist")" = previous ]
+    cmp "$plist" reloaded
 }
