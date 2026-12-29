@@ -612,7 +612,7 @@ test('agent-routing has a first-class T3-native child lifecycle and keeps cmux a
   const boundaries = skill.split('## Dispatch Boundaries')[1].split('## Lead Topology')[0];
   const cmux = boundaries.split('### cmux adapter')[1];
   assert.ok(cmux, 'cmux adapter sub-heading is required');
-  for (const kept of ['cmux fleet (`/cmux-agents`)', 'Visible-worker launch law lives in fleet canon #6', 'Codex workers edit only their delegated worktree; their Claude lead owns acceptance']) assert.ok(cmux.includes(kept), kept);
+  for (const kept of ['cmux fleet', 'Visible-worker launch law lives in fleet canon #6', 'Codex workers edit only their delegated worktree; their Claude lead owns acceptance']) assert.ok(cmux.includes(kept), kept);
   const owners = skill.split('## Cross-Skill Ownership')[1];
   assert.match(owners, /`\/collab-monitor`: cmux\/collab-mail only.*T3 children.*completion notifications/);
 

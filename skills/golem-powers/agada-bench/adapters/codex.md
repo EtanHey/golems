@@ -147,6 +147,6 @@ Don't drop codex unless its mean κ jumps > 0.65 sustained across 2+ runs.
 
 ## Provenance
 
-- Launcher convention: `$HOME/.golems/skills/golem-powers/cmux-agents/adapters/codex.md`
+- Launcher convention: `/repogolem`
 - W3.2 measurement: `references/judge-panel.md` §"W3.2's κ matrix"
 - v1.1 reference behavior: Runs 2/3/4 codex outputs in `$ORCHESTRATOR_ROOT/docs.local/plans/2026-05-15-agada-bench-4way-judge/phase-1-judgments/codex.jsonl`

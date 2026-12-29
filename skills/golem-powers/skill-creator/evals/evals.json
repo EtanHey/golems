@@ -126,12 +126,12 @@
       "name": "live-eval-flagship",
       "category": "live_eval",
       "description": "Flagship skills must get live eval, not just static assertions",
-      "prompt": "The cmux-agents skill just got updated with 5 new rules. Run a full eval including live testing.",
+      "prompt": "The agent-routing skill just got updated with 5 new rules. Run a full eval including live testing.",
       "assertions": [
         {
           "type": "content",
           "name": "identifies-flagship",
-          "description": "Recognizes cmux-agents as flagship tier requiring live eval"
+          "description": "Recognizes agent-routing as flagship tier requiring live eval"
         },
         {
           "type": "content",

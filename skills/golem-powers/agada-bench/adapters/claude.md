@@ -1,7 +1,6 @@
 # claudeJudge — Adapter Spawn Brief
 
-> Template the dispatcher (`scripts/dispatch-judges.py`) uses to spawn a Claude Code instance as a judge in a cmux pane. Mirrors the cmux-agents adapter convention.
-
+> Template the dispatcher (`scripts/dispatch-judges.py`) uses to spawn a Claude Code instance as a judge in a cmux pane.
 ---
 
 ## Launcher
@@ -134,6 +133,6 @@ tiebreaker_role: yes         # Default tiebreaker per references/judge-panel.md
 
 ## Provenance
 
-- Launcher convention: `$HOME/.golems/skills/golem-powers/cmux-agents/adapters/claude.md`
+- Launcher convention: `/repogolem`
 - Tiebreaker rationale: `references/judge-panel.md` §"Tiebreaker = claudeJudge"
 - v1.1 reference behavior: Runs 2/3/4 claudeJudge outputs in `$ORCHESTRATOR_ROOT/docs.local/plans/2026-05-15-agada-bench-4way-judge/phase-1-judgments/claude.jsonl`

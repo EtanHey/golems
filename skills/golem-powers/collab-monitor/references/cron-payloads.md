@@ -195,7 +195,7 @@ The gate applies only to a cmux-fleet lead/orchestrator/weaver that receives col
 - **"Stand by" / "keep monitoring" ticks are only valid with a live inbound monitor AND a consumed live query.** Restate the channel tail (new lines addressed to you per the rule above — the `/collab-monitor` log, not a raw `###` grep) in step 1 and branch on it. A tick that says "still standing by" without reading the channel is the passive-output violation of Rule 5.
 - **Going idle-and-blind is never a valid terminal outcome.** Lane done → `dispatch` (pick up monitor-surfaced work) or an explicit `✅ DONE … monitor ARMED, standing by` that keeps the monitor running — never a stopped monitor.
 
-Canonical law: `/cmux-agents` → "LEAD/ORCHESTRATOR MONITOR LAW"; `/orc` → "THE SECOND CARDINAL RULE".
+Canonical law: `/orc` → "THE SECOND CARDINAL RULE".
 
 ## Rewrite Protocol
 
@@ -228,5 +228,4 @@ When a payload violates these rules:
 | Skill | How it composes |
 |---|---|
 | `/never-fabricate` | Prevents reporting prompt-state as verified reality |
-| `/cmux-agents` | Supplies surface/agent inspection and prompt-delivery mechanics |
 | `/pr-loop` | Merge queues should use these tick rules before claiming PR state |
