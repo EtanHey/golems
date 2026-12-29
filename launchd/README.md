@@ -427,3 +427,12 @@ the M1.
 from the merged root checkout. Host admission refuses the M1; never install a second
 copy there. The lead owns post-merge installation and verifies the dashboard freshness.
 See [private-repo-ci](../standards/private-repo-ci.md) for local config and UNKNOWN states.
+
+## Worker setup (M1 only)
+
+`com.golems.worker-setup` runs `scripts/sync/worker-setup.mjs` from the installed release
+daily at 06:40. It compares the T3 provider setup of both Macs and names every tool server
+or plugin that a lean Codex worker loads and `standards/worker-setup.json` does not allow.
+It adds one line to an inbox file when that result changes. Its settings are in
+`~/.golems/worker-setup/config.json`, described at the top of the script. Create that file
+before installing the job: launchd also needs the folder for the log.
