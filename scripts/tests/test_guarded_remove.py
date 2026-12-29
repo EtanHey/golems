@@ -2372,6 +2372,57 @@ class GuardedRemoveTests(unittest.TestCase):
         with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} names the target'):
             self.module.check_no_process(target)
 
+    def check_child_args(self, target, *args):
+        with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *args],
+                              env=self.child_env(stubs=False)) as child:
+            try:
+                def only_child(argv, **options):
+                    return subprocess.Popen(['/bin/ps', '-ww', *argv[-2:], '-p', str(child.pid)], **options)
+
+                self.module.Popen = only_child
+                with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} names the target'):
+                    self.module.check_no_process(target)
+            finally:
+                child.kill()
+
+    def test_program_accents(self):
+        target = self.home / 'café dir'
+        target.mkdir()
+        for spelling in ('NFC', 'NFD'):
+            with self.subTest(spelling=spelling):
+                self.check_child_args(target, unicodedata.normalize(spelling, str(target / 'task')))
+
+    def test_program_invalid_byte(self):
+        target = self.home / 'café'
+        self.check_child_args(target, b'bad\xff', str(target / 'task'))
+        self.module.Popen = mock.Mock(return_value=self.ps)
+        other = self.command_row(81, 1, 'other').replace(b'other', b'bad\xff')
+        self.ps.communicate.return_value = (other, None)
+        self.assert_program_clear(target)
+        self.ps.communicate.return_value = (other + self.command_row(82, 1, f'tool {target}'), None)
+        with self.assertRaisesRegex(self.module.Refused, 'process 82 names'):
+            self.module.check_no_process(target)
+
+    def test_program_missing_locale(self):
+        import locale
+        real = locale.setlocale
+
+        def missing(category, value=None):
+            if value == 'en_US.UTF-8':
+                raise locale.Error
+            return real(category, value)
+
+        with mock.patch.object(locale, 'setlocale', missing):
+            self.assert_program_clear(self.home / 'plain')
+            with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+                self.module.check_no_process(self.home / 'café')
+
+    def test_program_ambiguous(self):
+        self.ps.communicate.return_value = (self.command_row(81, 1, 'other').replace(b'other', b'bad\xff cafe\xccM^A'), None)
+        self.assert_program_clear(self.home / 'plain')
+        with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+            self.module.check_no_process(self.home / 'café')
+
     def assert_program_clear(self, target):
         try:
             self.module.check_no_process(target)
@@ -2388,6 +2439,26 @@ class GuardedRemoveTests(unittest.TestCase):
             self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}'), None)
             self.assert_program_clear(target)
 
+    def test_program_separators(self):
+        target = self.home / 'clone'
+        for end in ':,;)=':
+            with self.subTest(end=end), self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'tool --paths={target}{end}other'), None)
+                self.module.check_no_process(target)
+
+    def test_program_script_parent(self):
+        target = self.home / 'clone'
+        self.processes = [(81, '/bin/zsh')]
+        with mock.patch.object(os, 'getppid', return_value=81):
+            for options in ('-c', '-lc', '-l -c'):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'zsh {options} echo {target}'), None)
+                self.assert_program_clear(target)
+            self.processes = [(81, '/bin/bash')]
+            for options in ('', '-l ', '-- ', '--norc '):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'bash {options}{target}/script -c'), None)
+                with self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+                    self.module.check_no_process(target)
+
     def test_program_ancestors(self):
         target = self.home / 'clone'
         self.processes = [(81, '/bin/sh'), (82, '/bin/zsh'), (83, '/bin/bash'), (84, '/bin/sh'),
@@ -2396,6 +2467,9 @@ class GuardedRemoveTests(unittest.TestCase):
                         for pid, parent in ((83, 1), (81, 82), (82, 83), (90, 81)))
         with mock.patch.object(os, 'getpid', return_value=90), mock.patch.object(os, 'getppid', return_value=81):
             self.ps.communicate.return_value = (rows, None)
+            with self.assertRaisesRegex(self.module.Refused, 'process 90 runs'):
+                self.module.check_no_process(target)
+            self.processes.pop()
             self.assert_program_clear(target)
             self.ps.communicate.return_value = (rows + self.command_row(84, 1, f'sh {target}'), None)
             with self.assertRaisesRegex(self.module.Refused, 'process 84 names'):

@@ -27,6 +27,7 @@ import hashlib
 import http.client
 import io
 import json
+import locale
 import os
 from pathlib import Path
 import plistlib
@@ -4083,8 +4084,6 @@ def checked_executables(target, place):
     prefix = fold(str(target)) + '/'
     executables = {}
     for pid, executable in process_executables():
-        if pid == os.getpid():
-            continue
         if any(fold(path).startswith(prefix) for path in (executable, os.path.realpath(executable))):
             raise Refused(f'process {pid} runs from inside the {place}')
         executables[pid] = executable
@@ -4093,8 +4092,8 @@ def checked_executables(target, place):
 
 def check_no_process(target, place='bundle'):
     executables = checked_executables(target, place)
-    path = re.compile(re.escape(fold(str(target))) + r"""(?=[/ '"]|$)""")
-    for pid, _, args in process_commands(place, executables):
+    path = re.compile(re.escape(fold(str(target))) + r"""(?=[/ '":,;)=]|$)""")
+    for pid, _, args in process_commands(place, executables, target):
         if path.search(fold(args)):
             raise Refused(f'{place}: process {pid} names the target')
 
@@ -4845,10 +4844,28 @@ def keg_jobs(bound, agents):
             raise Refused(f'old-keg: property list names target ({path})')
 
 
-def process_commands(place, executables):
+def shell_command(args):
+    for word in args.split()[1:]:
+        if not word.startswith('-') or word in ('-', '--'):
+            break
+        if not word.startswith('--') and 'c' in word:
+            return True
+    return False
+
+
+def process_commands(place, executables, target=''):
     """Keep command text out of diagnostics, including decoding and date errors."""
     try:
-        with Popen(['/bin/ps', '-axww', '-o', 'pid=,ppid=,lstart=,command='], env={'LC_ALL': 'C', 'TZ': 'UTC0'},
+        env = {'LC_CTYPE': 'en_US.UTF-8', 'LC_TIME': 'C', 'TZ': 'UTC0'}
+        unicode_path = not str(target).isascii()
+        if unicode_path:
+            # ps silently falls back to escaped bytes for an unavailable locale.
+            previous = locale.setlocale(locale.LC_CTYPE)
+            try:
+                locale.setlocale(locale.LC_CTYPE, env['LC_CTYPE'])
+            finally:
+                locale.setlocale(locale.LC_CTYPE, previous)
+        with Popen(['/bin/ps', '-axww', '-o', 'pid=,ppid=,lstart=,command='], env=env,
                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as ps:
             try:
                 output, _ = ps.communicate(timeout=15)
@@ -4858,25 +4875,30 @@ def process_commands(place, executables):
         if ps.returncode or not output:
             raise ValueError
         parents, rows = {}, []
-        for line in output.decode().removesuffix('\n').split('\n'):
+        commands = {}
+        for line in output.decode(errors='surrogateescape').removesuffix('\n').split('\n'):
             pid, parent, day, month, date, clock, year, args = line.split(None, 7)
             stamp = datetime.strptime(f'{day} {month} {date} {clock} {year} +0000', '%a %b %d %H:%M:%S %Y %z')
             if not all(n.isascii() and n.isdigit() for n in (pid, parent)) or not args.strip():
                 raise ValueError
             parents[int(pid)] = int(parent)
+            commands[int(pid)] = args
             rows.append((int(pid), int(stamp.timestamp()), args))
         # Only the kernel's executable path identifies a system shell. Its arguments
         # can contain the entire script that invoked us, including the target.
         ignored = {os.getpid(), ps.pid}
         ancestor = os.getppid()
         while ancestor and ancestor in parents:
-            if executables.get(ancestor) in ('/bin/zsh', '/bin/bash', '/bin/sh'):
+            if executables.get(ancestor) in ('/bin/zsh', '/bin/bash', '/bin/sh') and shell_command(commands[ancestor]):
                 ignored.add(ancestor)
             ancestor = parents.pop(ancestor)
         for row in rows:
             if row[0] not in ignored:
+                # After a bad byte ps can render a UTF-8 continuation as M^A, etc.
+                if unicode_path and re.search(r'[\udc80-\udcff]M\^', row[2]):
+                    raise ValueError
                 yield row
-    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+    except (OSError, ValueError, OverflowError, locale.Error, subprocess.SubprocessError):
         raise Refused(f'{place}: cannot read process list') from None
 
 
@@ -4890,7 +4912,7 @@ def check_keg_processes(target, relink_ns, ids):
             names.append(re.escape(fold(name)))
     tools = re.compile(r'(?<!\w)(?:' + '|'.join(names) + r')(?!\w)') if names else None
     executables = checked_executables(target, 'old-keg')
-    for pid, started, args in process_commands('old-keg', executables):
+    for pid, started, args in process_commands('old-keg', executables, target):
         command = fold(args)
         if path.search(command):
             raise Refused(f'old-keg: process {pid} names the target')

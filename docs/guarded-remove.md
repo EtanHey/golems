@@ -1436,8 +1436,9 @@ refusals below still apply.
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
-- For released clones, store work copies, app bundles and old kegs, a command line naming
-  the folder counts as running. End the program or restart the computer and preview again.
+- For released clones, store work copies, unreleased bundles, moved-aside apps and old kegs,
+  a command line naming the folder counts as running. End the program or restart the computer
+  and preview again.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
   [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
   [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):
