@@ -362,7 +362,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 84666,
+      "ceiling": 48846,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/agent-routing/SKILL.md"
     },
     {
