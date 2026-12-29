@@ -34,14 +34,17 @@ def main():
         fcntl.flock(3, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return
     operation, source, target = sys.argv[1:]
-    if operation != "rename-exclusive":
+    if operation not in ("rename-exclusive", "link-exclusive"):
         raise ValueError("unknown operation")
     src, name = parent(source)
     dst, leaf = parent(target)
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    if rename(src, name, dst, leaf, flags) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code))
+    if operation == "link-exclusive":
+        os.link(name, leaf, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False)
+    else:
+        rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        if rename(src, name, dst, leaf, flags) != 0:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
     os.fsync(dst)
     os.fsync(src)
 

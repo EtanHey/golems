@@ -1,5 +1,5 @@
 import {
-  closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync,
+  closeSync, fsyncSync, lstatSync, mkdirSync, openSync,
   readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -53,7 +53,7 @@ function readJson(path) {
 // Stage in the journal, flush the contents, then publish the whole record.
 // Only mutable progress may replace an earlier file.
 function save(path, value, publish) {
-  const staged = path + "." + randomUUID() + ".tmp";
+  const staged = join(dirname(path), ".rollup-" + randomUUID() + ".tmp");
   writeFileSync(staged, json(value), { flag: "wx", flush: true, mode: 0o600 });
   publish(staged, path);
   syncDir(dirname(path));
@@ -137,8 +137,18 @@ function setState(record, index, state, seen, extra = {}) {
 function conflict(record, index, reason, restore) {
   const { intent } = record;
   const m = intent.moves[index];
+  record.progress.complete = false;
   const report = () => {
-    const observed = observe(intent, m);
+    let observed;
+    try {
+      observed = observe(intent, m);
+    } catch (error) {
+      // An inaccessible parent prevents a safe inventory. Retain every
+      // candidate name without following the unexpected entry.
+      record.progress.moves[index] = { ...m, locations: candidates(m), state: "conflict", reason: error.message };
+      saveProgress(record);
+      throw new Error(`rollup recovery conflict: ${intent.progressFile} (${error.message})`);
+    }
     setState(record, index, "conflict", observed, { observed, reason });
     saveProgress(record);
     return observed;
@@ -188,7 +198,8 @@ function reconcile(records, eligible) {
         if (!["moving", "verified"].includes(previous?.state)) conflict(record, i, "occupied recovery slot");
         retireCapture(record, i);
       }
-      if (progress.moves[i]?.captureVerified === true) verified.add(key(m));
+      const proof = progress.moves[i];
+      if (proof?.captureVerified === true && ["verified", "moved"].includes(proof.state)) verified.add(key(m));
     }
   }
   for (const record of records) {
@@ -211,7 +222,7 @@ function reconcile(records, eligible) {
   }
 }
 
-function moveOne(record, i, renameExclusive) {
+function moveOne(record, i, { renameExclusive, linkExclusive }) {
   const { intent, progress } = record;
   const move = intent.moves[i];
   const from = join(intent.repo, move.from);
@@ -226,9 +237,11 @@ function moveOne(record, i, renameExclusive) {
     } else {
       // The link anchors the original. Capture whichever entry occupies
       // the public name after the identity reads, never unlink that name.
-      linkSync(from, to);
+      if (intent.recoveryIdentity.split(":")[0] !== move.identity.split(":")[0]) {
+        throw new Error("EXDEV: recovery slot is on a different volume");
+      }
+      linkExclusive(from, to);
       if (!matches(move, entry(from)) || !matches(move, entry(to))) throw new Error("linked file changed");
-      syncDir(dirname(to));
       renameExclusive(from, join(intent.repo, move.recovery));
     }
   } catch (error) {
@@ -243,7 +256,11 @@ function moveOne(record, i, renameExclusive) {
 
 function openRecords(dir, repo) {
   const records = [];
-  for (const name of readdirSync(dir).sort()) {
+  const names = new Set(readdirSync(dir).sort());
+  for (const name of names) {
+    if (/^rollup-progress-.*\.json$/.test(name) && !names.has(name.replace("rollup-progress-", "rollup-plan-"))) {
+      throw new Error(`rollup recovery conflict: missing intent for ${join(dir, name)}`);
+    }
     const id = /^rollup-plan-(.+)\.json$/.exec(name)?.[1];
     if (!id) continue;
     const files = paths(dir, id);
@@ -262,7 +279,18 @@ function openRecords(dir, repo) {
         || m.recovery !== intent.moves[i].recovery)) {
       throw new Error(`invalid rollup progress: ${files.progressFile}`);
     }
+    progress.complete = false;
     records.push({ intent, progress });
+  }
+  const root = join(repo, recoveryRoot);
+  if (entry(root)) {
+    privateDir(root);
+    const owned = new Set(records.flatMap(({ intent }) => intent.moves.map((m) => m.recovery)));
+    for (const name of readdirSync(root)) {
+      if (!owned.has(join(recoveryRoot, name))) {
+        throw new Error(`rollup recovery conflict: unclaimed capture: ${join(root, name)}`);
+      }
+    }
   }
   return records;
 }
@@ -292,12 +320,29 @@ function resumeHandoff(records, plan, path, publish) {
     reconciledIntents: handoff.reconciledIntents };
   if (plan.moves.length || plan.conflicts.length || !validSet || expected.size || !isDeepStrictEqual(inventory, handoff)
     || records.some(({ progress }) => progress.handoffFile !== path || progress.handoffHash !== hash)) {
-    throw new Error(`rollup recovery conflict: changed handoff or inventory: ${path}`);
+    throw new Error(`rollup recovery conflict: changed handoff or inventory: ${path} (see ${records[0].intent.progressFile})`);
   }
   return finish(records, handoff, publish);
 }
 
-export function apply(args, buildPlan, renameExclusive) {
+function checkPublication(records) {
+  for (const record of records) {
+    const { intent, progress } = record;
+    if (!entry(intent.planFile) || !entry(intent.progressFile)) {
+      throw new Error(`rollup recovery conflict: missing evidence: ${intent.progressFile}`);
+    }
+    for (const [i, m] of intent.moves.entries()) {
+      const seen = observe(intent, m);
+      const expected = progress.moves[i].state === "moved" ? m.to : m.from;
+      if (Object.keys(seen).length !== 1 || !matches(m, seen[expected])) {
+        conflict(record, i, "locations changed before publication");
+      }
+    }
+  }
+}
+
+export function apply(args, buildPlan, operations) {
+  const { renameExclusive } = operations;
   const scanned = new Map();
   const plan = buildPlan(args, scanned);
   const dir = join(plan.repo, "docs.local", PLAN_DIR);
@@ -313,7 +358,7 @@ export function apply(args, buildPlan, renameExclusive) {
     const path = progress.handoffFile ?? intent.handoffFile;
     if (dirname(path) !== dir) throw new Error(`invalid handoff path: ${intent.progressFile}`);
     if (entry(path)) return resumeHandoff(records, plan, path, renameExclusive);
-    if (progress.complete || entry(completion(intent.planFile) + ".ready")) {
+    if (entry(completion(intent.planFile) + ".ready")) {
       throw new Error(`rollup recovery conflict: missing handoff: ${intent.progressFile}`);
     }
   }
@@ -324,7 +369,7 @@ export function apply(args, buildPlan, renameExclusive) {
     active = makeIntent(plan, scanned, dir, renameExclusive);
     records.push(active);
     reconcile([active], eligible);
-    for (const [i] of active.intent.moves.entries()) moveOne(active, i, renameExclusive);
+    for (const [i] of active.intent.moves.entries()) moveOne(active, i, operations);
   }
 
   // A public name can change during the inventory scan as well as the move.
@@ -344,6 +389,9 @@ export function apply(args, buildPlan, renameExclusive) {
     Object.assign(record.progress, { handoffFile: handoff.planFile, handoffHash: hash });
     saveProgress(record);
   }
-  save(handoff.planFile, handoff, renameExclusive);
+  save(handoff.planFile, handoff, (from, to) => {
+    checkPublication(records);
+    renameExclusive(from, to);
+  });
   return finish(records, handoff, renameExclusive);
 }

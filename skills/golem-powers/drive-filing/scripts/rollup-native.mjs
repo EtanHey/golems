@@ -20,7 +20,8 @@ export function withRollupLock(docs, run) {
   }
   try {
     native("lock");
-    return run((from, to) => native("rename-exclusive", relative(docs, from), relative(docs, to)));
+    const operation = (name) => (from, to) => native(name, relative(docs, from), relative(docs, to));
+    return run({ renameExclusive: operation("rename-exclusive"), linkExclusive: operation("link-exclusive") });
   } finally {
     closeSync(fd);
   }

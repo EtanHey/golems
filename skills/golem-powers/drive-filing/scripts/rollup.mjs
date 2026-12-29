@@ -487,7 +487,7 @@ function main(argv) {
   }
   const docs = resolve(args.repo, "docs.local");
   const plan = args.mode === "apply" && existsSync(docs)
-    ? withRollupLock(docs, (renameExclusive) => apply(args, buildPlan, renameExclusive))
+    ? withRollupLock(docs, (operations) => apply(args, buildPlan, operations))
     : buildPlan(args);
   if (args.json) {
     process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);

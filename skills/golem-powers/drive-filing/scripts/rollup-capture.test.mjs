@@ -233,3 +233,80 @@ test.each(["handoff", "inventory"])("a changed %s stops replay of an interrupted
     expect(readFileSync(intent.handoffFile, "utf8")).toBe(before);
   }
 });
+
+test.each(["progress", "private capture"])("an orphaned %s stops a new batch", (left) => {
+  const repo = fixture({ [name]: "original" });
+  const crash = apply(repo, moveBarrier("", "if (capture) process.exit(86);"));
+  expect(crash.status, crash.stderr).toBe(86);
+  const intent = intentOf(repo);
+  renameSync(intent.planFile, join(repo, "displaced-plan"));
+  if (left === "private capture") renameSync(intent.progressFile, join(repo, "displaced-progress"));
+  const fresh = join(repo, "docs.local/2026-02-01-new.md");
+  writeFileSync(fresh, "next");
+  const result = apply(repo);
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("rollup recovery conflict");
+  expect(readFileSync(fresh, "utf8")).toBe("next");
+  expect(readFileSync(join(repo, intent.moves[0].recovery), "utf8")).toBe("original");
+  expect(entries(repo, "handoff")).toEqual([]);
+  expect(entries(repo, "complete")).toEqual([]);
+});
+
+test("an editor save during the publication checkpoint stops the handoff", () => {
+  const repo = fixture({ [name]: "original" });
+  const result = apply(repo, progressBarrier('progress.handoffHash && !fs.existsSync(source)',
+    'fs.writeFileSync(source, "revision", { flag: "wx" });'));
+  expect(readFileSync(join(repo, source), "utf8")).toBe("revision");
+  expect(result.status).not.toBe(0);
+  retryConflict(repo, intentOf(repo), { [source]: "revision", [target]: "original" });
+});
+
+test("a redirected month parent cannot receive a file link", () => {
+  const repo = fixture({ [name]: "original" });
+  const result = apply(repo, progressBarrier('move.state === "moving"', `
+    rename("docs.local/2026-01", "old-month");
+    fs.mkdirSync("neighbor");
+    fs.symlinkSync("../neighbor", "docs.local/2026-01");
+  `));
+  expect(result.status).not.toBe(0);
+  expect(readdirSync(join(repo, "neighbor"))).toEqual([]);
+  expect(readFileSync(join(repo, source), "utf8")).toBe("original");
+  expect(entries(repo, "handoff")).toEqual([]);
+});
+
+test("a changed inventory after final progress leaves the interrupted run incomplete", () => {
+  const repo = fixture({ [name]: "original" });
+  const crash = apply(repo, progressBarrier("progress.complete", "process.exit(86);"));
+  expect(crash.status, crash.stderr).toBe(86);
+  const intent = intentOf(repo);
+  writeFileSync(join(repo, target), "modified");
+  const retry = apply(repo);
+  expect(retry.status).not.toBe(0);
+  expect(retry.stderr).toContain("changed handoff or inventory");
+  expect(read(intent.progressFile).complete).toBe(false);
+  expect(entries(repo, "complete")).toEqual([]);
+});
+
+test("cross-device capture failure keeps both links and never falls back", () => {
+  const repo = fixture({ [name]: "original" });
+  const result = apply(repo, moveBarrier('if (capture) return { status: 1, stderr: "EXDEV" };', ""));
+  expect(result.stderr).toContain("EXDEV");
+  retryConflict(repo, intentOf(repo), { [source]: "original", [target]: "original" });
+});
+
+test("a legacy destination without capture evidence remains unresolved", () => {
+  const repo = fixture({ [name]: "original" });
+  const crash = apply(repo, moveBarrier("if (capture) process.exit(86);", ""));
+  expect(crash.status, crash.stderr).toBe(86);
+  const intent = intentOf(repo);
+  const progress = read(intent.progressFile);
+  const move = { from: source, to: target, identity: intent.moves[0].identity };
+  delete intent.moveVersion;
+  delete intent.recoveryIdentity;
+  intent.moves = [move];
+  progress.moves = [{ ...move, state: "moving", locations: [source, target] }];
+  writeFileSync(intent.planFile, JSON.stringify(intent));
+  writeFileSync(intent.progressFile, JSON.stringify(progress));
+  renameSync(join(repo, source), join(repo, "unconfirmed"));
+  retryConflict(repo, intent, { [target]: "original" });
+});
