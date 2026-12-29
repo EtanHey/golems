@@ -31,17 +31,15 @@ if [[ $uninstall == 1 ]]; then
   exit 0
 fi
 
+lock_install "$label"
 NODE_BIN=${NODE_BIN:-$(command -v node)} GOLEMS_ROOT=$golems_root HOME=$task_home \
   "$script_dir/render-plist.sh" "$source_plist" "$installed_plist.candidate"
 "${NODE_BIN:-$(command -v node)}" "$script_dir/named-program.mjs" "$installed_plist.candidate"
 plutil -lint "$installed_plist.candidate" >/dev/null
 if [[ $skip_launchctl == 0 ]]; then
-  unload_label "$label"
-fi
-mv "$installed_plist.candidate" "$installed_plist"
-
-if [[ $skip_launchctl == 0 ]]; then
-  launchctl bootstrap "$domain" "$installed_plist"
+  activate_candidate "$label" "$installed_plist"
+else
+  mv "$installed_plist.candidate" "$installed_plist"
 fi
 
 printf 'installed %s\n' "$installed_plist"

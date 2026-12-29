@@ -62,10 +62,11 @@ Both entrypoints let a running finite job finish before replacing it. If it
 is still running after 120 seconds, they exit with the job loaded and the
 installed definition intact.
 
-`install-job.sh` keeps a uniquely named `.prev.*` plist backup until bootstrap
-succeeds. It waits for the old label to leave launchd before activating the new
-plist. On bootstrap failure it restores and reloads the previous definition,
-returns nonzero, and retains the backup for diagnosis. Wrappers are never
+The batch, single-job and morning digest installers keep a uniquely named
+`.prev.*` plist backup until bootstrap succeeds. They wait for the old label
+to leave launchd before activating the new plist. On bootstrap failure they
+restore the previous definition, reload it if it was loaded, return nonzero
+and retain the backup for diagnosis. Wrappers are never
 replaced, so the old executable remains available throughout rollback.
 
 ## Signed identity for an individual job

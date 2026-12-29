@@ -63,6 +63,11 @@ esac
 `, { mode: 0o755 });
   // Fail if a loaded job's plist is removed before bootout has completed.
   writeFileSync(join(bin, "rm"), `#!/bin/bash
+if [[ "$1" == *.plist.prev.?????? ]]; then
+  # A backup, unlike the retired plist below, goes away after a successful bootstrap.
+  grep -qxF "bootstrap ${domain} \${1%.prev.*}" "$LAUNCHCTL_LOG" || exit 87
+  exec /bin/rm "$1"
+fi
 printf '%s\\n' "rm $*" >> "$LAUNCHCTL_LOG"
 if [[ "$LOADED" == 1 && "$PREFIX_ONLY" != 1 ]]; then
   state="$LAUNCHCTL_LOG.$(basename "$1" .plist)"
@@ -109,12 +114,12 @@ fi
 const timedLabel = "com.golems.marketplace-gc";
 // A print consumes one scripted observation. Keep the loaded bytes separate
 // from the file on disk so an unload without a successful replacement is visible.
-function timedInstall({ states, rival, batch = false }, check) {
+function timedInstall({ states, rival, batch = false, label = timedLabel, failFirst = "" }, check) {
   const home = mkdtempSync(join(tmpdir(), "golems-timed-"));
   try {
     const bin = join(home, "bin"), agents = join(home, "Library/LaunchAgents");
-    const installed = join(agents, timedLabel + ".plist");
-    const original = `<plist><dict><key>Label</key><string>${timedLabel}</string>
+    const installed = join(agents, label + ".plist");
+    const original = `<plist><dict><key>Label</key><string>${label}</string>
       <key>ProgramArguments</key><array><string>${bin}/old</string></array>
       <key>StartInterval</key><integer>60</integer></dict></plist>`;
     mkdirSync(bin);
@@ -125,6 +130,12 @@ function timedInstall({ states, rival, batch = false }, check) {
     writeFileSync(join(home, "states"), states.join("\n") + "\n");
     const stub = (name, script) => writeFileSync(join(bin, name), "#!/bin/bash\n" + script, { mode: 0o755 });
     stub("old", "exit 0");
+    if (failFirst === "publish") stub("mv", `
+      if [[ "$1" == *"/$LABEL.plist.candidate" ]]; then
+        cp "$1" "$HOME/failed"
+        exit 1
+      fi
+      exec /bin/mv "$@"`);
     // Never run the OAuth installer, which uses an absolute launchctl path.
     stub("node", `case "$1" in
       */install-google-drive-oauth-guard.mjs) exit 0 ;;
@@ -152,6 +163,11 @@ function timedInstall({ states, rival, batch = false }, check) {
           [[ "$3" == */"$LABEL.plist" ]] || exit 0
           [[ ! -f "$HOME/loaded" ]] || exit 5
           echo bootstrap >> "$HOME/events"
+          if [[ -n "$FAIL_FIRST" && ! -e "$HOME/failed" ]]; then
+            cp "$3" "$HOME/failed"
+            if [[ "$FAIL_FIRST" == partial ]]; then cp "$3" "$HOME/loaded"; fi
+            exit 5
+          fi
           cp "$3" "$HOME/loaded" ;;
         *) exit 99 ;;
       esac`);
@@ -166,13 +182,14 @@ function timedInstall({ states, rival, batch = false }, check) {
         fi > "$HOME/rival" 2>&1
         echo "$?" >> "$HOME/rival"
       fi`);
-    const result = Bun.spawnSync(["bash", ...batch ? ["launchd/install.sh"] : ["launchd/install-job.sh", timedLabel]], {
-      cwd: repoRoot, env: { HOME: home, PATH: `${bin}:${nodePath}`, LABEL: timedLabel, REAL_NODE: realNode, RIVAL: rival ?? "" },
+    const command = batch ? ["launchd/install.sh"] : ["launchd/install-job.sh", label];
+    const result = Bun.spawnSync(["bash", ...command], {
+      cwd: repoRoot, env: { HOME: home, PATH: `${bin}:${nodePath}`, LABEL: label, REAL_NODE: realNode, RIVAL: rival ?? "", FAIL_FIRST: failFirst },
       stdout: "pipe", stderr: "pipe",
     });
     const read = name => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
     check({ result, original, installed: readFileSync(installed, "utf8"), loaded: read("loaded"),
-      events: read("events").trim().split("\n"), contender: read("rival") });
+      events: read("events").trim().split("\n"), contender: read("rival"), failed: read("failed") });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -238,6 +255,21 @@ for (const busy of [2, 121]) {
 }
 
 describe("launchd installer lifecycle (stubbed launchctl)", () => {
+  for (const failFirst of ["absent", "partial", "publish"]) {
+    test(`failed reinstall restores the only loaded keeper (${failFirst})`, () => {
+      const label = "com.golems.disk-keeper";
+      timedInstall({ batch: true, label, failFirst, states: ["idle"] }, ({ result, original, installed, loaded, failed, events }) => {
+        expect(result.exitCode).not.toBe(0);
+        expect(result.stdout.toString()).not.toContain("Installed!");
+        expect(readPlist(failed).StartInterval).toBe(1800);
+        expect(loaded === original, "lost the only loaded keeper after bootstrap failure").toBe(true);
+        expect(installed).toBe(original);
+        expect(events).toEqual(["bootout idle", ...(failFirst === "publish" ? [] : ["bootstrap"]),
+          ...(failFirst === "partial" ? ["bootout idle"] : []), "bootstrap"]);
+      });
+    }, 30000);
+  }
+
   for (const single of [false, true]) {
     test(`keeper preflight preserves loaded jobs for a missing or incomplete release (single=${single})`, () => {
       for (const release of ["missing", "incomplete"]) {

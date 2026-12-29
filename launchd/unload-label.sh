@@ -44,9 +44,19 @@ job_summary() {
       sub(/^[[:space:]]*/, ""); print
     }'
 }
-unload_idle() {
+# Report only whether we must boot out (and, on failure, restore) a loaded
+# definition. The installed policy controls the current run.
+install_state() {
+  local label=$1 installed=$2 candidate=$3 backup=$4 kind finite=0
   local summary idle=0 attempt=0 deadline=$((SECONDS + 120))
-  while summary=$(job_summary "$1" 2>/dev/null); do
+  if [[ -f "$installed" ]] && plutil -lint "$installed" >/dev/null 2>&1; then
+    kind=$(plutil -type KeepAlive "$installed" 2>/dev/null || true)
+    if [[ $kind != dictionary ]] && ! [[ $kind == bool && $(plutil -extract KeepAlive raw -o - "$installed") == true ]]; then
+      finite=1
+    fi
+  fi
+  while summary=$(job_summary "$label" 2>/dev/null); do
+    if (( ! finite )); then echo loaded; return; fi
     # A timer can fire between the idle observation and the final presence
     # check. Inspect both states and keep one deadline across transitions.
     if ! grep -qx 'state = running' <<< "$summary"; then
@@ -54,31 +64,65 @@ unload_idle() {
         idle=1
         continue
       fi
-      bootout_and_wait "$1"
+      echo loaded
       return
     fi
     idle=0
     if (( attempt >= 120 || SECONDS >= deadline )); then
-      echo "ERROR: $1 still running after 120 seconds, leaving it loaded. Retained $candidate${backup:+ and $backup}" >&2
+      echo "ERROR: $label still running after 120 seconds, leaving it loaded. Retained $candidate${backup:+ and $backup}" >&2
       return 1
     fi
-    sleep 1
+    sleep 1 || return 1
     attempt=$((attempt + 1))
   done
-  # As in unload_label, a missing service needs no bootout.
-  return 0
+  echo absent
 }
-unload_for_install() {
-  local label=$1 installed=$2 candidate=$3 backup=${4:-} kind
-  # Only wait for finite jobs. The installed definition controls the current run.
-  if [[ -f "$installed" ]] && plutil -lint "$installed" >/dev/null 2>&1; then
-    kind=$(plutil -type KeepAlive "$installed" 2>/dev/null || true)
-    if [[ $kind == dictionary ]] || [[ $kind == bool && $(plutil -extract KeepAlive raw -o - "$installed") == true ]]; then
-      unload_label "$label"
-    else
-      unload_idle "$label"
-    fi
-  else
-    unload_label "$label"
+
+# Call with the label lock held and the candidate already verified. Wrappers
+# are never overwritten, so retaining the old plist also preserves its target.
+activate_candidate() {
+  local label=$1 installed=$2 candidate="$2.candidate" backup="" previous
+  if [[ -L "$installed" || ( -e "$installed" && ! -f "$installed" ) ]]; then
+    echo "ERROR: refusing non-regular installed plist: $installed" >&2
+    return 1
   fi
+  if [[ -f "$installed" ]]; then
+    backup=$(mktemp "$installed.prev.XXXXXX")
+    cp -p "$installed" "$backup"
+  fi
+  if [[ ${3:-} == --skip-launchctl ]]; then
+    mv "$candidate" "$installed"
+    [[ -z "$backup" ]] || echo "Activation skipped; previous plist retained: $backup"
+    return 0
+  fi
+
+  previous=$(install_state "$label" "$installed" "$candidate" "$backup")
+  if [[ $previous == loaded ]]; then bootout_and_wait "$label"; fi
+  if ! mv "$candidate" "$installed"; then
+    echo "ERROR: Failed to publish $label; restoring previous definition" >&2
+  elif launchctl bootstrap "$domain" "$installed"; then
+    [[ -z "$backup" ]] || rm "$backup"
+    return 0
+  else
+    echo "ERROR: Failed to bootstrap $label in $domain; restoring previous definition" >&2
+    # A failed bootstrap may still have registered a job.
+    if ! unload_label "$label"; then
+      echo "ERROR: could not unload failed job; previous plist retained: $backup" >&2
+      return 1
+    fi
+    if [[ -z "$backup" ]]; then
+      mv "$installed" "$candidate"
+      echo "No previous plist; failed candidate retained: $candidate" >&2
+      return 1
+    fi
+    cp -p "$backup" "$installed"
+  fi
+  if [[ $previous == loaded && -n "$backup" ]]; then
+    if ! launchctl bootstrap "$domain" "$installed"; then
+      echo "ERROR: rollback bootstrap failed; previous plist retained: $backup" >&2
+    else
+      echo "Restored previous job; backup retained: $backup" >&2
+    fi
+  fi
+  return 1
 }

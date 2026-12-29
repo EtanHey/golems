@@ -25,47 +25,9 @@ candidate="$installed.candidate"
 # A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
 "${NODE_BIN:-$(command -v node)}" "$script_dir/job-app-program.mjs" "$candidate"
 plutil -lint "$candidate"
-# The wrapper helper never replaces an existing executable, so rollback needs
-# only the previous plist; its old executable remains byte-for-byte intact.
-backup=""
-if [[ -L "$installed" || ( -e "$installed" && ! -f "$installed" ) ]]; then
-  echo "ERROR: refusing non-regular installed plist: $installed" >&2
-  exit 1
-fi
-if [[ -f "$installed" ]]; then
-  backup=$(mktemp "$installed.prev.XXXXXX")
-  cp -p "$installed" "$backup"
-fi
-if [[ ${2:-} == --skip-launchctl ]]; then
-  mv "$candidate" "$installed"
-  [[ -z "$backup" ]] || echo "Activation skipped; previous plist retained: $backup"
-  exit 0
-fi
-
 domain="gui/$(id -u)"
-unload_for_install "$label" "$installed" "$candidate" "$backup"
-mv "$candidate" "$installed"
-if ! launchctl bootstrap "$domain" "$installed"; then
-  echo "ERROR: bootstrap failed for $label; restoring previous definition" >&2
-  # A failed bootstrap may still have registered a job: remove it before restore.
-  if ! unload_label "$label"; then
-    echo "ERROR: could not unload failed job; previous plist retained: $backup" >&2
-    exit 1
-  fi
-  if [[ -n "$backup" ]]; then
-    cp -p "$backup" "$installed"
-    if ! launchctl bootstrap "$domain" "$installed"; then
-      echo "ERROR: rollback bootstrap failed; previous plist retained: $backup" >&2
-    else
-      echo "Restored previous job; backup retained: $backup" >&2
-    fi
-  else
-    mv "$installed" "$candidate"
-    echo "No previous plist; failed candidate retained: $candidate" >&2
-  fi
-  exit 1
-fi
-[[ -z "$backup" ]] || rm "$backup"
+activate_candidate "$label" "$installed" "${2:-}"
+if [[ ${2:-} == --skip-launchctl ]]; then exit 0; fi
 if [[ $label == com.golems.disk-keeper ]]; then  # it replaced this job, whose script is gone (install.sh: RETIRED)
   unload_label com.golems.disk-guard
   old_job="$HOME/Library/LaunchAgents/com.golems.disk-guard.plist"

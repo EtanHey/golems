@@ -82,15 +82,8 @@ install_plist() (
     # A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
     "$NODE_BIN" "$SCRIPT_DIR/job-app-program.mjs" "$candidate"
     plutil -lint "$candidate"
-    unload_for_install "$label" "$LAUNCH_AGENTS/$plist" "$candidate"
-    mv "$candidate" "$LAUNCH_AGENTS/$plist"
-
-    # Bootstrap failures must stop installation before the success message.
     echo "  Loading $label..."
-    if ! launchctl bootstrap "$domain" "$LAUNCH_AGENTS/$plist"; then
-        echo "ERROR: Failed to bootstrap $label in $domain" >&2
-        exit 1
-    fi
+    activate_candidate "$label" "$LAUNCH_AGENTS/$plist"
 )
 
 for plist in "${PLISTS[@]}"; do
