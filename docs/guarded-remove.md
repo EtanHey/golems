@@ -1161,25 +1161,33 @@ commits its files come from.
   refuses, so a clone or a worktree is never a source copy.
 - **`commits`.** One to five full 40-character commit ids of that checkout. A tag or
   a remote-tracking branch must reach each one. This reads local refs and does not
-  fetch. A copy may mix files of several listed commits.
+  fetch: it proves that Git can make the file again here, not that a server has it.
+  Git must also give back the bytes of every matched file, so a checkout with a
+  missing or damaged object refuses. A copy may mix files of several listed commits.
 - **The files.** Each regular file must have the same bytes as the file at the same
   path in one of the commits. A symlink must have the same target text as the
   tracked symlink there. It is never followed. Git's own object id over the raw
   bytes decides, and no Git filter runs. File modes are not compared. A missing
   file is fine, and an empty folder is too.
-- **Files in no commit.** Two sorts are allowed. One is
-  `__pycache__/<name>.pyc` beside a `.py` file that a commit proves. The other is a
-  regular file with an identical copy at the same relative path under `saved_to`.
+- **Files in no commit.** Two sorts of regular file are allowed. One is bytecode in
+  the `__pycache__` beside a `.py` that a commit proves, with exactly the name CPython
+  or pytest gives it. For `token.py` that is `token.cpython-314.pyc`, the same with
+  `.opt-1` or `.opt-2` before `.pyc`, or `token.cpython-314-pytest-9.0.2.pyc`. The other
+  is a file with an identical copy at the same relative path under `saved_to`.
   Anything else refuses the row, which names the first five paths and the count.
+  For a link in no commit, list its commit or move it out. Saving it does not help.
 - **`saved_to`** is optional. It is a folder outside every manifest target and every
-  temporary folder. The remover reads it and never writes there.
+  temporary folder. The remover reads it and never writes there. Edits by hand are in
+  no commit, so their saved copies are all that is left of them. Each one is read again
+  right before its original goes, and the removal stops if it is gone or changed.
+- **Forks and attributes.** A resource fork, or any extended attribute other than
+  macOS's own quarantine, provenance, privacy and last-used marks, refuses the row,
+  because no commit holds it.
 - **Names.** The database, model, backup and secret [name lists](#refusals-the-whole-entry-nothing-removed)
   do not apply to a file or folder that a commit proves. They do apply to the copy's
-  own name and to files in no commit. The one exception is bytecode beside a `.py`
-  that a commit proves, if it has exactly the name Python or pytest gives it:
-  `token.cpython-314.pyc` or `token.cpython-314-pytest-9.0.2.pyc` for `token.py`,
-  each also with `.opt-1` or `.opt-2` before `.pyc`. If that `.py` is missing or
-  edited, the lists apply. Session history refuses even when a commit has it.
+  own name and to files in no commit, except the bytecode described above. If its `.py`
+  is missing or edited, the lists apply. Session history refuses even when a commit
+  has it.
 - **Links and use.** A file with a second hard link refuses. Preview and apply check
   open files and running programs. Every entry must be unchanged from the preview
   until its removal.
