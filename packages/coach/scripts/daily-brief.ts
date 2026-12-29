@@ -126,7 +126,15 @@ async function main(): Promise<void> {
   if (existsSync(filePath)) {
     // Don't overwrite user's reflections — only update auto-generated sections
     console.log(`${filePath} already exists — updating auto sections only`);
-    const existing = readFileSync(filePath, "utf-8");
+    let existing: string;
+    try {
+      existing = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(readFileSync(filePath));
+    } catch {
+      console.error("Could not read daily note — left unchanged");
+      process.exitCode = 1;
+      return;
+    }
     const userSections = extractUserSections(existing);
     const merged = mergeUserSections(markdown, userSections);
     writeFileSync(filePath, merged);

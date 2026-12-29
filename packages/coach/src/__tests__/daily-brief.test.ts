@@ -361,6 +361,16 @@ describe("mergeUserSections", () => {
 });
 
 describe("daily note answers", () => {
+  test("keeps handwritten prose in place during refresh", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    const prose = "# Journal\r\n\r\n  $& my text  \r\n";
+    const old = prose + "> [!example] Schedule\n> old\nbetween\n\n> [!tip] Coach Says\n> old\nend";
+    const refresh = (text: string) => mergeUserSections(fresh, extractUserSections(text));
+    expect(refresh(old)).toBe(prose + generateScheduleSection([]) + "\nbetween\n\n" + generateCoachingSection(data) + "\nend");
+    expect(refresh(prose).startsWith(prose)).toBe(true);
+    expect(refresh(refresh(prose))).toBe(refresh(prose));
+  });
   test("keeps a sleep answer or intention without scores", () => {
     const data = makeDailyData();
     const fresh = generateDailyNote(data, data.timeCtx.now);

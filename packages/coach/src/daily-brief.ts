@@ -214,6 +214,7 @@ export function generateDailyNote(data: DailyData, targetDate: Date): string {
 // --- Section Merge Logic ---
 
 export interface UserSections {
+  original?: string;
   priorities?: string | null;
   morningCheckIn: string | null;
   reflections: string | null;
@@ -243,6 +244,7 @@ export function extractUserSections(content: string): UserSections {
   )?.[0];
 
   const sections: UserSections = {
+    original: content,
     priorities: priorities && priorities !== generatePriorities([]) ? priorities : null,
     morningCheckIn: null,
     reflections: null,
@@ -275,6 +277,27 @@ export function extractUserSections(content: string): UserSections {
  * User sections are preserved if they have content.
  */
 export function mergeUserSections(fresh: string, user: UserSections): string {
+  if (user.original !== undefined) {
+    // Keep the author's document as the template, including its line endings.
+    let note = user.original;
+    for (const block of [
+      /^> \[!example\] Schedule(?:\r?\n>(?! \[!)[^\r\n]*)*/m,
+      /^> \[!tip\] Coach Says(?:\r?\n>(?! \[!)[^\r\n]*)*/m,
+    ]) {
+      const replacement = fresh.match(block)?.[0];
+      if (!replacement) continue;
+      if (block.test(note)) note = note.replace(block, () => replacement);
+      else note += "\n\n" + replacement;
+    }
+    const pending = /\r?\n>\r?\n> \*\*From golems:\*\*(?:\r?\n> - [^\r\n]*)*/;
+    const next = fresh.match(pending)?.[0] ?? "";
+    return note.replace(
+      /^> \[!success\] Priorities(?:\r?\n>(?! \[!)[^\r\n]*)*/m,
+      (choices) => pending.test(choices)
+        ? choices.replace(pending, () => next)
+        : choices + next,
+    );
+  }
   let result = fresh;
   const { priorities } = user;
   if (priorities) {
