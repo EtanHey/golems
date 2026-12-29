@@ -81,7 +81,10 @@ async function eligibleRuns(stalkerRoot, date) {
 
 async function ingestRun(runDir) {
   await new Promise((resolve, reject) => {
-    const child = spawn(join(SCRIPT_DIR, 'stalker-brainlayer.sh'), ['ingest-run', runDir], {detached: true, stdio: ['ignore', 'ignore', 'inherit']});
+    const child = spawn(join(SCRIPT_DIR, 'stalker-brainlayer.sh'), ['ingest-run', runDir], {
+      detached: true, stdio: ['ignore', 'ignore', 'inherit'],
+      env: {...process.env, DELIVERY_SUPERVISED: '1'},
+    });
     const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 15 * 60 * 1000);
     child.once('error', error => { clearTimeout(timer); reject(stageFailure(8, error.message)); });
     child.once('close', code => { clearTimeout(timer); code === 0 ? resolve() : reject(stageFailure(8, 'BrainLayer ingest failed or timed out')); });

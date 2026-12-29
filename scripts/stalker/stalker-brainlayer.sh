@@ -36,11 +36,14 @@ is_dry_run_env() {
     [ "${STALKER_BRAINLAYER_DRY_RUN:-${STALKER_BRAIN_STORE_DRY_RUN:-0}}" = "1" ]
 }
 build_brain_payloads() {
-    local stream_dir="$1"
+    local stream_dir="$1" generated
     # Keep the directory descriptor open through receipt and queue writes.
     # The kernel releases its lock even if this invocation is interrupted.
     exec 9< "$stream_dir"
-    DELIVERY_LOCK_FD=9 python3 - "$stream_dir" "$AGENT_TAG" "$PROJECT" "$DEFAULT_IMPORTANCE" < "$SCRIPT_DIR/brain-delivery/payloads.py"
+    generated="$(DELIVERY_LOCK_FD=9 python3 - "$stream_dir" "$AGENT_TAG" "$PROJECT" "$DEFAULT_IMPORTANCE" < "$SCRIPT_DIR/brain-delivery/payloads.py")" || return $?
+    # Strip the internal timing header before emitting JSONL, including dry runs.
+    read -r delivery_started delivery_python <<< "${generated%%$'\n'*}"
+    printf '%s\n' "${generated#*$'\n'}"
 }
 
 main() {

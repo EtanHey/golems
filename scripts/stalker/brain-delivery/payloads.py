@@ -13,6 +13,7 @@ if "DELIVERY_LOCK_FD" in os.environ:
     import fcntl
     import math
     import time
+    started = time.monotonic()
     # The holder hashes the whole recording. Both callers allow 15 minutes,
     # so two five-minute waits still leave time for delivery.
     wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "300"))
@@ -201,5 +202,9 @@ if digest.strip():
     digest_hash = hashlib.sha256(digest_bytes).hexdigest()
     records.append(payload(f"human-digest:{digest_hash}", f"[{run_date}] {name} human digest\n\n{digest}", memory_type="journal"))
 
+if "DELIVERY_LOCK_FD" in os.environ:
+    # Private header consumed by build_brain_payloads. Pin the trusted
+    # supervisor to the lock owner's interpreter, never the configured adapter.
+    print(started, sys.executable)
 for record in records:
     print(json.dumps(record, sort_keys=True))

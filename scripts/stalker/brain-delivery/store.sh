@@ -17,12 +17,14 @@ store_payloads() {
     fi
     if [ -n "$digest_key" ]; then
         # Only the trusted receipt writer shares the CLI's locked descriptor.
-        digest_writer store "$state_file" "$digest_key" "$payloads_file" "$brainlayer_src" "$store_python"
+        DELIVERY_STARTED="$delivery_started" digest_writer store "$state_file" "$digest_key" "$payloads_file" "$brainlayer_src" "$store_python"
         return
     fi
 
     # In Bash 3.2 a redirection on a function call leaves a saved copy open.
-    (exec 9<&-; store_without_digest "$payloads_file" "$state_file" "$brainlayer_src" "$store_python")
+    (exec 9<&-
+     DELIVERY_STARTED="$delivery_started" exec "$delivery_python" -I -S -B "$SCRIPT_DIR/brain-delivery/deadline.py" \
+         /bin/bash "$SCRIPT_DIR/brain-delivery/store.sh" "$payloads_file" "$state_file" "$brainlayer_src" "$store_python")
 }
 
 store_without_digest() {
@@ -170,3 +172,9 @@ write_brainlayer_status() {
         printf 'updated_at=%s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')"
     } > "$stream_dir/.brainlayer-status"
 }
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    set -euo pipefail
+    SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+    store_without_digest "$@"
+fi

@@ -53,6 +53,13 @@ version again. Keep the journal for reconciliation against the store. A
 process exit alone cannot prove whether a write committed. Historical replay
 rows do not establish delivery. Only the current digest's confirmed ID does.
 
+`STALKER_BRAINLAYER_INGEST_TIMEOUT` defaults to `15m`. A standalone store
+shares one budget across all pending records, including time already spent
+preparing them. Completion and queue fallback each bound the whole contract
+invocation, including overrides. A timeout returns 124 from the timed command.
+The post-stream verifier retains the final decision. Existing supervisors
+keep the store in their process group so cancellation reaches its children.
+
 Dashboard HTML, card media, spike/quiet frames, and gem clips/annotations are
 opt-in with `STALKER_DASHBOARD_ENABLED=1`; the default keeps digest text, gems,
 transcripts, BrainLayer delivery, and disk-safe archival/retention. A digest-only

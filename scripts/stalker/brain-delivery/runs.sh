@@ -52,6 +52,10 @@ ingest_run() {
     if [ -s "$pending_file" ]; then
         store_payloads "$pending_file" "$state_file" "$pending_digest" || batch_status=$?
     fi
+    if [ "$batch_status" = 124 ]; then
+        rm -f "$payloads_file" "$pending_file"
+        return 124
+    fi
     if [ -n "$digest_key" ] && [ "$unresolved" = 0 ] && ! digest_writer check "$state_file" "$digest_key"; then
         unresolved=1
     fi

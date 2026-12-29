@@ -14,6 +14,7 @@ from contextlib import contextmanager
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from batch import append_stored, record_key, stored_row
+from deadline import Expired, deadline, managed
 
 # Same open file description as the CLI. Never explicitly unlock either copy.
 LOCK = 9
@@ -117,15 +118,15 @@ class Digest:
 
 
 @contextmanager
-def batch_adapter(source, python):
+def batch_adapter(source, python, expires):
     # The adapter gets no run descriptor or payload file. A private channel
     # separates replies from arbitrary backend output.
     env = os.environ.copy()
     env["PYTHONPATH"] = source + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     parent, child = socket.socketpair()
-    with parent, child, subprocess.Popen(
+    with parent, child, managed(
         [python, str(HERE / "batch.py"), "--channel", str(child.fileno())],
-        env=env, stdin=subprocess.DEVNULL, pass_fds=(child.fileno(),),
+        expires, env=env, stdin=subprocess.DEVNULL, pass_fds=(child.fileno(),),
     ):
         child.close()
         try:
@@ -146,6 +147,7 @@ def batch_adapter(source, python):
 
 
 def store_pending(digest, pending, source, python):
+    expires = deadline()
     command = os.environ.get("STALKER_BRAIN_STORE_CMD")
     with open(pending) as handle:
         payloads = [json.loads(line) for line in handle if line.strip()]
@@ -153,7 +155,7 @@ def store_pending(digest, pending, source, python):
         for payload in payloads:
             # Start the executable before recording intent. A launch failure
             # cannot have consumed the payload and remains ordinarily retryable.
-            with subprocess.Popen([command], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+            with managed([command], expires, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
                 def send(_token, item):
                     out, _ = proc.communicate((json.dumps(item, sort_keys=True) + "\n").encode())
                     chunk = out.rstrip(b"\n")
@@ -163,7 +165,7 @@ def store_pending(digest, pending, source, python):
 
                 digest.write(payload, send)
     else:
-        with batch_adapter(source, python) as send:
+        with batch_adapter(source, python, expires) as send:
             for payload in payloads:
                 digest.write(payload, send)
 
@@ -183,6 +185,9 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except Expired:
+        print("BrainLayer store timed out", file=sys.stderr)
+        sys.exit(124)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
         print(f"Digest delivery: {error}", file=sys.stderr)
         sys.exit(75)
