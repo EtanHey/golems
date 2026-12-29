@@ -684,6 +684,11 @@ def test_long_lane_owner_can_be_released(tmp_path, stranger, manual, legacy):
         assert tool.release().returncode == 75
         stranger.kill()
         stranger.wait(timeout=20)
+        # The zero-wait attempt must see the reaped fixture disappear first.
+        deadline = time.monotonic() + 10
+        while proc.identity(stranger.pid) is not None:
+            assert time.monotonic() < deadline, f'reaped PID {stranger.pid} still visible'
+            time.sleep(.01)
         if manual:
             result = tool.release()
             assert result.returncode == 0, result.stderr
