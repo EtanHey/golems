@@ -58,7 +58,11 @@ case "$1" in
       echo bootstrap-old >> "$HOME/calls"
     else
       echo bootstrap-new >> "$HOME/calls"
-      if [[ "$FAIL_NEW" == 1 ]]; then exit 5; fi
+      if [[ "$FAIL_NEW" == 1 ]]; then
+        echo loaded > "$HOME/state"
+        echo 999 > "$HOME/busy"
+        exit 5
+      fi
     fi
     echo loaded > "$HOME/state" ;;
   *) exit 99 ;;
@@ -124,6 +128,7 @@ for (const fail of [false, true]) {
         expect(r.exitCode).not.toBe(0);
         expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
         expect(calls).toContain('bootstrap-old');
+        expect(readFileSync(join(f.home, 'waits'), 'utf8')).not.toContain('sleep 1');
         const backups = readdirSync(join(f.home, 'Library/LaunchAgents')).filter(x => x.includes('.prev.'));
         expect(backups).toHaveLength(1);
         expect(readFileSync(join(f.home, 'Library/LaunchAgents', backups[0]), 'utf8')).toBe(f.old);

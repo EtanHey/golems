@@ -84,7 +84,7 @@ mv "$candidate" "$installed"
 if ! launchctl bootstrap "$domain" "$installed"; then
   echo "ERROR: bootstrap failed for $label; restoring previous definition" >&2
   # A failed bootstrap may still have registered a job: remove it before restore.
-  if ! unload_idle "$label"; then
+  if ! unload_label "$label"; then
     echo "ERROR: could not unload failed job; previous plist retained: $backup" >&2
     exit 1
   fi
