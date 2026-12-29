@@ -450,7 +450,7 @@ def test_pr_shards_machine_parity(tmp_path, change):
     owned = sorted({arg for commands in rows
                     for command in commands if command.startswith("python -m pytest ")
                     for arg in command.split() if arg.endswith(".py")})
-    assert len(owned) == 70
+    assert len(owned) == 77
     assert "scripts/tests/test_guarded_remove_model_graph.py" in owned
     result, calls = run_shard(tmp_path, runner, files + owned, "1/1",
                               GITHUB_ACTIONS="true", GITHUB_EVENT_NAME="pull_request")
