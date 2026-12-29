@@ -14,7 +14,7 @@ Plan work, dispatch it, keep it moving, close it. Who builds, reviews or gathers
 | Plan any visible front-end change | [workflows/ux-ui.md](workflows/ux-ui.md) |
 | Run the next phase | [workflows/execute-phase.md](workflows/execute-phase.md) |
 | Write or join a collab | [workflows/collab.md](workflows/collab.md) |
-| Close a phase or a plan | [Close a phase](#close-a-phase), [workflows/phase-evaluator.md](workflows/phase-evaluator.md) |
+| Close a phase or a plan | [Close a phase](#close-a-phase), [evaluator](workflows/phase-evaluator.md) |
 | Run visible panes outside T3 | [adapters/cmux.md](adapters/cmux.md) |
 
 ## Kickoff contract
@@ -31,7 +31,7 @@ Check this at each dispatch, not only at scaffold time: a lane added later count
 **When a worker, lane or sub-agent is already running, or this turn dispatches 2+:**
 1. `collab.md` exists at the plan root. If not, write it now from [workflows/collab.md](workflows/collab.md); a short plan's collab is a few lines.
 2. This brief and the dispatch's task text both contain `Report to <collab path>, not to the lead thread.`, with the real path written out.
-3. The brief matches the assignment: implementer/provider, model/effort, dependency base/head, writable outputs and report path. Record completed reviews as `rounds=0` until one occurs, and name the planned reviewer apart from an observed one. Every technical premise that matters cites the source/head you inspected, or is labelled HYPOTHESIS with the check that decides it. Implementers challenge an unsupported constraint before coding; the lead corrects it.
+3. The brief matches the assignment: implementer/provider, model/effort, dependency base/head, writable outputs and report path. Record completed reviews as `rounds=0` until one occurs, and name the planned reviewer apart from an observed one. Every technical premise that matters cites the source/head you inspected, or is labelled HYPOTHESIS with the check that decides it. Implementers challenge an unsupported constraint before coding; the lead corrects it. Speed and defect briefs have `Kind:`, `Step 0:` and `Equal output:` lines.
 4. **Write the new lane into STATUS.md before calling the dispatch tool.**
 
 Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agent` call. Otherwise, don't dispatch yet.
@@ -82,7 +82,7 @@ Do this before ending a turn, and before any extended wait.
 
 ## Status and collab
 
-A parallel round uses the [collab protocol](workflows/collab.md): template, update gates, message format, tiers. Status and wake rules: [workflows/collab.md#status-and-wakes](workflows/collab.md#status-and-wakes). In short:
+A parallel round uses the [collab protocol](workflows/collab.md): template, update gates, message format, tiers. Its [status and wake rules](workflows/collab.md#status-and-wakes), in short:
 
 - The lead overwrites one `STATUS.md` in place (it holds the Task Board); `collab.md` holds decisions and status lines. Each status change gets ONE appended collab line. Progress never goes into orc's T3 thread.
 - `@orc` and terminal lines (DONE, CLOSED, BLOCKED …) are wake words: only for blocked, a lane done, or an Etan decision. A lead's terminal line always wakes the lead-of-leads in the same run; a worker's goes to its own lead.
@@ -153,4 +153,4 @@ Every /large-plan output that produces code, scripts, configs, or plist drafts *
 - SHIP needs ≥8/10 with evidence for every mandatory criterion. ITERATE: fix, then evaluate again. BLOCK or REJECT: escalate for human review.
 - Until then the producer reports `TASK_NEEDS_EVALUATOR`, not `TASK_DONE`. This is your own rule to keep; no hook checks it.
 
-Dispatch prompt, rubric and verdict table: [workflows/phase-evaluator.md](workflows/phase-evaluator.md).
+[Dispatch prompt, rubric and verdict table](workflows/phase-evaluator.md).

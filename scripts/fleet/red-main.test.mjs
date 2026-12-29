@@ -11,6 +11,7 @@ const route = name => ({ name, inbox: `/srv/${name}.md`, host: `${name}.example`
 const run = (id, conclusion = 'failure', workflow_id = 1) => ({
   id, workflow_id, event: 'push', head_branch: 'stable/v1', status: 'completed', conclusion,
   updated_at: new Date(start + (id - 1) * 60000).toISOString(),
+  created_at: new Date(start + (id - 1) * 60000).toISOString(),
   head_sha: id.toString(16).padStart(40, '0'), name: `build-${workflow_id}`,
 });
 
@@ -119,6 +120,44 @@ test('escalate exactly once at two hours even when the same run stays newest', t
   assert.match(f.lines('orc')[0], /voicelayer STILL RED/);
 });
 
+test('run start counts a forty minute build toward two hours despite a later edit', t => {
+  const f = fixture(t);
+  const started = new Date(start + 600000).toISOString();
+  f.runs.golems = [{ ...run(1), run_started_at: started, updated_at: '2026-12-26T00:00:00Z' }];
+  f.tick(50);
+  assert.ok(f.lines('shared')[0].includes('since ' + started));
+  f.runs.golems[0].run_started_at = new Date(start + 3600000).toISOString();
+  f.tick(129);
+  assert.deepEqual(f.lines('orc'), []);
+  f.tick(130);
+  assert.match(f.lines('orc')[0], /STILL RED/);
+});
+
+test('run start falls back to creation and repairs a saved update date', t => {
+  const f = fixture(t);
+  const updated_at = '2026-12-26T00:00:00Z';
+  f.runs.golems = [{ ...run(1), run_started_at: null, updated_at }];
+  f.tick();
+  assert.ok(f.lines('shared')[0].includes('since ' + run(1).created_at));
+  const saved = f.state();
+  const spell = saved.branches.golems.active[1];
+  delete spell.fromStart;
+  spell.since = updated_at;
+  writeFileSync(f.path, JSON.stringify(saved));
+  f.tick(120);
+  assert.ok(f.lines('orc')[0].includes('since ' + run(1).created_at));
+});
+
+test('run start rejects malformed timestamps before changing state', t => {
+  for (const fields of [{ run_started_at: 'bad' }, { run_started_at: 1 }, { created_at: null }]) {
+    const f = fixture(t);
+    f.runs.golems = [{ ...run(1), ...fields }];
+    f.tick();
+    assert.equal(f.state().readFailures.golems, 1);
+    assert.deepEqual(f.lines('shared'), []);
+  }
+});
+
 test('late job read failure rolls back the repository only and reports once per outage', t => {
   const f = fixture(t);
   f.runs.golems = [run(1)]; f.tick();
@@ -181,11 +220,88 @@ test('old pending survives, new posts persist before delivery and retry only the
   assert.deepEqual(f.state().branchQueue, []);
 });
 
-test('same name workflows carry distinct file paths without further requests', t => {
+function workflow(f, source) {
+  return { api(endpoint) {
+    if (endpoint.endsWith('/workflows?per_page=100')) {
+      f.calls.push(endpoint);
+      return { total_count: 1, workflows: [{ id: 1, state: 'active', path: '.github/workflows/new name.yml' }] };
+    }
+    if (endpoint.includes('/contents/')) {
+      f.calls.push(endpoint);
+      if (source === null) throw Error('missing');
+      return typeof source === 'string' ? { encoding: 'base64', content: Buffer.from(source).toString('base64') } : source;
+    }
+    return f.options.api(endpoint);
+  } };
+}
+
+test('retired push trigger prevents a new red', t => {
+  for (const source of ['on: pull_request', '"on": [pull_request, "workflow_dispatch"] # push',
+    "name: push\n'on': # push\n  - 'pull_request'\n  - schedule", 'on:\n- pull_request',
+    'on: {pull_request: {}, workflow_dispatch: null}',
+    'on:\n  "pull_request":\n    branches: [push]\n  workflow_dispatch:\njobs:\n  push: {}']) {
+    const f = fixture(t);
+    f.runs.golems = [{ ...run(1), path: '.github/workflows/old.yml' }];
+    f.tick(180, workflow(f, source));
+    assert.deepEqual(f.lines('shared'), [], source);
+    assert.deepEqual(f.state().branches.golems.active, {});
+    assert.ok(f.calls.includes(f.calls[0] + '/contents/.github/workflows/new%20name.yml?ref=stable%2Fv1'));
+    assert.equal(f.calls.length, 10);
+  }
+});
+
+test('retired push trigger closes once even without visible history', t => {
+  for (const visible of [true, false]) {
+    const f = fixture(t);
+    f.runs.golems = [run(1)];
+    f.tick(0, workflow(f, 'on: push'));
+    if (!visible) f.runs.golems = [];
+    f.calls.length = 0;
+    f.tick(120, workflow(f, 'on: pull_request'));
+    assert.equal(f.calls.length, 10);
+    f.tick(135, workflow(f, 'on: pull_request'));
+    for (const host of ['shared', 'golems']) {
+      assert.equal(f.lines(host).length, 2);
+      assert.match(f.lines(host)[1], /CLOSED: workflow no longer runs on pushes/);
+    }
+    assert.deepEqual(f.lines('orc'), []);
+  }
+});
+
+test('push filters, unknown syntax and unavailable files keep alerts', t => {
+  for (const source of ['on: push', 'on: [pull_request, "push"]', "on:\n - schedule\n - 'push'",
+    'on:\n  pull_request:\n  "push":\n    tags: [v*]', 'on: {push: {}, schedule: {}}',
+    'on: *events', 'on:\n  <<: *events', 'on: [pull_request,', 'jobs:\n  on: pull_request',
+    null, { encoding: 'base64', content: 'b246IHB1bGxfcmVxdWVzdA==!' }]) {
+    const f = fixture(t);
+    f.runs.golems = [run(1)];
+    f.tick(0, workflow(f, source));
+    f.tick(120, workflow(f, source));
+    assert.match(f.lines('shared')[0], /RED build/);
+    assert.match(f.lines('orc')[0], /STILL RED/);
+    assert.deepEqual(f.state().readFailures, {});
+  }
+});
+
+const prefix = Buffer.from('on:\n  pull_request:\n');
+for (const [problem, file] of [
+  ['cut off before push', { content: prefix.toString('base64'), size: prefix.length + Buffer.byteLength('  push:\n') }],
+  ['invalid UTF-8', { content: Buffer.concat([prefix, Buffer.from([0x23, 0xff])]).toString('base64') }],
+  ['wrong encoding', { encoding: 'none', content: prefix.toString('base64') }],
+]) test(`workflow contents ${problem} keep the alert open`, t => {
+  const f = fixture(t);
+  f.runs.golems = [run(1)];
+  f.tick(0, workflow(f, 'on: push'));
+  f.tick(120, workflow(f, { encoding: 'base64', ...file }));
+  assert.match(f.lines('orc')[0], /STILL RED/);
+  assert.doesNotMatch(f.lines('shared').join(''), /CLOSED/);
+});
+
+test('same name workflows carry distinct file paths with one contents read each', t => {
   const f = fixture(t);
   f.runs.golems = [1, 2].map(id => ({ ...run(id, 'failure', id), name: 'Build', path: `.github/workflows/${id}.yml` }));
   f.tick();
-  assert.equal(f.calls.length, 11);
+  assert.equal(f.calls.length, 13);
   for (const id of [1, 2]) assert.ok(f.lines('shared')[id - 1].includes(`Build (.github/workflows/${id}.yml)`));
 });
 
@@ -225,10 +341,10 @@ test('quarter-hour template polls all four and leaves ratchet hourly', t => {
   assert.match(plist, /StartInterval<\/key>\s*<integer>900</);
   assert.match(plist, /<string>--scheduled<\/string>/);
   const f = fixture(t);
-  for (const name of names) f.runs[name] = [run(1)];
-  f.tick(); assert.equal(f.calls.length, 16);
+  for (const name of names) f.runs[name] = [{ ...run(1), path: '.github/workflows/build.yml' }];
+  f.tick(); assert.equal(f.calls.length, 20);
   for (const minute of [15, 30, 45, 60]) f.tick(minute);
-  assert.equal(f.calls.length, 64);
+  assert.equal(f.calls.length, 84);
   assert.equal(f.ratchet.length, 2);
   assert.equal(f.lines('shared').length, 4);
 });

@@ -102,7 +102,7 @@ def test_feature_branch_push_is_allowed(tmp_path, _run):
     repo = _repo(tmp_path, "feature")
     assert _run(repo, "Bash", {"command": "git push origin feature"}).returncode == 0
     assert _run(repo, "Bash", {"command": "git push -u origin feature"}).returncode == 0
-    # The refusal-text parser never changes a decision: these stay allowed.
+    # None of these names a protected destination.
     for command in ("git push", "git push origin 2>&1", "git push origin; echo pushed",
                     "git push origin feature # don't retry"):
         assert _run(repo, "Bash", {"command": command}).returncode == 0, command
@@ -128,25 +128,34 @@ def _detached(tmp_path):
     return repo
 
 
-def test_detached_push_to_named_feature(tmp_path, _run):
-    repo = _detached(tmp_path)
+@pytest.mark.parametrize("checkout", ["detached", "feature"])
+def test_push_to_named_feature(tmp_path, _run, checkout):
+    repo = _detached(tmp_path) if checkout == "detached" else _repo(tmp_path, checkout)
     for destination in ("refs/heads/topic/sample", "topic/sample"):
         result = _run(repo, "Bash", {"command": f"git push origin HEAD:{destination}"})
         assert result.returncode == 0, result.stdout
         assert json.loads(result.stdout) == {}
 
 
-def test_detached_push_requires_one_literal_feature_destination(tmp_path, _run):
+def test_protected_destinations_are_blocked(tmp_path, _run):
+    feature = _repo(tmp_path / "feature", "feature")
     detached = _detached(tmp_path / "detached")
     main = _repo(tmp_path / "main", "main")
     master = _repo(tmp_path / "master", "master")
-    for repo in (detached, main, master):
-        for target in ("main", "master", "refs/heads/main", "refs/heads/master",
-                       "heads/main", "heads/master", "Main", "refs/heads/MASTER", "HEAD", "head"):
+    protected = ("main", "master", "refs/heads/main", "refs/heads/master",
+                 "heads/main", "heads/master", "Main", "refs/heads/MASTER")
+    for repo in (feature, detached, main, master):
+        targets = protected if repo == feature else protected + ("HEAD", "head")
+        for target in targets:
             result = _run(repo, "Bash", {"command": f"git push origin HEAD:{target}"})
             assert result.returncode == 2
             assert json.loads(result.stdout)["decision"] == "block"
 
+
+def test_detached_push_requires_one_literal_feature_destination(tmp_path, _run):
+    detached = _detached(tmp_path / "detached")
+    main = _repo(tmp_path / "main", "main")
+    master = _repo(tmp_path / "master", "master")
     for ref in ("HEAD", "HEAD:", "HEAD:refs/heads/", "HEAD:refs/tags/sample",
                 "HEAD:topic/../sample", "HEAD:topic/sample HEAD:main", 'HEAD:topic/sample ""',
                 "HEAD:topic/sample && echo done", "HEAD:topic/sample\necho done"):
@@ -206,6 +215,73 @@ def test_empty_quoted_argument_still_blocks(tmp_path, _run):
             assert json.loads(result.stdout)["decision"] == "block", (command, result.stdout)
 
 
+def test_feature_destinations_with_redirect(tmp_path, _run):
+    repo = _repo(tmp_path, "feature")
+    for target, code in (("123", 0), ("main", 2), ('"master"', 2), ("topic && echo main", 0)):
+        command = f"git push origin {target} 2>&1"
+        result = _run(repo, "Bash", {"command": command})
+        assert result.returncode == code, (command, result.stdout)
+
+
+def test_only_the_push_line_names_destinations(tmp_path, _run):
+    repo = _repo(tmp_path, "feature")
+    for command, code in (
+        ("git push -u origin feature\ngh pr create --base main --fill", 0),
+        ("git push origin feature # note\ngit checkout main", 0),
+        ("git push origin feature # don't retry\necho main", 0),
+        ("git push origin feature # not main", 0),
+        ("git push origin main # don't retry", 2),
+        ("git push -u \\\n  origin feature", 0),
+        ("git push origin \\\n  main", 2),
+        ("git push origin main\necho don't", 2),
+        ("git push origin '#12' main", 2),
+    ):
+        result = _run(repo, "Bash", {"command": command})
+        assert result.returncode == code, (command, result.stdout)
+
+
+def test_feature_push_to_main_timeout_and_retry(tmp_path, _run, monkeypatch, capsys):
+    import runpy
+
+    repo = _repo(tmp_path, "feature")
+    command = "git push origin main"
+    hook = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(hook.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(hook.__globals__, "_record_refusal", lambda rule: None)
+
+    def timeout(argv, **kwargs):
+        assert argv == ["git", "branch", "--show-current"] and kwargs["cwd"] == repo
+        raise subprocess.TimeoutExpired(argv, 5)
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit) as error:
+        patch.setattr(subprocess, "run", timeout)
+        hook(command, repo)
+    assert error.value.code == 2
+    reason = json.loads(capsys.readouterr().out)["reason"].lower()
+    assert "timed out" in reason and "retry" in reason
+    retry = _run(repo, "Bash", {"command": command})
+    assert retry.returncode == 2
+    assert json.loads(retry.stdout)["reason"].startswith("git push blocked on main/master")
+
+
+def test_verified_cleanup_after_branch_timeout(tmp_path, monkeypatch):
+    import runpy
+
+    repo = _repo(tmp_path, "feature")
+    command = "git push origin --delete topic"
+    hook = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(hook.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(hook.__globals__, "_record_refusal", lambda rule: None)
+
+    def timeout(cwd):
+        raise subprocess.TimeoutExpired("git branch", 5)
+
+    monkeypatch.setitem(hook.__globals__, "_current_branch", timeout)
+    monkeypatch.setitem(hook.__globals__, "_verified_branch_cleanup",
+                        lambda cmd, cwd: (cmd, cwd) == (command, repo))
+    hook(command, repo)
+
+
 def test_numeric_branch_before_redirection(tmp_path, _run):
     main = _repo(tmp_path, "main")
     for tail, named in (("123 >out", True), ("2\t>>out", True), ("2>out", False), ("123>>out", False)):
@@ -234,12 +310,13 @@ def test_push_with_no_branch_named_says_name_the_branch(tmp_path, _run):
             assert "AUTONOMOUS" not in reason, (command, reason)
 
 
-def test_push_naming_a_branch_keeps_its_main_message(tmp_path, _run):
-    main = _repo(tmp_path, "main")
+@pytest.mark.parametrize("checkout", ["main", "feature"])
+def test_push_naming_a_branch_keeps_its_main_message(tmp_path, _run, checkout):
+    repo = _repo(tmp_path, checkout)
     for command in ("git push origin main", "git push -u origin main", "git push --repo=origin main",
                     "git push origin main 2>&1", "git push origin main; echo pushed",
                     "git push origin main # don't retry"):
-        result = _run(main, "Bash", {"command": command})
+        result = _run(repo, "Bash", {"command": command})
         assert result.returncode == 2, (command, result.stdout)
         reason = json.loads(result.stdout)["reason"]
         assert reason.startswith("git push blocked on main/master"), (command, reason)

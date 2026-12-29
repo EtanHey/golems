@@ -9,8 +9,17 @@ State is outside the checkout at ~/.golems/ratchet/inbox-relay-state.json.
 Pending posts are persisted before delivery; failed SSH appends a local OUTBOX copy
 and retries from state next hour. OUTBOX is an audit fallback, not a second queue.
 An ambiguous remote failure or crash after append can duplicate a post (at least once).
-Locks older than 90 minutes are recovered automatically and reported in the next post;
-younger locks skip the run. Consecutive failed runs are counted in state. After three
+The relay records its PID and process start time. It recovers a missing or
+reused owner immediately and reports recovery in the next health post.
+Live, unreadable-owner and empty legacy locks expire after 90 minutes.
+A skipped run prints one line to stderr. The relay uses `ps` for identity
+and Python 3's `fcntl.flock` to serialize removal of the observed lock.
+If either helper fails, delivery can continue and the run counts as a
+failure. Without a start time, an abandoned lock can take 90 minutes to
+expire. Without Python, takeover waits for expiry and the identity check
+and removal are separate. Two simultaneous contenders can then race.
+The holder removes leftover lock candidates older than a day.
+Consecutive failed runs are counted in state. After three
 or more failures, the first successful run reports the count, start time and safe stage name. Failures never echo command stderr.
 The first-observed time is local; the original scheduled run URL is retained.
 
@@ -87,7 +96,8 @@ like golems. For example, a full page with successes for seven of 16
 workflows costs three calls (metadata, completed pushes, workflow list)
 plus nine history reads. Each already tracked failure still visible on
 that page saves one of those nine reads. Absent workflows and those with
-only inconclusive results still need history. Each new red adds a jobs read.
+only inconclusive results still need history. Each open or candidate red with
+a workflow path adds one contents read. Each new red adds a jobs read.
 
 The template wakes the relay every 15 minutes with `--scheduled`. The
 hourly ratchet becomes due after 55 minutes to allow timer jitter. Manual invocations still
@@ -112,9 +122,20 @@ Timeouts, startup failures and action-required results count as failures
 because the check could not finish successfully without intervention or a
 retry. Running, cancelled, skipped and neutral runs leave the result alone.
 The lead and shared inbox each get one RED and one GREEN per observed spell.
-At two hours orc gets one STILL RED. Only a successful newest result clears
+Both `since` and the two-hour STILL RED threshold use the first failed
+run's latest attempt start time, falling back to creation time if absent.
+If first observed after a rerun, the spell dates from that rerun. A 40-minute
+failure therefore leaves 80 minutes until escalation, sent once to orc on
+the first eligible poll. Later edits and reruns do not reset the clock.
+Old saved dates are corrected when the original run is visible again.
+Only a successful newest result clears
 the spell. Confirmed removal or disablement sends `CLOSED: workflow removed`
-instead. Alerts include the workflow file when available. Shortened examples:
+instead. If the default branch workflow clearly lacks a push trigger, old
+failures cannot open a spell and an open one gets one
+`CLOSED: workflow no longer runs on pushes`. Unreadable files and uncertain
+syntax keep alerts enabled. Branch and tag filters still count as push
+because the watcher does not evaluate patterns. Alerts include the workflow
+file when available. Shortened examples:
 
 ```text
 ### red-main → @oak — golems RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
@@ -126,16 +147,18 @@ The first visible bad run supplies the time, commit and up to eight failed
 job names from its first 100 jobs. GREEN links to the success. Names are
 limited to 80 characters. The watcher never requests logs. Two consecutive
 failed reads send orc one `READ FAILED twice` line until a good read resets
-the count. A partial read discards all changes for that repository. Watcher
+the count. A failed required read discards all changes for that repository.
+The optional contents lookup is exempt. Watcher
 posts have their own durable queue with pinned destinations. A failed append
 holds later posts for that destination and retries next tick. Each queued
 line records one local outbox copy across retries.
 
 With fewer than 100 runs per page, four green repositories cost eight
 watcher reads, separate from hourly ratchet work. A repository with an open
-or candidate failure adds one inventory check. One new red in each costs
-16 calls overall, then 12 while unchanged. Each list is bounded at 100.
-At most 100 histories and 100 jobs reads bring the upper bound to 203
+or candidate failure adds one inventory check. With workflow paths available,
+one new red in each costs 20 calls overall, then 16 while unchanged (84
+over five ticks). Each list is bounded at 100. At most 100 histories,
+100 workflow files and 100 jobs reads bring the upper bound to 303
 calls per repository. Reads have a 60-second budget
 per repository plus the last in-flight request (10 seconds). More than 100
 listed workflows fails the read. A spell extending beyond the history window

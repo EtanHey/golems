@@ -201,3 +201,197 @@ test("the dispatch rules leave other tools untouched", () => {
     expect(call({ model: "sonnet", target: codex({ serviceTier: "priority" }), title: "x" }, tool)).toEqual({});
   }
 });
+
+// A speed or defect brief asks for its measurement first and for the equal-output check.
+const STEP = "Step 0: profile each stage on the unmodified code.";
+const EQUAL = "Equal output: diff the output of the old and new code on the same input.";
+const STEP_ASK = "Step 0: (what the worker measures";
+const EQUAL_ASK = "Equal output: (how the worker shows";
+const NO_KIND = "nor its brief has a Kind: line";
+const briefOf = (name, ...lines) => file(name, `# Work\n${lines.join("\n")}\n${REPORT}\n`);
+const via = (at, extra = {}) => ({ task: `Read and follow ${at}`, role: "implementation", ...extra });
+
+test("refuses a speed or defect brief missing Step 0 or Equal output, naming the brief", () => {
+  for (const kind of ["speed", "defect", "Defect", "SPEED"]) {
+    const both = refuses(via(briefOf(`${kind}-none.md`, `Kind: ${kind}`)), STEP_ASK, EQUAL_ASK, `${kind}-none.md`);
+    expect(both).toContain(`Kind: ${kind.toLowerCase()}`);
+    for (const [missing, present] of [[STEP_ASK, EQUAL], [EQUAL_ASK, STEP]]) {
+      for (const bad of ["", "   ", "<what you measure>", "TBD", "todo", "...", "**TBD**"]) {
+        const label = missing.startsWith("Step") ? "Step 0:" : "Equal output:";
+        const at = briefOf(`${kind}-${label[0]}-${bad.trim().length}-${bad.charCodeAt(0) || 0}.md`, `Kind: ${kind}`, present, `${label} ${bad}`);
+        const reason = refuses(via(at), missing, at);
+        expect(reason).not.toContain(missing === STEP_ASK ? EQUAL_ASK : STEP_ASK);
+      }
+    }
+  }
+});
+
+test("allows a speed or defect brief with both lines, and other", () => {
+  for (const kind of ["speed", "defect"]) allows(via(briefOf(`${kind}-ok.md`, `Kind: ${kind}`, STEP, EQUAL)));
+  allows(via(briefOf("other.md", "Kind: other")));
+  allows(via(briefOf("decorated.md", "- **Kind:** speed", "* **Step 0**: profile it.", "1. __Equal output:__ same bytes.")));
+  allows(via(briefOf("crlf.md", "Kind: speed\r", `${STEP}\r`, `${EQUAL}\r`)));
+  // The task and the brief count together.
+  const split = briefOf("split.md", "Kind: defect", STEP);
+  allows({ ...via(split), task: `${EQUAL}\nRead and follow ${split}` });
+  refuses(via(split), EQUAL_ASK); // the same brief alone
+});
+
+test("the stricter of two kinds counts, and an unknown kind is no kind", () => {
+  refuses(via(briefOf("two-kinds.md", "Kind: other", "Kind: speed")), STEP_ASK);
+  refuses(via(briefOf("two-kinds-b.md", "Kind: defect", "Kind: other")), STEP_ASK);
+  expect(notes(via(briefOf("unknown-kind.md", "Kind: chore")))).toContain(NO_KIND);
+});
+
+test("an implementation brief with no Kind line gets a note, never a refusal", () => {
+  const note = notes(via(BRIEF));
+  expect(note).toContain(NO_KIND);
+  expect(note).not.toContain("\n");
+  allows(via(BRIEF, { role: undefined }));
+  // Words such as slow or fix never stand in for the kind.
+  expect(notes(via(briefOf("slow.md", "The build is slow; fix it.")))).toContain(NO_KIND);
+});
+
+test("only a labelled line outside a code fence counts", () => {
+  const fenced = briefOf("fenced.md", "```", "Kind: speed", "```");
+  expect(notes(via(fenced))).toContain(NO_KIND);
+  expect(notes(via(briefOf("tilde.md", "~~~md", "Kind: defect", "~~~")))).toContain(NO_KIND);
+  refuses(via(briefOf("after-fence.md", "```", "x", "```", "Kind: speed")), STEP_ASK);
+  // Prose that merely contains "kind:" is not the label.
+  expect(notes(via(briefOf("prose.md", "This kind: speed is not a label.", "Some kind: defect.")))).toContain(NO_KIND);
+});
+
+test("a review is never asked, whatever the kind", () => {
+  allows(via(briefOf("review-speed.md", "Kind: speed"), { role: "review" }));
+  allows(via(BRIEF, { role: "review" }));
+});
+
+test("with no brief, or one this Mac can't read, the task alone decides", () => {
+  // no brief named
+  refuses({ task: `Kind: speed\n${REPORT}`, role: "implementation" }, "the task says Kind: speed", STEP_ASK);
+  allows({ task: `Kind: speed\n${STEP}\n${EQUAL}\n${REPORT}`, role: "implementation" });
+  expect(notes({ task: REPORT, role: "implementation" })).toContain(NO_KIND);
+  // the other Mac: the task's own kind is judged, and no note is claimed
+  const other = { target: { ...CLAUDE, environmentId: "other-mac" }, role: "implementation" };
+  refuses({ ...other, task: `Read and follow ${GONE}\nKind: defect\n${STEP}` }, EQUAL_ASK, "put them in the task");
+  allows({ ...other, task: `Read and follow ${GONE}\nKind: defect\n${STEP}\n${EQUAL}` });
+  allows({ ...other, task: `Read and follow ${GONE}` });
+  // too large, or not permitted
+  const big = file("big.md", `Kind: speed\n${"x".repeat(300 * 1024)}`);
+  allows(via(big));
+  refuses({ ...via(big), task: `Read and follow ${big}\nKind: speed` }, STEP_ASK, "the task");
+  const locked = path.join(dir, "locked-kind");
+  mkdirSync(locked);
+  writeFileSync(path.join(locked, "b.md"), "Kind: speed\n");
+  chmodSync(locked, 0o000);
+  try {
+    allows(via(`${locked}/b.md`, { task: `Read and follow ${locked}/b.md. ${REPORT}` }));
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+});
+
+test("the kind rule never hides an older refusal", () => {
+  const reason = refuses({ ...via(briefOf("with-tier.md", "Kind: speed")), target: codex({}) }, USE_DEFAULT, STEP_ASK);
+  expect(reason.match(/DISPATCH-CHECK/g)).toHaveLength(1);
+  refuses({ task: `Read and follow ${GONE}. Kind: speed`, role: "implementation" }, GONE);
+});
+
+test("a long run of spaces in a field is read in linear time and keeps an older refusal", () => {
+  const fast = { target: { ...CLAUDE, options: { effort: "medium", fastMode: true } } };
+  const field = (spaces) => `Kind: defect\nStep 0: baseline${" ".repeat(spaces)}test\n${EQUAL}\n`;
+  const pad = (text) => text + "Some text.\n".repeat(Math.floor((250 * 1024 - text.length) / 11));
+  const short = briefOf("spaces-short.md", pad(field(1)));
+  const long = briefOf("spaces-long.md", pad(field(200_000)));
+  const timed = (input) => {
+    const started = performance.now();
+    const reason = refuses({ ...fast, ...input }, "fastMode");
+    return [performance.now() - started, reason];
+  };
+  timed(via(short)); // warm up
+  const [base] = timed(via(short));
+  const [took, reason] = timed(via(long));
+  expect(reason).not.toContain(STEP_ASK);
+  expect(took - base).toBeLessThan(100);
+  // the same field in the task
+  const [inTask] = timed({ role: "implementation", task: `${field(200_000)}${REPORT}` });
+  expect(inTask - base).toBeLessThan(100);
+});
+
+test("the whole kind value decides", () => {
+  for (const value of ["speed-sample", "defect.created", "speed of delivery", "speed | kph", "speedy", "other things"]) {
+    expect(notes({ task: `Kind: ${value}\n${REPORT}`, role: "implementation" })).toContain(NO_KIND);
+  }
+  for (const value of ["__defect__", "**speed**", "`speed`", "speed.", "**Defect**.", "  speed  "]) {
+    refuses({ task: `Kind: ${value}\n${REPORT}`, role: "implementation" }, STEP_ASK);
+  }
+  // a byte-order mark before the first line, and a lone CR as a line end
+  refuses(via(file("bom.md", `\uFEFFKind: speed\n${REPORT}\n`)), STEP_ASK);
+  refuses({ task: `Kind: speed\r${REPORT}`, role: "implementation" }, STEP_ASK);
+  allows({ task: `Kind: speed\r${STEP}\r${EQUAL}\r${REPORT}`, role: "implementation" });
+});
+
+test("a fence closes only on the same mark, as long or longer, with nothing after it", () => {
+  const task = (...lines) => ({ task: `${lines.join("\n")}\n${REPORT}`, role: "implementation" });
+  expect(notes(task("~~~md", "~~~js", "Kind: speed", "~~~", "~~~"))).toContain(NO_KIND);
+  refuses(task("Kind: defect", "~~~md", "~~~js", "Step 0: example", "Equal output: example", "~~~", "~~~"), STEP_ASK, EQUAL_ASK);
+  expect(notes(task("- ~~~text", "  Kind: speed", "  ~~~"))).toContain(NO_KIND);
+  expect(notes(task("1. ```js", "   Kind: speed", "   ```"))).toContain(NO_KIND);
+  expect(notes(task("````", "```", "Kind: speed", "````"))).toContain(NO_KIND); // shorter does not close
+  expect(notes(task("```", "~~~", "Kind: speed", "```"))).toContain(NO_KIND); // other mark does not close
+  refuses(task("~~~", "x", "~~~~", "Kind: speed"), STEP_ASK); // longer closes
+  refuses(task("```", "x", "```   ", "Kind: speed"), STEP_ASK); // trailing spaces close
+  refuses(task("- ~~~text", "  x", "  ~~~", "Kind: speed"), STEP_ASK);
+  refuses(task("``` a`b", "Kind: speed"), STEP_ASK); // a backtick in the info string: not a fence
+});
+
+test("an indented fence mark, and a fence inside a list, are read as Markdown reads them", () => {
+  const task = (...lines) => ({ task: `${lines.join("\n")}\n${REPORT}`, role: "implementation" });
+  // Four columns, or a tab, before the mark: it is text inside the fence, not its end.
+  for (const inner of ["    ~~~", "\t~~~", "  \t~~~"]) {
+    refuses(task("Kind: speed", "~~~md", inner, STEP, EQUAL, "~~~"), STEP_ASK, EQUAL_ASK);
+    expect(notes(task("~~~", inner, "Kind: speed", "~~~"))).toContain(NO_KIND);
+    refuses(task(inner, "Kind: speed"), STEP_ASK); // and it opens none
+  }
+  refuses(task("   ~~~", "x", "   ~~~", "Kind: speed"), STEP_ASK); // three columns still do
+  // A list inside a list, and a list fence that ends with its item.
+  for (const mark of ["- - ", "1. - ", "- "]) {
+    expect(notes(task(`${mark}~~~md`, "    Kind: speed", "    ~~~"))).toContain(NO_KIND);
+    refuses(task("Kind: defect", "", `${mark}~~~md`, `    ${STEP}`, `    ${EQUAL}`, "    ~~~"), STEP_ASK, EQUAL_ASK);
+    refuses(task(`${mark}~~~md`, "  example", "", "Kind: speed"), STEP_ASK);
+    refuses(task(`${mark}text`, "", "  ~~~", "  example", "", "Kind: speed"), STEP_ASK);
+  }
+  // After the list, an indented fence is a fence of its own again.
+  expect(notes(task("- text", "", "Plain text.", "", "  ~~~", "Kind: speed", "  ~~~"))).toContain(NO_KIND);
+});
+
+test("a label counts only at the start of its line, and the refusal says so", () => {
+  const task = (...lines) => ({ task: `${lines.join("\n")}\n${REPORT}`, role: "implementation" });
+  expect(notes(task("  Kind: speed"))).toContain(NO_KIND);
+  refuses(task("Kind: speed", `  ${STEP}`, EQUAL), STEP_ASK, "at the start of a line");
+  refuses(task("Kind: speed", `  ${STEP}`, `  ${EQUAL}`), "these lines, each at the start of a line,");
+  allows(task("- Kind: speed", `- ${STEP}`, `- ${EQUAL}`));
+});
+
+test("a task that follows plain words, not a file, gets the note; an unclear name stays quiet", () => {
+  const says = (text) => notes({ task: `${text}\n${REPORT}`, role: "implementation" });
+  for (const prose of ["Read and follow the checklist.", "Read and follow the checklist. Then build it.", "Read and follow the steps below\n"]) {
+    expect(says(prose)).toContain(NO_KIND);
+  }
+  for (const unclear of [
+    `Read and follow the brief ${GONE}, then build.`,
+    "Read and follow the plan in\n/plans/a.md first.",
+    "Read and follow brief.md.",
+    "Read and follow `brief`.",
+    `Read and follow the checklist. Read and follow ${GONE}, too.`,
+  ]) {
+    expect(says(unclear)).not.toContain(NO_KIND);
+  }
+});
+
+test("real text in a field has a letter or digit in any script", () => {
+  for (const bad of ["-", "—", "--", "*", "?!"]) {
+    refuses({ task: `Kind: speed\nStep 0: ${bad}\nEqual output: ${bad}\n${REPORT}`, role: "implementation" }, STEP_ASK, EQUAL_ASK);
+  }
+  allows({ task: `Kind: speed\nStep 0: מדידה של כל שלב\nEqual output: 1\n${REPORT}`, role: "implementation" });
+});
