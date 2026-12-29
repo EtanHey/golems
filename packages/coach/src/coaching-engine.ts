@@ -83,22 +83,34 @@ function pickWorkout(
     .map((i) => `${i.area}: avoid ${i.avoidMovements.join(", ")}`)
     .join(". ");
 
-  // Alternate run/strength based on the configured weekly rhythm.
+  const excluded = new Set(protocol.body.injuries.flatMap((injury) =>
+    injury.avoidMovements.map((name) => name.trim().toLowerCase()),
+  ));
+  const walk = !["walk", "walking"].some((name) => excluded.has(name));
   const isRunDay = ["Sunday", "Monday", "Wednesday", "Friday"].includes(
     dayOfWeek,
   );
-  if (isRunDay) {
+  const run = !["run", "running", "easy run", "jog", "jogging", "easy jog"]
+    .some((name) => excluded.has(name));
+  if (isRunDay && run) {
     return {
-      type: "walk + easy run",
-      duration: "40-45 min",
-      notes: `10min walk + 20-25min easy jog. ${injuries}`,
+      type: walk ? "walk + easy run" : "easy run",
+      duration: walk ? "40-45 min" : "20-25 min",
+      notes: `${walk ? "10min walk + " : ""}20-25min easy jog. ${injuries}`,
     };
   }
 
+  const strength = isRunDay ? [] : ["squats", "lunges", "glute bridges", "dead bugs"]
+    .filter((name) => !excluded.has(name) && !excluded.has(name.slice(0, -1)));
+  if (!strength.length) {
+    return walk
+      ? { type: "walk", duration: "10 min", notes: `10min walk. ${injuries}` }
+      : { type: "rest", duration: "0 min", notes: injuries };
+  }
   return {
-    type: "walk + bodyweight strength",
-    duration: "35-40 min",
-    notes: `10min walk + squats, lunges, glute bridges, dead bugs. ${injuries}`,
+    type: walk ? "walk + bodyweight strength" : "bodyweight strength",
+    duration: walk ? "35-40 min" : "25-30 min",
+    notes: `${walk ? "10min walk + " : ""}${strength.join(", ")}. ${injuries}`,
   };
 }
 

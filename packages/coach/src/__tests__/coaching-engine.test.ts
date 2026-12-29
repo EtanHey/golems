@@ -29,6 +29,17 @@ beforeEach(() => {
 });
 
 describe("generateCoaching without biometric data", () => {
+  test("omits excluded exercises from the workout list", async () => {
+    const input = makeInput("Tuesday");
+    input.protocol.body.injuries[0].avoidMovements = ["squats", " Lunge "];
+    const { workout } = await generateCoaching(input);
+    expect(workout.notes.split(".")[0]).toBe("10min walk + glute bridges, dead bugs");
+    expect(workout.notes).toContain("avoid squats");
+    input.protocol.body.injuries[0].avoidMovements = ["running", "walk"];
+    input.dayOfWeek = "Monday";
+    expect((await generateCoaching(input)).workout.type).toBe("rest");
+  });
+
   test("uses protocol context without inventing a health state", async () => {
     const input = makeInput();
     input.protocol.career.phase = "career-transition";
