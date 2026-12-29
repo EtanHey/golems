@@ -49,6 +49,8 @@ class PrepareMineContextUserMessages(unittest.TestCase):
         rows = [{"type": "user", "message": {"content": "hello"}}]
         for index, (name, value) in enumerate([
             ("voice_ask", {"transcript": "Please fix the first example"}),
+            ("voice_ask", '┌─ voice_ask\n│ 🎤 "Please fix "this"\n│ and that"\n│ ↳ Archive: a1\n└─'),
+            ("voice_ask", '┌─ voice_ask\n│ 🎙 No speech detected, but the captured audio was kept.\n│ ↳ Archive: a2\n└─'),
             ("voice_ask", "Timed out waiting for a reply"),
             ("voice_ask", "Recording stopped"),
             ("AskUserQuestion", "User has answered your questions: ignored"),
@@ -75,7 +77,9 @@ class PrepareMineContextUserMessages(unittest.TestCase):
                 env={}, capture_output=True, text=True, check=True,
             )
             text = Path(proc.stdout.strip()).read_text()
-            self.assertIn("**user_messages:** 6", text)
+            self.assertIn("**user_messages:** 7", text)
+            self.assertIn('USER: Please fix "this"', text)
+            self.assertNotIn("Archive", text)
             self.assertIn('USER: Please fix the "last" example', text)
             self.assertIn('USER: Please fix the "first" example', text)
             self.assertIn("USER: Please fix the second example", text)

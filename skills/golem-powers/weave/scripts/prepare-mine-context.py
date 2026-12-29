@@ -106,6 +106,9 @@ def session_lines(path, archive):
             yield line.decode("utf-8")
 
 
+VOICE_ANSWER = re.compile(r'^│ 🎤 "(.*?)"(?=\n(?:│ ↳ |└─))', re.M | re.S)
+
+
 def dialog_reply(record, calls):
     if record.get("isSidechain") or record.get("isMeta"):
         return ""
@@ -148,8 +151,11 @@ def dialog_reply(record, calls):
         else:
             if isinstance(value, dict):
                 value = value.get("transcript") if value.get("heard", True) else None
-                if isinstance(value, str):
-                    replies.append(value)
+            else:  # the text box of the voice tool: only its answer line is speech
+                answer = VOICE_ANSWER.search(value) if isinstance(value, str) else None
+                value = answer and answer[1].replace("\n│ ", "\n")
+            if isinstance(value, str):
+                replies.append(value)
     return "\n".join(replies).strip()
 
 
