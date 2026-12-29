@@ -8,8 +8,8 @@ it("B18 routes a brain report through the data endpoint with or without explicit
   const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
   const previous = process.env.BRAINLAYER_OBSERVABILITY_PATH;
   process.env.BRAINLAYER_OBSERVABILITY_PATH = import.meta.path + ".missing";
-  const send = spyOn(globalThis, "fetch").mockImplementation(async (url, init) =>
-    handleRequest(new Request(url, init)));
+  const send = spyOn(globalThis, "fetch").mockImplementation(((url, init) =>
+    handleRequest(new Request(url, init))) as typeof fetch);
   try {
     const plan = await routeIdea({ idea: "Brain report" });
     expect(plan.steps[0].params.type).toBe("brain");

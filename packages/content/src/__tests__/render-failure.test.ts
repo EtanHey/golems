@@ -21,7 +21,8 @@ it("B20 returns failed video and still jobs as HTTP errors", () => {
 it("B20 stops on an unfinished job even with HTTP 200 and keeps earlier outputs", async () => {
   const send = spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(Response.json({ status: "done", outputPath: "first.mp4" }))
-    .mockResolvedValue(Response.json({ status: "rendering" }));
+    .mockResolvedValueOnce(Response.json({ status: "rendering" }))
+    .mockResolvedValueOnce(Response.json({ status: "rendering" }));
   try {
     const result = await executePlan({
       success: true, reasoning: "", confidence: 1, isMultiPipeline: true,

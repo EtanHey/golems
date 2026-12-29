@@ -49,7 +49,7 @@ it("B21 embeds a browser-readable image in a nested scene without editing the pl
 });
 
 it("B21 stops before sending a dependent step with no artifact", async () => {
-  const send = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({}));
+  const send = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
   try {
     expect((await run(video)).error).toContain("Missing previous output");
     expect((await run(image, video)).error).toContain("Missing previous output");
