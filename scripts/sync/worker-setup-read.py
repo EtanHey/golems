@@ -7,6 +7,7 @@ because the comparison needs them; worker-setup.mjs prints them only through red
 """
 import json
 import os
+import re
 import shlex
 import sqlite3
 import subprocess
@@ -38,8 +39,9 @@ def settings():
 
 
 def version(binary):
-    return subprocess.run([os.path.expanduser(binary), "--version"], stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, timeout=20, check=True).stdout.strip()
+    banner = subprocess.run([os.path.expanduser(binary), "--version"], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, timeout=20, check=True).stdout
+    return re.search(r"[0-9][A-Za-z0-9.+-]*", banner)[0]  # only the number; no number is an error
 
 
 def toml_value(raw):
@@ -83,16 +85,16 @@ def loaded():
 def full_setup():
     """[lead thread id or null, workers started in the last 24 hours on the instance codex]."""
     db = sqlite3.connect(f"file:{quote(str(T3 / 'statev2.sqlite'))}?mode=ro", uri=True, timeout=10)
-    if db.execute(f"SELECT 1 FROM {THREADS} WHERE typeof(created_at) <> 'text' OR julianday(created_at) IS NULL LIMIT 1").fetchone():
-        raise Unclear("the thread list has a start time this check cannot read")
     # A thread delegated from the other Mac names its lead in delegatedFrom.
+    workers = f"""{THREADS} WHERE provider_instance_id = 'codex'
+        AND (json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
+             OR json_type(payload_json, '$.delegatedFrom') = 'object')"""
+    if db.execute(f"SELECT 1 FROM {workers} AND (typeof(created_at) <> 'text' OR julianday(created_at) IS NULL) LIMIT 1").fetchone():
+        raise Unclear("the thread list has a start time this check cannot read")
     return db.execute(f"""
         SELECT coalesce(json_extract(payload_json, '$.lineage.parentThreadId'),
                         json_extract(payload_json, '$.delegatedFrom.threadId')) AS lead, count(*)
-        FROM {THREADS}
-        WHERE provider_instance_id = 'codex' AND julianday(created_at) >= julianday('now', '-1 day')
-          AND (json_extract(payload_json, '$.lineage.relationshipToParent') = 'subagent'
-               OR json_type(payload_json, '$.delegatedFrom') = 'object')
+        FROM {workers} AND julianday(created_at) BETWEEN julianday('now', '-1 day') AND julianday('now')
         GROUP BY lead ORDER BY count(*) DESC, lead""").fetchall()
 
 

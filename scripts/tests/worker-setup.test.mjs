@@ -2,7 +2,7 @@
 // remote command in the second one, and invented codex/claude binaries.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { nodePath, realNode } from "./lib/node-home.mjs";
@@ -77,7 +77,7 @@ function run({ status = 0, daily, script = join(root, "scripts/sync/worker-setup
   const result = spawnSync(realNode, args, { env: { PATH: `${f.m1}/bin:${nodePath}`, HOME: f.m1 }, encoding: "utf8", timeout: 50_000 });
   expect(result.status, result.stderr).toBe(status);
   f.seen += result.stdout + result.stderr;
-  for (const file of [f.inbox, f.state]) if (existsSync(file)) f.seen += readFileSync(file, "utf8");
+  for (const file of [f.inbox, f.state]) if (statSync(file, { throwIfNoEntry: false })?.isFile()) f.seen += readFileSync(file, "utf8");
   // Every run of every case: the key planted in each file must not come out anywhere.
   expect(f.seen).not.toContain(KEY);
   return lines().slice(before);
@@ -173,7 +173,62 @@ test("full-setup workers are counted per lead on both Macs, and alone make a lin
   expect(only(run())).toContain("nothing new, 0 open | full-setup workers in 24 hours: 11");
 }, LONG);
 
-test("a kill between line and state repeats the line and loses nothing", () => {
+test("a start in the future is not counted", () => {
+  thread("m1", child("lead-a"));
+  thread("m1", child("lead-a"), { hoursAgo: -2, times: 11 });
+  expect(run()).toEqual([]);
+  expect(f.seen).toContain("full-setup workers in 24 hours: 1 (m1 1, lead-a: 1; m4 0)");
+}, LONG);
+
+test("a broken start time counts as unknown only on a worker that would be counted", () => {
+  const broken = (instance) => sql("m1", `insert into orchestration_v2_projection_threads values ('t','${instance}','${KEY}','${JSON.stringify(child("lead-a"))}');`);
+  broken("claudeAgent");
+  expect(run()).toEqual([]);
+  broken("codex");
+  expect(only(run())).toContain("m1: unknown, the thread list has a start time this check cannot read");
+}, LONG);
+
+test("with one Mac's count unknown the total is a lower limit", () => {
+  thread("m1", child("lead-a"), { times: 2 });
+  put("m4", ".t3/userdata/statev2.sqlite", KEY);
+  expect(only(run())).toContain("full-setup workers in 24 hours: at least 2 (m1 2, lead-a: 2; m4 unknown)");
+}, LONG);
+
+test("a reader that fails is not believed, whatever it printed", () => {
+  fakeSsh(`for last; do :; done\nHOME='${f.m4}' /bin/sh -c "$last"; exit 1`);
+  expect(only(run())).toContain("m4: unknown, its reader failed");
+}, LONG);
+
+test("of a version banner only the number is kept, and no number is unknown", () => {
+  put("m1", ".local/bin/claude", `#!/bin/sh\necho 'Claude 4.5.6-beta.1+b2 ${KEY}'\n`, 0o755);
+  expect(only(run())).toContain("version ~/.local/bin/claude m1: 4.5.6-beta.1+b2 m4: 4.5.6");
+  put("m1", ".local/bin/claude", "#!/bin/sh\necho none\n", 0o755);
+  expect(only(run())).toContain("m1: unknown, the version of ~/.local/bin/claude cannot be read");
+}, LONG);
+
+test("when nothing on either Mac can be read, nothing is saved and the next call tries again", () => {
+  const ssh = readFileSync(join(f.m1, "bin/ssh"), "utf8");
+  const files = [".t3/userdata/settings.json", ".t3/userdata/statev2.sqlite", ".local/bin/codex", ".local/bin/claude"];
+  const good = files.map((file) => readFileSync(join(f.m1, file)));
+  files.forEach((file) => put("m1", file, KEY));
+  fakeSsh("exit 255");
+  expect(run({ daily: "2026-12-29T07:00", status: 2 })).toEqual([]);
+  expect(existsSync(f.state)).toBe(false);
+  files.forEach((file, i) => put("m1", file, good[i]));
+  put("m1", "bin/ssh", ssh);
+  both(".codex/config.toml", `${TOML}\n[mcp_servers.shiny]\n`);
+  expect(only(run({ daily: "2026-12-29T07:15" }))).toContain("shiny");
+}, LONG);
+
+test("a state that cannot be read or replaced stops the run before the line", () => {
+  both(".codex/config.toml", `${TOML}\n[mcp_servers.shiny]\n`);
+  mkdirSync(f.state);
+  expect(run({ status: 2 })).toEqual([]);
+  rmdirSync(f.state);
+  expect(only(run())).toContain("shiny");
+}, LONG);
+
+test("after a kill between line and state the next run compares with the result before it", () => {
   both(".codex/config.toml", `${TOML}\n[mcp_servers.shiny]\n`);
   // The rename that would publish the state never happens, which is what a kill there leaves behind.
   const preload = join(f.dir, "kill.cjs");

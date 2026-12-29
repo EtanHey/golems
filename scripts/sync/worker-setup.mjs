@@ -35,7 +35,8 @@ function readMac(mac, isLocal, unknown) {
   const result = spawnSync(program, args, { input: READER, encoding: "utf8", timeout: 120_000, killSignal: "SIGKILL", maxBuffer: 2 ** 26 });
   if (result.error || result.status === 255) return unknown(mac, "it does not answer");
   let read;
-  try { read = JSON.parse(result.stdout); } catch { return unknown(mac, "its reader failed (needs Python 3.11 or later)"); }
+  try { read = result.status === 0 && JSON.parse(result.stdout); } catch {}
+  if (!read) return unknown(mac, "its reader failed (needs Python 3.11 or later)");
   const value = (part) => ("value" in part ? part.value : unknown(mac, part.unknown));
   let settings = value(read.settings);
   try { if (settings !== undefined) validateSettings(settings, mac); } catch { settings = unknown(mac, "T3 settings have an unexpected shape"); }
@@ -67,12 +68,18 @@ function fullSetupText(macs, read) {
     total += count;
     return `${mac} ${count}${rows.map(([lead, workers]) => `, ${lead ?? "lead unknown"}: ${workers}`).join("")}`;
   });
-  return { total, text: `full-setup workers in 24 hours: ${total} (${parts.join("; ")})` };
+  const atLeast = macs.every((_, i) => read[i]?.fullSetup) ? "" : "at least ";
+  return { total, text: `full-setup workers in 24 hours: ${atLeast}${total} (${parts.join("; ")})` };
 }
 
-// null (unreadable) equals no result, so the next line is written rather than lost.
+// null (broken JSON) equals no result, so the next line is written rather than lost.
+// Any other error stops the run: a state that cannot be replaced would repeat the line every 15 minutes.
 function lastRun() {
-  try { return JSON.parse(readFileSync(STATE, "utf8")); } catch (error) { return error.code === "ENOENT" ? { problems: [] } : null; }
+  try { return JSON.parse(readFileSync(STATE, "utf8")); } catch (error) {
+    if (error.code === "ENOENT") return { problems: [] };
+    if (error instanceof SyntaxError) return null;
+    throw error;
+  }
 }
 
 function append(file, line) {
@@ -96,19 +103,23 @@ try {
   const problems = [];
   const unknown = (mac, why) => void problems.push(`${mac}: unknown, ${why}`);
   const read = macs.map((mac, i) => readMac(mac, i === 0, unknown));
+  const parts = read.flatMap((mac) => (mac ? [mac.settings, mac.loaded, mac.fullSetup, ...Object.values(mac.versions)] : []));
+  if (parts.every((part) => part === undefined)) throw new Error("nothing could be read");
   problems.push(...differences(macs, read), ...macs.flatMap((mac, i) => notAllowed(mac, read[i]?.loaded, allowed)));
   problems.sort();
 
-  const changed = JSON.stringify(last?.problems) !==JSON.stringify(problems);
+  const changed = JSON.stringify(last?.problems) !== JSON.stringify(problems);
   const full = fullSetupText(macs, read);
   const finding = !changed ? `nothing new, ${problems.length} open`
     : problems.join(" | ") || "good again: the Macs match and workers load only what is on the allow list";
   const line = `### @worker-setup → @${to} — ${new Date().toISOString()} ${finding} | ${full.text}`.replace(/[\x00-\x1f\x7f]+/g, " ");
-  // The state is published after the line: a kill in between repeats the line, never loses it.
-  // It is written before the line, so a full disk cannot repeat the line every 15 minutes.
-  writeFileSync(`${STATE}.new`, JSON.stringify({ day, problems }), { mode: 0o600 });
+  // Written before the line, so a full disk cannot repeat the line every 15 minutes. Published after
+  // it: after a kill in between, the next run compares with the result before this one.
+  // The name is this run's own. Two runs at the same moment may write the line twice; that is accepted.
+  const staged = `${STATE}.${process.pid}.new`;
+  writeFileSync(staged, JSON.stringify({ day, problems }), { mode: 0o600 });
   if (changed || full.total > maxFullWorkers) append(inbox, line);
-  renameSync(`${STATE}.new`, STATE);
+  renameSync(staged, STATE);
   console.log(line);
 } catch (error) {
   // The message could quote a settings file, so only the error's code is shown.
