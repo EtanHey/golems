@@ -120,6 +120,11 @@ async function handleComfyStatus(): Promise<Response> {
 async function handleRemotionRender(
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const format = body.format ?? "mp4";
+  if (format === "png") return handleRemotionStill(body);
+  if (format !== "mp4" && format !== "gif") {
+    return Response.json({ error: "Choose mp4, gif or png for Remotion" }, { status: 400 });
+  }
   // Dynamic import to avoid loading Remotion deps if not needed
   try {
     const { renderVideo } = await import("./render/index");
@@ -134,6 +139,7 @@ async function handleRemotionRender(
 
     const job = await renderVideo({
       compositionId,
+      format,
       inputProps: (body.inputProps as Record<string, unknown>) ?? {},
       outputPath: body.outputPath as string | undefined,
     });

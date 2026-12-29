@@ -182,11 +182,15 @@ function buildRequestBody(
       };
 
     case "remotion":
+      if (!["mp4", "gif", "png"].includes(step.outputFormat)) {
+        throw new Error("Choose mp4, gif or png for Remotion");
+      }
       return {
         compositionId: params.compositionId ?? "CodeShowcase",
         inputProps: renderProps(step, previousOutputs.at(-1)),
+        format: step.outputFormat,
         outputPath: context.outputDir
-          ? `${context.outputDir}/remotion-${crypto.randomUUID()}.mp4`
+          ? `${context.outputDir}/remotion-${crypto.randomUUID()}.${step.outputFormat}`
           : undefined,
       };
 

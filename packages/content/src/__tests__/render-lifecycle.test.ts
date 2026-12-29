@@ -3,6 +3,14 @@ import { join } from "node:path";
 import { mkdtempSync, readFileSync, rmdirSync, unlinkSync } from "node:fs";
 import { testBun } from "../../../shared/src/test-bun";
 
+it("matches GIF and PNG filenames to the actual codec and MIME type", () => {
+  const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-files.ts"), "formats"], {
+    env: { PATH: process.env.PATH },
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(0);
+  expect(child.stdout.toString()).toContain("formats verified");
+}, 30000);
+
 it("preserves each clip across overlapping plans in the same directory", () => {
   const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-files.ts")], {
     env: { PATH: process.env.PATH },

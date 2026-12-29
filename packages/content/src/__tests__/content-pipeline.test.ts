@@ -24,7 +24,7 @@ it("routes a composition and sends its props and output directory to the rendere
     expect(url).toBe("http://localhost:4000/api/remotion/render");
     expect(options?.method).toBe("POST");
     expect(JSON.parse(String(options?.body))).toEqual({
-      ...plan.steps[0].params, outputPath,
+      ...plan.steps[0].params, outputPath, format: "mp4",
     });
   } finally {
     send.mockRestore();
@@ -94,7 +94,7 @@ describe("executePlan", () => {
         url, options?.method, JSON.parse(options?.body as string),
       ])).toEqual([
         ["https://render.invalid/api/dataviz/render", "POST", { type: "bar", format: "linkedin", project: "sample" }],
-        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "Preview", inputProps: {} }],
+        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "Preview", inputProps: {}, format: "mp4" }],
       ]);
       expect(result.success).toBe(true);
       expect(result.outputs).toHaveLength(2);
