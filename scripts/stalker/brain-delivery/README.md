@@ -61,10 +61,21 @@ that message with the original attempt identifier.
 - Only after ruling out both a committed write and a late commit, use
   `reconcile-digest <stream-dir> <attempt> --resend` to retry delivery.
 
-Each decision applies only to the pending attempt for the current file.
+Two more states are held, with the reason and a working command in the message:
+receipts that name two IDs, and a saved attempt that cannot be read or does not
+match the receipt. Look in the store, then pass the ID to keep with `--stored`,
+or `--resend` if none is there. The other IDs stay on file as `superseded`.
+A run that was already marked done keeps its mark while its digest is held,
+until the next command really has something to send.
+
+Each decision applies only to the evidence it was printed for.
 An old command cannot release a later hold. If the outcome remains unknown,
 leave the hold in place. Other records and other runs still proceed.
 Process exit and historical replay rows cannot establish delivery.
+
+The scheduled morning run goes on past a held run. It fails once at the end,
+and `LAST-RUN.json` lists each held run with its short digest hash and the
+printed instruction under `held`.
 
 `STALKER_BRAINLAYER_INGEST_TIMEOUT` defaults to `15m`. A standalone store
 shares one budget across all pending records, including time already spent

@@ -19,7 +19,7 @@ finish_delivery() {
     fi
     if [ "$unresolved" = 1 ]; then
         status=unresolved
-        rm -f "$stream_dir/.stage-brainlayer.done"
+        digest_writer unmark "$state_file" || true
     fi
     write_brainlayer_status "$stream_dir" "$status" "$stored_count" "$queued_count" "$total_count" "$replay_file"
     case "$status" in
@@ -59,7 +59,6 @@ ingest_run() {
         record_key="$(payload_record_key "$payload")"
         if [[ "$record_key" == human-digest:* ]]; then
             digest_key="$record_key"
-            rm -f "$stream_dir/.stage-brainlayer.done"
             if ! digest_writer check "$state_file" "$digest_key"; then
                 unresolved=1
                 continue
@@ -75,6 +74,7 @@ ingest_run() {
 
     batch_status=0
     if [ -s "$pending_file" ]; then
+        rm -f "$stream_dir/.stage-brainlayer.done"  # Only now is a new send certain.
         store_payloads "$pending_file" "$state_file" "$pending_digest" || batch_status=$?
     fi
     if [ "$batch_status" = 124 ]; then
@@ -128,7 +128,6 @@ queue_unfinished_run() {
         record_key="$(payload_record_key "$payload")"
         if [[ "$record_key" == human-digest:* ]]; then
             digest_key="$record_key"
-            rm -f "$stream_dir/.stage-brainlayer.done"
             if ! digest_writer check "$state_file" "$record_key"; then
                 unresolved=1
                 continue
@@ -138,6 +137,7 @@ queue_unfinished_run() {
             stored_count=$((stored_count + 1))
             continue
         fi
+        rm -f "$stream_dir/.stage-brainlayer.done"
         if ! store_state_has "$state_file" "$record_key" "queued" "$payload"; then
             queue_payload "$replay_file" "$reason" "$payload"
             append_store_state "$state_file" "$record_key" "queued" "$payload"

@@ -34,20 +34,42 @@ def publish(path, data):
             scratch.unlink(missing_ok=True)
 
 
-def confirmed_id(rows, key):
-    found = None
-    for line in rows.splitlines():
-        try:
-            row = json.loads(line)
-        except (ValueError, UnicodeError):
-            continue  # Unrelated malformed legacy lines are preserved verbatim.
-        if not isinstance(row, dict) or row.get("record") != key or row.get("status") != "stored":
-            continue
-        value = row.get("chunk_id")
-        if not isinstance(value, str) or not value.strip() or (found and found != value):
-            raise ValueError("missing or conflicting stored ID")
-        found = value
-    return found
+def digest_row(line, key):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        return None  # Unrelated malformed legacy lines are preserved verbatim.
+    if isinstance(row, dict) and row.get("record") == key and row.get("status") == "stored":
+        return row
+    return None
+
+
+def stored_ids(rows, key):
+    found = [digest_row(line, key) for line in rows.splitlines()]
+    return [row.get("chunk_id") for row in found if row]
+
+
+def usable(chunk):
+    return isinstance(chunk, str) and bool(chunk.strip())
+
+
+def with_row(rows, payload, chunk):
+    if rows and not rows.endswith(b"\n"):
+        rows += b"\n"
+    return rows + stored_row(payload, chunk)
+
+
+def chosen(token, decision):
+    # A copied command must never decide a later attempt, even for identical
+    # file bytes. Only the operator can rule out a late write.
+    if decision[0] != token:
+        raise ValueError("stale decision")
+    if decision[1:] == ["--resend"]:
+        return None
+    if (len(decision) != 3 or decision[1] != "--stored"
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", decision[2])):
+        raise ValueError("expected --stored ID or --resend")
+    return decision[2]
 
 
 def current_key(run):
@@ -70,45 +92,85 @@ class Digest:
             rows = self.state.read_bytes()
         except FileNotFoundError:
             rows = b""
-        stored = confirmed_id(rows, self.key)
         try:
-            attempt = json.loads(self.journal.read_bytes())
+            raw = self.journal.read_bytes()
         except FileNotFoundError:
+            raw = None
+        except OSError as error:
+            raw = str(error).encode()  # No access: still a hold a person can close.
+        ids = stored_ids(rows, self.key)
+        stored = ids[0] if ids else None
+        attempt, doubt = {}, None
+        if any(not usable(chunk) or chunk != stored for chunk in ids):
+            doubt = f"the receipts name {json.dumps(ids)}"
+        elif raw is not None:
+            try:
+                attempt = self.parse(raw)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                doubt = "the saved attempt cannot be read"
+            else:
+                if ids and attempt.get("chunk_id") != stored:
+                    doubt = "the saved attempt and the receipt disagree"
+        if doubt:
+            return self.settle(rows, raw, ids, doubt, decision)
+        if raw is None:
             if decision:
                 raise ValueError("no pending decision for the current digest")
             return stored
-        if (attempt["run"] != self.run.name or attempt["record"] != self.key
-                or not re.fullmatch("[0-9a-f]{32}", attempt["attempt"])
-                or record_key(attempt["payload"]) != self.key):
-            raise ValueError("attempt does not match run and digest")
         if decision:
-            # A copied command must never decide a later attempt, even for
-            # identical file bytes. Only the operator can rule out a late write.
-            if attempt["attempt"] != decision[0] or stored or "chunk_id" in attempt:
-                raise ValueError("stale decision or already confirmed receipt")
-            if decision[1:] == ["--resend"]:
+            if "chunk_id" in attempt:
+                raise ValueError("already confirmed receipt")
+            chunk = chosen(attempt["attempt"], decision)
+            if chunk is None:
                 self.journal.unlink()
                 os.fsync(LOCK)
-                return
-            if (len(decision) != 3 or decision[1] != "--stored"
-                    or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]*", decision[2])):
-                raise ValueError("expected --stored ID or --resend")
-            attempt["chunk_id"] = decision[2]
+                return None
+            attempt["chunk_id"] = chunk
             publish(self.journal, json.dumps(attempt).encode())
         chunk = attempt.get("chunk_id")
-        if not isinstance(chunk, str) or not chunk.strip():
-            command = shlex.join([str(HERE.parent / "stalker-brainlayer.sh"), "reconcile-digest",
-                                  str(self.run.resolve()), attempt["attempt"]])
-            sys.exit(f"Check BrainLayer or the configured store for run {self.run.name} and digest hash "
-                     f"{self.key.split(':')[1]}, then run {command} --stored ID if it arrived or use "
-                     "--resend instead only if it did not arrive and cannot still commit.")
-        if stored is not None and stored != chunk:
-            raise ValueError("receipt disagrees with acknowledged ID")
+        if chunk is None:
+            self.hold(attempt["attempt"])
         if stored is None:
-            if rows and not rows.endswith(b"\n"):
-                rows += b"\n"
-            publish(self.state, rows + stored_row(attempt["payload"], chunk))
+            publish(self.state, with_row(rows, attempt["payload"], chunk))
         self.journal.unlink()
+        os.fsync(LOCK)
+        return chunk
+
+    def parse(self, raw):
+        attempt = json.loads(raw)
+        if (attempt["run"] != self.run.name or attempt["record"] != self.key
+                or not re.fullmatch("[0-9a-f]{32}", attempt["attempt"])
+                or record_key(attempt["payload"]) != self.key
+                or not usable(attempt.get("chunk_id", "none yet"))):
+            raise ValueError("attempt does not match run and digest")
+        return attempt
+
+    def hold(self, token, doubt=None):
+        command = shlex.join([str(HERE.parent / "stalker-brainlayer.sh"), "reconcile-digest",
+                              str(self.run.resolve()), token])
+        sys.exit(f"Check BrainLayer or the configured store for run {self.run.name} and digest hash "
+                 f"{self.key.split(':')[1]}{f' because {doubt}' if doubt else ''}, then run {command} "
+                 "--stored ID if it arrived or use --resend instead only if it did not arrive and "
+                 "cannot still commit.")
+
+    def settle(self, rows, raw, ids, doubt, decision):
+        # There is no attempt to name, so the command names exactly this evidence.
+        token = hashlib.sha256(repr((raw, ids)).encode()).hexdigest()[:32]
+        if not decision:
+            self.hold(token, doubt)
+        chunk = chosen(token, decision)
+        lines = rows.splitlines(keepends=True)
+        for index, line in enumerate(lines):
+            row = digest_row(line, self.key)
+            if row and row.get("chunk_id") != chunk:
+                # Keep the other ID on file. No reader takes it as a receipt.
+                lines[index] = json.dumps(dict(row, status="superseded"), sort_keys=True).encode() + b"\n"
+        rows = b"".join(lines)
+        if chunk and chunk not in ids:
+            rows = with_row(rows, {"tags": ["record:" + self.key]}, chunk)
+        # A kill between these two writes leaves a hold the next command closes.
+        publish(self.state, rows)
+        self.journal.unlink(missing_ok=True)
         os.fsync(LOCK)
         return chunk
 
@@ -203,6 +265,14 @@ def main():
     if mode == "reconcile":
         Digest(Path(state), current_key(Path(state).parent)).recover(args)
         return
+    if mode == "unmark":
+        # A hold leaves the finished mark alone if this digest has a stored
+        # ID. A mark for another version, or for no ID, has to go.
+        run = Path(state).parent
+        rows = Path(state).read_bytes() if Path(state).exists() else b""
+        if not any(map(usable, stored_ids(rows, current_key(run)))):
+            (run / ".stage-brainlayer.done").unlink(missing_ok=True)
+        return
     key, *args = args
     if mode == "confirm" and not key:
         if Path(state).with_name("digest.md").read_text(errors="replace").strip():
@@ -227,6 +297,6 @@ if __name__ == "__main__":
         print(TIMEOUT_MESSAGE, file=sys.stderr)
         sys.exit(124)
     except (OSError, ValueError, KeyError, AttributeError, TypeError) as error:
-        print(f"Digest delivery failed ({error}), check the receipt and retry ingest-run for the current file.",
-              file=sys.stderr)
+        print(f"Digest delivery failed for run {Path(sys.argv[2]).parent.name} ({error}), "
+              "check the receipt and retry ingest-run for the current file.", file=sys.stderr)
         sys.exit(75)
