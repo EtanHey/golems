@@ -123,11 +123,11 @@ test('remote PR lookup excludes forks, closed PRs and other branches', () => fix
   expect(r.output).toContain('no open PR');
   expect(r.calls).not.toContain('mac --pr');
 }));
-test('multiple open PRs stop Mac measurement and name the manual command', () => fixture(run => {
+test('multiple open PRs leave the Mac table to the manual command without blocking the push', () => fixture(run => {
   const r = run({ HOST_NAME: 'MacBook-Pro', MULTIPLE: '1' });
-  expect(r.status).toBe(1);
+  expect(r.status).toBe(0);
   expect(r.output).toContain('local CI gate PASS');
-  expect(r.output).toMatch(/#42, #73.*Make the Mac table manually.*scripts\/ratchet\/local-run\.sh --pr <number>/);
+  expect(r.output).toMatch(/Mac rows not run here \(fixture has multiple open PRs: #42, #73\).*scripts\/ratchet\/local-run\.sh --pr <N>/);
   expect(r.calls).not.toContain('mac --pr');
 }));
 test('multiple open PRs give CI no body for a loosening ruling', () => fixture(run => {
