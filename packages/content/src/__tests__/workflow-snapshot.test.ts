@@ -88,36 +88,24 @@ async function backup(rows: unknown[]) {
   expect(result.code, result.stderr).toBe(0);
 }
 
-async function restore(hook = "") {
-  const result = await run("restore", hook ? withHook(hook) : {});
+async function restore() {
+  const result = await run("restore");
   expect(result.code, result.stderr).toBe(0);
   return posted.splice(0);
 }
 
 async function failPublication(readDuring = false) {
   data = [changedA, c];
-  // Only this backup loads the hook. Stop at the first real manifest rename.
-  writeFileSync(join(root, "sitecustomize.py"), `
-import os, subprocess, sys
-def fail_publish(event, args):
-    if event != "os.rename" or os.path.basename(args[1]) != ".workflow-list":
-        return
-    if os.environ.get("READ_DURING"):
-        child = os.environ.copy()
-        del child["PYTHONPATH"]
-        subprocess.run(["bash", "scripts/restore-workflows.sh", child["READ_DURING"]],
-                       env=child, check=True, timeout=10)
-    print("fault at workflow list rename", file=sys.stderr)
-    raise OSError("synthetic publication failure")
-sys.addaudithook(fail_publish)
-`);
-  const result = await run("backup", {
-    PYTHONPATH: root,
-    READ_DURING: readDuring ? server.url.origin : "",
-  });
-  expect(result.stderr).toContain("fault at workflow list rename");
+  const hook = stopAt("first rename", readDuring
+    ? 'notify("/paused")\n            raise OSError("synthetic publication failure")'
+    : 'raise OSError("synthetic publication failure")');
+  const race = readDuring ? await overlap("backup", hook, "restore") : undefined;
+  const result = race?.first ?? await run("backup", withHook(hook));
+  if (race) expect(race.second.code, race.second.stderr).toBe(0);
+  expect(result.stderr).toContain("at first rename");
   expect(result.code).not.toBe(0);
   expect(result.stdout).not.toContain("Backup complete");
+  return race?.contended;
 }
 
 test("successful publication switches all restored bytes and membership together", async () => {
@@ -129,10 +117,11 @@ test("successful publication switches all restored bytes and membership together
 
 test("restores during and after a failed replacement both send the old snapshot", async () => {
   await backup([a, b]);
-  await failPublication(true);
+  const contended = await failPublication(true);
   const during = posted.splice(0);
   const after = await restore();
   expect({ during, after }).toEqual({ during: oldBodies, after: oldBodies });
+  expect(contended).toBe(true);
 }, 20000);
 
 for (const source of ["listed", "legacy"]) {
@@ -318,50 +307,31 @@ test("a failed final list rename reports a committed snapshot and keeps it resto
   expect(await restore()).toEqual([]);
 }, 20000);
 
-for (const source of ["listed", "legacy"]) {
-  test(`${source} capture retries a publication between file reads with unchanged names`, async () => {
-    await seed();
-    const list = read(".workflow-list");
-    if (source === "legacy") unlinkSync(join(root, "workflows", ".workflow-list"));
-    data = [changedA, changedB];
-    const captured = await restore(`
-armed = True
-def advance(event, args):
-    global armed
-    if event == "open" and armed and str(args[0]).endswith("/2_b.json"):
-        armed = False
-        child = os.environ.copy()
-        del child["PYTHONPATH"]
-        subprocess.run(["bash", "scripts/backup-workflows.sh", endpoint],
-                       env=child, stdout=subprocess.DEVNULL, check=True, timeout=10)
-sys.addaudithook(advance)
-`);
-    expect(read(".workflow-list")).toBe(list);
-    expect(read("1_a.json")).toBe(pretty(changedA));
-    expect(captured).toEqual([wire(changedA), wire(changedB)]);
-  }, 20000);
-}
-
-test("two competing writers serialize on the directory across the manifest rename", async () => {
-  data = [a, b];
-  const arrived = Promise.withResolvers<void>();
+// Pause the first command at an actual file operation. Probe contention using
+// the second command's own lock, then release the first so both can finish.
+async function overlap(holder: "backup" | "restore", hook: string, waiter: "backup" | "restore") {
+  const paused = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   const busy = Promise.withResolvers<void>();
   barrier = async (path) => {
-    if (path === "/barrier/publishing") {
-      arrived.resolve();
+    if (path === "/barrier/paused") {
+      paused.resolve();
       await release.promise;
     } else if (path === "/barrier/contended") {
       busy.resolve();
     }
   };
-  const first = run("backup", withHook(stopAt("first rename", 'notify("/publishing")')));
-  await Promise.race([arrived.promise, first.then(() => { throw new Error("missed first rename"); })]);
-  data = [changedA, c];
-  const second = run("backup", withHook(`
+  const first = run(holder, withHook(hook));
+  await Promise.race([paused.promise, first.then(() => { throw new Error("missed pause"); })]);
+  if (holder === "backup" && waiter === "backup") data = [changedA, c];
+  const second = run(waiter, withHook(`
 lock = fcntl.flock
 def observe(fd, flags):
-    if flags == fcntl.LOCK_EX:
+    if flags in (fcntl.LOCK_SH, fcntl.LOCK_EX):
+        if ${holder === "restore" ? "True" : "False"}:
+            # A second reader must be able to join the first one.
+            lock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            lock(fd, fcntl.LOCK_UN)
         try:
             lock(fd, flags | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -371,8 +341,35 @@ fcntl.flock = observe
 `));
   const contended = await Promise.race([busy.promise.then(() => true), second.then(() => false)]);
   release.resolve();
-  const results = await Promise.all([first, second]);
-  for (const result of results) expect(result.code, result.stderr).toBe(0);
+  return { first: await first, second: await second, contended };
+}
+
+for (const source of ["listed", "legacy"]) {
+  test(`${source} restore holds a shared lock between file reads with unchanged names`, async () => {
+    await seed();
+    const list = read(".workflow-list");
+    if (source === "legacy") unlinkSync(join(root, "workflows", ".workflow-list"));
+    data = [changedA, changedB];
+    const { first, second, contended } = await overlap("restore", `
+def pause(event, args):
+    if event == "open" and str(args[0]).endswith("/2_b.json"):
+        notify("/paused")
+sys.addaudithook(pause)
+`, "backup");
+    expect(first.code, first.stderr).toBe(0);
+    expect(second.code, second.stderr).toBe(0);
+    expect(contended).toBe(true);
+    expect(posted.splice(0)).toEqual(oldBodies);
+    expect(read(".workflow-list")).toBe(list);
+    expect(await restore()).toEqual([wire(changedA), wire(changedB)]);
+  }, 20000);
+}
+
+test("two competing writers serialize on the directory across the manifest rename", async () => {
+  data = [a, b];
+  const hook = stopAt("first rename", 'notify("/paused")');
+  const { first, second, contended } = await overlap("backup", hook, "backup");
+  for (const result of [first, second]) expect(result.code, result.stderr).toBe(0);
   expect(contended).toBe(true);
   expect(await restore()).toEqual(nextBodies);
   expect(read("2_b.json")).toBe(pretty(b));

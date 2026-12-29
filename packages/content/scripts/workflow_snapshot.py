@@ -8,7 +8,7 @@ import re
 import stat
 import subprocess
 import sys
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from unicodedata import normalize
@@ -121,39 +121,25 @@ def capture_flat(directory, names):
     return select(files)
 
 
-def capture(directory):
-    manifest = directory / MANIFEST
-    for _ in range(5):
-        try:
-            handle = manifest.open("rb")
-        except FileNotFoundError:
-            if manifest.is_symlink():
-                raise ValueError("Invalid workflow list")
-            handle = None
-        # Keep the descriptor open so its inode cannot be recycled during capture.
-        with handle or nullcontext():
-            doc = read_manifest(handle) if handle else None
-            if isinstance(doc, dict):
-                return select(doc["files"])
-            try:
-                selected = capture_flat(directory, doc)
-            except (OSError, ValueError):
-                if changed(manifest, handle):
-                    continue
-                raise
-            if not changed(manifest, handle):
-                if handle is None:
-                    print("Warning: no workflow list found, restoring legacy exports", file=sys.stderr)
-                return selected
-    raise ValueError("Workflow list kept changing, retry restore")
-
-
-def changed(manifest, handle):
+@contextmanager
+def locked(directory, mode):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        current = manifest.stat()
-    except FileNotFoundError:
-        return handle is not None
-    return handle is None or not os.path.samestat(os.fstat(handle.fileno()), current)
+        fcntl.flock(fd, mode)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def capture(directory):
+    with locked(directory, fcntl.LOCK_SH):
+        manifest = directory / MANIFEST
+        if not os.path.lexists(manifest):
+            print("Warning: no workflow list found, restoring legacy exports", file=sys.stderr)
+            return capture_flat(directory, None)
+        with manifest.open("rb") as source:
+            doc = read_manifest(source)
+        return select(doc["files"]) if isinstance(doc, dict) else capture_flat(directory, doc)
 
 
 def restore(endpoint, directory):
@@ -258,9 +244,7 @@ def install(directory, fd, files):
 
 def publish(directory, workflows):
     manifest = directory / MANIFEST
-    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+    with locked(directory, fcntl.LOCK_EX) as fd:
         for path in directory.glob(".workflow-stage-*"):
             if re.fullmatch(r"\.workflow-stage-[0-9a-f]{32}", path.name):
                 discard_stage(path)
@@ -272,8 +256,6 @@ def publish(directory, workflows):
                 raise ValueError(f"Duplicate workflow filename: {name}")
             files[name] = {"body": json.dumps(row, indent=2, allow_nan=False)}
         install(directory, fd, files)
-    finally:
-        os.close(fd)
     for name in files:
         print(f"  Saved: {name}")
     print(f"\nBacked up {len(files)} workflows to {directory}/")
