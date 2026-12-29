@@ -4219,19 +4219,19 @@ def attribute_size(fd, name):
     return size
 
 
-def check_attributes(fd, rel, *, ds_store=False):
+def check_attributes(fd, rel, *, ds_store=False, kind='moved-aside-app'):
     for name in attribute_names(fd):
         if name in MOVED_ASIDE_ATTRIBUTES or (
                 ds_store and name == FINDER_INFO and attribute_size(fd, name) == FINDER_INFO_BYTES):
             continue
-        raise Refused(f'moved-aside-app: extended attribute {name!r} ({rel})')
+        raise Refused(f'{kind}: extended attribute {name!r} ({rel}). Look at what it holds before previewing again.')
 
 
 def is_small_ds_store(name, info):
     return name == '.DS_Store' and stat.S_ISREG(info.st_mode) and info.st_size <= MAX_DS_STORE_BYTES
 
 
-def check_entry_attributes(dir_fd, name, info, rel):
+def check_entry_attributes(dir_fd, name, info, rel, kind='moved-aside-app'):
     """The same for one walked entry. Only macOS can open a symlink itself; elsewhere a symlink is not looked at."""
     link = stat.S_ISLNK(info.st_mode)
     if link and not hasattr(os, 'O_SYMLINK'):
@@ -4241,7 +4241,7 @@ def check_entry_attributes(dir_fd, name, info, rel):
     try:
         if not os.path.samestat(info, os.fstat(fd)):
             raise Refused(f'{rel} changed while it was read')
-        check_attributes(fd, rel, ds_store=is_small_ds_store(name, info))
+        check_attributes(fd, rel, ds_store=is_small_ds_store(name, info), kind=kind)
     finally:
         os.close(fd)
 
@@ -6474,6 +6474,9 @@ def source_copy_proof(bound, home, entry, entries, tracked):
     ancestors = bound.target.relative_to(home).parts
     keys, size = {'.': unlink_key(bound.info)}, bound.info.st_blocks * 512
     sources, loose, links, denied, blobs = set(), {}, [], {}, {}
+    if bound.info.st_uid != os.getuid():
+        raise Refused("source-copy: the copy's own folder is another user's. Look at it before previewing again.")
+    check_attributes(bound.root_fd, '.', kind='source-copy')
     for rel, info, fd, name in walk_fd(bound.root_fd):
         kind = stat.S_IFMT(info.st_mode)
         if fold(name) == '.git':
@@ -6484,6 +6487,7 @@ def source_copy_proof(bound, home, entry, entries, tracked):
                           'previewing again.')
         if kind != _DIR and info.st_nlink != 1:
             raise Refused(f'source-copy: {rel} has a second hard link. Look at it before previewing again.')
+        check_entry_attributes(fd, name, info, rel, 'source-copy')
         keys[rel] = unlink_key(info)
         size += info.st_blocks * 512
         rows = tracked.get(rel, ())
@@ -6563,11 +6567,9 @@ def manifest_proofs(entries, targets, home):
             proofs.append((index, 'shared runtime', str(runtime_shared(Path(entry['path']), home))))
         elif entry['kind'] == 'retired-checkout':
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
-        elif entry['kind'] == 'released-clone':
-            proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
-            if 'saved_to' in entry:
-                folders.append((index, 'saved_to', entry['saved_to']))
-        elif entry['kind'] == 'source-copy':
+        elif entry['kind'] in ('released-clone', 'source-copy'):
+            if entry['kind'] == 'released-clone':
+                proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
             if 'saved_to' in entry:
                 folders.append((index, 'saved_to', entry['saved_to']))
         elif entry['kind'] == 'verified-archive':
