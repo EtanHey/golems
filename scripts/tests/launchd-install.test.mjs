@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -104,6 +104,95 @@ fi
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+const timedLabel = "com.golems.marketplace-gc";
+// A print consumes one scripted observation. Keep the loaded bytes separate
+// from the file on disk so an unload without a successful replacement is visible.
+function timedInstall({ states, rival, batch = false }, check) {
+  const home = mkdtempSync(join(tmpdir(), "golems-timed-"));
+  try {
+    const bin = join(home, "bin"), agents = join(home, "Library/LaunchAgents");
+    const installed = join(agents, timedLabel + ".plist");
+    const original = `<plist><dict><key>Label</key><string>${timedLabel}</string>
+      <key>ProgramArguments</key><array><string>${bin}/old</string></array>
+      <key>StartInterval</key><integer>60</integer></dict></plist>`;
+    mkdirSync(bin);
+    mkdirSync(agents, { recursive: true });
+    stageKeeper(home);
+    writeFileSync(installed, original);
+    writeFileSync(join(home, "loaded"), original);
+    writeFileSync(join(home, "states"), states.join("\n") + "\n");
+    const stub = (name, script) => writeFileSync(join(bin, name), "#!/bin/bash\n" + script, { mode: 0o755 });
+    stub("old", "exit 0");
+    // Never run the OAuth installer, which uses an absolute launchctl path.
+    stub("node", `case "$1" in
+      */install-google-drive-oauth-guard.mjs) exit 0 ;;
+      */job-app-program.mjs) exec "$REAL_NODE" "$@" ;;
+      *) exit 99 ;;
+    esac`);
+    stub("plutil", `case "$1" in
+      -lint) [[ -s "$2" ]] ;;
+      -type) [[ "$2" == StartInterval ]] && echo integer ;;
+      *) exit 1 ;;
+    esac`);
+    stub("launchctl", `
+      case "$1" in
+        print)
+          [[ "$2" == */"$LABEL" && -f "$HOME/loaded" ]] || exit 1
+          read -r state < "$HOME/states" || state=idle
+          sed '1d' "$HOME/states" > "$HOME/next" && mv "$HOME/next" "$HOME/states"
+          echo "$state" > "$HOME/last"
+          echo "state = $state" ;;
+        bootout)
+          [[ "$2" == */"$LABEL" ]] || exit 99
+          echo "bootout $(cat "$HOME/last")" >> "$HOME/events"
+          rm "$HOME/loaded" ;;
+        bootstrap)
+          [[ "$3" == */"$LABEL.plist" ]] || exit 0
+          [[ ! -f "$HOME/loaded" ]] || exit 5
+          echo bootstrap >> "$HOME/events"
+          cp "$3" "$HOME/loaded" ;;
+        *) exit 99 ;;
+      esac`);
+    // Suspend A at its first wait. Run B to completion before A may resume.
+    stub("sleep", `
+      echo "wait $1" >> "$HOME/events"
+      if [[ -n "$RIVAL" && ! -e "$HOME/rival" ]]; then
+        if [[ "$RIVAL" == batch ]]; then
+          RIVAL= bash launchd/install.sh
+        else
+          RIVAL= bash launchd/install-job.sh "$LABEL"
+        fi > "$HOME/rival" 2>&1
+        echo "$?" >> "$HOME/rival"
+      fi`);
+    const result = Bun.spawnSync(["bash", ...batch ? ["launchd/install.sh"] : ["launchd/install-job.sh", timedLabel]], {
+      cwd: repoRoot, env: { HOME: home, PATH: `${bin}:${nodePath}`, LABEL: timedLabel, REAL_NODE: realNode, RIVAL: rival ?? "" },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const read = name => existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "";
+    check({ result, original, installed: readFileSync(installed, "utf8"), loaded: read("loaded"),
+      events: read("events").trim().split("\n"), contender: read("rival") });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+for (const rival of ["single", "batch"]) {
+  test(`same-label install keeps a loaded executable when racing ${rival}`, () => {
+    timedInstall({ states: ["running", "idle"], rival }, ({ result, installed, loaded, contender, events }) => {
+      expect(events[0]).toBe("wait 1");
+      expect(contender).not.toBe("");
+      expect(loaded, "racing installers left the label unloaded").toBe(installed);
+      const job = readPlist(loaded);
+      expect(job.Label).toBe(timedLabel);
+      expect(job.StartInterval).toBe(3600);
+      accessSync(job.ProgramArguments[0], constants.X_OK);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(contender).toContain(`another install holds ${timedLabel}`);
+      expect(events).toEqual(["wait 1", "bootout idle", "bootstrap"]);
+    });
+  }, 30000);
 }
 
 describe("launchd installer lifecycle (stubbed launchctl)", () => {

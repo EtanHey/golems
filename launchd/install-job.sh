@@ -18,6 +18,8 @@ if [[ $label == com.golems.disk-keeper ]]; then
   mkdir -p "$HOME/.golems/fleet"  # its log directory
 fi
 installed="$HOME/Library/LaunchAgents/$label.plist"
+source "$script_dir/unload-label.sh"
+lock_install "$label"
 candidate="$installed.candidate"
 "$script_dir/render-plist.sh" "$source_plist" "$candidate"
 # A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
@@ -41,7 +43,6 @@ if [[ ${2:-} == --skip-launchctl ]]; then
 fi
 
 domain="gui/$(id -u)"
-source "$script_dir/unload-label.sh"
 # Read only service fields, never nested dictionaries such as the environment.
 job_summary() {
   launchctl print "$domain/$1" | awk '

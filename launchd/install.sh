@@ -71,8 +71,9 @@ mkdir -p "$LAUNCH_AGENTS" "$HOME/.golems/fleet"
 
 "$NODE_BIN" "$SCRIPT_DIR/../scripts/install-google-drive-oauth-guard.mjs" install
 
-for plist in "${PLISTS[@]}"; do
-    label="${plist%.plist}"
+install_plist() (
+    local plist="$1" label="${1%.plist}"
+    lock_install "$label"
 
     # Prepare and verify before touching the loaded job or installed definition.
     echo "  Installing $plist..."
@@ -90,6 +91,10 @@ for plist in "${PLISTS[@]}"; do
         echo "ERROR: Failed to bootstrap $label in $domain" >&2
         exit 1
     fi
+)
+
+for plist in "${PLISTS[@]}"; do
+    install_plist "$plist"
 done
 
 # Keep the previous monitor until its replacement has bootstrapped.

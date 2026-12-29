@@ -1,3 +1,16 @@
+# One label per shell (or subshell). Claim before rendering the shared
+# candidate and hold through bootstrap or rollback, including early exits.
+lock_install() {
+    local agents="$HOME/Library/LaunchAgents"
+    install_lock="$agents/$1.plist.install-lock"
+    mkdir -p "$agents"
+    if ! mkdir -m 700 "$install_lock"; then
+        echo "ERROR: cannot lock $install_lock; check whether another install holds $1" >&2
+        return 1
+    fi
+    trap 'rmdir "$install_lock"' EXIT
+}
+
 # Shared launchd departure barrier. Caller supplies domain.
 unload_label() {
     local label="$1"
