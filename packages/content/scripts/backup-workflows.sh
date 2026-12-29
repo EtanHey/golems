@@ -58,9 +58,14 @@ for wf in workflows:
     print(f'  Saved: {filename}')
 
 # Publish the complete selection together, including an empty snapshot.
-with tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False) as manifest:
-    json.dump(exports, manifest)
-os.replace(manifest.name, os.path.join(directory, '.workflow-list'))
+manifest = tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False)
+try:
+    with manifest:
+        json.dump(exports, manifest)
+    os.replace(manifest.name, os.path.join(directory, '.workflow-list'))
+except BaseException:
+    os.unlink(manifest.name)
+    raise
 
 print(f'\nBacked up {len(workflows)} workflows to {directory}/')
 " "$N8N_URL/api/v1/workflows" "$WORKFLOWS_DIR"

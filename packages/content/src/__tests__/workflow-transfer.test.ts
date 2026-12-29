@@ -110,6 +110,17 @@ test("restore reports accepted count when the connection drops", async () => {
   expect(result.stderr).toContain("after 1 workflows");
 }, 20000);
 
+test("failed workflow list publication leaves no temporary file", async () => {
+  const target = join(workflows, ".workflow-list");
+  mkdirSync(target);
+  try {
+    expect((await run("backup", { data: [] })).code).not.toBe(0);
+    expect(readdirSync(workflows)).toEqual([".workflow-list"]);
+  } finally {
+    rmdirSync(target);
+  }
+}, 20000);
+
 test("restore leaves deleted workflows on disk and out of the latest backup", async () => {
   const keep = { id: "1", name: "Keep" };
   const removed = { id: "2", name: "Removed" };
