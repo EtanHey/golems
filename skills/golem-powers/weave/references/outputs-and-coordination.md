@@ -16,10 +16,9 @@ Deliverable 1 is the *terminal* artifact. If you can only land one, land the gat
    dispositions ONLY, §4 (verification-and-discharge.md) — not invented). Big initial collab = **modularize/
    componentize first**, then 4–5 LEAD orchestrators (one per track). These are
    **example track intents only; leads own the design**:
-   - **cmuxLayer** — fix deterministic pane placement (the recurring pain).
    - **BrainLayer** — engine/package split; BrainBar = its own package.
    - **VoiceLayer**.
-   - **MCL (Meta-Comms Layer)** — its own *secure* repo, cmux-adjacent, **all AI
+   - **MCL (Meta-Comms Layer)** — its own *secure* repo, **all AI
      reviewers enforced**; a deep-research candidate.
    - **MCP-layer**.
    Per the project-OS vision, each domain **LEAD** authors and owns that track's
@@ -109,7 +108,7 @@ The weaver coordinates through collab channels (§5 item 1) — so it lives and 
 
 1. **ARM AN INBOUND MONITOR AS FIRST ACTION.** `/collab-monitor` on the channel (`collab-monitor.sh start @<your-claim> <channel.md>`, then a persistent `Monitor` on `follow @<your-claim>`) BEFORE any mining/dispatch. It fires only on mail addressed to you and never on your own posts; never hand-roll a `^### ` grep, which fires on every post. Post your `> CLAIM … monitor=<task-id>` only with the real task id from that monitor. This is what makes the `monitor=<task-id>` field in §5b TRUE instead of aspirational.
 2. **NEVER IDLE-AND-BLIND.** Lane/weave done → either pick up monitor-surfaced work or post `✅ DONE … standing by, monitor ARMED` and keep it running. A stopped/never-armed monitor on a "standing by" seat is THE failure.
-3. **VERIFY ENGAGEMENT WHEN YOU ROUTE.** When the weave routes an action `@some-lead` (§4 (verification-and-discharge.md)/§5 conversion-to-change), confirm the lead actually engaged (`read_screen` / `list_agents({agent_ids:[id], detail:"full"})` shows it on the NEW task) — a route to a monitor-less lead is a dropped action, and dropped actions are exactly what the weave exists to prevent. Flag monitor-suspect leads in the action-ledger.
+3. **VERIFY ENGAGEMENT WHEN YOU ROUTE.** When the weave routes an action `@some-lead` (§4 (verification-and-discharge.md)/§5 conversion-to-change), confirm the lead actually engaged (one `t3_thread_read` shows it on the NEW task) — a route to a monitor-less lead is a dropped action, and dropped actions are exactly what the weave exists to prevent. Flag monitor-suspect leads in the action-ledger.
 4. **SEED IT DOWNSTREAM.** Every lead-boot brief the weave emits (§5) MUST include "arm a persistent collab monitor as your FIRST action" as a gate, not a suggestion.
 
 `Monitor` command pattern: `/collab-monitor`; orchestrator framing: `/orc` → "THE SECOND CARDINAL RULE".

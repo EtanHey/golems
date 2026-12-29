@@ -7,7 +7,7 @@
 ## The six rules
 
 1. **Every row is a real failure we hit**, replayed against the REAL binary or service
-   (a cmux NIGHTLY socket, not a fake screen; the real daemon/DB fixture; the real socket/app; a
+   (the real daemon/DB fixture; the real socket/app; a
    hook as the real installer installed it, not the hook's source). Each row is shown to FAIL on
    the bug commit and PASS on the fix commit, and records both SHAs (`bug_sha`, `fix_sha`).
    "Installed" in a per-PR row means installed into a scratch HOME, never the live machine (see

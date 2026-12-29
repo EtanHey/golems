@@ -16,7 +16,7 @@ Run via `$HOME/.golems/skills/golem-powers/skill-creator/scripts/cleaner-<rule>.
 **Script:** `cleaner-detect-dupes.sh`
 **Detects:** two or more skills whose trigger keyword sets overlap by ≥50% (after lowercasing + tokenizing the `description:` Triggers section).
 **Severity:** WARN (some overlap is intentional — flag for human review).
-**Known dupes** (per recon-01): retired CLI-agent launcher skill ↔ cmux-agents, retired structural-authoring skill ↔ skill-creator, claude-web-research ↔ claude-desktop-research (already deprecated), retired review-router ↔ coderabbit, golem-install ↔ wizard, linkedin-post ↔ maintenance/workflows/linkedin.
+**Known dupes** (per recon-01): retired structural-authoring skill ↔ skill-creator, claude-web-research ↔ claude-desktop-research (already deprecated), retired review-router ↔ coderabbit, golem-install ↔ wizard, linkedin-post ↔ maintenance/workflows/linkedin.
 
 ### Rule 2 — Description bloat (>700 chars hard cap)
 **Script:** `cleaner-detect-bloat.sh --descriptions`
@@ -29,7 +29,7 @@ Run via `$HOME/.golems/skills/golem-powers/skill-creator/scripts/cleaner-<rule>.
 **Script:** `cleaner-detect-bloat.sh --bodies`
 **Detects:** SKILL.md body + workflow/adapter/reference subtree total token estimate (chars/4) >5K tokens.
 **Severity:** WARN (body loads only on invocation, but bloat compounds).
-**Known offenders** (per recon-02): agada-bench (~27K extras), skill-creator (~14K extras), maintenance (~12K), coach (~12K), large-plan (~10K), cmux-agents (~10K), 1password (~7K), golem-install (~7K), claude-desktop-research (~7K), convex (~7K).
+**Known offenders** (per recon-02): agada-bench (~27K extras), skill-creator (~14K extras), maintenance (~12K), coach (~12K), large-plan (~10K), 1password (~7K), golem-install (~7K), claude-desktop-research (~7K), convex (~7K).
 **Fix:** split workflows into smaller workflow files OR trim duplicative content; promote rarely-loaded references to a separate skill.
 
 ### Rule 4 — Dead skill (zero invocations)
