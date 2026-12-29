@@ -25,6 +25,14 @@ setup() {
   done
 }
 
+@test "unknown dependency options return JSON errors" {
+  for args in "--json --unknown" "--unknown --json"; do
+    run env -i PATH=/usr/bin:/bin /bin/bash "${SCRIPT%/*}/check-deps.sh" $args
+    [ "$status" -eq 1 ]
+    [[ "$output" == '{"error":"Unknown option"}' ]]
+  done
+}
+
 teardown() {
   [ -n "${FAKE_HOME:-}" ] && rm -rf "$FAKE_HOME"
 }
