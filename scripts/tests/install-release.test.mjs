@@ -404,6 +404,13 @@ test("Codex and Gemini links that forward to the agents folder go with a retired
     expect(present([join(gemini, 'own')])).toHaveLength(1);
   }
 });
+test("a Gemini link with a retired skill's name stays when it leads to a person's own folder, there or gone", () => {
+  const dir = home(), gemini = join(dir, '.gemini/config/skills'), own = [join(gemini, 'cmux'), join(gemini, 'cmux-agents')];
+  mkdirSync(gemini, { recursive: true }); mkdirSync(join(dir, 'projects/skills/cmux'), { recursive: true });
+  symlinkSync('../../../projects/skills/cmux', own[0]); symlinkSync('../../../projects/skills/cmux-agents', own[1]);
+  const result = install(dir); ok(result);
+  expect(present(own)).toEqual(own); expect(result.stdout).not.toContain('Removed retired');
+});
 test('a retired list that is not whole or cannot be read stops the install before activation and is named', () => {
   const list = 'standards/retired-layers.json', whole = readFileSync(join(repo, list), 'utf8');
   const stopped = (dir, tarball, sums) => {
