@@ -227,6 +227,46 @@ def literal_source_write(code):
     return None
 
 
+_SEARCH = {"replace", "find", "rfind", "index", "count", "startswith", "endswith", "split", "partition"}
+_OPENING = re.compile(rb"(?:^|(?<=\n)|(?<=\\n))(/\*\*)(?=$|\s|\\n)")
+
+
+def _search_text(code, tree, starts):
+    """Mask only a literal search term's opening, leaving all other text visible."""
+    raw = bytearray(code, "utf-8")
+    imports = {n.asname or n.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.alias)}
+    if "*" in imports:
+        return code
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute)
+                and node.func.attr in _SEARCH):
+            receiver = node.func.value
+            term = node.args[0]
+        elif (isinstance(node, ast.Compare) and len(node.ops) == 1
+              and isinstance(node.ops[0], (ast.In, ast.NotIn))):
+            receiver = node.comparators[0]
+            term = node.left
+        else:
+            continue
+        while isinstance(receiver, ast.Attribute):
+            receiver = receiver.value
+        if isinstance(receiver, ast.Name) and receiver.id in imports:
+            continue
+        if not isinstance(term, ast.Constant) or not isinstance(term.value, str):
+            continue
+        start = starts[term.lineno - 1] + term.col_offset
+        end = starts[term.end_lineno - 1] + term.end_col_offset
+        literal = raw[start:end]
+        width = 3 if literal.startswith((b"\"\"\"", b"'''")) else 1
+        body = literal[width:-width]
+        if body.replace(b"\\n", b"\n") != term.value.encode("utf-8"):
+            continue  # adjacent literals, prefixes or other escapes
+        for match in _OPENING.finditer(body):
+            pos = start + width + match.start(1)
+            raw[pos:pos + 3] = b"   "
+    return raw.decode("utf-8")
+
+
 def documentation_text(code):
     """Mask only doc delimiters in passive data. A later unknown use of a
     variable anywhere in the program cancels the entire exemption.
@@ -240,7 +280,7 @@ def documentation_text(code):
         for stmt in tree.body:
             values = _data_values(stmt)
             if values is None:
-                return code
+                return _search_text(code, tree, starts)
             while values:
                 node = values.pop()
                 if isinstance(node, (ast.List, ast.Tuple)):
@@ -266,7 +306,7 @@ def documentation_text(code):
                         pos = start + width + end
                         raw[pos:pos + 2] = b"  "
                 elif not isinstance(node, (ast.Name, ast.Constant)):
-                    return code
+                    return _search_text(code, tree, starts)
         return raw.decode("utf-8")
     except (SyntaxError, ValueError, LookupError, RecursionError, MemoryError):
         return code
