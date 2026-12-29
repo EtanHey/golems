@@ -5,11 +5,75 @@ select_atomic_move() {
   if mv --version >/dev/null 2>&1; then mv_noderef=-fT; else mv_noderef=-fh; fi
 }
 atomic_move() { mv "$mv_noderef" "$1" "$2"; }
+fail() { printf 'golems install: %s\n' "$*" >&2; exit 1; }
+# Parse JSON without a runtime dependency. Only selected scalar fields are
+# emitted; scan a character array so macOS awk does not repeatedly copy the
+# full document. Unselected strings are validated without building their value.
+json_fields() {
+  awk -v catalog="${3-false}" '
+  function bad() { exit 1 }
+  function ws() { while (pos <= size && ch[pos] ~ /[ \t\r\n]/) pos++ }
+  function selected(p) { return catalog=="true" || p ~ /^(version|commit|tarball_sha256|manifest_sha256|source|private_gate|files\.[0-9]+\.(path|sha256|mode)|([0-9]+\.)?(tag_name|draft|prerelease|created_at))$/ }
+  function str(capture, out,c,e,h,i) {
+    if (ch[pos++] != "\"") bad()
+    while (pos <= size) {
+      c=ch[pos++]; if (c=="\"") return out
+      if (c ~ /[[:cntrl:]]/) bad()
+      if (c=="\\") {
+        e=ch[pos++]
+        if (e=="u") { h=""; for(i=0;i<4;i++) h=h ch[pos+i]; if (length(h)!=4 || h ~ /[^0-9a-fA-F]/) bad(); pos+=4; c="\\u" h }
+        else if (e ~ /^["\\\/]$/) c=e
+        else if (e ~ /^[bfnrt]$/) c="\\" e
+        else bad()
+      }
+      if (capture) out=out c
+    }
+    bad()
+  }
+  function value(p, c,k,n,v,q) {
+    ws(); c=ch[pos]
+    if (c=="{" || c=="[") {
+      if(catalog=="true") print p "\t" (c=="{" ? "object" : "array")
+      pos++; ws(); q=(c=="{" ? "}" : "]")
+      if (ch[pos]==q) {pos++; if(p=="" && q=="]") print "length\t0"; return}
+      n=0
+      while (1) {
+        ws(); if (c=="{") {k=str(1); ws(); if(ch[pos++]!=":") bad()} else k=n++
+        v=(p=="" ? k : p "." k); if (seen[v]++) bad(); value(v); ws()
+        k=ch[pos++]; if(k==q) {if(p=="" && q=="]") print "length\t" n; return}; if(k!=",") bad()
+      }
+    }
+    if (c=="\"") v=str(selected(p))
+    else { v=""; while (pos<=size && ch[pos] !~ /[ \t\r\n,}\]]/) v=v ch[pos++]
+      if(v !~ /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$/) bad()
+    }
+    if (selected(p)) print p "\t" v (catalog=="true" ? "\t" (c=="\"" ? "string" : "scalar") : "")
+  }
+  {nchars=split($0,line,""); for(j=1;j<=nchars;j++) ch[++size]=line[j]; ch[++size]="\n"} END {pos=1; value(""); ws(); if(pos<=size) bad()}
+  ' "$1" > "$2" || fail "invalid JSON: $1"
+}
+# Skill names of retired layers, all or none. A release from before the list retires nothing.
+# Fields added later are ignored, so an older installer can still install a newer release.
+read_retired_skills() {
+  : > "$work/retired-skills"
+  [ -e "$1" ] || return 0
+  json_fields "$1" "$work/retired.tsv" true
+  awk -F '\t' '
+    # Containers have two fields; a third says the value is a string or a scalar.
+    $1=="layers" {if($2!="array" || NF!=2) exit 1; list=1; next}
+    $1 ~ /^layers\.[0-9]+$/ {if($2!="object" || NF!=2) exit 1; layers++; next}
+    $1 ~ /^layers\.[0-9]+\.skills$/ {if($2!="array" || NF!=2) exit 1; skills++; next}
+    $1 ~ /^layers\.[0-9]+\.skills\.[0-9]+$/ {
+      if($3!="string" || $2 !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/) exit 1
+      print $2
+    }
+    END {if(!list || layers!=skills) exit 1}
+  ' "$work/retired.tsv" > "$work/retired-skills" || fail "invalid list of retired layers: $1"
+}
 main() {
 set -eu
 umask 077
 select_atomic_move
-fail() { printf 'golems install: %s\n' "$*" >&2; exit 1; }
 channel=nightly prefix=${HOME:?HOME is required}/.golems from='' sums='' replace=false preserve_releases=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -70,52 +134,6 @@ read_current() {
 installed_release=$(CDPATH='' cd -P "$prefix/current" 2>/dev/null && pwd) || installed_release=''
 running_release=$(CDPATH='' cd -P "$(dirname "$0")/../.." 2>/dev/null && pwd) || running_release=''
 
-# Parse JSON without a runtime dependency. Only selected scalar fields are
-# emitted; scan a character array so macOS awk does not repeatedly copy the
-# full document. Unselected strings are validated without building their value.
-json_fields() {
-  awk -v catalog="${3-false}" '
-  function bad() { exit 1 }
-  function ws() { while (pos <= size && ch[pos] ~ /[ \t\r\n]/) pos++ }
-  function selected(p) { return catalog=="true" || p ~ /^(version|commit|tarball_sha256|manifest_sha256|source|private_gate|files\.[0-9]+\.(path|sha256|mode)|([0-9]+\.)?(tag_name|draft|prerelease|created_at))$/ }
-  function str(capture, out,c,e,h,i) {
-    if (ch[pos++] != "\"") bad()
-    while (pos <= size) {
-      c=ch[pos++]; if (c=="\"") return out
-      if (c ~ /[[:cntrl:]]/) bad()
-      if (c=="\\") {
-        e=ch[pos++]
-        if (e=="u") { h=""; for(i=0;i<4;i++) h=h ch[pos+i]; if (length(h)!=4 || h ~ /[^0-9a-fA-F]/) bad(); pos+=4; c="\\u" h }
-        else if (e ~ /^["\\\/]$/) c=e
-        else if (e ~ /^[bfnrt]$/) c="\\" e
-        else bad()
-      }
-      if (capture) out=out c
-    }
-    bad()
-  }
-  function value(p, c,k,n,v,q) {
-    ws(); c=ch[pos]
-    if (c=="{" || c=="[") {
-      if(catalog=="true") print p "\t" (c=="{" ? "object" : "array")
-      pos++; ws(); q=(c=="{" ? "}" : "]")
-      if (ch[pos]==q) {pos++; if(p=="" && q=="]") print "length\t0"; return}
-      n=0
-      while (1) {
-        ws(); if (c=="{") {k=str(1); ws(); if(ch[pos++]!=":") bad()} else k=n++
-        v=(p=="" ? k : p "." k); if (seen[v]++) bad(); value(v); ws()
-        k=ch[pos++]; if(k==q) {if(p=="" && q=="]") print "length\t" n; return}; if(k!=",") bad()
-      }
-    }
-    if (c=="\"") v=str(selected(p))
-    else { v=""; while (pos<=size && ch[pos] !~ /[ \t\r\n,}\]]/) v=v ch[pos++]
-      if(v !~ /^(true|false|null|-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?)$/) bad()
-    }
-    if (selected(p)) print p "\t" v (catalog=="true" ? "\t" (c=="\"" ? "string" : "scalar") : "")
-  }
-  {nchars=split($0,line,""); for(j=1;j<=nchars;j++) ch[++size]=line[j]; ch[++size]="\n"} END {pos=1; value(""); ws(); if(pos<=size) bad()}
-  ' "$1" > "$2" || fail "invalid JSON: $1"
-}
 hash() { shasum -a 256 "$1" | awk '{print $1}'; }
 check_sum() {
   expected=$(awk -v name="$2" '$2==name {h=$1; n++} END {if(n!=1 || length(h)!=64 || h ~ /[^0-9a-f]/) exit 1; print h}' "$work/SHA256SUMS") || fail "missing/ambiguous checksum: $2"
@@ -245,9 +263,11 @@ verify_files() {
   links=$(find "$1" -type l -print) || fail 'cannot check release for symlinks'
   [ -z "$links" ] || fail 'release contains a symlink'
   awk -F '\t' '{print $2 "  " $1}' "$work/files" > "$work/file-sums"
-  (cd "$1" && shasum -a 256 -c "$work/file-sums" > "$work/verify.log" 2>&1) || fail 'file checksum mismatch (release payload)'
+  (cd "$1" && shasum -a 256 -c "$work/file-sums" > "$work/verify.log" 2>&1) ||
+    fail "file checksum mismatch (release payload): $(awk '/: FAILED/ {sub(/: FAILED.*/,""); print; exit}' "$work/verify.log")"
 }
 verify_files "$payload"
+read_retired_skills "$payload/standards/retired-layers.json"
 # Validate the entire catalog before activation, hooks or client writes.
 json_fields "$payload/skills/catalog.json" "$work/catalog.tsv" true
 awk -F '\t' '
@@ -609,24 +629,46 @@ resolve_skill_link() (
     case "$target" in /*) path=$target ;; *) path=$(dirname "$path")/$target ;; esac
   done
 )
+is_retired_skill() { [ -n "$(awk -v name="$1" '$0==name {print "yes"; exit}' "$work/retired-skills")" ]; }
+# A retired layer's link goes from any golems checkout too, whatever its folder is called: the
+# checkout proves itself by two files. Every other target is somebody's own.
+is_retired_checkout_link() {
+  is_retired_skill "$1" || return 1
+  checkout=${2%/skills/golem-powers/"$1"}
+  [ "$checkout" != "$2" ] && [ -f "$checkout/skills/catalog.json" ] && [ -f "$checkout/scripts/release/install.sh" ]
+}
 for client in .claude .agents; do
   mkdir -p "$HOME/$client/skills"
   awk -F '\t' -v client="${client#.}" '$1==client {print $2}' "$work/catalog" > "$work/client-catalog"
   for link in "$HOME/$client/skills/"*; do
     [ "${1-all}" != add ] || break
-    [ -L "$link" ] || continue
     name=$(basename "$link")
+    if [ ! -L "$link" ]; then
+      if [ -e "$link" ] && is_retired_skill "$name"; then printf 'Keeping existing path %s\n' "$link"; fi
+      continue
+    fi
     in_catalog "$name" && continue
-    resolved=$(resolve_skill_link "$link") || continue
+    resolved=$(resolve_skill_link "$link") || resolved=''
     case "$resolved" in
       "$prefix/releases/"*) rm "$link"; printf 'Removed retired release link %s\n' "$link" ;;
       "$prefix/skills/golem-powers/"*) rm "$link"; printf 'Removed retired golems-sync link %s\n' "$link" ;;
+      *) if is_retired_checkout_link "$name" "$resolved"; then rm "$link"; printf 'Removed retired layer link %s\n' "$link"
+        elif is_retired_skill "$name"; then printf 'Keeping existing link %s -> %s\n' "$link" "$(readlink "$link")"; fi ;;
     esac
   done
   [ "${1-all}" != retire ] || continue
   while IFS= read -r name; do
     link_skill "$HOME/$client/skills/$name" "$prefix/current/skills/golem-powers/$name"
   done < "$work/client-catalog"
+done
+agents_skills=$(CDPATH='' cd -P "$HOME/.agents/skills" && pwd)
+# This install links nothing here, but a forwarding link ends once the agents link it named is gone.
+for link in "$HOME/.gemini/config/skills/"*; do
+  name=$(basename "$link")
+  [ "${1-all}" != add ] && [ -L "$link" ] && [ ! -e "$link" ] && is_retired_skill "$name" || continue
+  resolved=$(resolve_skill_link "$link") || continue
+  [ "$resolved" = "$agents_skills/$name" ] || continue
+  rm "$link"; printf 'Removed retired layer link %s\n' "$link"
 done
 mkdir -p "$HOME/.codex"
 if [ ! -e "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then ln -s "$HOME/.agents/skills" "$HOME/.codex/skills"
@@ -638,7 +680,18 @@ elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
     name=$(basename "$link")
     in_catalog "$name" && continue
     case "$name" in .*) ;; *)
-      if [ -L "$link" ] && target=$(readlink "$link") && [ "$target" = "$HOME/.agents/skills/$name" ]; then
+      if [ -L "$link" ] && is_retired_skill "$name"; then
+        resolved=$(resolve_skill_link "$link") || resolved=''
+        remove_retired=false
+        case "$resolved" in "$prefix/releases/"*) remove_retired=true ;;
+          # A forwarding link ends here once the agents link it named is gone.
+          "$agents_skills/$name") [ -e "$resolved" ] || remove_retired=true ;;
+          *) ! is_retired_checkout_link "$name" "$resolved" || remove_retired=true ;;
+        esac
+        if [ "$remove_retired" = true ]; then
+          rm "$link"; printf 'Removed retired layer link %s\n' "$link"; continue
+        fi
+      elif [ -L "$link" ] && target=$(readlink "$link") && [ "$target" = "$HOME/.agents/skills/$name" ]; then
         remove_retired=false
         if [ ! -e "$link" ]; then remove_retired=true
         else
@@ -675,6 +728,8 @@ if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
       outage=$name
     fi
   done
+  # An older parent does not know the list, so this phase reads its own release's.
+  read_retired_skills "$(dirname "$0")/../../standards/retired-layers.json"
   reconcile_skills "${4-all}"
   if [ "$outage" = firecrawl-unconfirmed ]; then
     printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2

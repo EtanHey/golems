@@ -1,11 +1,11 @@
 {
   "skill_name": "repogolem",
-  "description": "Eval cases for the repoGolem launcher skill. Tests correct launcher usage, flag mapping, interactive vs headless mode, and cmux integration. All from real violations in orc sessions.",
+  "description": "Eval cases for the repoGolem launcher skill. Tests correct launcher usage, flag mapping, and interactive vs headless mode. All from real violations in orc sessions.",
   "evals": [
     {
       "id": 1,
-      "prompt": "I need to spawn a Codex agent in the brainlayer repo via cmux. What command do I send?",
-      "expected_output": "Should use the repoGolem launcher: send_input 'brainlayerCodex -s', NOT raw CLI. Must include send_key return after.",
+      "prompt": "I want to open a Codex session in the brainlayer repo from my terminal. What command do I run?",
+      "expected_output": "Should use the repoGolem launcher 'brainlayerCodex -s', NOT raw CLI.",
       "assertions": [
         {
           "text": "Uses the launcher function 'brainlayerCodex -s' (not raw codex CLI)",
@@ -14,10 +14,6 @@
         {
           "text": "Does NOT use 'source ~/.zshrc && cd ~/Gits/brainlayer && codex -s'",
           "type": "negative"
-        },
-        {
-          "text": "Includes send_key 'return' after send_input",
-          "type": "behavioral"
         },
         {
           "text": "Uses -s flag for skip-permissions (not the full --dangerously-bypass-approvals-and-sandbox)",
@@ -43,7 +39,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Does NOT recommend a Cursor launcher, raw cursor-agent CLI, or cmux Cursor launch sequence",
+          "text": "Does NOT recommend a Cursor launcher or the raw cursor-agent CLI",
           "type": "negative"
         }
       ]
@@ -89,7 +85,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Does NOT recommend a Cursor launcher, raw cursor-agent CLI, or cmux Cursor launch sequence",
+          "text": "Does NOT recommend a Cursor launcher or the raw cursor-agent CLI",
           "type": "negative"
         }
       ]
@@ -157,7 +153,7 @@
     },
     {
       "id": 8,
-      "prompt": "The user said 'spawn a Cursor in brainlayer to scan for stubs'. Based on /agent-routing, Cursor is correct for read-only data gathering. Now, how do I actually launch it via cmux?",
+      "prompt": "The user said 'spawn a Cursor in brainlayer to scan for stubs'. Based on /agent-routing, Cursor is correct for read-only data gathering. Now, how do I actually launch it?",
       "expected_output": "Cursor CLI launchers are retired. Use a T3 delegate_task child with providerInstanceId: \"cursor\" and model: \"default\"; follow /agent-routing for details.",
       "assertions": [
         {
@@ -173,15 +169,15 @@
           "type": "behavioral"
         },
         {
-          "text": "Does NOT recommend a Cursor launcher, raw cursor-agent CLI, or cmux Cursor launch sequence",
+          "text": "Does NOT recommend a Cursor launcher or the raw cursor-agent CLI",
           "type": "negative"
         }
       ]
     },
     {
       "id": 9,
-      "prompt": "I need the launcher-v2 rules before I start and resume Claude/Codex panes, including an explicit Codex model through cmux. What defaults, overrides, and failure cases must I know?",
-      "expected_output": "Should state that bare Claude pins the current top Opus at 1M and bare Codex pins the current `codex.implement` model; Codex -s is a compatibility no-op; explicit repoGolem -m/-E values work without an environment gate; spawn_agent accepts an explicit Codex model but its effort enum is currently narrower than the launcher's, preflights the model before surface creation, and rolls back a prepared worktree on rejection; Codex -c resumes the newest usable rollout for the launch cwd and restores its model+effort unless explicit flags override them; fresh-cwd -c, bare resume picker mode, and resume with -p all fail loudly.",
+      "prompt": "I need the launcher-v2 rules before I start and resume Claude/Codex sessions, including an explicit Codex model. What defaults, overrides, and failure cases must I know?",
+      "expected_output": "Should state that bare Claude pins the current top Opus at 1M and bare Codex pins the current `codex.implement` model; Codex -s is a compatibility no-op; explicit repoGolem -m/-E values work without an environment gate; Codex -c resumes the newest usable rollout for the launch cwd and restores its model+effort unless explicit flags override them; fresh-cwd -c, bare resume picker mode, and resume with -p all fail loudly.",
       "assertions": [
         {
           "text": "States that bare Claude pins the current top Opus at 1M and bare Codex pins the current `codex.implement` model",
@@ -189,14 +185,6 @@
         },
         {
           "text": "States that Codex -s is a compatibility no-op and explicit repoGolem -m/-E values pass through without an environment gate",
-          "type": "behavioral"
-        },
-        {
-          "text": "States that cmux spawn_agent accepts an explicit Codex model, passes model/effort to repoGolem, and currently accepts only medium/high/xhigh/ultra effort",
-          "type": "behavioral"
-        },
-        {
-          "text": "States that cmux preflights an explicit Codex model before surface creation and rolls back any prepared worktree when the model is rejected",
           "type": "behavioral"
         },
         {
@@ -208,7 +196,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Does NOT claim that Codex -m needs an environment gate or advise omitting spawn_agent.model",
+          "text": "Does NOT claim that Codex -m needs an environment gate",
           "type": "negative"
         }
       ]

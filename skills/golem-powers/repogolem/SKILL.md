@@ -28,7 +28,7 @@ No Cursor in the fleet. Cursor is retired; use supported Codex or Claude roles t
 
 **CRITICAL:**
 - `-s` = skip permissions. For Codex it is a compatibility no-op; `golem-install` validates `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` in host config. Capital `-S`/`--sonnet` is a separate Claude-only model request and is refused for full panes.
-- Model/session policy lives in canon #5. Resolve `claude.judgment` and `codex.implement` through `standards/model-roles.json` with `node scripts/model-roles.mjs <role> --field model|alias` (one field). Verify bare launcher pins against those roles; Claude full panes retain 1M. Choose effort per `/large-plan` phase with a why and pass it explicitly at dispatch. Explicit Codex `-m` and `-E` values pass through, including when supplied through cmux `spawn_agent`.
+- Model/session policy lives in canon #5. Resolve `claude.judgment` and `codex.implement` through `standards/model-roles.json` with `node scripts/model-roles.mjs <role> --field model|alias` (one field). Verify bare launcher pins against those roles; Claude full panes retain 1M. Choose effort per `/large-plan` phase with a why and pass it explicitly at dispatch. Explicit Codex `-m` and `-E` values pass through.
 - `-p` is NOT for agent sessions or verification gates. Open scope: it may survive for non-agent scripted one-shots; confirm with Etan before using it in automation.
 - Codex resume is fail-closed. `-c` requires at least one usable rollout for the launch cwd and skips malformed newer candidates; a fresh cwd with no usable rollout exits loudly. Bare `resume` picker mode is refused because the launcher cannot recover model/effort before the picker selects a session.
 - Codex `-p/--print` cannot be combined with `-c` or explicit `resume`; that combination exits loudly instead of silently starting a fresh headless session. A resumed session restores its recorded model and effort; explicit `-m` and/or `-E` override the recovered field, and when both are explicit the launcher skips rollout-state recovery and lets Codex validate the requested session.
@@ -97,11 +97,11 @@ does not inject registry agent front-matter or boot-store instructions. Short
   cache; no opt-in, special flags or F2 binding is required. Missing cache/name does not block launch.
 - **Other connectors are fail-safe stripped.** Every agent-shaped launch loses the other `codex_apps` cloud
   connectors (Gmail, Calendar, GitHub…) and any `browser-tools-mcp` server, matched by name or package.
-  That includes workers, `-p`, prompts, `resume`, and cmuxlayer spawns. **Google Drive stays read-only**:
+  That includes workers, `-p`, prompts and `resume`. **Google Drive stays read-only**:
   `apps.<drive>.default_tools_enabled=false` plus an allowlist of its read tools, so new Drive tools
   default to off.
 - **Keeping them:** `--lead` (a worker signal still wins), or the bare human shape (no args, a TTY, no
-  agent markers). cmuxlayer lead spawns must pass `--lead`.
+  agent markers). Scripted lead launches must pass `--lead`.
 - **Opt-in, per launch, by name:** `GOLEM_CODEX_WORKER_ALLOW=gmail,google_drive,browser-tools …`. Names
   come from codex's connector cache. `google_drive` means full Drive. An unknown name refuses the launch,
   and the variable never reaches the launched codex.
@@ -130,7 +130,7 @@ wrong launcher guess: skill-creatorClaude
 actual launcher:      skillcreatorClaude
 ```
 
-This matters when another tool tries to build a launcher name from `repo` directly. Known live failure: `mcp__cmuxlayer__spawn_agent({repo:"skill-creator", cli:"claude"})` guessed `skill-creatorClaude`, hit `zsh: command not found`, and left the agent stuck at `booting`.
+This matters when another tool tries to build a launcher name from `repo` directly: a guessed `skill-creatorClaude` ends in `zsh: command not found`.
 
 **Before relying on a generated launcher for a new repo, verify the real launcher first:**
 
@@ -138,8 +138,6 @@ This matters when another tool tries to build a launcher name from `repo` direct
 which skillcreatorClaude
 which skillcreatorCodex
 ```
-
-If the launcher guess is wrong, use the verified repoGolem launcher manually until cmuxlayer normalizes `repo -> launcher` with the same hyphen-stripping rule.
 
 ---
 
@@ -255,9 +253,8 @@ repo has a `.mcp.json`, the launcher copies it into the worktree *before* the `c
 (`golem-dispatch.zsh:486`), so a missing directory aborts at the `cp` and drops you back at
 the shell. The pane looks like it simply never booted — silent lane death (2026-08-09).
 
-**`-w` never creates — `spawn_agent` does.** Use `spawn_agent({repo, cli, worktree:true})`
-(or `worktree:{name|path|branch|base}`) to create/reuse the worktree at launch; `-w` is
-launch-in-an-already-existing-worktree only.
+**`-w` never creates.** It is launch-in-an-already-existing-worktree only. A T3 child gets its
+own checkout from `delegate_task` with `isolation: "worktree"`.
 
 Alternative fix (not shipped here): teach the launcher to resolve/create worktree
 paths from bare names — until then, briefs must inline absolute verified paths.
@@ -273,26 +270,12 @@ brainlayerCodex -s -m "$(node scripts/model-roles.mjs codex.implement --field mo
 
 Launcher enforcement is defined by canon #5. Claude reserves full panes for the judgment role; legacy cheap-tier selectors are headless/subagent-only. Codex passes explicit model and effort values through; its own runtime validates the requested model. `-p` remains scripted one-shot mode, not a worker/lead session or verification gate.
 
-### Via cmux (spawning from orchestrator)
-```text
-spawn_agent({ repo: "brainlayer", cli: "codex", model: <output of node scripts/model-roles.mjs codex.implement --field model>, effort: <effort selected for this /large-plan phase>, prompt: "Fix the FTS5 sync issue in search.py" })
-→ returns agent_id
-
-wait_for({ agent_id, target_state: "ready", timeout_ms: 120000 })
-send_to({ agent_id, text: "Keep the fix narrow and cite the changed file", press_enter: true })
-```
-
-cmuxlayer PR #396 is merged: an explicit Codex `model` is checked against the refreshed runtime
-catalog from `codex debug models` before a pane is created, then `model` and `effort` are passed to the repoGolem launcher
-as `-m` and `-E`. Pass the resolved `codex.implement` model; omit it only after verifying the launcher's
-bare pin matches the role config. Unsupported models fail before surface creation; if cmuxlayer
-prepared a new worktree first, it rolls that worktree back. At read time `spawn_agent.effort` accepts
-`medium`, `high`, `xhigh`, and `ultra`; use the launcher directly for supported `low` or `max`.
+Launchers open terminal sessions. A worker for a lead in T3 is a `delegate_task` child (`/agent-routing`), not a launcher.
 
 **NEVER do this:**
 ```bash
 # WRONG — raw CLI, no launcher
-send_to({ mode: "surface", surface, text: "source ~/.zshrc && cd $HOME/Gits/brainlayer && codex --dangerously-bypass-approvals-and-sandbox" })
+source ~/.zshrc && cd $HOME/Gits/brainlayer && codex --dangerously-bypass-approvals-and-sandbox
 ```
 
 ---
@@ -339,8 +322,7 @@ source ~/.config/ralphtools/launchers.zsh
 
 ### Codex: resolve the worker role; explicit selections are first-class
 Canon #5 owns launcher policy. Resolve `codex.implement` for `-m` and choose effort per `/large-plan` phase
-for `-E`; verify a bare launcher against the config before relying on its pin. cmux `spawn_agent.model` is equivalent for model
-selection, while its current effort enum is the four-value subset documented above. Verify effective
+for `-E`; verify a bare launcher against the config before relying on its pin. Verify effective
 values from Codex session metadata rather than the agent's self-description.
 
 ### `-p` is NOT for agent sessions
@@ -352,7 +334,8 @@ values from Codex session metadata rather than the agent's self-description.
 |---------|-----|
 | `command not found: brainlayerClaude` | `source ~/.config/ralphtools/launchers.zsh` |
 | Launcher doesn't cd to repo | Check `path` in registry.json |
-| MCP not available in session | Check `mcps` array in registry.json, regenerate |
+| MCP not available in session | Check `mcps` array in registry.json, regenerate; Codex reads its MCP config only at start, so restart the session |
+| A server added with `agy mcp add` is gone | A launch prunes what no project declares: define it in `mcpDefinitions` and name it in the project's `mcps` |
 | Wrong iTerm badge | Check `emoji` field in registry.json |
 | No launcher for a repo | Add to registry.json, regenerate (see above) |
 | `--agent` flag with `-s` | `-s` is a launcher flag, NOT a Claude flag. Use `--dangerously-skip-permissions` explicitly |
@@ -364,7 +347,6 @@ values from Codex session metadata rather than the agent's self-description.
 | Skill | How repoGolem Integrates |
 |-------|-------------------------|
 | `/agent-routing` | Routing owns provider selection and provider eligibility; repoGolem defines the active CLI launchers. |
-| `/cmux-agents` | `spawn_agent` is the default visible-worker path; repoGolem still defines the launcher names underneath (R10) |
 | `/orc` | R10 iron rule: "Use repoGolem launcher functions. ALWAYS. NEVER raw CLI." |
 | `/session-handoff` | Agent resume table includes launcher commands for crash recovery |
 

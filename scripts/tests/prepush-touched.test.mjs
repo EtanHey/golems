@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, cpSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, cpSync, rmSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -141,7 +141,7 @@ if name == 'git':
     elif args[0] == 'merge-base': print('base')
     elif args[0] == 'rev-parse': print('fixture-head')
     elif args[0] == 'ls-files' and 'packages' in args:
-        sys.stdout.buffer.write(b'\\0'.join(os.path.join(d, f).encode() for top in ['packages', 'scripts'] for d, _, files in os.walk(top) for f in files))
+        sys.stdout.buffer.write(b'\\0'.join(os.path.join(d, f).encode() for top in args[args.index('--')+1:] for d, _, files in os.walk(top) for f in files))
     elif args[0] == 'ls-files': print('skills/golem-powers/example/SKILL.md')
     sys.exit(int(os.environ.get('GIT_FAIL', '0')))
 if name == 'python' and '-c' in args and os.environ.get('NO_PYTEST'):
@@ -283,6 +283,47 @@ test('script changes select importing node and bats suites', t => {
   assert.match(r.log, /run-bats-suites.mjs.*--run.*test-example.bats/);
   assert.doesNotMatch(r.log, /other.test.mjs/);
 });
+const installer = 'scripts/tests/launchd-install.test.mjs';
+const transaction = 'scripts/tests/launchd-job-transaction.test.mjs';
+const digest = 'scripts/tests/test-digest-unload.bats';
+const consumers = ['launchd-release-payload', 'stalker-morning-launchd', 'launchd-names',
+  'google-drive-oauth-guard', 'stalker-launchd-adoption'].map(name => `scripts/tests/${name}.test.mjs`);
+function launchdSelection(t, file) {
+  const paths = readdirSync(join(source, 'launchd')).filter(p => /\.(sh|test\.mjs)$/.test(p)).map(p => 'launchd/' + p);
+  const files = Object.fromEntries([installer, transaction, digest, 'scripts/ci/bun-suites.json', ...consumers, ...paths]
+    .map(path => [path, readFileSync(join(source, path), 'utf8')]));
+  files['scripts/ci/bats-suites.json'] = JSON.stringify({ run: ['test-digest-unload.bats'], skip: {} });
+  files['scripts/tests/another-consumer.test.mjs'] = '// launchd/' + file;
+  const r = fixture(t, ['launchd/' + file], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+for (const [file, checks] of [
+  ['install-job.sh', 'both'], ['install.sh', 'both'], ['check-disk-keeper.sh', 'both'],
+  ['job-app-program.mjs', 'both'], ['job-status.mjs', 'portable'],
+  ['unload-label.sh', 'both+digest'], ['render-plist.sh', 'both+digest'],
+  ['install-stalker-morning-digest.sh', 'digest'], ['README.md', 'none'],
+]) {
+  test(`launchd selection for a change only to ${file}`, t => {
+    const { suites, bats } = launchdSelection(t, file);
+    const commands = suites.map(s => s.command.join(' ')).sort();
+    if (checks === 'none') return assert.deepEqual([...commands, ...bats], []);
+    const expected = [];
+    if (checks.startsWith('both')) expected.push('bun test --no-env-file ./' + transaction);
+    if (checks.startsWith('both') || checks === 'portable') expected.push('bun test ./' + installer);
+    assert.deepEqual(commands.filter(c => expected.includes(c)), expected, 'installer change missed its transaction or portable checks');
+    if (checks.endsWith('digest')) assert.deepEqual(bats, [digest], 'digest change missed its departure checks');
+  });
+}
+for (const file of ['install.sh', 'install-job.sh', 'install-stalker-morning-digest.sh', 'unload-label.sh', 'render-plist.sh', 'adopt-job-app.mjs']) {
+  test(`launchd consumer discovery for ${file}`, t => {
+    const { suites } = launchdSelection(t, file);
+    const expected = [...consumers, 'scripts/tests/another-consumer.test.mjs', 'launchd/adopt-job-app.test.mjs'];
+    assert.deepEqual(expected.filter(path => !suites.some(s => s.path === path)), [], 'missed launchd consumers');
+    assert.deepEqual(suites.find(s => s.path === 'launchd/adopt-job-app.test.mjs').command, ['node', '--test', 'launchd/adopt-job-app.test.mjs']);
+    assert.ok(!suites.some(s => s.path === 'scripts/tests/other.test.mjs'));
+  });
+}
 test('changed unlisted mjs tests select their static import runtime', t => {
   const files = {
     'scripts/tests/new-bun-single.test.mjs': "import { test } from 'bun:test';\n",

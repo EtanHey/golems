@@ -15,9 +15,7 @@ and casefolded. `gatherer`, `gemini.gather.*` and `*-gatherer` select `gatherer`
 `shell-worker`. `GOLEM_AGY_AGENT=<name>` may override non-gatherer selections;
 a gatherer role paired with any other profile refuses launch. Invalid names
 or missing profile files also refuse launch. Model defaults remain owned by the
-launcher's routing policy. cmux gatherer isolation requires cmuxlayer to export
-`GOLEM_AGENT_ROLE`; that export is pending in cmuxlayer. These role names describe
-the in-repo launcher interface, not proof of installed cmux spawn behavior.
+launcher's routing policy.
 
 Gatherers delegate independent BrainLayer questions and claim checks to the
 `brain-worker` subagent with `invoke_subagent`, at most four concurrently.
@@ -63,7 +61,7 @@ Video-qa: shell + write, no MCP. Use `--agent video-qa` for /qa-video work that
 needs local media commands, background output/status checks, and denser sampling
 around unclear moments. Unlike the research gatherer, it can run its own shell
 and write evidence under the brief's artifact directory; it cannot use workspace
-MCP servers or cmux panes and has no subagent delegation.
+MCP servers and has no subagent delegation.
 On agy 1.2.14, `run_command` is the registered shell component; command-status
 and input helpers are not separately registrable. Keep background job logs,
 PID and exit-status files in the artifact directory and poll them with shell

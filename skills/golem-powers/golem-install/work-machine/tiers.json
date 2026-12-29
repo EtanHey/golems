@@ -145,8 +145,6 @@
     "weave",
     "repogolem",
     "collab-monitor",
-    "cmux",
-    "cmux-agents",
     "m1-window-gate",
     "fleet-wrap",
     "fleet-wrap-gate",
@@ -165,6 +163,6 @@
     "research-lifecycle",
     "skill-creator",
     "frustration-capture",
-    "cmux/M1/T3-worker gates"
+    "M1/T3-worker gates"
   ]
 }

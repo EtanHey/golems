@@ -53,7 +53,6 @@ test("pointer skills link the reference", () => {
     ["large-plan", "SKILL.md"],
     ["pr-loop", "SKILL.md"],
     ["qa-video", "SKILL.md"],
-    ["cmux-agents", "SKILL.md"],
     ["orc", "SKILL.md"],
     ["collab-monitor", "SKILL.md"],
   ]) {

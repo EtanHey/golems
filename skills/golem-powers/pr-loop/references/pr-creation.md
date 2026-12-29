@@ -238,7 +238,7 @@ If applicable, replace the GIF line with exactly:
   targets a protected resident app or another lane's process, unless the mission explicitly allows that restart.
 - **Close the browser you opened.** No background job does it for you, and a window must never stay open on
   Etan's screen. Agent browser: `page.close()`, then `agent-browser release <lease>`. Headless or Playwright:
-  `browser.close()`. T3 preview: `t3_preview_close`. cmux browser pane: `close_surface`. Temporary profile: quit
+  `browser.close()`. T3 preview: `t3_preview_close`. Temporary profile: quit
   that instance.
 
 The check runs on the `visual` label or on paths in `scripts/visual-proof-globs.json`. Another repo wires the same

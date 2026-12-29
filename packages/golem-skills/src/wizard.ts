@@ -39,7 +39,7 @@ const FALLBACK_SKILL_CATEGORIES: Record<string, string[]> = {
     "never-fabricate",
   ],
   Research: ["gemini-research", "github-research", "whats-new"],
-  Operations: ["coach", "ecosystem-health", "cmux-agents", "orc"],
+  Operations: ["coach", "ecosystem-health", "orc"],
   Infrastructure: ["1password", "deploy-verify"],
   Content: ["html-dashboard", "qa-video"],
 };
