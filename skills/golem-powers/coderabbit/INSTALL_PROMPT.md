@@ -63,6 +63,8 @@ curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-po
   -o ~/.claude/skills/coderabbit/scripts/accessibility.sh
 curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/pr-ready.sh \
   -o ~/.claude/skills/coderabbit/scripts/pr-ready.sh
+curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/review-output.sh \
+  -o ~/.claude/skills/coderabbit/scripts/review-output.sh
 curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/review.sh \
   -o ~/.claude/skills/coderabbit/scripts/review.sh
 curl -sL https://raw.githubusercontent.com/EtanHey/golems/master/skills/golem-powers/coderabbit/scripts/secrets.sh \

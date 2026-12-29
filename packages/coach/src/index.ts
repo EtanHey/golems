@@ -62,7 +62,7 @@ export interface CoachedPlan {
 /** Generate today's plan with protocol-aware LLM coaching. */
 export async function planTodayWithCoaching(): Promise<CoachedPlan> {
   const [events, status] = await Promise.all([
-    getTodayEvents().catch(() => []),
+    getTodayEvents().catch(() => null),
     getEcosystemStatus(),
   ]);
 

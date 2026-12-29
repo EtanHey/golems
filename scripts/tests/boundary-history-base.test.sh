@@ -84,5 +84,25 @@ else
   printf 'FAIL workflow shape: %s\n' "$shape"
 fi
 
+# Use the full public history even when the event scans a shorter range.
+if ! start=$(awk '/^[[:space:]]*PUBLISH_BOUNDARY_HISTORY_BASE:/ { count++; print $2 }
+                  END { if (count != 1) exit 1 }' "$workflow") ||
+   [[ ! $start =~ ^[0-9a-f]{40}$ ]]; then
+  fail_count=$((fail_count + 1))
+  printf 'FAIL expected exactly one public history base in %s\n' "$workflow"
+elif dropped=$(cd "$repo_root" && bash scripts/ci/dropped-boundary-exceptions.sh "$start" \
+    "${BOUNDARY_ALLOWLIST:-.publish-boundary-allow}"); then
+  pass_count=$((pass_count + 1))
+  printf 'PASS all exceptions added since the public start are still listed\n'
+else
+  rc=$?
+  fail_count=$((fail_count + 1))
+  if [[ $rc == 1 ]]; then
+    printf 'FAIL dropped exceptions, put them back as history-only in .publish-boundary-allow:\n%s\n' "$dropped"
+  else
+    printf 'FAIL could not check history exceptions (exit %s)\n' "$rc"
+  fi
+fi
+
 printf 'summary: %d passed, %d failed\n' "$pass_count" "$fail_count"
 (( fail_count == 0 ))

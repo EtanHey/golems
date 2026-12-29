@@ -5,6 +5,7 @@
 // Reads JSON on stdin from merge-preflight. NEED-FILES asks for the diff, NEED-SOURCES
 // for the files at the pinned head that could contain a named variant.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isatty } from 'node:tty';
 import { pathToFileURL } from 'node:url';
 import { visibleText } from './pr-loop-record.mjs';
 
@@ -36,6 +37,7 @@ export function skipReason({ repo, number, title, branch, author }) {
 // a comment, prose or a call elsewhere on a line never names a test.
 const QUOTED = '([\'"`])((?:\\\\.|(?!\\1).)*)\\1';
 const DECLARATIONS = [
+  [/\.test\.sh$/, /^\s*(run_(?:\w+_)?case)\s*\(\s*\)\s*\{/],
   [/\.py$/, /^\s*(?:async\s+)?def\s+(test\w*)\s*\(/],
   [/\.[cm]?[jt]sx?$/, new RegExp(`^\\s*(?:(?:test|it|describe)(?:\\.(?:only|concurrent))?|(?:await\\s+)?t\\.test)\\s*\\(\\s*${QUOTED}\\s*[,)]`)],
   [/\.bats$/, /^\s*@test\s+"((?:\\.|[^"\\])*)"\s*\{/],
@@ -47,7 +49,7 @@ export function isTestFile(path) {
   const name = parts.at(-1);
   return DECLARATIONS.some(([kind]) => kind.test(name))
     && (parts.slice(0, -1).some(part => ['test', 'tests', '__tests__'].includes(part))
-      || /^test_.*\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$/.test(name));
+      || /^test_.*\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$|\.test\.sh$/.test(name));
 }
 
 export function declaredName(path, text) {
@@ -129,7 +131,7 @@ function jsxToken(elements, line, i, number, templates) {
 // Declarations are anchored at the start of a physical line. Track what encloses
 // that position, without executing the PR or depending on a parser in the release.
 export function codeStarts(path, lines) {
-  const python = path.endsWith('.py'), shell = path.endsWith('.bats');
+  const python = path.endsWith('.py'), shell = path.endsWith('.bats') || path.endsWith('.test.sh');
   const js = !python && !shell;
   const elements = /\.[jt]sx$/.test(path) ? [] : null;
   const code = new Set(), docs = [], interpolation = [];
@@ -355,5 +357,29 @@ function main(input) {
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main(JSON.parse(readFileSync(0, 'utf8')));
+  const help = process.argv.includes('--help');
+  // process.stdin would make the pipe non-blocking, and the read below fails while the text is on its way.
+  if (help || isatty(0)) {
+    const usage = [
+      'Usage: node scripts/ci/defect-class.mjs < input.json',
+      'merge-preflight sends PR metadata, files and sources as JSON on stdin.',
+      '',
+      '## Defect class',
+      'Class: <one sentence describing the defect>',
+      'Search: `<command used to find related places>`',
+      '| Place | State |',
+      '|---|---|',
+      '| <path> | fixed |',
+      '| <other path> | not affected: <reason> |',
+      '| <deferred path> | filed #<number> |',
+      'Variant tests: `<first added test>`, `<second added test>`',
+    ].join('\n');
+    if (help) console.log(usage);
+    else {
+      console.error(usage);
+      process.exitCode = 2;
+    }
+  } else {
+    main(JSON.parse(readFileSync(0, 'utf8')));
+  }
 }

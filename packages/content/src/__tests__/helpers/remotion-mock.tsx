@@ -10,6 +10,8 @@ type RemotionTestState = typeof globalThis & {
 export const remotionTestState = globalThis as RemotionTestState;
 
 mock.module("remotion", () => ({
+  delayRender: () => 1,
+  continueRender: () => {},
   AbsoluteFill: ({ children, style }: { children?: ReactNode; style?: CSSProperties }) => (
     <div style={style}>{children}</div>
   ),

@@ -35,14 +35,28 @@ show_help() {
 VERBOSE=false
 JSON_OUTPUT=false
 
+for arg in "$@"; do
+    if [[ "$arg" == --json ]]; then JSON_OUTPUT=true; fi
+done
+
 while [[ $# -gt 0 ]]; do
     case $1 in
         --verbose) VERBOSE=true; shift ;;
         --json) JSON_OUTPUT=true; shift ;;
         -h|--help) show_help; exit 0 ;;
-        *) echo -e "${RED}ERROR: Unknown option: $1${NC}"; exit 1 ;;
+        *)
+            if [ "$JSON_OUTPUT" = true ]; then
+                echo '{"error":"Unknown option"}'
+            else
+                echo -e "${RED}ERROR: Unknown option: $1${NC}"
+            fi
+            exit 1 ;;
     esac
 done
+
+if [ "$JSON_OUTPUT" = true ]; then
+    exec 3>&1 >/dev/null
+fi
 
 echo -e "${BLUE}Checking golems dependencies...${NC}"
 echo ""
@@ -128,6 +142,7 @@ MISSING_COUNT=$(count_items "$MISSING")
 # Summary
 if [ "$JSON_OUTPUT" = true ]; then
     # Build JSON arrays
+    exec 1>&3 3>&-
     installed_json=""
     for cmd in $INSTALLED; do
         if [ -n "$installed_json" ]; then

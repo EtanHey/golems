@@ -9,6 +9,26 @@ stream_dir = Path(sys.argv[1])
 agent_tag = sys.argv[2]
 project = sys.argv[3]
 default_importance = int(sys.argv[4])
+if "DELIVERY_LOCK_FD" in os.environ:
+    import fcntl
+    import math
+    import time
+    # The holder hashes the whole recording. Both callers allow 15 minutes,
+    # so two five-minute waits still leave time for delivery.
+    wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "300"))
+    if not math.isfinite(wait) or wait < 0:
+        sys.exit("Invalid delivery lock timeout")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(int(os.environ["DELIVERY_LOCK_FD"]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                sys.exit(f"Delivery lock still busy after {wait:g} seconds")
+            time.sleep(min(remaining, 0.1))
+
 name = stream_dir.name
 date_match = re.search(r"(\d{4}-\d{2}-\d{2})", name)
 run_date = date_match.group(1) if date_match else "unknown-date"

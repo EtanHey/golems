@@ -37,7 +37,10 @@ is_dry_run_env() {
 }
 build_brain_payloads() {
     local stream_dir="$1"
-    python3 - "$stream_dir" "$AGENT_TAG" "$PROJECT" "$DEFAULT_IMPORTANCE" < "$SCRIPT_DIR/brain-delivery/payloads.py"
+    # Keep the directory descriptor open through receipt and queue writes.
+    # The kernel releases its lock even if this invocation is interrupted.
+    exec 9< "$stream_dir"
+    DELIVERY_LOCK_FD=9 python3 - "$stream_dir" "$AGENT_TAG" "$PROJECT" "$DEFAULT_IMPORTANCE" < "$SCRIPT_DIR/brain-delivery/payloads.py"
 }
 
 main() {

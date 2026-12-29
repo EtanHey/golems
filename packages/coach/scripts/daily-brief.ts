@@ -24,10 +24,8 @@ import {
   registerAllGolems,
   getPendingWork,
 } from "../src/status-aggregator";
-import type { CalendarEvent } from "../src/calendar-client";
 import {
   generateDailyNote,
-  extractUserSections,
   mergeUserSections,
   type DailyData,
 } from "../src/daily-brief";
@@ -53,9 +51,10 @@ async function fetchDailyData(targetDate: Date): Promise<DailyData> {
   const protocol = loadProtocol();
   const timeCtx = getTimeContext(protocol, targetDate);
 
-  const events = await getDayEvents(targetDate).catch(
-    () => [] as CalendarEvent[],
-  );
+  const events = await getDayEvents(targetDate).catch(() => {
+    console.warn("Calendar could not be read");
+    return null;
+  });
 
   // Try to get coaching advice
   let coaching = null;
@@ -126,9 +125,19 @@ async function main(): Promise<void> {
   if (existsSync(filePath)) {
     // Don't overwrite user's reflections — only update auto-generated sections
     console.log(`${filePath} already exists — updating auto sections only`);
-    const existing = readFileSync(filePath, "utf-8");
-    const userSections = extractUserSections(existing);
-    const merged = mergeUserSections(markdown, userSections);
+    let existing: string;
+    try {
+      existing = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
+        .decode(readFileSync(filePath));
+    } catch {
+      console.error("Could not read daily note — left unchanged");
+      process.exitCode = 1;
+      return;
+    }
+    const fresh = data.events === null
+      ? generateDailyNote(data, targetDate, existing)
+      : markdown;
+    const merged = mergeUserSections(fresh, existing);
     writeFileSync(filePath, merged);
     console.log(`Updated: ${filePath}`);
   } else {

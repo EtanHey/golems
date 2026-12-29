@@ -65,7 +65,7 @@ test("backup follows encoded cursors and refuses incomplete pages", async () => 
     expect(calls).toBe(2);
     if (mode === "ok") {
       expect(result.code).toBe(0);
-      expect(readdirSync(workflows).sort()).toEqual(["1_a.json", "2_b.json"]);
+      expect(readdirSync(workflows).sort()).toEqual([".workflow-list", "1_a.json", "2_b.json"]);
       expect(result.stdout).toContain("Backed up 2 workflows");
     } else {
       expect(result.code).not.toBe(0);
@@ -110,14 +110,43 @@ test("restore reports accepted count when the connection drops", async () => {
   expect(result.stderr).toContain("after 1 workflows");
 }, 20000);
 
+test("failed workflow list publication leaves no temporary file", async () => {
+  const target = join(workflows, ".workflow-list");
+  mkdirSync(target);
+  try {
+    expect((await run("backup", { data: [] })).code).not.toBe(0);
+    expect(readdirSync(workflows)).toEqual([".workflow-list"]);
+  } finally {
+    rmdirSync(target);
+  }
+}, 20000);
+
+test("restore leaves deleted workflows on disk and out of the latest backup", async () => {
+  const keep = { id: "1", name: "Keep" };
+  const removed = { id: "2", name: "Removed" };
+  for (const data of [[keep, removed], [keep], []]) {
+    expect((await run("backup", { data })).code).toBe(0);
+    posted.length = 0;
+    const result = await run("restore", {});
+    expect(result.code).toBe(0);
+    expect(result.stderr).not.toContain("Warning");
+    expect(posted).toEqual(data);
+    expect(readdirSync(workflows)).toContain("2_removed.json");
+  }
+}, 20000);
+
 test("restore sends the latest export once and keeps old files", async () => {
   for (const name of ["Zulu", "Alpha"]) {
     expect((await run("backup", { data: [{ id: "7", name }] })).code).toBe(0);
     utimesSync(join(workflows, `7_${name.toLowerCase()}.json`), 1, name === "Zulu" ? 1 : 2);
   }
+  // Recreate a legacy directory with standalone templates and no list.
+  unlinkSync(join(workflows, ".workflow-list"));
   writeFileSync(join(workflows, "a.json"), '{"name":"first"}');
   writeFileSync(join(workflows, "b.json"), '{"name":"second"}');
-  expect((await run("restore", {})).code).toBe(0);
+  const legacy = await run("restore", {});
+  expect(legacy.code).toBe(0);
+  expect(legacy.stderr.trim().split("\n")).toEqual(["Warning: no workflow list found, restoring legacy exports"]);
   expect(posted).toEqual([{ id: "7", name: "Alpha" }, { name: "first" }, { name: "second" }]);
   expect(readdirSync(workflows)).toHaveLength(4);
   posted.length = 0;

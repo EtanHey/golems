@@ -18,7 +18,7 @@ echo "Backing up workflows from $N8N_URL..."
 
 # Fetch all pages before replacing any saved export.
 python3 -c "
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, tempfile
 from urllib.parse import urlencode
 
 endpoint, directory = sys.argv[1:]
@@ -43,6 +43,7 @@ while True:
     seen.add(cursor)
     url = endpoint + '?' + urlencode({'cursor': cursor})
 
+exports = []
 for wf in workflows:
     wf_id = wf.get('id', 'unknown')
     name = wf.get('name', 'untitled')
@@ -53,7 +54,18 @@ for wf in workflows:
     with open(os.path.join(directory, filename), 'w') as f:
         json.dump(wf, f, indent=2)
 
+    exports.append(filename)
     print(f'  Saved: {filename}')
+
+# Publish the complete selection together, including an empty snapshot.
+manifest = tempfile.NamedTemporaryFile(mode='w', dir=directory, delete=False)
+try:
+    with manifest:
+        json.dump(exports, manifest)
+    os.replace(manifest.name, os.path.join(directory, '.workflow-list'))
+except BaseException:
+    os.unlink(manifest.name)
+    raise
 
 print(f'\nBacked up {len(workflows)} workflows to {directory}/')
 " "$N8N_URL/api/v1/workflows" "$WORKFLOWS_DIR"

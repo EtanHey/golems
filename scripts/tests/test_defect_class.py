@@ -15,8 +15,10 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import quote
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAD, BASE = 'a' * 40, 'b' * 40
@@ -35,8 +37,74 @@ SECTION = '\n'.join([
 FILES = [dict(filename='scripts/a.py', status='modified', patch='@@ -1 +1 @@\n-x\n+y'),
          dict(filename='scripts/tests/test_a.py', status='modified', patch=TEST_PATCH)]
 
+LATE_PR = json.dumps(dict(repo='EtanHey/golems', number=1, title='x', branch='x'))
+# Loaded before the checker: prints a line right before the checker reads its input.
+ANNOUNCE_READ = 'data:text/javascript,' + quote("""
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...rest) => {
+  if (file === 0) fs.writeSync(2, 'about to read\\n');
+  return read(file, ...rest);
+};
+syncBuiltinESMExports();
+""")
+
 
 class DefectClass(unittest.TestCase):
+    def test_usage_on_terminal_and_help(self):
+        command = ['node', str(ROOT / 'scripts/ci/defect-class.mjs')]
+        env = {'PATH': node_path()}
+        master, slave = os.openpty()
+        try:
+            terminal = subprocess.run(command, env=env, stdin=slave, capture_output=True, text=True, timeout=12)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(terminal.returncode, 2)
+        help_result = subprocess.run(command + ['--help'], env=env, input='', capture_output=True, text=True)
+        self.assertEqual(help_result.returncode, 0)
+        self.assertEqual(terminal.stderr, help_result.stdout)
+        self.assertIn('filed #<number>', help_result.stdout)
+        for field in ('merge-preflight', 'JSON', '## Defect class', 'Class:', 'Search:', '| Place | State |', 'Variant tests:'):
+            self.assertIn(field, help_result.stdout)
+        empty = subprocess.run(command, env=env, input='', capture_output=True, text=True)
+        self.assertEqual(empty.returncode, 1)
+        self.assertIn('SyntaxError', empty.stderr)
+
+    def assertReadsSlowInput(self, pieces):
+        # The checker says when it is about to read. Its pipe must still be blocking then: otherwise a caller
+        # that has not written yet gets a read error. No wait is involved, so a slow machine cannot hide it.
+        reader, writer = os.pipe()
+        checker = subprocess.Popen(['node', '--import', ANNOUNCE_READ, str(ROOT / 'scripts/ci/defect-class.mjs')],
+                                   env={'PATH': node_path()}, text=True, stdin=reader,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        limit = threading.Timer(30, checker.kill)
+        limit.start()
+        try:
+            self.assertEqual(checker.stderr.readline(), 'about to read\n')
+            self.assertTrue(os.get_blocking(reader), 'the checker made its input pipe non-blocking')
+            for piece in pieces:
+                os.write(writer, piece.encode())
+            os.close(writer)
+            writer = None
+            out, error = checker.communicate()
+        finally:
+            limit.cancel()
+            checker.kill()
+            checker.communicate()
+            os.close(reader)
+            if writer is not None:
+                os.close(writer)
+        self.assertEqual((checker.returncode, error), (0, ''))
+        self.assertTrue(out.startswith('SKIP '), out)
+
+    def test_input_that_arrives_late_is_read(self):
+        self.assertReadsSlowInput([LATE_PR])
+
+    def test_input_in_two_pieces_is_read(self):
+        self.assertReadsSlowInput([LATE_PR[:20], LATE_PR[20:]])
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -204,6 +272,21 @@ class DefectClass(unittest.TestCase):
             with self.subTest(files=files[1]['patch'][-25:]):
                 self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
                                    body=SECTION, branch='fix/thing', files=files)
+
+    def test_shell_case_declarations(self):
+        body = SECTION.replace('test_second_caller', 'run_case').replace('test_empty_input', 'run_empty_case')
+        first = 'run_case() { :; }'
+        second = 'run_empty_case() { :; }'
+
+        def files(*lines):
+            patch = f'@@ -0,0 +1,{len(lines)} @@\n+' + '\n+'.join(lines)
+            return [dict(filename='src/reader.test.sh', status='added', patch=patch)]
+
+        self.assertReady(body=body, branch='fix/thing', files=files(first, second))
+        for example in [('# ' + second,), ('echo ' + second,), ('run_empty_case',),
+                        ("cat <<'END'", second, 'END')]:
+            self.assertBlocked('Variant tests: `run_empty_case` is not a test declared on an added line of a test file in this PR',
+                               body=body, branch='fix/thing', files=files(first, *example))
 
     def test_block_comment_is_not_a_variant(self):
         patch = ("@@ -0,0 +1,4 @@\n+/*\n+test('test_second_caller', () => {});\n"
