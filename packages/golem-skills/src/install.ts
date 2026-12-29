@@ -1,14 +1,10 @@
-import {
-  mkdir,
-  writeFile,
-  chmod,
-  lstat,
-  realpath,
-  readlink,
-} from "node:fs/promises";
-import { basename, join, dirname, relative, resolve, sep } from "node:path";
+import { cpSync, existsSync, lstatSync, readlinkSync } from "node:fs";
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { join, dirname, resolve } from "node:path";
 import { homedir } from "node:os";
+import { isDeepStrictEqual } from "node:util";
 import { getSkillFiles, downloadBytes, validateSkillName } from "./github";
+import { replaceSkillDirectory } from "./publish";
 
 export interface InstallOptions {
   commandsDir?: string;
@@ -32,55 +28,60 @@ const DEFAULT_SKILLS_DIR = join(homedir(), ".claude", "skills");
 // Re-export for backward compatibility — existing code imports DEFAULT_COMMANDS_DIR
 export const DEFAULT_COMMANDS_DIR = DEFAULT_SKILLS_DIR;
 
-async function installedSource(
-  skillDir: string,
-): Promise<"github" | "local" | undefined> {
-  try {
-    return (await lstat(skillDir)).isSymbolicLink() ? "local" : "github";
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw error;
-  }
+// A staging directory never has a top-level SKILL.md and is not an installation.
+const STAGING_PREFIX = ".golems-install-";
+
+export function isStagingDirectory(name: string) {
+  return name.startsWith(STAGING_PREFIX) && /^[A-Za-z0-9]{6}$/.test(name.slice(STAGING_PREFIX.length));
 }
 
-async function resolvePathForWrite(path: string): Promise<string> {
-  try {
-    return await realpath(path);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    try {
-      if ((await lstat(path)).isSymbolicLink()) {
-        const linkTarget = resolve(dirname(path), await readlink(path));
-        return resolvePathForWrite(linkTarget);
-      }
-    } catch (lstatError) {
-      if ((lstatError as NodeJS.ErrnoException).code !== "ENOENT") {
-        throw lstatError;
-      }
+function installedEntry(skillDir: string) {
+  const entry = lstatSync(skillDir, { throwIfNoEntry: false });
+  if (!entry) return;
+  if (!entry.isSymbolicLink() && !entry.isDirectory()) {
+    throw new Error(`Move the existing file at ${skillDir} aside and retry.`);
+  }
+  const source = entry.isSymbolicLink() ? "local" : "github";
+  return { source, dev: entry.dev, ino: entry.ino } as const;
+}
+
+function skipped(name: string, source: InstallResult["source"]): InstallResult {
+  return { name, source, installed: false, skipped: true, filesWritten: 0 };
+}
+
+function refuseLink(path: string): never {
+  const target = resolve(dirname(path), readlinkSync(path));
+  throw new Error(`Move the symlink at ${path} (points to ${target}) aside and retry.`);
+}
+
+// Only fill gaps in the finished download. Nothing writes through a copied
+// link, and unrelated edits made while downloading survive the refresh.
+function keepLocalFiles(current: string, next: string) {
+  cpSync(current, next, {
+    recursive: true,
+    verbatimSymlinks: true,
+    force: false,
+    filter(from, to) {
+      if (existsSync(to) && lstatSync(from).isSymbolicLink()) refuseLink(from);
+      return true;
+    },
+  });
+}
+
+// Whether the displaced copy has a file or link that the installed tree lacks
+// or holds differently. Downloaded files are replaced on purpose.
+async function hasLateEdits(displaced: string, installed: string, downloaded: Set<string>, folder = ""): Promise<boolean> {
+  const content = async (path: string) => (await lstat(path)).isFile() ? readFile(path) : readlink(path);
+  for (const entry of await readdir(join(displaced, folder), { withFileTypes: true })) {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory()) {
+      if (await hasLateEdits(displaced, installed, downloaded, path)) return true;
+    } else if (!downloaded.has(path)) {
+      const saved = await content(join(displaced, path));
+      if (!isDeepStrictEqual(saved, await content(join(installed, path)).catch(() => undefined))) return true;
     }
-    const parent = dirname(path);
-    if (parent === path) throw error;
-    return join(await resolvePathForWrite(parent), basename(path));
   }
-}
-
-async function assertWriteContained(
-  resolvedSkillsDir: string,
-  destinationPath: string,
-): Promise<void> {
-  const resolvedDestination = await resolvePathForWrite(destinationPath);
-  const relativeDestination = relative(
-    resolvedSkillsDir,
-    resolvedDestination,
-  );
-  if (
-    relativeDestination === ".." ||
-    relativeDestination.startsWith(`..${sep}`)
-  ) {
-    throw new Error(
-      `Refusing to install outside resolved skills root ${resolvedSkillsDir}: ${resolvedDestination}`,
-    );
-  }
+  return false;
 }
 
 export async function installSkill(
@@ -90,50 +91,69 @@ export async function installSkill(
   const skillsDir = options.commandsDir ?? DEFAULT_SKILLS_DIR;
   const force = options.force ?? false;
   validateSkillName(name);
-  const skillDir = join(skillsDir, name);
-  const existingSource = await installedSource(skillDir);
-
-  if (!force && existingSource) {
-    return {
-      name,
-      installed: false,
-      skipped: true,
-      source: existingSource,
-      filesWritten: 0,
-    };
-  }
-
   await mkdir(skillsDir, { recursive: true });
-  const resolvedSkillsDir = await realpath(skillsDir);
-  await assertWriteContained(resolvedSkillsDir, skillDir);
+  const root = await realpath(skillsDir);
+  const skillDir = join(root, name);
+  const before = installedEntry(skillDir);
+  if (!force && before) return skipped(name, before.source);
+  if (before?.source === "local") refuseLink(skillDir);
 
   const files = await getSkillFiles(name);
-  let filesWritten = 0;
-
-  for (const file of files) {
-    const relPath = file.path.replace(`skills/golem-powers/${name}/`, "");
-    const destPath = join(skillDir, relPath);
-    await assertWriteContained(resolvedSkillsDir, destPath);
-    // A directory alone counts as installed on the next attempt.
-    const content = await downloadBytes(file.download_url);
-    await mkdir(dirname(destPath), { recursive: true });
-    await writeFile(destPath, content);
-
-    // Make shell scripts executable
-    if (relPath.endsWith(".sh")) {
-      await chmod(destPath, 0o755);
+  const prefix = `skills/golem-powers/${name}/`;
+  if (!files.length) throw new Error(`No files found for ${name}. Check the skill name and retry.`);
+  const scratch = await mkdtemp(join(root, STAGING_PREFIX));
+  const next = join(scratch, "next");
+  const old = join(scratch, "old");
+  let keep: boolean | undefined; // Set once the new tree is in place of an old one.
+  try {
+    for (const file of files) {
+      const relative = file.path.slice(prefix.length);
+      if (!file.path.startsWith(prefix) || relative.split("/").some(
+        part => !part || part === "." || part === ".." || part.includes("\\"),
+      )) {
+        throw new Error(`Check the invalid file path ${file.path} before retrying.`);
+      }
+      const path = join(next, relative);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, await downloadBytes(file.download_url), { flag: "wx" });
+      if (file.path.endsWith(".sh")) await chmod(path, 0o755);
     }
 
-    filesWritten++;
-  }
+    if (before) keepLocalFiles(skillDir, next);
 
-  return {
-    name,
-    installed: true,
-    skipped: false,
-    source: "github",
-    filesWritten,
-  };
+    // A second installer can finish during either the download or the copy.
+    const current = installedEntry(skillDir);
+    if (!force && current) return skipped(name, current.source);
+    if (current?.dev !== before?.dev || current?.ino !== before?.ino) {
+      throw new Error(`Skill ${name} changed during installation, so retry the command.`);
+    }
+    if (current) {
+      await replaceSkillDirectory(next, skillDir, old);
+      const displaced = existsSync(old) ? old : next;
+      const downloaded = new Set(files.map(file => join(file.path.slice(prefix.length))));
+      let reason = "has edits made while the update ran";
+      keep = await hasLateEdits(displaced, skillDir, downloaded).catch((error) => {
+        reason = `could not be compared with the new one (${error.message})`;
+        return true;
+      });
+      if (keep) console.warn(`The old copy of ${name} is kept at ${displaced} because it ${reason}.`);
+    } else {
+      try {
+        await rename(next, skillDir);
+      } catch (error) {
+        // A nonempty directory published after the check wins the rename.
+        const winner = installedEntry(skillDir);
+        if (!force && winner) return skipped(name, winner.source);
+        throw error;
+      }
+    }
+    return { name, installed: true, skipped: false, source: "github", filesWritten: files.length };
+  } finally {
+    // An old version that could not go back is the user's only copy. Keep it.
+    if (!(keep ?? existsSync(old))) await rm(scratch, { recursive: true, force: true }).catch((error) => {
+      console.warn(`Check leftover skill files at ${scratch} after cleanup failed (${error.message}).`);
+    });
+  }
 }
 
 export async function installAllSkills(
@@ -146,14 +166,12 @@ export async function installAllSkills(
       results.push(await installSkill(name, options));
     } catch (error) {
       const skillsDir = options.commandsDir ?? DEFAULT_SKILLS_DIR;
-      const source =
-        (await installedSource(join(skillsDir, name)).catch(() => undefined)) ??
-        "github";
+      const entry = await lstat(join(skillsDir, name)).catch(() => undefined);
       results.push({
         name,
         installed: false,
         skipped: false,
-        source,
+        source: entry?.isSymbolicLink() ? "local" : "github",
         filesWritten: 0,
         error: error instanceof Error ? error.message : String(error),
       });
