@@ -36,6 +36,7 @@ export function skipReason({ repo, number, title, branch, author }) {
 // a comment, prose or a call elsewhere on a line never names a test.
 const QUOTED = '([\'"`])((?:\\\\.|(?!\\1).)*)\\1';
 const DECLARATIONS = [
+  [/\.test\.sh$/, /^\s*(run_(?:\w+_)?case)\s*\(\s*\)\s*\{/],
   [/\.py$/, /^\s*(?:async\s+)?def\s+(test\w*)\s*\(/],
   [/\.[cm]?[jt]sx?$/, new RegExp(`^\\s*(?:(?:test|it|describe)(?:\\.(?:only|concurrent))?|(?:await\\s+)?t\\.test)\\s*\\(\\s*${QUOTED}\\s*[,)]`)],
   [/\.bats$/, /^\s*@test\s+"((?:\\.|[^"\\])*)"\s*\{/],
@@ -47,7 +48,7 @@ export function isTestFile(path) {
   const name = parts.at(-1);
   return DECLARATIONS.some(([kind]) => kind.test(name))
     && (parts.slice(0, -1).some(part => ['test', 'tests', '__tests__'].includes(part))
-      || /^test_.*\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$/.test(name));
+      || /^test_.*\.py$|_test\.py$|\.(?:test|spec)\.[cm]?[jt]sx?$|\.bats$|\.test\.sh$/.test(name));
 }
 
 export function declaredName(path, text) {
@@ -129,7 +130,7 @@ function jsxToken(elements, line, i, number, templates) {
 // Declarations are anchored at the start of a physical line. Track what encloses
 // that position, without executing the PR or depending on a parser in the release.
 export function codeStarts(path, lines) {
-  const python = path.endsWith('.py'), shell = path.endsWith('.bats');
+  const python = path.endsWith('.py'), shell = path.endsWith('.bats') || path.endsWith('.test.sh');
   const js = !python && !shell;
   const elements = /\.[jt]sx$/.test(path) ? [] : null;
   const code = new Set(), docs = [], interpolation = [];

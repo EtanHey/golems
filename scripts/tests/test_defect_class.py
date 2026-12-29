@@ -205,6 +205,21 @@ class DefectClass(unittest.TestCase):
                 self.assertBlocked('Variant tests: `test_empty_input` is not a test declared on an added line of a test file in this PR',
                                    body=SECTION, branch='fix/thing', files=files)
 
+    def test_shell_case_declarations(self):
+        body = SECTION.replace('test_second_caller', 'run_case').replace('test_empty_input', 'run_empty_case')
+        first = 'run_case() { :; }'
+        second = 'run_empty_case() { :; }'
+
+        def files(*lines):
+            patch = f'@@ -0,0 +1,{len(lines)} @@\n+' + '\n+'.join(lines)
+            return [dict(filename='src/reader.test.sh', status='added', patch=patch)]
+
+        self.assertReady(body=body, branch='fix/thing', files=files(first, second))
+        for example in [('# ' + second,), ('echo ' + second,), ('run_empty_case',),
+                        ("cat <<'END'", second, 'END')]:
+            self.assertBlocked('Variant tests: `run_empty_case` is not a test declared on an added line of a test file in this PR',
+                               body=body, branch='fix/thing', files=files(first, *example))
+
     def test_block_comment_is_not_a_variant(self):
         patch = ("@@ -0,0 +1,4 @@\n+/*\n+test('test_second_caller', () => {});\n"
                  "+test('test_empty_input', () => {});\n+*/")
