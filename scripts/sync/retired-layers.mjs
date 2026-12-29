@@ -32,15 +32,15 @@ function onMac(layers, home, system) {
     seen.add(real);
     left.push(`${what} ${path}: ${advice(path, found)}`);
   };
-  const skillAdvice = root => (path, found) => !found.isSymbolicLink()
+  const linkAdvice = root => (path, found) => !found.isSymbolicLink()
     ? 'not a link; look inside, then delete it if it is an old copy and not your own'
     : `link to ${readlinkSync(path)}; ${INSTALLER_ROOTS.includes(root)
       ? 'the golems install removes it if that is a golems checkout or release, else delete the link if you do not want it'
       : 'delete the link if you do not want it'}`;
   for (const layer of layers) {
-    for (const root of SKILL_ROOTS) for (const name of layer.skills) look('skill', join(home, root), name, skillAdvice(root));
+    for (const root of SKILL_ROOTS) for (const name of layer.skills) look('skill', join(home, root), name, linkAdvice(root));
     for (const root of AGENT_ROOTS) for (const name of layer.agents) for (const type of ['.md', '.toml']) {
-      look('agent definition', join(home, root), name + type, () => 'delete the file');
+      look('agent definition', join(home, root), name + type, linkAdvice(root));
     }
     for (const root of [...HOME_PROGRAMS.map(dir => join(home, dir)), ...SYSTEM_PROGRAMS.map(dir => join(system, dir))]) {
       for (const name of layer.programs) look('program', root, name, (path, found) =>

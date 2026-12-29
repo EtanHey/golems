@@ -53,6 +53,14 @@ test('a layer retires by its entry in the list alone, agent definitions included
   file(join(home, '.claude/agents/demo-helper.md')); file(join(home, '.claude/skills/cmux/SKILL.md'));
   expect(lines(check('--home', home, copy))).toEqual([expect.stringContaining(join(home, '.claude/agents/demo-helper.md'))]);
 });
+test('an agent definition gets the advice a skill gets: a link says where it points, a file may be your own', () => {
+  const home = folder(), at = path => join(home, path);
+  link(at('gone.md'), at('.claude/agents/orc-helper.md')); file(at('.codex/agents/orc-helper.toml'));
+  expect(lines(check('--home', home))).toEqual([
+    `agent definition ${at('.claude/agents/orc-helper.md')}: link to ${at('gone.md')}; delete the link if you do not want it`,
+    `agent definition ${at('.codex/agents/orc-helper.toml')}: not a link; look inside, then delete it if it is an old copy and not your own`,
+  ]);
+});
 test('this checkout is clean; a tree that brings a retired skill back fails', () => {
   expect(check('--tree', repo).stdout).toBe('retired layers: nothing left\n');
   const tree = folder(), catalog = names => file(join(tree, 'skills/catalog.json'), JSON.stringify({ schema: 1, roots: { claude: names, agents: [] } }));
