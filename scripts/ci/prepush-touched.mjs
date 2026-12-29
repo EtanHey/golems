@@ -177,7 +177,14 @@ async function main() {
         const [, head, , remote] = fields;
         if (/^0+$/.test(head)) continue;
         if (!/^[a-zA-Z0-9]+$/.test(head + remote)) throw new Error('invalid push object IDs');
-        ranges.push([/^0+$/.test(remote) ? git('merge-base', 'origin/master', head) : remote, head]);
+        const base = git('merge-base', 'origin/master', head);
+        const known = !/^0+$/.test(remote) &&
+          spawnSync('git', ['cat-file', '-e', remote + '^{commit}']).status === 0;
+        const incremental = known &&
+          spawnSync('git', ['merge-base', '--is-ancestor', base, remote]).status === 0;
+        // Suite selection can omit merged master changes. Publication still scans
+        // the entire push from the old tip whenever we have that object.
+        ranges.push([incremental ? remote : base, head, known ? remote : base]);
       }
     } else {
       // A manual invocation without refs checks the branch range.
@@ -193,7 +200,7 @@ async function main() {
   const checkRows = [...changed].some(p => p.startsWith('scripts/ratchet/'));
   if (!listOnly) {
     // Check every unpublished tree, including merges and intermediate commits.
-    for (const [base, head] of ranges) {
+    for (const [selectionBase, head, base = selectionBase] of ranges) {
       const original = git('rev-parse', 'HEAD');
       const target = git('rev-parse', head);
       if (original !== target) throw new Error('push head differs from checkout; check out that head before pushing');

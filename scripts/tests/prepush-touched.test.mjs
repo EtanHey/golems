@@ -173,6 +173,48 @@ sys.exit(0)
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
   return { ...result, log: readFileSync(log, 'utf8'), root };
 }
+test('a master merge selects earlier branch work and excludes master work', t => {
+  const { root } = fixture(t, [], { args: ['--list', 'base..head'] });
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  function run(cmd, args, input = '') {
+    const r = spawnSync(cmd, args, { cwd: root, env, input, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  }
+  const git = (...args) => run('git', args);
+  git('init', '-q', '-b', 'topic');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.org');
+  const own = 'scripts/tests/example.test.mjs', theirs = 'scripts/tests/other.test.mjs';
+  git('add', own, theirs);
+  git('commit', '-qm', 'start');
+  git('branch', 'master');
+  git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  writeFileSync(join(root, own), '// branch');
+  git('commit', '-qam', 'first');
+  const first = git('rev-parse', 'HEAD');
+  function select(remote, explicit = false) {
+    const head = git('rev-parse', 'HEAD');
+    const args = ['scripts/ci/prepush-touched.mjs', '--list'];
+    if (explicit) args.push(remote + '..' + head);
+    return JSON.parse(run(process.execPath, args, `refs/heads/topic ${head} refs/heads/topic ${remote}\n`))
+      .suites.map(s => s.path).filter(p => p === own || p === theirs);
+  }
+  writeFileSync(join(root, theirs), '// second');
+  git('commit', '-qam', 'second');
+  assert.deepEqual(select(first), [theirs]);
+  git('revert', '--no-edit', 'HEAD');
+  git('checkout', '-q', 'master');
+  writeFileSync(join(root, theirs), '// master');
+  git('commit', '-qam', 'upstream');
+  git('update-ref', 'refs/remotes/origin/master', 'HEAD');
+  git('checkout', '-q', 'topic');
+  git('merge', '-q', '--no-edit', 'master');
+  assert.deepEqual(select(first), [own]);
+  assert.deepEqual(select(first, true), [theirs]);
+  assert.deepEqual(select('f'.repeat(40)), [own]);
+});
+
 test('directory listings visit each scripts directory once per selection', t => {
   for (const path of ['packages/demo/src/index.ts', 'scripts/example.sh', null]) {
     const r = fixture(t, [path].filter(Boolean), {
