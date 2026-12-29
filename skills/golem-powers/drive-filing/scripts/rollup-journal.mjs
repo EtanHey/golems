@@ -30,7 +30,7 @@ function readJson(path) {
     const value = JSON.parse(readFileSync(path, "utf8"));
     if (Array.isArray(value.moves)) return value;
   } catch {}
-  throw new Error(`Cannot read the rollup record ${path}. Restore a readable copy before retrying.`);
+  throw new Error(`Cannot read the rollup record ${path}. Move it outside docs.local if it is a cut-off rollup-plan file (nothing has moved yet), otherwise restore a readable copy, then retry --apply.`);
 }
 
 function save(path, value) {
@@ -132,7 +132,7 @@ function reconcile(records, eligible, conflicts = [], operations) {
       } else if (previous?.state === "moving" && matches(m, seen[m.from]) && matches(m, seen[m.to])) {
         // Only eligible pairs reach the scanner's collision list.
         const pair = conflicts.findIndex((c) => c.from === m.from && c.to === m.to);
-        if (pair < 0) throw new Error(`Rollup held ${m.from} and ${m.to}. Check the dry run before retrying --apply.`);
+        if (pair < 0) throw new Error(`Rollup held ${m.from} and ${m.to}. Resolve the hold that the dry run reports, then retry --apply.`);
         moveOne(record, i, operations, true);
         conflicts.splice(pair, 1);
       }
@@ -230,8 +230,8 @@ export function apply(args, buildPlan, operations) {
   const dir = join(plan.repo, "docs.local", PLAN_DIR);
   const records = entry(dir) ? openRecords(dir) : [];
   reconcile(records, scanned, plan.conflicts, operations);
-  const collision = plan.conflicts[0];
-  if (collision) throw new Error(`Rollup conflict between ${collision.from} and ${collision.to}. Save each version under a separate name and retry --apply.`);
+  // A clash that was already there is reported and stays put. The other notes still move.
+  const known = new Set(plan.conflicts.map((c) => JSON.stringify([c.from, c.to])));
   if (!records.length && !plan.moves.length) return plan;
   let active = records[0];
   if (plan.moves.length) {
@@ -244,7 +244,7 @@ export function apply(args, buildPlan, operations) {
 
   const current = buildPlan(plan);
   reconcile(records, scanned);
-  if (current.conflicts.length || current.moves.length
+  if (current.conflicts.some((c) => !known.has(JSON.stringify([c.from, c.to]))) || current.moves.length
     || records.some(({ progress }) => progress.moves.some((m) => m.state === "pending"))) {
     throw new Error(`The inventory changed during rollup. Check ${active.intent.progressFile} and retry --apply after edits stop.`);
   }

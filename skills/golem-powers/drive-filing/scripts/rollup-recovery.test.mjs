@@ -219,3 +219,15 @@ test("a destination appearing during recovery is preserved along with the source
   expect(readFileSync(join(repo, "docs.local/2026-02-01-c.md"), "utf8")).toBe("c");
   expect(existsSync(intent.handoffFile)).toBe(false);
 });
+test("a clash that was already there is reported while the other notes still move", () => {
+  const repo = fixture({ "2026-01-01-a.md": "new", "2026-01/2026-01-01-a.md": "old", "2026-01-02-b.md": "b" });
+  for (const _ of [1, 2]) {
+    const result = apply(repo);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).conflicts)
+      .toEqual([{ from: "docs.local/2026-01-01-a.md", to: "docs.local/2026-01/2026-01-01-a.md" }]);
+    expect(readFileSync(join(repo, "docs.local/2026-01-01-a.md"), "utf8")).toBe("new");
+    expect(readFileSync(join(repo, "docs.local/2026-01/2026-01-01-a.md"), "utf8")).toBe("old");
+    expect(readFileSync(join(repo, "docs.local/2026-01/2026-01-02-b.md"), "utf8")).toBe("b");
+  }
+});
