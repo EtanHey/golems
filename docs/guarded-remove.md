@@ -1403,7 +1403,9 @@ are not evaluated.
 4. **`no_process`, nothing running from inside.** The kernel's executable path for every
    process (`libproc`: `proc_listallpids`, `proc_pidpath`) is compared with the target,
    directly and resolved. An executable inside the bundle or a command line naming the
-   folder counts as running. End the program or restart the computer and preview again. A process
+   folder counts as running. A calling system shell started with command text does not count.
+   If `ps` cannot print the folder name back exactly, removal is refused.
+   End the program or restart the computer and preview again. A process
    that exits mid-listing is skipped; any other unreadable process refuses. The `lsof` busy
    check below runs as for every kind.
 5. **`rollback_store`, inside a rollback store.** The target must sit inside a folder on
@@ -1437,8 +1439,9 @@ refusals below still apply.
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
 - For released clones, store work copies, unreleased bundles, moved-aside apps and old kegs,
-  a command line naming the folder counts as running. End the program or restart the computer
-  and preview again.
+  a command line naming the folder counts as running. A calling system shell started with
+  command text does not count. End the program or restart the computer and preview again.
+  Removal is also refused if `ps` cannot print the folder name back exactly.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
   [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
   [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):

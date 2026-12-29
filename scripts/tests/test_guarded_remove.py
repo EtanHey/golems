@@ -66,7 +66,7 @@ class GuardedRemoveTests(unittest.TestCase):
         scrubbed = mock.patch.dict(os.environ, self.child_env(stubs=False), clear=True)
         scrubbed.start()
         self.addCleanup(scrubbed.stop)
-        # A fake process list and fake /Applications: tests never read the real ones.
+        # Only tests that check how ps prints arguments opt into the real list.
         self.processes = [(1, '/sbin/launchd')]
         self.ps = mock.MagicMock(pid=9001, returncode=0)
         self.ps.__enter__.return_value = self.ps
@@ -2376,10 +2376,7 @@ class GuardedRemoveTests(unittest.TestCase):
         with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', *args],
                               env=self.child_env(stubs=False)) as child:
             try:
-                def only_child(argv, **options):
-                    return subprocess.Popen(['/bin/ps', '-ww', *argv[-2:], '-p', str(child.pid)], **options)
-
-                self.module.Popen = only_child
+                self.module.Popen = subprocess.Popen
                 with self.assertRaisesRegex(self.module.Refused, f'process {child.pid} names the target'):
                     self.module.check_no_process(target)
             finally:
@@ -2391,12 +2388,33 @@ class GuardedRemoveTests(unittest.TestCase):
         for spelling in ('NFC', 'NFD'):
             with self.subTest(spelling=spelling):
                 self.check_child_args(target, unicodedata.normalize(spelling, str(target / 'task')))
+        self.module.Popen = mock.Mock(wraps=subprocess.Popen)
+        self.assert_program_clear(target)
+        self.assertEqual(self.module.Popen.call_args.args[0][0], self.ps_name(target))
+
+    @staticmethod
+    def ps_name(target):
+        return f"{target} {unicodedata.normalize('NFD', str(target))}"
+
+    def test_program_unprintable(self):
+        self.module.Popen = subprocess.Popen
+        for name in ('👨\u200d👩\u200d👧', 'zero\u200bwidth', 'a\tb'):
+            with self.subTest(name=name):
+                target = self.home / name
+                target.mkdir()
+                with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+                    self.module.check_no_process(target)
+
+    def test_program_missing_ps_row(self):
+        with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+            self.module.check_no_process(self.home / 'café')
 
     def test_program_invalid_byte(self):
         target = self.home / 'café'
         self.check_child_args(target, b'bad\xff', str(target / 'task'))
         self.module.Popen = mock.Mock(return_value=self.ps)
         other = self.command_row(81, 1, 'other').replace(b'other', b'bad\xff')
+        other += self.command_row(self.ps.pid, 1, self.ps_name(target) + ' -axww -o fields')
         self.ps.communicate.return_value = (other, None)
         self.assert_program_clear(target)
         self.ps.communicate.return_value = (other + self.command_row(82, 1, f'tool {target}'), None)
@@ -2404,24 +2422,24 @@ class GuardedRemoveTests(unittest.TestCase):
             self.module.check_no_process(target)
 
     def test_program_missing_locale(self):
-        import locale
-        real = locale.setlocale
+        def missing(argv, **options):
+            options['env']['LC_CTYPE'] = 'xx_XX.UTF-8'
+            return subprocess.Popen(argv, **options)
 
-        def missing(category, value=None):
-            if value == 'en_US.UTF-8':
-                raise locale.Error
-            return real(category, value)
-
-        with mock.patch.object(locale, 'setlocale', missing):
-            self.assert_program_clear(self.home / 'plain')
-            with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
-                self.module.check_no_process(self.home / 'café')
-
-    def test_program_ambiguous(self):
-        self.ps.communicate.return_value = (self.command_row(81, 1, 'other').replace(b'other', b'bad\xff cafe\xccM^A'), None)
+        self.module.Popen = missing
         self.assert_program_clear(self.home / 'plain')
         with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
             self.module.check_no_process(self.home / 'café')
+
+    def test_program_ambiguous(self):
+        target = self.home / 'café'
+        other = self.command_row(81, 1, 'other').replace(b'other', b'bad\xff cafe\xccM^A')
+        self.ps.communicate.return_value = (other, None)
+        self.assert_program_clear(self.home / 'plain')
+        own = self.command_row(self.ps.pid, 1, self.ps_name(target) + ' -axww -o fields')
+        self.ps.communicate.return_value = (other + own, None)
+        with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
+            self.module.check_no_process(target)
 
     def assert_program_clear(self, target):
         try:

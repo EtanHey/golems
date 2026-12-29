@@ -27,7 +27,6 @@ import hashlib
 import http.client
 import io
 import json
-import locale
 import os
 from pathlib import Path
 import plistlib
@@ -4857,15 +4856,12 @@ def process_commands(place, executables, target=''):
     """Keep command text out of diagnostics, including decoding and date errors."""
     try:
         env = {'LC_CTYPE': 'en_US.UTF-8', 'LC_TIME': 'C', 'TZ': 'UTC0'}
-        unicode_path = not str(target).isascii()
-        if unicode_path:
-            # ps silently falls back to escaped bytes for an unavailable locale.
-            previous = locale.setlocale(locale.LC_CTYPE)
-            try:
-                locale.setlocale(locale.LC_CTYPE, env['LC_CTYPE'])
-            finally:
-                locale.setlocale(locale.LC_CTYPE, previous)
-        with Popen(['/bin/ps', '-axww', '-o', 'pid=,ppid=,lstart=,command='], env=env,
+        name = str(target)
+        unicode_path = not name.isascii()
+        # Ask ps to print both spellings on its own row so escaping cannot hide a match.
+        probe = unicode_path or not name.isprintable()
+        first = ' '.join(unicodedata.normalize(form, name) for form in ('NFC', 'NFD')) if probe else '/bin/ps'
+        with Popen([first, '-axww', '-o', 'pid=,ppid=,lstart=,command='], executable='/bin/ps', env=env,
                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as ps:
             try:
                 output, _ = ps.communicate(timeout=15)
@@ -4884,6 +4880,8 @@ def process_commands(place, executables, target=''):
             parents[int(pid)] = int(parent)
             commands[int(pid)] = args
             rows.append((int(pid), int(stamp.timestamp()), args))
+        if probe and not fold(commands.get(ps.pid, '')).startswith(fold(first) + ' -axww '):
+            raise ValueError
         # Only the kernel's executable path identifies a system shell. Its arguments
         # can contain the entire script that invoked us, including the target.
         ignored = {os.getpid(), ps.pid}
@@ -4898,7 +4896,7 @@ def process_commands(place, executables, target=''):
                 if unicode_path and re.search(r'[\udc80-\udcff]M\^', row[2]):
                     raise ValueError
                 yield row
-    except (OSError, ValueError, OverflowError, locale.Error, subprocess.SubprocessError):
+    except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
         raise Refused(f'{place}: cannot read process list') from None
 
 
