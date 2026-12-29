@@ -22,7 +22,8 @@ BLOCKED, never a pass.**
 ```bash
 P="$FLEET_PROJECT_IDS"   # space-separated T3 projectIds the fleet runs in
 bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P"            # #4 still needs the ack
-bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P" --ack-demo # operator asserts demo approval → can PASS```
+bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P" --ack-demo # operator asserts demo approval → can PASS
+```
 
 Condition #4 is **not script-checkable** — the gate stays BLOCKED until the
 operator passes `--ack-demo` (or `WEAVE_DEMO_ACK=1`). Human/orchestrator in the
