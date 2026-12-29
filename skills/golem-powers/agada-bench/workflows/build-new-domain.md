@@ -77,9 +77,7 @@ python scripts/dispatch-judges.py \
   --output-dir <output>/phase-1-judgments/
 ```
 
-Spawns N cmux panes per `adapters/<judge>.md`, sends each judge the spawn-brief template with `corpus.jsonl` path + `grading-rubric.md` path interpolated, and polls for each judge's `<judge>.jsonl` to finish writing.
-
-Note: Each judge runs in its own interactive cmux pane. The dispatcher polls but doesn't busy-spin — see `mcp__cmuxlayer__wait_for` usage in `dispatch-judges.py`.
+Writes one brief per judge from `adapters/<judge>.md`, with the `corpus.jsonl` and `grading-rubric.md` paths interpolated. It launches nothing: start one T3 child per judge (`delegate_task`, text `Read <brief> and execute.`) and end your turn; each completion wakes you.
 
 ### Step 1.5 — LIVENESS GATE (FM13)
 
@@ -211,7 +209,7 @@ If `verdict: INCOMPLETE`, the run is NOT shippable. Iterate before reporting `TA
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Judge pane stays at prompt indefinitely | Adapter spawn brief malformed or model unavailable | Inspect via `mcp__cmuxlayer__read_screen`; re-send brief; if model offline, swap judge per `references/judge-panel.md`. |
+| Judge ends or stalls without rows | Adapter spawn brief malformed or model unavailable | One `t3_thread_read`; send the brief again; if model offline, swap judge per `references/judge-panel.md`. |
 | Liveness check FAILS for one judge | PTY died mid-run or judge hit context limit | Re-run only the affected judge (others' jsonl untouched); see `workflows/liveness-check.md`. |
 | All κ pairs > 0.80 | Judges too redundant (panel needs disjoint family) | Drop the most-redundant judge per kappa-matrix.md; consider swapping a model family. |
 | `pending-rt` count > 20% of rows | Domain is genuinely ambiguous OR rubric mismatch for this domain | Stop. Run `workflows/add-domain.md` to design domain-specific examples before re-running. |

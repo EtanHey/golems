@@ -13,7 +13,6 @@ export const SKILL_MCP_MAP: Record<
   },
   "whats-new": { required: ["exa"], complement: ["brainlayer"] },
   "1password": { required: ["1password"], complement: [] },
-  "cmux-agents": { required: [], complement: ["voicelayer"] },
   "ecosystem-health": {
     required: ["supabase"],
     complement: ["brainlayer"],

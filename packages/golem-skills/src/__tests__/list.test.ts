@@ -34,12 +34,12 @@ describe("list module", () => {
     });
 
     test("returns skill names for each subdirectory", async () => {
-      await mkdir(join(commandsDir, "cmux"));
+      await mkdir(join(commandsDir, "cyber"));
       await mkdir(join(commandsDir, "pr-loop"));
       await mkdir(join(commandsDir, "skill-creator"));
 
       const skills = await listInstalledSkills(commandsDir);
-      expect(skills.sort()).toEqual(["cmux", "pr-loop", "skill-creator"]);
+      expect(skills.sort()).toEqual(["cyber", "pr-loop", "skill-creator"]);
     });
 
     test("returns empty array when commands dir does not exist", async () => {
@@ -125,8 +125,8 @@ describe("list module", () => {
               sha: "t",
               truncated: false,
               tree: [
-                { path: "cmux-agents", type: "tree" },
-                { path: "cmux-agents/SKILL.md", type: "blob" },
+                { path: "catch-up", type: "tree" },
+                { path: "catch-up/SKILL.md", type: "blob" },
                 { path: "pr-loop", type: "tree" },
                 { path: "pr-loop/SKILL.md", type: "blob" },
                 { path: "pr-loop-workspace", type: "tree" },
@@ -139,7 +139,7 @@ describe("list module", () => {
       ) as typeof fetch;
 
       const skills = await listRemoteSkills();
-      expect(skills).toEqual(["cmux-agents", "pr-loop"]);
+      expect(skills).toEqual(["catch-up", "pr-loop"]);
     });
   });
 });

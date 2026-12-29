@@ -3,6 +3,7 @@
     "bun test ./scripts/tests/install-hooks.test.mjs ./scripts/tests/release-hooks.test.mjs",
     "bun test ./scripts/tests/ratchet-codex-native.test.mjs",
     "bun test ./scripts/tests/refusal-count.test.mjs",
+    "bun test ./scripts/tests/retired-layers.test.mjs",
     "bun test ./scripts/tests/skill-recipes.test.mjs",
     "bun test ./scripts/tests/ratchet-parity-expiry.test.mjs",
     "bun test ./scripts/tests/stalker-launchd-adoption.test.mjs",

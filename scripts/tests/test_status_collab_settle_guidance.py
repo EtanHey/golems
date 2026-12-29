@@ -96,7 +96,7 @@ def test_goal_contract_routes_worker_questions_to_the_lead_and_settles():
     assert "workers never ask Etan routing questions" in text
     assert "settle idle workers" in text
     assert "t3_pending_request_respond" in text
-    for token in ("task_cancel", "unwatch_pull_request", "close the pane", "Idle"):
+    for token in ("task_cancel", "unwatch_pull_request", "Idle"):
         assert token in text, token
     assert ATTRIBUTION in text
 

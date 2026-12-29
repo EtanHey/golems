@@ -6,6 +6,7 @@
     {"name":"release-hooks","command":["bun","test","./scripts/tests/release-hooks.test.mjs"],"seconds":88},
     {"name":"ratchet-codex-native","command":["bun","test","./scripts/tests/ratchet-codex-native.test.mjs"],"seconds":1},
     {"name":"refusal-count","command":["bun","test","./scripts/tests/refusal-count.test.mjs"],"seconds":1},
+    {"name":"retired-layers","command":["bun","test","./scripts/tests/retired-layers.test.mjs"],"seconds":1},
     {"name":"skill-recipes","command":["bun","test","./scripts/tests/skill-recipes.test.mjs"],"seconds":6},
     {"name":"ratchet-parity-expiry","command":["bun","test","./scripts/tests/ratchet-parity-expiry.test.mjs"],"seconds":1},
     {"name":"stalker-launchd-adoption","command":["bun","test","./scripts/tests/stalker-launchd-adoption.test.mjs"],"seconds":1},

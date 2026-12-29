@@ -1,13 +1,13 @@
 ---
 name: codex-workflows
-description: "Verified headless Codex worktree fan-out. Triggers: codex-workflows, headless Codex, Codex parallel. NOT for healthy cmux single-worker tasks."
+description: "Verified headless Codex worktree fan-out. Triggers: codex-workflows, headless Codex, Codex parallel. NOT for single T3 workers."
 ---
 
 # Codex Workflows
 
-Use this skill for headless parallel Codex dispatch or when cmux is unavailable.
-Healthy cmux panes remain the default for visible, reachable single-worker tasks;
-headless mode is a fan-out engine and degraded fallback, not a cmux replacement.
+Use this skill for headless parallel Codex dispatch or when T3 dispatch is unavailable.
+A T3 child remains the default for visible, reachable single-worker tasks;
+headless mode is a fan-out engine and degraded fallback, not a replacement.
 
 Run the harness through `scripts/codex-workflows.sh`. Detailed interfaces are in
 `workflows/agent.md`, `workflows/parallel.md`, and `workflows/pipeline.md`.

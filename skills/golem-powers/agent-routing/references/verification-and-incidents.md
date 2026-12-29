@@ -8,11 +8,11 @@ Every collab declares the route before spawning:
 
 ```markdown
 ## Agent Routing
-| Task | Tool | Agent ID | Surface/Workspace | Goal File | Report Path | DONE Marker | Status |
-|---|---|---|---|---|---|---|---|
-| Scan schema | Codex Terra gatherer | agent:abc | surface:XX / workspace:1 | goals/schema.md | reports/schema.md | DONE_SCHEMA | PENDING |
-| Implement fix | Codex | agent:def | surface:YY / workspace:1 | goals/fix.md | reports/fix.md | DONE_FIX | PENDING |
-| Coordinate | Claude | self | self | collab.md | final-report.md | DONE_ORC | IN_PROGRESS |
+| Task | Tool | taskId | Goal File | Report Path | DONE Marker | Status |
+|---|---|---|---|---|---|---|
+| Scan schema | Codex Terra gatherer | task-abc | goals/schema.md | reports/schema.md | DONE_SCHEMA | PENDING |
+| Implement fix | Codex | task-def | goals/fix.md | reports/fix.md | DONE_FIX | PENDING |
+| Coordinate | Claude | self | collab.md | final-report.md | DONE_ORC | IN_PROGRESS |
 ```
 
 If a row points at an existing managed worker, supersede only within the same PR (its review rounds; a Codex child also only while it is under about 2 hours and 40 turns, `/agent-routing` § Codex seats A); any additional PR gets a fresh implementer with a compact checkpoint (`/agent-routing` § Lead Topology #5).
@@ -20,7 +20,7 @@ If a row points at an existing managed worker, supersede only within the same PR
 ## Mid-Sprint Gate
 
 1. Claude context above 50% while workers are idle -> route remaining gather/implementation work now.
-2. Dead worker surface -> recover the managed lane within 60 seconds and redeliver its file-backed goal.
+2. Dead worker -> resume it at once with its file-backed goal.
 3. Claude running bulk SQL, grep, scans, or git-history analysis -> gathering-route violation.
 4. Dispatching lead with no fleet-canon-#7 guard -> fired-and-forgot violation; flag the lead.
 5. Repeated large scrollback reads despite a report/DONE contract -> wait on the artifact instead.

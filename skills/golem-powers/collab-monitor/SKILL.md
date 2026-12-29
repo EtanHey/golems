@@ -1,6 +1,6 @@
 ---
 name: collab-monitor
-description: "Native Monitor for addressed collab mail on Claude/cmux seats, report DONE markers and installed-version watches. Codex/T3 seats: no polling turns; completion notifications wake you; a T3 lead keeps one lead name waiter. NOT for file-integrity auditing."
+description: "Addressed collab mail on Claude seats, DONE and version watches. Codex/T3 seats: completion wakes, one lead name waiter."
 version: 1.4.0
 type: encoded-preference
 last-eval-date: 2026-10-12
@@ -38,7 +38,7 @@ The m1-launch-queue collab is now an admission ledger, not a request queue: [age
   resolve its model with
   `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher`.
   It reports once and exits; it never owns the parent's PR watch.
-- Native Monitor below is for Claude seats in a cmux fleet.
+- Native Monitor below is for Claude seats outside T3.
 
 ## Lanes with a collab
 
@@ -51,7 +51,7 @@ The m1-launch-queue collab is now an admission ledger, not a request queue: [age
   they end normally (with the report pointer), and the completion notification
   wakes the lead, whose turn from it can dispatch the next step.
 - The lead keeps ONE live monitor on the collab, for lines addressed to it. A
-  Claude seat in a cmux fleet uses native Monitor (§ Collab tail with a lead
+  Claude seat outside T3 uses native Monitor (§ Collab tail with a lead
   filter), re-armed at expiry. A T3 lead (any vendor) extends the one name waiter
   above to the lane collab, so it adds no second waiter and no polling turns.
 - In T3, that name waiter is for awareness only. A waiter wake can arrive as a
@@ -61,7 +61,7 @@ The m1-launch-queue collab is now an admission ledger, not a request queue: [age
   completion wake. Task-completion and PR-watch wakes can dispatch. In T3 the
   completion notification stays the liveness guard and the dispatch wake; the
   collab waiter carries the messages.
-- On a Claude cmux seat, the native Monitor is the completion watch too (§ Native
+- On a Claude seat outside T3, the native Monitor is the completion watch too (§ Native
   Monitor first): act on an addressed BLOCKED/DONE line from its wake, including
   dispatching the next step.
 - Don't relay worker updates into chat; chat is for Etan and orc's routing. No polling turns.
@@ -199,22 +199,19 @@ When its task finishes, stop it. Workers do not monitor their lead's reviewer.
 Review routing: `/agent-routing` § Routing rules (SSOT). Follow an engine-issued
 mailbox contract when one exists.
 
-## Legacy cmux-only adapter
+## Detached producer
 
-Only for a Codex seat running inside a cmux fleet with no T3 parent and no
-native Monitor. Any T3 seat, or any Codex seat that can rely on completion
-notifications, stops at [Codex and T3 seats](#codex-and-t3-seats). Record
-its listen name and PID, verify readiness, and attach its consumer to the
-orchestrator's monitored command session:
+Only for a Claude seat outside T3 that has no native Monitor. Codex and T3
+seats stop at [Codex and T3 seats](#codex-and-t3-seats). Verify readiness, and
+attach its consumer to a monitored command session:
 
 ```bash
 CM="$HOME/.claude/skills/collab-monitor/scripts/collab-monitor.sh"
 # Or set CM to the absolute script path from your harness's skill catalog.
 test -f "$CM" || { printf 'Missing collab-monitor script: %s\n' "$CM" >&2; exit 1; }
-# Only this legacy cmux route may pass --legacy-cmux to start, follow or run.
-bash "$CM" start --legacy-cmux --alias @<seat-id> @<listen-name> /absolute/path/collab.md
+bash "$CM" start --alias @<seat-id> @<listen-name> /absolute/path/collab.md
 bash "$CM" status @<listen-name>
-bash "$CM" follow --legacy-cmux @<listen-name>
+bash "$CM" follow @<listen-name>
 ```
 
 `run`, `follow`, and the `start` producer exit cleanly when their owning agent
@@ -227,7 +224,7 @@ parent check. Owner checks continue during sleep/tail waits (at most one second
 apart), and normal cleanup reaps sleep/tail children and releases owned state.
 `follow` replays the
 current session log then streams new alerts, and exits when that named watch
-stops. It is the attached consumer, not proof of a native Monitor tool on Codex.
+stops.
 For a caller-owned foreground process, use `run`; for a scheduled single poll,
 use `run --once`. Both use the same bounded routing filter.
 
@@ -273,7 +270,7 @@ sequence or watermark and an explicit end marker for each range. Tool-size
 truncation means an incomplete read: resume from the last verified cursor, never
 reread the whole multi-megabyte inbox as recovery.
 
-You MUST NOT poll `read_screen` in a loop for a worker outcome. For headless Codex
+You MUST NOT poll a worker in a loop for its outcome. For headless Codex
 workers use `codex-workflows`' `watch`: observe process completion, then read its
 finished output once. A monitor observes an artifact, not whether a reviewer was
 actually routed. Keep handoff ownership explicit in the lane's `closure` record.
