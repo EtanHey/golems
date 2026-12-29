@@ -1,4 +1,5 @@
 """One held run never stops the other runs of the morning, and the receipt names it."""
+import hashlib
 import json
 import shlex
 import shutil
@@ -96,6 +97,22 @@ class MorningHold(HoldFixture):
         self.assertEqual(held["run_name"], HELD)
         self.assertEqual(held["digest"], KEY.split(":")[1][:12])
         self.assertIn(held["reason"], failed.stderr.splitlines())
+        self.assertEqual(self.command_in(held["reason"])[1:3],
+                         ["reconcile-digest", str((self.runs / HELD).resolve())])
+
+    def test_echoed_sentences_stay_out_of_the_receipt(self):
+        echoed = [f"{start} for run {HELD} quoted by the digest"
+                  for start in ("Check BrainLayer or the configured store", "Digest delivery failed")]
+        digest = "\n".join(["# Synthetic digest", *echoed, "The end."]).encode()
+        (self.runs / HELD / "digest.md").write_bytes(digest)
+        failed, receipt = self.morning("lost")
+        for line in echoed:
+            self.assertIn(line, failed.stderr.splitlines())
+        text = json.dumps(receipt)
+        self.assertNotIn("quoted by the digest", text, "digest text in the receipt")
+        self.assertIn("reconcile-digest", text, "the receipt has no command for the hold")
+        held, = receipt["held"]
+        self.assertEqual(held["digest"], hashlib.sha256(digest).hexdigest()[:12])
         self.assertEqual(self.command_in(held["reason"])[1:3],
                          ["reconcile-digest", str((self.runs / HELD).resolve())])
 

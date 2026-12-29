@@ -101,12 +101,13 @@ async function ingestRun(runDir) {
   } finally { await log.close(); }
 }
 
-// Only our own sentence goes into the receipt. The store's output may quote the digest.
+// Only our own sentence goes into the receipt. The store's output may quote the digest,
+// even with such a sentence in it, but the writer speaks after the store has ended.
 function holdLine(runDir, output) {
   const run_name = basename(runDir);
   const lines = String(output).split('\n');
   const starts = [`Check BrainLayer or the configured store for run ${run_name} `, `Digest delivery failed for run ${run_name} `];
-  const reason = starts.map(start => lines.find(line => line.startsWith(start))).find(Boolean)
+  const reason = lines.findLast(line => starts.some(start => line.startsWith(start)))
     ?? 'BrainLayer delivery is on hold, so read the job log and retry ingest-run';
   const digest = reason.match(/ digest hash ([0-9a-f]{12})/)?.[1];
   return {run_name, ...(digest && {digest}), reason};
