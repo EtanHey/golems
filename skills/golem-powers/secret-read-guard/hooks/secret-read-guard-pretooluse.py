@@ -91,7 +91,7 @@ def judge_bash(command, cwd, secrets, home):
         # already refuses over-limit commands, so this costs nothing new.
         return secret_shell.REASON_SIZE
     with shell_parse.policy_evaluation_deadline():
-        return secret_shell.judge(ctx, command, [cwd])
+        return secret_shell.judge(ctx, command, [cwd]) or secret_shell.skill_bulk.reason(ctx)
 
 
 PRIVATE_MARK = "agent session folder"
@@ -372,6 +372,8 @@ def main():
             text = json.dumps(tool_input, sort_keys=True)
             reason = judge_grep(tool_input, cwd, secrets, home)
         if reason:
+            if type(reason).__name__ == "BulkRead":
+                return deny(reason, text, "skill-bulk-read", include_reader_hint=False)
             if PRIVATE_MARK in reason:
                 return deny(reason, text, PRIVATE_RULE, include_reader_hint=False)
             return deny(reason, text)

@@ -1,7 +1,7 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync, spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync, readdirSync, lstatSync, unlinkSync, rmdirSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync, readdirSync, lstatSync, unlinkSync, rmdirSync, symlinkSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -103,6 +103,7 @@ test('native sealed bundle, execution, signals and print-only adoption', { skip:
   assert.match(preserved.stdout, /<date>2026-01-01T00:00:00Z<\/date>/);
   assert.match(preserved.stdout, /YWJj/);
   assert.notEqual(run(args).status, 0, 'must refuse replacing an existing app');
+  assert.equal(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0, 'a refused rebuild leaves the app sealed');
   // Metadata is covered by the signature, rather than a mutable sidecar.
   writeFileSync(path.join(app, 'Contents/Info.plist'), 'tampered');
   assert.notEqual(spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status, 0);
@@ -250,4 +251,115 @@ test('--for-host needs --allow-interpreter for a manifest interpreter job even w
   const plain = runForHost(forHost(dir, { '--label': 'com.example.plain', '--name': 'Plain (Example)', '--program': '/opt/remote-example/bin/python3' }).filter(a => a !== '--allow-interpreter'));
   assert.notEqual(plain.status, 0); assert.match(plain.stderr, /bare interpreter/, 'an interpreter name is still caught');
   assert.equal(existsSync(dir), false);
+});
+
+// A failed build must be safe to run again, and an existing destination is never replaced.
+// The preload fails one stage in the child builder, or creates the destination just before publication.
+const childEnv = { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' };
+const plain = args => spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', env: childEnv });
+function faultBuild(args, fault, app, appear) {
+  const preload = path.join(root, `fault-${fault}-${appear ?? 'none'}.cjs`);
+  writeFileSync(preload, `
+    const cp = require('node:child_process');
+    const fs = require('node:fs');
+    const spawn = cp.spawnSync;
+    const fault = ${JSON.stringify(fault)}, app = ${JSON.stringify(app)}, appear = ${JSON.stringify(appear ?? null)};
+    cp.spawnSync = (file, args, options) => {
+      const stage = file === '/usr/bin/xcrun' && args.some(a => a.endsWith('JobLauncher.c')) ? 'compile'
+        : file === '/usr/bin/codesign' ? (args.includes('--sign') ? 'sign' : 'verify') : null;
+      if (stage === fault || (fault === 'xcrun' && file === '/usr/bin/xcrun')) return { status: 1, stdout: '', stderr: 'injected ' + fault };
+      if (stage === 'compile' && fault === 'swap') {
+        // Move this run's side folder away and put an unrelated folder in its place, then fail.
+        const side = require('node:path').dirname(args.find(a => a.endsWith('JobLauncher.c')));
+        fs.renameSync(side, side + '.moved'); fs.mkdirSync(side); fs.writeFileSync(side + '/marker', 'keep');
+        return { status: 1, stdout: '', stderr: 'injected swap' };
+      }
+      const result = spawn(file, args, options);
+      if (stage === 'verify' && fault === 'appear' && result.status === 0) {
+        if (appear === 'folder') fs.mkdirSync(app);
+        if (appear === 'file') fs.writeFileSync(app, 'old bytes');
+        if (appear === 'symlink') fs.symlinkSync(app + '.target', app);
+      }
+      return result;
+    };
+    require('node:module').syncBuiltinESMExports();
+  `);
+  return spawnSync(process.execPath, ['--require', preload, cli, ...args], { encoding: 'utf8', env: childEnv });
+}
+const fresh = name => {
+  const dir = path.join(root, `retry-${name}`); mkdirSync(dir);
+  const program = path.join(dir, 'job'); writeFileSync(program, '#!/bin/sh\necho one\n', { mode: 0o755 });
+  const out = path.join(dir, 'out'); mkdirSync(out);
+  return { dir, out, app: path.join(out, 'Retry Job.app'), args: ['--label', 'com.example.retry', '--name', 'Retry Job', '--program', program, '--out', out, '--adhoc-for-test'] };
+};
+// Every entry below a path, as type + bytes or link text, without following symlinks.
+function snapshot(file) {
+  const st = lstatSync(file, { throwIfNoEntry: false });
+  if (!st) return null;
+  if (st.isSymbolicLink()) return { link: readlinkSync(file) };
+  if (st.isFile()) return { ino: st.ino, bytes: readFileSync(file).toString('base64') };
+  return { ino: st.ino, entries: Object.fromEntries(readdirSync(file).sort().map(n => [n, snapshot(path.join(file, n))])) };
+}
+const verified = app => spawnSync('/usr/bin/codesign', ['--verify', '--strict', app]).status === 0;
+
+for (const fault of ['compile', 'sign', 'verify']) {
+  test(`after a failed ${fault}, the same command builds the app`, { skip: nativeReason, timeout: 60000 }, () => {
+    const t = fresh(fault);
+    const failed = faultBuild(t.args, fault, t.app);
+    assert.equal(failed.status, 1); assert.match(failed.stderr, new RegExp(`injected ${fault}`));
+    assert.equal(lstatSync(t.app, { throwIfNoEntry: false }), undefined, 'a failed build left something at the destination');
+    const retry = plain(t.args);
+    assert.equal(retry.status, 0, retry.stderr);
+    assert.ok(verified(t.app));
+    assert.deepEqual(readdirSync(t.out), ['Retry Job.app'], 'no side folder left');
+    assert.equal(spawnSync(path.join(t.app, 'Contents/MacOS/JobLauncher'), [], { encoding: 'utf8', env: childEnv }).stdout, 'one\n');
+  });
+}
+
+const existing = {
+  'a good app': t => assert.equal(plain(t.args).status, 0),
+  'a partial app': t => { mkdirSync(path.join(t.app, 'Contents/MacOS'), { recursive: true }); writeFileSync(path.join(t.app, 'Contents/Info.plist'), 'old bytes'); },
+  'a file': t => writeFileSync(t.app, 'old bytes'),
+  'a symlink to a folder': t => { mkdirSync(path.join(t.dir, 'elsewhere')); symlinkSync(path.join(t.dir, 'elsewhere'), t.app); },
+  'a dangling symlink': t => symlinkSync(path.join(t.dir, 'absent'), t.app),
+  'an empty folder': t => mkdirSync(t.app),
+};
+for (const [kind, seed] of Object.entries(existing)) {
+  test(`never replaces ${kind}, and says what to do`, { skip: nativeReason, timeout: 60000 }, () => {
+    const t = fresh(kind.replace(/ /g, '-'));
+    seed(t);
+    const before = snapshot(t.app), outside = snapshot(t.dir);
+    // Failing every compiler call proves the refusal comes before any build work.
+    const result = faultBuild(t.args, 'xcrun', t.app);
+    assert.equal(result.status, 1);
+    assert.ok(result.stderr.includes(t.app), result.stderr);
+    assert.match(result.stderr, /already exists.*Inspect it.*fresh --out/);
+    assert.deepEqual(snapshot(t.app), before);
+    assert.deepEqual(snapshot(t.dir), outside, 'nothing written anywhere');
+  });
+}
+
+for (const appear of ['folder', 'file', 'symlink']) {
+  test(`never replaces ${appear === 'folder' ? 'an empty folder' : `a ${appear}`} that appears during the build`, { skip: nativeReason, timeout: 60000 }, () => {
+    const t = fresh(`appear-${appear}`);
+    const result = faultBuild(t.args, 'appear', t.app, appear);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /already exists.*Inspect it.*fresh --out/);
+    if (appear === 'folder') assert.deepEqual(readdirSync(t.app), []);
+    if (appear === 'file') assert.equal(readFileSync(t.app, 'utf8'), 'old bytes');
+    if (appear === 'symlink') assert.equal(readlinkSync(t.app), t.app + '.target');
+    assert.equal(existsSync(t.app + '.target'), false, 'nothing written through the symlink');
+    assert.deepEqual(readdirSync(t.out), ['Retry Job.app'], 'no side folder left');
+  });
+}
+
+test('cleanup removes nothing when the side folder was replaced', { skip: nativeReason, timeout: 60000 }, () => {
+  const t = fresh('swap');
+  const result = faultBuild(t.args, 'swap', t.app);
+  assert.equal(result.status, 1);
+  const [side] = readdirSync(t.out).filter(n => n.startsWith('.job-build-') && !n.endsWith('.moved'));
+  assert.ok(side, 'the replacement folder is still there');
+  assert.equal(readFileSync(path.join(t.out, side, 'marker'), 'utf8'), 'keep');
+  assert.equal(existsSync(t.app), false);
+  assert.match(result.stderr, /cleanup failed: .*no longer the folder this build made.*original build error: .*injected swap/);
 });

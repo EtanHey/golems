@@ -61,6 +61,12 @@ cleanup() {
 trap cleanup 0
 trap 'exit 1' 1 2 3 15
 work=$(mktemp -d "$prefix/.install-XXXXXXXX")
+read_current() {
+  previous_current=''
+  if [ -L "$prefix/current" ]; then
+    previous_current=$(readlink "$prefix/current") || fail 'cannot read current release link'
+  fi
+}
 installed_release=$(CDPATH='' cd -P "$prefix/current" 2>/dev/null && pwd) || installed_release=''
 running_release=$(CDPATH='' cd -P "$(dirname "$0")/../.." 2>/dev/null && pwd) || running_release=''
 
@@ -146,7 +152,8 @@ download() {
 reuse_current=false
 use_current() {
   printf '%s\n' "$1" | awk '!/^([0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+)$/ || length!=18 {exit 1}' || return 0
-  [ "$(readlink "$prefix/current" 2>/dev/null || :)" = "releases/$1" ] || return 0
+  read_current
+  [ "$previous_current" = "releases/$1" ] || return 0
   [ -f "$prefix/release.json" ] || return 0
   json_fields "$prefix/release.json" "$work/installed.tsv"
   [ "$(awk -F '\t' '$1=="version" {print $2}' "$work/installed.tsv")" = "$1" ] || return 0
@@ -235,7 +242,8 @@ else
   cmp -s "$work/MANIFEST.json" "$payload/MANIFEST.json" || fail 'archive manifest mismatch'
 fi
 verify_files() {
-  [ -z "$(find "$1" -type l -print)" ] || fail 'release contains a symlink'
+  links=$(find "$1" -type l -print) || fail 'cannot check release for symlinks'
+  [ -z "$links" ] || fail 'release contains a symlink'
   awk -F '\t' '{print $2 "  " $1}' "$work/files" > "$work/file-sums"
   (cd "$1" && shasum -a 256 -c "$work/file-sums" > "$work/verify.log" 2>&1) || fail 'file checksum mismatch (release payload)'
 }
@@ -258,14 +266,17 @@ while IFS="$(printf '\t')" read -r client name; do
   [ -f "$payload/skills/golem-powers/$name/SKILL.md" ] || fail "skill catalog entry has no SKILL.md: $name"
 done < "$work/catalog"
 load_release_pins() {
+  pins_complete=true
   pins_dir=$prefix/release-pins
   : > "$work/release-pins"
   if [ -L "$pins_dir" ] || { [ -e "$pins_dir" ] && [ ! -d "$pins_dir" ]; }; then
     printf 'golems install: warning: release-pins must be a directory\n' >&2
+    pins_complete=false
     return
   fi
   if [ -d "$pins_dir" ] && ! { [ -r "$pins_dir" ] && [ -x "$pins_dir" ]; }; then
     printf 'golems install: warning: release-pins directory is unreadable\n' >&2
+    pins_complete=false
     return
   fi
   for pin in "$pins_dir"/*.pin; do
@@ -278,6 +289,7 @@ load_release_pins() {
       END {if(NR!=1) exit 1}
     ' "$pin" 2>/dev/null); then
       printf 'golems install: warning: invalid release pin %s\n' "$pin_name" >&2
+      pins_complete=false
       continue
     fi
     pin_version=${pin_entry%%"$(printf '\t')"*}
@@ -291,6 +303,34 @@ load_release_pins() {
 pin_reasons() {
   awk -F '\t' -v version="$1" '$1==version {printf "%s%s", sep, $2; sep="; "}' "$work/release-pins"
 }
+build_history() {
+  # Most recent activation first. Read every input successfully before publishing.
+  : > "$work/versions"
+  [ -z "$1" ] || printf '%s\n' "$1" >> "$work/versions"
+  [ ! -f "$prefix/release-history" ] || awk '1' "$prefix/release-history" >> "$work/versions"
+  [ "$#" -lt 2 ] || cut -f2 "$2" >> "$work/versions"
+  awk 'length($0)!=18 || !/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ {exit 1}
+       !seen[$0]++' "$work/versions" > "$work/history" || fail 'invalid release history'
+}
+cancel_prune() {
+  active=''
+  case "$installed_release" in "$prefix/releases/"*) active=${installed_release##*/} ;; esac
+  build_history "$active" "$prefix/release-prune-plan"
+  : > "$work/release-history"
+  while IFS= read -r old; do
+    generation=$prefix/releases/$old
+    [ ! -L "$generation" ] || fail 'refusing to prune a release symlink'
+    [ ! -d "$generation" ] || printf '%s\n' "$old" >> "$work/release-history"
+  done < "$work/history"
+  # Even if pins are repaired before an interrupted cancellation resumes,
+  # replay must only restore history. No old deletion can still be pending.
+  if [ -s "$work/release-history" ]; then
+    awk '{print "keep\t" $0}' "$work/release-history" > "$work/keep"
+    atomic_move "$work/keep" "$prefix/release-prune-plan"
+  fi
+  atomic_move "$work/release-history" "$prefix/release-history"
+  rm "$prefix/release-prune-plan"
+}
 replay_prune() {
   [ -f "$prefix/release-prune-plan" ] || return 0
   # Validate the whole journal before any deletion, including on a retry.
@@ -301,6 +341,10 @@ replay_prune() {
     $2 !~ /^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ || seen[$2]++ {exit 1}
     END {if(!NR) exit 1}
   ' "$prefix/release-prune-plan" || fail 'invalid release prune plan'
+  if [ "$pins_complete" = false ]; then
+    cancel_prune
+    return
+  fi
   prune_hook_source=''
   if [ -f "$HOME/.claude/hooks/golems-hooks-release.json" ]; then
     json_fields "$HOME/.claude/hooks/golems-hooks-release.json" "$work/prune-hooks.tsv"
@@ -308,23 +352,36 @@ replay_prune() {
   fi
   active_release=$(CDPATH='' cd -P "$prefix/current" 2>/dev/null && pwd) || active_release=''
   : > "$work/release-history"
+  # Resolve all pins before the first removal. A later lookup can fail too.
+  : > "$work/prune"
   while IFS="$(printf '\t')" read -r action old reason; do
     generation=$prefix/releases/$old
     if [ "$action" = keep ] || [ "$preserve_releases" = true ] || [ "$old" = "$version" ] ||
       [ "$generation" = "$active_release" ] || [ "$generation" = "$installed_release" ] ||
-      [ "$generation" = "$running_release" ] || [ "$generation" = "$prune_hook_source" ] ||
-      [ -n "$(pin_reasons "$old")" ]; then
+      [ "$generation" = "$running_release" ] || [ "$generation" = "$prune_hook_source" ]; then
+      printf '%s\n' "$old" >> "$work/release-history"
+      continue
+    fi
+    reason=$(pin_reasons "$old") || fail "cannot check release pins for $old"
+    if [ -n "$reason" ]; then
       printf '%s\n' "$old" >> "$work/release-history"
     else
-      [ ! -L "$generation" ] || fail 'refusing to prune a release symlink'
-      rm -rf "$generation" # Already-absent generations are safe to replay.
+      printf '%s\n' "$old" >> "$work/prune"
     fi
   done < "$prefix/release-prune-plan"
+  while IFS= read -r old; do
+    generation=$prefix/releases/$old
+    [ ! -L "$generation" ] || fail 'refusing to prune a release symlink'
+    rm -rf "$generation" # Already-absent generations are safe to replay.
+  done < "$work/prune"
   atomic_move "$work/release-history" "$prefix/release-history"
   rm "$prefix/release-prune-plan"
 }
 # Recovery is independent of activation and runs on already-current retries too.
 load_release_pins
+if [ "$pins_complete" = false ]; then
+  printf 'golems install: old releases kept because release pins could not be read\n' >&2
+fi
 replay_prune
 destination=$prefix/releases/$version
 if [ -e "$destination" ] || [ -L "$destination" ]; then
@@ -339,10 +396,28 @@ else
   mv "$work/payload" "$destination"
 fi
 [ -f "$destination/scripts/release/install.sh" ] || fail 'release payload is missing scripts/release/install.sh'
-already=false
-[ "$(readlink "$prefix/current" 2>/dev/null || :)" != "releases/$version" ] || already=true
+# A switch can stop between publishing current and its receipt. Only
+# use_current verified both. Otherwise finish activation from the payload.
+already=$reuse_current
+if [ "$already" = false ] || [ "$replace" = true ]; then
+  for cli in pr-watch golems-cli; do
+    [ ! -e "$prefix/bin/$cli" ] || [ -f "$prefix/bin/$cli" ] || fail "invalid CLI path: $cli"
+  done
+fi
 # Client hooks stay pinned to verified releases. Fail before other host writes
 # if a client receipt cannot be interpreted or its runtime is unavailable.
+firecrawl_down=false
+firecrawl_unconfirmed=false
+check_firecrawl_result() {
+  if [ "$firecrawl_unconfirmed" = true ]; then
+    printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
+    exit 79
+  fi
+  if [ "$firecrawl_down" = true ]; then
+    printf '%s\n' 'installed, but Firecrawl is down' >&2
+    exit 78
+  fi
+}
 hook_source='' hook_receipt=$HOME/.claude/hooks/golems-hooks-release.json
 if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ]; }; then
   [ ! -L "$HOME/.claude/hooks" ] && [ ! -L "$hook_receipt" ] && [ -f "$hook_receipt" ] || fail 'client hook receipt must be a regular file in a regular hooks directory'
@@ -352,7 +427,7 @@ if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ];
   case "$hook_source" in /*) ;; *) fail 'invalid client hook source' ;; esac
   command -v node >/dev/null 2>&1 || fail 'client hook update requires node; previous release and hooks retained'
   awk '/^export const CLIENT_INSTALL_PROTOCOL = 1;/ {ok=1} END {exit !ok}' "$destination/scripts/hooks/release-hooks.mjs" || fail 'client hook update requires rollback protocol 1; previous release and hooks retained'
-  previous_current=$(readlink "$prefix/current" 2>/dev/null || :)
+  read_current
   [ ! -f "$prefix/release.json" ] || cp -p "$prefix/release.json" "$work/previous-release.json"
   if [ "$already" = false ]; then
     printf '{"version":"%s","commit":"%s","channel":"%s","installed_at":"%s","tarball_sha256":"%s","manifest_sha256":"%s"}\n' "$version" "$commit" "$channel" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$tarball_sha256" "$manifest_sha256" > "$work/release.json"
@@ -361,20 +436,65 @@ if [ "$already" = false ] && { [ -e "$hook_receipt" ] || [ -L "$hook_receipt" ];
     atomic_move "$work/current" "$prefix/current"
     atomic_move "$work/release.json" "$prefix/release.json"
   fi
-  if ! node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
-    fail 'client hook reinstallation failed; restoring previous release and hooks'
+  if GOLEMS_FIRECRAWL_EXIT=1 node "$prefix/current/scripts/hooks/install-hooks.mjs" --host client --source "$prefix/current" --apply; then
+    :
+  else
+    case $? in
+      78) firecrawl_down=true ;;
+      79) firecrawl_unconfirmed=true ;;
+      *) fail 'client hook reinstallation failed; restoring previous release and hooks' ;;
+    esac
   fi
   hooks_pending=false
 fi
-# Run the verified candidate's rules, including on an already-current retry.
-# Older payloads predate this phase protocol; preserve downgrade compatibility.
-if awk '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {found=1} END {exit !found}' "$destination/scripts/release/install.sh"; then
-  GOLEMS_INSTALL_PHASE=reconcile-skills sh "$destination/scripts/release/install.sh" "$prefix" "$work" "$replace"
-else
-  reconcile_skills
+# Check additions before switching current, but retire links only afterwards.
+# A payload without split phases needs the running installer's rules for this upgrade.
+link_phase=all
+if [ "$already" = false ] && [ -z "$hook_source" ] && [ -L "$prefix/current" ]; then
+  link_phase=add
 fi
-if [ "$already" = true ] && [ "$replace" = false ]; then
+run_links() {
+if awk -v phase="$1" '/^# GOLEMS_LINK_PHASE_PROTOCOL=1$/ {legacy=1}
+    /^# GOLEMS_SPLIT_LINK_PHASES=1$/ {split_ok=1}
+    END {exit !(split_ok || (legacy && phase=="all"))}' "$destination/scripts/release/install.sh"; then
+  GOLEMS_INSTALL_PHASE=reconcile-skills sh "$destination/scripts/release/install.sh" "$prefix" "$work" "$replace" "$1"
+else
+  reconcile_skills "$1"
+fi
+}
+run_links "$link_phase"
+if [ "$already" = true ] && [ -f "$hook_receipt" ] &&
+    [ -f "$destination/scripts/hooks/firecrawl-services.mjs" ]; then
+  if ! command -v node >/dev/null 2>&1; then
+    # A hook receipt alone does not imply a Firecrawl install. Match firecrawlLayout's job names.
+    for job in serve mcp watch; do
+      [ ! -f "$HOME/Library/LaunchAgents/com.golems.firecrawl-$job.plist" ] || fail 'Firecrawl readiness check requires node on PATH'
+    done
+  elif node "$destination/scripts/hooks/firecrawl-services.mjs"; then
+    :
+  else
+    status=$?
+    if [ "$status" = 78 ]; then
+      firecrawl_down=true
+    else
+      printf 'installed, but readiness check failed (exit %s)\n' "$status" >&2
+      exit "$status"
+    fi
+  fi
+fi
+# Publication can stop after the receipt, even on hosts without client hooks.
+finish_update=false
+if [ "$already" = true ] &&
+    ! awk -v v="$version" 'NR==1 {seen=($0==v)} END {exit !seen}' "$prefix/release-history" 2>/dev/null; then
+  finish_update=true
+fi
+if [ "$already" = true ] && [ "$replace" = false ] && [ "$finish_update" = false ]; then
+  if [ "$pins_complete" = false ]; then
+    build_history "$version"
+    atomic_move "$work/history" "$prefix/release-history"
+  fi
   printf 'golems %s already current\ncommit: %s\ntarball sha256: %s\n' "$version" "$commit" "$tarball_sha256"
+  check_firecrawl_result
   exit 0
 fi
 for cli in pr-watch golems-cli; do
@@ -398,14 +518,17 @@ if [ "$already" = false ] && [ -z "$hook_source" ]; then
   atomic_move "$work/current" "$prefix/current"
   atomic_move "$work/release.json" "$prefix/release.json"
 fi
-if [ "$already" = false ]; then
-  { printf '%s\n' "$version"; [ ! -f "$prefix/release-history" ] || cat "$prefix/release-history"; } | awk '!seen[$0]++' > "$work/history"
+if [ "$link_phase" = add ]; then run_links retire; fi
+if [ "$pins_complete" = false ]; then
+  build_history "$version"
+  atomic_move "$work/history" "$prefix/release-history"
+elif [ "$already" = false ] || [ "$finish_update" = true ]; then
+  build_history "$version"
   : > "$work/release-prune-plan"
   retained=0
   while IFS= read -r old; do
-    printf '%s\n' "$old" | awk 'length($0)!=18 || !/^[0-9][0-9][0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-[0-9a-f]+$/ {exit 1}' || fail 'invalid release history'
     retained=$((retained + 1))
-    reason=$(pin_reasons "$old")
+    reason=$(pin_reasons "$old") || fail "cannot check release pins for $old"
     if [ -n "$reason" ]; then
       printf 'keep\t%s\t%s\n' "$old" "$reason" >> "$work/release-prune-plan"
     elif [ "$preserve_releases" = true ] || [ "$retained" -le 3 ] || [ "$prefix/releases/$old" = "$hook_source" ]; then
@@ -420,6 +543,7 @@ fi
 # shellcheck disable=SC2016 # The PATH hint intentionally prints a literal $PATH.
 case :${PATH-}: in *:"$prefix/bin":*) ;; *) printf 'Add to PATH: export PATH="%s/bin:$PATH"\n' "$prefix" ;; esac
 printf 'golems %s installed (%s)\ncommit: %s\ntarball sha256: %s\n' "$version" "$channel" "$commit" "$tarball_sha256"
+check_firecrawl_result
 receipt_writer=$prefix/current/scripts/skills-sync-receipt.mjs
 if command -v node >/dev/null 2>&1 && [ -f "$receipt_writer" ]; then
   if ! node "$receipt_writer" emit release-channel auto "$prefix/current" "$prefix"; then
@@ -430,6 +554,13 @@ else
 fi
 }
 reconcile_skills() {
+in_catalog() {
+  listed=$(awk -v name="$1" '$0==name {print "yes"; exit}' "$work/client-catalog") || {
+    printf 'golems install: cannot check skill catalog for %s\n' "$1" >&2
+    exit 1
+  }
+  [ -n "$listed" ]
+}
 link_skill() {
   link=$1 target=$2 adopted_sync=false
   if [ -L "$link" ]; then
@@ -482,15 +613,17 @@ for client in .claude .agents; do
   mkdir -p "$HOME/$client/skills"
   awk -F '\t' -v client="${client#.}" '$1==client {print $2}' "$work/catalog" > "$work/client-catalog"
   for link in "$HOME/$client/skills/"*; do
+    [ "${1-all}" != add ] || break
     [ -L "$link" ] || continue
     name=$(basename "$link")
-    awk -v name="$name" '$0==name {found=1} END {exit !found}' "$work/client-catalog" && continue
+    in_catalog "$name" && continue
     resolved=$(resolve_skill_link "$link") || continue
     case "$resolved" in
       "$prefix/releases/"*) rm "$link"; printf 'Removed retired release link %s\n' "$link" ;;
       "$prefix/skills/golem-powers/"*) rm "$link"; printf 'Removed retired golems-sync link %s\n' "$link" ;;
     esac
   done
+  [ "${1-all}" != retire ] || continue
   while IFS= read -r name; do
     link_skill "$HOME/$client/skills/$name" "$prefix/current/skills/golem-powers/$name"
   done < "$work/client-catalog"
@@ -500,11 +633,12 @@ if [ ! -e "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then ln -s 
 elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
   awk -F '\t' '$1=="agents" {print $2}' "$work/catalog" > "$work/client-catalog"
   for link in "$HOME/.codex/skills/"* "$HOME/.codex/skills/".[!.]* "$HOME/.codex/skills/"..?*; do
+    [ "${1-all}" != add ] || break
     [ -e "$link" ] || [ -L "$link" ] || continue
     name=$(basename "$link")
-    awk -v name="$name" '$0==name {found=1} END {exit !found}' "$work/client-catalog" && continue
+    in_catalog "$name" && continue
     case "$name" in .*) ;; *)
-      if [ -L "$link" ] && [ "$(readlink "$link")" = "$HOME/.agents/skills/$name" ]; then
+      if [ -L "$link" ] && target=$(readlink "$link") && [ "$target" = "$HOME/.agents/skills/$name" ]; then
         remove_retired=false
         if [ ! -e "$link" ]; then remove_retired=true
         else
@@ -518,18 +652,38 @@ elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
     esac
     printf 'Keeping existing path %s\n' "$link"
   done
+  [ "${1-all}" != retire ] || return 0
   while IFS= read -r name; do
     link_skill "$HOME/.codex/skills/$name" "$HOME/.agents/skills/$name" true
   done < "$work/client-catalog"
 elif [ "$(readlink "$HOME/.codex/skills" 2>/dev/null || :)" != "$HOME/.agents/skills" ]; then printf 'Keeping existing Codex skills path %s\n' "$HOME/.codex/skills"; fi
 }
 # GOLEMS_LINK_PHASE_PROTOCOL=1
+# GOLEMS_SPLIT_LINK_PHASES=1
 # Internal phase: the parent holds the lock and has verified payload and catalog.
 if [ "${GOLEMS_INSTALL_PHASE-}" = reconcile-skills ]; then
   set -eu
   prefix=$1 work=$2 replace=$3
   select_atomic_move
-  reconcile_skills
+  # The older parent can only rmdir an empty lock. Consume the hook's
+  # empty markers before any link operation can exit under set -e.
+  outage=''
+  for name in firecrawl-down firecrawl-unconfirmed; do
+    marker=$prefix/.install-lock/$name
+    if [ ! -L "$marker" ] && [ -f "$marker" ] && [ ! -s "$marker" ]; then
+      rm "$marker"
+      outage=$name
+    fi
+  done
+  reconcile_skills "${4-all}"
+  if [ "$outage" = firecrawl-unconfirmed ]; then
+    printf '%s\n' 'installed, but Firecrawl departure unfinished; no replacement confirmed' >&2
+    exit 79
+  fi
+  if [ "$outage" = firecrawl-down ]; then
+    printf '%s\n' 'installed, but Firecrawl is down' >&2
+    exit 78
+  fi
 else
   main "$@"
 fi

@@ -10,6 +10,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+from node_home import node_path
 import os
 from pathlib import Path
 import shutil
@@ -53,7 +54,7 @@ class WorkCopyTests(unittest.TestCase):
         for name in ('rm', 'trash', 'mv', 'rmdir'):
             self.stub(name, f'echo {name} >> "{self.marker}"; exit 99')
         self.module = load_module()
-        scrubbed = mock.patch.dict(os.environ, {'PATH': os.environ.get('PATH', '/usr/bin:/bin'), 'LANG': 'C.UTF-8',
+        scrubbed = mock.patch.dict(os.environ, {'PATH': node_path(), 'LANG': 'C.UTF-8',
                                                 'HOME': str(self.base), 'TMPDIR': str(self.base)}, clear=True)
         scrubbed.start()
         self.addCleanup(scrubbed.stop)
@@ -571,7 +572,9 @@ class WorkCopyTests(unittest.TestCase):
         self.assertEqual(self.ids(), ['clip_1', 'object_1'] * 3 + ['object_1'])
         log = [json.loads(line) for line in (self.home / '.golems/guarded-remove/receipts.jsonl').read_text().splitlines()]
         self.assertEqual([(line['verdict'], line['drive_host']) for line in log],
-                         [('ELIGIBLE', 'far-mac')] * 3 + [('REMOVED', 'far-mac')] * 3)
+                         [('ELIGIBLE', 'far-mac')] * 3 + [('REMOVED', 'far-mac'), ('STARTED', 'far-mac')] +
+                         [('REMOVED', 'far-mac')] * 2)
+        self.assertEqual(log[4]['path'], str(self.stage))
         for call in (self.far / 'argv').read_text().split('\0\0')[:-1]:
             *options, end, host, command = call.split('\0')
             self.assertEqual((end, host), ('--', 'far-mac'))
@@ -703,6 +706,43 @@ class WorkCopyTests(unittest.TestCase):
         self.refuse('stage', tracked, 'Git tracks the target or a file in it')
         self.refuse('pack', tracked, 'Git tracks the target or a file in it')
         self.refuse('stage', lambda _: (self.lab / '.gitignore').write_text(''), 'target is not ignored')
+
+    def test_archive_checks_again_just_before_removing(self):
+        self.fixture()
+        target = self.stage / 'notes/a.txt'
+        run = dict(check=True, env=self.module.git_env(), capture_output=True, text=True)
+        subprocess.run(['git', 'init', '-q', str(self.work)], **run)
+        (self.work / '.gitignore').write_text('/stage/\n')
+        outer = ['git', '-C', str(self.lab)]
+        blob = subprocess.run([*outer, 'hash-object', '-w', str(target)], **run).stdout.strip()
+
+        def track():
+            subprocess.run([*outer, 'update-index', '--add', '--cacheinfo',
+                            f'100644,{blob},{target.relative_to(self.lab)}'], **run)
+
+        row = self.row(self.stage)
+        result = self.apply(row, patches=[self.last_time('check_drive_copy', track)])
+        self.assertEqual(result.returncode, 1, result.text)
+        self.assertIn('Git tracks the target or a file in it', result.stderr)
+        self.assertEqual(target.read_bytes(), FILES['notes/a.txt'])
+        preview = self.run_tool([row])
+        self.assertEqual(self.verdicts(preview), ['REFUSED'], preview.text)
+        self.assertIn('Git tracks the target or a file in it', preview.stdout)
+
+    def test_archive_checks_the_same_checkout(self):
+        self.fixture()
+        tracked_inside = self.module.tracked_inside
+
+        def check(target):
+            if not (self.work / '.git').exists():
+                subprocess.run(['git', 'init', '-q', str(self.work)], check=True, env=self.module.git_env())
+                (self.work / '.gitignore').write_text('/stage/\n')
+            return tracked_inside(target)
+
+        with mock.patch.object(self.module, 'tracked_inside', check):
+            result = self.run_tool([self.row(self.stage)])
+        self.assertEqual(self.verdicts(result), ['REFUSED'], result.text)
+        self.assertIn('Git repository root changed', result.stdout)
 
     def test_git_index_with_another_spelling_of_the_target(self):
         """The volume finds these names as the target's. Git is told them directly, and lists them as they are. A

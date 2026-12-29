@@ -16,7 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true, force: true }));
 function run(extra: string[] = [], apply = true, environment = {}) {
-  const r = Bun.spawnSync([process.execPath, cli, 'install', '--config', config, ...(apply && !extra.includes('--dry-run') ? ['--apply'] : []), ...extra], { env: isolatedBunTestEnv({ ...process.env, HOME: home, REPOGOLEM_OP_BIN: '/does/not/exist', ...environment }), stdout: 'pipe', stderr: 'pipe' });
+  const r = Bun.spawnSync([process.execPath, cli, 'install', '--config', config, ...(apply && !extra.includes('--dry-run') ? ['--apply'] : []), ...extra], { env: isolatedBunTestEnv({ PATH: process.env.PATH, HOME: home, REPOGOLEM_OP_BIN: '/does/not/exist', ...environment }), stdout: 'pipe', stderr: 'pipe' });
   return { code: r.exitCode, text: r.stdout.toString() + r.stderr.toString() };
 }
 test('dry run leaves zshrc, seats and installation untouched', () => {
@@ -66,6 +66,106 @@ test('selects the matching machine seat view and preserves that machine settings
   expect(run(['--host', 'fixture-host']).code).toBe(0);
   expect(run(['--rollback']).code).toBe(0);
   expect(readFileSync(join(home, '.golems/config.yaml'), 'utf8')).toBe(m1);
+});
+
+test('machine reinstall reuses an identical view after rollback', () => {
+  const seat = readFileSync(config, 'utf8');
+  const args = ['--host', 'fixture'];
+  writeFileSync(config, 'machineSeatConfigs:\n  fixture: |\n' + seat.replace(/^./gm, '    $&'));
+  expect(run(args).code).toBe(0);
+  expect(run(['--rollback']).code).toBe(0);
+  const target = join(home, '.config/repogolem/machine-config.yaml');
+  expect(readFileSync(target, 'utf8')).toBe(seat);
+  expect(run([...args, '--dry-run']).code).toBe(0);
+  expect(run(args).code).toBe(0);
+  expect(readlinkSync(join(home, '.golems/config.yaml'))).toBe(target);
+});
+
+test('machine reinstall leaves a different unowned view alone', () => {
+  const seat = readFileSync(config, 'utf8');
+  writeFileSync(config, 'machineSeatConfigs:\n  fixture: |\n' + seat.replace(/^./gm, '    $&'));
+  const root = join(home, '.config/repogolem');
+  mkdirSync(root, { recursive: true });
+  writeFileSync(join(root, 'machine-config.yaml'), seat + '# local\n');
+  const before = treeSnapshot();
+  expect(run(['--host', 'fixture']).text).toContain('unmanaged machine seat view');
+  expect(treeSnapshot()).toEqual(before);
+});
+
+test('machine view compares the final seat line without a newline', () => {
+  const original = readFileSync(config, 'utf8').trimEnd();
+  writeFileSync(join(home, '.golems/config.yaml'), original);
+  const view = (text: string) => 'machineSeatConfigs:\n  fixture: |-\n' + text.replace(/^./gm, '    $&');
+  writeFileSync(config, view(original.replace('custom', 'changed')));
+  const before = treeSnapshot();
+  const result = run(['--host', 'fixture']);
+  expect(result.code).toBe(2);
+  expect(result.text).toContain('seatRegistry must be preserved verbatim');
+  expect(treeSnapshot()).toEqual(before);
+  writeFileSync(config, view(original));
+  expect(run(['--host', 'fixture']).code).toBe(0);
+  expect(readFileSync(join(home, '.golems/config.yaml'), 'utf8')).toBe(original);
+});
+
+function stopRollbackAfter(step: string) {
+  const program = `
+    import { mock } from 'bun:test';
+    const fs = await import('node:fs');
+    const { renameSync, rmSync } = fs;
+    function stop(op, path) {
+      if (op + ':' + path.split('/').pop() === process.argv[1]) process.exit(77);
+    }
+    mock.module('node:fs', () => ({ ...fs,
+      renameSync(from, to) { renameSync(from, to); stop('write', to); },
+      rmSync(path, options) { rmSync(path, options); stop('remove', path); },
+    }));
+    const { runInstall } = await import(${JSON.stringify(join(import.meta.dir, '../repogolem/repogolem-install.ts'))});
+    runInstall(['--rollback', '--apply']);
+  `;
+  const child = Bun.spawnSync([process.execPath, '-e', program, step], {
+    env: isolatedBunTestEnv({ HOME: home, PATH: process.env.PATH }), stdout: 'pipe', stderr: 'pipe',
+  });
+  expect(child.exitCode, child.stderr.toString()).toBe(77);
+}
+
+for (const step of ['write:.zshrc', 'remove:config.yaml', 'write:config.yaml', 'remove:first.md', 'remove:last.md', 'write:install-state.json']) {
+  test(`rollback resumes after ${step}`, () => {
+    const shell = join(home, '.zshrc'), seats = join(home, '.golems/config.yaml');
+    const original = readFileSync(shell, 'utf8'), saved = readFileSync(seats, 'utf8');
+    expect(run().code).toBe(0);
+    writeFileSync(shell, '# extra\n' + readFileSync(shell, 'utf8'));
+    const journal = join(home, '.config/repogolem/install-state.json');
+    const state = JSON.parse(readFileSync(journal, 'utf8'));
+    const dir = join(home, '.claude/agents');
+    mkdirSync(dir, { recursive: true });
+    for (const name of ['first.md', 'last.md']) {
+      state.agentLinks[name] = join(home, '.config/repogolem/generated/agents', name);
+      symlinkSync(state.agentLinks[name], join(dir, name));
+    }
+    writeFileSync(journal, JSON.stringify(state));
+    stopRollbackAfter(step);
+    const before = treeSnapshot();
+    expect(run(['--rollback', '--dry-run']).code).toBe(0);
+    expect(treeSnapshot()).toEqual(before);
+    expect(run(['--rollback']).code).toBe(0);
+    expect(readFileSync(shell, 'utf8')).toBe('# extra\n' + original);
+    expect(lstatSync(seats).isFile()).toBe(true);
+    expect(readFileSync(seats, 'utf8')).toBe(saved);
+    expect(readdirSync(dir)).toEqual([]);
+    expect(existsSync(journal)).toBe(false);
+  });
+}
+
+test('rollback resumes after removing a newly created shell and refuses a changed seat', () => {
+  const shell = join(home, '.zshrc'), seats = join(home, '.golems/config.yaml');
+  rmSync(shell);
+  expect(run().code).toBe(0);
+  stopRollbackAfter('remove:.zshrc');
+  stopRollbackAfter('write:config.yaml');
+  writeFileSync(seats, '# new edit\n');
+  const before = treeSnapshot();
+  expect(run(['--rollback']).code).toBe(2);
+  expect(treeSnapshot()).toEqual(before);
 });
 
 test('install and rollback default to dry run', () => {

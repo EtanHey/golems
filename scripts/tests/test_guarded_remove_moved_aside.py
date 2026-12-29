@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -413,6 +414,22 @@ class MovedAsideTests(unittest.TestCase):
                 self.publish()
                 self.fixture(unsealed={rel: data})
                 self.assert_refused(f'does not list: {rel}; no release proof: bundle differs', self.row(release=RELEASE))
+
+    def test_fifo_in_place_of_info_plist_is_refused_without_a_writer(self):
+        plist = self.app / 'Contents/Info.plist'
+        plist.unlink()
+        os.mkfifo(plist)
+
+        def blocked(*_):
+            self.fail('waited for a writer on the plist pipe')
+
+        previous = signal.signal(signal.SIGALRM, blocked)
+        try:
+            signal.alarm(15)
+            self.assert_refused('no regular Contents/Info.plist')
+        finally:
+            signal.alarm(0)
+            signal.signal(signal.SIGALRM, previous)
 
     def test_small_ds_store_goes_by_age_and_the_receipt_names_each(self):
         stores = ['.DS_Store', 'Contents/Resources/.DS_Store']

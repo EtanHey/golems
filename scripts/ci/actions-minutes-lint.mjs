@@ -143,11 +143,15 @@ export async function main(args = process.argv.slice(2)) {
       for (const name of readdirSync(root)) {
         const dir = join(root, name);
         try {
-        if (statSync(dir).isDirectory() && existsSync(join(dir, '.git'))) {
-          console.error(`actions-minutes-lint: clone ${name}`);
+          if (!statSync(dir).isDirectory() || !existsSync(join(dir, '.git'))) continue;
+        } catch { skipped++; console.error(`actions-minutes-lint: skipped unreadable entry ${name}`); continue; }
+        console.error(`actions-minutes-lint: clone ${name}`);
+        try {
           failing += (await lintRepo({ dir })).length ? 1 : 0;
+        } catch {
+          failing++;
+          console.error(`actions-minutes-lint: ${name} FAIL: workflow evidence unavailable`);
         }
-        } catch { skipped++; console.error(`actions-minutes-lint: skipped unreadable entry ${name}`); }
       }
       console.error(`actions-minutes-lint: failing clones=${failing} skipped unreadable=${skipped}`);
       return failing ? 1 : 0;

@@ -11,10 +11,14 @@ describe("Night Shift is retired", () => {
       [
         "git", "grep", "-niE", "night[-_ ]?shift",
         "--", "packages/*/src/**", "packages/*/package.json", "packages/*/.claude-plugin/**",
-        "launchd/**", "scripts/*.ts", "bin/**", ":!*.test.ts", ":!**/__tests__/**",
+        "launchd/**", "scripts/**", "bin/**", ":!*.test.ts", ":!**/__tests__/**",
+        ":!scripts/tests/fixtures/**",
       ],
-      { cwd: REPO_ROOT },
+      { cwd: REPO_ROOT, env: { PATH: process.env.PATH } },
     );
+    if (git.signalCode || (git.exitCode !== 0 && git.exitCode !== 1)) {
+      throw new Error(`git grep failed (${git.signalCode || git.exitCode}): ${git.stderr}`);
+    }
     const hits = git.stdout.toString().split("\n").filter(Boolean);
     expect(hits).toEqual([]);
   });

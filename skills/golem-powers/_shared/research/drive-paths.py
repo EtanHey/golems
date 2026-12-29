@@ -218,17 +218,26 @@ class GoogleDriveBackend:
 
     def list_files(self, parent_id: str) -> list[dict]:
         query = f"'{parent_id}' in parents and trashed = false"
-        payload = _curl_json(
-            [
-                *self._headers(),
-                "https://www.googleapis.com/drive/v3/files"
-                f"?q={quote(query)}&fields=files(id,name,mimeType)&supportsAllDrives=true&includeItemsFromAllDrives=true",
-            ]
+        url = (
+            f"https://www.googleapis.com/drive/v3/files?q={quote(query)}"
+            "&fields=nextPageToken,files(id,name,mimeType)&supportsAllDrives=true&includeItemsFromAllDrives=true"
         )
-        return [
-            {"id": item["id"], "name": item["name"], "mime": item["mimeType"]}
-            for item in payload.get("files", [])
-        ]
+        files = []
+        seen_tokens = set()
+        page = url
+        while True:
+            payload = _curl_json([*self._headers(), page])
+            files.extend(
+                {"id": item["id"], "name": item["name"], "mime": item["mimeType"]}
+                for item in payload.get("files", [])
+            )
+            token = payload.get("nextPageToken")
+            if not token:
+                return files
+            if token in seen_tokens:
+                raise DrivePathsError("Drive returned a repeated page token while listing files")
+            seen_tokens.add(token)
+            page = url + "&pageToken=" + quote(token, safe="")
 
     @property
     def root_id(self) -> str:

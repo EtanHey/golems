@@ -1,3 +1,15 @@
+# The disk collector shares these proofs only within its private run directory.
+plan_snapshot() {
+  local lib="$1" prefix="$2" index="$3"
+  python3 "$lib/worktree-gc-state.py" symlinks "$prefix.symlinks.json" || true
+  if WORKTREE_GC_T3_SNAPSHOT= python3 "$lib/worktree-gc-state.py" snapshot "$prefix.t3.sqlite" &&
+      [[ "$index" == 1 ]]; then
+    python3 "$lib/worktree-gc-state.py" plan-index "$prefix.t3.sqlite" &&
+      touch "$prefix.indexed"
+  fi
+  python3 "$lib/worktree-gc-t3.py" snapshot "$prefix.files.json" || true
+}
+
 # Log full probe output (including successful row-skip diagnostics), but expose
 # only a short category to reason cells. Preserve the probe's exit status.
 gc_probe() {
@@ -41,7 +53,7 @@ t3_pr_guard() {
   merged_prs=""; merged_pr_failed=""
   if [[ -z "$pr_slug" || "$2" == '(detached)' || -n "$open_pr_failed" ]]; then
     detail="${open_pr_failed:-branch PR identity unavailable}"
-  elif ! raw="$(gh pr list --repo "$pr_slug" --state all --head "$2" --limit 500 --json headRefName,headRefOid,state 2>"$REPORT_JOURNAL.gh-stderr")"; then
+  elif ! branch_prs all "$2" headRefName,headRefOid,state; then
     detail="$(gh_category "$REPORT_JOURNAL.gh-stderr")"
   elif ! detail="$(python3 "$SCRIPT_DIR/lib/worktree-gc-prs.py" finished 2>> "$LOG_FILE" <<< "$raw")" ||
        ! line_in "$2" "$(cut -f1 <<< "$detail")"; then

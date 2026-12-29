@@ -1,4 +1,5 @@
 """Exercise the public CLI on two real census passes over a synthetic root."""
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -62,6 +63,24 @@ def load_producer():
         sys.path.pop(0)
 
 
+@lru_cache(maxsize=1)
+def scanner_scripts():
+    # Seed the protocol doubles once per worker. Each isolated scanner still
+    # counts its own file arguments, without importing the gate to format output.
+    scripts = {}
+    for name, report in load_producer().privacy_gate.clean_reports("FILE_COUNT").items():
+        offset = 1 if name == "residual-count" else 3 if name == "hotvals" else 2
+        if name in ("redact-secrets", "residual-count"):
+            text, token = str(report), "'FILE_COUNT'"
+        else:
+            text, token = json.dumps(report), '"FILE_COUNT"'
+        scripts[name] = f"""import sys
+n = len(sys.argv) - {offset}
+print({text!r}.replace({token!r}, str(n)))
+"""
+    return scripts
+
+
 class ClaudeProducer(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -74,19 +93,11 @@ class ClaudeProducer(unittest.TestCase):
         self.output = workspace / "candidate"
         self.versions = {"grep": digest(Path("/usr/bin/grep")), "gate": digest(S / "privacy_gate.py")}
         # External scanner protocol doubles. The gate's built-in checks run unchanged.
-        for name in ("redact-secrets", "redact-gaps", "livekit-ids", "redact-email",
-                     "residual-count", "shapes", "hotvals"):
+        for name, script in scanner_scripts().items():
             folder = "phase2/claude-stages/tool" if name in ("shapes", "hotvals") else "pilot/tool"
             path = self.root / folder / (name + ".py")
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"""import sys, json
-sys.path.insert(0, {str(S)!r})
-import privacy_gate
-name = {name!r}
-n = len(sys.argv) - (1 if name == 'residual-count' else 3 if name == 'hotvals' else 2)
-obj = privacy_gate.clean_reports(n)[name]
-print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
-""")
+            path.write_text(script)
             self.versions[name] = digest(path)
         historical = self.root / "side/hotvals/HASHES.json"
         historical.parent.mkdir(parents=True)
@@ -114,7 +125,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
                             "--mac", prior_mac if folder == "prior" else "M4", "--output-dir", self.root / folder,
-                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10)
+                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10, env={})
         inv = self.root / "domain-out"
         units = inv / "domain-units.jsonl"
         values = list(map(json.loads, units.read_bytes().splitlines()))
@@ -135,7 +146,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             info["folders"] = folders
         pin.write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
-                                capture_output=True, timeout=45)
+                                capture_output=True, timeout=45, env={})
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
         report = json.loads(result.stdout)
@@ -1159,11 +1170,20 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
 
     def test_historical_scanner_hold(self):
         script = self.root / "phase2/claude-stages/tool/hotvals.py"
-        script.write_text(script.read_text().replace("print(obj if", """if sys.argv[2].endswith('HASHES.json'):
+        report = load_producer().privacy_gate.clean_reports(1)["hotvals"]
+        script.write_text(f"""import sys, json
+obj = {report!r}
+if sys.argv[2].endswith('HASHES.json'):
     obj['hot_values'] = 1
-print(obj if"""))
+print(json.dumps(obj))
+""")
         self.versions["hotvals"] = digest(script)
         self.invoke(ASK, reason="hotvals")
+
+    def test_non_string_folder_pin_is_a_scope_hold(self):
+        for cwd in (None, 7):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, ANSWER, pin_cwd=cwd, reason="scope")
 
     def test_other_cwd(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")

@@ -67,7 +67,7 @@ class LedgerCLI(unittest.TestCase):
             command = [sys.executable, str(LEDGER), "--findings-dir", str(findings),
                        "--out-dir", str(root / "out"), "--tokens", "1000"]
             result = subprocess.run(command + (["--strict"] if strict else []),
-                                    text=True, capture_output=True)
+                                    text=True, capture_output=True, env={})
             self.assertEqual(result.returncode, 2 if strict else 0,
                              result.stdout + result.stderr)
             self.stdout = result.stdout
@@ -220,6 +220,27 @@ class LedgerCLI(unittest.TestCase):
                     metrics = self.ledger(rows)["metrics"]
                     self.assertEqual((metrics["deduped"], metrics["converged"]), (1, 1))
 
+    def test_final_keep_cannot_close_a_skill_duplicate(self):
+        bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
+        other = row("same", "SKILL-EDIT", importance=5, fable_final_disposition="KEEP",
+                    applied_receipt=dict(receipt(), guard=GUARD))
+        for rows in ([bare, other], [other, bare]):
+            with self.subTest(first=rows[0]["importance"]):
+                metrics = self.ledger(rows)["metrics"]
+                self.assertEqual((metrics["open"], metrics["actionable"], metrics["confirmations"]),
+                                 (1, 1, 0))
+
+    def test_only_convertible_final_labels_can_supply_a_guard(self):
+        bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
+        for final, closes in (("PARKED", 0), ("UNKNOWN", 0), (["KEEP"], 0),
+                              ("FOLLOW-UP", 1), ("PR-FIX", 1)):
+            with self.subTest(final=final):
+                other = row("same", "SKILL-EDIT", importance=5, fable_final_disposition=final,
+                            applied_receipt=dict(receipt(), guard=GUARD))
+                metrics = self.ledger([bare, other])["metrics"]
+                self.assertEqual((metrics["skill_text_held_open"], metrics["converged"]),
+                                 (1 - closes, closes))
+
     def test_title_dedup_does_not_swap_in_another_label(self):
         bare = row("same", "SKILL-EDIT", importance=10, applied_receipt=receipt())
         for other in (row("same", "PR-FIX", importance=5, applied_receipt=receipt()),
@@ -265,7 +286,7 @@ class RescoreCLI(unittest.TestCase):
                    "--rows", str(paths[1]), "--landings", str(paths[2]), "--out", str(self.root / "out")]
         result = subprocess.run(command + (["--offline"] if offline else []), text=True,
                                 capture_output=True,
-                                env=RedactedEnv({**os.environ, "PATH": str(self.bin)}))
+                                env=RedactedEnv({"PATH": str(self.bin)}))
         self.assertEqual([p.read_bytes() for p in paths], before)
         if not ok:
             self.assertNotEqual(result.returncode, 0)
@@ -291,6 +312,25 @@ class RescoreCLI(unittest.TestCase):
                 self.assertIn(word, built["held_open"])
                 self.assertEqual(scored["reason"], built["held_open"])
                 self.assertIn(f"- {built['id']}: {built['held_open']}", self.report)
+
+    def test_final_confirmation_controls_guard_totals_in_both_directions(self):
+        for first, final, expected in [("SKILL-EDIT", "KEEP", 0), ("KEEP", "SKILL-EDIT", 1)]:
+            rows = [row("one", first, fable_final_disposition=final, applied_receipt=dict(receipt(), guard=GUARD))]
+            built = LedgerCLI.ledger(self, rows)
+            scored = self.score(rows)
+            self.assertEqual(built["findings"][0]["disposition"], first)
+            self.assertEqual(built["metrics"]["actionable"], expected)
+            self.assertEqual(built["metrics"]["converged"], expected)
+            for report in (built, scored):
+                self.assertEqual(report["metrics"]["closed_with_guard"], expected)
+
+    def test_invalid_or_unreasoned_final_labels_still_fail_strict(self):
+        rows = [row("invalid", fable_final_disposition=["KEEP"], applied_receipt=receipt()),
+                row("drop", fable_final_disposition="PARKED"),
+                row("original", "REJECTED", fable_final_disposition="KEEP")]
+        metrics = LedgerCLI.ledger(self, rows, strict=True)["metrics"]
+        self.assertEqual(metrics["disposition_violations"], 3)
+        self.assertEqual((metrics["open"], metrics["dropped"], metrics["confirmations"]), (1, 1, 1))
 
     def test_build_and_rescore_agree_on_the_same_rows(self):
         def applied(**extra):

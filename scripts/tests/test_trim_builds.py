@@ -3,6 +3,8 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 import shlex
+import shutil
+import signal
 import sqlite3
 import sys
 from pathlib import Path
@@ -37,7 +39,8 @@ class TrimBuildsTests(unittest.TestCase):
         self.t3_home = self.base / 't3-home'
 
     def git(self, root, *args):
-        return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+        return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True,
+                              env={'PATH': os.environ['PATH'], 'HOME': str(self.base)})
 
     def lsof(self, body):
         stub = self.bin / 'lsof'
@@ -99,7 +102,9 @@ class TrimBuildsTests(unittest.TestCase):
 
     def assert_keep_refused(self, result, reason):
         self.assertEqual(result.returncode, 4, result.stderr)
-        self.assertEqual(result.stderr.splitlines(), [f'REFUSED\t{self.tree}\t{reason}'])
+        self.assertEqual(result.stderr.splitlines(), [
+            f'REFUSED\t{self.tree}\t{reason}. T3 ignores golems-keep.json. '
+            'To keep a T3 worktree until unlocked, run git worktree lock --reason "why" <path>.'])
 
     def test_keep_marker_initial_check_and_settle_check_record_hold(self):
         output = self.output()
@@ -151,8 +156,7 @@ exit 1''')
         self.assertTrue(output.is_dir())
 
     def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith('T3CODE_') and key != 'WORKTREE_GC_T3_DB'}
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.base)}
         env['T3CODE_HOME'] = str(self.t3_home)
         if settle:
             env['T3CODE_WORKTREE_PATH'] = str(root or self.tree)
@@ -239,6 +243,127 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         result = self.run_trim(real_lsof=True, wrapper=self.tree)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(path.exists())
+
+    def terminal_trim(self, kind):
+        path = self.output()
+        self.t3_threads(('fixture', str(self.tree), 'settled', 'now', None))
+        env = {'PATH': str(self.bin) + os.pathsep + os.environ['PATH'],
+               'HOME': str(self.base), 'T3CODE_HOME': str(self.t3_home)}
+        if kind != 'manual':
+            env['T3CODE_WORKTREE_PATH'] = str(self.tree)
+        if kind == 'mismatch':
+            env['T3CODE_WORKTREE_PATH'] = str(self.main)
+
+        # A fresh session acquires the slave as controlling terminal. Keep
+        # stdout and stderr on pipes so the test can inspect the real CLI.
+        def terminal():
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            return slave
+
+        attach = [sys.executable, '-c', '''
+import fcntl, os, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.execvp(sys.argv[1], sys.argv[1:])
+''']
+        helper = self.base / 'helper'
+        if kind == 'other':
+            child = subprocess.Popen([*attach, 'sleep', '60'], stdin=terminal(), cwd=self.tree,
+                                     start_new_session=True, env=env)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            helper.write_text(str(child.pid))
+        elif kind == 'orphan':
+            result = subprocess.run(['/bin/sh', '-c', 'sleep 60 >/dev/null 2>&1 & echo $!'],
+                                    start_new_session=True, stdin=subprocess.DEVNULL, cwd=self.tree,
+                                    check=True, capture_output=True, text=True, env=env)
+            helper.write_text(result.stdout.strip())
+            self.addCleanup(os.kill, int(result.stdout), signal.SIGTERM)
+
+        # End the short helper only after real lsof has observed its cwd.
+        # Count scans to distinguish immediate refusals from retrying everyone.
+        scans = self.base / 'scans'
+        if kind.startswith('late-'):
+            # Model a helper born after ps but before lsof. Only the first
+            # snapshot omits its PID. Subsequent snapshots are unmodified.
+            ps = self.bin / 'ps'
+            real_ps = shlex.quote(shutil.which('ps'))
+            ps.write_text(f'''#!/bin/sh
+if [ -f {shlex.quote(str(scans))} ]; then exec {real_ps} "$@"; fi
+{real_ps} "$@" | awk -v omit="$(cat {shlex.quote(str(helper))})" '$1 != omit'
+''')
+            ps.chmod(0o755)
+        short = kind in ('short', 'late-short')
+        self.lsof(f'''
+{shlex.quote(shutil.which("lsof"))} "$@"
+rc=$?
+if [ "$3" = cwd ]; then
+    if [ "{short}" = True ] && [ ! -f {shlex.quote(str(scans))} ]; then
+        kill "$(cat {shlex.quote(str(helper))})" || exit 2
+    fi
+    echo scan >> {shlex.quote(str(scans))}
+fi
+exit "$rc"''')
+        shell = '''
+if [ ! -f "$1" ]; then
+    sleep 60 &
+    sibling=$!
+    echo "$sibling" > "$1"
+fi
+shift
+( cd "$1" && shift && exec "$@" )
+rc=$?
+if [ -n "$sibling" ]; then
+    kill "$sibling" 2>/dev/null || :
+    wait "$sibling" 2>/dev/null || :
+fi
+exit "$rc"'''
+        launcher = [] if kind == 'headless' else attach
+        result = subprocess.run([*launcher, '/bin/sh', '-c', shell, 'sh', str(helper), str(self.main),
+                                 sys.executable, str(SCRIPT), str(self.tree)],
+                                stdin=terminal() if launcher else subprocess.DEVNULL,
+                                start_new_session=True, cwd=self.tree, env=env, timeout=45,
+                                capture_output=True, text=True)
+        if short:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(path.exists())
+            self.assertGreaterEqual(len(scans.read_text().splitlines()), 3)
+        else:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertTrue(path.exists())
+            named = f'(pid {helper.read_text().strip()}) sleep'
+            self.assertIn(named, result.stderr)
+            self.assertEqual(self.rows()[-1][0], str(self.tree))
+            self.assertIn(named, self.rows()[-1][-1])
+            self.assertEqual(len(scans.read_text().splitlines()) > 1, kind in ('stays', 'late-stays'))
+
+    def test_terminal_late_helper_finishes(self):
+        self.terminal_trim('late-short')
+
+    def test_terminal_late_helper_stays(self):
+        self.terminal_trim('late-stays')
+
+    def test_terminal_helper_finishes(self):
+        self.terminal_trim('short')
+
+    def test_terminal_helper_stays(self):
+        self.terminal_trim('stays')
+
+    def test_terminal_other_shell(self):
+        self.terminal_trim('other')
+
+    def test_terminal_orphan(self):
+        self.terminal_trim('orphan')
+
+    def test_terminal_manual(self):
+        self.terminal_trim('manual')
+
+    def test_terminal_mismatched_tree(self):
+        self.terminal_trim('mismatch')
+
+    def test_terminal_missing_on_both_sides(self):
+        self.terminal_trim('headless')
 
     def test_lsof_cwd_errors_refuse(self):
         path = self.output()

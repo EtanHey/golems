@@ -116,7 +116,8 @@ const markerCount = allow.exclusions.reduce((n, e) => n + e.markers.length, 0);
 const cut = new Set(snap.cut);
 
 const hits = [];
-for (const file of walk(SCAN_ROOT)) {
+const files = walk(SCAN_ROOT);
+for (const file of files) {
   const rel = relative(REPO, file);
   if (allowedDirs.some((d) => rel.startsWith(d))) continue;
   const lines = readFileSync(file, "utf8").split("\n");
@@ -139,7 +140,7 @@ console.log(
     `${snap.historic.length} historic (${snap.derived_from.pre_cut_ref}) - ` +
     `${snap.live.length} live`,
 );
-console.log(`scanned ${walk(SCAN_ROOT).length} .md files under skills/golem-powers`);
+console.log(`scanned ${files.length} .md files under skills/golem-powers`);
 console.log(
   `allowlisted: ${markerCount} markers across ${allow.exclusions.length} files, ` +
     `${allowedDirs.length} dirs — every entry carries a reason`,

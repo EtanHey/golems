@@ -11,11 +11,33 @@ PLAN_DIR="${1:?Usage: scaffold-plan.sh <plan-dir> <plan-name> <phase-count>}"
 PLAN_NAME="${2:?Missing plan name}"
 PHASE_COUNT="${3:?Missing phase count}"
 
-if [ "$PHASE_COUNT" -lt 1 ] || [ "$PHASE_COUNT" -gt 50 ]; then
-  echo "Error: phase count must be between 1 and 50"
+if ! [[ "$PHASE_COUNT" =~ ^0*([1-9]|[1-4][0-9]|50)$ ]]; then
+  echo "Error: phase count must be between 1 and 50" >&2
   exit 1
 fi
+PHASE_COUNT="${BASH_REMATCH[1]}"
 
+# Check the entire plan before creating even the first file.
+check_destination() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    echo "Error: plan destination already exists: $1" >&2
+    exit 1
+  fi
+}
+
+check_destination "$PLAN_DIR/README.md"
+for i in $(seq 1 "$PHASE_COUNT"); do
+  phase="$PLAN_DIR/phase-$i"
+  if [[ -L "$phase" || ( -e "$phase" && ! -d "$phase" ) ]]; then
+    echo "Error: expected a phase directory: $phase" >&2
+    exit 1
+  fi
+  check_destination "$phase/README.md"
+  check_destination "$phase/findings.md"
+done
+
+# Refuse a competing writer that creates a destination after the checks.
+set -C
 # Create main directory
 mkdir -p "$PLAN_DIR"
 
@@ -50,7 +72,7 @@ for i in $(seq 1 "$PHASE_COUNT"); do
 
 ## Tools
 
-- **Gatherer:** \`gemini.gather.text\` (or \`gemini.gather.visual\`) → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Gatherer:** <role selected via \`/agent-routing\` § Gathering> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Implementer:** <role selected via \`/agent-routing\` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Lookup / pane mechanics / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
@@ -65,9 +87,9 @@ For Claude/Codex, \`default\` means omit the effort flag; do not invent a level.
 Codex phases choose a concrete level for their explicit dispatch flag.
 Low is only for known-output mechanical work; medium suits mechanical splits/refactors.
 High/xhigh suit open-ended implementation, hard debugging or contradictory evidence;
-security effort: \`/agent-routing\` § Implementation and review. Evidence: skill-creator cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
+security effort: \`/agent-routing\` § Implementation and review. Evidence: cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
 Every Codex dispatch passes \`-E\` / \`effort:\` explicitly with the phase's reason.
-Codex caps win over these rungs: \`/agent-routing\` § Codex seats, rule D.
+Codex caps and the Claude builder's default (\`/agent-routing\`) win over these rungs.
 
 ## Invariant test
 - **Invariant:** [behavior this slice must preserve]

@@ -7,9 +7,14 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+
+# Dotted unittest imports start at the repository root.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from node_home import node_path
 
 ROOT = Path(__file__).resolve().parents[2]
 RECORD = 'Loop-record: implementer=codex/model/medium reviewer=claude/model rounds=1/0 defects=0 role=worker'
@@ -25,7 +30,7 @@ class ReviewHead(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.repo = Path(temp.name)
-        self.env = {'HOME': temp.name, 'PATH': os.environ['PATH']}
+        self.env = {'HOME': temp.name, 'PATH': node_path()}
         self.git('init', '-q', '-b', 'main')
         self.git('config', 'user.name', 'Test')
         self.git('config', 'user.email', 'test@example.org')
@@ -86,6 +91,19 @@ class ReviewHead(unittest.TestCase):
         self.assertEqual(status, int(bool(error)), out.getvalue())
         if error:
             self.assertIn(preflight_error or error, out.getvalue())
+
+    def test_merge_count(self):
+        trace = self.repo / 'trace.jsonl'
+        self.env['GIT_TRACE2_EVENT'] = str(trace)
+        approval = self.verdict()
+        for count in (1, 2):
+            trace.write_text('')
+            self.check(approval, error='diff changed' if count == 2 else None)
+            events = map(json.loads, trace.read_text().splitlines())
+            merges = [e for e in events if e['event'] == 'start' and e['argv'][1:2] == ['merge-tree']]
+            self.assertEqual(len(merges), count)
+            if count == 1:
+                self.head = self.commit('another')
 
     def test_tests_only(self):
         approval = self.verdict()

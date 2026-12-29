@@ -129,6 +129,10 @@ def approval_reason(ops):
     if op['class'] == 'delete' and op.get('local'): action = 'deleting a local branch'
     target = str(op.get('target', '')).casefold()
     if op['class'] == 'settings':
+        if op.get('method') == 'PATCH' and re.fullmatch(
+                r'(?:repos/[^/]+/[^/]+|repositories/[0-9]+)/code-scanning/alerts/[0-9]+', target):
+            return ("Blocked: this alert change requires owner approval. Only the owner may dismiss a code-scanning alert. "
+                    "Ask the lead to route the request to the owner.")
         if any(word in target for word in ('secret', 'ssh-key', 'gpg-key', '/keys')):
             action = 'changing GitHub secrets or keys'
         elif 'workflow' in target:
@@ -196,8 +200,19 @@ def main():
             if stray_importables():
                 raise ValueError('stray importable files beside the gate sources')
             payload = json.load(sys.stdin)
-            evaluate(payload, Path(os.path.expanduser('~')).resolve(),
-                     archive_check_only=sys.argv[1:] == ['--archive-check-only'])
+            home = Path(os.path.expanduser('~')).resolve()
+            if sys.argv[1:] == ['--write-batch']:
+                targets = payload['tool_input']
+                # Each of the adapter's 64 sections can touch both ends of a move.
+                if payload['tool_name'] != 'Write' or not isinstance(targets, list) or not 1 <= len(targets) <= 128:
+                    raise ValueError('invalid write batch')
+                for target in targets:
+                    payload = {**payload, 'tool_input': target}
+                    if not isinstance(target['file_path'], str) or not isinstance(target['content'], str):
+                        raise ValueError('invalid write')
+                    evaluate(payload, home)
+            else:
+                evaluate(payload, home, archive_check_only=sys.argv[1:] == ['--archive-check-only'])
     except ConfirmationRequired as exc:
         denied = True
         reason = str(exc)

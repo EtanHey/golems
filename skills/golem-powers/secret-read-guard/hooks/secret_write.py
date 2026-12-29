@@ -455,6 +455,11 @@ def reason_for(payload: dict) -> str | None:
         return judge_patch(secrets, home, cwd, field("command") or "")
     command = field("command") or ""
     if "*** Begin Patch" in command and re.search(r"\bapply_?patch\b", command):
+        import shell_parse
+        tokens = shell_parse._shell_tokens(command, _operator_origin=True, _quote_origin=True)
+        if (len(tokens) == 2 and tokens[0] == "echo"
+                and isinstance(tokens[1], shell_parse._tokens._SingleQuotedWord)):
+            return judge_shell(secrets, home, cwd, command)
         begin = command.index("*** Begin Patch")
         end = command.find("*** End Patch", begin)
         reason = judge_patch(secrets, home, cwd, command[begin:end if end != -1 else len(command)])

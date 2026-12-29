@@ -6,7 +6,6 @@ import importlib.util
 import os
 import stat
 import subprocess
-import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 import test_enclave
@@ -20,9 +19,8 @@ def load():
     return module
 
 
-class Enrolment(unittest.TestCase):
+class Enrolment(test_gate.GateFixture):
     setUp = test_enclave.Enclave.setUp
-    tearDown = test_enclave.Enclave.tearDown
     git = test_enclave.Enclave.git
     commit_pins = test_enclave.Enclave.commit_pins
     def test_P1_substituted_software_helper_refused(self):

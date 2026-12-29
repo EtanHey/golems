@@ -133,7 +133,7 @@
 
             local signal_text="VOLUME_SPIKE=${vol_spike}, CHAT_SPIKE=${chat_spike}"
             local clean_text prompt result
-            clean_text=$(printf '%s\n' "$text" | LC_ALL=C tr -cd '[:print:]\n ' | clean_segment_for_scoring)
+            clean_text=$(printf '%s\n' "$text" | clean_segment_for_scoring)
             if [ -z "$clean_text" ]; then
                 printf 'no transcript text after cleaning diagnostics\n' > "$result_dir/reason"
                 printf 'failed\n' > "$result_dir/status"

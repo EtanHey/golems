@@ -67,6 +67,18 @@ def _mask_quoted_operator_words(command):
     )
 
 
+def _brace_ends(items):
+    """Map each paired opening brace to the position after its closing brace."""
+    opens = []
+    ends = {}
+    for index, item in enumerate(items):
+        if item == "{":
+            opens.append(index)
+        elif item == "}" and opens:
+            ends[opens.pop()] = index + 1
+    return ends
+
+
 def _mask_function_definition_bodies(command):
     """Blank non-executed function bodies while preserving offsets/newlines."""
     structural = _blank_quoted(command)
@@ -76,18 +88,19 @@ def _mask_function_definition_bodies(command):
         r"(?:\s*\(\s*\))?|[A-Za-z_][A-Za-z0-9_]*\s*\(\s*\))\s*\{",
         re.MULTILINE,
     )
+    ends = None
+    masked_until = 0
     for match in signature.finditer(structural):
         body_start = match.end()
-        depth = 1
-        body_end = body_start
-        while body_end < len(structural) and depth:
-            if structural[body_end] == "{":
-                depth += 1
-            elif structural[body_end] == "}":
-                depth -= 1
-            body_end += 1
-        if depth:
+        # A nested body is already blank if its enclosing body was closed.
+        if body_start < masked_until:
             continue
+        if ends is None:
+            ends = _brace_ends(structural)
+        body_end = ends.get(body_start - 1)
+        if body_end is None:
+            continue
+        masked_until = body_end
         for index in range(body_start, body_end - 1):
             if masked[index] not in "\r\n":
                 masked[index] = " "

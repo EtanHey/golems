@@ -110,3 +110,25 @@ test('qa-video plan template passes only options each Claude model offers', () =
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+
+test('both printed video delegates satisfy the spawn pin check', async () => {
+  const { checkSpawnPins } = await import('../../skills/golem-powers/model-pin-gate/src/spawn-pins.mjs');
+  const parent = join(root, 'docs.local/video-pins');
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, 'plan-'));
+  try {
+    const plan = spawnSync('bash', [join(root, 'skills/golem-powers/qa-video/scripts/default.sh'),
+      'plan', 'unused.mp4', dir, 'review'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir } });
+    assert.equal(plan.status, 0, plan.stderr);
+    const calls = plan.stdout.split('\n').filter(line => line.includes('delegate_task({'));
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      const printed = call.split('target: ')[1].split(', task:')[0];
+      const target = JSON.parse(printed.replace(/(\w+): /g, '"$1": '));
+      assert.equal(checkSpawnPins({ tool_name: 'mcp__t3_code__delegate_task', tool_input: { target } }), null);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

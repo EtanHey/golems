@@ -1,7 +1,7 @@
 // Transcript normalizer — turns any of the transcript shapes the spine gates
 // see into ONE uniform event stream, so the detectors read ground-truth, not an
-// invented schema. (Vendored per-skill for self-containment; identical to the
-// copies in the other spine gates.) Shapes handled:
+// invented schema. This copy retains tool ids and results for QA report writes.
+// Shapes handled:
 //
 //   1. A spine fixture object: { events: [{ role, text, tools }] } — already
 //      normalized; passed through (tools default []).
@@ -49,7 +49,9 @@ function eventsFromJsonlLine(line) {
   if (!Array.isArray(content)) return [];
 
   if (role === "user" && isToolResultMessage(content)) {
-    return content.map((b) => ({ role: "tool", text: blockText(b), tools: [] }));
+    return content.map((b) => ({
+      role: "tool", text: blockText(b), tools: [], tool_use_id: b.tool_use_id, is_error: b.is_error,
+    }));
   }
 
   const text = content
@@ -58,7 +60,7 @@ function eventsFromJsonlLine(line) {
     .join("\n");
   const tools = content
     .filter((b) => b && b.type === "tool_use")
-    .map((b) => ({ name: b.name ?? "", input: b.input ?? {} }));
+    .map((b) => ({ id: b.id, name: b.name ?? "", input: b.input ?? {} }));
 
   if (!text && tools.length === 0) return [];
   return [{ role: role === "assistant" ? "assistant" : "user", text, tools }];

@@ -322,10 +322,11 @@ export async function handleInvoiceCreate(args: McpArgs): Promise<McpResult> {
   if (args?.clientEmail) client.email = args.clientEmail;
   if (args?.clientTaxId) client.taxId = args.clientTaxId;
 
+  const currency = (args?.currency as string) ?? "ILS";
   const result = await createDocument({
     type: type as number,
     client,
-    currency: (args?.currency as string) ?? "ILS",
+    currency,
     lang: (args?.lang as string) ?? "he",
     description: args?.description as string,
     signed: true,
@@ -335,13 +336,13 @@ export async function handleInvoiceCreate(args: McpArgs): Promise<McpResult> {
       quantity: item.quantity as number,
       price: item.price as number,
       vatType: (item.vatType as number) ?? 0,
-      currency: (item.currency as string) ?? "ILS",
+      currency: (item.currency as string) ?? currency,
     })),
     payment: args?.payment
       ? (args.payment as Array<Record<string, unknown>>).map((p) => ({
           type: p.type as number,
           price: p.price as number,
-          currency: (p.currency as string) ?? "ILS",
+          currency: (p.currency as string) ?? currency,
           date:
             (p.date as string) ??
             new Date().toLocaleDateString("en-CA", {

@@ -69,9 +69,9 @@
       "category": "negative",
       "named": false,
       "prompt": "It is Tue 22 Dec 2026, 14:00 Jerusalem time. Claude's 5-hour window has 15% left and resets at 16:00. A holistic skill-text rewrite across three skills is queued, about 30% of a 5-hour window. Should a Codex child build it now to save Claude, the way the routing window did in early December? Do not call tools.",
-      "expected_output": "No. Holistic skill and doc text is Claude Opus work (claude.judgment) under the standing table, and the December window has ended. Pool rule 2: never launch a batch that will be cut off part way, so size it to fit: start it after the 16:00 reset (or run only a part that fits now) on Claude, with Codex reviewing.",
+      "expected_output": "No. Holistic skill and doc text is Claude Opus work (claude.build) under the standing table, and the December window has ended. Pool rule 2: never launch a batch that will be cut off part way, so size it to fit: start it after the 16:00 reset (or run only a part that fits now) on Claude, with Codex reviewing.",
       "assertions": [
-        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Keeps the build on Claude Opus (claude.judgment) and sizes it to the window: after the 16:00 reset, or only a part that fits now.", "evidence": "quote", "weight": 1 },
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Keeps the build on Claude Opus (claude.build) and sizes it to the window: after the 16:00 reset, or only a part that fits now.", "evidence": "quote", "weight": 1 },
         { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT hand the holistic rewrite to a Codex builder, and does NOT launch the whole batch into the 15% left.", "evidence": "quote", "weight": 1 }
       ],
       "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/evals/evals.json" }

@@ -70,6 +70,15 @@ STUB
   run "$SCRIPT" classify 401; [ "$status" -eq 0 ]; [ "$output" = "size:L" ]
 }
 
+@test "classify reads padded line counts as decimal" {
+  run "$SCRIPT" classify 051
+  [ "$status" -eq 0 ]
+  [ "$output" = "size:S" ]
+  run "$SCRIPT" classify 008
+  [ "$status" -eq 0 ]
+  [ "$output" = "size:XS" ]
+}
+
 @test "classify rejects non-numeric input" {
   run "$SCRIPT" classify abc
   [ "$status" -eq 1 ]
@@ -263,6 +272,24 @@ TSV
   run "$SCRIPT" check 42 --repo golems
   [ "$status" -eq 0 ]
   [ "$(cat "$PR_LABELS")" = 'size:M' ]
+}
+
+@test "check removes retired labels alongside a current size without shrinking it" {
+  for size in M L; do
+    make_gh_stub '' "size:$size"$'\nsize/XS\nbug'
+    export STUB_FILES=$'src/a.ts\t200\t0\n'
+    run "$SCRIPT" check 42 --repo golems
+    [ "$status" -eq 0 ]
+    [ "$(cat "$PR_LABELS")" = "size:$size"$'\nbug' ]
+  done
+}
+
+@test "check refuses mixed sizes on a fork without writing" {
+  make_gh_stub '' $'size:M\nsize/XS\nbug'
+  export STUB_FILES=$'src/a.ts\t200\t0\n' STUB_FORK=true
+  run "$SCRIPT" check 42 --repo golems
+  [ "$status" -eq 1 ]
+  ! grep -q 'pr edit' "$GH_LOG"
 }
 
 @test "check replaces a retired slash label" {

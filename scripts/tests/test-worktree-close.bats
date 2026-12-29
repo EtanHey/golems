@@ -250,13 +250,10 @@ PYFIX
   prepare_settle
   commit_fixture_file "$t3tree" unmerged.txt
   # A detached push or suite: cwd in the worktree, no descriptor under node_modules.
-  (cd "$t3tree" && exec sleep 60) &
-  sleeper=$!
+  hold_fixture_cwd "$t3tree"
   run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
-  kill "$sleeper"
-  wait "$sleeper" || true
   [ "$status" -ne 0 ]
-  [[ "$output" == *"REFUSED"*"in use: process working directory inside worktree (pid $sleeper)"* ]] || return 1
+  [[ "$output" == *"REFUSED"*"in use: process working directory inside worktree (pid $cwd_holder_pid)"* ]] || return 1
   [ -f "$t3tree/node_modules/output" ]
   grep -F "REFUSED worktree: in use" "$repo/docs.local/trim-builds/receipts.tsv"
 }

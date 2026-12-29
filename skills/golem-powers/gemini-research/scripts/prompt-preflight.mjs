@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluateGeminiPreflight } from '../../research-lifecycle/scripts/lifecycle-gate.mjs';
@@ -195,7 +195,7 @@ export function evaluateAttached(text, files, contents = {}) {
     : [`ADMISSION_KEY_PART: answer ${JSON.stringify(row.answer)} for "${row.document}" is not a whole table cell or line of that file; store the full cell text, or pick a question whose answer is a whole cell`]);
 }
 
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const args = process.argv.slice(2);
     if (args[0] === '--harvest-check') {

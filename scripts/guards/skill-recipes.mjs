@@ -145,13 +145,15 @@ function openState(text) {
       code += c;
       if (c === "'") { single = true; word += "\0"; continue; }
       if (c === '"') { double = true; word += "\0"; continue; }
-      if (c === "<" && line[i + 1] === "<" && line[i + 2] !== "<") {
+      if (c === "<" && line[i + 1] === "<") {
+        // Consume a here-string before its last two characters can start a heredoc.
+        if (line[i + 2] === "<") { code += "<<"; word += "<<<"; i += 2; continue; }
         const m = /^<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/.exec(line.slice(i));
         if (m) { pending.push({ strip: m[1] === "-", word: m[3] }); code += m[0].slice(1); i += m[0].length - 1; continue; }
       }
       if (c === "(") depth++;
       if (c === ")") depth--;
-      if (/\s|;|&|\|/.test(c)) { flush(); if (c === ";") words.push(";"); continue; }
+      if (/\s|;|&|\|/.test(c)) { flush(); if (/[;&|]/.test(c)) words.push(c); continue; }
       word += c;
     }
     flush();
@@ -166,7 +168,8 @@ function openState(text) {
     if (code.trim()) lastCode = code.trimEnd();
     if (!single && !double && pending.length) body = pending.shift();
   }
-  const trailing = /(\\|\||&&|\(|\bthen|\bdo|\belse)$/.test(lastCode);
+  // The enclosing compound keeps then/do/else open. As arguments they end a command.
+  const trailing = /(\\|\||&&|\()$/.test(lastCode);
   return single || double || body !== null || pending.length > 0 || trailing || depth > 0 || compound > 0;
 }
 

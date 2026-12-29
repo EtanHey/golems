@@ -9,6 +9,8 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
 from textwrap import dedent
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -26,10 +28,20 @@ class LaneTests(unittest.TestCase):
             'LANG': 'C',
             'HOME': str(self.home),
         }
+        # These ownership tests have sub-second deadlines. Pressure has its own clock below.
+        sys.path.insert(0, str(HOOKS))
+        import heavy_lane
+        self.enterContext(patch.object(heavy_lane.LaneSlot, 'm1_ok', return_value=True))
+        self.env['PYTHONPATH'] = str(self.home)
+        (self.home/'sitecustomize.py').write_text(
+            'import sys\nif sys.argv[0].endswith("heavy-suite.py"):\n'
+            f'    sys.path.insert(0, {str(HOOKS)!r})\n    import heavy_lane\n'
+            '    heavy_lane.LaneSlot.m1_ok = lambda *_: True\n')
 
     def launch(self, source='pass', host='m1', wait='.3', limit='8', entry=False, prelude=''):
         bootstrap = (f'{prelude}\nimport sys,runpy;sys.path.insert(0,{str(HOOKS)!r}); '
             f'import heavy_watchdog as w; w.lane_host=lambda: {host!r}; '
+            'import heavy_lane; heavy_lane.LaneSlot.m1_ok=lambda *_: True; '
             f'runpy.run_path({str(HOOKS/"heavy-suite.py")!r},run_name="__main__")')
         launcher = [sys.executable, str(HOOKS/'heavy-run')] if entry else [sys.executable, '-c', bootstrap, '--lane-slots']
         return subprocess.Popen([*launcher, '--lane','fixture','--limit-gb',limit,
@@ -42,7 +54,7 @@ class LaneTests(unittest.TestCase):
         return child.returncode, out, err
 
     def install_latches(self):
-        (self.home / 'sitecustomize.py').write_text(dedent('''\
+        (self.home / 'sitecustomize.py').write_text((self.home/'sitecustomize.py').read_text() + dedent('''\
             import fcntl, os, pathlib, time
             if 'FIXTURE_CLOCK_OFFSET' in os.environ:
                 wall_time = time.time
@@ -185,6 +197,38 @@ class LaneTests(unittest.TestCase):
                 pass
             self.assertLess(time.monotonic(), deadline, f'fixture process group {group} did not exit')
             time.sleep(.01)
+
+    def test_dead_marker_names_each_process(self):
+        import heavy_lane as lane
+        snapshot = lane.proc.ChildrenSnapshot()
+        for pid in (42, 41):
+            snapshot[pid] = (pid - 10, 20, (100, pid), os.geteuid(), os.getuid())
+
+        def short_name(args, **kwargs):
+            self.assertEqual(args, ['/bin/ps', '-p', args[2], '-o', 'lstart=', '-o', 'ucomm='])
+            return f'Mon Dec 28 02:00:00 2026 job {args[2]}\n'
+
+        with patch.object(lane.heavy_queue, 'process_identity_status', return_value='reused'), \
+                patch.object(lane.proc, 'children_snapshot', return_value=snapshot), \
+                patch.object(lane.proc, 'owned', return_value=lane.proc.Unknown('ambiguous')), \
+                patch.object(lane.proc, 'start_token', side_effect=lambda p: lane.proc.birth_token((100, p))), \
+                patch.object(subprocess, 'check_output', side_effect=short_name), \
+                self.assertRaises(lane.RetryLater) as refusal:
+            lane.workload_exited(dict(pgid=10, suite_id='a' * 32, slot='.m4-heavy.lock'), (100, 0),
+                                 '2026-12-28T01:00:00+00:00')
+        message = str(refusal.exception)
+        self.assertEqual(message.count('job start=2026-12-28T01:00:00+00:00'), 1)
+        self.assertIn('ps -o command= -p <pid>', message)
+        for pid in (41, 42):
+            self.assertIn(f"pid {pid}, ambiguous, ucomm='job {pid}', ppid={pid - 10}, "
+                          "start=Mon Dec 28 02:00:00 2026", message)
+        self.assertIn('--release-dead .m4-heavy.lock --ignore-pids 41,42@', message)
+
+    def test_dead_marker_name_lookup_failure(self):
+        import heavy_lane as lane
+        with patch.object(subprocess, 'check_output', side_effect=OSError):
+            description = lane.process_description(41, 1, (100, 41), 'ambiguous')
+        self.assertIn("ucomm='unknown', ppid=1, start=v2:darwin:100.000041", description)
 
     def test_dead_slot_alarm_and_release(self):
         inbox = self.home / 'inbox.md'
@@ -627,6 +671,7 @@ class LaneTests(unittest.TestCase):
             'from pathlib import Path; (Path.home()/"ran").touch(); raise SystemExit(17)', entry=True, wait='4'))
         self.assertEqual(status, 75, error)
         self.assertIn('REFUSED START: the run record could not be saved', error)
+        self.assertNotIn('SUITE START', error)
         self.assertFalse((self.home / 'ran').exists())
         self.assertFalse((self.home / '.m1-heavy.lock').exists(), 'the slot is given back')
 
@@ -702,7 +747,8 @@ class LaneTests(unittest.TestCase):
             fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
             result, out, err = self.finish(self.launch('from pathlib import Path; from datetime import datetime; '
                 'p=Path.home(); lines=(p/".m4-heavy-2.lock/owner").read_text().splitlines(); r=dict(line.split("=",1) for line in lines); '
-                'assert list(r)==["lane","worker","start","pid","token","cmd","pid_start"] and len(lines)==7; assert r["lane"]=="fixture" and int(r["pid"])>0 and r["worker"] and r["cmd"]; assert datetime.fromisoformat(r["start"]).utcoffset().total_seconds()==0; assert r["pid_start"].startswith("v2:"); '
+                'assert list(r)==["lane","worker","start","pid","token","cmd","pid_start","run_seconds"] and len(lines)==8; '
+                'assert float(r["run_seconds"])==3600.05; assert r["lane"]=="fixture" and int(r["pid"])>0 and r["worker"] and r["cmd"]; assert datetime.fromisoformat(r["start"]).utcoffset().total_seconds()==0; assert r["pid_start"].startswith("v2:"); '
                 'assert not list((p/".local/state/golems").glob("*.slot*.lock")); print("owned")',host='m4'))
         self.assertEqual(result,0,err); self.assertIn('owned',out)
         self.assertTrue(primary.is_dir()); self.assertFalse((self.home/'.m4-heavy-2.lock').exists())
@@ -713,12 +759,12 @@ class LaneTests(unittest.TestCase):
 
     def test_missing_gate_log_failure_preserves_execution(self):
         # A bad log path must leave the notice on stderr and still release our slot.
-        (self.home/'.m1-heavy.log').mkdir()
-        result,_,err=self.finish(self.launch())
+        (self.home/'.m4-heavy.log').mkdir()
+        result,_,err=self.finish(self.launch(host='m4'))
         self.assertEqual(result,0,err)
         self.assertIn('gate missing',err)
         self.assertIn('WARNING lane log unavailable',err)
-        self.assertFalse((self.home/'.m1-heavy.lock').exists())
+        self.assertFalse((self.home/'.m4-heavy.lock').exists())
 
     def test_gate_waits_and_retries(self):
         gate=self.home/'.local/bin/m4-heavy-gate'; gate.parent.mkdir(parents=True)
@@ -726,6 +772,8 @@ class LaneTests(unittest.TestCase):
             gate.write_text(f'#!/bin/sh\nexit {code}\n'); gate.chmod(0o700)
             result,_,err=self.finish(self.launch(host='m4'))
             self.assertEqual(result,75,err); self.assertIn('WAIT',err)
+            self.assertIn('last=load ahead_start=0 ahead_end=0',err)
+            self.assertNotIn('WARNING max-load=',err)
             self.assertFalse((self.home/'.m4-heavy.lock').exists())
         gate.write_text('#!/bin/sh\nexit 0\n')
         self.assertEqual(self.finish(self.launch(host='m4'))[0],0)
@@ -770,13 +818,18 @@ class LaneTests(unittest.TestCase):
         finally:
             if child.poll() is None: child.terminate(); self.finish(child)
 
+    def assert_slots_released(self):
+        # History writers keep a stable file lock across log replacements.
+        self.assertFalse([p for p in self.home.glob('.*heavy*.lock')
+                          if not (p.name in ('.m1-heavy.jsonl.lock', '.m4-heavy.jsonl.lock') and p.is_file())])
+
     def test_no_bypass_or_nested_lock(self):
         for key in ('GOLEMS_HEAVY_FORCE','GOLEMS_HEAVY_SUITE_HELD'):
             self.env[key]='1'
             result,_,err=self.finish(self.launch(entry=True))
             self.assertEqual(result,75,err)
             del self.env[key]
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
     def test_ownership_changes_refuse_release(self):
         from unittest.mock import patch
@@ -1051,7 +1104,7 @@ class LaneTests(unittest.TestCase):
         self.assertIn('SUITE START', err)
         self.assertIn('reason=child-exit cleanup=ok', err)
         self.assertFalse(started.exists(), 'a memory reading started ps on macOS')
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
     def test_broken_stderr_keeps_exit_code(self):
         # The reader of heavy-run's stderr is gone, so every notice fails with EPIPE. Reporting can never change
@@ -1061,13 +1114,228 @@ class LaneTests(unittest.TestCase):
         child.stdout.read()
         self.assertEqual(child.wait(timeout=30), 7)
         child.stdout.close()
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        self.assert_slots_released()
 
     def test_entry_point(self):
         result,_,err=self.finish(self.launch(entry=True))
         self.assertEqual(result,0,err)
-        self.assertIn('gate missing',err)
-        self.assertTrue(any('gate missing' in log.read_text() for log in self.home.glob('.*heavy.log')))
-        self.assertFalse(list(self.home.glob('.*heavy*.lock')))
+        missing = sys.platform != 'darwin' or (self.home/'.m4-heavy.log').exists()
+        self.assertEqual('gate missing' in err, missing)
+        self.assertEqual(any('gate missing' in log.read_text() for log in self.home.glob('.*heavy.log')), missing)
+        self.assert_slots_released()
+
+class PressureTests(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(HOOKS))
+        import heavy_lane as lane
+        self.lane = lane
+        self.platform = self.enterContext(patch.object(lane, 'sys', wraps=sys))
+        self.platform.platform = 'darwin'
+        (ROOT/'docs.local').mkdir(exist_ok=True)
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory(dir=ROOT/'docs.local')))
+        self.enterContext(patch.dict(os.environ, HOME=str(self.home)))
+        self.enterContext(patch.object(lane.watchdog, 'lane_host', return_value='m1'))
+        self.lines = []
+        self.slot = lane.LaneSlot('fixture', ['true'], self.lines.append)
+        # A fraction here makes 30 added seconds round to slightly more or less than 30.
+        self.now = float(int(time.monotonic()))
+        clock = self.enterContext(patch.object(lane, 'time', wraps=time))
+        clock.monotonic.side_effect = lambda: self.now
+        clock.sleep.side_effect = self.advance
+        self.level, self.load, self.pages = 1, 0, 5000
+        self.enterContext(patch.object(os, 'getloadavg', lambda: (self.load, 0, 0)))
+        self.read = self.enterContext(patch.object(subprocess, 'check_output', side_effect=self.sample))
+        self.gate = self.home/'gate'
+
+    def advance(self, seconds):
+        self.now += seconds
+
+    def sample(self, cmd, **kwargs):
+        if cmd[0] == '/usr/bin/vm_stat':
+            return f'Swapins: 7000.\nSwapouts: {self.pages}.\n'
+        self.assertEqual(cmd, ['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'])
+        return str(self.level)
+
+    def allowed(self):
+        return self.slot.pressure_ok(self.gate, self.now+100)
+
+    def blocked(self, detail):
+        self.addCleanup(self.slot.release)
+        with self.assertRaises(ValueError) as caught:
+            self.slot.acquire(5, self.now+10)
+        self.assertIn(detail, str(caught.exception))
+        self.assertIn('WAIT '+detail, self.lines)
+
+    def test_load(self):
+        self.load = 20
+        self.blocked('load 20.0 (limit 20)')
+        self.load = 19.9
+        self.advance(5)
+        self.assertTrue(self.allowed())
+
+    def test_memory(self):
+        self.level = 2
+        self.blocked('memory pressure level 2 (1 = normal)')
+        self.level = 1
+        self.advance(5)
+        self.assertTrue(self.allowed())
+
+    def test_swap(self):
+        start = self.now
+        self.assertTrue(self.allowed())
+        self.assertEqual(self.now-start, 2)
+        for delta, ok in [(1000, False), (999, True)]:
+            self.advance(30)
+            self.pages += delta
+            before = self.now
+            self.assertEqual(self.allowed(), ok)
+            self.assertEqual(self.now, before)
+
+    def test_swap_burst_after_quiet(self):
+        self.assertTrue(self.allowed())
+        self.window('m1', end=60)
+        self.assertFalse(self.allowed())
+        self.advance(3600)
+        self.window('m1', -60, 0)
+        # 50,000 swapouts in 30 seconds, continuing at that rate through the next sample.
+        self.advance(30)
+        self.pages += 50000
+
+        def continue_burst(seconds):
+            self.advance(seconds)
+            self.pages += 3334
+
+        self.lane.time.sleep.side_effect = continue_burst
+        self.assertFalse(self.allowed())
+        self.assertIn('3334 swapouts', self.slot.pressure_detail)
+
+    def test_first_swap(self):
+        self.read.side_effect = ['Swapouts: 100.', 'Swapouts: 167.', '1']
+        self.assertFalse(self.allowed())
+        self.assertIn('67 swapouts', self.slot.pressure_detail)
+
+    def test_failure(self):
+        self.read.side_effect = OSError('broken reading')
+        self.blocked('reading failed: broken reading')
+        for second in range(10, 600, 10):
+            self.assertFalse(self.allowed())
+            self.advance(10)
+        self.assertEqual(self.read.call_count, 10)
+        self.assertTrue(self.allowed())
+        self.assertTrue(self.allowed())
+        self.assertEqual(self.read.call_count, 11)
+        self.advance(60)
+        self.assertTrue(self.allowed())
+        self.assertEqual(sum('WARNING' in line for line in self.lines), 1)
+
+    def test_short_deadline(self):
+        self.assertFalse(self.slot.pressure_ok(self.gate, self.now+1))
+        self.assertIn('expired', self.slot.pressure_detail)
+
+    def test_expired_sample_interval_does_not_start_another_probe(self):
+        self.read.side_effect = ['Swapouts: 100.', subprocess.TimeoutExpired('vm_stat', .001)]
+        self.assertFalse(self.slot.pressure_ok(self.gate, self.now+.3))
+        self.assertEqual(self.slot.pressure_detail, 'wait expired during pressure reading')
+        self.assertEqual(self.read.call_count, 1)
+        self.assertIsNone(self.slot.failed_since)
+
+    def test_recovery(self):
+        self.read.side_effect = lambda *a, **kw: 'unparseable'
+        self.assertFalse(self.allowed())
+        self.advance(60)
+        self.read.side_effect = self.sample
+        self.assertTrue(self.allowed())
+        self.advance(600)
+        self.read.side_effect = OSError()
+        self.assertFalse(self.allowed())
+
+    def test_linux(self):
+        self.platform.platform = 'linux'  # Linux uses the m1 slot namespace.
+        (self.home/'.m1-heavy.quiet').write_text('bad')
+        self.assertTrue(self.allowed())
+        self.read.assert_not_called()
+        self.assertFalse(self.lines)
+
+    def window(self, host, start=-1, end=10):
+        self.slot.host = host
+        now = datetime.now(timezone.utc)
+        until = now + timedelta(minutes=end)
+        path = self.home/f'.{host}-heavy.quiet'
+        path.write_text(json.dumps({'from': (now+timedelta(minutes=start)).isoformat(),
+                                   'until': until.isoformat(), 'who': 'fixture', 'why': 'timing'}))
+        return until.astimezone().strftime('%H:%M')
+
+    def test_quiet(self):
+        for host in ('m1', 'm4'):
+            end = self.window(host)
+            self.blocked(f'quiet until {end} for fixture: timing')
+            self.window(host, 5, 15)
+            self.assertTrue(self.allowed())
+
+    def test_invalid(self):
+        for host in ('m1', 'm4'):
+            for start, end, message in [(-10, -1, 'expired'), (-1, 240, '4 hours'), (0, 0, 'unreadable')]:
+                self.window(host, start, end)
+                if not end:
+                    (self.home/f'.{host}-heavy.quiet').write_text('{')
+                self.lines.clear()
+                for _ in range(2):
+                    self.advance(5)
+                    self.assertTrue(self.allowed())
+                self.assertEqual(len(self.lines), 1)
+                self.assertIn(message, self.lines[0])
+
+    def test_invalid_fields(self):
+        path = self.home/'.m1-heavy.quiet'
+        self.window('m1')
+        data = json.loads(path.read_text())
+        for fields in [{'who': ''}, {'why': ''}, {'from': data['until']},
+                       {'from': data['from'].replace('+00:00', '+01:00')},
+                       {'until': data['until'].replace('+00:00', '-01:00')}]:
+            self.slot.quiet_warning = None
+            self.lines.clear()
+            path.write_text(json.dumps(data | fields))
+            self.assertIsNone(self.slot.quiet_reason())
+            self.assertIn('invalid', self.lines[0])
+
+    def test_window_during_probe(self):
+        self.slot.host = 'm4'
+        def open_window(*args):
+            self.window('m4')
+        with patch.object(self.lane, 'primary_withhold_reason', side_effect=open_window):
+            self.addCleanup(self.slot.release)
+            with self.assertRaisesRegex(ValueError, 'quiet until'):
+                self.slot.acquire(5, self.now+10)
+        self.assertIsNone(self.slot.path)
+
+    def test_writer(self):
+        for value, why in [('0', 'timing'), ('241', 'timing'), ('5', ' '), ('oops', 'timing')]:
+            with self.assertRaises(ValueError):
+                self.lane.set_quiet(value, why, 'fixture')
+        self.lane.set_quiet('240', 'timing', 'fixture')
+        self.assertIn('fixture', self.slot.quiet_reason())
+        self.lane.set_quiet(None, None, 'fixture')
+        self.assertIsNone(self.slot.quiet_reason())
+
+    def test_flags(self):
+        (self.home/'sitecustomize.py').write_text(
+            f'import sys, types\nsys.path.insert(0, {str(HOOKS)!r})\nimport heavy_lane\n'
+            'heavy_lane.sys = types.SimpleNamespace(platform="darwin")\n'
+            'heavy_lane.watchdog.lane_host = lambda: "m1"\n')
+        def run(*args):
+            return subprocess.run([sys.executable, str(HOOKS/'heavy-run'), *args],
+                                  env={'HOME': str(self.home), 'PATH': os.defpath, 'PYTHONPATH': str(self.home)},
+                                  capture_output=True, text=True, timeout=5)
+        result = run('--quiet-until', '15', '--lane', 'fixture', '--why', 'timing')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        path, = self.home.glob('.*-heavy.quiet')
+        data = json.loads(path.read_text())
+        self.assertEqual((data['who'], data['why']), ('fixture', 'timing'))
+        self.assertEqual(run('--quiet-end').returncode, 0)
+        self.assertFalse(path.exists())
+        later = (datetime.now()+timedelta(minutes=15)).strftime('%H:%M')
+        self.assertEqual(run('--quiet-until', later, '--why', 'clock').returncode, 0)
+        self.assertIn(later, self.slot.quiet_reason())
+        self.assertNotEqual(run('--quiet-until', '241', '--why', 'long').returncode, 0)
 
 if __name__=='__main__': unittest.main()

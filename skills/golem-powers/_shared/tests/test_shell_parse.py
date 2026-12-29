@@ -19,6 +19,24 @@ finally:
     sys.path.remove(_SHARED)
 
 
+@pytest.mark.parametrize("count", [100, 200])
+@pytest.mark.parametrize("tail", ["", "cat <<'END'\ntext\nEND\n"])
+def test_header_scan_work(monkeypatch, count, tail):
+    namespace = shell_parse.shell_text_without_heredoc_bodies.__globals__
+    name = "_scan_structure" if "_scan_structure" in namespace else "structural_source_with_status"
+    scan = namespace[name]
+    sizes = []
+
+    def counted(source, *args):
+        sizes.append(len(source))
+        return scan(source, *args)
+
+    monkeypatch.setitem(namespace, name, counted)
+    command = "echo ok\n" * count + tail
+    shell_parse.shell_text_without_heredoc_bodies(command)
+    assert sum(sizes) <= (len(command) if tail else 0)
+
+
 @pytest.mark.parametrize("leading", ("", "cd . && "))
 @pytest.mark.parametrize("prefix,suffix", (
     ("{ ", "cat x; } > report.md"),

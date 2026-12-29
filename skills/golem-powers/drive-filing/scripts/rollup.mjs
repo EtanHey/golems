@@ -19,7 +19,7 @@
 // ruling): credential-shaped basenames are held, and a (folder,
 // month) group -- the YYYY-MM/ folder plus that month's dated siblings --
 // holding ANY credential is held whole: no moves, no upload unit.
-import { closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
+import { closeSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { credentialNameRule, credentialPathRule, wordName, packageTree, templateName } from "./credential-policy.mjs";
 import { SCAN_TIMEOUT_MS } from "./scan-content.mjs";
@@ -553,7 +553,18 @@ function apply(plan) {
     progress.moves[i].state = "moving";
     progress.moves[i].locations = [move.from, move.to];
     saveProgress(intent, progress);
-    renameSync(join(plan.repo, move.from), to);
+    const from = join(plan.repo, move.from);
+    if (lstatSync(from).isDirectory()) {
+      renameSync(from, to);
+    } else {
+      // A link claims the name exclusively. An interruption with both names
+      // still present is a reconciliation conflict, never a completed move.
+      linkSync(from, to);
+      if (identity(from) !== move.identity || identity(to) !== move.identity) {
+        throw new Error(`rollup recovery conflict: ${intent.progressFile}`);
+      }
+      unlinkSync(from);
+    }
     progress.moves[i].state = "moved";
     progress.moves[i].locations = [move.to];
     saveProgress(intent, progress);

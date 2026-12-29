@@ -25,6 +25,9 @@ its existing host-admission policy still applies. `render-plist.sh` stays a pure
 renderer (it asks the disk keeper for its interval), so rendering alone does not create wrappers or change installed jobs.
 Do not install a raw rendered plist: use an installer above.
 
+On the M1, a first disk keeper install uses the named wrapper because the host has no
+signing identity. A matching signed app already on that host is still verified and reused.
+
 ## Naming a job in Login Items
 
 macOS derives a script job's Login Items name from its executable filename.
@@ -95,10 +98,13 @@ node launchd/build-job-app.mjs --label com.example.worker --name 'Example Worker
 The builder emits `<Name>.app`, a universal arm64/x86_64 launcher, a bundled
 icon (default: plain blue placeholder), LSUIElement=true and bundle id
 `<label>.app`. It signs with hardened runtime and verifies `codesign --verify
---strict`. No entitlements are added. Existing apps are refused, including
-partial failed builds; choose a fresh output directory to rebuild and review
-before replacing an installed artifact. Compiler scratch is created next to the
-bundle in a unique `.job-build-*` directory and removed on success or failure.
+--strict`. No entitlements are added. The builder compiles, signs and verifies
+in a unique sibling `.job-build-*` directory, then renames the verified bundle
+into place only if the destination is still absent. After a signing failure,
+fix the cause and retry the same command. Normal exits clean up staging.
+A hard kill can leave staging behind, but the next build uses a fresh directory.
+The builder refuses existing apps, including partial bundles from older builds.
+Inspect them before moving anything, or use a fresh `--out` directory for comparison.
 If cleanup also fails, both errors are reported and the original build error
 is preserved.
 This helper never activates jobs.

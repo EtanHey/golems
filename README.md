@@ -64,7 +64,8 @@ bun run test
 
 `bun run test` runs `bun test ./packages`, the same package suite CI runs. Use
 it instead of a bare `bun test`, which also picks up tests from any local
-untracked folders.
+untracked folders. On a Mac set up with the heavy-slot helper it waits for a
+slot first; on any other machine it runs right away.
 
 ## Starting on a new work machine?
 

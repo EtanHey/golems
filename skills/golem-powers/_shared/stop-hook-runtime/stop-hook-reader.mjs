@@ -213,7 +213,7 @@ function safeSessionId(value) {
 function readTaskStateDir(dir, sessionId, receipt) {
   const tasks = [];
   if (typeof dir !== "string" || !dir) return { tasks };
-  const top = readdirSync(dir, { withFileTypes: true }).slice(0, MAX_STATE_DIR_ENTRIES);
+  const readTop = () => readdirSync(dir, { withFileTypes: true }).slice(0, MAX_STATE_DIR_ENTRIES);
   let taskDirs;
   const scopedSessionId = safeSessionId(sessionId);
   const sessionScopeProvided = sessionId !== undefined && sessionId !== null && sessionId !== "";
@@ -223,10 +223,10 @@ function readTaskStateDir(dir, sessionId, receipt) {
     try {
       taskDirs = statSync(scopedDir).isDirectory() ? [scopedDir] : [];
     } catch {
-      taskDirs = top.some((entry) => entry.isFile() && entry.name.endsWith(".json")) ? [dir] : [];
+      taskDirs = readTop().some((entry) => entry.isFile() && entry.name.endsWith(".json")) ? [dir] : [];
     }
   } else {
-    taskDirs = top.filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name));
+    taskDirs = readTop().filter((entry) => entry.isDirectory()).map((entry) => path.join(dir, entry.name));
   }
 
   let filesAttempted = 0;

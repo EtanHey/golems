@@ -155,20 +155,45 @@ def check(work, report, transcript=None):
             if frame not in reads and crop['frame'] not in reads:
                 raise ValueError('strong cue lacks image-read tool call in judge transcript: '+frame)
 
-def image_reads(path):
-    """Read calls in Claude JSONL and view_image calls in Codex JSONL; no prose/shell matches."""
-    reads = set()
+def failed_result(value):
+    return value.get('is_error') or value.get('success') is False
+
+def holds_image(content, kind):
+    """True when a tool result's content has an image item of `kind`; wording never counts."""
+    if isinstance(content, str):
+        try:
+            content = json.loads(content)
+        except ValueError:
+            return False
+    if isinstance(content, dict):
+        if failed_result(content):
+            return False
+        content = content.get('content', [content])
+    return isinstance(content, list) and any(
+        isinstance(i, dict) and i.get('type') == kind and not failed_result(i) for i in content)
+
+def image_reads(path, successful=False):
+    """Read calls in Claude JSONL and view_image calls in Codex JSONL; no prose/shell matches.
+    With `successful`, only calls whose result is not an error and holds an image."""
+    reads, calls, done = set(), [], set()
     def walk(value):
         if isinstance(value, dict):
+            if successful and failed_result(value):
+                return
             kind = value.get('type')
             name = value.get('name', '')
             args = value.get('input', value.get('arguments', {}))
+            if kind == 'tool_result' and holds_image(value.get('content'), 'image'):
+                done.add(value.get('tool_use_id'))
+            if kind == 'function_call_output' and holds_image(value.get('output'), 'input_image'):
+                done.add(value.get('call_id'))
             if kind in ('tool_use', 'function_call') and (name == 'Read' or name.endswith('view_image')):
                 if isinstance(args, str):
                     args = json.loads(args)
                 raw = args.get('file_path', args.get('path')) if isinstance(args, dict) else None
                 if raw:
                     reads.add(str(Path(raw).resolve()))
+                    calls.append((value.get('id' if kind == 'tool_use' else 'call_id'), str(Path(raw).resolve())))
             for key in ('message', 'content', 'payload', 'item', 'output'):
                 if key in value and isinstance(value[key], (dict, list)):
                     walk(value[key])
@@ -178,7 +203,7 @@ def image_reads(path):
     for line in path.read_text().splitlines():
         if line.strip():
             walk(json.loads(line))
-    return reads
+    return {frame for call, frame in calls if call and call in done} if successful else reads
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)

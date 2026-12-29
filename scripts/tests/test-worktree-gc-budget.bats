@@ -56,15 +56,17 @@ make_dirty() {
   [ -f "$(cursor)" ]
   # Portable mode read: GNU `stat -f` is filesystem status, not a format flag.
   [ "$(python3 -c 'import os,stat,sys; print(format(stat.S_IMODE(os.stat(sys.argv[1]).st_mode), "o"))' "$(cursor)")" = 600 ]
-  [ -d "$free1" ] && [ -d "$free2" ]
+  [ -d "$free1" ]
+  [ -d "$free2" ]
 
   run nightly --idle-hours 0 --repo "$repo"
   printf 'night 2 (exit %s):\n%s\n' "$status" "$output"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Resuming budgeted cycle at $repo"* ]] || false
-  [[ "$output" == *" · $free1 · z-free-1 · "*"REMOVED"* ]] || false
-  [[ "$output" == *" · $free2 · z-free-2 · "*"REMOVED"* ]] || false
-  [ ! -e "$free1" ] && [ ! -e "$free2" ]
+  [[ "$output" == *" · $free1 · z-free-1 · "*"KEEP-announced"* ]] || false
+  [[ "$output" == *" · $free2 · z-free-2 · "*"KEEP-announced"* ]] || false
+  [ -d "$free1" ]
+  [ -d "$free2" ]
   [ ! -e "$(cursor)" ]
   for keep in "${keeps[@]}"; do
     [ -f "$keep/uncommitted.txt" ]
@@ -119,10 +121,10 @@ SHIM
     else
       [ "$status" -eq 0 ]
       [[ "$output" == *"Resuming budgeted cycle at $repo $unpushed"* ]] || false
-      [[ "$output" == *" · $free · e-free · "*"REMOVED"* ]] || false
+      [[ "$output" == *" · $free · e-free · "*"KEEP-announced"* ]] || false
     fi
   done
-  [ ! -e "$free" ]
+  [ -d "$free" ]
   [ ! -e "$(cursor)" ]
   run git -C "$repo" worktree list --porcelain
   [[ "$output" == *"worktree $dirty"* && "$output" == *"worktree $unpushed"* && "$output" == *"worktree $detached"* ]] || false
@@ -171,10 +173,10 @@ SHIM
     printf 'night %s (exit %s):\n%s\n' "$night" "$status" "$output"
     [[ "$status" -eq 0 || "$status" -eq 4 ]] || false
     [[ "$output" != *"TIMEOUT"* ]] || false
-    [ -d "$free" ] || break
+    grep -Fq "$free" "$NOTICE_INBOX" && break
   done
-  [ ! -e "$free" ]
-  [[ "$output" == *" · $free · z-free · "*"REMOVED"* ]] || false
+  [ -d "$free" ]
+  [[ "$output" == *" · $free · z-free · "*"KEEP-announced"* ]] || false
 }
 
 @test "budget: the nightly treats PARTIAL (exit 4) as a non-alarm result" {

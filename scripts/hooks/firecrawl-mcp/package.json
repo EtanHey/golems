@@ -2,6 +2,6 @@
   "name": "golems-local-firecrawl-front",
   "private": true,
   "dependencies": {
-    "firecrawl-mcp": "3.42.0"
+    "firecrawl-mcp": "3.47.0"
   }
 }

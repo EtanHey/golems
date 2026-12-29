@@ -11,8 +11,9 @@ import time
 import pytest
 
 
+# Its own name: this copy must not become the one that test files collected before it already patch.
 SPEC = importlib.util.spec_from_file_location(
-    "proc_identity", Path(__file__).resolve().parents[1] / "hooks/proc_identity.py"
+    "proc_identity_under_test", Path(__file__).resolve().parents[1] / "hooks/proc_identity.py"
 )
 proc = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = proc

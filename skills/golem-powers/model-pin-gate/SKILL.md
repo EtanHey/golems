@@ -1,6 +1,6 @@
 ---
 name: model-pin-gate
-description: "PreToolUse guard: unpinned spawns from any seat and sub-apex Fable targets block. Triggers: model pin, Fable seat, spawn."
+description: "PreToolUse guard: unpinned spawns and sub-apex Fable targets block. Triggers: model pin, Fable seat, spawn."
 disable-model-invocation: true
 ---
 
