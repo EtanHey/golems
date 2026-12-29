@@ -123,10 +123,12 @@ def harvest_manifest(
         copied.append(str(copied_log))
 
         patterns = list(worker.get("artifacts", []))
-        artifacts = resolve_artifacts(worker["worktree"], patterns)
+        artifacts: dict[Path, None] = {}
         for pattern in patterns:
-            if not any(Path(item).match(pattern) for item in artifacts):
+            matches = resolve_artifacts(worker["worktree"], [pattern])
+            if not matches:
                 raise CodexWorkflowError(f"declared artifact missing for {name}: {pattern}")
+            artifacts.update(dict.fromkeys(matches))
         worktree_root = Path(worker["worktree"]).resolve()
         for artifact in artifacts:
             relative = artifact.relative_to(worktree_root)
