@@ -1,5 +1,69 @@
 from .common import *  # noqa: F403
 
+
+@pytest.mark.parametrize("command, allowed", [
+    ("echo x > \"$(mktemp './build output/a.XXXXXX')\"", True),
+    ('P=$(mktemp "./build output/a.XXXXXX"); echo x > "$P"', True),
+    ('P=$(mktemp -d "./build output/a.XXXXXX"); echo x > "$P/log"', True),
+    ('P=$(mktemp ./build output/a.XXXXXX); echo x > "$P"', False),
+    ('P=$(mktemp " ./build output/a.XXXXXX"); echo x > "$P"', False),
+    ('P=$(mktemp "./build output/a.XXXXXX"); echo x > $P', False),
+    ('P=$(mktemp "./build output/../a.XXXXXX"); echo x > "$P"', False),
+    ('P=$(mktemp "./build output/$X/a.XXXXXX"); echo x > "$P"', False),
+    ('P=$(mktemp "./linked output/a.XXXXXX"); echo x > "$P"', False),
+])
+def test_spaces_in_mktemp_directory(command, allowed, durable_path, tmp_path):
+    (durable_path / ".git").mkdir()
+    (durable_path / "build output").mkdir()
+    (durable_path / "linked output").symlink_to(tmp_path)
+    proc = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(bash_payload(command)),
+                          cwd=durable_path, text=True, capture_output=True, timeout=30,
+                          env={"HOME": str(durable_path), "PATH": os.environ["PATH"]})
+    if allowed:
+        assert_allowed(proc)
+        assert json.loads(proc.stdout) == {}
+    else:
+        assert_refused(proc)
+
+
+@pytest.mark.parametrize("command", [
+    'log=$(mktemp .build.noindex/pr1-hosted-push.XXXXXX); git push > "$log" 2>&1',
+    'echo x > "$(mktemp ./x/a.XXXXXX)"',
+    'P=$(mktemp ./x/a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp -d ./x/a.XXXXXX); echo x > "$P/f.log"',
+])
+def test_durable_mktemp_redirect(command, durable_path):
+    (durable_path / ".git").mkdir()
+    (durable_path / ".build.noindex").mkdir()
+    (durable_path / "x").mkdir()
+    result = run_hook(bash_payload(command), cwd=durable_path)
+    assert_allowed(result)
+    assert json.loads(result.stdout) == {}
+
+
+@pytest.mark.parametrize("command", [
+    'P=$(mktemp); echo x > "$P"',
+    'P=$(mktemp -d); echo x > "$P/f.log"',
+    'P=$(mktemp -t foo); echo x > "$P"',
+    'P=$(mktemp -p x a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp --tmpdir=x a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp /tmp/a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp "$TMPDIR/a.XXXXXX"); echo x > "$P"',
+    'P=$(mktemp "$D/a.XXXXXX"); echo x > "$P"',
+    'P=$(mktemp $(pwd)/a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp ./x/a.XXXXXX); P=$(mktemp ./x/b.XXXXXX); echo x > "$P"',
+    'P=$(mktemp x/../a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp link/a.XXXXXX); echo x > "$P"',
+    'P=$(mktemp ./x/a.XXXXXX); echo x > "$OTHER"',
+    'git worktree add /tmp/lane',
+])
+def test_uncertain_mktemp_redirect(command, durable_path):
+    (durable_path / ".git").mkdir()
+    (durable_path / "x").mkdir()
+    (durable_path / "link").symlink_to(durable_path.parent)
+    assert_refused(run_hook(bash_payload(command), cwd=durable_path))
+
 def test_scratchpad_write_and_edit_are_allowed():
     """Rule 1's file-tool surface honours the exception too, not just redirects."""
     path = f"{SCRATCHPAD_DIR}/notes.md"

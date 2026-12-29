@@ -22,8 +22,8 @@ and verified change is not convergence.
 - The harness, high-importance routed conclusions, conversion metrics, registry
   transitions, and retro are committed artifacts. Scratch digests and findings
   may be regenerated; conclusions may not live only in `docs.local/`.
-- Weekly weave readers use `claude.weave.reader` to read past sessions and report findings.
-- All other gathering runs off-Claude. Claude performs judgment. `/agent-routing`
+- Weekly weave readers have their own role, for reading past sessions and reporting findings: `/agent-routing` § Gathering.
+- All other gather and judgment routes: `/agent-routing` § Gathering and § Role Matrix; `/agent-routing`
   `references/model-and-effort.md` § Decide From the Mission owns model/effort choice; quota-probe before launch,
   preserve worker lineage. One pointer brief per child; each reports to the collab.
   No Cursor in the fleet. Cursor is retired; use supported roles through `/agent-routing`.
@@ -93,6 +93,7 @@ and verified change is not convergence.
 
 - Running the gate (T3 snapshot schema: §1.1; cmux fleet: §1.2), discovery, mining,
   dispatch, delta wave, or miner contract? Read [references/run-lifecycle.md](references/run-lifecycle.md).
+- Measuring tokens and dollars per distinct or held find? Read [references/run-cost.md](references/run-cost.md).
 - Aggregating, re-scoring, red-teaming, correcting, discharging edits, or computing
   correction rates? Read [references/verification-and-discharge.md](references/verification-and-discharge.md).
 - Emitting track intents, self-QA gates, grill carryover, name claims, or monitors?

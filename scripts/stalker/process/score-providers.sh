@@ -59,8 +59,7 @@ print(f"{score}|{gem_type}|{title}|{summary}")
 import re
 import sys
 
-text = sys.stdin.read()
-text = text.replace("\r", " ")
+text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", sys.stdin.read())
 
 # Existing June 25 transcripts contain whisper-cli/ggml diagnostics inline
 # before the spoken words. Remove those diagnostics before the 2000-char cut.

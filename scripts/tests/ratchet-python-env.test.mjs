@@ -8,6 +8,7 @@ import { acquireLock, HOST_INTERPRETER_INSPECTION, INDIRECT_PYTHON_ROWS, INVOKES
 import { NOT_EXECUTED_EDGES, pythonReach, unlistedPythonRows } from "../ratchet/python-reach.mjs";
 import { pythonFor, runRows } from "../ratchet/run-rows.mjs";
 import { evaluate, renderTable } from "../ratchet/table.mjs";
+import { realNode } from "./lib/node-home.mjs";
 
 const HEAD = "c".repeat(40);
 const scratch = [];
@@ -125,6 +126,26 @@ describe("resolvePython", () => {
     expect(readdirSync(dirname(first.source)).filter((name) => name.includes(".build-"))).toEqual([]);
   });
 
+  test("failed publication removes only the staging link on every retry", () => {
+    const root = dir();
+    const stateRoot = join(root, "state");
+    const env = { PATH: bin(root, { uv: fakeUv(join(root, "uv.log")) }), HOME: root };
+    const options = { env, stateRoot, pinsDir: pins(root) };
+    const { source } = resolvePython(options);
+    const published = readlinkSync(source);
+    unlinkSync(source);
+    mkdirSync(source);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const result = resolvePython(options);
+      expect(result.cannot_run).toBe("json");
+      expect(result.detail).toContain("publishing");
+      expect(lstatSync(source).isDirectory()).toBe(true);
+      expect(readdirSync(stateRoot).filter(name => name.includes(".next-") || name.endsWith(".lock"))).toEqual([]);
+      expect(existsSync(join(published, "bin", "python"))).toBe(true);
+      expect(readdirSync(join(stateRoot, "trees"))).toHaveLength(1);
+    }
+  });
+
   test("a failed build is CANNOT RUN HERE naming the pinned packages and leaves no environment", () => {
     const root = dir();
     const log = join(root, "uv.log");
@@ -148,6 +169,36 @@ describe("resolvePython", () => {
 const row = (id, command, extra = {}) => ({ id, metric: id, kind: "unit", runner: "ci", direction: "pass", ceiling: true, command, ...extra });
 
 describe("runRows with the resolver", () => {
+  function mixedRows(home, cwd) {
+    const rows = join(home, "rows.json"), out = join(home, "out.json");
+    writeFileSync(rows, JSON.stringify({ schema: 1, rows: [row("py", "python3 run"), row("plain", "true")] }));
+    const run = spawnSync(realNode, [resolve(import.meta.dir, "../ratchet/run-rows.mjs"),
+      "--rows", rows, "--head", HEAD, "--cwd", cwd, "--out", out], {
+      cwd: home, encoding: "utf8", env: { HOME: home, PATH: "bin:/bin", PYTHON_BIN: "python3" },
+    });
+    expect(run.status, run.stderr).toBe(0);
+    return JSON.parse(readFileSync(out, "utf8")).results;
+  }
+
+  test("relative PATH keeps the probed interpreter across row directories", () => {
+    const home = dir(), cwd = dir();
+    bin(home, { python3: '#!/bin/sh\nif [ "$1" = -c ]; then echo "ratchet-probe={}"; else echo A > ran; fi\n' });
+    bin(cwd, { python3: "#!/bin/sh\necho B > ran\n" });
+    expect(mixedRows(home, cwd).py.value).toBe(true);
+    expect(readFileSync(join(cwd, "ran"), "utf8")).toBe("A\n");
+  });
+
+  test("a file at the Python state directory leaves ordinary rows runnable", () => {
+    const home = dir(), state = join(home, ".local/state/golems/ratchet-python");
+    mkdirSync(dirname(state), { recursive: true });
+    writeFileSync(state, "keep");
+    const results = mixedRows(home, home);
+    expect(results.py.cannot_run).toBe("ratchet-python-state");
+    expect(results.py.detail).toContain(state);
+    expect(results.plain.value).toBe(true);
+    expect(readFileSync(state, "utf8")).toBe("keep");
+  });
+
   test("a Python row that cannot run is not started and names the tool; other rows still run", () => {
     const cwd = dir();
     const python = { cannot_run: "pytest", detail: "fixture: no pytest; fix: install uv" };
@@ -255,20 +306,46 @@ describe("review r1 guards", () => {
     expect(judgePerf("enforced", { samples: samples() }).rows[0].status).toBe("PASS");
   });
 
+  test("module body reads happen once per traversal", () => {
+    const root = dir();
+    writeFileSync(join(root, "start.mjs"), 'import "./child.mjs";');
+    writeFileSync(join(root, "child.mjs"), 'run("python3");');
+    const output = execFileSync("node", ["--input-type=module", "-e", `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import { pythonReach } from "./scripts/ratchet/python-reach.mjs";
+      const read = fs.readFileSync, files = [];
+      fs.readFileSync = (path, ...args) => {
+        files.push(path.split("/").pop());
+        return read(path, ...args);
+      };
+      syncBuiltinESMExports();
+      const result = pythonReach("node start.mjs", { root: process.argv[1] });
+      console.log(JSON.stringify({ files, hits: result.python }));
+    `, root], { encoding: "utf8", env: { PATH: process.env.PATH } });
+    expect(JSON.parse(output)).toEqual({ files: ["start.mjs", "child.mjs"],
+      hits: [{ file: "child.mjs", via: ["start.mjs", "child.mjs"] }] });
+  });
+
   test("B3: rows that reach python3 through their script are Python rows, and the list stays complete", () => {
     const rows = JSON.parse(readFileSync(resolve(import.meta.dir, "../ratchet/rows.json"), "utf8")).rows;
     const ids = new Set(rows.map((row) => row.id));
     for (const id of INDIRECT_PYTHON_ROWS) expect(ids.has(id)).toBe(true);
     // Followed transitively through imports and script paths, not just the command's own files.
-    expect(unlistedPythonRows(rows, isPythonRow).map((row) => row.id)).toEqual([]);
+    const byCommand = new Map();
+    const reach = command => {
+      if (!byCommand.has(command)) byCommand.set(command, pythonReach(command));
+      return byCommand.get(command);
+    };
+    expect(rows.filter(row => !isPythonRow(row) && reach(row.command).python.length).map(row => row.id)).toEqual([]);
     // No stale listing: every listed row really reaches Python.
     for (const id of INDIRECT_PYTHON_ROWS) {
       const row = rows.find((entry) => entry.id === id);
-      expect({ id, reaches: pythonReach(row.command).python.length > 0 }).toEqual({ id, reaches: true });
+      expect({ id, reaches: reach(row.command).python.length > 0 }).toEqual({ id, reaches: true });
     }
     // The reviewed inventories are live: each host-inspection file and each not-executed edge is
     // still reached by some row, so neither can hide a path that no longer exists.
-    const reaches = rows.filter((row) => !INVOKES_PYTHON.test(row.command)).map((row) => pythonReach(row.command));
+    const reaches = rows.filter((row) => !INVOKES_PYTHON.test(row.command)).map((row) => reach(row.command));
     const inspected = new Set(reaches.flatMap((reach) => reach.hostInspection));
     const skipped = new Set(reaches.flatMap((reach) => reach.skippedEdges));
     for (const path of HOST_INTERPRETER_INSPECTION.keys()) expect({ path, reached: inspected.has(path) }).toEqual({ path, reached: true });
@@ -310,9 +387,10 @@ describe("review r1 guards", () => {
     expect(rows.rows).toHaveLength(1);
     expect(pythonFor(rows)).toBeDefined();
     const failed = { cannot_run: "uv", detail: "fixture: no uv" };
-    const started = Date.now();
-    expect(runRows({ rows, head: HEAD, cwd: dir(), python: failed }).results).toEqual({ "stalker-completion": failed });
-    expect(Date.now() - started).toBeLessThan(2000);
+    const cwd = dir();
+    rows.rows[0].command = "touch ran; " + rows.rows[0].command;
+    expect(runRows({ rows, head: HEAD, cwd, python: failed }).results).toEqual({ "stalker-completion": failed });
+    expect(existsSync(join(cwd, "ran"))).toBe(false);
   });
 
   test("B3: an indirect Python row alone triggers resolution, and a failed one makes it CANNOT RUN HERE", () => {
@@ -454,11 +532,12 @@ console.log(JSON.stringify(resolvePython({ env: JSON.parse(env), pinsDir, lockWa
     unlinkSync(a.python);
     mkdirSync(join(lock, "owner"), { recursive: true }); // reading the record fails with EISDIR
     const started = Date.now();
-    const out = resolvePython({ env, pinsDir, lockWaitMs: 5_000 });
-    expect(Date.now() - started).toBeLessThan(2_000);
+    // Allow 10s for setup and reporting. Retrying until lock expiry takes 25s.
+    const out = resolvePython({ env, pinsDir, lockWaitMs: 25_000 });
+    expect(Date.now() - started).toBeLessThan(10_000);
     expect(out.cannot_run).toBe("python");
     expect(out.detail).toContain("EISDIR");
-  });
+  }, 35_000);
 
   test("B5: a lock is released only while it is still this run's", () => {
     const root = dir();

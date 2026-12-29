@@ -25,6 +25,7 @@ const PAYLOADS = {
   "heredoc-guard": { tool_name: "Bash", tool_input: { command: "echo ok" } },
   "antigravity-brief-gate": { tool_name: "mcp__t3-code__delegate_task", deny: true,
     tool_input: { task: "npm install", target: { providerInstanceId: "antigravity" } } },
+  "thread-settle-gate": { tool_name: "mcp__t3-code__t3_thread_organize", tool_input: { action: "settle" } },
   "thread-group-gate": { tool_name: "mcp__t3-code__t3_thread_group", deny: true,
     tool_input: { action: "group", group: { id: "domain-id", name: "Infrastructure" } } },
   "secret-read-guard": { tool_name: "Bash", tool_input: { command: "printenv" }, deny: true },
@@ -40,6 +41,8 @@ const PAYLOADS = {
   "frustration-capture": { hook_event_name: "UserPromptSubmit", prompt: "no, that's wrong, I told you already" },
   "research-link-reminder": { hook_event_name: "UserPromptSubmit", prompt: "https://docs.google.com/document/d/FIXTURE_DOC_ID_0001/edit" },
   "daemon-gate-precheck": { tool_name: "Bash", tool_input: { command: "ls" } },
+  // A merge whose PR is not literal: refused before any GitHub call, after the shared reader loads.
+  "merge-gate": { tool_name: "Bash", tool_input: { command: "gh pr merge $PR --merge" }, deny: true },
   // No T3 thread id in this env: the hook stays silent (exit 0), planted modules or not.
   "worker-permission": { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } },
 };
@@ -48,6 +51,7 @@ const PAYLOADS = {
 const EXTRA_SOURCES = {
   "antigravity-brief-gate": ["skills/golem-powers/secret-read-guard/hooks", "skills/golem-powers/secret-read-guard/secret-files.json",
     "skills/golem-powers/agent-routing/references/antigravity-hard-rules.md"],
+  "merge-gate": ["skills/golem-powers/human-confirm-gate/hooks"],
 };
 
 const entries = new Map();

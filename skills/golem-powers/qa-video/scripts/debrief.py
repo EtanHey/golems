@@ -34,7 +34,7 @@ def plan(transcript, concurrency):
         start, end = seconds(match[1]), seconds(match[2])
         segments.append((start, end))
         duration = max(duration, end)
-        visual = bool(re.search(r'\b(slide|chart|screen|code|diagram|share)\b', text, re.I))
+        visual = bool(re.search(r'\b(slide|chart|screen|code|command|diagram|share)\b', text, re.I))
         score = 4*visual + 3*bool(re.search(r'\d', text)) + 4*('?' in text)
         score += 2*bool(re.search(r'\b(is|are|should|must|because|means|claim|learned)\b', text, re.I))
         if score:

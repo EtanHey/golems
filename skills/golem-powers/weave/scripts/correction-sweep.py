@@ -72,7 +72,7 @@ QUOTED_RE = re.compile(r"[\"“]([^\"“”]+)[\"”]")
 # quote (`Strike "A"\nand "B" in place` captures both)
 STRIKE_INSTR_RE = re.compile(r"Strike\b((?:\"[^\"]*\"|“[^”]*”|[^.])*)")
 ELLIPSIS_SPLIT_RE = re.compile(r"[;·…]")  # ; · …
-STRIKETHROUGH_RE = re.compile(r"~~(.+?)~~")
+STRIKETHROUGH_RE = re.compile(r"~~(.+?)~~", re.DOTALL)
 
 
 def _collect_rows(body: list[str]) -> list[tuple[str, str]]:
@@ -234,7 +234,11 @@ def main(argv: list[str] | None = None) -> int:
             continue
         for idx, line in enumerate(lines):
             for rid, lit in all_literals:
-                if lit in line:
+                if "\n" in lit:
+                    span = "\n".join(lines[idx:idx + lit.count("\n") + 1])
+                    if lit in span:
+                        hits.append((str(f), idx + 1, lit, rid, is_annotated(lit, [span], 0)))
+                elif lit in line:
                     hits.append((str(f), idx + 1, lit, rid, is_annotated(lit, lines, idx)))
 
     raw_count = sum(1 for h in hits if not h[4])
@@ -249,7 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     if hits:
         for path, lineno, lit, rid, annotated in hits:
             state = "ANNOTATED" if annotated else "RAW"
-            print(f"| {path} [{lineno}] | {lit} (§1.{rid}) | {state} |")
+            display = lit.replace("\n", "<br>")
+            print(f"| {path} [{lineno}] | {display} (§1.{rid}) | {state} |")
     else:
         print("| (no copies of any struck literal found in the target set) | — | — |")
     print()

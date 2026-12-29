@@ -129,8 +129,12 @@ PY
         source "$1"; source "$2"
         stalker_terminate_full_process_tree "$3" 0
     ' _ "$SCRIPT_DIR/lib/stream-helpers.sh" "$TMPDIR_/watchdog-function.sh" "$child_pid"
-    survived=0
-    kill -0 "$child_pid" 2>/dev/null && survived=1
+    # The system needs a moment to remove a killed process: ask for up to five seconds.
+    survived=1
+    for _ in {1..50}; do
+        kill -0 "$child_pid" 2>/dev/null || { survived=0; break; }
+        sleep 0.1
+    done
     kill -KILL "$child_pid" 2>/dev/null || true
     wait "$child_pid" 2>/dev/null || true
     exec 9>&-

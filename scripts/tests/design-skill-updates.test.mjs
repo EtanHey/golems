@@ -46,6 +46,30 @@ test("frontend-design clones the official marketplace layout and Emil keeps its 
   ]);
 });
 
+test("unchanged design heads skip clones only after a verified no-op", async () => {
+  const { update } = await import("../design-skill-updates.mjs"), f = fixture();
+  const original = f.run;
+  const urls = [];
+  let moved;
+  f.run = (bin, args, cwd) => {
+    if (args[0] === "clone" && urls.length < 3) urls.push(args.at(-2));
+    if (args[0] === "ls-remote") {
+      const i = urls.indexOf(args[1]);
+      expect(i).toBeGreaterThanOrEqual(0);
+      expect(args[2]).toBe(i === 0 ? "refs/heads/master" : "HEAD");
+      return `${(i === moved ? "b" : "a").repeat(40)}\t${args[2]}`;
+    }
+    return original(bin, args, cwd);
+  };
+  await update(f);
+  expect(urls).toHaveLength(3);
+  for (moved of [undefined, 0, 1, 2]) {
+    f.calls.length = 0;
+    expect((await update(f)).status).toBe("NOOP");
+    expect(f.calls.filter(c => c[1] === "clone")).toHaveLength(moved === undefined ? 0 : 3);
+  }
+});
+
 test("unchanged payload is a logged no-op with no GitHub writes", async () => {
   const { update } = await import("../design-skill-updates.mjs"), f = fixture();
   const result = await update(f);

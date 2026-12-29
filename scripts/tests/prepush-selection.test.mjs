@@ -25,6 +25,16 @@ function run(command, cwd = root, timeout = 50_000) {
   assert.equal(result.status, 0, `${command.join(' ')}: ${result.error || ''}\n${result.stdout}\n${result.stderr}`);
   return result.stdout;
 }
+function systemTempRoot() {
+  if (process.platform === 'linux') return '/tmp';
+  if (process.platform !== 'darwin') return tmpdir();
+  const result = spawnSync('getconf', ['DARWIN_USER_TEMP_DIR'], {
+    encoding: 'utf8', env: { PATH: '/usr/bin:/bin' },
+  });
+  const dir = result.status === 0 ? result.stdout.trim() : '';
+  assert.ok(dir.startsWith('/'), `getconf DARWIN_USER_TEMP_DIR: ${result.error || result.stderr}`);
+  return dir;
+}
 const list = cwd => JSON.parse(run(['node', 'scripts/ci/prepush-touched.mjs', '--list', '--all'], cwd));
 
 test('whole-tree pre-push selection collects tests and works from a T3 checkout', { timeout: 150_000 }, () => {
@@ -47,7 +57,9 @@ test('whole-tree pre-push selection collects tests and works from a T3 checkout'
   assert.deepEqual(empty, [], `selected files collect zero tests: ${empty.join(', ')}`);
 
   // Temporary checkout exercises the real Git/T3 path guards; fixture state stays in ~/.cache.
-  const scratch = mkdtempSync(join(tmpdir(), 'prepush-selection-'));
+  // A caller's TMPDIR can sit inside a long checkout, where the nested checkout
+  // would pass the system path limit. Put it in the system temp root instead.
+  const scratch = mkdtempSync(join(systemTempRoot(), 'prepush-selection-'));
   const checkout = join(scratch, '.t3/worktrees/golems/t3-ratchet');
   try {
     mkdirSync(dirname(checkout), { recursive: true });

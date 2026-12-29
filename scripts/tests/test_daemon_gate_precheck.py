@@ -11,7 +11,8 @@ HOOK = Path(__file__).resolve().parents[2] / "hooks" / "daemon-gate-precheck.py"
 
 def run(cmd, cwd, **kwargs):
     env = {
-        **os.environ,
+        "PATH": os.environ["PATH"],
+        "HOME": str(cwd),
         "GIT_CONFIG_GLOBAL": "/dev/null",
         "GIT_CONFIG_NOSYSTEM": "1",
         **kwargs.pop("env", {}),
@@ -23,6 +24,9 @@ class DaemonGatePrecheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.repo = Path(self.tmp.name)
+        self.gh = self.repo / "gh"
+        self.gh.write_text("#!/bin/sh\nexit 1\n")
+        self.gh.chmod(0o755)
         run(["git", "init", "-b", "main"], self.repo)
         run(["git", "config", "user.email", "test@example.com"], self.repo)
         run(["git", "config", "user.name", "Test User"], self.repo)
@@ -42,14 +46,11 @@ class DaemonGatePrecheckTests(unittest.TestCase):
             "tool_input": {"command": command},
             "session_id": "test-session",
         }
-        return subprocess.run(
+        return run(
             ["python3", str(HOOK)],
             cwd=self.repo,
-            env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.repo)},
+            env={"PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}", "CLAUDE_PROJECT_DIR": str(self.repo)},
             input=json.dumps(payload),
-            text=True,
-            capture_output=True,
-            check=False,
         )
 
     def commit_file(self, relative_path, body="change\n"):
@@ -99,6 +100,45 @@ class DaemonGatePrecheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0)
         self.assertEqual(json.loads(result.stdout), {})
 
+
+    def test_explicit_target_uses_its_own_diff_and_head(self):
+        run(["git", "remote", "set-url", "origin", "https://github.com/example/other.git"], self.repo)
+        sha = "a" * 40
+        self.gh.write_text(
+            "#!/bin/sh\n"
+            'case "$*" in\n'
+            '  "pr diff 123 --name-only --repo example/voicelayer") cat changed ;;\n'
+            f'  "pr view 123 --json headRefOid --jq .headRefOid --repo example/voicelayer") echo {sha} ;;\n'
+            "  *) exit 1 ;;\nesac\n"
+        )
+        changed = self.repo / "changed"
+        changed.write_text("src/daemon.ts\n")
+        for option in ["--repo example/voicelayer", "-R example/voicelayer", "--repo=example/voicelayer"]:
+            command = f"gh pr merge {option} 123 --admin"
+            result = self.invoke(command)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(f"Verified-Runtime: {sha}", json.loads(result.stdout)["reason"])
+        changed.write_text("docs/readme.md\n")
+        self.assertEqual(self.invoke(command).returncode, 0)
+        changed.write_text("src/daemon.ts\n")
+        verified = self.repo / ".verified"
+        verified.mkdir()
+        artifact = verified / "verified-runtime-branch.txt"
+        artifact.write_text(f"Verified-Runtime: {'b' * 40}\n")
+        self.assertEqual(self.invoke(command).returncode, 2)
+        artifact.write_text(f"Verified-Runtime: {sha}\n")
+        self.assertEqual(self.invoke(command).returncode, 0)
+
+    def test_explicit_target_cannot_substitute_local_history(self):
+        run(["git", "remote", "set-url", "origin", "https://github.com/example/other.git"], self.repo)
+        for selector in ["123", ""]:
+            result = self.invoke(f"gh pr merge {selector} --admin --repo example/voicelayer")
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("example/voicelayer", json.loads(result.stdout)["reason"])
+
+    def test_explicit_other_target_stays_out_of_scope(self):
+        self.commit_file("src/daemon.ts")
+        self.assertEqual(self.invoke("gh pr merge 123 --admin -R example/other").returncode, 0)
 
     def test_other_repos_are_never_gated(self):
         run(["git", "remote", "set-url", "origin", "https://github.com/example/mcplayer.git"], self.repo)

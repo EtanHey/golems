@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import signal
@@ -58,6 +59,21 @@ def launch(home, code):
     return subprocess.Popen([sys.executable, str(SCRIPT), "--", sys.executable, "-c", code], env=env(home), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
 
+def wait_for_blocker(proc, blocker):
+    # A FIFO guard notice can precede the matching blocker by one 30s notice interval.
+    deadline = time.monotonic() + 40
+    output = b""
+    while True:
+        remaining = max(0, deadline - time.monotonic())
+        assert select.select([proc.stderr], [], [], remaining)[0], output
+        chunk = os.read(proc.stderr.fileno(), 4096)
+        assert chunk, output
+        output += chunk
+        assert b"SUITE START" not in output, output
+        if f"heavy-suite: WAIT {blocker}".encode() in output:
+            return
+
+
 def test_two_holders_serialize(tmp_path):
     first, second, release = [tmp_path / x for x in ("first", "second", "release")]
     a = launch(tmp_path, f"from pathlib import Path; import time; Path({str(first)!r}).touch();\nwhile not Path({str(release)!r}).exists(): time.sleep(.01)")
@@ -65,7 +81,7 @@ def test_two_holders_serialize(tmp_path):
     try:
         wait_for(first)
         b = launch(tmp_path, f"from pathlib import Path; Path({str(second)!r}).touch()")
-        time.sleep(0.15)
+        wait_for_blocker(b, "slot=0:")
         assert not second.exists(), "second suite entered while first held the lock"
         release.touch()
         assert a.wait(timeout=5) == 0
@@ -179,6 +195,7 @@ def test_setup_failure_refuses_without_start(tmp_path):
 
 def test_unverified_nested_marker_refuses(monkeypatch, tmp_path):
     module = load_module(); monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "99999")  # The refusal must not come from a busy Mac's load gate.
     monkeypatch.setenv("GOLEMS_HEAVY_SUITE_HELD", "fixture-holder")
     def unexpected_lock(*args):
         raise AssertionError("nested wrapper attempted a new lock")
@@ -228,6 +245,7 @@ def test_load_max_wait_refuses_without_start(monkeypatch, tmp_path, capsys):
 def test_lock_deadline_validates_holder_without_unlocking_it(monkeypatch, tmp_path, capsys, identity):
     import fcntl
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "99999")  # Its result must not depend on how busy the Mac is.
     lock = tmp_path / "override.lock"
     module = load_module()
     pid = os.getpid()
@@ -305,7 +323,7 @@ def test_default_three_holders_and_fourth_waits(tmp_path):
             code = f"from pathlib import Path; import time; Path({str(marker)!r}).touch();\nwhile not Path({str(release)!r}).exists(): time.sleep(.01)"
             procs.append(subprocess.Popen([sys.executable, str(SCRIPT), "--", sys.executable, "-c", code], env=parallel_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
             if i < 3: wait_for(marker)
-        time.sleep(.15)
+        wait_for_blocker(procs[3], "slot=0:")
         assert not (tmp_path / "3").exists(), "fourth suite exceeded N=3"
         release.touch()
         for proc in procs: assert proc.wait(timeout=5) == 0
@@ -360,6 +378,7 @@ def test_memory_timeout_never_starts(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.setenv("GOLEMS_HEAVY_MIN_FREE_GB", "6")
     monkeypatch.delenv("GOLEMS_HEAVY_SUITE_HELD", raising=False)
     monkeypatch.setattr(module, "free_inactive_bytes", lambda: 0)
+    monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "99999")  # Refused by the memory floor, not the load gate.
     assert module.main(["--max-wait-seconds", "0", "--", sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]) == 75
     assert not marker.exists()
 
@@ -396,6 +415,7 @@ def test_memory_is_rechecked_after_load_wait(monkeypatch, tmp_path):
 def test_invalid_memory_floor_refuses(monkeypatch, tmp_path, floor):
     module = load_module(); marker = tmp_path / "launched"
     monkeypatch.setenv("HOME", str(tmp_path)); monkeypatch.delenv("GOLEMS_HEAVY_SUITE_HELD", raising=False)
+    monkeypatch.setenv("GOLEMS_HEAVY_MAX_LOAD", "99999")  # Refused by the invalid floor, not the load gate.
     assert module.main(["--min-free-gb", floor, "--", sys.executable, "-c", f"from pathlib import Path; Path({str(marker)!r}).touch()"]) == 75
     assert not marker.exists()
 
@@ -409,7 +429,7 @@ def test_old_exclusive_holder_blocks_new_suite(tmp_path):
         fcntl.flock(old, fcntl.LOCK_EX)
         try:
             proc = launch(tmp_path, f"from pathlib import Path; Path({str(marker)!r}).touch()")
-            time.sleep(.15)
+            wait_for_blocker(proc, "legacy:")
             assert not marker.exists(), "new suite overlapped old exclusive holder"
             fcntl.flock(old, fcntl.LOCK_UN)
             assert proc.wait(timeout=5) == 0

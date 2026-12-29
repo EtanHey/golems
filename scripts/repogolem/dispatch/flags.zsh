@@ -2,6 +2,7 @@ _golem_parse_unified_flags() {
   # Parse the unified -s/-c/-m/-p/-u/--web flags shared across CLIs.
   # Sets variables in the CALLER's scope (no subshell).
   local -a _parsed_args=()
+  local -a _print_words=()
   _flag_skip=false
   _flag_continue=false
   _flag_update=false
@@ -35,7 +36,11 @@ _golem_parse_unified_flags() {
         _flag_effort="$2"; shift 2 ;;
       -p|--print)
         _flag_headless=true
-        if [[ -n "$2" && "$2" != -* ]]; then _flag_headless_prompt="$2"; shift; fi
+        if [[ -n "$2" && "$2" != -* ]]; then
+          _flag_headless_prompt="$2"
+          _print_words+=("$2")
+          shift
+        fi
         shift ;;
       -w|--worktree)
         if [[ -n "$2" && "$2" != -* ]]; then _flag_worktree="${2/#\~/$HOME}"; shift 2
@@ -44,10 +49,12 @@ _golem_parse_unified_flags() {
       -QN|--quiet-notify) _flag_notify_mode="quiet"; shift ;;
       -SN|--simple-notify) _flag_notify_mode="simple"; shift ;;
       -VN|--verbose-notify) _flag_notify_mode="verbose"; shift ;;
-      *) _parsed_args+=("$1"); shift ;;
+      *) _parsed_args+=("$1"); _print_words+=("$1"); shift ;;
     esac
   done
   _extra_args=("${_parsed_args[@]}")
+  # Preserve the position of the word consumed by -p among the other words.
+  _flag_print_task="${(j: :)_print_words}"
 }
 
 _golem_print_codex_help() {

@@ -38,8 +38,9 @@ def test_whole_run_deadline_kills_child(tmp_path):
     module = load()
     started = time.monotonic()
     with pytest.raises(subprocess.TimeoutExpired):
-        module.command([sys.executable, '-c', 'import time; time.sleep(10)'], tmp_path/'log', started+.1)
-    assert time.monotonic()-started < 2
+        module.command([sys.executable, '-c', 'import time; time.sleep(20)'], tmp_path/'log', started+.1)
+    # Allow 10s to kill and reap. Waiting for natural exit takes 20s.
+    assert time.monotonic()-started < 10
 
 @pytest.mark.parametrize('collision', [False, True])
 def test_cli_requires_fresh_workdir(tmp_path, collision):

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, copyFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -10,6 +10,33 @@ const scratch = [];
 afterEach(() => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+test("ratchet commands run through symbolic links", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "ratchet-links-"));
+  scratch.push(cwd);
+  for (const [name, code, diagnostic] of [
+    ["table", 2, "--rows is required"],
+    ["check-comment", 2, "--repo is required"],
+    ["live-freshness", 1, "incomplete PR scope"],
+    ["m1-perf", 2, "--rows, --head and --out are required"],
+    ["schedule", 2, "table exit code required"],
+    ["run-rows", 2, "--rows, --head and --out are required"],
+    ["join-results", 1, "ENOENT: no such file or directory, open 'scripts/ratchet/rows.json'"],
+    ["prune-runs", 2, "usage: prune-runs.mjs"],
+  ]) {
+    const link = join(cwd, name + ".mjs");
+    symlinkSync(join(here, name + ".mjs"), link);
+    const args = name === "prune-runs" ? ["--invalid"] : [];
+    const result = spawnSync("node", [link, ...args], {
+      cwd, encoding: "utf8", env: { PATH: process.env.PATH, RATCHET_PR_BASE: "base" },
+    });
+    expect([name, result.status]).toEqual([name, code]);
+    expect(result.stderr).toContain(diagnostic);
+    // local-run.sh imports table.mjs from an inline script whose first argument is a commit, not a file.
+    const imported = spawnSync("node", ["--input-type=module", "-e", `await import("${join(here, name + ".mjs")}")`, "a".repeat(40)], { cwd, encoding: "utf8", env: { PATH: process.env.PATH } });
+    expect([name, imported.status, imported.stderr]).toEqual([name, 0, ""]);
+  }
+}, 30000);
 
 function repo() {
   const path = mkdtempSync(join(tmpdir(), "ratchet-mac-"));
@@ -104,7 +131,7 @@ describe("local-run.sh main checkout resolution", () => {
 
 describe("local-run.sh PR body forwarding", () => {
   const H = "c".repeat(40);
-  function fixture() {
+  function fixture(realTable = false) {
     const path = mkdtempSync(join(tmpdir(), "ratchet-local-run-"));
     scratch.push(path);
     const bin = join(path, "bin");
@@ -113,8 +140,12 @@ describe("local-run.sh PR body forwarding", () => {
     const stub = (name, body) => writeFileSync(join(bin, name), `#!/usr/bin/env bash\nset -euo pipefail\n${body}\n`, { mode: 0o755 });
     // Exercise the real shell entry point; isolate installs, keys, rows and network calls.
     stub("git", `
+      if [ -n "\${FIXTURE_BASE:-}" ] && [ "$1" = -C ] && [[ "$2" = */scripts/ratchet ]]; then
+        exec "$REAL_GIT" "$@"
+      fi
       if [ "$1" = -C ]; then shift 2; fi
       case "$1" in
+        merge-base) echo "$2" ;;
         rev-parse)
           if [ "\${!#}" = --git-common-dir ]; then echo "$FIXTURE/repo/.git"; else echo "\${FIXTURE_PENDING:-$FIXTURE_HEAD}"; fi ;;
         worktree) printf '%s\\n' "$*" >> "$FIXTURE/git-worktree" ;;
@@ -128,14 +159,14 @@ describe("local-run.sh PR body forwarding", () => {
       case "$1 $2" in
         'pr view')
           case "$*" in
-            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch OPEN $FIXTURE_HEAD" ;;
+            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch OPEN \${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
             *) echo "\${FIXTURE_MOVED:-$FIXTURE_HEAD} fixture-branch OPEN" ;;
           esac ;;
         'api repos/EtanHey/golems/pulls/763')
           if [ "$BODY_FETCH_FAIL" = 1 ]; then echo 'body fetch failed' >&2; exit 1; fi
           cat "$FIXTURE/fetched-body.md" ;;
         'api user') echo EtanHey ;;
-        'run list') ;;
+        'api repos/'*'/actions/workflows/ratchet.yml/runs?'*) echo '{"workflow_runs":[]}' ;;
         *) echo "unexpected gh: $*" >&2; exit 1 ;;
       esac`);
     stub("ssh-keygen", `
@@ -146,31 +177,82 @@ describe("local-run.sh PR body forwarding", () => {
     stub("python3", ":");
     stub("node", `
       case "$1" in
-        -e) exec "$REAL_NODE" "$@" ;;
+        -e|--input-type=module) exec "$REAL_NODE" "$@" ;;
         --version) echo 'v22.0.0-fixture' ;;
         */install-hooks.mjs)
           sh -c 'command -v node' > "$FIXTURE/install-node"
-          echo 'fixture installer' ;;
+          printf '%s\\n' "\${GOLEMS_HEAVY_SUITE_HELD-unset}" > "$FIXTURE/install-held"
+          printf '%s\\n' "\${GOLEMS_HEAVY_HOME-unset}" > "$FIXTURE/install-heavy-home"
+          echo "\${FIXTURE_INSTALL:-fixture installer}"; exit "\${FIXTURE_INSTALL_RC:-0}" ;;
         */run-rows.mjs)
           printf '%s\\n' "$RATCHET_PR_HEAD" > "$FIXTURE/lease-head"
           sh -c 'command -v node' > "$FIXTURE/rows-node"
           printf '%s' "$PATH" > "$FIXTURE/rows-path"
           while [ "$1" != --out ]; do shift; done
-          echo '{}' > "$2" ;;
-        */table.mjs) printf '%s\\n' "$@" > "$FIXTURE/table-args" ;;
+          printf '{"head_sha":"%s","results":{"keep":0,"limit":0,"shared":0}}' "$FIXTURE_HEAD" > "$2" ;;
+        */table.mjs)
+          if [ -n "\${FIXTURE_BASE:-}" ]; then exec "$REAL_NODE" "$@"; fi
+          printf '%s\\n' "$@" > "$FIXTURE/table-args" ;;
         */prune-runs.mjs) printf '%s\\n' "$*" >> "$FIXTURE/prune-calls" ;;
         *) echo "unexpected node: $*" >&2; exit 1 ;;
       esac`);
     const body = "ratchet-loosen: installed-skill-parity lead ruling: candidate parity metric\n";
     writeFileSync(join(path, "fetched-body.md"), body);
-    const invoke = (args = [], env = {}) => spawnSync("bash", [join(here, "local-run.sh"), "--pr", "763", ...args], {
-      encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(path, "home"),
+    const dir = realTable ? join(path, "repo/scripts/ratchet") : here;
+    const child = { PATH: process.env.PATH };
+    const invoke = (args = [], env = {}) => spawnSync("bash", [join(dir, "local-run.sh"), "--pr", "763", ...args], {
+      encoding: "utf8", env: { PATH: `${bin}:${process.env.PATH}`, HOME: join(path, "home"),
         GH_TOKEN: "fixture-token", FIXTURE: path, FIXTURE_HEAD: H, BODY_FETCH_FAIL: "0",
-        REAL_NODE: execFileSync("sh", ["-c", "command -v node"], { encoding: "utf8" }).trim(), ...env },
+        REAL_NODE: execFileSync("node", ["-p", "process.execPath"], { encoding: "utf8", env: child }).trim(), ...env },
     });
     const tableArgs = () => readFileSync(join(path, "table-args"), "utf8").trim().split("\n");
     return { path, body, invoke, tableArgs };
   }
+
+  function behind(change, extra = []) {
+    const f = fixture(true);
+    const cwd = join(f.path, "repo"), dir = join(cwd, "scripts/ratchet");
+    mkdirSync(dir, { recursive: true });
+    for (const file of ["local-run.sh", "lib.sh", "table.mjs"]) copyFileSync(join(here, file), join(dir, file));
+    const env = { PATH: process.env.PATH, HOME: f.path };
+    const git = (...args) => execFileSync("git", args, { cwd, env, encoding: "utf8" }).trim();
+    git("init", "-q");
+    function commit(rows) {
+      writeFileSync(join(dir, "rows.json"), JSON.stringify({ schema: 1, rows }));
+      git("add", "scripts");
+      git("-c", "user.name=test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-qm", "rows");
+      return git("rev-parse", "HEAD");
+    }
+    const row = (id, ceiling = 0) => ({ id, metric: id, direction: "max", ceiling, runner: "mac",
+      kind: "real", bug_sha: "a".repeat(40), fix_sha: "b".repeat(40), command: "measure" });
+    const common = commit([row("keep"), row("limit")]);
+    const base = commit([row("keep"), row("limit"), row("shared"), ...extra.map(id => row(id))]);
+    git("checkout", "-q", "--detach", common);
+    const head = commit([row("keep"), row("shared"), ...(change === "remove" ? [] : [row("limit", change === "loosen" ? 1 : 0)])]);
+    return f.invoke(["--no-post"], { FIXTURE_HEAD: head, FIXTURE_BASE: base,
+      REAL_GIT: execFileSync("sh", ["-c", "command -v git"], { env, encoding: "utf8" }).trim() });
+  }
+
+  test("Mac table reports upstream additions once without failing", () => {
+    const out = behind("keep", ["first", "second"]);
+    expect(out.stdout.split("\n").filter(line => line.includes("behind master")))
+      .toEqual(["local-run: behind master, missing new rows: first, second"]);
+    expect(out.status).toBe(0);
+  });
+
+  test("Mac table refuses only the row removed on the branch", () => {
+    const out = behind("remove", ["upstream"]);
+    expect(out.status).toBe(1);
+    expect(out.stdout.match(/Loosened .*?\(row removed\)/g)).toEqual(["Loosened `limit` (row removed)"]);
+    expect(out.stdout).toContain("missing new rows: upstream");
+  });
+
+  test("Mac table refuses a looser ceiling without reporting shared additions", () => {
+    const out = behind("loosen");
+    expect(out.status).toBe(1);
+    expect(out.stdout).toContain("Loosened `limit` (ceiling 0 → 1)");
+    expect(out.stdout).not.toContain("behind master");
+  });
 
   test("HOME-sensitive shim cannot split install and row Node resolution or truncate PATH", () => {
     const f = fixture();
@@ -217,7 +299,7 @@ exec "$FIXTURE/native node/node" "$@"
     expect(out.status).toBe(2);
     expect(out.stderr).toContain("refusing to post");
     expect(existsSync(join(f.path, "table-args"))).toBe(false);
-    expect(readFileSync(join(f.path, "gh-calls"), "utf8")).not.toContain("run list");
+    expect(readFileSync(join(f.path, "gh-calls"), "utf8")).not.toMatch(/run list|ratchet\.yml\/runs/);
   });
 
   for (const args of [["--no-post"], ["--install", "a".repeat(40)]]) {
@@ -234,6 +316,44 @@ exec "$FIXTURE/native node/node" "$@"
     });
   }
 
+  test("an expired wait for a suite slot stops the table before a row, and is no failed row", () => {
+    for (const [said, code] of [
+      ["private regression gate: WAIT EXPIRED: slot wait timed out (slot=0: pid=7)", "75"],
+      ["install-hooks: NOT RUN", "75"],
+      // The words and the code of a gate from before the line.
+      ["private regression gate: REFUSED: slot wait timed out; refusing START (behind ticket 7)", "1"],
+      ["private regression gate: REFUSED: load gate timed out (load=50 limit=28); refusing execution", "1"],
+    ]) {
+      const f = fixture();
+      const out = f.invoke(["--no-post"], { FIXTURE_INSTALL: said, FIXTURE_INSTALL_RC: code });
+      expect({ status: out.status, stderr: out.stderr }).toEqual({ status: 75, stderr: expect.stringContaining("WAIT EXPIRED: NOT MEASURED, no row ran") });
+      if (said.startsWith("private")) expect(out.stderr).toContain(said);
+      expect(existsSync(join(f.path, "rows-path"))).toBe(false);
+    }
+    // A suite that failed is no wait: the rows still run and show the refused install.
+    const f = fixture();
+    const failed = f.invoke(["--no-post"], { FIXTURE_INSTALL: "private regression gate: REFUSED: private regression suite failed", FIXTURE_INSTALL_RC: "1" });
+    expect(failed.stderr).not.toContain("NOT MEASURED"); expect(existsSync(join(f.path, "rows-path"))).toBe(true);
+  });
+
+  test("the installer in its scratch HOME is told where the receipt of the outer slot is", () => {
+    // An older heavy-run parent does not name the place; a newer one does, and its word stays.
+    for (const [given, told] of [[{}, null], [{ GOLEMS_HEAVY_HOME: "/fixture/elsewhere" }, "/fixture/elsewhere"]]) {
+      const f = fixture();
+      const out = f.invoke(["--no-post"], given);
+      expect(out.status, out.stderr).toBe(0);
+      expect(readFileSync(join(f.path, "install-heavy-home"), "utf8").trim()).toBe(told ?? join(f.path, "home"));
+    }
+  });
+
+  test("an old commit whose private gate refuses every held slot is replayed without the marker", () => {
+    // The stubbed python3 answers the question "is a slot needed here?" with no; the clone has no gate that knows the line.
+    const f = fixture();
+    const out = f.invoke(["--no-post"], { GOLEMS_HEAVY_SUITE_HELD: "123" });
+    expect(out.status, out.stderr).toBe(0);
+    expect(readFileSync(join(f.path, "install-held"), "utf8")).toBe("\n");
+  });
+
   test("--no-post still accepts runs without a PR body file", () => {
     const f = fixture();
     expect(f.invoke(["--no-post"]).status).toBe(0);
@@ -249,7 +369,7 @@ exec "$FIXTURE/native node/node" "$@"
     expect(args).toContain('--pr');
     expect(readFileSync(join(f.path, 'lease-head'), 'utf8').trim()).toBe(H);
     expect(readFileSync(join(f.path, 'git-worktree'), 'utf8')).toEndWith(` ${H}\n`);
-    expect(readFileSync(join(f.path, 'gh-calls'), 'utf8')).not.toContain('run list');
+    expect(readFileSync(join(f.path, 'gh-calls'), 'utf8')).not.toMatch(/run list|ratchet\.yml\/runs/);
     // R14 incident: pre-push runs a CANDIDATE's local-run.sh, so it must never prune (retention runs in post-merge-live).
     expect(existsSync(join(f.path, 'prune-calls'))).toBe(false);
   });

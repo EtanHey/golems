@@ -2,7 +2,32 @@
 import "./fleet-wrap-gate-test-parts/cases01.mjs";
 import "./fleet-wrap-gate-test-parts/cases02.mjs";
 
-import { test, expect, runCli, redDir, path } from "./fleet-wrap-gate-test-parts/common.mjs";
+import { test, expect, runCli, redDir, path, spawnSync, cli } from "./fleet-wrap-gate-test-parts/common.mjs";
+
+function standDown(state) {
+  const input = JSON.stringify({ events: [{ role: "assistant", text: "Standing down." }], state });
+  return spawnSync(process.execPath, [cli, "-"], { input, encoding: "utf8", env: { PATH: process.env.PATH } });
+}
+
+test("stand-down counts distinct active inbound monitors", () => {
+  const one = { id: "primary", kind: "inbound_monitor", status: "active" };
+  const two = { ...one, id: "secondary" };
+  expect(standDown({ monitors: [one, { ...two, status: "stopped" }], tasks: [one] }).status).toBe(0);
+  const result = standDown({ monitors: [one, two] });
+  expect(result.status).toBe(3);
+  expect(result.stdout).toContain("primary");
+  expect(result.stdout).toContain("secondary");
+  expect(result.stdout).toContain("Keep one");
+});
+
+test("stand-down respects explicit ownership without a session id", () => {
+  const foreign = { id: "foreign", active: true, owned_by_current_session: false };
+  expect(standDown({ crons: [foreign] }).status).toBe(0);
+  const result = standDown({ crons: [foreign, { id: "local", active: true }] });
+  expect(result.status).toBe(3);
+  expect(result.stdout).toContain("delete cron local");
+  expect(result.stdout).not.toContain("foreign");
+});
 
 test("CLI requires identification for an unknown loop and never targets a foreign task", () => {
   const result = runCli(path.join(redDir, "25-forgotten-sleep-poll-after-done.json"));

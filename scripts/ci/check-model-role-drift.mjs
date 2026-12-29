@@ -53,8 +53,12 @@ function walk(dir) {
 }
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export function lint(root, config, allow) {
+  const pairs = new Set();
   for (const entry of allow) {
     if (!entry.file || !entry.marker?.trim() || !entry.reason?.trim()) throw new Error('allowlist requires file, marker and reason');
+    const key = JSON.stringify([entry.file, entry.marker]);
+    if (pairs.has(key)) throw new Error('duplicate allowlist file and marker: ' + key);
+    pairs.add(key);
   }
   const tokens = [...new Set(Object.values(config.roles).flatMap(role => [role.model, role.alias, role.launcher_tier].filter(Boolean)))];
   const owned = new RegExp(`(?<![\\w.-])(?:${tokens.map(escape).join('|')})(?![\\w-]|\\.\\w)`, 'i');

@@ -358,7 +358,9 @@ for i in range(40):
             identity = module.capture_process_identity(process.pid)
             self.assertTrue(module.process_identity_alive(identity))
 
-            wrong_start = dict(identity, start_time="not-the-recorded-start")
+            other = (str(int(identity["start_time"]) + 1) if identity["start_kind"] == "linux-start-ticks-v1"
+                     else "not-the-recorded-start")
+            wrong_start = dict(identity, start_time=other)
             wrong_command = dict(identity, command="/bin/not-the-worker")
             self.assertFalse(module.process_identity_alive(wrong_start))
             self.assertFalse(module.process_identity_alive(wrong_command))

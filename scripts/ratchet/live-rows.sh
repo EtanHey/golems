@@ -12,6 +12,12 @@
 set -euo pipefail
 
 die() { echo "live-rows: $*" >&2; exit 2; }
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The rows run in one slot of the heavy line: the receipt's own (post-merge-live.sh), or one taken here.
+if [ -f "$HERE/../hooks/in-line.sh" ]; then
+  source "$HERE/../hooks/in-line.sh"
+  take_line live-rows "$HERE/live-rows.sh" "$@"
+fi
 MERGED="" LEASE_PR="" LEASE_REPO="" SYNC_M1=false M1_RECEIPT=not-requested
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,7 +31,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$MERGED" ] && [ -n "$LEASE_PR" ] && [ -n "$LEASE_REPO" ] || die "--merged-pr, --lease-pr and --lease-repo are required"
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 [ "$SYNC_M1" = false ] || python3 -B "$HERE/sync-m1.py" --check-authorization
 COMMON_DIR="$(git -C "$HERE" rev-parse --git-common-dir)"
 case "$COMMON_DIR" in

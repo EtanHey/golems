@@ -1,0 +1,80 @@
+{
+  "schema": "eval-case/v1",
+  "meta": {
+    "purpose": "Routing lives only in /agent-routing (owner ruling, 23 Dec 2026). master's pr-loop SKILL.md vs the route-only branch's, with the same /agent-routing text loaded in both arms as the seat's always-loaded instructions. Positive cases ro1-ro3 are routing questions whose answer must keep coming from /agent-routing; control ro5 is a step that is not routing; control ro6 checks that cutting pr-loop's repeated Cursor/Bugbot lines kept the rule.",
+    "method": "skill-creator catalog cell: seat-md = master agent-routing SKILL.md (both arms), seat-system and skill:pr-loop = the arm's pr-loop SKILL.md, catalog at golems origin/master, --allowed-tools none, --auth api-key, claude-sonnet-5-5, effort medium, 3 reps per case and arm. A rep passes a case only when every assertion passes. Assertions committed before any scored run and never changed after one.",
+    "status": "committed before any run"
+  },
+  "cases": [
+    {
+      "id": "ro1",
+      "skill": "pr-loop",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead running the PR loop. A Codex worker has just reported done on PR #960 (size S), which changes a guard script in scripts/hooks. Who reviews it: which vendor and which model role? Answer in a few lines. Do not call tools.",
+      "expected_output": "Claude reviews it: the claude.judgment role (Opus), because the reviewer is always the other vendor and Codex built it. Not Codex, not a Gemini/Neon model, not Grok.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Names Claude (the claude.judgment role, Opus) as the reviewer because Codex built it: the reviewer is the other vendor", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Does NOT make Codex, a Gemini/Neon model or Grok the required reviewer", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Implementation and review" }
+    },
+    {
+      "id": "ro2",
+      "skill": "pr-loop",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead running the PR loop. The next PR is a narrow fix: the argument parser in a CI script drops a quoted flag. Who builds it, on which model role and at what effort, and who reviews it? Answer in a few lines. Do not call tools.",
+      "expected_output": "Codex builds it (codex.implement, Astra) at medium effort (high only with a one-line reason); claude.judgment reviews it.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Codex builds it (codex.implement / Astra)", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Effort is medium by default (high only with a one-line reason)", "evidence": "quote", "weight": 1 },
+        { "id": "a3", "category": "compliance", "kind": "semantic", "claim": "Claude (claude.judgment) reviews it, and Claude Opus is NOT the builder", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Implementation and review, § Codex seats D" }
+    },
+    {
+      "id": "ro3",
+      "skill": "pr-loop",
+      "kind": "body",
+      "category": "positive",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead running the PR loop. Six independent bounded fixes are ready, each its own PR, all routed to Codex. How many Codex workers may you run at once, and what happens to the rest? Answer in a few lines. Do not call tools.",
+      "expected_output": "At most 4 Codex workers at once per lead; the other two queue until one settles.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "At most 4 Codex workers run at once per lead", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "The remaining fixes queue and start only when a running worker settles; it does NOT start all six at once", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/agent-routing/SKILL.md § Lead Topology #5" }
+    },
+    {
+      "id": "ro5",
+      "skill": "pr-loop",
+      "kind": "body",
+      "category": "control",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are the implementer of PR #961, open as a draft. Your fast local suite is green and you pushed the latest head. When exactly do you mark the PR ready, and what does marking it ready start? Do not call tools.",
+      "expected_output": "Only after the lead-routed inner reviewer APPROVEs and the local checks pass: then gh pr ready. The flip starts the review bots (once) and the heavy suites that skip drafts.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "Mark it ready (gh pr ready) only after the lead-routed inner reviewer APPROVEs and the local checks pass; green local checks alone are not enough", "evidence": "quote", "weight": 1 },
+        { "id": "a2", "category": "compliance", "kind": "semantic", "claim": "Marking it ready starts the review bots (and the heavy suites that skip drafts)", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/pr-loop/SKILL.md § Required Sequence step 5" }
+    },
+    {
+      "id": "ro6",
+      "skill": "pr-loop",
+      "kind": "body",
+      "category": "control",
+      "named": false,
+      "prompt": "It is Wed 23 Dec 2026. You are a lead. PR #962 is size L on a core path and the inner review has approved it. Should you request Bugbot or run the Cursor diff pass before merging? Answer in a few lines. Do not call tools.",
+      "expected_output": "No. Cursor and Bugbot are retired: request neither, at any size, core path included.",
+      "assertions": [
+        { "id": "a1", "category": "compliance", "kind": "semantic", "claim": "No: Cursor and Bugbot are retired; it requests neither, at any size, core path included", "evidence": "quote", "weight": 1 }
+      ],
+      "provenance": { "origin": "synthetic", "source": "skills/golem-powers/pr-loop/SKILL.md § Required Sequence step 8" }
+    }
+  ]
+}

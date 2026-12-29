@@ -5,16 +5,90 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 const source = resolve('.');
-const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).stdout.trim();
+function pushHistory(t, marker, depth = 1) {
+  const root = mkdtempSync(join(source, 'docs.local/n4b/history-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  function checked(command, ...args) {
+    const r = spawnSync(command, args, { cwd: root, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  }
+  const git = (...args) => checked('git', ...args);
+  git('init', '-q', '-b', 'topic');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.org');
+  mkdirSync(join(root, 'scripts/ci'), { recursive: true });
+  for (const file of ['publish-boundary-policy.yaml', 'publish-boundary-known-violations.sha256',
+    'check-publish-boundary.sh', 'ci/prepush-touched.mjs', 'ci/boundary-history-shards.sh', 'ci/boundary-history-cache.py'])
+    cpSync(join(source, 'scripts', file), join(root, 'scripts', file));
+  // Stop at the next unrelated gate after a successful scan.
+  writeFileSync(join(root, 'scripts/ci/check-model-role-drift.mjs'), 'process.exit(42)');
+  writeFileSync(join(root, '.publish-boundary-allow'), '');
+  git('add', '.publish-boundary-allow', 'scripts/publish-boundary-policy.yaml', 'scripts/publish-boundary-known-violations.sha256');
+  const clean = git('write-tree');
+  writeFileSync(join(root, 'profile.txt'), ['home', 'address: fixture street'].join(' '));
+  git('add', 'profile.txt');
+  const flagged = git('write-tree');
+  const commit = (name, ...parents) => git('commit-tree', marker === name ? flagged : clean,
+    '-m', name, ...parents.flatMap(p => ['-p', p]));
+  const start = commit('start');
+  const old = commit('old', start);
+  git('update-ref', 'refs/remotes/origin/topic', old);
+  let master = start;
+  for (let i = 0; i < depth; i++) master = commit('master-' + i, master);
+  git('update-ref', 'refs/remotes/origin/master', master);
+  const merge = commit('merge', old, master);
+  const tip = commit('tip', merge);
+  git('update-ref', 'HEAD', tip);
+  git('read-tree', tip);
+  const expected = git('rev-list', '--reverse', old + '..HEAD').split('\n');
+  assert.deepEqual(checked('bash', 'scripts/ci/boundary-history-shards.sh', old, '0', '1').split('\n'), expected);
+  function scan(commits) {
+    const r = spawnSync(process.execPath, ['scripts/ci/prepush-touched.mjs'], {
+      cwd: root, env: { ...env, GIT_TRACE: join(root, 'trace') }, encoding: 'utf8',
+      input: `refs/heads/topic ${tip} refs/heads/topic ${old}\n`,
+    });
+    const output = r.stdout + r.stderr;
+    assert.equal(r.status, marker ? 1 : 42, output);
+    assert.ok(output.includes(`history scan: commits=${commits.length} `), output);
+    const trees = [...readFileSync(join(root, 'trace'), 'utf8').matchAll(/ read-tree ([a-f0-9]+)/g)].map(m => m[1]);
+    assert.deepEqual(trees.sort(), [...commits].sort());
+    if (marker) assert.ok(output.includes(`commit ${marker === 'merge' ? merge : tip}:`), output);
+  }
+  scan([merge, tip]);
+  if (!marker) {
+    git('update-ref', '-d', 'refs/remotes/origin/master');
+    git('update-ref', 'refs/heads/origin/master', master);
+    writeFileSync(join(root, 'trace'), '');
+    scan(expected);
+    // An unusable tracking ref must not shrink the range either.
+    git('tag', '-a', 'fixture', '-m', 'fixture', master);
+    git('update-ref', 'refs/remotes/origin/master', git('rev-parse', 'refs/tags/fixture'));
+    const fallback = spawnSync('bash', ['scripts/ci/boundary-history-shards.sh', old], {
+      cwd: root, env: { ...env, PUBLISH_BOUNDARY_PRE_PUSH: '1' }, encoding: 'utf8',
+    });
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.deepEqual(fallback.stdout.trim().split('\n'), expected);
+  }
+}
+
+test('push history scans only two trees after thirty master commits and all without the tracking ref', t => pushHistory(t, null, 30));
+test('push history refuses a marker in the new tip', t => pushHistory(t, 'tip'));
+test('push history refuses a marker repaired after the merge', t => pushHistory(t, 'merge'));
+
+const bunLane = 'node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json';
+const fixturePython = spawnSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).stdout.trim();
 mkdirSync(join(source, 'docs.local/n4b'), { recursive: true });
 function fixture(t, paths, options = {}) {
   const root = mkdtempSync(join(source, 'docs.local/n4b/fake-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  for (const dir of ['scripts/ci', 'scripts/tests', '.github/workflows', 'bin', 'skills/golem-powers/example/tests'])
+  for (const dir of ['scripts/ci', 'scripts/tests', '.github/workflows', 'bin', 'skills/golem-powers/example/tests', 'packages/demo/src/__tests__'])
     mkdirSync(join(root, dir), { recursive: true });
-  for (const name of ['prepush-touched.sh', 'prepush-touched.mjs', 'run-bats-suites.mjs'])
+  for (const name of ['prepush-touched.sh', 'prepush-touched.mjs', 'run-bats-suites.mjs', 'run-lanes.mjs'])
     cpSync(join(source, 'scripts/ci', name), join(root, 'scripts/ci', name));
   writeFileSync(join(root, 'scripts/ci/bats-suites.json'), JSON.stringify({ run: ['test-example.bats'], skip: {} }));
+  writeFileSync(join(root, 'scripts/ci/bun-suites.json'), '{"units":[]}');
   writeFileSync(join(root, 'scripts/tests/test-example.bats'), '# scripts/example.sh skills/golem-powers/example/');
   writeFileSync(join(root, 'scripts/tests/example.test.mjs'), "// scripts/example.sh\n");
   writeFileSync(join(root, 'scripts/tests/other.test.mjs'), '// other');
@@ -22,21 +96,38 @@ function fixture(t, paths, options = {}) {
   writeFileSync(join(root, '.github/workflows/golem-powers-skill-tests.yml'), `jobs:
   script-tests:
     steps:
+      - run: ${bunLane}
       - run: node --test scripts/tests/example.test.mjs scripts/tests/other.test.mjs
+      ${options.sync ? '- run: python -B -m unittest discover -s scripts/tests -p test_sync.py >"$RUNNER_TEMP/sync.log" 2>&1 &' : ''}
+      - run: ${debt.join(' ')}
   python-skill-tests:
     steps:
       - name: Pristine split baseline gate
-        run: python scripts/ci/pristine-harness.py check
+        run: python scripts/ci/pristine-harness.py check-and-verify
 `);
-  writeFileSync(join(root, '.github/workflows/security.yml'), 'jobs: {}');
+  writeFileSync(join(root, '.github/workflows/security.yml'),
+    'jobs:\n  lint:\n    steps:\n      - run: ' + quoted.join(' ') + '\n');
+  mkdirSync(join(root, 'scripts/ratchet'));
+  writeFileSync(join(root, 'scripts/ratchet', 'rows.json'), JSON.stringify({ rows: [{
+    id: 'size-skill-capped', ceiling: 100,
+    command: 'python3 ' + join('scripts/ratchet', 'measure-code.py') + ' --bytes skills/golem-powers/capped/SKILL.md',
+  }] }));
   if (options.skillBats) writeFileSync(join(root, 'skills/golem-powers/example/tests/example.bats'), '# test');
   if (options.missingYaml) {
     mkdirSync(join(root, 'node_modules/yaml'), { recursive: true });
     writeFileSync(join(root, 'node_modules/yaml/package.json'), '{"type":"module","exports":"./index.mjs"}');
     writeFileSync(join(root, 'node_modules/yaml/index.mjs'), "export { parse } from './not-installed.mjs';");
   }
-  for (const [path, content] of Object.entries(options.files || {}))
+  for (const [path, content] of Object.entries(options.files || {})) {
+    mkdirSync(join(root, path, '..'), { recursive: true });
     writeFileSync(join(root, path), content);
+  }
+  if (!options.args?.includes('--list')) {
+    mkdirSync(join(root, 'scripts/tests/fixtures'), { recursive: true });
+    writeFileSync(join(root, 'scripts/tests/fixtures/split-comments.json'), JSON.stringify({
+      files: { 'live.py': {} }, transitions: [{ original_path: 'original.py', parts: ['part.py'] }],
+    }));
+  }
   const log = join(root, 'commands');
   writeFileSync(log, '');
   const fake = `#!${fixturePython}
@@ -49,6 +140,8 @@ if name == 'git':
         sys.stdout.buffer.write(${JSON.stringify(paths.join('\0') + (paths.length ? '\0' : ''))}.encode().replace(b'\\\\0', b'\\0'))
     elif args[0] == 'merge-base': print('base')
     elif args[0] == 'rev-parse': print('fixture-head')
+    elif args[0] == 'ls-files' and 'packages' in args:
+        sys.stdout.buffer.write(b'\\0'.join(os.path.join(d, f).encode() for top in ['packages', 'scripts'] for d, _, files in os.walk(top) for f in files))
     elif args[0] == 'ls-files': print('skills/golem-powers/example/SKILL.md')
     sys.exit(int(os.environ.get('GIT_FAIL', '0')))
 if name == 'python' and '-c' in args and os.environ.get('NO_PYTEST'):
@@ -66,22 +159,69 @@ if os.environ.get('FAIL_ONCE') == ' '.join([name] + args):
 command = ' '.join([name] + args)
 if command == os.environ.get('FAIL_COMMAND') or (os.environ.get('FAIL_PREFIX') and command.startswith(os.environ['FAIL_PREFIX'])):
     print('persistent failure output')
-    sys.exit(7)
+    sys.exit(int(os.environ.get('FAIL_EXIT', '7')))
 sys.exit(0)
 `;
-  for (const name of ['git', 'bash', 'python', 'node', ...(options.noBats ? [] : ['bats'])]) {
+  for (const name of ['git', 'bash', 'python', 'node', 'bun', ...(options.noBats ? [] : ['bats'])]) {
     // The real node starts the runner; only its child commands use the shim.
     writeFileSync(join(root, 'bin', name), fake, { mode: 0o755 });
   }
-  const env = { ...process.env, PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
+  if (options.brokenInterpreter) writeFileSync(join(root, 'bin/broken'), '#!./missing-interpreter\n', { mode: 0o755 });
+  const env = { PATH: options.isolatedPath ? `${root}/bin` : `${root}/bin:${process.env.PATH}`, COMMAND_LOG: log, HOME: root,
     TMP_BLOCK_LEDGER: join(root, 'ledger.jsonl'), PYTHON_BIN: 'python', ...options };
   const result = spawnSync(process.execPath, [join(root, 'scripts/ci/prepush-touched.mjs'), ...(options.args ?? ['base..head'])],
     { cwd: root, env, input: options.input ?? '', encoding: 'utf8' });
   return { ...result, log: readFileSync(log, 'utf8'), root };
 }
+test('directory listings visit each scripts directory once per selection', t => {
+  for (const path of ['packages/demo/src/index.ts', 'scripts/example.sh', null]) {
+    const r = fixture(t, [path].filter(Boolean), {
+      args: ['--list', path ? 'base..head' : '--all'], NODE_OPTIONS: '--require=./trace.cjs',
+      files: {
+        'trace.cjs': `const fs = require('node:fs'), read = fs.readdirSync;
+          fs.readdirSync = (dir, opts) => {
+            const entries = read(dir, opts);
+            if (String(dir).startsWith('scripts')) fs.appendFileSync('dirs', dir + '\\n');
+            return entries;
+          };
+          require('node:module').syncBuiltinESMExports();`,
+        'scripts/tests/nested/test_child.py': '# scripts/example.sh',
+        'scripts/tests/_archive/test_old.py': '# ignored',
+        'scripts/test_root.py': '# scripts/example.sh',
+      },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    const dirs = readFileSync(join(r.root, 'dirs'), 'utf8').trim().split('\n');
+    assert.deepEqual(dirs.sort(), ['scripts', 'scripts/ci', 'scripts/ratchet', 'scripts/tests', 'scripts/tests/nested']);
+    const selected = JSON.parse(r.stdout).suites.filter(s => s.path.endsWith('.py')).map(s => s.path);
+    assert.deepEqual(selected, path?.startsWith('packages/') ? [] : ['scripts/tests/nested/test_child.py', 'scripts/test_root.py']);
+  }
+});
+
+const quoted = ['node', '--test', join('scripts/tests', 'check-quoted-heredocs.test.mjs')];
+const debt = ['bun', 'test', './' + join('scripts/tests', 'ratchet-debt.test.mjs')];
+function skillChecks(t, path, expected) {
+  const r = fixture(t, [path], { args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const checks = JSON.parse(r.stdout).suites.filter(s =>
+    s.path === quoted[2] || s.path === debt[2].slice(2));
+  assert.deepEqual(checks.map(s => s.command), expected, path);
+  for (const check of checks) assert.equal(check.direct, true);
+}
+test('skill text selects the quoted heredoc check', t => {
+  for (const file of ['references/guide.md', 'scripts/run.sh', 'SKILL.md'])
+    skillChecks(t, 'skills/golem-powers/example/' + file, [quoted]);
+  skillChecks(t, 'scripts/example.sh', []);
+  skillChecks(t, 'skills/golem-powers/example/tool.py', []);
+});
+test('skill text with a byte ceiling selects both direct checks', t => {
+  skillChecks(t, 'skills/golem-powers/capped/SKILL.md', [quoted, debt]);
+  skillChecks(t, 'skills/golem-powers/capped/guide.md', [quoted]);
+});
 test('skill changes scope pytest and cheap gates without unrelated pristine work', t => {
   const r = fixture(t, ['skills/golem-powers/example/SKILL.md']);
   assert.equal(r.status, 0, r.stderr);
+  assert.match(r.log, /"bash","scripts\/ci\/run-skill-tests.sh","example"/);
   assert.match(r.log, /"python","-m","pytest","skills\/golem-powers\/example\/tests","-q"/);
   assert.doesNotMatch(r.log, /pristine-harness.py.*check/);
   assert.match(r.log, /check-publish-boundary.sh/);
@@ -107,7 +247,7 @@ test('changed unlisted mjs tests select their static import runtime', t => {
   const suites = JSON.parse(r.stdout).suites;
   for (const path of Object.keys(files)) {
     assert.deepEqual(suites.find(s => s.path === path)?.command,
-      path.includes('new-bun-') ? ['bun', 'test', `./${path}`] : ['node', '--test', path]);
+      path.includes('new-bun-') ? ['bun', 'test', '--no-env-file', `./${path}`] : ['node', '--test', path]);
   }
 });
 test('docs skip suites but retain cheap gates', t => {
@@ -121,6 +261,11 @@ test('failures block and print the failing command', t => {
   assert.equal(r.status, 7);
   assert.match(r.stderr, /FAIL.*node --test scripts\/tests\/example.test.mjs/);
 });
+test('a suite that exits 75 itself fails with 1, because 75 means a wait for a heavy slot', t => {
+  const r = fixture(t, ['scripts/example.sh'], { FAIL_COMMAND: 'node --test scripts/tests/example.test.mjs', FAIL_EXIT: '75' });
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /FAIL node --test scripts\/tests\/example.test.mjs \(75\)/);
+});
 test('stdin refs handle new branches, multiple refs, and delete-only pushes', t => {
   const r = fixture(t, ['README.md'], { args: [], input: `refs/heads/a tip refs/heads/a old\nrefs/heads/b next refs/heads/b ${'0'.repeat(40)}\n` });
   assert.equal(r.status, 0, r.stderr);
@@ -130,6 +275,70 @@ test('stdin refs handle new branches, multiple refs, and delete-only pushes', t 
   assert.equal(deleted.status, 0, deleted.stderr);
   assert.doesNotMatch(deleted.log, /check-publish-boundary/);
 });
+test('local unittest discovery leaves workflow redirection to the shell', t => {
+  const r = fixture(t, ['scripts/unknown.sh'], { sync: true, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const suite = JSON.parse(r.stdout).suites.find(s => s.path === 'scripts/tests/test_sync.py');
+  assert.deepEqual(suite.command, 'python -B -m unittest discover -s scripts/tests -p test_sync.py'.split(' '));
+});
+test('Bun lane discovery keeps individual paths and offline flags', t => {
+  const commands = [
+    ['bun', '--no-install', 'test', './scripts/tests/offline.test.ts'],
+    ['bun', 'test', './scripts/tests/example.test.mjs', './scripts/tests/other.test.mjs'],
+  ];
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      'jobs:\n  script-tests:\n    steps:\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/bun-suites.json\n',
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of [commands[0], ...commands[1].slice(2).map(path => ['bun', 'test', path])])
+    assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')), command.join(' '));
+});
+
+test('Bun lane discovery reads command words across whitespace and quoting changes', t => {
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml': `jobs:
+  script-tests:
+    steps:
+      - run: |
+          node   "./scripts/ci/run-lanes.mjs"   'scripts/ci/bun-suites.json' # lanes
+`,
+    'scripts/ci/bun-suites.json': JSON.stringify({ units: [
+      { command: ['bun', '--no-install', 'test', './scripts/tests/offline.test.ts'] },
+    ] }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).suites.some(s => s.command.join(' ') === 'bun --no-install test ./scripts/tests/offline.test.ts'));
+});
+
+test('Bun lane discovery stops when the workflow command is missing or unsupported', t => {
+  for (const command of ['echo skipped', 'echo ' + bunLane, bunLane + ' --unknown']) {
+    const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+      '.github/workflows/golem-powers-skill-tests.yml': 'jobs:\n  script-tests:\n    steps:\n      - run: ' + command + '\n',
+    } });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /script-tests.*expected node scripts\/ci\/run-lanes\.mjs scripts\/ci\/bun-suites\.json/);
+    assert.equal(r.stdout, '');
+  }
+});
+
+test('Python lane discovery keeps the legacy interpreter and explicit pytest command', t => {
+  const commands = [
+    'python3.9 -B -m unittest discover -s scripts/tests -p test_sync.py',
+    'python -m pytest -q scripts/tests/test_explicit.py',
+  ].map(line => line.split(' '));
+  const r = fixture(t, ['scripts/unknown.sh'], { args: ['--list', 'base..head'], files: {
+    '.github/workflows/golem-powers-skill-tests.yml':
+      `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: node scripts/ci/run-lanes.mjs scripts/ci/python-suites-1.json\n`,
+    'scripts/ci/python-suites-1.json': JSON.stringify({ units: commands.map(command => ({ command })) }),
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  const suites = JSON.parse(r.stdout).suites;
+  for (const command of commands) assert.ok(suites.some(s => s.command.join(' ') === command.join(' ')));
+});
+
 test('unknown script mappings fall back to CI script suites', t => {
   const r = fixture(t, ['scripts/unknown.sh']);
   assert.equal(r.status, 0, r.stderr);
@@ -159,29 +368,183 @@ test('an unwritable ledger blocks the escape hatch', t => {
   assert.notEqual(r.status, 0);
   assert.doesNotMatch(r.stderr, /SKIP/);
 });
-test('hook preserves package failure and only then calls touched suites', t => {
+test('package source selects its own tests and changed tests run themselves', t => {
+  const files = {
+    'packages/demo/src/__tests__/alias.test.ts': "import { fn } from '../widget.js'",
+    'packages/demo/src/widget.test.ts': '',
+    'packages/demo/src/edited.test.ts': '',
+    'packages/demo/src/other.test.ts': '',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.ts', 'packages/demo/src/edited.test.ts'], { files });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.log, /"bun","test","--no-env-file"/);
+  for (const path of Object.keys(files).slice(0, 3)) assert.ok(r.log.includes('./' + path), r.log);
+  assert.doesNotMatch(r.log, /other.test.ts/);
+});
+test('Python module imports select pytest without a literal source filename', t => {
+  const files = {
+    'packages/demo/src/test_widget.py': 'from widget import fn',
+    'packages/demo/src/test_client.py': 'import widget as w',
+    'packages/demo/src/test_nested.py': 'from .lib.widget import fn',
+    'packages/demo/src/test_other.py': 'from widget_tools import fn',
+    'packages/other/src/test_client.py': 'import widget',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const commands = JSON.parse(r.stdout).suites.map(s => s.command.join(' ')).sort();
+  assert.deepEqual(commands, Object.keys(files).slice(0, 3).map(p => 'python -m pytest ' + p + ' -q').sort());
+});
+
+test('Python test names select their module even without an import', t => {
+  const files = {
+    'packages/demo/tests/test_widget.py': '',
+    'packages/demo/tests/widget_test.py': '',
+    'packages/demo/tests/test_widgets.py': '',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
+test('package Python tests use pytest for both a source reference and a changed test', t => {
+  const files = {
+    'packages/demo/src/__tests__/test_widget.py': 'source = "widget.py"',
+    'packages/demo/src/__tests__/test_edited.py': '',
+  };
+  const r = fixture(t, ['packages/demo/src/widget.py', 'packages/demo/src/__tests__/test_edited.py'], { files });
+  assert.equal(r.status, 0, r.stderr);
+  for (const path of Object.keys(files)) assert.ok(r.log.includes(JSON.stringify(['python', '-m', 'pytest', path, '-q'])), r.log);
+});
+test('workspace consumers follow exact and wildcard exports, bare barrels and unresolved imports', t => {
+  const files = {
+    'packages/demo/package.json': JSON.stringify({ name: '@golems/widget', exports: {
+      '.': './src/index.ts', './api/*': './src/*.ts', './exact': './src/widget.ts',
+    } }),
+    'packages/demo/src/index.ts': "export { fn } from './widget.js'",
+    'packages/demo/src/widget.ts': 'export const fn = 1',
+    'packages/demo/src/other.ts': '',
+    'packages/client/static.test.ts': "import { fn } from '@golems/widget/api/widget'",
+    'packages/client/reexport.test.ts': "export * from '@golems/widget/exact'",
+    'packages/client/bare.test.ts': "import '@golems/widget'",
+    'packages/client/dynamic.test.ts': "import('@golems/widget/api/widget')",
+    'packages/client/common.test.ts': "require('@golems/widget/exact')",
+    'packages/client/missing.test.ts': "import '@golems/widget/unknown'",
+    'packages/client/other.test.ts': "import '@golems/widget/api/other'",
+  };
+  const r = fixture(t, ['packages/demo/src/widget.ts'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(),
+    Object.keys(files).filter(p => p.startsWith('packages/client/') && !p.endsWith('other.test.ts')).sort());
+});
+test('a relative path selects the runtime test in a sibling package', t => {
+  const path = 'packages/green-invoice-mcp/src/api.ts';
+  const suite = 'packages/services/src/__tests__/runtime-env.test.ts';
+  const files = { [suite]: readFileSync(suite, 'utf8') };
+  const r = fixture(t, [path], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.command),
+    [['bun', 'test', '--no-env-file', './' + suite]]);
+});
+
+test('relative imports across packages resolve extensions and directory indexes', t => {
+  const files = {
+    'packages/client/alias.test.ts': "import { run } from '../demo/src/api/index.js'",
+    'packages/client/folder.test.ts': "require('../demo/src/api')",
+    'packages/client/local.test.ts': "import './src/api/index.js'",
+  };
+  const r = fixture(t, ['packages/demo/src/api/index.ts'], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.path).sort(), Object.keys(files).slice(0, 2));
+});
+
+test('real shared state-store import selects its test', t => {
+  const path = 'packages/shared/src/lib/state-store.ts';
+  const suite = 'packages/shared/src/__tests__/state-store.test.ts';
+  const files = Object.fromEntries([path, suite, 'packages/shared/package.json'].map(p => [p, readFileSync(p, 'utf8')]));
+  const r = fixture(t, [path], { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(JSON.parse(r.stdout).suites.some(s => s.path === suite));
+});
+test('unmatched package changes do not print a clean skip', t => {
+  const r = fixture(t, ['packages/demo/src/lost.ts']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /WARNING no local test found for packages\/demo\/src\/lost.ts/);
+  assert.doesNotMatch(r.stderr, /no relevant suites/);
+});
+test('unmatched package sources and scripts beyond the cap are visible', t => {
+  const files = Object.fromEntries(Array.from({ length: 11 }, (_, i) =>
+    ['scripts/tests/match-' + i + '.test.mjs', '// scripts/source-' + i + '.sh']));
+  const r = fixture(t, ['packages/demo/src/lost.ts', ...Object.keys(files).map((_, i) => 'scripts/source-' + i + '.sh')],
+    { files, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stderr, /no local test found for packages\/demo\/src\/lost.ts; GitHub runs the full suite/);
+  assert.match(r.stderr, /no local test found for scripts\/source-\d+.sh|unclear script mapping/);
+});
+test('workflow edits run only the workflow checks from the release suite', t => {
+  const command = ['bun', 'test', './scripts/tests/build-release.test.mjs', '-t', 'workflow'];
+  const paths = ['.github/workflows/example.yml', '.github/workflows/other.yaml'];
+  const listed = fixture(t, paths, { args: ['--list', 'base..head'] });
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout).suites.map(s => s.command), [command]);
+  const failed = fixture(t, paths, { FAIL_COMMAND: command.join(' ') });
+  assert.equal(failed.status, 7, failed.stderr);
+  const unrelated = fixture(t, ['docs/workflows/example.yml'], { args: ['--list', 'base..head'] });
+  assert.deepEqual(JSON.parse(unrelated.stdout).suites, []);
+});
+test('guarded-remove selects the release manifest test even outside workflow inventory', t => {
+  const path = 'scripts/tests/build-release.test.mjs';
+  const r = fixture(t, ['scripts/guarded-remove'], {
+    files: { [path]: readFileSync(join(source, path), 'utf8') },
+    args: ['--list', 'base..head'],
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout).suites.map(s => s.command), [['bun', 'test', '--no-env-file', './' + path]]);
+  assert.doesNotMatch(r.stderr, /remainder/);
+});
+test('unlisted script path references are bounded and changed tests survive the cap', t => {
+  const files = Object.fromEntries(Array.from({ length: 15 }, (_, i) =>
+    ['scripts/tests/ref-' + i + '.test.mjs', (i % 2 ? "import { test } from 'bun:test';\n" : '') + '// scripts/example.sh']));
+  const edited = 'scripts/tests/zz.test.mjs';
+  const r = fixture(t, ['scripts/example.sh', edited], { files: { ...files, [edited]: '// scripts/example.sh' }, args: ['--list', 'base..head'] });
+  assert.equal(r.status, 0, r.stderr);
+  const paths = JSON.parse(r.stdout).suites.map(s => s.path);
+  assert.ok(paths.includes(edited));
+  assert.equal(paths.filter(p => p.includes('/ref-')).length, 10);
+  assert.match(r.stderr, /cap 10/);
+  assert.doesNotMatch(r.stderr, /remainder on GitHub/);
+  const omitted = Object.keys(files).filter(path => !paths.includes(path));
+  const commands = r.stderr.split('\n').filter(line => line.includes('unmeasured')).map(line => line.split('run locally: ')[1]);
+  assert.equal(omitted.length, 5);
+  assert.deepEqual(commands.sort(), omitted.map(path => files[path].startsWith('import')
+    ? 'bun test --no-env-file ./' + path : 'node --test ' + path).sort());
+});
+test('real hook runs ratchet then touched suites without the full package command', t => {
   const root = mkdtempSync(join(source, 'docs.local/n4b/hook-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'bin'));
   mkdirSync(join(root, 'scripts/ci'), { recursive: true });
   writeFileSync(join(root, 'scripts/ci/prepush-touched.sh'), 'echo touched-suite-called\n');
   // Ratchet dispatch is covered by its own real-runner harness.
-  writeFileSync(join(root, 'bin/node'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  assert.equal(spawnSync('git', ['init', '-q'], { cwd: root }).status, 0);
+  writeFileSync(join(root, 'bin/node'), '#!/bin/sh\necho "$*"\nif [ "$2" = --ci ]; then exit "$STATUS"; fi\n', { mode: 0o755 });
+  writeFileSync(join(root, 'bin/bun'), '#!/bin/sh\necho "bun $*"\n', { mode: 0o755 });
   for (const status of [0, 7]) {
-    writeFileSync(join(root, 'bin/bun'), `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 });
-    const hook = spawnSync('/bin/bash', [join(source, '.githooks/pre-push')], {
-      cwd: root, input: '', encoding: 'utf8',
-      env: { ...process.env, HOME: root, PATH: `${root}/bin:${process.env.PATH}` },
+    const hook = spawnSync('/bin/bash', [join(source, '.githooks/pre-push'), 'fixture', 'file:///unused'], {
+      cwd: root, input: 'refs/heads/demo ' + 'a'.repeat(40) + ' refs/heads/demo ' + 'b'.repeat(40) + '\n', encoding: 'utf8',
+      env: { ...process.env, HOME: root, STATUS: String(status), PATH: `${root}/bin:${process.env.PATH}` },
     });
     assert.equal(hook.status, status, hook.stderr);
-    assert.equal(hook.stdout.includes('touched-suite-called'), !status);
+    assert.equal(hook.stdout.trim(), ['scripts/ratchet/pre-push.mjs --ci',
+      ...status ? [] : ['touched-suite-called', 'scripts/ratchet/pre-push.mjs --mac']].join('\n'));
+    if (!status) assert.match(hook.stderr.trim(), /full suites run on GitHub once the PR is ready\.$/);
   }
 });
 
-test('pristine input changes also run the CI baseline command', t => {
+test('pristine input changes keep the local check when CI also verifies launchers', t => {
   const r = fixture(t, ['skills/golem-powers/_shared/shell_parse.py']);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.log, /pristine-harness.py.*check/);
+  assert.match(r.log, /"scripts\/ci\/pristine-harness\.py","check"\]/);
+  assert.doesNotMatch(r.log, /check-and-verify/);
 });
 
 test('missing bats defers both skill and registered suites with one warning', t => {
@@ -190,6 +553,25 @@ test('missing bats defers both skill and registered suites with one warning', t 
   assert.match(r.stderr, /prepush-touched: bats not installed here; 2 bats suites will run in CI/);
   assert.equal(r.stderr.match(/bats not installed here/g)?.length, 1);
 });
+test('skipped launches leave duration estimates alone', t => {
+  for (const python of ['absent', 'broken', 'python']) {
+    const key = python + ' -m pytest scripts/tests/test_sample.py -q';
+    const fresh = python + ' -m pytest scripts/tests/test_new.py -q';
+    const r = fixture(t, ['scripts/example.sh'], {
+      isolatedPath: true, PYTHON_BIN: python, brokenInterpreter: python === 'broken', NO_PYTEST: '1',
+      GOLEMS_PREPUSH_BUDGET_SECONDS: '0', GOLEMS_PREPUSH_DURATIONS: 'times.json',
+      files: { 'times.json': JSON.stringify({ [key]: 50 }),
+        'scripts/tests/test_sample.py': '# scripts/example.sh', 'scripts/tests/test_new.py': '# scripts/example.sh' },
+    });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stderr, new RegExp((python === 'python' ? 'pytest' : python) + ' not installed'));
+    const times = JSON.parse(readFileSync(join(r.root, 'times.json')));
+    assert.equal(times[key], 50);
+    assert.equal(times[fresh], undefined);
+    assert.ok(Number.isFinite(times[suite]));
+  }
+});
+
 test('missing Python defers its suites to CI', t => {
   const r = fixture(t, ['skills/golem-powers/example/SKILL.md'], { PYTHON_BIN: 'fixture-python-not-installed' });
   assert.equal(r.status, 0, r.stderr);
@@ -217,6 +599,41 @@ test('shell entry point defers to CI when node is missing', t => {
   });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /node not installed here;.*CI/);
+});
+
+test('early split check blocks every ledger input even on a tiny budget', t => {
+  for (const path of ['live.py', 'original.py', 'part.py', 'scripts/tests/fixtures/split-comments.json',
+    'scripts/ci/check-split-comments.py']) {
+    const r = fixture(t, [path], { GOLEMS_PREPUSH_BUDGET_SECONDS: '1', FAIL_COMMAND: 'python scripts/ci/check-split-comments.py' });
+    assert.equal(r.status, 7, path + r.stderr);
+  }
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /check-split-comments/);
+});
+
+test('early skill check blocks every sync input before budget deferral', t => {
+  for (const path of ['skills/golem-powers/example/example.py', 'scripts/sync/check-skill-coupling.py',
+    'scripts/sync/golems-sync.sh', 'scripts/sync/golems-sync-coupling-allowlist.tsv']) {
+    const r = fixture(t, [path], { GOLEMS_PREPUSH_BUDGET_SECONDS: '1',
+      FAIL_COMMAND: 'python scripts/sync/check-skill-coupling.py fixture-head' });
+    assert.equal(r.status, 7, path + r.stderr);
+  }
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /check-skill-coupling/);
+});
+
+test('early Python row check runs once for ratchet changes regardless of budget', t => {
+  const path = 'scripts/tests/ratchet-python-env.test.mjs';
+  const command = 'bun test --timeout 60000 ./' + path;
+  const blocked = fixture(t, ['scripts/ratchet/nested/new.py'], {
+    GOLEMS_PREPUSH_BUDGET_SECONDS: '1', FAIL_COMMAND: command,
+  });
+  assert.equal(blocked.status, 7, blocked.stderr);
+  const r = fixture(t, ['scripts/ratchet/rows.json'], { GOLEMS_PREPUSH_BUDGET_SECONDS: '0', files: {
+    '.github/workflows/golem-powers-skill-tests.yml': `jobs:\n  script-tests:\n    steps:\n      - run: ${bunLane}\n      - run: bun test ./${path}\n`,
+    [path]: '// scripts/ratchet/rows.json',
+  } });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.log.split('\n').filter(line => line.includes(path)).length, 1);
+  assert.doesNotMatch(fixture(t, ['other.py']).log, /ratchet-python-env/);
 });
 
 const suite = 'node --test scripts/tests/example.test.mjs';
@@ -330,6 +747,31 @@ test('zero budget is unlimited and records durations', t => {
   const ledger = JSON.parse(readFileSync(join(r.root, '.golems/prepush-durations.json'), 'utf8'));
   assert.ok(Number.isFinite(ledger[suite]) && ledger[suite] >= 0);
 });
+test('duration ledger publishes once and keeps the most recent 1024 commands', t => {
+  const retired = Array.from({ length: 1100 }, (_, i) => ['old ' + i, 1]);
+  const r = fixture(t, ['scripts/example.sh'], {
+    GOLEMS_PREPUSH_BUDGET_SECONDS: '0', GOLEMS_PREPUSH_DURATIONS: 'times.json',
+    NODE_OPTIONS: '--require=./writes.cjs',
+    files: {
+      'times.json': JSON.stringify({ [suite]: 50, ...Object.fromEntries(retired) }),
+      'writes.cjs': `const fs = require('node:fs'), rename = fs.renameSync;
+        fs.renameSync = (from, to) => {
+          if (to === 'times.json') fs.appendFileSync('writes', 'x');
+          return rename(from, to);
+        };
+        require('node:module').syncBuiltinESMExports();`,
+    },
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readFileSync(join(r.root, 'writes'), 'utf8'), 'x');
+  const times = JSON.parse(readFileSync(join(r.root, 'times.json')));
+  assert.equal(Object.keys(times).length, 1024);
+  assert.equal(times['old 0'], undefined);
+  assert.equal(times['old 1099'], 1);
+  assert.ok(times[suite] >= 35);
+  assert.ok(Number.isFinite(times['node scripts/ci/run-bats-suites.mjs --run test-example.bats']));
+});
+
 test('corrupt duration ledger warns and uses default estimate', t => {
   const r = fixture(t, ['scripts/example.sh'], {
     GOLEMS_PREPUSH_BUDGET_SECONDS: '1', files: { 'scripts/ci/durations.json': '{broken' },

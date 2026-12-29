@@ -1,4 +1,6 @@
-# Gemini gatherers (agy)
+# Gemini panes (agy)
+
+Which work a Gemini pane may take: `/agent-routing` § Antigravity (Neon/Gemini).
 
 Resolve `gemini.gather.text` or `gemini.gather.visual` from the golems checkout:
 `{repo}Gemini -m $(node scripts/model-roles.mjs gemini.gather.text --field launcher_tier)`

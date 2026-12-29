@@ -177,12 +177,16 @@ stage_codex_session_fixtures() {
     local codex_home="$1"
     local matching_cwd="$2"
     local other_cwd="$3"
-    local source_file relative_file target_file
+    local source_file relative_file target_file parent previous_parent=''
 
     while IFS= read -r source_file; do
         relative_file="${source_file#"$CODEX_SESSION_FIXTURES"/}"
         target_file="$codex_home/sessions/$relative_file"
-        mkdir -p "$(dirname "$target_file")"
+        parent="${target_file%/*}"
+        if [[ "$parent" != "$previous_parent" ]]; then
+            mkdir -p "$parent" || return
+            previous_parent="$parent"
+        fi
         sed \
             -e "s|__MATCHING_CWD__|$matching_cwd|g" \
             -e "s|__OTHER_CWD__|$other_cwd|g" \

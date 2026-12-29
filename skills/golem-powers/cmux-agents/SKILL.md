@@ -13,7 +13,7 @@ Orchestration layer for AI agents in cmux panes. Low-level pane operations use *
 
 Fleet canon #5 owns model policy, #6 owns launcher naming/skip-perms, and #7 owns claim/guard/DONE/harvest-close. This skill keeps cmux pane mechanics, worker lifecycle controls, and delivery/recovery adapters.
 
-- Engine selection and review routing → `/agent-routing` § Review routing.
+- Engine selection and review routing → `/agent-routing` § Implementation and review.
 - Launcher, `-s`, `-m`, resume, and FR-01 workaround → `/repogolem`.
 - Monitor/cron/loop payloads, inbound guards and reviewer handoff → `/collab-monitor` (payload rules: its `references/cron-payloads.md`).
 - Full collab scaffolding → `/large-plan` `workflows/collab.md`; PR stop/end state → `/pr-loop`.
@@ -41,9 +41,9 @@ cmuxlayer enforces two-column role geometry: orchestrators land LEFT, workers RI
 6. For multi-minute work, require an output file with an exact final DONE marker and wait for `target_state:"done"`; fleet canon #7/#9 owns DONE-versus-artifact law. Read the artifact immediately when the worker finishes.
 7. Follow [Pane Hygiene](references/monitoring-and-collaboration.md#pane-hygiene--harvest-review-close), then close the worker with `close_surface({scope:"agent", agent_id, force:true})`. Only live processes remain open.
 
-## Spawn a Gemini gatherer
+## Spawn a Gemini (agy) pane
 
-Resolve `gemini.gather.text` or `gemini.gather.visual` through `standards/model-roles.json` and `node scripts/model-roles.mjs <role> --field launcher_tier`. Pro-High is used only when explicitly requested. Routing lives in `/agent-routing` § Role Matrix; CLI details are in the [agy adapter](adapters/gemini-agy.md).
+Which work a Gemini pane may take, if any: `/agent-routing` § Antigravity (Neon/Gemini) and § Role Matrix. Resolve `gemini.gather.text` or `gemini.gather.visual` through `standards/model-roles.json` and `node scripts/model-roles.mjs <role> --field launcher_tier`. Pro-High is used only when explicitly requested. CLI details are in the [agy adapter](adapters/gemini-agy.md).
 
 1. Write the brief to a file. Boot payloads are always one-line pointers to a brief file.
 2. Check the cmuxlayer version. `control_health` has no version field; read it from `cmuxlayer --version` or the Cellar path in `control_health({detail:"full"})` → `health.current_process.script_path`.

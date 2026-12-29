@@ -23,6 +23,11 @@ Ask the user (or parse from description):
 - Name and one-line goal for each
 - Dependencies between phases
 - Which CLI helpers to use for research/code per phase
+- Non-code deliverables alongside the code? Each gets its own phase or parallel track. Common ones:
+  - Data enrichment or content curation (entity files, research docs)
+  - Documentation (READMEs, portfolio pages, design docs)
+  - Configuration (LaunchAgents, hooks, environment)
+  - Research outputs (A/B results, comparisons)
 
 ### 2. Analyze Dependencies and Group into Rounds
 
@@ -119,7 +124,7 @@ One sentence describing what this phase achieves.
 Round M (parallel with Phase X, Phase Y) OR Round M (sequential)
 
 ## Tools
-- **Gatherer:** `gemini.gather.text` (or `gemini.gather.visual`) → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
+- **Gatherer:** <role selected via `/agent-routing` § Gathering> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Implementer:** <role selected via `/agent-routing` § Routing rules (SSOT), including any dated trial> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Reviewer / decisions:** <role selected via the routing pointer above, including any dated trial and review sizing> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
 - **Lookup / pane mechanics / verifier:** <role selected via the routing pointer above> → model: <resolved model> · effort: <low|medium|high|xhigh|default> · why: <one line>
@@ -135,9 +140,9 @@ For Claude/Codex, `default` means omit the effort flag; do not invent a level.
 Codex phases choose a concrete level for their explicit dispatch flag.
 Low is only for known-output mechanical work; medium suits mechanical splits/refactors.
 High/xhigh suit open-ended implementation, hard debugging or contradictory evidence;
-security uses high. Evidence: skill-creator cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
+security effort: `/agent-routing` § Implementation and review. Evidence: cleanup-routing R2 (2026-09-30, 48 verified runs): medium best-or-joint-best on mechanical cleanup; never default xhigh; a data point, not a ceiling.
 Every Codex dispatch passes `-E` / `effort:` explicitly with the phase's reason.
-Codex caps win over these rungs: `/agent-routing` § Codex seats, rule D.
+Codex caps and the Claude builder's default (`/agent-routing`) win over these rungs.
 
 ## Invariant test
 - **Invariant:** [behavior this slice must preserve]
@@ -186,10 +191,7 @@ Create `STATUS.md` next to it with the Write tool from the [STATUS.md template](
 
 **Source of truth rule:** During execution, the **STATUS.md Task Board** is authoritative for progress. The plan **README.md** progress table is updated after merges as a summary.
 
-**Complexity tier selection:**
-- 2 agents, fully independent → **Lightweight** (~40 lines)
-- 2-3 agents, some dependencies → **Standard** (~100 lines)
-- 3+ agents, multi-repo, round-based → **Complex** (~200 lines)
+**Complexity tier:** choose it from [Complexity Tiers](collab.md#complexity-tiers).
 
 **Validation checklist (after creating collab.md):**
 - [ ] All always-required sections present: Goal, Agents, Task Board, Update Gates, Decisions, Messages
@@ -283,7 +285,7 @@ Your phase docs: <plan-dir>/phase-N-name/README.md
 
 [Prepend any read restrictions, then “Read and follow <absolute assignment path>. Workflow <absolute path to implementer.md or reviewer.md>.” Select one for a PR worker.] Report to <assigned collab path>, not to the lead thread, then end your task. Use the assignment’s exact output paths in place of template defaults. In T3 the completion notification wakes the lead, who owns `watch_pull_request`.
 
-More than two BrainLayer lookups: don't run them inline. First run `node scripts/model-roles.mjs claude.subagent.cheap --field alias` in the golems checkout as its own Bash call, not chained with other commands [or, for a worker that cannot run it, replace this step with the alias you resolved], then send at most two brain-worker sub-agents in one message (one if a cheap slot is taken) with the questions split between them, passing that output as each one's Agent `model`; a multi-source or decision-grade question keeps the judgment route (a brain-worker on its default model).
+More than two BrainLayer lookups: don't run them inline; send brain-worker sub-agents in one message, routed and capped per `/agent-routing` § Cheap sub-agents and fleet canon #5, with the questions split between them. Resolve the model first with `node scripts/model-roles.mjs claude.subagent.cheap --field alias` in the golems checkout as its own Bash call, not chained with other commands [or, for a worker that cannot run it, replace this step with the alias you resolved], and for single-fact questions pass that output as each one's Agent `model`.
 
 Start now.
 ```

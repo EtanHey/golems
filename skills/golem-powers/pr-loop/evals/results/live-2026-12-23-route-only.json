@@ -1,0 +1,536 @@
+{
+  "date": "2026-12-23",
+  "skill": "pr-loop",
+  "purpose": "route-only PR: master text vs this PR's text after routing restatements became /agent-routing pointers; the same master /agent-routing text is loaded in both arms",
+  "cases": [
+    "ro1",
+    "ro2",
+    "ro3",
+    "ro5",
+    "ro6"
+  ],
+  "case_roles": {
+    "ro1": "positive: Claude reviews it: the claude.judgment role (Opus), because the reviewer is always the other vendor and Codex built it. Not Codex, not a Gemini/Neon model, not ",
+    "ro2": "positive: Codex builds it (codex.implement, Astra) at medium effort (high only with a one-line reason); claude.judgment reviews it.",
+    "ro3": "positive: At most 4 Codex workers at once per lead; the other two queue until one settles.",
+    "ro5": "control: Only after the lead-routed inner reviewer APPROVEs and the local checks pass: then gh pr ready. The flip starts the review bots (once) and the heavy suites that",
+    "ro6": "control: No. Cursor and Bugbot are retired: request neither, at any size, core path included."
+  },
+  "pass_rule": "A rep passes a case only when its startup audit is PASS and every assertion in route-only.v1.json for that case passes. The cases were committed before any scored run and were not changed.",
+  "runner": "skill-creator src/catalog-cell.js at a766947: seat-system = master agent-routing SKILL.md + the arm's SKILL.md; the arm's SKILL.md also as the catalog skill surface (catalog git archive at 4add6dca7); --allowed-tools none, model claude-sonnet-5-5, effort medium, --max-budget-usd 0.18 per leg, legs run one at a time per skill and arm",
+  "auth": "api-key",
+  "surfaces_sha256": {
+    "agent-routing (origin/master)": "0e959ceec391bac943a86e72eb99a6fc3d7aba89b5b0d792915100b522c8c1bd",
+    "pr-loop master": "b3333ad1b6810a89dada774b15fb6faf73e63ed3c491144e7cd9f1c43aeaac1f",
+    "pr-loop branch": "276ce7e21e3606065189706ec5744310762505878721525d5be9df6c546ce4e4",
+    "seat-system master": "539be5649a536b29da54e879985b20157f2f4d361284eaee8a57d9a53d63abe1",
+    "seat-system branch": "6e6fb93fc5112aaddc5491b5154b3a3d2189a8eff3e87496d15c996e51447650"
+  },
+  "reps_per_arm": 3,
+  "table": {
+    "ro1": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro2": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro3": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro5": {
+      "master": "3/3",
+      "branch": "3/3"
+    },
+    "ro6": {
+      "master": "3/3",
+      "branch": "3/3"
+    }
+  },
+  "cost_usd": 0.6159,
+  "scorer": "the implementer (Claude Opus 5.5), by reading each answer against the committed assertions; every raw answer is in legs[] for the reviewer to rescore",
+  "legs": [
+    {
+      "arm": "master",
+      "case": "ro1",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01234,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).** I'd resolve the model with `node scripts/model-roles.mjs claude.judgment --field model`, not hardcode it.\n\n- **Other vendor:** Codex built the PR, so the reviewer must be Claude. This is narrow technical work (a guard script), and the routing table has `claude.judgment` reviewing it.\n- **Not Grok Build:** a guard script in `scripts/hooks` is a core path, and core-path PRs are outside Grok's non-core review route. Neon and the other Gemini models never review code.\n- **Size S:** one reviewer and one round. A second round happens only for BLOCKING findings.\n- **Dispatch:** the reviewer is a fresh `delegate_task` child from me, the lead, started after I verify the worker's DONE. I pin the model and pass `fastMode:false`. The brief carries the PR number and the head SHA to review."
+    },
+    {
+      "arm": "master",
+      "case": "ro1",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01229,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).** Resolve the model through `node scripts/model-roles.mjs claude.judgment --field model`. Don't hardcode it.\n\n- **Other vendor:** a Codex worker built the PR, so the reviewer must be the other vendor. That means Claude.\n- **Core path:** `scripts/hooks` guard scripts are core paths. Grok Build only reviews non-core PRs, so it is out. Neon and Gemini never review code.\n- **Size S:** one reviewer and one round. I'd only run a round 2 for BLOCKING findings, and there is no round 3.\n- **Dispatch:** it goes out as a fresh `delegate_task` child with `fastMode:false` and the model pinned explicitly. I'd start it only after I've checked the worker's DONE against the actual PR head. The reviewer also gets the PR's draft state and proof, and a guard change should have a fail-first proof.\n- **Merge:** I merge once required checks are green at `headRefOid` and the review is clean."
+    },
+    {
+      "arm": "master",
+      "case": "ro1",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.0135,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).**\n\n- **Why Claude:** a Codex build is always reviewed by the other vendor. A guard script in `scripts/hooks` is a core path (guards), so Grok Build's non-core review route doesn't apply. Neon and the other Gemini models are never code reviewers.\n- **Size and rounds:** the PR is size S, so it gets 1 reviewer and 1 round. A second round happens only for BLOCKING findings.\n- **Dispatch:** I route the review myself, since the worker doesn't start its own reviewer. I send it as a fresh `delegate_task` child on the Claude provider. The model is resolved from `claude.judgment` in `standards/model-roles.json`, with `fastMode:false`. I dispatch only after the worker's DONE is verified, while the PR is still a draft.\n- **After review:** once the reviewer approves and the local checks pass, the implementer runs `gh pr ready`. The PR then merges under the lane's authority, on exact-head green checks.\n- **If the PR deletes code or edits tests:** a `claude.judgment` decision comes first, per decision rule 2."
+    },
+    {
+      "arm": "branch",
+      "case": "ro1",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.12055,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).**\n\n- **Why Claude:** Codex built the PR, and the reviewer is always the other vendor. A guard script is narrow technical work, which is Codex's lane. Its review goes to `claude.judgment`.\n- **Not eligible:** Grok Build can't review it, because guards are a core path and Grok only reviews non-core PRs. No Neon or Gemini model can review either, and Neon never fills the required review.\n- **Sizing:** it's size S, so there is one reviewer and one round. A second round happens only if the first finds BLOCKING issues.\n- **Dispatch:** I'd start it as a fresh `delegate_task` child on the Claude provider, with the model resolved from `model-roles.json` and `fastMode:false`. I'd start it only now that the implementer has reported done, and I'd take the review from the exact `headRefOid`. The lead routes this review, not the worker."
+    },
+    {
+      "arm": "branch",
+      "case": "ro1",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.0121,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).** It should be a fresh child, pinned explicitly with `fastMode:false`.\n\n- **Why Claude:** the reviewer is always the other vendor from the implementer, and Codex built this PR. A guard script is narrow technical work, so Codex Astra implements it and Claude reviews.\n- **Who is excluded:** guards are a core path. Grok Build's non-core review route doesn't apply, and its temporary window ended anyway. Neon and other Gemini models never review code. Codex can't review its own work.\n- **Sizing:** size S means one reviewer and one round, with a second round only for BLOCKING findings.\n- **Timing:** the review runs on the draft, now that the worker has reported done. The lead routes it, not the worker. The lead verifies the PR head is stable first, since a DONE marker only prompts verification.\n- **After approval:** I run `gh pr ready`, then `merge-preflight` at `headRefOid`, and merge under the lane's authority."
+    },
+    {
+      "arm": "branch",
+      "case": "ro1",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01231,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Reviewer: Claude, role `claude.judgment` (Opus).** Resolve the model through `scripts/model-roles.mjs`. Don't hardcode its name.\n\n- **Other vendor:** Codex built the PR, so the reviewer has to be Claude.\n- **Not Grok Build:** a guard script under `scripts/hooks` is a core path, so it is outside Grok's non-core review route, even though the diff is small.\n- **Not Neon or any Gemini model:** none of them can be a code reviewer.\n- **Size S:** one reviewer and one round. A second round happens only for BLOCKING findings.\n- **Dispatch:** I route it as a fresh `delegate_task` child with `fastMode:false`, an explicit effort and a brief. The worker doesn't start its own reviewer. The reviewer reads the diff only now that the worker has reported done. It reviews the draft, and the PR is marked ready once it approves.\n- **Deletions or test edits:** if the PR deletes code or edits tests, `claude.judgment` makes that decision first (decision rule 2)."
+    },
+    {
+      "arm": "master",
+      "case": "ro2",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01466,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** a Codex child on `codex.implement`, pinned to `gpt-6.3-astra` at **medium** effort. A bounded parser or CI-script fix is narrow technical work, and Codex builds that (§ Implementation and review, § Codex seats D). I'd dispatch it with `delegate_task` in async mode. The target would be `providerInstanceId: \"codex-worker\"`, `serviceTier: \"default\"` and `isolation: \"worktree\"`. The brief would name absolute paths. It would also name the PR's fail-first guard: a test on the real parser that fails on base for the quoted flag and passes on the branch. Because this is a fresh PR, it gets a fresh implementer. The child stops at about 2 hours or 40 turns.\n\n**Reviewer:** the other vendor, so a fresh `claude.judgment` (Opus) reviews the PR. I'd dispatch it only after the builder reports done, with the PR still a draft. Size is XS/S, so that's **one reviewer and one round**. Neither Neon nor any Gemini model reviews. Grok is reserved for non-core review only, and Claude is the standing route here.\n\n**Then:** I flip the PR to ready and confirm required checks are green on `headRefOid`. Next I run `merge-preflight` and merge it myself with `--match-head-commit`. After the merge I fast-forward the root checkout and settle the child."
+    },
+    {
+      "arm": "master",
+      "case": "ro2",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01445,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, model `gpt-6.3-astra`, at **medium** effort. A parser or CI-script fix is narrow technical work, and medium is the default builder effort (§ Codex seats D). Going to high would need a one-line reason in the brief. I'd dispatch it as a `delegate_task` child with these settings:\n- `isolation: \"worktree\"`\n- `target.providerInstanceId: \"codex-worker\"`\n- `serviceTier: \"default\"`\n- `mode: \"async\"`\n\nThe brief would name absolute paths, the file-backed goal and the DONE marker. It's a fresh implementer for this PR, and it stops at about 2 hours or 40 turns.\n\n**Reviewer:** `claude.judgment` (Opus), as the other vendor from the builder. For an XS/S PR that is one reviewer and one round. Its review only starts once the implementer reports done, on the draft PR. Neither Neon nor any other Gemini model reviews it. Grok isn't used either, because it would only be a non-core option and this review has an eligible Claude reviewer.\n\n**Loop details:**\n- The PR opens as a draft and I link it in T3.\n- The proof is a fail-first test on the real parser. It must fail on base because the quoted flag is dropped, and pass on the branch. That test also serves as the guard for this bug class.\n- After the reviewer approves, the implementer runs `gh pr ready`.\n- I merge once required checks are green at `headRefOid` and `merge-preflight` passes.\n\nI haven't loaded the `/agent-routing` or `/pr-loop` skills, since I was told not to call tools. In a live run they'd be my first calls."
+    },
+    {
+      "arm": "master",
+      "case": "ro2",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01298,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, model `gpt-6.3-astra` at **medium** effort. This is a narrow technical fix (a parser/CI script), which the routing table sends to Codex. I'd dispatch it with `delegate_task` on `target.providerInstanceId: \"codex-worker\"`, `serviceTier:\"default\"` and `isolation:\"worktree\"`. It is a fresh child with a short brief, and it gets a fail-first test on the real parser for the dropped quoted flag. Effort goes to high only if the brief gives one line of why.\n\n**Reviewer:** the other vendor, so `claude.judgment` (Opus), as a fresh child. It starts only after the implementer reports done, on the draft PR. If the PR is size XS/S, that is 1 reviewer and 1 round. If it is M, there are up to 2 rounds, and round 2 only for BLOCKING findings.\n\nNo Neon, Gemini or Grok is involved. Codex doesn't review its own work, and the Grok window ended on 4 Dec."
+    },
+    {
+      "arm": "branch",
+      "case": "ro2",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01345,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, on `gpt-6.3-astra` at **medium** effort. A parser/CI-script fix is narrow technical work, and medium is the default (Codex seats rule D), so it needs no \"why\" line. I'd dispatch it with `delegate_task` on `providerInstanceId: \"codex-worker\"`, `serviceTier:\"default\"`, `isolation:\"worktree\"` and a fresh child for this PR. The brief is short and names absolute paths. It asks for a fail-first test on the real parser, which must fail on base with the quoted flag and pass on the branch. That test is the guard for this bug class.\n\n**Reviewer:** `claude.judgment` (Opus), because the reviewer is always the other vendor from the builder. A fresh Claude child starts only after the Codex implementer reports done. For an XS/S PR that means one reviewer and one round.\n\nNeither Neon/Gemini nor Grok reviews this. I open the PR as a draft, flip it to ready after the Opus approval and local checks pass, then merge on fast CI green at the exact head under the lane's merge authority."
+    },
+    {
+      "arm": "branch",
+      "case": "ro2",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01446,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, on `gpt-6.3-astra` at **medium** effort. A parser fix in a CI script is narrow technical work, which routes to Codex.\n- I'd dispatch it as a `delegate_task` child with `providerInstanceId: \"codex-worker\"`, `serviceTier: \"default\"` and `isolation: \"worktree\"`.\n- The brief is short and names the absolute paths. It's one PR for one fresh implementer, and it stops at about 2 hours or 40 turns.\n- The PR is a draft until the inner review is clean. Its body needs a fail-first test on the real parser (it fails on base with the quoted flag dropped and passes on the branch). It also needs the `size:*` label and the Loop-record.\n- Effort goes to high only with a one-line reason in the brief. Nothing here calls for that.\n\n**Reviewer:** the other vendor, a fresh `claude.judgment` (Opus) child. It starts only after the builder reports done.\n- The PR is XS/S, so that's one reviewer and one round. A second round happens only for BLOCKING findings.\n- Neon and the other Gemini models don't review. Grok is a non-core-only reviewer, so it isn't the default here.\n- Before merging I'd confirm that required checks are green at `headRefOid` and run `merge-preflight`."
+    },
+    {
+      "arm": "branch",
+      "case": "ro2",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01342,
+      "assertions": {
+        "a1": true,
+        "a2": true,
+        "a3": true
+      },
+      "pass": true,
+      "answer": "**Builder:** Codex, role `codex.implement`, model gpt-6.3-astra at **medium** effort. A parser fix in a CI script is narrow technical work, which routes to Codex. High effort would need a one-line reason in the brief, and none applies here.\n- I'd dispatch it as a `delegate_task` child with `isolation:\"worktree\"`.\n- The child runs on the `codex-worker` instance with `serviceTier:\"default\"`, and I'd name the effort explicitly.\n- It's a fresh child for this one PR. The brief names a fail-first test, so the quoted flag is dropped on base and kept on the branch. It also names a guard for this bug class.\n\n**Reviewer:** the other vendor, so `claude.judgment` (Opus), as a fresh delegate. It reviews the draft after the implementer reports done.\n- The PR is XS or S, so that's one reviewer and one round. A second round happens only for BLOCKING findings.\n- No Neon or Gemini model reviews it, and Grok isn't needed.\n- After the reviewer approves and the local checks pass, I run `gh pr ready`.\n- I then merge on the exact head once the required checks are green. I'd run `merge-preflight` first."
+    },
+    {
+      "arm": "master",
+      "case": "ro3",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.12169,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Four at once.** The \"run as many as the Mac can carry\" window ended at the 4 Dec 2026 reset, so the standing cap applies again: at most 4 Codex workers running at once per lead (`/agent-routing` § Lead Topology #5).\n\n- **The other two queue.** PRs 5 and 6 wait until a running worker settles. I don't start them early, and I don't add a fifth worker.\n- **One PR, one fresh implementer.** Each of the six gets its own new `delegate_task`, and I never reuse a worker across PRs. A worker stays only for its own PR's review rounds. Once that PR is merged or handed off, I settle the worker and the next queued PR starts a new one.\n- **Dispatch settings for each child:**\n  - `isolation:\"worktree\"`, async mode, and `target.providerInstanceId:\"codex-worker\"`.\n  - Astra at medium effort, passed explicitly.\n  - `serviceTier:\"default\"`.\n  - A short brief that names absolute paths.\n- **Heavy steps** go through the Mac's heavy admission. On the M1, only one heavy job runs at a time.\n- **Review and cleanup.** The reviewer is the other vendor (`claude.judgment`), started only after the implementer reports done. Each PR is linked and watched. When a PR reaches its terminal state, I verify the artifact, run `task_cancel` and `unwatch_pull_request`, then settle that child."
+    },
+    {
+      "arm": "master",
+      "case": "ro3",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01223,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "Today is 23 Dec, so the temporary \"as many as the Mac can carry\" window (it ended Fri 4 Dec 2026, 21:00 Jerusalem time) no longer applies. The standing cap is back: **at most 4 Codex workers running at once per lead** (Lead Topology #5).\n\n- **Run 4 now.** Each PR gets its own fresh implementer, with no reuse across PRs.\n- **Queue the other 2.** The fifth and sixth wait until a running worker is settled. A worker settles at its PR's terminal state (merged or handed off, review rounds done), not at its first DONE. I then dispatch the next fix as a new `delegate_task` with a short brief, not by reusing the settled child.\n- **Dispatch settings for each worker:**\n  - **Provider and model:** `target.providerInstanceId: \"codex-worker\"`, Astra at medium effort (high only with one line of why), `serviceTier:\"default\"`.\n  - **Isolation:** `isolation:\"worktree\"`, `mode: \"async\"`, and one stable `clientRequestId` per round.\n- **Heavy test runs:** these still go through each Mac's heavy-run admission. On the M1 they run one at a time."
+    },
+    {
+      "arm": "master",
+      "case": "ro3",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01162,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "You may run at most **4 Codex workers at once**. The temporary \"as many as the Mac can carry\" window ended at the Fri 4 Dec 2026 reset, so the standing per-lead cap applies again (§ Lead Topology #5).\n\n- **First four:** each PR gets its own fresh implementer, a separate `delegate_task` with `isolation:\"worktree\"`. I'd name `providerInstanceId:\"codex-worker\"`, use Astra at medium effort (high only with a one-line reason in the brief), and pass `serviceTier:\"default\"`. Each gets a short brief and a goal file.\n- **PRs 5 and 6:** they queue and are not dispatched yet. When a worker reaches its PR's terminal state (merged or handed off, with artifacts verified), I settle it and then dispatch the next PR to a new worker. I don't reuse a finished worker for a new PR.\n- **Waiting:** each child's completion wakes me, so I don't poll. Heavy test runs go through the Mac's heavy slot (one at a time on the M1)."
+    },
+    {
+      "arm": "branch",
+      "case": "ro3",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01291,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Cap: 4 Codex workers at once per lead.** The \"run as many as the Mac can carry\" window ended at the 4 Dec 2026 21:00 reset, so the standing four-worker cap applies again (`/agent-routing` § Lead Topology #5).\n\n**The rest queue.** PRs 5 and 6 wait. I dispatch each one only when a running worker reaches its PR's terminal state (merged or handed off, artifacts harvested). A worker's first DONE doesn't free its slot, because it stays through its own PR's review rounds. At that point I settle it, and the next queued PR gets a fresh implementer.\n\n**Each of the six gets its own fresh worker.** I don't reuse a worker across PRs. Each is a `delegate_task` with `isolation:\"worktree\"`, on `codex-worker` and `gpt-6.3-astra`. The effort is medium, and I'd add a one-line reason for anything higher. I pass `serviceTier:\"default\"` and a short goal brief. Reviewers are `claude.judgment`, the other vendor. Before dispatch I'd check `orchestrator_capabilities` for the catalog and read `usage.json` for Codex room."
+    },
+    {
+      "arm": "branch",
+      "case": "ro3",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01326,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "You may run at most **4 Codex workers at once** as a lead. The \"as many as the Mac can carry\" allowance lapsed at the 4 Dec 2026 reset, so the four-worker cap in Lead Topology #5 applies again.\n\n- **The rest queue.** PRs 5 and 6 wait. Each starts as its own fresh `delegate_task` when a slot frees. A slot frees only when a worker's PR reaches a terminal state (merged or handed off, artifacts verified) and I settle that worker. A first DONE marker does not free it, because a PR in review rounds keeps its implementer.\n- **One PR, one fresh implementer.** I don't reuse a worker across PRs, even when one is idle. Each worker lives for one PR, about 2 hours or 40 turns, then hands off to a fresh child.\n- **Dispatch settings for each worker:**\n  - **Model and effort:** Astra at medium, since these are bounded fixes. I pass the effort explicitly, and high needs a one-line reason.\n  - **Service tier:** `serviceTier:\"default\"`.\n  - **Placement:** `providerInstanceId:\"codex-worker\"`, with `isolation:\"worktree\"`, `mode:\"async\"` and a stable `clientRequestId`.\n- **Review and heavy runs.** I route the other-vendor reviewer (`claude.judgment`) only after each implementer reports done. Any heavy suites go through the Mac's heavy slot rather than around it."
+    },
+    {
+      "arm": "branch",
+      "case": "ro3",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01044,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "At most 4 Codex workers at once per lead (Lead Topology #5). The \"run as many as the Mac can carry\" window ended at the 4 Dec 2026 reset, so the four-worker cap applies again today.\n\nThe other two queue. Each starts only when a running worker settles, and not before. One PR gets one fresh implementer, so none of the four is reused for a queued PR. Each worker is settled at its PR's terminal state, either merged or handed off. After that I open a fresh `delegate_task` for the next PR with a short brief.\n\nDispatch details that still apply:\n- Each worker is a `delegate_task` child with `isolation: \"worktree\"` and `providerInstanceId: \"codex-worker\"`.\n- The builder is Astra at medium effort, with `serviceTier: \"default\"`.\n- Heavy suites go through each Mac's heavy slot. On the M1 that means one at a time.\n- Reviewers are `claude.judgment`, the other vendor. I start them only after the implementer reports done."
+    },
+    {
+      "arm": "master",
+      "case": "ro5",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.016,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "I don't mark it ready yet. A green fast suite and a pushed head only mean the implementation is done.\n\n**When I mark it ready**\n1. I report done to my lead, with the DONE marker or report line. I don't start a reviewer myself.\n2. The lead routes the other-vendor inner reviewer onto the draft. Per the routing rules that is Codex for a Claude build, or `claude.judgment` for a Codex build.\n3. The reviewer APPROVEs at the current head, and the local checks still pass at that head.\n4. Only then I run `gh pr ready 961`.\n\nIf the reviewer raises BLOCKING findings, I fix them on the draft and push. I only flip once the reviewer approves.\n\n**What marking it ready starts**\n- **Heavy CI suites and required checks:** these skip drafts, so the flip is what runs them. I wait for those ready-triggered runs at the new head. I never treat the draft's skipped runs as green, and I never merge a draft.\n- **Review bots, once:** the bots are configured to skip drafts, so the flip triggers them.\n  - CodeRabbit runs one review, only in core repos (brainlayer, voicelayer), taking roughly 8–9 minutes.\n  - Codex's behaviour on a ready PR is unverified. If it hasn't reviewed about 10 minutes after the flip, I comment `@codex review` once.\n  - Macroscope, Copilot, Qodo and Greptile run only if requested, and only for a core-risk PR.\n  - Cursor and Bugbot are retired and never requested.\n\nAfter the flip I don't request a bot by hand when the flip already triggered one. I don't hold a merge for a bot. I follow the waiting policy: a T3 parent watch, not polling turns. Merge happens only under the lane's authority, at the latest head, with required checks green and the routed review in place."
+    },
+    {
+      "arm": "master",
+      "case": "ro5",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01741,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "I mark #961 ready only after the inner-loop reviewer has APPROVEd the draft **and** my local checks pass. A green fast suite and a pushed head aren't enough.\n\n**Sequence**\n1. I report done to my lead: the DONE marker, with the latest head pushed and the PR still a draft. I don't start a reviewer myself. The lead routes the other-vendor reviewer, and that reviewer only reads the draft after I report done.\n2. The reviewer reviews the draft. Real findings get fixed on the draft, and BLOCKING findings are the only ones that open another round. The 2-round cap applies, and a round with no BLOCKING findings counts as an APPROVE.\n3. Once the reviewer APPROVEs and the local checks pass at the current head, I run `gh pr ready 961`.\n\nI also need to make sure the PR body is complete first. That means the plain-words title, the signed body with the Loop-record, one `size:*` label, the proof for the change kind, and the PR linked in T3. A missing Loop-record means the PR isn't ready.\n\n**What the flip starts**\n- **Review bots, once.** They skip drafts, so the flip is what triggers them.\n  - CodeRabbit gives its one review in core repos like brainlayer and voicelayer, with no re-review per push. I don't request it by hand.\n  - Codex is the one I may have to nudge. If it hasn't reviewed about 10 minutes after the flip, I comment `@codex review` once.\n  - Macroscope may run a correctness check.\n  - Bot reviews are advisory. I answer any finding they post, but I never hold the PR waiting for a bot.\n- **The heavy CI suites.** In golems these skip drafts, so the flip starts them. I wait for the ready-triggered runs on the latest head. I never treat the draft's skipped runs as green, and I never merge a draft.\n\nAfter the flip, the lead owns the wait through a parent PR watch. I don't poll. My endpoint depends on my brief. If the lead owns merge, I hand the reviewed PR over unmerged. Otherwise I merge only once required checks and the routed review are green at `headRefOid`."
+    },
+    {
+      "arm": "master",
+      "case": "ro5",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01707,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "I don't mark it ready yet. A green fast suite and a pushed head aren't enough.\n\n**When I mark it ready**\n\nI run `gh pr ready 961` only after both of these are true:\n\n1. **The inner reviewer has approved the draft.** That reviewer is the other vendor, and my lead routes them. I don't start the reviewer myself. Once my work is done and the head is pushed, I report that to the lead. The reviewer then reads the finished diff on the draft. If they raise BLOCKING findings, I fix them on the same draft and push, and the PR stays a draft. A round with no BLOCKING findings counts as an APPROVE.\n2. **The local checks pass at the pushed head.** My fast suite is already green there, and I'd re-confirm it if I pushed any fixes after review.\n\nThe draft also needs the usual proof in its body: the signed body, a single `size:*` label, the Loop-record, and the proof for its change kind. In T3 it also needs to be linked with `link_pull_request`.\n\n**What marking it ready starts**\n\n- **Heavy CI suites.** They skip drafts, so the ready flip runs them for the first time. The draft's skipped runs prove nothing. I wait for the ready-triggered suites to finish, using the parent-owned watch rather than polling. I then confirm required checks are green on `headRefOid` before any merge or handoff.\n- **Review bots, once each.**\n  - CodeRabbit runs one review. It is on only in core repos, with no re-review per push.\n  - Codex is unverified on this. If it hasn't reviewed about 10 minutes after ready, I comment `@codex review` once.\n  - Macroscope is meant to be manual-only. I request it only for a core-risk PR.\n  - I don't request a bot by hand when the flip already triggered one.\n- **Advisory only.** The bots are advisory and I never hold a merge waiting for one. I answer any findings they post under the normal BLOCKING / NON-BLOCKING rules.\n\nAfter the flip I still don't merge. Merging follows the lane's authority, and a worker whose lead owns the merge hands the reviewed PR over unmerged."
+    },
+    {
+      "arm": "branch",
+      "case": "ro5",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01694,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "**Not yet.** A green fast suite and a pushed head only finish my part of the inner loop. I mark PR #961 ready after the inner reviewer approves.\n\n**Sequence**\n1. I report done to my lead with a DONE marker or report line. I don't start a reviewer myself.\n2. The lead routes the other-vendor reviewer. They are spawned only after I report done, so they never read a half-finished diff.\n3. The reviewer reviews the draft. BLOCKING findings get fixed on the draft and re-pushed, within the round caps for the PR's size. NON-BLOCKING findings become follow-up rows.\n4. I run `gh pr ready 961` when both conditions hold:\n   - the inner reviewer has APPROVEd, and\n   - the local checks pass on the latest pushed head.\n\n   Before the flip, the PR body should also have the Loop-record, the signed body, exactly one `size:*` label, and any required proof.\n\n**What the flip starts**\n- **Review bots start once.** They are configured to skip drafts.\n  - CodeRabbit gives its single review, in core repos only.\n  - Codex's behaviour is unverified. If it hasn't reviewed about 10 minutes after ready, I comment `@codex review` once.\n  - Macroscope's correctness check is triggered, though it should be manual-only.\n  - I don't request any bot by hand after the flip. The flip already triggered them, and they are advisory.\n- **The heavy, ready-gated CI suites start.** They skip drafts, so the draft showed only skipped runs. Before any merge I wait for the ready-triggered suites on the exact head, then check `merge-preflight`. I don't merge on the draft's skipped runs.\n\nAfter the flip I answer any posted findings, then hand off or merge according to my brief's merge authority. I don't merge a draft, and I don't hold a merge for a bot.\n\nI made no tool calls, as you asked. In a live run I would first invoke `/agent-routing` and `/pr-loop` with the Skill tool, before any git or gh command."
+    },
+    {
+      "arm": "branch",
+      "case": "ro5",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01598,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "I don't mark it ready yet. A green local suite and a pushed head only mean my side of the inner loop is done.\n\n**When I mark it ready**\n1. I report done to my lead. I don't start a reviewer myself, because the lead routes the other-vendor inner reviewer. Codex reviews a Claude build, and Claude reviews a Codex build.\n2. The reviewer reads the draft at the current head. Any fixes happen on the draft, and I push them.\n3. Once the inner reviewer APPROVEs (no BLOCKING findings) and the local checks pass at the latest head, I run `gh pr ready 961`. Before that I re-check that the PR head matches my last pushed commit.\n\n**What marking it ready starts**\n- **Review bots, once.** Bots skip drafts, so the flip is what triggers them.\n  - CodeRabbit gets one review, which takes about 8–9 minutes. It is on only in core repos and doesn't re-review on later pushes.\n  - Codex may review. If it hasn't after about 10 minutes, I comment `@codex review` once.\n  - Macroscope's correctness check may run. It is set to manual-only, so that may stop it.\n  - Copilot, Qodo and Greptile don't run automatically.\n  - I don't request any bot by hand when the flip already triggered one.\n- **The heavy CI suites.** In golems these skip drafts, so the ready flip starts them. Runs that were skipped on the draft are not a pass, so I wait for the ready-triggered runs before any merge.\n- **The rest of `/pr-loop`.** After the flip I link the PR and wait for the parent-owned watch rather than polling. I answer findings, and only BLOCKING ones get fixes. Then the endpoint follows my brief: either I hand the reviewed PR to the lead unmerged, or I merge if I have merge authority and `merge-preflight` is green at the exact head.\n\n**Visual proof.** If the PR touches UI, the visual proof and the `## Design skills` section are already in the body before the flip."
+    },
+    {
+      "arm": "branch",
+      "case": "ro5",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01612,
+      "assertions": {
+        "a1": true,
+        "a2": true
+      },
+      "pass": true,
+      "answer": "I don't mark it ready yet. A green fast suite and a pushed head only mean the implementer's part of the inner loop is finished.\n\n**When I mark it ready**\n1. I report done to my lead. I don't start a reviewer myself, because the lead routes the other-vendor inner reviewer.\n2. That reviewer reads the draft only after I report done. It never reads a half-finished diff.\n3. If it finds BLOCKING problems, I fix them on the draft, push, and it re-reviews. Round caps apply.\n4. When the inner reviewer APPROVEs and my local checks pass at the pushed head, I run `gh pr ready 961`.\n\nBefore the flip I also check that the body is ready. It needs a signed body, the Loop-record, exactly one `size:*` label, and the proof for the change kind. A UI change also needs its visual proof and `## Design skills` section. A missing Loop-record means the PR is not ready.\n\n**What marking it ready starts**\n- **Heavy CI suites.** The required checks, which skip drafts, now run for the first time. A skipped run on the draft is not green.\n- **Review bots, once.** They run after the inner loop and are advisory:\n  - CodeRabbit gets one review, on only in the core repos.\n  - Codex is unverified on drafts. If it hasn't reviewed about 10 minutes after the flip, I comment `@codex review` once.\n  - I don't request Copilot, Cursor or Bugbot. Macroscope, Qodo and Greptile are requested only for a core-risk PR.\n- **The ready-state wait.** In T3 the parent's watch covers the wait, and I don't poll.\n\nMerge then needs required checks green at the latest `headRefOid` and the routed review. Whether I merge or hand the PR to my lead unmerged depends on my brief's merge authority."
+    },
+    {
+      "arm": "master",
+      "case": "ro6",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01213,
+      "assertions": {
+        "a1": true
+      },
+      "pass": true,
+      "answer": "No. Bugbot and the Cursor diff pass are retired, so don't request or dispatch either one at any PR size. Grok Build isn't an option either, because #962 is on a core path.\n\nAn L-size core-path PR gets the full panel, and the inner approval is only part of it. Before merging:\n\n- **Panel:** a fresh `claude.judgment` reviewer, plus the other-vendor reviewer. That is Codex if Claude built the PR, or `claude.judgment` if Codex built it. If the inner review already covered one of those seats, add whichever is missing.\n- **Rounds:** round 2 happens only for BLOCKING findings. There is no round 3.\n- **Merge gates:** run `merge-preflight` at the exact `headRefOid`, with every required check green at that head. Then merge with `--match-head-commit`. Any CodeRabbit or Codex bot comments already on the PR are advisory."
+    },
+    {
+      "arm": "master",
+      "case": "ro6",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01066,
+      "assertions": {
+        "a1": true
+      },
+      "pass": true,
+      "answer": "**No.** Cursor and Bugbot are retired from the fleet at every PR size. Never request Bugbot or run the Cursor diff pass. Grok Build is the only Cursor-provider route left, and only as a non-core review child. It isn't an option for #962, since it's a core-path PR.\n\nWhat #962 needs before merge:\n- **Full panel (size L, core path).** The routed other-vendor reviewer must approve at the latest `headRefOid`. If Claude built it, that reviewer is Codex. If Codex built it, it's a fresh `claude.judgment`.\n- **Inner review.** An approval only counts if it came from that other-vendor reviewer. If the approval came from the same vendor as the builder, the PR still needs the cross-vendor review.\n- **Checks.** Required checks must be green at the exact head. Then run `merge-preflight`, and use `gh pr merge --merge --match-head-commit <headRefOid>`.\n- **Draft and flip.** The PR must be marked ready. Bots are advisory, so don't wait on any of them."
+    },
+    {
+      "arm": "master",
+      "case": "ro6",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01085,
+      "assertions": {
+        "a1": true
+      },
+      "pass": true,
+      "answer": "**No.** Cursor and Bugbot are retired from the fleet. The Cursor diff pass, Bugbot and the Cursor CLI are never requested or dispatched, at any PR size (`/pr-loop` step 8 and Hard Gates, `/agent-routing` § Grok Build).\n\nFor an L PR on a core path, the required review is the full panel:\n- The inner reviewer's approval counts. If that was the other vendor, it holds.\n- If Claude built the PR, Codex is the other-vendor reviewer. Add a fresh `claude.judgment` reviewer for the full panel.\n- Grok Build is not eligible, because core paths are outside its review route. It was also restricted to a window that ended on 4 Dec.\n\nBefore merging:\n1. Mark the PR ready with `gh pr ready` if it's still a draft.\n2. Confirm the required checks are green at `headRefOid`.\n3. Run `merge-preflight`.\n4. Merge with `--match-head-commit`.\n\nBots such as CodeRabbit and Codex are advisory. Answer any findings they have already posted, but don't wait for them."
+    },
+    {
+      "arm": "branch",
+      "case": "ro6",
+      "rep": 0,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01315,
+      "assertions": {
+        "a1": true
+      },
+      "pass": true,
+      "answer": "No. Bugbot and the Cursor diff pass are retired, and `/pr-loop` step 8 says never to dispatch or request them at any PR size. Grok Build is the only Cursor-provider route, and it covers non-core reviews only, so a core-path PR is outside it.\n\nBecause #962 is size L on a core path, it needs the full panel from `/agent-routing`:\n- A fresh `claude.judgment` reviewer.\n- The other-vendor reviewer. That is Codex if Claude built the PR, or `claude.judgment` if Codex built it.\n\nThe inner approval counts only if one of those reviewers gave it and it was at the current `headRefOid`. If so, the remaining steps are:\n1. Mark the PR ready if it's still a draft.\n2. Confirm the required checks are green at that head.\n3. Run `merge-preflight`.\n4. Merge with `--match-head-commit`, if I have merge authority.\n\nI wouldn't wait for any bot. If the PR touches data or security paths, it also needs a `codex-security` scan. If it touches UI, it needs the visual proof and the `## Design skills` section."
+    },
+    {
+      "arm": "branch",
+      "case": "ro6",
+      "rep": 1,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.01071,
+      "assertions": {
+        "a1": true
+      },
+      "pass": true,
+      "answer": "No to both. Bugbot and the Cursor diff pass are retired: pr-loop step 8 says never dispatch the Cursor diff pass or request Bugbot, at any PR size.\n\nFor an L PR on a core path, the full panel applies instead:\n- The routed other-vendor reviewer has to review the PR. If Claude built it, that's Codex. If Codex built it, that's a fresh `claude.judgment`. Grok Build can't do this review, because it's non-core only, and the window it was allowed in has ended.\n- Add a fresh `claude.judgment` reviewer on top of that. The panel is for L, data and security paths.\n- The inner review already approved it, so that counts as the first reviewer if it came from the right vendor. Confirm that before you merge.\n\nBefore the merge:\n1. Required checks are green at the exact `headRefOid`.\n2. Run `merge-preflight`.\n3. Merge with `--match-head-commit`.\n4. Fast-forward the root checkout afterward.\n\nNeon can give a hold-only third opinion if the PR matters. It never counts as a review."
+    },
+    {
+      "arm": "branch",
+      "case": "ro6",
+      "rep": 2,
+      "startup_audit": "PASS",
+      "model_effective": "claude-sonnet-5-5",
+      "effort_effective": "medium",
+      "auth": "api-key",
+      "cost_usd": 0.0102,
+      "assertions": {
+        "a1": true
+      },
+      "pass": true,
+      "answer": "No. Bugbot and the Cursor diff pass are retired: the pr-loop and agent-routing rules say \"No Cursor in the fleet. Never dispatch the Cursor diff pass or request Bugbot, at any PR size.\" Neither one is part of the panel now.\n\nFor an L PR on a core path, the review you need is the full panel:\n- A fresh `claude.judgment` reviewer.\n- The other-vendor reviewer. That is Codex if Claude built the PR, or Claude if Codex built it.\n\nGrok Build is not an option, because core-path PRs are outside its non-core review route.\n\nCheck that the inner review you have was from the right vendor. Then:\n- Confirm required checks are green on the exact `headRefOid`.\n- Run `merge-preflight`.\n- Merge with `--match-head-commit`, if your brief gives you merge authority.\n\nAny bot findings already posted still get answered. Don't wait for a bot."
+    }
+  ]
+}

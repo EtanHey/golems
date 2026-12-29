@@ -51,7 +51,7 @@ AUTONOMOUS = os.environ.get("AUTONOMOUS") == "1"
 _branch_cache = {"branch": None, "checked": 0, "cwd": None}
 
 def _current_branch(cwd=None):
-    """An empty branch means detached HEAD. A failed lookup returns None."""
+    """An empty branch means detached HEAD. Propagate timeouts for retry advice."""
     import time
     now = time.time()
     cwd = cwd if cwd is not None else os.getcwd()
@@ -68,17 +68,27 @@ def _current_branch(cwd=None):
         _branch_cache["cwd"] = cwd
         _branch_cache["checked"] = now
         return branch
+    except subprocess.TimeoutExpired:
+        raise
     except Exception:
         return None
 
 
 def _on_protected_branch(cwd=None, *, push=None):
-    branch = _current_branch(cwd)
-    if branch == "" and push is not None:
-        return not _explicit_feature_push(push, cwd)
+    import subprocess
+    try:
+        branch = _current_branch(cwd)
+        if branch == "" and push is not None:
+            return not _explicit_feature_push(push.strip(), cwd)
+    except subprocess.TimeoutExpired:
+        if push is None:
+            return True
+        if _verified_branch_cleanup(push, cwd):
+            return False
+        block("Push blocked because the branch check timed out. Retry the push.", "bdc.push-protected")
     if branch in (None, "main", "master", ""):
         return True
-    return push is not None and any(_protected_destination(ref) for ref in _push_refspecs(push))
+    return push is not None and any(_protected_destination(ref) for ref in _push_refspecs(push.strip()))
 
 # Directories where Kilo is blocked (matches any path component)
 KILO_BLOCKED_PATTERNS = [
@@ -200,7 +210,7 @@ def _explicit_feature_push(command, cwd):
             ["git", "check-ref-format", "--branch", branch],
             capture_output=True, timeout=5, cwd=cwd,
         ).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError:
         return False
 
 
@@ -208,22 +218,22 @@ def _push_refspecs(command):
     """Return explicit refspecs, excluding options and the remote."""
     import shlex
     try:
-        # Splits out ; & | < > ( ) and drops a # comment, so the count stops at
+        # Splits out ; & | < > ( ) and drops a # comment, so parsing stops at
         # the first shell operator, redirection or comment.
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
-        words = list(lexer)[2:]
+        # shlex reads the character ending each word, including a redirect
+        # it will return next. Keep its position before whitespace is lost.
+        words = [(word, command[lexer.instream.tell() - 1] in "<>") for word in lexer][2:]
     except ValueError:
         return []
     positional, remote, i = [], False, 0
     while i < len(words):
-        word = words[i]
+        word, touches_redirect = words[i]
         if not word:  # an empty quoted argument ("") would crash word[0]
             i += 1
             continue
         if not word.strip(lexer.punctuation_chars):
-            if word[0] in "<>" and positional and positional[-1].isdigit():
-                positional.pop()  # the 2 of 2>&1 is a file descriptor
             break
         if word in _PUSH_VALUE_OPTIONS:
             remote |= word == "--repo"
@@ -231,7 +241,7 @@ def _push_refspecs(command):
             continue
         if word.startswith("--repo="):
             remote = True
-        elif not word.startswith("-"):
+        elif not word.startswith("-") and not (word.isdigit() and touches_redirect):
             positional.append(word)
         i += 1
     return positional if remote else positional[1:]
@@ -242,7 +252,7 @@ def check_bash(command, cwd=None):
     stripped = command.strip()
 
     # 1. Check both the checkout and the named destinations.
-    if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd, push=stripped):
+    if re.match(r"git\s+push\b", stripped) and not AUTONOMOUS and _on_protected_branch(cwd, push=command):
         if _verified_branch_cleanup(command, cwd): return
         if not _push_refspecs(stripped):
             # No refspec: git picks the target, which can be the default branch.

@@ -170,7 +170,9 @@ if (status.transcript_path) {
       }
 
       // Block timer from first timestamp
-      const firstLines = tail.substring(0, 5000);
+      const firstLines = readFrom === 0
+        ? tail.substring(0, 5000)
+        : await transcriptStat.slice(0, 5000).text();
       const tsMatch = firstLines.match(/"timestamp":\s*"([^"]+)"/);
       if (tsMatch) {
         const blockStart = new Date(tsMatch[1]).getTime();

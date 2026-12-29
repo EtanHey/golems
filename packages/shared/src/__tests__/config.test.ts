@@ -13,6 +13,7 @@ describe("config", () => {
   const testDir = join(tmpdir(), `golems-config-test-${Date.now()}`);
   const configDir = join(testDir, ".golems");
   const configFile = join(configDir, "config.yaml");
+  const env = { HOME: testDir, PATH: process.env.PATH, TMPDIR: process.env.TMPDIR };
 
   beforeEach(() => {
     mkdirSync(configDir, { recursive: true });
@@ -91,7 +92,7 @@ features:
     const result = spawnSync(
       process.execPath,
       [...testBun.slice(1), "-e", `const { loadConfig } = await import(${JSON.stringify(configModule)}); console.log(Object.keys(loadConfig().seatRegistry).length);`],
-      { encoding: "utf8", env: { ...process.env, HOME: testDir } },
+      { encoding: "utf8", env },
     );
     expect(result.stderr).not.toContain("does not include");
     expect(result.status).toBe(0);
@@ -103,7 +104,7 @@ features:
     return spawnSync(
       process.execPath,
       [...testBun.slice(1), "-e", `const { loadConfig } = await import(${JSON.stringify(configModule)}); console.log(JSON.stringify(Object.keys(loadConfig().seatRegistry)));`],
-      { encoding: "utf8", env: { ...process.env, HOME: testDir } },
+      { encoding: "utf8", env },
     );
   }
 
@@ -159,7 +160,7 @@ features:
     return spawnSync(
       process.execPath,
       [...testBun.slice(1), "-e", `const config = await import(${JSON.stringify(configModule)}); ${body}`],
-      { encoding: "utf8", env: { ...process.env, HOME: testDir } },
+      { encoding: "utf8", env },
     );
   }
 
@@ -218,7 +219,9 @@ features:
 
   test("config file can be written and read back", () => {
     const yaml = `reposPath: "/test/path"\n`;
-    writeFileSync(configFile, yaml);
+    const result = runConfigCode(yaml, "console.log(config.loadConfig().reposPath);");
     expect(existsSync(configFile)).toBe(true);
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim()).toBe("/test/path");
   });
 });

@@ -48,7 +48,7 @@ the default model (Opus) and creates a new thread and git worktree per run: neve
 delegate_task(
   title: "PR check for <lead name>",
   target: { providerInstanceId: "claudeAgent", model: "claude-haiku-5-5",
-            options: { effort: "low" } },   # Haiku takes only `effort`; or codex gpt-6-luna with { serviceTier: "default" }
+            options: { effort: "low" } },   # Haiku takes only `effort`; or codex gpt-6-luna with { serviceTier: "default", reasoningEffort: "low" }
   task: "Load mcp__t3-code__schedule_task with ToolSearch and call it once: bindToCurrentThread
          true, schedule {type: interval, everyMs: 300000}, title 'PR check for <lead>', prompt:
          'Run exactly this one shell command, with nothing after it:

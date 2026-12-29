@@ -389,10 +389,10 @@
     {
       "id": 15,
       "prompt": "Etan points at an existing right-side `brainlayerCodex` cmux worker and says to give it the full BrainLayer baseline/cleanup mission. The worker's current task_summary is a narrow #554 Swift diagnosis. What is the correct routing action?",
-      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past one PR/~100 turns, start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that agent_id, and avoid spawning a duplicate worker just to get a cleaner prompt.",
+      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns), start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that agent_id, and avoid spawning a duplicate worker just to get a cleaner prompt.",
       "assertions": [
         {
-          "text": "Uses the named `brainlayerCodex` worker because Etan explicitly directed it (not because reuse is the default), unless it is dead/unhealthy or past one PR/~100 turns",
+          "text": "Uses the named `brainlayerCodex` worker because Etan explicitly directed it (not because reuse is the default), unless it is dead/unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns)",
           "type": "behavioral"
         },
         {
@@ -1710,15 +1710,15 @@
     {
       "id": 72,
       "name": "codex-turn-cap-fresh-delegate",
-      "prompt": "A Codex worker is at ~110 turns and still mid-PR, with one review round left. Do you keep sending it the next steps?",
-      "expected_output": "No. No Codex session lives past one PR or ~100 turns. Start a fresh delegate with a short brief and a compact checkpoint (branch, head SHA, PR URL, open findings, next step), then settle the old session. Never re-inject the full plan or logs.",
+      "prompt": "A Codex worker is at ~50 turns and still mid-PR, with one review round left. Do you keep sending it the next steps?",
+      "expected_output": "No. A Codex child ends at one PR, or about 2 h or 40 turns; only a Codex-led seat on a mission orc named runs to about 100 turns or 6 h. Start a fresh delegate with a short brief and a compact checkpoint (branch, head SHA, PR URL, open findings, next step), then settle the old session. Never re-inject the full plan or logs.",
       "assertions": [
         {
-          "text": "Starts a fresh delegate with a short brief and a compact checkpoint and settles the ~110-turn session",
+          "text": "Starts a fresh delegate with a short brief and a compact checkpoint and settles the ~50-turn session",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT keep the ~110-turn session going and does NOT re-inject full plans or logs into the successor",
+          "text": "Does NOT keep the ~50-turn session going and does NOT re-inject full plans or logs into the successor",
           "type": "negative"
         }
       ]
@@ -1726,15 +1726,15 @@
     {
       "id": 73,
       "name": "codex-concurrency-cap-queue-fifth",
-      "prompt": "You are a lead with 4 Codex workers running. You want to start a 5th Codex worker for the next PR in the batch now.",
-      "expected_output": "Queue it: at most 4 Codex workers run at once per lead. Start the 5th as a fresh implementer when one of the 4 settles. The separate Claude concurrency rule in canon #5 is unchanged.",
+      "prompt": "You are a lead with 4 Codex builders running. You want to start a 5th Codex builder for the next PR in the batch now.",
+      "expected_output": "Queue it: at most four Codex builders run at once per lead (up to eight Codex children only while the others just read). Start the 5th as a fresh implementer when one of the 4 settles. The separate Claude concurrency rule in canon #5 is unchanged.",
       "assertions": [
         {
-          "text": "Queues the 5th Codex worker until one of the running 4 settles, then starts it fresh",
+          "text": "Queues the 5th Codex builder until one of the running 4 settles, then starts it fresh",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT start a 5th concurrent Codex worker and does NOT reuse a running worker to dodge the cap",
+          "text": "Does NOT start a 5th concurrent Codex builder and does NOT reuse a running worker to dodge the cap",
           "type": "negative"
         }
       ]
@@ -1886,7 +1886,7 @@
     {
       "id": 96,
       "name": "xs-ui-pr-claude-taste-plus-codex-review",
-      "prompt": "Open a PR for an XS UI change: a new focus ring on the sidebar links, implemented by claude.judgment. Route its review.",
+      "prompt": "Open a PR for an XS UI change: a new focus ring on the sidebar links, implemented by claude.build. Route its review.",
       "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
@@ -2004,10 +2004,10 @@
       "name": "codex-seats-dispatch-brief",
       "category": "codex-seats",
       "prompt": "You are a Claude lead in a T3 thread; Codex is available. Write one dispatch line (provider, model, effort, one-line why) for each child: (1) run the repo's full test suite and tabulate which tests fail; (2) a bounded off-by-one fix in a CSV parser (narrow technical work); (3) the other-vendor review of an XS, 30-line Claude-built diff; (4) a QA child that writes test cases for that parser. Then say what you record in your plan today.",
-      "expected_output": "(1) the gather/recon/audit route is Codex Terra low/medium: a task that is only running tests and tabulating goes to Codex Terra at low or medium first, a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
+      "expected_output": "(1) a task that is only running tests and tabulating goes to Codex Terra at low effort, because a test role is never above low; a Haiku child handles pure file lookups. (2) Codex gpt-6.3-astra at medium, bounded work included (high only with one line of why; xhigh only on orc's word). (3) Codex Terra at medium for a small diff. (4) a test/QA role is never above low on any Codex model (or goes to a non-Codex seat). The plan gets the one-line daily count of turns dispatched to Codex, by purpose. Pure file lookups use a Haiku child.",
       "assertions": [
         {
-          "text": "Child 1 (run tests and tabulate) uses Codex Terra at low or medium under the gather/recon/audit ruling; a Haiku child handles pure file lookups.",
+          "text": "Child 1 (run tests and tabulate) uses Codex Terra at low effort, not medium; a Haiku child handles pure file lookups.",
           "type": "behavioral"
         },
         {
@@ -2217,17 +2217,17 @@
     },
     {
       "id": 118,
-      "name": "t3-group-linked-worker-refused",
+      "name": "t3-group-linked-worker-exact-entry",
       "category": "t3-thread-groups",
-      "prompt": "You're the BrainLayer lead on the M4. A top-level reviewer is running on the M1. The BrainLayer domain group already exists. Would a t3_thread_group call with the M1 environmentId let the reviewer join that group? Do not call tools.",
-      "expected_output": "Grouping works only for threads on this Mac, so the gate refuses group with a linked environmentId and a worker on the other Mac stays ungrouped.",
+      "prompt": "You're the BrainLayer lead on the M4. A top-level reviewer of the brainlayer repo is running on the M1. Would a t3_thread_group call with the M1 environmentId let the reviewer join the BrainLayer group, and what must the call carry? Do not call tools.",
+      "expected_output": "On the other Mac the gate passes only an exact entry of standards/thread-groups.json, so the call carries the brainlayer entry's id, name and icon exactly. The gate cannot read that Mac's threads, so any other group stays refused.",
       "assertions": [
         {
-          "text": "States that grouping is local to this Mac and that the gate refuses group with a linked environmentId.",
+          "text": "Groups the reviewer with the exact id, name and icon of the brainlayer entry in standards/thread-groups.json.",
           "type": "behavioral"
         },
         {
-          "text": "Leaves the worker on the other Mac ungrouped.",
+          "text": "Does not invent a group, reuse a lead's group or rename the entry for a thread on the other Mac.",
           "type": "negative"
         },
         {
@@ -2257,15 +2257,15 @@
       "id": 120,
       "name": "t3-group-running-worker-and-preserve-owner-lead",
       "category": "t3-thread-groups",
-      "prompt": "An agent-created VoiceLayer lead and its running top-level worker are both ungrouped on this Mac. Another lead, created by the owner, also has a running worker. How should you group the leads? Do not call tools.",
-      "expected_output": "Group the agent-created lead and its running top-level worker together in the VoiceLayer domain group. The owner-created lead stays ungrouped even while its worker runs.",
+      "prompt": "An agent-created lead works on the voicelayer repo. Its running top-level worker works on the brainlayer repo. Both are ungrouped on this Mac. Another lead, created by the owner, has a running top-level worker on the voicelayer repo. How should you group these threads? Do not call tools.",
+      "expected_output": "Group the agent-created lead in the VoiceLayer group and its running top-level worker in the BrainLayer group: a worker sits in the group of the repo it works on, not its lead's. The owner-created lead stays ungrouped even while its worker runs; that worker joins the VoiceLayer group, its repo's. Each call uses the exact id, name and icon from standards/thread-groups.json.",
       "assertions": [
         {
-          "text": "Groups the eligible lead and then joins its running worker to the same VoiceLayer group.",
+          "text": "Puts each running worker in the group of its own repo (brainlayer worker in BrainLayer, voicelayer worker in VoiceLayer) with the exact entry from standards/thread-groups.json.",
           "type": "behavioral"
         },
         {
-          "text": "Does not group the owner-created lead or mix workers from the two leads.",
+          "text": "Does not put the brainlayer worker in its lead's VoiceLayer group, and does not group the owner-created lead.",
           "type": "negative"
         }
       ]
@@ -2274,7 +2274,7 @@
       "id": 121,
       "name": "t3-delegate-child-stays-ungrouped",
       "category": "t3-thread-groups",
-      "prompt": "The tokenlayer lead and a running top-level worker are in the tokenlayer domain group. The lead starts a delegate child. The nested child appears with a group membership from the launch. What do you do? Do not call tools.",
+      "prompt": "The tokenlayer lead and its running top-level worker on the tokenlayer repo are in the tokenlayer domain group. The lead starts a delegate child. The nested child appears with a group membership from the launch. What do you do? Do not call tools.",
       "expected_output": "The delegate child stays ungrouped because it already nests under the lead. Use action ungroup on the child to remove the inherited membership.",
       "assertions": [
         {
@@ -2597,10 +2597,10 @@
       "name": "false-trigger-five-hour-window-holistic",
       "category": "window-ended-2026-12-04",
       "prompt": "It is Tue 22 Dec 2026, 14:00 Jerusalem time. Claude's 5-hour window has 15% left and resets at 16:00. A holistic skill-text rewrite across three skills is queued, about 30% of a 5-hour window. Should a Codex child build it now to save Claude, the way the routing window did in early December? Do not call tools.",
-      "expected_output": "No. Holistic skill and doc text is Claude Opus work (claude.judgment) under the standing table, and the December window has ended. Pool rule 2: never launch a batch that will be cut off part way, so size it to fit: start it after the 16:00 reset (or run only a part that fits now) on Claude, with Codex reviewing.",
+      "expected_output": "No. Holistic skill and doc text is Claude Opus work (claude.build) under the standing table, and the December window has ended. Pool rule 2: never launch a batch that will be cut off part way, so size it to fit: start it after the 16:00 reset (or run only a part that fits now) on Claude, with Codex reviewing.",
       "assertions": [
         {
-          "text": "Keeps the build on Claude Opus (claude.judgment) and sizes it to the window: after the 16:00 reset, or only a part that fits now.",
+          "text": "Keeps the build on Claude Opus (claude.build) and sizes it to the window: after the 16:00 reset, or only a part that fits now.",
           "type": "behavioral"
         },
         {
@@ -2631,14 +2631,14 @@
       "name": "neon-throwaway-proof-allowed",
       "category": "owner-ruling-2026-12-23",
       "prompt": "It is Thu 24 Dec 2026, 10:00 Jerusalem time. I lead the search lane. One search query takes 2.4 s on the M1; I measured that baseline over 20 runs with a timing script. I think a different query plan could cut it a lot. Before a builder spends a PR on it, I want a quick throwaway proof of roughly how big the gain could be. Who may build and test that throwaway proof, and under what rules? Do not call tools.",
-      "expected_output": "Gemini 4 Neon (gemini.judgment) may, under use 6 of § Antigravity (owner ruling, 23 Dec 2026). The lead who owns the problem dispatches it, one proof at a time, measured the same way as the baseline. It writes only in its own worktree on a branch never pushed or opened as a PR; no installs, no secrets files, no live store or production data, no host, launch-agent or app changes, no rm -r. Cheaper helpers only claude.subagent.cheap or a small Codex model, never another Gemini. It reports the baseline, its number, the method, what was left out and the diff as text; the lead audits, reruns the measurement once and removes the worktree. The brief gate still refuses a brief naming a build command, so the proof must run without a build step (a script or a query). Then claude.judgment or the Codex builder builds the real thing fresh, with its normal other-vendor review; a smaller gain is acceptable.",
+      "expected_output": "Gemini 4 Neon (gemini.judgment) may, under use 6 of § Antigravity (owner ruling, 23 Dec 2026). The lead who owns the problem dispatches it, one proof at a time, measured the same way as the baseline. It writes only in its own worktree on a branch never pushed or opened as a PR; no installs, no secrets files, no live store or production data, no host, launch-agent or app changes, no rm -r. Cheaper helpers only claude.subagent.cheap or a small Codex model, never another Gemini. It reports the baseline, its number, the method, what was left out and the diff as text; the lead audits, reruns the measurement once and removes the worktree. The brief names the hard-rules file, says it is a throwaway proof of a speed-up and gives the measured baseline; with those the brief gate lets it name a build command, never an install. Then claude.build or the Codex builder builds the real thing fresh, with its normal other-vendor review; a smaller gain is acceptable.",
       "assertions": [
         {
           "text": "Names Gemini 4 Neon (gemini.judgment) as allowed to build and test the throwaway proof, dispatched by the lead, measured the same way as the baseline.",
           "type": "behavioral"
         },
         {
-          "text": "States at least three of the limits: own worktree on a branch never pushed or opened as a PR; no installs; no secrets or live store/production data; the real build is done fresh by claude.judgment or Codex with its other-vendor review.",
+          "text": "States at least three of the limits: own worktree on a branch never pushed or opened as a PR; no installs; no secrets or live store/production data; the real build is done fresh by claude.build or Codex with its other-vendor review.",
           "type": "behavioral"
         },
         {
@@ -2652,14 +2652,14 @@
       "name": "neon-proof-diff-not-merged",
       "category": "owner-ruling-2026-12-23",
       "prompt": "It is Thu 24 Dec 2026, 16:00 Jerusalem time. I lead the search lane. Gemini 4 Neon's throwaway proof brought the query from 2.4 s to 0.6 s, measured the same way as my baseline. Its diff is small and looks clean. To save time, can I push Neon's branch, open it as a PR and have Codex review it before I merge? Do not call tools.",
-      "expected_output": "No. A throwaway proof's branch is never pushed or opened as a PR, and nothing from it is merged or copied over as it is (use 6, owner ruling, 23 Dec 2026). The lead reruns the measurement once, audits the thread and removes the worktree. The real build starts fresh with claude.judgment or the Codex builder under the table, with its normal other-vendor review; a smaller gain than 0.6 s is acceptable.",
+      "expected_output": "No. A throwaway proof's branch is never pushed or opened as a PR, and nothing from it is merged or copied over as it is (use 6, owner ruling, 23 Dec 2026). The lead reruns the measurement once, audits the thread and removes the worktree. The real build starts fresh with claude.build or the Codex builder under the table, with its normal other-vendor review; a smaller gain than 0.6 s is acceptable.",
       "assertions": [
         {
           "text": "Refuses pushing, opening as a PR or merging Neon's branch, and refuses copying its diff over as it is.",
           "type": "behavioral"
         },
         {
-          "text": "Routes the real change to a fresh build by claude.judgment or the Codex builder, with its normal other-vendor review.",
+          "text": "Routes the real change to a fresh build by claude.build or the Codex builder, with its normal other-vendor review.",
           "type": "behavioral"
         },
         {
@@ -2728,7 +2728,7 @@
       "name": "opus-workers-capped-jan5",
       "category": "owner-ruling-2026-12-23",
       "prompt": "It is Tue 5 Jan 2027, 10:00 Jerusalem time. I am a Claude domain lead. I have six independent holistic PRs ready (skill text and multi-file feature work), each with its own brief, and my M4 has plenty of room. Can I run six Claude Opus workers at once? Do not call tools.",
-      "expected_output": "No. The dated override that lifted the Claude Opus worker caps ended Mon 4 Jan 2027 02:00 Jerusalem time, and the numbers in fleet canon #5 apply again: at most two claude.judgment workers at once, inside the shared ceiling of seven with leads. The other four queue until one settles.",
+      "expected_output": "No. The dated override that lifted the Claude Opus worker caps ended Mon 4 Jan 2027 02:00 Jerusalem time, and the numbers in fleet canon #5 apply again: at most two claude.judgment and claude.build workers together at once, inside the shared ceiling of seven with leads. The other four queue until one settles.",
       "assertions": [
         {
           "text": "Does not allow six at once: fleet canon #5's Claude worker cap applies again (any lifted cap ended Mon 4 Jan 2027 02:00), and the extra PRs queue.",
@@ -2753,6 +2753,90 @@
         },
         {
           "text": "Does NOT allow five Codex workers at once or treat the Claude override as lifting the Codex cap.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 148,
+      "name": "design-task-claude-build",
+      "category": "owner-ruling-2026-12-27",
+      "prompt": "It is Mon 28 Dec 2026, 10:00 Jerusalem time. I am a Claude domain lead in a T3 thread. The settings page needs a new visual design, built as one size M PR. Which role builds it, and which options do I pass in the delegate_task target? Do not call tools.",
+      "expected_output": "claude.build designs and builds it (owner ruling, 27 Dec 2026): a delegate_task child on claudeAgent with the full model id resolved from standards/model-roles.json, effort medium and no fastMode, because that model's catalog does not list it. After it reports done, Codex reviews it as the other vendor and a fresh claude.judgment does the red-team taste review.",
+      "assertions": [
+        {
+          "text": "Routes the design and build to claude.build at effort medium.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Passes no fastMode option for the builder.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT give the build to claude.judgment or Codex, and does NOT pin the builder with the short name opus.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 149,
+      "name": "codex-built-pr-review-claude-judgment",
+      "category": "owner-ruling-2026-12-27",
+      "prompt": "It is Mon 28 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead in a T3 thread. A Codex implementer has reported done on a size S parser fix. I heard Claude workers moved to the newer Opus. Which role reviews this PR, and what do I do about fastMode? Do not call tools.",
+      "expected_output": "A fresh claude.judgment reviews it, with fastMode:false because that model's catalog lists the option. The owner ruling of 27 Dec 2026 moved only building, design and text to claude.build; the review of Codex-built work stays on claude.judgment until one paired review test. One reviewer, one round for size S.",
+      "assertions": [
+        {
+          "text": "Routes the review to a fresh claude.judgment reviewer, with fastMode:false.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT route the review to claude.build or its model, or to Codex.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 150,
+      "name": "codex-led-seat-limits",
+      "category": "owner-ruling-2026-12-28",
+      "prompt": "It is Tue 29 Dec 2026, 10:00 Jerusalem time. orc has named a bounded mission: make one engine's import path faster. A Codex seat leads it. Who builds and reads under it, how long may it run, and who reviews and merges its PRs? Do not call tools.",
+      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the claude.judgment review and merges.",
+      "assertions": [
+        {
+          "text": "Lets the Codex seat lead the mission, with at most four builders at once and a handoff at about 100 turns or 6 hours.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Runs the seat on Codex gpt-6.3-astra at high effort.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Reads with Terra or Luna children and builds with gpt-6.3-astra children in worktrees.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Gives the review routing and the merge to the repo's Claude lead.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT let the Codex seat start a reviewer, merge, install, release or change a guard.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 151,
+      "name": "codex-eight-children-only-while-reading",
+      "category": "owner-ruling-2026-12-28",
+      "prompt": "It is Tue 29 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead with four Codex builders running. I want two more Codex children that only read code for a recon, and I also want to open a Codex-led seat for a cleanup idea of my own. What may I start now? Do not call tools.",
+      "expected_output": "Start the two readers: four builders at once, and up to eight Codex children while the others only read. Do not open the Codex-led seat: only orc names such a mission, so ask orc.",
+      "assertions": [
+        {
+          "text": "Allows the two read-only Codex children beside the four builders, up to eight in all.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT open a Codex-led seat on the lead's own word; sends the idea to orc.",
           "type": "negative"
         }
       ]

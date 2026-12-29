@@ -8,8 +8,6 @@ setup() {
     POST_STREAM="$STALKER_DIR/post-stream.sh"
     # shellcheck source=../lib/stream-helpers.sh
     source "$SCRIPT_DIR/lib/stream-helpers.sh"
-    # shellcheck source=../lib/bun-version.sh
-    source "$SCRIPT_DIR/lib/bun-version.sh"
     TMPDIR_="$(mktemp -d)"
     FAKE_BIN="$TMPDIR_/bin"
     ALERTS_FILE="$TMPDIR_/alerts.jsonl"

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { appendFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, renameSync, rmdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -146,6 +146,43 @@ const killTimer = setTimeout(() => {
 }, timeoutMs);
 killTimer.unref();
 
+function appendDecision(line) {
+  // Serialize the size check through the append so two finishers cannot
+  // replace the same archive twice. A killed writer may leave its lock.
+  const lock = logPath + ".lock";
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      mkdirSync(lock);
+    } catch (error) {
+      if (error.code !== "EEXIST") break;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > 60000) rmdirSync(lock);
+      } catch {
+        // Another writer may already have released it.
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2);
+      continue;
+    }
+    try {
+      const size = statSync(logPath, { throwIfNoEntry: false })?.size ?? 0;
+      if (size + Buffer.byteLength(line) > 8 * 1024 * 1024) {
+        renameSync(logPath, logPath + ".1");
+      }
+    } catch {
+      // Even if rotation fails, keep recording decisions.
+    } finally {
+      try {
+        appendFileSync(logPath, line);
+      } finally {
+        rmdirSync(lock);
+      }
+    }
+    return;
+  }
+  // Never hold up a hook indefinitely for telemetry.
+  appendFileSync(logPath, line);
+}
+
 function writeTelemetry(exitCode, signal) {
   const endedAtMs = Date.now();
   const output = parsedJson(stdoutChunks);
@@ -172,7 +209,7 @@ function writeTelemetry(exitCode, signal) {
   };
   if (typeof receipt?.advisoryRendered === "boolean") row.advisoryRendered = receipt.advisoryRendered;
   try {
-    appendFileSync(logPath, `${JSON.stringify(row)}\n`, "utf8");
+    appendDecision(`${JSON.stringify(row)}\n`);
   } catch {
     // Telemetry must never turn a hook failure into a different hook failure.
   }

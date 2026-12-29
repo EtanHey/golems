@@ -44,18 +44,18 @@ In T3 use managed `delegate_task` isolation. Outside T3, follow the
 # Before spawning Codex agents on same repo:
 cd $HOME/Gits/TARGET_REPO
 : "${VERIFIED_BASE_OID:?target-repo preflight commit required}"
-git worktree add -b feat/agent-1 ../wt-agent-1 "$VERIFIED_BASE_OID"
+git worktree add -b feat/agent-1 .worktrees/agent-1 "$VERIFIED_BASE_OID"
 
 # Install dependencies in the worktree from the lockfile. Never symlink
 # node_modules: in a workspace monorepo, cross-package imports would then run
 # the main checkout's code instead of the branch's.
-(cd ../wt-agent-1 && bun install --frozen-lockfile)   # or npm ci / pnpm install --frozen-lockfile
+(cd .worktrees/agent-1 && bun install --frozen-lockfile)   # or npm ci / pnpm install --frozen-lockfile
 
 # Never copy a secrets file into a worktree. Load it from outside the repo for one command:
 # ( set -a; . ~/.config/<tool>/<name>.env; set +a; <cmd> )
 
 # Then launch from the worktree dir
-cd ../wt-agent-1 && codex --full-auto "task"
+cd .worktrees/agent-1 && codex --full-auto "task"
 ```
 
 **Codex `apply_patch` path rule:** when the assigned worktree differs from the session cwd, every `apply_patch` filename must be an absolute path inside the worktree. `exec_command.workdir` does not apply to `apply_patch`; relative patch paths resolve against the session cwd and can mutate the main checkout silently.

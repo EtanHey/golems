@@ -57,7 +57,8 @@ teardown() {
 
 @test "PR merge receipts distinguish the commit message from the PR body" {
   grep -F -- '--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description.' "$PR_LOOP"
-  grep -F 'git log is where you look when you already know something is wrong; the PR page is where you look to find out.' "$PR_LOOP"
+  grep -F 'git log is where you look when you already know something is wrong; the PR page is where you look to find out.' \
+    "$REPO_ROOT/skills/golem-powers/pr-loop/references/merge-and-verification.md"
 }
 
 @test "unique recurring and launchd guidance is preserved on demand" {
@@ -127,7 +128,7 @@ teardown() {
 }
 
 @test "review rounds match canon 9 without a forced second clean review" {
-  grep -F 'One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.' "$PR_LOOP"
+  grep -F 'One clean review covering `headRefOid`, with required checks green at that exact head, may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.' "$PR_LOOP"
   run grep -Ei 'minimum (2|two)|Max 3|go to round 3|round 3 requires|lead exception written' "$REPO_ROOT/skills/golem-powers/pr-loop/references/review-loop.md" "$REPO_ROOT/skills/golem-powers/pr-loop/references/dispatch-and-handoffs.md"
   [ "$status" -eq 1 ]
 }

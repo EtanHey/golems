@@ -1,4 +1,5 @@
 """Exercise the public CLI on two real census passes over a synthetic root."""
+from functools import lru_cache
 import hashlib
 import json
 from pathlib import Path
@@ -33,6 +34,9 @@ SHAPE_BYTES = 1_048_576
 BLOB = dict(type="api-request-blob", sessionId="main", message=dict(content="snapshot"))
 QUEUE = dict(type="queue-operation", timestamp=STAMP, sessionId="main")
 NAME_UNLISTED = "--name-unlisted-types"
+# Text spellings of the fixture folder, and originals that must hold however they are mixed.
+SPELLINGS = ("/sample/", "/sample//", "//sample", "///sample", "/./sample", "/sample/.", "//./sample/.//")
+DOTDOT = ("/a/../sample", "/sample/..", "//a/../sample", "/a/./../sample/", "/a//..//sample/.")
 INVALID_TAGS = ("Upper", "under_score", "1first", "a"*41, "newline\n", 1, [], None, "")
 
 
@@ -59,6 +63,24 @@ def load_producer():
         sys.path.pop(0)
 
 
+@lru_cache(maxsize=1)
+def scanner_scripts():
+    # Seed the protocol doubles once per worker. Each isolated scanner still
+    # counts its own file arguments, without importing the gate to format output.
+    scripts = {}
+    for name, report in load_producer().privacy_gate.clean_reports("FILE_COUNT").items():
+        offset = 1 if name == "residual-count" else 3 if name == "hotvals" else 2
+        if name in ("redact-secrets", "residual-count"):
+            text, token = str(report), "'FILE_COUNT'"
+        else:
+            text, token = json.dumps(report), '"FILE_COUNT"'
+        scripts[name] = f"""import sys
+n = len(sys.argv) - {offset}
+print({text!r}.replace({token!r}, str(n)))
+"""
+    return scripts
+
+
 class ClaudeProducer(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -71,19 +93,11 @@ class ClaudeProducer(unittest.TestCase):
         self.output = workspace / "candidate"
         self.versions = {"grep": digest(Path("/usr/bin/grep")), "gate": digest(S / "privacy_gate.py")}
         # External scanner protocol doubles. The gate's built-in checks run unchanged.
-        for name in ("redact-secrets", "redact-gaps", "livekit-ids", "redact-email",
-                     "residual-count", "shapes", "hotvals"):
+        for name, script in scanner_scripts().items():
             folder = "phase2/claude-stages/tool" if name in ("shapes", "hotvals") else "pilot/tool"
             path = self.root / folder / (name + ".py")
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(f"""import sys, json
-sys.path.insert(0, {str(S)!r})
-import privacy_gate
-name = {name!r}
-n = len(sys.argv) - (1 if name == 'residual-count' else 3 if name == 'hotvals' else 2)
-obj = privacy_gate.clean_reports(n)[name]
-print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
-""")
+            path.write_text(script)
             self.versions[name] = digest(path)
         historical = self.root / "side/hotvals/HASHES.json"
         historical.parent.mkdir(parents=True)
@@ -111,7 +125,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
                                                            "--domain-config", config])]:
             subprocess.run([sys.executable, "-B", S / "condense.py", "inventory-census",
                             "--mac", prior_mac if folder == "prior" else "M4", "--output-dir", self.root / folder,
-                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10)
+                            "--claude-root", self.inputs, *args], capture_output=True, check=True, timeout=10, env={})
         inv = self.root / "domain-out"
         units = inv / "domain-units.jsonl"
         values = list(map(json.loads, units.read_bytes().splitlines()))
@@ -132,7 +146,7 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
             info["folders"] = folders
         pin.write_text(json.dumps(info))
         result = subprocess.run([sys.executable, "-I", "-B", CLI, *flags, pin, digest(pin), self.output],
-                                capture_output=True, timeout=45)
+                                capture_output=True, timeout=45, env={})
         self.assertEqual(result.stderr, b"")
         self.assertEqual(result.returncode, 2 if reason else 0, result.stdout)
         report = json.loads(result.stdout)
@@ -1156,11 +1170,20 @@ print(obj if name in ('redact-secrets', 'residual-count') else json.dumps(obj))
 
     def test_historical_scanner_hold(self):
         script = self.root / "phase2/claude-stages/tool/hotvals.py"
-        script.write_text(script.read_text().replace("print(obj if", """if sys.argv[2].endswith('HASHES.json'):
+        report = load_producer().privacy_gate.clean_reports(1)["hotvals"]
+        script.write_text(f"""import sys, json
+obj = {report!r}
+if sys.argv[2].endswith('HASHES.json'):
     obj['hot_values'] = 1
-print(obj if"""))
+print(json.dumps(obj))
+""")
         self.versions["hotvals"] = digest(script)
         self.invoke(ASK, reason="hotvals")
+
+    def test_non_string_folder_pin_is_a_scope_hold(self):
+        for cwd in (None, 7):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, ANSWER, pin_cwd=cwd, reason="scope")
 
     def test_other_cwd(self):
         self.invoke(ASK, dict(ANSWER, cwd="/elsewhere"), reason="other_cwd")
@@ -1219,6 +1242,79 @@ print(obj if"""))
             with self.subTest(reason=reason):
                 self.invoke(ASK, dict(ANSWER, cwd="/elsewhere", **fields), folders="any", reason=reason)
                 self.assertNotIn(b"/elsewhere", self.stdout)
+
+    def fresh(self):
+        self.runs = getattr(self, "runs", 0) + 1
+        self.output = self.output.with_name(f"candidate-{self.runs}")
+
+    def folders_of(self, *cwds, pin_cwd="/sample"):
+        """Admit ASK in /sample, then one row per folder. Return the private folder record."""
+        self.fresh()
+        self.invoke(ASK, *(dict(ANSWER, cwd=cwd) for cwd in cwds), folders="any", pin_cwd=pin_cwd)
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        return checks["moves"], checks["folder_rows"]
+
+    @staticmethod
+    def clear_flags(unit):
+        unit.update(uncertainty=[])
+        unit["copies"][0].update(uncertainty=[])
+
+    def test_folder_spelling_rows(self):
+        self.assertEqual(self.folders_of(*SPELLINGS), ([], {"/sample": 1 + len(SPELLINGS)}))
+
+    def test_folder_spelling_rows_strict(self):
+        self.invoke(ASK, *(dict(ANSWER, cwd=cwd) for cwd in SPELLINGS))
+        checks = json.loads((self.output / "checks.json").read_bytes())
+        self.assertFalse(checks.keys() & {"moves", "folder_rows"})
+
+    def test_folder_spelling_pin(self):
+        for cwd in SPELLINGS:
+            with self.subTest(cwd=cwd):
+                self.assertEqual(self.folders_of("/sample", pin_cwd=cwd), ([], {"/sample": 2}))
+
+    def test_folder_spelling_pin_strict(self):
+        for cwd in SPELLINGS:
+            with self.subTest(cwd=cwd):
+                self.fresh()
+                self.invoke(ASK, ANSWER, pin_cwd=cwd)
+
+    def test_folder_real_moves(self):
+        real, link = self.root / "real", self.root / "link"
+        real.mkdir()
+        link.symlink_to(real, target_is_directory=True)
+        # Different folders by text: same prefix, case, Unicode form, link, names made of dots, root.
+        path = ["/sample", "/a/b", "/a/bc", "/a/b", "/a/B", "/a/caf\u00e9", "/a/cafe\u0301",
+                str(real), str(link), "/a/b", "/a/.b", "/a/b", "/a/b/...", "/"]
+        # Each stop is reported in two spellings, so it is one move and two rows.
+        moves, rows = self.folders_of(*(cwd for stop in path[1:] for cwd in (stop, "/" + stop + "/.")))
+        self.assertEqual(moves, [{"line": 2 * i, "from": path[i - 1], "to": path[i]} for i in range(1, len(path))])
+        self.assertEqual(rows, {cwd: 1 if cwd == "/sample" else 2 * path.count(cwd) for cwd in path})
+
+    def test_folder_real_moves_strict(self):
+        for cwd in ("/sampler", "/sample/b", "/Sample", "/"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), reason="other_cwd")
+
+    def test_folder_refusals_see_original(self):
+        # The census flags these rows first. Clear its flags to reach the producer's own refusal.
+        for cwd in (*DOTDOT, "sample", "./sample", "/sample/\n", "/sample/\x85/.", 7):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), mutate=self.clear_flags, folders="any", reason="other_cwd")
+        for cwd in (DOTDOT[0], DOTDOT[2], "sample", None):
+            with self.subTest(cwd=cwd, strict=True):
+                self.invoke(ASK, dict(ANSWER, cwd=cwd), mutate=self.clear_flags, reason="other_cwd")
+
+    def test_folder_pin_refusals(self):
+        for cwd in (*DOTDOT, "sample", "/sample/\n"):
+            with self.subTest(cwd=cwd):
+                self.invoke(ASK, ANSWER, pin_cwd=cwd, folders="any", reason="scope")
+        # A strict pin is refused even when every row repeats its exact text.
+        for cwd in ("/sample/\n", "/sample/\x85/."):
+            with self.subTest(cwd=cwd, strict=True):
+                self.fresh()
+                self.invoke(dict(ASK, cwd=cwd), dict(ANSWER, cwd=cwd), pin_cwd=cwd, reason="scope")
+        self.fresh()
+        self.invoke(ASK, ANSWER, pin_cwd=DOTDOT[0], reason="scope")
 
     def test_bad_block(self):
         self.invoke(ASK, message("assistant", [dict(type="text", text="x"), dict(type="future")]),

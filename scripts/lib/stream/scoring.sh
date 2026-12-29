@@ -33,10 +33,16 @@ stalker_score_parallel_limit() {
 stalker_acquire_circuit_lock() {
     local circuit_dir="$1"
     local lock_dir="$circuit_dir/lock"
+    local retries=200
 
     [ -d "$circuit_dir" ] || return 1
     while ! mkdir "$lock_dir" 2>/dev/null; do
         [ -d "$circuit_dir" ] || return 1
+        if [ "$retries" -eq 0 ]; then
+            printf 'Timed out waiting for scorer lock: %s\n' "$lock_dir" >&2
+            return 1
+        fi
+        retries=$((retries - 1))
         sleep 0.05
     done
 }

@@ -38,7 +38,7 @@ LEDGERS = {
 
 RULES = {
     "git-guardian": frozenset({
-        "gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable",
+        "gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.git-read-timeout",
         "gg.unchecked-write-target", "gg.worktree-remove-force", "gg.symbolic-ref",
         "gg.protected-root-move", "gg.local-branch-delete", "gg.force-push", "gg.reset-hard",
         "gg.remote-branch-delete", "gg.clean", "gg.branch-delete", "gg.discard-changes",
@@ -107,7 +107,7 @@ def installed(hook_file):
 
 
 def _append(path, line):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
                  | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
     try:

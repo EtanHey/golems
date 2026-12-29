@@ -14,12 +14,12 @@ from test_gate import ROOT
 
 ADAPTER = ROOT.parents[2] / 'scripts/hooks/codex-policy-hook.py'
 LAUNCHER = ROOT.parents[2] / 'scripts/hooks/fail-open.py'
+MERGE_GATE = ROOT.parents[2] / 'hooks/merge-gate.py'
 SESSION = '019a0000-0000-7000-8000-00000000c0de'  # a Codex root thread id
 
 
-class CodexAdapter(unittest.TestCase):
+class CodexAdapter(test_gate.GateFixture):
     setUp_gate = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     token = test_gate.Gate.token
     commit_pins = test_gate.Gate.commit_pins
     unlock = test_gate.Gate.unlock
@@ -30,6 +30,9 @@ class CodexAdapter(unittest.TestCase):
         hooks.mkdir(parents=True)
         for source in (ADAPTER, LAUNCHER):
             shutil.copy2(source, hooks / source.name)
+        # The adapter also runs merge-gate for Bash; a real install ships it at hooks/.
+        (self.home / 'live/hooks').mkdir()
+        shutil.copy2(MERGE_GATE, self.home / 'live/hooks' / MERGE_GATE.name)
         self.adapter = hooks / ADAPTER.name
 
     def decide(self, tool='Bash', command=None):

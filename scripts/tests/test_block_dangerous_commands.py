@@ -19,6 +19,28 @@ import pytest
 HOOK = Path(__file__).resolve().parents[2] / ".claude" / "hooks" / "block-dangerous-commands.py"
 
 
+@pytest.mark.parametrize("stage", ["branch", "check-ref-format"])
+def test_push_timeout_reason(stage, monkeypatch, capsys):
+    import runpy
+
+    check = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(check.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(check.__globals__, "_record_refusal", lambda rule: None)
+
+    def lookup(argv, **kwargs):
+        if argv[1] == stage:
+            raise subprocess.TimeoutExpired(argv, 5)
+        return subprocess.CompletedProcess(argv, 0, stdout="")
+
+    monkeypatch.setattr(subprocess, "run", lookup)
+    with pytest.raises(SystemExit) as error:
+        check("git push origin HEAD:refs/heads/topic")
+    assert error.value.code == 2
+    message = json.loads(capsys.readouterr().out)["reason"].lower()
+    assert "timed out" in message and "retry" in message
+    assert "main" not in message and "master" not in message
+
+
 def _repo(tmp_path, branch):
     repo = tmp_path / "repo"
     repo.mkdir(parents=True)
@@ -191,6 +213,65 @@ def test_empty_quoted_argument_still_blocks(tmp_path, _run):
             result = _run(repo, "Bash", {"command": command})
             assert result.returncode == 2, (repo.parent.name, command, result.stderr)
             assert json.loads(result.stdout)["decision"] == "block", (command, result.stdout)
+
+
+def test_feature_destinations_with_redirect(tmp_path, _run):
+    repo = _repo(tmp_path, "feature")
+    for target, code in (("123", 0), ("main", 2), ('"master"', 2), ("topic && echo main", 0)):
+        command = f"git push origin {target} 2>&1"
+        result = _run(repo, "Bash", {"command": command})
+        assert result.returncode == code, (command, result.stdout)
+
+
+def test_feature_push_to_main_timeout_and_retry(tmp_path, _run, monkeypatch, capsys):
+    import runpy
+
+    repo = _repo(tmp_path, "feature")
+    command = "git push origin main"
+    hook = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(hook.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(hook.__globals__, "_record_refusal", lambda rule: None)
+
+    def timeout(argv, **kwargs):
+        assert argv == ["git", "branch", "--show-current"] and kwargs["cwd"] == repo
+        raise subprocess.TimeoutExpired(argv, 5)
+
+    with monkeypatch.context() as patch, pytest.raises(SystemExit) as error:
+        patch.setattr(subprocess, "run", timeout)
+        hook(command, repo)
+    assert error.value.code == 2
+    reason = json.loads(capsys.readouterr().out)["reason"].lower()
+    assert "timed out" in reason and "retry" in reason
+    retry = _run(repo, "Bash", {"command": command})
+    assert retry.returncode == 2
+    assert json.loads(retry.stdout)["reason"].startswith("git push blocked on main/master")
+
+
+def test_verified_cleanup_after_branch_timeout(tmp_path, monkeypatch):
+    import runpy
+
+    repo = _repo(tmp_path, "feature")
+    command = "git push origin --delete topic"
+    hook = runpy.run_path(str(HOOK))["check_bash"]
+    monkeypatch.setitem(hook.__globals__, "AUTONOMOUS", False)
+    monkeypatch.setitem(hook.__globals__, "_record_refusal", lambda rule: None)
+
+    def timeout(cwd):
+        raise subprocess.TimeoutExpired("git branch", 5)
+
+    monkeypatch.setitem(hook.__globals__, "_current_branch", timeout)
+    monkeypatch.setitem(hook.__globals__, "_verified_branch_cleanup",
+                        lambda cmd, cwd: (cmd, cwd) == (command, repo))
+    hook(command, repo)
+
+
+def test_numeric_branch_before_redirection(tmp_path, _run):
+    main = _repo(tmp_path, "main")
+    for tail, named in (("123 >out", True), ("2\t>>out", True), ("2>out", False), ("123>>out", False)):
+        result = _run(main, "Bash", {"command": f"git push origin {tail}"})
+        assert result.returncode == 2
+        reason = json.loads(result.stdout)["reason"]
+        assert reason.startswith(NAME_THE_BRANCH) == (not named), (tail, reason)
 
 
 def test_push_with_no_branch_named_says_name_the_branch(tmp_path, _run):

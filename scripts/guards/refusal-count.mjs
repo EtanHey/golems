@@ -33,8 +33,8 @@ const TOOLS = new Set(["shell", "write", "read", "mcp", "other"]);
 // and the older guards' deny() calls; an id outside the list counts as "other".
 export const LEDGERS = [
   { guard: "git-guardian", file: "git-guardian-ledger.jsonl", env: "GIT_GUARDIAN_LEDGER", schema: 1,
-    rules: ["gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.unchecked-write-target",
-      "gg.worktree-remove-force", "gg.symbolic-ref", "gg.protected-root-move", "gg.local-branch-delete",
+    rules: ["gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.git-read-timeout",
+      "gg.unchecked-write-target", "gg.worktree-remove-force", "gg.symbolic-ref", "gg.protected-root-move", "gg.local-branch-delete",
       "gg.force-push", "gg.reset-hard", "gg.remote-branch-delete", "gg.clean", "gg.branch-delete",
       "gg.discard-changes", "gg.delete-files", "gg.sql-destructive", "gg.service-stop", "gg.secret-file-write",
       "gg.kill", "gg.destructive"] },
@@ -51,13 +51,13 @@ export const LEDGERS = [
   { guard: "heredoc-guard", file: "heredoc-guard-ledger.jsonl", env: "HEREDOC_GUARD_LEDGER", schema: 0,
     rules: ["command-substitution", "parse-error"] },
   { guard: "antigravity-brief-gate", file: "antigravity-brief-gate-ledger.jsonl", env: "ANTIGRAVITY_BRIEF_GATE_LEDGER", schema: 0,
-    rules: ["fail-closed", "error"], pattern: /^checks-[1-5]{1,5}$/ },
+    rules: ["fail-closed", "error"], pattern: /^checks-[1-6]{1,6}$/ },
 ];
 
 // Tool-policy hooks golems installs that keep no refusal ledger: their refusals are not in the total.
 // (Stop and prompt hooks are not tool refusals and are not listed.)
 export const NOT_COUNTED = [
-  "tmp-block", "m1-window-gate", "collab-guard", "daemon-gate-precheck", "thread-group-gate", "model-pin-gate",
+  "tmp-block", "m1-window-gate", "collab-guard", "daemon-gate-precheck", "merge-gate", "thread-group-gate", "thread-settle-gate", "model-pin-gate",
   "reviewer-order-gate", "agent-routing-reload-gate (its ledger records fail-open allows, not refusals)",
   "worker-permission (PermissionRequest)", "the launcher's own denials (hook missing, broken or timed out)",
   "the Codex adapter's own denials (codex-policy-hook.py: check couldn't run, timeout, patch transport, config patch, missing cwd, PermissionRequest)",
@@ -133,7 +133,12 @@ export function readLedgers({ dir, env = process.env, account }) {
   const status = [];
   let bad = 0;
   for (const ledger of LEDGERS) {
-    const file = dir ? path.join(dir, ledger.file) : (env[ledger.env] || path.join(homedir(), ".claude/logs", ledger.file));
+    let file = dir ? path.join(dir, ledger.file) : env[ledger.env];
+    // Match the shared writer's ~/ expansion without normalizing .. across symlinks.
+    if (!dir && ledger.schema === 1 && file?.startsWith("~/")) {
+      file = (env.HOME ?? homedir()).replace(/\/+$/, "") + file.slice(1);
+    }
+    file ||= path.join(homedir(), ".claude/logs", ledger.file);
     const opened = openLedger(file);
     if (opened.missing) { status.push({ guard: ledger.guard, count: null, note: `no record (looked for ${file})` }); continue; }
     if (opened.unavailable) { status.push({ guard: ledger.guard, count: null, note: `unavailable: ${opened.unavailable} (${file})` }); continue; }

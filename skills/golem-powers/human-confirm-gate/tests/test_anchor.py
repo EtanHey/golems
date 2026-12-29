@@ -23,9 +23,8 @@ from test_commands import ROOT
 PRIVATE_CORPUS = ROOT.parents[2] / 'docs.local/human-confirm-anchor-integrity/private-flag-corpus.json'
 
 
-class Anchor(unittest.TestCase):
+class Anchor(test_gate.GateFixture):
     setUp = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     token = test_gate.Gate.token
     run_hook = test_gate.Gate.run_hook
     unlock = test_gate.Gate.unlock
@@ -106,14 +105,12 @@ class Anchor(unittest.TestCase):
         self.policy.write_text('human ' + self.lead_key.with_suffix('.pub').read_text())
         adjacent = self.policy.parent / 'human-confirm.anchor.sha256'
         adjacent.write_text(hashlib.sha256(self.policy.read_bytes()).hexdigest() + '\n'); adjacent.chmod(0o600)
+        self.lock_targets[adjacent] = adjacent.lstat()
         os.chflags(adjacent, stat.UF_IMMUTABLE)
         self.lock()
-        try:
-            self.key = self.lead_key
-            self.fresh_token()
-            self.assertEqual(self.run_hook()[0], 2)
-        finally:
-            os.chflags(adjacent, 0)
+        self.key = self.lead_key
+        self.fresh_token()
+        self.assertEqual(self.run_hook()[0], 2)
 
     def test_pin_requires_owner_review_of_principals_and_keys(self):
         from tokens import pin_anchor
@@ -182,12 +179,10 @@ class Anchor(unittest.TestCase):
         real = self.home / 'real-anchor'
         self.unlock()
         self.policy.rename(real); self.policy.symlink_to(real)
+        self.lock_targets[real] = real.lstat()
         os.chflags(real, stat.UF_IMMUTABLE); self.lock()
-        try:
-            self.fresh_token()
-            self.assertEqual(self.run_hook()[0], 2)
-        finally:
-            os.chflags(real, 0)
+        self.fresh_token()
+        self.assertEqual(self.run_hook()[0], 2)
 
     def test_opaque_writers_cannot_change_the_locked_anchor(self):
         source = self.home / 'evil'; source.write_text('human evil\n')
@@ -370,13 +365,18 @@ class Platform(unittest.TestCase):
 
     def test_launcher_preloads_runpy_lazy_imports_from_the_stdlib(self):
         launcher = ROOT.parents[2] / 'scripts/hooks/fail-open.py'
-        # Load the launcher module only (main() never runs, sys.path is untouched),
-        # then check the security property: runpy's lazy imports are already
-        # loaded, from the stdlib. Which of them the interpreter itself imported
-        # at startup varies by build, so pre-launch membership is not asserted.
+        # Stop the launcher's own run at the step that adds the hook's dir to sys.path (no
+        # hook runs), then check the security property there: runpy's lazy imports are
+        # already loaded, from the stdlib. Which of them the interpreter itself imported at
+        # startup varies by build, so pre-launch membership is not asserted.
         probe = ('import importlib.util, sys; spec = importlib.util.spec_from_file_location("launcher", %r);' % str(launcher) +
-                 'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod);'
-                 'origins = {m: getattr(getattr(sys.modules.get(m), "__spec__", None), "origin", None) for m in ("pkgutil", "warnings")};'
+                 'mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); origins = {};\n'
+                 'def stop(hook_dir):\n'
+                 '    origins.update({m: getattr(getattr(sys.modules.get(m), "__spec__", None), "origin", None) for m in ("pkgutil", "warnings")})\n'
+                 '    raise SystemExit\n'
+                 'mod._scrub_path = stop\n'
+                 'try: mod.run_inline([mod.__file__], False)\n'
+                 'except SystemExit: pass\n'
                  'import json, os, sysconfig; std = os.path.realpath(sysconfig.get_paths()["stdlib"]);'
                  'print(json.dumps({m: bool(o) and os.path.realpath(o).startswith(std + os.sep) for m, o in origins.items()}))')
         out = subprocess.run([sys.executable, '-I', '-S', '-c', probe], capture_output=True, text=True, check=True).stdout

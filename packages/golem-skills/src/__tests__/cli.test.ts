@@ -1,22 +1,10 @@
+import { CLI, run } from "./run-cli";
 import { testBun } from "@golems/shared/test-bun";
 import { describe, test, expect, setDefaultTimeout } from "bun:test";
 import { join } from "node:path";
 
 // These tests spawn node/bun; a cold CI runner can exceed bun's 5s default.
 setDefaultTimeout(15_000);
-
-const CLI = join(import.meta.dir, "..", "index.ts");
-
-async function run(...args: string[]) {
-  const proc = Bun.spawn([...testBun, CLI, ...args], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-  return { stdout, stderr, exitCode };
-}
 
 describe("golems-cli routing", () => {
   test("no args shows help", async () => {
@@ -82,7 +70,7 @@ describe("golems-cli routing", () => {
       const proc = Bun.spawn([...testBun, CLI, "wizard"], {
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, HOME: tmpHome },
+        env: { PATH: process.env.PATH, HOME: tmpHome },
       });
       const stdout = await new Response(proc.stdout).text();
       await proc.exited;

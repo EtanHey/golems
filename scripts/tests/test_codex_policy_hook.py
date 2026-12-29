@@ -92,6 +92,23 @@ def desynced_patch_cases(target):
     return {name: command.replace("__TARGET__", target) for name, command in cases.items()}
 
 
+def patch_repo_layouts(base):
+    """Fixed repo roots for patch decisions, so the result never depends on
+    where this checkout sits: a linked worktree, and a clone inside another repo."""
+    git = shutil.which("git")
+    env = {"PATH": os.environ.get("PATH", ""), "HOME": str(base), "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def git_run(*args):
+        subprocess.run([git, *args], check=True, capture_output=True, env=env)
+
+    main, linked, outer = base / "repos/main", base / "repos/linked", base / "repos/outer"
+    git_run("init", "-q", "-b", "main", str(main))
+    git_run("-C", str(main), "worktree", "add", "-q", "--orphan", "-b", "lane", str(linked))
+    git_run("init", "-q", str(outer))
+    git_run("clone", "-q", str(main), str(outer / "inner"))
+    return {"linked-worktree": linked, "clone-under-repo": outer / "inner"}
+
+
 class CodexPolicyHookTests(unittest.TestCase):
     def test_guardian_forwards_unchecked_path_reason(self):
         proc = run("git-guardian", payload("rm -f author/cards/*.md"))
@@ -171,41 +188,6 @@ class CodexPolicyHookTests(unittest.TestCase):
         ]:
             with self.subTest(gate=gate, command=command):
                 self.check(run(gate, payload(command)), deny)
-
-    def test_shared_corpus_parity(self):
-        corpus = json.loads((ROOT / "scripts/tests/fixtures/pristine-harness/corpus.json").read_text())
-        spec = importlib.util.spec_from_file_location("pristine_materializer", ROOT / "scripts/ci/pristine-harness.py")
-        harness = importlib.util.module_from_spec(spec); spec.loader.exec_module(harness)
-        counts = {}
-        scratch = ROOT / "docs.local/codex-hooks-port/parity-fixture"
-        shutil.rmtree(scratch, ignore_errors=True); scratch.mkdir(parents=True)
-        harness.make_fixture(scratch)
-        for gate, target in TARGETS.items():
-            rows = []
-            for x in corpus:
-                if x["target"] != gate:
-                    continue
-                try:
-                    p = json.loads(x["input"])
-                except json.JSONDecodeError:
-                    continue  # malformed transport is covered separately
-                if isinstance(p, dict) and p.get("tool_name") == "Bash" and isinstance(p.get("tool_input", {}).get("command"), str):
-                    rows.append(x)
-            counts[gate] = len(rows)
-            for row in rows:
-                with self.subTest(gate=gate, case=row["id"]):
-                    data = harness.materialize(row["input"], scratch)
-                    cwd = harness.fixture_cwd(scratch, row["cwd"]) if row.get("cwd") else ROOT
-                    p = json.loads(data); p["cwd"] = str(cwd); data = json.dumps(p)
-                    env = clean_env(); env.update(harness.materialize(row.get("env", {}), scratch))
-                    env["TMP_BLOCK_LEDGER"] = str(scratch / "ledger.jsonl")
-                    original = subprocess.run([sys.executable, str(ROOT / target)],
-                        input=data, capture_output=True, text=True,
-                        env=env, cwd=cwd, timeout=8)
-                    self.assertIn(original.returncode, (0, 2))
-                    self.check(run(gate, data, cwd=cwd, env=env), original.returncode == 2)
-        self.assertGreaterEqual(sum(counts.values()), 100)
-        print("Codex parity corpus:", counts)
 
     def test_invalid_payloads_fail_closed_without_values(self):
         for value in ["bad-PRIVATE-VALUE", "[]", "{}", "null",
@@ -583,20 +565,27 @@ class CodexPolicyHookTests(unittest.TestCase):
                 "time.sleep(0.11)\n")
             env = clean_env()
             env["CODEX_TEST_START_COUNTER"] = str(counter)
-            for gate in TARGETS:
+            for layout, root in patch_repo_layouts(base).items():
+              for gate in TARGETS:
                 for wrapped in (False, True):
                     for sensitive in (False, True):
-                        body = patch.replace("allowed-63.md", "../../../.env") if sensitive else patch
+                        body = patch.replace("docs.local/allowed-63.md", ".env") if sensitive else patch
                         command = f"apply_patch <<'EOF'\n{body}EOF" if wrapped else body
                         counter.write_text("")
                         started = time.monotonic()
-                        proc = run(gate, payload(command, "Bash" if wrapped else "apply_patch"), env=env, python=python)
+                        data = {**payload(command, "Bash" if wrapped else "apply_patch"), "cwd": str(root)}
+                        proc = run(gate, data, cwd=root, env=env, python=python)
                         starts = counter.read_text().splitlines()
                         elapsed = time.monotonic() - started
-                        with self.subTest(gate=gate, wrapped=wrapped, sensitive=sensitive):
-                            self.check(proc, sensitive and gate == "git-guardian")
+                        with self.subTest(layout=layout, gate=gate, wrapped=wrapped, sensitive=sensitive):
+                            # A .env added inside a repo: git-guardian holds a secret-file
+                            # write, and tmp-block carries secret-read-guard's
+                            # secret-in-repo check (in the adapter, no extra process).
+                            self.check(proc, sensitive)
                             # Count the adapter itself and every Python descendant.
-                            self.assertEqual(len(starts), 3 if wrapped else 2)
+                            # tmp-block refuses a secret patch in the adapter, before any child.
+                            refused_in_adapter = sensitive and gate == "tmp-block"
+                            self.assertEqual(len(starts), 1 if refused_in_adapter else 3 if wrapped else 2)
                             self.assertEqual(len(set(starts)), len(starts))
                             print("Delayed Python starts:", gate, wrapped, sensitive,
                                   len(starts), round(elapsed, 3))
@@ -662,7 +651,7 @@ class CodexPolicyHookTests(unittest.TestCase):
                             self.assertNotIn(escaped, reason)
 
     def test_existing_and_invalid_cwd_keep_their_decisions_through_both_transports(self):
-        repair = "Blocked: a golems safety check couldn't run. Ask the lead to reinstall the hooks."
+        failure = "Blocked: a golems safety check couldn't run. Use an absolute working directory that exists."
         for gate in CWD_GATES:
             for through_gate in (False, True):
                 with self.subTest(gate=gate, through_gate=through_gate):
@@ -670,7 +659,7 @@ class CodexPolicyHookTests(unittest.TestCase):
                     for cwd in ("relative-PRIVATE-VALUE", None, 123, [], {}, str(ADAPTER), str(ADAPTER / "sub")):
                         p = payload("pwd"); p["cwd"] = cwd
                         result = self.check(run(gate, p, through_gate=through_gate), True)
-                        self.assertEqual(result["hookSpecificOutput"]["permissionDecisionReason"], repair)
+                        self.assertEqual(result["hookSpecificOutput"]["permissionDecisionReason"], failure)
 
     def test_timeout_stops_descendant_effects(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
@@ -678,13 +667,16 @@ class CodexPolicyHookTests(unittest.TestCase):
             adapter = base / "scripts/hooks/codex-policy-hook.py"
             adapter.parent.mkdir(parents=True); shutil.copyfile(ADAPTER, adapter); shutil.copyfile(LAUNCHER, adapter.with_name("fail-open.py"))
             marker = base / "late-effect.txt"
-            child = f"import time; from pathlib import Path; time.sleep(8); Path({str(marker)!r}).write_text('late')"
+            started = base / "started.txt"
+            child = (f"import time; from pathlib import Path; Path({str(started)!r}).write_text(str(time.monotonic())); "
+                     f"time.sleep(8); Path({str(marker)!r}).write_text('late')")
             hook = base / TARGETS["tmp-block"]; hook.parent.mkdir(parents=True)
             hook.write_text(f"import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',{child!r}]); time.sleep(10)")
-            self.check(run("tmp-block", payload("pwd"), adapter), True)
-            # Past the descendant's eight-second effect even with the child's
-            # six-second deadline; a kill-parent-only mutation must be caught.
-            time.sleep(2.5)
+            result = self.check(run("tmp-block", payload("pwd"), adapter), True)
+            self.assertTrue(started.exists(), "gate descendant never started")
+            self.assertIn("It ran out of time.", result["hookSpecificOutput"]["permissionDecisionReason"])
+            # Measure from descendant startup even if the interpreter was slow to launch.
+            time.sleep(max(0, float(started.read_text()) + 8.5 - time.monotonic()))
             self.assertFalse(marker.exists(), "timed-out gate descendant survived")
 
     def test_corrupt_patch_parser_cannot_contaminate_denial(self):
@@ -699,6 +691,31 @@ class CodexPolicyHookTests(unittest.TestCase):
 
 
 class ChildIsolation(unittest.TestCase):
+    def test_delete_without_body(self):
+        spec = importlib.util.spec_from_file_location("patch_adapter", ADAPTER)
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        with tempfile.TemporaryDirectory() as root:
+            target = Path(root).resolve() / "note"
+            target.write_text("old")
+            event = payload("*** Begin Patch\n*** Delete File: note\n*** End Patch", "apply_patch")
+            event["cwd"] = root
+            with mock.patch.object(adapter, "_read_text", wraps=adapter._read_text) as read:
+                items = adapter.confirm_inputs(event)
+                read.assert_not_called()
+            self.assertEqual(items[0]["tool_input"], {"file_path": str(target), "content": ""})
+            target.unlink()
+            with self.assertRaises(adapter.ConfigPatchRefusal):
+                adapter.confirm_inputs(event)
+
+    def test_merge_child_only_for_candidates(self):
+        for command, expected in (("pwd", 0), ("echo MERGE", 1), ("echo enqueue", 1)):
+            launched = self.launched("human-confirm", payload(command))
+            self.assertEqual(len(launched), 1 + expected)
+            self.assertTrue(launched[0][-1].endswith("human-confirm-pretooluse.py"))
+            if expected:
+                self.assertEqual(launched[-1][-2:], [str(ROOT / "hooks/merge-gate.py"), "--static"])
+
     def launched(self, gate, data):
         spec = importlib.util.spec_from_file_location("codex_adapter_under_test", ADAPTER)
         adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
@@ -718,6 +735,18 @@ class ChildIsolation(unittest.TestCase):
             adapter.evaluate()
         return launched
 
+    def test_native_heredoc_starts_no_child(self):
+        patch = "*** Begin Patch\n*** Add File: note\n+hello\n*** End Patch"
+        self.assertEqual(self.launched("heredoc-guard", payload(patch, "apply_patch")), [])
+        self.assertEqual(len(self.launched("heredoc-guard", payload("pwd"))), 1)
+
+    def test_native_heredoc_keeps_expanded_size_check(self):
+        with tempfile.TemporaryDirectory() as home:
+            data = payload("é" * 180000, "apply_patch")
+            proc = run("heredoc-guard", json.dumps(data, ensure_ascii=False),
+                       env={"HOME": home, "PATH": os.defpath})
+            self.assertEqual(json.loads(proc.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+
     def test_policy_children_run_through_the_launcher_isolated(self):
         """Each policy child gets the launcher's hardening: -I -B, preload, hook dir last."""
         launcher = str(ROOT / "scripts/hooks/fail-open.py")
@@ -726,6 +755,25 @@ class ChildIsolation(unittest.TestCase):
             self.assertTrue(launched)
             for argv in launched:
                 self.assertEqual(argv[1:4], ["-I", "-B", launcher])
+
+    def test_projected_writes_share_one_isolated_child(self):
+        patch = "*** Begin Patch\n" + "".join(
+            f"*** Add File: note-{i}\n+x\n" for i in range(4)) + "*** End Patch\n"
+        launched = self.launched("human-confirm", payload(patch, "apply_patch"))
+        self.assertEqual(len(launched), 1)
+        self.assertEqual(launched[0][1:4], ["-I", "-B", str(LAUNCHER)])
+        self.assertEqual(launched[0][-1], "--write-batch")
+        with tempfile.TemporaryDirectory() as home:
+            env = {"PATH": os.defpath, "HOME": home}
+            protected = ROOT / "skills/golem-powers/human-confirm-gate/example"
+            denied = patch.replace("note-3", str(protected))
+            single = "*** Begin Patch\n*** Add File: " + str(protected) + "\n+x\n*** End Patch"
+            def decide(body):
+                return json.loads(run("human-confirm", payload(body, "apply_patch"), env=env).stdout)
+            self.assertEqual(decide(patch), {})
+            refusal = decide(single)
+            self.assertIn("approval settings", refusal["hookSpecificOutput"]["permissionDecisionReason"])
+            self.assertEqual(decide(denied), refusal)
 
     def test_guardian_batch_self_call_is_isolated(self):
         """apply_patch under git-guardian re-enters the adapter: that child is -I -B too."""

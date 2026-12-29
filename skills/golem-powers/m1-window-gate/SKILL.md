@@ -5,8 +5,9 @@ description: Guard M1 dispatch and client seats during maintenance.
 # M1 window gate
 
 The `client` manifest explicitly selects `--mode seat`, independently of host
-discovery. Seat mode checks `~/.golems/m1-procedure.lock` with one lstat when
-absent, then ALLOWs without reading configuration or loading the shell parser.
+discovery. Even without a procedure lock, both modes parse potential power
+commands and refuse display locks, sleep, restarts, shutdowns and power changes
+in visible shell and inline script text, without inspecting external scripts.
 A real lock directory with an `owner.json` containing the procedure's exact
 SHA/timestamp stem and current UID blocks heavy or mutating Bash and Write,
 Edit, MultiEdit and NotebookEdit. Symlinks, files, missing/unreadable or invalid

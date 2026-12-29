@@ -1,3 +1,4 @@
+import argparse
 import copy
 import importlib.util
 import json
@@ -25,6 +26,51 @@ def delta(result, **hashes):
 
 def check(base, actual, declarations):
     return harness.compare_captures({"example": base}, {"example": actual}, declarations, "darwin")
+
+
+@pytest.mark.parametrize("mutation,diagnostic", [
+    ("none", ""), ("launcher", "launcher goldens differ"), ("python", "Python goldens differ"),
+    ("candidate", "undeclared difference"), ("delta", "stale delta"),
+])
+def test_combined_pristine_verdicts(tmp_path, monkeypatch, capsys, mutation, diagnostic):
+    cases = [{"id": "example", "target": "parser"}, {"id": "cli", "target": "launcher"}]
+    baseline = {"example": capture("base"), "cli": capture("launcher")}
+    candidate = dict(baseline)
+    expected = {"example": baseline["example"], "cli": harness.fingerprint(baseline["cli"])}
+    if mutation == "launcher":
+        expected["cli"]["exit"] = 1
+    if mutation == "python":
+        expected["example"] = capture("different")
+    if mutation == "candidate":
+        candidate["example"] = capture("different")
+    monkeypatch.setattr(harness, "GOLDENS", tmp_path / "goldens.json")
+    harness.GOLDENS.write_text(json.dumps({"base": harness.BASE, "results": expected}))
+    monkeypatch.setattr(harness, "DELTA_PATH", Path("deltas.json"))
+    if mutation == "delta":
+        (tmp_path / harness.DELTA_PATH).write_text(json.dumps([delta(candidate["example"])]))
+    monkeypatch.setattr(harness, "make_base", lambda path: None)
+    monkeypatch.setattr(harness, "validate_baseline", lambda cases, measured: None)
+    commands = ("check", "verify-goldens", "check-and-verify")
+    for action in commands:
+        args = argparse.Namespace(action=action, candidate_root=tmp_path)
+        verifies = action != "check"
+        checks = action != "verify-goldens"
+        stale = mutation == "python" or (mutation == "launcher" and verifies)
+        with patch.object(harness, "execute", side_effect=[baseline, candidate]) as execute:
+            if stale:
+                with pytest.raises(SystemExit) as error:
+                    harness.run_locked(args, argparse.ArgumentParser(), cases, tmp_path)
+                assert error.value.code == 2
+            else:
+                rc = harness.run_locked(args, argparse.ArgumentParser(), cases, tmp_path)
+                assert rc == int(checks and mutation in ("candidate", "delta"))
+            trees = [call.args[1] for call in execute.call_args_list]
+            assert trees == [tmp_path / "base"] + ([tmp_path.resolve()] if checks and not stale else [])
+        output = capsys.readouterr()
+        if stale or (checks and mutation in ("candidate", "delta")):
+            assert diagnostic in output.err
+        if verifies and not stale:
+            assert "GOLDENS PASS 2" in output.out
 
 
 def test_undeclared_difference_fails():
