@@ -64,9 +64,14 @@ teardown() {
 @test "review diagnostics respect streams and reuse the filtered review" {
   printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
   printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$LOG"' \
+    'if [[ "$*" == *--plain* && -n "$FULL" ]]; then echo "$FULL" >&2; exit 1; fi' \
     'if [[ "$*" == *--prompt-only* ]]; then printf "%b\\n" "$BODY"; fi' > "$TEST_ROOT/cr"
   chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
   script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/pr-ready.sh"
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" FULL="Full review stopped" bash "$script"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Full review stopped"* ]]
+  [[ "$output" != *"✅"* ]]
   for body in "Rate limit exceeded" "Please sign in" "Login required"; do
     run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY="$body" bash "$script"
     [ "$status" -eq 1 ]
