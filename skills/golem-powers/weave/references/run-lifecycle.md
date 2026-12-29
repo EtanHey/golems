@@ -511,10 +511,10 @@ Briefs that point workers at skill files MUST use the real path: skills live at
 `$HOME/.golems/skills/golem-powers/` (registered via `~/.claude/skills/` symlinks);
 `$HOME/Gits/golem-powers` does not exist — a brief pointing there strands the worker.
 
-**Pointer-brief law (2026-07-02 fleet standing contract):** pane sends are
+**Pointer-brief law (2026-07-02 fleet standing contract):** worker messages are
 **one line** ("Read and follow `<file>`") — the payload lives in the brief/collab
 file on disk with report path + DONE marker + green criteria. Boot prompts >1
-paragraph get CHUNKED on idle panes and wedge them. The discharge harness stays
+paragraph go in that file. The discharge harness stays
 **engine-agnostic** (briefs on disk + one-line pointers) so Codex workers swap in
 minutes. [g1:99-100 → 2026-06-06-evening.md:47-48,53-55; g2:22,31]
 
