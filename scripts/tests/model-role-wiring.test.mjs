@@ -3,15 +3,17 @@ import { test } from 'node:test';
 import { readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync, execSync } from 'node:child_process';
-import { parse } from 'yaml';
 import { lint } from '../ci/check-model-role-drift.mjs';
+import { parseDocument } from '../lib/vendor/actions-yaml.generated.mjs'; // This CI job installs no packages.
 const root = new URL('../../', import.meta.url).pathname;
 const read = p => readFileSync(join(root, p), 'utf8');
 const config = JSON.parse(read('standards/model-roles.json'));
 const roles = ['codex.implement', 'claude.judgment', 'claude.subagent.cheap', 'claude.subagent.mechanical', 'gemini.gather.text', 'gemini.gather.visual'];
 
 test('the large-plan capability file parses, with plan mode beside monitor cleanup', () => {
-  const { platform_features: features } = parse(read('skills/golem-powers/large-plan/adapters/capabilities.yaml'));
+  const file = parseDocument(read('skills/golem-powers/large-plan/adapters/capabilities.yaml'));
+  assert.deepEqual(file.errors, []);
+  const { platform_features: features } = file.toJS();
   assert.ok(features.plan_mode?.claude_code);
   assert.ok(features.monitor_cleanup?.t3);
 });
