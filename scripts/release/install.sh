@@ -619,10 +619,12 @@ awk '{s=s $0} END {
   }
 }' "$retired_list" > "$work/retired-skills"
 is_retired_skill() { [ -n "$(awk -v name="$1" '$0==name {print "yes"; exit}' "$work/retired-skills")" ]; }
-# A retired layer's link goes from any golems checkout too. Every other target is somebody's own.
+# A retired layer's link goes from any golems checkout too, whatever its folder is called: the
+# checkout proves itself by two files. Every other target is somebody's own.
 is_retired_checkout_link() {
   is_retired_skill "$1" || return 1
-  case "$2" in */skills/golem-powers/*) is_golems_checkout_skill "$2" ;; *) return 1 ;; esac
+  checkout=${2%/skills/golem-powers/"$1"}
+  [ "$checkout" != "$2" ] && [ -f "$checkout/skills/catalog.json" ] && [ -f "$checkout/scripts/release/install.sh" ]
 }
 for client in .claude .agents; do
   mkdir -p "$HOME/$client/skills"
