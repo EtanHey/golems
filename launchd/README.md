@@ -64,11 +64,11 @@ its candidate or loaded job. The message gives the holder's PID and when it
 took the lock. Retry after it finishes. If that process died, a new installer
 can take over by renaming its unique owner marker. For an empty lock left by
 an older installer, confirm no install or relocation is active before using `rmdir`.
-Both entrypoints let a running finite job finish before replacing it. If it
+Both entrypoints wait for a running job only when its installed plist sets
+`StartInterval` or `StartCalendarInterval` without an active `KeepAlive` policy. If it
 is still running after 120 seconds, they exit with the job loaded and the
-installed definition intact. An untimed ComfyUI server or stream watcher
-can run indefinitely even when `KeepAlive` is false or absent. The installer
-replaces those services without waiting for them to finish.
+installed definition intact. Untimed servers such as ComfyUI and the stream
+watcher are replaced immediately.
 
 The batch, single-job and morning digest installers keep a uniquely named
 `.prev.*` plist backup until bootstrap succeeds. They wait for the old label

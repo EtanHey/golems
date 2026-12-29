@@ -44,27 +44,21 @@ job_summary() {
 }
 # The installed definition, not the candidate, controls the current run.
 finite_job() {
-  local label=$1 installed=$2 kind
+  local installed=$1 kind
   [[ -f "$installed" ]] && plutil -lint "$installed" >/dev/null 2>&1 || return 1
   kind=$(plutil -type KeepAlive "$installed" 2>/dev/null || true)
   if [[ $kind == dictionary ]] || [[ $kind == bool && $(plutil -extract KeepAlive raw -o - "$installed") == true ]]; then
     return 1
   fi
-  # The on-demand server and the original watcher can run indefinitely
-  # without KeepAlive. Still protect an installed timer under either label.
-  case "$label" in
-    com.golems.comfyui|com.golems.stream-watcher)
-      plutil -type StartInterval "$installed" >/dev/null 2>&1 ||
-        plutil -type StartCalendarInterval "$installed" >/dev/null 2>&1 ;;
-    *) return 0 ;;
-  esac
+  plutil -type StartInterval "$installed" >/dev/null 2>&1 ||
+    plutil -type StartCalendarInterval "$installed" >/dev/null 2>&1
 }
 
 # Report only whether we must boot out (and, on failure, restore) a loaded job.
 install_state() {
   local label=$1 installed=$2 candidate=$3 backup=$4 finite=0
   local summary idle=0 attempt=0 deadline=$((SECONDS + 120))
-  if finite_job "$label" "$installed"; then finite=1; fi
+  if finite_job "$installed"; then finite=1; fi
   while summary=$(job_summary "$label" 2>/dev/null); do
     if (( ! finite )); then echo loaded; return; fi
     # A timer can fire between the idle observation and the final presence

@@ -140,6 +140,22 @@ for (const [label, policy] of [
   }, 30000);
 }
 
+test('an unfamiliar server without a timer is replaced immediately', () => {
+  const label = 'com.example.future-server';
+  const f = fixture(label, '<key>RunAtLoad</key><true/>');
+  try {
+    writeFileSync(join(f.home, 'busy'), '1');
+    writeFileSync(f.plist + '.candidate', f.old.replace('OLD-DEFINITION', 'NEW-DEFINITION'));
+    const script = 'set -euo pipefail; source "$1"; domain=fixture; lock_install "$2"; activate_candidate "$2" "$3"';
+    const r = Bun.spawnSync(['bash', '-c', script, 'test', join(root, 'launchd/unload-label.sh'), label, f.plist], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+    });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(existsSync(join(f.home, 'waits')), 'waited for an untimed server with an unfamiliar label').toBe(false);
+    expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+  } finally { rmSync(f.home, { recursive: true, force: true }); }
+});
+
 test('a service label still waits for an installed calendar job', () => {
   const label = 'com.golems.stream-watcher';
   const f = fixture(label, '<key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer></dict>');
