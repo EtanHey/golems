@@ -164,3 +164,35 @@ def test_keep_refusal_still_releases_close(closing, monkeypatch):
     assert closing.record()["state"] == "bound" and closing.source.is_dir()
     closing.receipts.clear()
     assert closing.close()[1] == 0 and len(closing.receipts) == 1
+
+
+@pytest.mark.parametrize("stop", ["local_files", "retire"])
+@pytest.mark.parametrize("status", ["?? new-note", " M tracked"], ids=["untracked", "dirty"])
+def test_interrupted_refusal_returns_lease(closing, monkeypatch, stop, status):
+    def interrupt(*args):
+        raise SystemExit(77)
+
+    # Stop after begin-close or after the archive is ready, before any removal.
+    change = closing.source / status[3:]
+    if status.startswith(" M"):
+        change.write_text("original")
+    with monkeypatch.context() as cut, pytest.raises(SystemExit, match="77"):
+        cut.setattr(lane.retire, stop, interrupt)
+        closing.close()
+    assert closing.record()["state"] == "closing" and not closing.receipts
+    change.write_text("unsaved")
+    with monkeypatch.context() as dirty:
+        dirty.setattr(lane.retire, "local_files", lambda _: ([], status + "\0"))
+        for _ in range(2):
+            result, code = closing.close()
+            assert code == 1 and "uncommitted" in result["reason"]
+            assert closing.record()["state"] == "bound", "ordinary refusal stranded a closing lease"
+            assert result["disposition"] == "RETAINED" and not closing.receipts
+            assert change.read_text() == "unsaved"
+    change.rename(closing.source.parent / "saved")
+    if status.startswith(" M"):
+        change.write_text("original")
+    result, code = closing.close()
+    assert code == 0 and result["disposition"] == "REMOVED"
+    assert closing.record()["state"] == "closed"
+    assert closing.close() == (result, 0) and len(closing.receipts) == 1

@@ -269,22 +269,23 @@ def close_lane(args):
                 if "resource_generation" in record:
                     generation.verify(path, record["resource_generation"])
                     summary["generation_check"] = "verified"
+                identity = list(retire.directory_identity(path))
+                if state is not None and state.get("source_identity") != identity:
+                    raise ValueError("worktree identity changed since close began")
+                # The original directory is still here. A refusal gives the lease back.
+                summary["disposition"] = "RETAINED"
                 entries, status = retire.local_files(path)
                 if any(line and not line.startswith("!! ") for line in status.split("\0")):
                     raise ValueError("uncommitted tracked changes or untracked files; worktree retained")
                 patterns = retire.regenerable_patterns()
                 retire.inspect_ignored(dict(path=str(path)), path, [name for kind, name in entries
                     if kind == "!!" and not retire.is_regenerable(name, patterns)])
-                identity = list(retire.directory_identity(path))
                 if state is None:
                     destination.mkdir(parents=True, mode=0o700, exist_ok=False)
                     state = dict(close_identity(record), stage="preparing", source_identity=identity,
                                  close_token=token)
                     write_close_state(destination, state)
                     archive_files(path, entries, destination, record)
-                elif state.get("source_identity") != identity:
-                    raise ValueError("worktree identity changed since close began")
-                summary["disposition"] = "RETAINED"
                 verify_close_archive(record, path, destination, state, source_present=True)
                 state["stage"] = "archived"
                 write_close_state(destination, state)
