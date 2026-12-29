@@ -70,12 +70,14 @@ const documents = tree => [
 
 function toolWords(layer, tree) {
   if (!layer.toolWords?.length) return [];
-  const word = new RegExp(`(?<![\\w-])(${layer.toolWords.join('|')})(?![a-z0-9-]|_(?!_))`, 'i');
+  // A skill's name counts as a slash command, not inside a path.
+  const commands = layer.skills.map(name => `(?<![\\w./~>-])/${name}(?![\\w/-])`);
+  const word = new RegExp([...commands, `(?<![\\w-])(?:${layer.toolWords.join('|')})(?![a-z0-9-]|_(?!_))`].join('|'), 'i');
   const allowed = Object.keys(layer.toolWordsAllowed ?? {});
   return documents(tree).filter(path => !allowed.some(place => place.endsWith('/') ? path.startsWith(place) : path === place))
     .flatMap(path => readFileSync(join(tree, path), 'utf8').split('\n').flatMap((line, index) => {
       const found = line.match(word);
-      return found ? [`tool word ${path}:${index + 1}: ${found[1]} belongs to ${layer.name}, which is retired; say the rule without it`] : [];
+      return found ? [`tool word ${path}:${index + 1}: ${found[0]} belongs to ${layer.name}, which is retired; say the rule without it`] : [];
     }));
 }
 
