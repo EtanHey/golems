@@ -5,6 +5,7 @@
 // Reads JSON on stdin from merge-preflight. NEED-FILES asks for the diff, NEED-SOURCES
 // for the files at the pinned head that could contain a named variant.
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { isatty } from 'node:tty';
 import { pathToFileURL } from 'node:url';
 import { visibleText } from './pr-loop-record.mjs';
 
@@ -357,7 +358,8 @@ function main(input) {
 
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const help = process.argv.includes('--help');
-  if (help || process.stdin.isTTY) {
+  // process.stdin would make the pipe non-blocking, and the read below fails while the text is on its way.
+  if (help || isatty(0)) {
     const usage = [
       'Usage: node scripts/ci/defect-class.mjs < input.json',
       'merge-preflight sends PR metadata, files and sources as JSON on stdin.',
