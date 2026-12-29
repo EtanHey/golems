@@ -50,6 +50,7 @@ class DefectClass(unittest.TestCase):
         help_result = subprocess.run(command + ['--help'], env=env, input='', capture_output=True, text=True)
         self.assertEqual(help_result.returncode, 0)
         self.assertEqual(terminal.stderr, help_result.stdout)
+        self.assertIn('filed #<number>', help_result.stdout)
         for field in ('merge-preflight', 'JSON', '## Defect class', 'Class:', 'Search:', '| Place | State |', 'Variant tests:'):
             self.assertIn(field, help_result.stdout)
         empty = subprocess.run(command, env=env, input='', capture_output=True, text=True)

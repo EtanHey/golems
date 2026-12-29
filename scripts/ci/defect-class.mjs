@@ -369,6 +369,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathTo
       '|---|---|',
       '| <path> | fixed |',
       '| <other path> | not affected: <reason> |',
+      '| <deferred path> | filed #<number> |',
       'Variant tests: `<first added test>`, `<second added test>`',
     ].join('\n');
     if (help) console.log(usage);
