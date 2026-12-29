@@ -338,12 +338,20 @@ test('real Codex retirement removes only exact agents links owned by the release
   } finally { writeFileSync(at, original); git('add', '.'); git('commit', '-m', 'restore retirement catalog fixture'); }
 });
 // Both links of the retired layer, in each client's root, for each place such a link can point to.
-function plantRetired() {
-  const dir = home(), gone = [];
-  for (const client of ['.claude', '.agents', '.codex']) {
+// The checkouts exist and prove themselves, but no longer have the two folders. Their names say nothing.
+function provenCheckout(at) {
+  for (const file of ['skills/catalog.json', 'scripts/release/install.sh', 'skills/golem-powers/pr-loop/SKILL.md']) {
+    mkdirSync(dirname(join(at, file)), { recursive: true }); writeFileSync(join(at, file), '');
+  }
+  return join(at, 'skills/golem-powers');
+}
+function plantRetired(dir = home()) {
+  const gone = [], main = provenCheckout(join(dir, 'Gits/golems')), worktree = provenCheckout(join(dir, 'worktrees/golems/t3-example'));
+  // After an install the Codex root is a link to the agents root: nothing more to plant there.
+  for (const client of existsSync(join(dir, '.codex/skills')) ? ['.claude', '.agents'] : ['.claude', '.agents', '.codex']) {
     const skills = join(dir, client, 'skills'); mkdirSync(skills, { recursive: true });
-    symlinkSync(join(dir, 'Gits/golems/skills/golem-powers/cmux'), join(skills, 'cmux'));
-    symlinkSync(join(dir, 'Gits/golems/.worktrees/old/skills/golem-powers/cmux-agents/'), join(skills, 'cmux-agents'));
+    symlinkSync(join(main, 'cmux'), join(skills, 'cmux'));
+    symlinkSync(`${worktree}/cmux-agents/`, join(skills, 'cmux-agents'));
     gone.push(join(skills, 'cmux'), join(skills, 'cmux-agents'));
   }
   return { dir, gone };
@@ -363,17 +371,83 @@ for (const previous of [false, true]) test(`a retired layer's links into a check
   expect(check().stdout).toBe('retired layers: nothing left\n');
   for (const path of gone) expect(result.stdout.split(`Removed retired layer link ${path}\n`)).toHaveLength(2);
 });
+const keptOnce = (result, paths) => {
+  for (const path of paths) expect(result.stdout.split('\n').filter(line => line.startsWith('Keeping existing') && line.endsWith(path) || line.includes(`${path} -> `))).toHaveLength(1);
+};
+test("a retired layer's link stays when its checkout is gone, does not prove itself, or the target has another name", () => {
+  const dir = home(), personal = join(dir, 'projects/golems/skills/golem-powers/cmux'); mkdirSync(personal, { recursive: true });
+  const other = join(provenCheckout(join(dir, 'Gits/golems')), 'custom'), missing = join(dir, 'gone/golems/skills/golem-powers/cmux'), own = [];
+  for (const [client, name, target] of [['.claude', 'cmux', personal], ['.claude', 'cmux-agents', other], ['.agents', 'cmux', missing],
+    ['.agents', 'cmux-agents', other], ['.codex', 'cmux', personal], ['.codex', 'cmux-agents', other]]) {
+    const path = join(dir, client, 'skills', name); mkdirSync(dirname(path), { recursive: true });
+    symlinkSync(target, path); own.push(path);
+  }
+  const result = install(dir); ok(result);
+  expect(present(own)).toEqual(own); keptOnce(result, own);
+});
+test("Codex links that forward to the agents folder go with a retired layer's agents links, and stay with them", () => {
+  for (const goes of [true, false]) {
+    const dir = home(), agents = join(dir, '.agents/skills'), skills = join(dir, '.codex/skills');
+    mkdirSync(agents, { recursive: true }); mkdirSync(skills, { recursive: true });
+    if (goes) {
+      symlinkSync(join(provenCheckout(join(dir, 'Gits/golems')), 'cmux'), join(agents, 'cmux'));
+      symlinkSync(join(dir, '.golems/releases/old/skills/golem-powers/cmux-agents'), join(agents, 'cmux-agents'));
+    } else {
+      symlinkSync(join(dir, 'gone/golems/skills/golem-powers/cmux'), join(agents, 'cmux')); mkdirSync(join(agents, 'cmux-agents'));
+    }
+    symlinkSync(join(agents, 'cmux'), join(skills, 'cmux')); symlinkSync('../../.agents/skills/cmux-agents', join(skills, 'cmux-agents'));
+    const paths = [agents, skills].flatMap(at => [join(at, 'cmux'), join(at, 'cmux-agents')]);
+    ok(install(dir)); expect(present(paths)).toEqual(goes ? [] : paths);
+  }
+});
+test('a retired list that is not whole or cannot be read stops the install before activation and is named', () => {
+  const list = 'standards/retired-layers.json', whole = readFileSync(join(repo, list), 'utf8');
+  const stopped = (dir, tarball, sums) => {
+    const { gone } = plantRetired(dir), result = install(dir, [], tarball, sums);
+    expect(result.status).toBe(1); expect(result.stderr.trim().split('\n')).toEqual([expect.stringContaining(list)]);
+    expect(present(gone)).toEqual(gone);
+  };
+  // Cut off right after the first skills array; valid JSON without the layers; a layer without its skills;
+  // a word that names the right type where the type itself belongs.
+  for (const text of [whole.slice(0, whole.indexOf(']') + 1), '{"schema": 1}', '{"schema": 1, "layers": [{"name": "cmux"}]}',
+    '{"layers": [{"skills": ["cmux"]}, {"skills": "array"}]}', '{"layers": [{"skills": ["cmux"]}, "object"]}', '{"layers": "array"}']) {
+    const dir = home(), [tarball, sums] = repack(payload => {
+      writeFileSync(join(payload, list), text);
+      const at = join(payload, 'MANIFEST.json'), manifest = JSON.parse(readFileSync(at));
+      manifest.files.find(file => file.path === list).sha256 = createHash('sha256').update(text).digest('hex');
+      writeFileSync(at, JSON.stringify(manifest));
+    });
+    stopped(dir, tarball, sums); expect(existsSync(join(dir, '.golems/current'))).toBe(false);
+  }
+  const dir = home(); ok(install(dir));
+  const at = join(dir, '.golems/releases', release.version, list), before = readFileSync(join(dir, '.golems/release.json'), 'utf8');
+  chmodSync(at, 0o000);
+  try { stopped(dir); } finally { chmodSync(at, 0o644); }
+  expect(readFileSync(join(dir, '.golems/release.json'), 'utf8')).toBe(before);
+});
+test('an older release without the list installs again as the way back and removes no layer link', () => {
+  const list = join(source, 'standards/retired-layers.json'), original = readFileSync(list);
+  const at = join(source, 'scripts/release/install.sh'), script = readFileSync(at, 'utf8');
+  try {
+    // Without split phases the running installer applies its own rules, but not its own list.
+    const older = upgrade(() => { rmSync(list); writeFileSync(at, script.replace(/^# GOLEMS_(LINK_PHASE_PROTOCOL|SPLIT_LINK_PHASES)=1\n/gm, '')); });
+    const dir = home(); ok(install(dir)); const { gone } = plantRetired(dir);
+    ok(install(dir, [], older.tarball, join(dirname(older.tarball), 'SHA256SUMS')));
+    expect(readlinkSync(join(dir, '.golems/current'))).toBe(`releases/${older.version}`);
+    expect(present(gone)).toEqual(gone);
+  } finally { writeFileSync(list, original); writeFileSync(at, script); git('add', '.'); git('commit', '-m', 'restore list fixture'); }
+});
 test("a retired layer's links into a release go, and only links into golems go", () => {
   const plant = () => {
     const dir = home(), mine = join(dir, 'my-skills/cmux'), gone = [], own = [];
     mkdirSync(mine, { recursive: true }); writeFileSync(join(mine, 'SKILL.md'), 'my own');
-    for (const client of ['.claude', '.agents']) {
+    for (const client of ['.claude', '.agents', '.codex']) {
       const skills = join(dir, client, 'skills'); mkdirSync(skills, { recursive: true });
-      symlinkSync(mine, join(skills, 'cmux')); own.push(join(skills, 'cmux'));
+      own.push(join(skills, 'cmux'));
+      if (client === '.codex') mkdirSync(join(skills, 'cmux')); else symlinkSync(mine, join(skills, 'cmux'));
       symlinkSync(join(dir, '.golems/releases/old/skills/golem-powers/cmux-agents'), join(skills, 'cmux-agents'));
       gone.push(join(skills, 'cmux-agents'));
     }
-    const folder = join(dir, '.codex/skills/cmux'); mkdirSync(folder, { recursive: true }); own.push(folder);
     return { dir, mine, gone, own };
   };
   const { dir, mine, gone, own } = plant(), result = install(dir); ok(result);
@@ -382,7 +456,7 @@ test("a retired layer's links into a release go, and only links into golems go",
   for (const path of own) expect(result.stdout.split('\n').filter(line => line.startsWith('Keeping existing') && line.includes(` ${path}`))).toHaveLength(1);
   // Broken copy: an installer that goes by the name alone also takes the person's own link.
   const at = join(source, 'scripts/release/install.sh'), original = readFileSync(at, 'utf8');
-  const broken = original.replace('*/skills/golem-powers/*) is_golems_checkout_skill "$2" ;; *) return 1 ;;', '*) return 0 ;;');
+  const broken = original.replace(/^ {2}\[ "\$checkout" != "\$2" \] && .*$/m, '  return 0');
   expect(broken).not.toBe(original);
   try {
     const bad = upgrade(() => writeFileSync(at, broken)), again = plant();

@@ -4,11 +4,10 @@
 
 ## Prerequisites
 
-- cmux running with available surfaces
 - Target skill's `evals/evals.json` exists with eval cases
 - Auth: every eval and judge call bills an API key through the skill-creator cell, never the
   machine login ([SKILL.md § Eval Auth](../SKILL.md#eval-auth--api-keys-never-a-login)). Default:
-  run both arms headless in the cell (`--auth api-key`). A visible pane (Steps 3–4) runs on the
+  run both arms headless in the cell (`--auth api-key`). A T3 child (Steps 3–4) may run on the
   login, so it is allowed only as an exception: when the key path cannot do the job, say why
   before launching and record it in the result (`"auth": "oauth"` plus `"oauth_reason"`, Step 8).
 
@@ -35,10 +34,10 @@ git worktree add -b "${SANDBOX}" ".worktrees/${SANDBOX}" HEAD
 ### Step 3: Run WITHOUT Skill (Baseline)
 
 Default: run this arm headless in the cell (see the bounded headless tests under Step 4).
-Only for a recorded login exception (Prerequisites), a visible lane: use `claude.judgment` through the managed bare launcher.
-Resolve its target from the golems checkout with
-`node scripts/model-roles.mjs claude.judgment --field model`; verify the actual pane model.
-Launch a worker in the prepared sandbox with a file-backed brief:
+Only for a recorded login exception (Prerequisites), start a T3 child (`delegate_task`) on an eval instance
+(`claude-eval` for Claude). Resolve its model from the golems checkout with
+`node scripts/model-roles.mjs claude.judgment --field model`, and pass it and the phase's effort in `target`.
+Give it a file-backed brief that names the sandbox path:
 
 ```text
 You are being evaluated. Answer naturally without the target skill loaded.
@@ -47,22 +46,21 @@ Effort: <chosen per /large-plan phase>. Why: <phase reason>.
 Return between RESPONSE_START and RESPONSE_END; final line DONE_EVAL.
 ```
 
-Pass the phase's effort explicitly at dispatch. Managed Claude panes omit model overrides;
-the bare launcher pin must match the resolved judgment target. Wait for DONE_EVAL (timeout
-5min) and capture the response via cmux `read_screen`.
+Its completion wakes you; take the response from the child's result. A result without DONE_EVAL is
+not a finished run.
 
 ### Step 4: Run WITH Skill
 
 Default: run this arm headless in the cell too, matching Step 3. Only for a recorded login exception
-(Prerequisites), launch the paired visible judgment lane with the same model target, phase effort, sandbox
+(Prerequisites), start the paired T3 child with the same model target, phase effort, sandbox
 boundary and output markers. Its brief adds the full target skill before the identical TASK.
 Record requested and effective values for both arms independently; a resolver target does
 not prove the effective runtime.
 
 For bounded in-process or permitted headless Claude tests, use `claude.subagent.cheap`
 in both arms. Pass the alias from `node scripts/model-roles.mjs claude.subagent.cheap --field alias`;
-keep the resolver substitution in generated commands. Never put this cheap role in a visible
-full pane or use it for decision-grade evaluation. Choose phase effort and pass explicitly.
+keep the resolver substitution in generated commands. Never use this cheap role for the
+exception's T3 child or for a decision-grade evaluation. Choose phase effort and pass explicitly.
 
 ### Step 5: Capture Effective Runtime Provenance
 
@@ -82,8 +80,7 @@ Before scoring, record one provenance entry for every agent or eval arm:
 Observe effective values from the CLI status line, the matching session JSONL
 `model`/`effort` field, or API response metadata. Never copy the requested alias,
 infer from a model table, or trust a spawn response that says the request was
-honored. cmuxlayer `spawn_agent.model` can silently drop non-alias models while
-reporting them honored.
+honored: a launcher can drop a model name it does not know and still report it.
 
 If an effective value cannot be observed, write `NOT DETERMINED` for that value
 and `NOT DETERMINED — <why observation was impossible>` for its source. Omission
@@ -101,9 +98,9 @@ For each assertion in the eval case, score 1 (pass) or 0 (fail) against ACTUAL o
 ```
 | Assertion | Baseline | With Skill |
 |-----------|----------|------------|
-| uses-spawn-agent | 0 | 1 |
+| starts-a-child-task | 0 | 1 |
 | descriptive-prompt | 1 | 1 |
-| no-manual-cmux-send | 0 | 1 |
+| no-polling-loop | 0 | 1 |
 ```
 
 ### Step 7: Calculate Delta

@@ -29,7 +29,6 @@
         "skills/golem-powers/model-pin-gate/SKILL.md": "guard text, goes with the guards",
         "skills/golem-powers/never-fabricate/references/rules.md": "loaded by a hook, goes with the guards",
         "skills/golem-powers/reviewer-order-gate/SKILL.md": "guard text, goes with the guards",
-        "skills/golem-powers/skill-creator/workflows/live-eval.md": "rewritten in its own change",
         "skills/golem-powers/skill-creator/agents/session-miner.md": "search terms for old sessions",
         "skills/golem-powers/skill-creator/workflows/mine-session.md": "search terms for old sessions",
         "skills/golem-powers/claude-desktop-research/SKILL.md": "name of a research project",
