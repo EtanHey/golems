@@ -34,7 +34,8 @@ ingest_run() {
 
     batch_status=0
     if [ -s "$pending_file" ]; then
-        store_payloads "$pending_file" "$state_file" 9<&- || batch_status=$?
+        # In Bash 3.2 a redirection on a function call leaves a saved copy of the lock open.
+        (exec 9<&-; store_payloads "$pending_file" "$state_file") || batch_status=$?
     fi
 
     while IFS= read -r payload; do
