@@ -56,7 +56,7 @@ function makeIntent(plan, scanned, dir) {
   const planFile = join(dir, `rollup-plan-${id}.json`);
   const moves = plan.moves.map((m, i) => {
     const info = scanned.get(m.from);
-    if (info.kind === "other") throw new Error(`unsupported rollup entry: ${m.from}`);
+    if (info.kind === "other") throw new Error(`Move unsupported entry ${m.from} outside docs.local before retrying.`);
     return { ...m, ...info, ...(info.kind === "file" ? { recovery: slot(id, i) } : {}) };
   });
   const intent = { ...plan, phase: "intent", moveVersion: 2, moves, planFile,
@@ -86,14 +86,17 @@ function conflict(record, index, reason, restore) {
   };
   // Only the caller that just captured an unexpected regular file may
   // restore it. On interruption or a second save, leave the slot intact.
-  const seen = report();
+  let seen = report();
   if (restore && !seen[m.from] && matches(m, seen[m.to])
     && seen[m.recovery]?.kind === "file" && !matches(m, seen[m.recovery])) {
     try { restore(join(intent.repo, m.recovery), join(intent.repo, m.from)); }
     catch (error) { reason += ", restore failed: " + error.message; }
-    report();
+    seen = report();
   }
-  throw new Error(`rollup recovery conflict: ${intent.progressFile} (${reason})`);
+  const paths = Object.keys(seen);
+  const action = paths.length ? `Move each version (${paths.join(", ")}) to a separate name outside docs.local`
+    : "Recover a copy from backup outside docs.local";
+  throw new Error(`Rollup recovery conflict for ${m.from} (${reason}). ${action}, move ${intent.planFile} and ${intent.progressFile} there too, copy your chosen version back to ${m.from} and retry --apply.`);
 }
 
 function retireCapture(record, i, restore) {
@@ -208,7 +211,7 @@ function openRecords(dir) {
   if (entry(root)) {
     const owned = new Set(records.flatMap(({ intent }) => intent.moves.map((m) => m.recovery)));
     for (const name of readdirSync(root)) {
-      if (!owned.has(join(recoveryRoot, name))) throw new Error(`rollup recovery conflict: unclaimed capture: ${join(root, name)}`);
+      if (!owned.has(join(recoveryRoot, name))) throw new Error(`A rollup recovery conflict left ${join(root, name)} without its record. Save it outside docs.local and restore the missing record before retrying.`);
     }
   }
   return records;
@@ -220,7 +223,8 @@ export function apply(args, buildPlan, operations) {
   const dir = join(plan.repo, "docs.local", PLAN_DIR);
   const records = entry(dir) ? openRecords(dir) : [];
   reconcile(records, scanned);
-  if (plan.conflicts.length) throw new Error(`rollup conflict: ${plan.conflicts[0].to} exists`);
+  const collision = plan.conflicts[0];
+  if (collision) throw new Error(`Rollup conflict between ${collision.from} and ${collision.to}. Save each version under a separate name and retry --apply.`);
   if (!records.length && !plan.moves.length) return plan;
   let active = records[0];
   if (plan.moves.length) {
@@ -235,7 +239,7 @@ export function apply(args, buildPlan, operations) {
   reconcile(records, scanned);
   if (current.conflicts.length || current.moves.length
     || records.some(({ progress }) => progress.moves.some((m) => m.state === "pending"))) {
-    throw new Error(`rollup recovery conflict: inventory changed: ${active.intent.progressFile}`);
+    throw new Error(`The inventory changed during rollup. Check ${active.intent.progressFile} and retry --apply after edits stop.`);
   }
   const { intent } = active;
   const handoff = { ...current, phase: "handoff", moves: plan.moves,

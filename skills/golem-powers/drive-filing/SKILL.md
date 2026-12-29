@@ -264,7 +264,9 @@ with its size, and the summary adds `regenerable-skipped=N bytes=B`. A credentia
 (the dir is held). A month rolls up once it is over; months more than N back form
 the upload plan, one unit per folder, targeting `Brain Drive/06_ARCHIVE/docs-local/<repo>/<area>/<YYYY-MM>`
 (the one named exception to the `YYYY-MM-DD` date level: a rollup unit is a month).
-`--apply` moves items into their month folders (never overwriting; a clash is reported as `conflict:`)
+`--apply` requires `python3`.
+A reported recovery path holds a saved version, so move each version and the named records outside `docs.local`, copy your choice back to the original path and retry.
+`--apply` moves items into their month folders without overwriting existing entries
 and first saves immutable `docs.local/_drive-filing/rollup-plan-<date>-<uuid>.json` intent.
 A separate `rollup-progress-<date>-<uuid>.json` records source/destination locations (both during a move).
 Reruns reconcile file identities before publishing `rollup-handoff-<date>-<uuid>.json` (`planFile` in `--json`);

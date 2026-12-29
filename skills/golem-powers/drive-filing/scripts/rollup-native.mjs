@@ -14,8 +14,9 @@ export function withRollupLock(docs, run) {
       stdio: ["ignore", "ignore", "pipe", fd], encoding: "utf8",
     });
     if (result.error || result.status !== 0) {
-      const reason = result.error?.message || result.stderr.trim() || result.signal;
-      throw new Error(`rollup ${args[0]} failed (requires Python 3 and exclusive rename): ${reason}`);
+      const reason = result.error?.message || result.stderr.trim().split("\n").at(-1) || result.signal;
+      if (args[0] !== "lock") throw new Error(reason);
+      throw new Error(`rollup lock failed (${reason}). Applying requires Python 3 and exclusive rename, check both before retrying.`);
     }
   }
   try {

@@ -514,5 +514,12 @@ function main(argv) {
 }
 
 if (import.meta.main ?? process.argv[1] === new URL(import.meta.url).pathname) {
-  process.exitCode = main(process.argv.slice(2));
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    console.error(error.code || error instanceof TypeError
+      ? `Rollup stopped (${error.message}). Check the files and rollup records before retrying.`
+      : error.message);
+    process.exitCode = 1;
+  }
 }

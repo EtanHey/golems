@@ -295,3 +295,28 @@ test.each(["read-only month", "hard-link refusal"])("an unchanged failure retrie
   expect(readFileSync(join(month, "other.md"), "utf8")).toBe("existing");
   expect(readFileSync(join(repo, "docs.local/2026-06", later), "utf8")).toBe("new");
 });
+
+test("a conflict names every version and the records to set aside before retrying", () => {
+  const repo = fixture({ [name]: "original" });
+  writeFileSync(join(repo, "revision"), "revision");
+  const result = apply(repo, moveBarrier(`
+    if (capture) rename("revision", source);
+    if (restore) fs.writeFileSync(source, "later", { flag: "wx" });
+  `, ""));
+  expect(result.status).toBe(1);
+  const intent = intentOf(repo);
+  const versions = { [source]: "later", [target]: "original", [intent.moves[0].recovery]: "revision" };
+  const records = [intent.planFile, intent.progressFile];
+  expect(result.stderr.trim()).not.toContain("\n");
+  for (const path of [...Object.keys(versions), ...records]) expect(result.stderr).toContain(path);
+  expect(result.stderr).toMatch(/move each version.*outside docs\.local.*retry --apply/i);
+  for (const [path, version] of Object.entries(versions)) {
+    renameSync(join(repo, path), join(repo, version));
+  }
+  for (const [i, path] of records.entries()) renameSync(path, join(repo, "record-" + i));
+  writeFileSync(join(repo, source), readFileSync(join(repo, "later")));
+  const retry = apply(repo);
+  expect(retry.status, retry.stderr).toBe(0);
+  expect(readFileSync(join(repo, target), "utf8")).toBe("later");
+  for (const version of Object.values(versions)) expect(readFileSync(join(repo, version), "utf8")).toBe(version);
+});
