@@ -223,6 +223,21 @@ def test_feature_destinations_with_redirect(tmp_path, _run):
         assert result.returncode == code, (command, result.stdout)
 
 
+def test_only_the_push_line_names_destinations(tmp_path, _run):
+    repo = _repo(tmp_path, "feature")
+    for command, code in (
+        ("git push -u origin feature\ngh pr create --base main --fill", 0),
+        ("git push origin feature # note\ngit checkout main", 0),
+        ("git push origin feature # don't retry\necho main", 0),
+        ("git push -u \\\n  origin feature", 0),
+        ("git push origin \\\n  main", 2),
+        ("git push origin main\necho don't", 2),
+        ("git push origin '#12' main", 2),
+    ):
+        result = _run(repo, "Bash", {"command": command})
+        assert result.returncode == code, (command, result.stdout)
+
+
 def test_feature_push_to_main_timeout_and_retry(tmp_path, _run, monkeypatch, capsys):
     import runpy
 

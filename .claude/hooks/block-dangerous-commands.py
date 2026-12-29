@@ -218,13 +218,19 @@ def _push_refspecs(command):
     """Return explicit refspecs, excluding options and the remote."""
     import shlex
     try:
-        # Splits out ; & | < > ( ) and drops a # comment, so parsing stops at
-        # the first shell operator, redirection or comment.
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-        lexer.whitespace_split = True
-        # shlex reads the character ending each word, including a redirect
-        # it will return next. Keep its position before whitespace is lost.
-        words = [(word, command[lexer.instream.tell() - 1] in "<>") for word in lexer][2:]
+        # The push ends at a new line, a shell operator, a redirection or a comment.
+        command = command.replace("\\\n", "")
+        lexer = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+        lexer.whitespace, lexer.whitespace_split, lexer.commenters = " \t\r", True, ""
+        words = []
+        for word in lexer:
+            if word and not word.strip(lexer.punctuation_chars):
+                break
+            end = lexer.instream.tell()  # just past the character after the word
+            words.append((word, command[end - 1] in "<>"))
+            if command[end:].lstrip(" \t\r").startswith("#"):
+                break
+        words = words[2:]
     except ValueError:
         return []
     positional, remote, i = [], False, 0
@@ -233,8 +239,6 @@ def _push_refspecs(command):
         if not word:  # an empty quoted argument ("") would crash word[0]
             i += 1
             continue
-        if not word.strip(lexer.punctuation_chars):
-            break
         if word in _PUSH_VALUE_OPTIONS:
             remote |= word == "--repo"
             i += 2
