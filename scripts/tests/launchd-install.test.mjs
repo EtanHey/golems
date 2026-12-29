@@ -36,7 +36,7 @@ function runInstaller({ loaded = false, failBootstrap = "", failBootout = false,
   writeFileSync(join(bin, "node"), '#!/bin/bash\nif [[ $1 == *named-program.mjs || $1 == *job-app-program.mjs ]]; then exec "$REAL_NODE" "$@"; fi\nprintf "%s\\n" "$2" >> "$NODE_LOG"\n', { mode: 0o755 });
   // This fixture tests lifecycle ordering on every OS. Native plist validation
   // is covered by the separate macOS rendering tests, not this command stub.
-  writeFileSync(join(bin, "plutil"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PLUTIL_LOG"\n[[ "$1" == -lint && -f "$2" ]]\n', { mode: 0o755 });
+  writeFileSync(join(bin, "plutil"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$PLUTIL_LOG"\n[[ "$1" == -lint && -f "$2" ]] && grep -q "<plist" "$2"\n', { mode: 0o755 });
   writeFileSync(join(bin, "launchctl"), `#!/bin/bash
 printf '%s\\n' "$*" >> "$LAUNCHCTL_LOG"
 case "$1" in
@@ -191,6 +191,28 @@ for (const rival of ["single", "batch"]) {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(contender).toContain(`another install holds ${timedLabel}`);
       expect(events).toEqual(["wait 1", "bootout idle", "bootstrap"]);
+    });
+  }, 30000);
+}
+
+for (const busy of [2, 121]) {
+  test(`batch install protects a running finite job (${busy})`, () => {
+    timedInstall({ batch: true, states: Array(busy).fill("running") }, ({ result, original, installed, loaded, events }) => {
+      expect(events, "batch installer interrupted a running job").not.toContain("bootout running");
+      const waits = Array(Math.min(busy, 120)).fill("wait 1");
+      if (busy > 120) {
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain(`${timedLabel} still running after 120 seconds, leaving it loaded`);
+        expect(result.stdout.toString()).not.toContain("Installed!");
+        expect(events).toEqual(waits);
+        expect(installed).toBe(original);
+        expect(loaded).toBe(original);
+      } else {
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        expect(events).toEqual([...waits, "bootout idle", "bootstrap"]);
+        expect(loaded).toBe(installed);
+        expect(readPlist(loaded).StartInterval).toBe(3600);
+      }
     });
   }, 30000);
 }
@@ -443,7 +465,9 @@ esac
     runInstaller({ loaded: true }, ({ result, agents, calls, helperAction, lintCalls }) => {
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(helperAction).toBe("install");
-      expect(lintCalls).toEqual(activeLabels.map(label => `-lint ${join(agents, `${label}.plist.candidate`)}`));
+      expect(lintCalls).toEqual(activeLabels.flatMap(label => [
+        `-lint ${join(agents, `${label}.plist.candidate`)}`, `-lint ${join(agents, `${label}.plist`)}`,
+      ]));
       expect(calls.filter((call) => !call.startsWith("print ") && call !== "list")).toEqual([
         ...activeLabels.flatMap((label) => [`bootout ${domain}/${label}`, `bootstrap ${domain} ${join(agents, `${label}.plist`)}`]),
         ...retiredLabels.flatMap((label) => [`bootout ${domain}/${label}`, `rm ${join(agents, `${label}.plist`)}`]),

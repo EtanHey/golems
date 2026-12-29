@@ -43,44 +43,7 @@ if [[ ${2:-} == --skip-launchctl ]]; then
 fi
 
 domain="gui/$(id -u)"
-# Read only service fields, never nested dictionaries such as the environment.
-job_summary() {
-  launchctl print "$domain/$1" | awk '
-    NR == 1 && / = \{$/ { next }
-    / =>? \{$/ { depth++; next }
-    /^[[:space:]]*\}$/ { depth--; next }
-    !depth && /^[[:space:]]*(state|last exit code|program) = / {
-      sub(/^[[:space:]]*/, ""); print
-    }'
-}
-unload_idle() {
-  local summary attempt=0 deadline=$((SECONDS + 120))
-  while summary=$(job_summary "$1" 2>/dev/null); do
-    if ! grep -qx 'state = running' <<< "$summary"; then
-      unload_label "$1"
-      return
-    fi
-    if (( attempt >= 120 || SECONDS >= deadline )); then
-      echo "ERROR: $1 still running after 120 seconds, leaving it loaded. Retained $candidate and $backup" >&2
-      return 1
-    fi
-    sleep 1
-    attempt=$((attempt + 1))
-  done
-  # As in unload_label, a missing service needs no bootout.
-  return 0
-}
-# Only wait for finite jobs. The installed definition controls the current run.
-if [[ -f "$installed" ]] && plutil -lint "$installed" >/dev/null 2>&1; then
-  kind=$(plutil -type KeepAlive "$installed" 2>/dev/null || true)
-  if [[ $kind == dictionary ]] || [[ $kind == bool && $(plutil -extract KeepAlive raw -o - "$installed") == true ]]; then
-    unload_label "$label"
-  else
-    unload_idle "$label"
-  fi
-else
-  unload_label "$label"
-fi
+unload_for_install "$label" "$installed" "$candidate" "$backup"
 mv "$candidate" "$installed"
 if ! launchctl bootstrap "$domain" "$installed"; then
   echo "ERROR: bootstrap failed for $label; restoring previous definition" >&2

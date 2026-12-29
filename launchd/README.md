@@ -58,6 +58,9 @@ Both installers and `--relocate` claim `<label>.plist.install-lock` in `~/Librar
 before staging or moving a job. A competing install of that label exits before changing
 its candidate or loaded job. Retry after the first finishes. If a crash left
 the empty lock directory behind, confirm no installer or relocation is active before removing it.
+Both entrypoints let a running finite job finish before replacing it. If it
+is still running after 120 seconds, they exit with the job loaded and the
+installed definition intact.
 
 `install-job.sh` keeps a uniquely named `.prev.*` plist backup until bootstrap
 succeeds. It waits for the old label to leave launchd before activating the new

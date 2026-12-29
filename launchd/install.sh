@@ -82,7 +82,7 @@ install_plist() (
     # A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
     "$NODE_BIN" "$SCRIPT_DIR/job-app-program.mjs" "$candidate"
     plutil -lint "$candidate"
-    unload_label "$label"
+    unload_for_install "$label" "$LAUNCH_AGENTS/$plist" "$candidate"
     mv "$candidate" "$LAUNCH_AGENTS/$plist"
 
     # Bootstrap failures must stop installation before the success message.
