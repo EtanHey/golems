@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { mkdir, readdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, rename, unlink, writeFile } from "node:fs/promises";
 import { realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,12 +80,37 @@ async function eligibleRuns(stalkerRoot, date) {
 }
 
 async function ingestRun(runDir) {
-  await new Promise((resolve, reject) => {
-    const child = spawn(join(SCRIPT_DIR, 'stalker-brainlayer.sh'), ['ingest-run', runDir], {detached: true, stdio: ['ignore', 'ignore', 'inherit']});
-    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 15 * 60 * 1000);
-    child.once('error', error => { clearTimeout(timer); reject(stageFailure(8, error.message)); });
-    child.once('close', code => { clearTimeout(timer); code === 0 ? resolve() : reject(stageFailure(8, 'BrainLayer ingest failed or timed out')); });
-  });
+  // A file, not a pipe: a store process that outlives the ingest cannot keep us waiting.
+  const path = join(runDir, `.ingest-${process.pid}.log`);
+  const log = await open(path, 'w+');
+  try {
+    await unlink(path);
+    const code = await new Promise((resolve, reject) => {
+      const child = spawn(join(SCRIPT_DIR, 'stalker-brainlayer.sh'), ['ingest-run', runDir], {
+        detached: true, stdio: ['ignore', 'ignore', log.fd],
+        env: {...process.env, DELIVERY_SUPERVISED: '1'},
+      });
+      const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 15 * 60 * 1000);
+      child.once('error', error => { clearTimeout(timer); reject(stageFailure(8, error.message)); });
+      child.once('close', code => { clearTimeout(timer); resolve(code); });
+    });
+    const {buffer} = await log.read(Buffer.alloc((await log.stat()).size), {position: 0});
+    process.stderr.write(buffer);
+    if (code === 75) throw Object.assign(stageFailure(8, 'BrainLayer delivery is on hold'), {held: holdLine(runDir, buffer)});
+    if (code !== 0) throw stageFailure(8, 'BrainLayer ingest failed or timed out');
+  } finally { await log.close(); }
+}
+
+// Only our own sentence goes into the receipt. The store's output may quote the digest,
+// even with such a sentence in it, but the writer speaks after the store has ended.
+function holdLine(runDir, output) {
+  const run_name = basename(runDir);
+  const lines = String(output).split('\n');
+  const starts = [`Check BrainLayer or the configured store for run ${run_name} `, `Digest delivery failed for run ${run_name} `];
+  const reason = lines.findLast(line => starts.some(start => line.startsWith(start)))
+    ?? 'BrainLayer delivery is on hold, so read the job log and retry ingest-run';
+  const digest = reason.match(/ digest hash ([0-9a-f]{12})/)?.[1];
+  return {run_name, ...(digest && {digest}), reason};
 }
 
 function validatedSummary(runDir, result) {
@@ -112,7 +137,7 @@ function legacyBypass(options) {
   return null;
 }
 
-function failureReceipt(date, error, runName) {
+function failureReceipt(date, error, runName, held) {
   return {
     ts: new Date().toISOString(),
     status: "failed",
@@ -120,6 +145,7 @@ function failureReceipt(date, error, runName) {
     stage: error?.stage ?? 6,
     reason: String(error?.message ?? error),
     ...(runName ? { run_name: runName } : {}),
+    ...(held.length ? { held } : {}),
   };
 }
 
@@ -129,6 +155,7 @@ export async function runMorningDigest(options = {}) {
   const stalkerRoot = join(repoRoot, "docs.local/stalker-golem");
   const receiptPath = join(stalkerRoot, "LAST-RUN.json");
   let runName;
+  const held = [];
 
   try {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? "")) throw stageFailure(6, "date must be YYYY-MM-DD");
@@ -158,16 +185,25 @@ export async function runMorningDigest(options = {}) {
         generateImpl: options.generateImpl,
         syncImpl: options.syncImpl,
       });
-      await (options.ingestImpl ?? ingestRun)(runDir);
+      try { await (options.ingestImpl ?? ingestRun)(runDir); }
+      catch (error) {
+        if (!error.held) throw error;
+        held.push(error.held);
+        continue;
+      }
       const skipped = result.skipped;
       result = await (options.verifyImpl ?? verifyRunDelivery)(runDir, {requireBrainlayer: true, fetchImpl: options.fetchImpl});
       runs.push(validatedSummary(runDir, {...result, skipped}));
+    }
+    if (held.length) {
+      runName = undefined;
+      throw stageFailure(8, `BrainLayer delivery is on hold for ${held.map(hold => hold.run_name).join(", ")}`);
     }
     const receipt = { ts: new Date().toISOString(), status: "complete", date, runs };
     await atomicWrite(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
     return { status: "complete", date, runCount: runs.length, runs };
   } catch (error) {
-    const receipt = failureReceipt(date, error, runName);
+    const receipt = failureReceipt(date, error, runName, held);
     await atomicWrite(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`);
     throw error;
   }
