@@ -71,15 +71,18 @@ if [ -n "$PUSH_HEAD" ]; then
   [[ "$PUSH_HEAD" =~ ^[0-9a-f]{40}$ ]] || die "--head must be a full commit SHA"
   [ -z "$INSTALL$PRIVATE_MANIFEST" ] && [ "$(count "${WITH[@]+"${WITH[@]}"}")" = 0 ] && [ "$(count "${PRIVATE_FILES[@]+"${PRIVATE_FILES[@]}"}")" = 0 ] \
     || die "--head cannot be combined with replay options"
-  [ "$(git -C "$HERE" rev-parse "refs/heads/$BRANCH")" = "$PUSH_HEAD" ] \
-    || die "--head is not the local PR branch tip ($BRANCH)"
 fi
 INSTALL="${INSTALL:-${PUSH_HEAD:-$HEAD}}"
 
 # Post only a canonical PR-head run whose row scripts ARE the PR head's (lib.sh).
 source "$HERE/lib.sh"
 HERE_HEAD="$(git -C "$HERE" rev-parse HEAD)"
-HERE_DIRTY="$(git -C "$HERE" status --porcelain | grep -c . || true)"
+checkout_status="$(git -C "$HERE" status --porcelain)" || die "cannot check row checkout"
+HERE_DIRTY=0
+if [ -n "$checkout_status" ]; then HERE_DIRTY=1; fi
+if [ -n "$PUSH_HEAD" ]; then
+  [ "$HERE_HEAD" = "$PUSH_HEAD" ] && [ "$HERE_DIRTY" = 0 ] || die "--head requires a clean checkout at the pending commit"
+fi
 if [ -n "$BATCH_TIP" ]; then
   [[ "$BATCH_TIP" =~ ^[0-9a-f]{40}$ ]] && [ "$INSTALL" = "$BATCH_TIP" ] || die "--batch-tip must equal --install tip SHA"
   [ -z "$PUSH_HEAD$PRIVATE_MANIFEST" ] && [ "$(count "${WITH[@]+"${WITH[@]}"}")" = 0 ] && [ "$(count "${PRIVATE_FILES[@]+"${PRIVATE_FILES[@]}"}")" = 0 ] || die "batch tip cannot use replay overrides"
@@ -235,10 +238,9 @@ fi
 if [ "$POST" = 1 ] && [ -n "$PUSH_HEAD" ]; then
   current="$(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state -q '"\(.headRefOid) \(.headRefName) \(.state)"')"
   [ "$current" = "$HEAD $BRANCH OPEN" ] || die "PR changed during the pending-head run; refusing to post"
-  [ "$(git -C "$HERE" rev-parse HEAD)" = "$PUSH_HEAD" ] && [ -z "$(git -C "$HERE" status --porcelain)" ] \
+  checkout_status="$(git -C "$HERE" status --porcelain)" || die "cannot recheck row checkout"
+  [ "$(git -C "$HERE" rev-parse HEAD)" = "$PUSH_HEAD" ] && [ -z "$checkout_status" ] \
     || die "candidate checkout changed during the pending-head run; refusing to post"
-  [ "$(git -C "$HERE" rev-parse "refs/heads/$BRANCH")" = "$PUSH_HEAD" ] \
-    || die "local PR branch changed during the pending-head run; refusing to post"
 fi
 [ "$POST" = 1 ] && args+=(--repo "$REPO_SLUG" --pr "$PR" --author "$(gh api user -q .login)")
 if [ -n "$BATCH_TIP" ]; then

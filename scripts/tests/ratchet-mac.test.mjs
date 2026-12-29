@@ -147,9 +147,14 @@ describe("local-run.sh PR body forwarding", () => {
       case "$1" in
         merge-base) echo "$2" ;;
         rev-parse)
+          if [ "\${!#}" = refs/heads/fixture-branch ] && [ -n "\${NO_LOCAL:-}" ]; then exit 1; fi
+          if [ "\${!#}" = HEAD ] && [ -f "$FIXTURE/lease-head" ] && [ -n "\${MOVE_LOCAL:-}" ]; then echo "$FIXTURE_HEAD"; exit; fi
           if [ "\${!#}" = --git-common-dir ]; then echo "$FIXTURE/repo/.git"; else echo "\${FIXTURE_PENDING:-$FIXTURE_HEAD}"; fi ;;
         worktree) printf '%s\\n' "$*" >> "$FIXTURE/git-worktree" ;;
-        status|remote|fetch|checkout) ;;
+        status)
+          if [ -f "$FIXTURE/lease-head" ]; then mode="\${LATE_STATUS:-}"; else mode="\${EARLY_STATUS:-}"; fi
+          case "$mode" in dirty) echo ' M tracked' ;; error) exit 1 ;; esac ;;
+        remote|fetch|checkout) ;;
         clone) while [ "$#" -gt 1 ]; do shift; done; mkdir -p "$1" ;;
         *) echo "unexpected git: $*" >&2; exit 1 ;;
       esac`);
@@ -159,7 +164,7 @@ describe("local-run.sh PR body forwarding", () => {
       case "$1 $2" in
         'pr view')
           case "$*" in
-            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch OPEN \${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
+            *baseRefOid*) echo "$FIXTURE_HEAD fixture-branch \${PR_STATE:-OPEN} \${FIXTURE_BASE:-$FIXTURE_HEAD}" ;;
             *) echo "\${FIXTURE_MOVED:-$FIXTURE_HEAD} fixture-branch OPEN" ;;
           esac ;;
         'api repos/EtanHey/golems/pulls/763')
@@ -374,7 +379,32 @@ exec "$FIXTURE/native node/node" "$@"
     expect(existsSync(join(f.path, 'prune-calls'))).toBe(false);
   });
 
-  test("pending head rejects a different local tip or a PR that moves during measurement", () => {
+  test("pending checkout posts without a local branch named for the PR", () => {
+    const f = fixture(), pending = 'a'.repeat(40);
+    expect(f.invoke(['--head', pending], { FIXTURE_PENDING: pending, NO_LOCAL: '1' }).status).toBe(0);
+    expect(f.tableArgs()).toContain('--pr');
+  });
+
+  test("pending checkout must be clean at the candidate even with no posting", () => {
+    const pending = 'a'.repeat(40);
+    for (const change of [{ FIXTURE_PENDING: H }, { EARLY_STATUS: 'dirty' }, { EARLY_STATUS: 'error' }, { PR_STATE: 'CLOSED' }]) {
+      const f = fixture();
+      const out = f.invoke(['--head', pending, '--no-post'], { FIXTURE_PENDING: pending, ...change });
+      expect(out.status).toBe(2);
+      expect(out.stdout).not.toContain('run dir');
+    }
+  });
+
+  test("pending checkout refuses changes and unreadable status before posting", () => {
+    const pending = 'a'.repeat(40);
+    for (const change of [{ MOVE_LOCAL: '1' }, { LATE_STATUS: 'dirty' }, { LATE_STATUS: 'error' }]) {
+      const f = fixture();
+      expect(f.invoke(['--head', pending], { FIXTURE_PENDING: pending, ...change }).status).toBe(2);
+      expect(existsSync(join(f.path, 'table-args'))).toBe(false);
+    }
+  });
+
+  test("pending head rejects a different checkout tip or a PR that moves during measurement", () => {
     const f = fixture(), pending = 'a'.repeat(40);
     expect(f.invoke(['--head', pending]).status).toBe(2);
     const moved = f.invoke(['--head', pending], { FIXTURE_PENDING: pending, FIXTURE_MOVED: 'b'.repeat(40) });
