@@ -193,12 +193,26 @@ sweep continues with the next repository. The final exit is 2 if any repo failed
 only 3 to success and preserves other failures. Shutdown signals and timeout kill
 the prune process group before releasing the nightly instance lock.
 
+### Nightly removal notices
+
+Nightly cleanup posts eligible worktrees to the repository lead's inbox and
+keeps them for at least 20 hours. A different path, Git admin directory,
+creation time or HEAD, an intervening KEEP, or a notice older than seven days
+requires a new notice. For a tree under `.worktrees/`, use `golems-keep.json`
+as above. For T3, use `git worktree lock --reason "why" <path>`.
+Configure `~/.config/golems/worktree-gc-notify.json` with
+`{"inbox":"/absolute/path/to/existing/inbox","leads":{"sample":"@team"},"default":"@fallback"}`.
+Missing delivery settings or an unwritable inbox block nightly removal.
+Notice files live under `~/.local/state/golems/worktree-gc/`
+(`WORKTREE_GC_NOTICE_DIR` overrides it). Explicit close and manual sweeps are unchanged.
+
 ### Nightly budget, PARTIAL and the resume cursor
 
 The nightly finishes inside its time limit (`WORKTREE_GC_NIGHTLY_TIMEOUT`, default
 3600 s) by budgeting rather than relying on the kill. Its soft budget
 (`WORKTREE_GC_NIGHTLY_BUDGET`, default three quarters of the timeout, never more than
-the timeout) is split: the list-only `--prune-plan` must stop by the first third, and
+the timeout) is split. Nightly uses `--prune-plan --verdicts-only` to log decisions
+without the manual TSV inventory. The plan must stop by the first third, and
 `--apply` by the end. Each pass gets its deadline as `WORKTREE_GC_DEADLINE`. A budgeted
 pass judges linked worktrees in sorted repository/path order. Before it starts each
 worktree it checks the deadline. Once the deadline has passed it finishes the

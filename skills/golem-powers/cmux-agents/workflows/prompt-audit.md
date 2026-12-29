@@ -106,8 +106,8 @@ If the task involves collab files or multiple agents coordinating:
 
 **Start from the template:**
 ```bash
-: "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
-cat "$ORCHESTRATOR_REPO/collab/TEMPLATE.md"
+echo "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
+cat <orchestrator repo>/collab/TEMPLATE.md   # the path printed above, named literally
 ```
 Copy it. Fill in the specifics. Never write a collab from scratch — the template has DO NOT REMOVE sections with PR loop, proof, eval pack, and checkpoint protocol baked in.
 

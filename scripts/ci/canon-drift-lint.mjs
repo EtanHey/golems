@@ -86,7 +86,7 @@ function sectionDiff(sourceSections, installedSections) {
   };
 }
 
-function compareCanonDrift(options = {}) {
+function compareCanonDrift(options, texts) {
   const canonPath = path.resolve(expandHome(options.canonPath ?? defaultCanonPath));
   const installedPath = path.resolve(expandHome(options.installedPath ?? defaultInstalledPath));
 
@@ -101,7 +101,9 @@ function compareCanonDrift(options = {}) {
   }
 
   const source = summarizeBlock(canonPath, sourceBlock);
-  const installedText = readTextIfExists(installedPath);
+  const installedText = installedPath === canonPath ? canonText : readTextIfExists(installedPath);
+  texts.set(canonPath, canonText);
+  texts.set(installedPath, installedText);
   const installedBlock = installedText == null ? null : extractCanonBlock(installedText);
 
   if (installedBlock == null) {
@@ -166,12 +168,17 @@ function exactTokenPatterns() {
 // Recorded data in a skill (eval results, fixtures, vendored skills) is not a live instruction.
 const dataPath = /\/(?:evals|fixtures)\/|\/skills\/vendor\//;
 
-export function scanRouting(text, filePath, offset = 0, { skill = false } = {}) {
+export function scanRouting(text, filePath, offset = 0, { skill = false, routingRoot = repoRoot } = {}) {
   const normalized = canonicalPath(filePath).replaceAll("\\", "/");
   if (/\/skills\/golem-powers\/agent-routing\//.test(normalized) ||
       /\/standards\/model-roles[^/]*\.json$/.test(normalized)) return [];
-  // A model name in a results table or a ballot fixture routes nothing.
-  if (skill && dataPath.test(normalized)) return [];
+  // Checkout ancestors are not skill data. Standalone scans can also name
+  // a skills tree outside this checkout.
+  if (skill) {
+    const root = routingRoot.replaceAll("\\", "/");
+    const start = normalized.startsWith(root + "/skills/") ? root.length : normalized.lastIndexOf("/skills/");
+    if (start >= 0 && dataPath.test(normalized.slice(start))) return [];
+  }
   const hits = new Map();
   const add = (index, rule) => {
     const line = text.slice(0, index).split("\n").length + offset;
@@ -229,23 +236,24 @@ function routingAllowlist(options) {
 }
 
 export function lintCanonDrift(options = {}) {
-  const result = compareCanonDrift(options);
+  const texts = new Map();
+  const result = compareCanonDrift(options, texts);
   const hits = [];
   const exemptions = [];
   const allowlist = routingAllowlist(options);
   if (options.check) {
-    for (const filePath of [result.source.path, result.installed.path]) {
-      const text = readTextIfExists(filePath);
+    for (const [filePath, text] of texts) {
       if (text == null) continue;
       const range = extractCanonBlockRange(text);
       if (range) hits.push(...scanRouting(range.block, filePath, text.slice(0, range.start).split("\n").length - 1));
     }
   }
   const files = new Set((options.routingScan ?? []).map(input => path.resolve(expandHome(input))));
+  const routingRoot = canonicalPath(options.routingRoot ?? repoRoot);
   for (const filePath of files) {
-    const text = readFileSync(filePath, "utf8");
+    const text = texts.get(filePath) ?? readFileSync(filePath, "utf8");
     const lines = text.split("\n");
-    for (const hit of scanRouting(text, filePath, 0, { skill: true })) {
+    for (const hit of scanRouting(text, filePath, 0, { skill: true, routingRoot })) {
       const marker = lines[hit.line - 1].trim();
       const digest = `sha256:${sha256(marker)}`;
       const exactOnly = hit.rules && !hit.base;

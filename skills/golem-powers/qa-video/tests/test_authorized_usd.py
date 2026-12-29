@@ -25,6 +25,22 @@ def admit(work, count=52, *flags, action='admit'):
                            *flags], capture_output=True, text=True)
 
 
+def test_subscription_preserves_dollar_limit(tmp_path, monkeypatch):
+    images = [tmp_path / f"{i}.png" for i in range(20)]
+    for image in images:
+        image.write_bytes(PNG)
+    policy.admit(tmp_path, images[:10], price=0.1, authorized_usd=1, authorized_by="lead")
+    quote = dict(route="subscription", tokens_per_image=100, weekly_pct_per_mtok=1)
+    monkeypatch.setattr(policy, "read_cost", lambda *_: (quote, None))
+    path = policy.admit(tmp_path, images[:10])
+    assert json.loads(path.read_text())["route"] == "subscription"
+    monkeypatch.setattr(policy, "read_cost", lambda *_: ({}, "route unknown"))
+    with pytest.raises(ValueError, match="COST_HOLD"):
+        policy.admit(tmp_path, images)
+    assert json.loads(path.read_text())["authorized_usd"] == 1
+    policy.admit(tmp_path, images, authorized_usd=2, authorized_by="lead")
+
+
 def test_default_still_refuses_over_five(tmp_path):
     result = admit(tmp_path)
     assert result.returncode == 3 and 'exceeds $5' in result.stderr

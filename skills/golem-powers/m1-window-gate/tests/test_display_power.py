@@ -73,6 +73,23 @@ ALLOW = (
 
 
 class DisplayPower(unittest.TestCase):
+    def test_literal_dialog_sentence(self):
+        import runpy
+
+        action = runpy.run_path(str(HOOK))["power_action"]
+        dialog = 'display dialog "Read then sleep well"'
+        self.assertFalse(action('osascript', ['-e', dialog], 0, ''))
+        self.assertTrue(action('osascript', ['-e', dialog, '-e', 'if true then sleep'], 0, ''))
+        self.assertTrue(action('osascript', ['-e', 'if true then sleep'], 0, ''))
+
+    def test_returned_sentence(self):
+        import runpy
+
+        matches = runpy.run_path(str(HOOK))["bash_matches"]
+        self.assertFalse(matches("""osascript -e 'return "Read then sleep well"'"""))
+        self.assertTrue(matches("""osascript -e 'if true then sleep'"""))
+        self.assertTrue(matches("""osascript -e 'if true then sleep' -e 'return "done"'"""))
+
     def test_hook_events(self):
         scratch = ROOT / "docs.local/display-tests"
         scratch.mkdir(parents=True, exist_ok=True)

@@ -26,7 +26,7 @@ report_fixture() {
 assert_partial_report() {
   [ "$status" -eq 0 ] # Existing PR/fetch lookup failures are KEEP, not exit 2.
   [[ "$output" != *' · REMOVE'* ]] || return 1
-  [ -d "$failed_tree" ] && [ -d "$detached" ]
+  [ -d "$failed_tree" ] && [ -d "$detached" ] || return 1
   python3 - "$WORKTREE_GC_REPORT_DIR" "$stage" "$failed_tree" "$detached" "$healthy_tree" <<'PY'
 import datetime, json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
@@ -86,6 +86,52 @@ PYTEST
   stage=fetch
   run "$WORKTREE_GC" --dry-run
   assert_partial_report
+}
+
+@test "resumed owner report keeps earlier rows until the next full cycle" {
+  mkdir -p "$HOME/Gits"
+  mv "$(make_fixture_repo first)" "$HOME/Gits/a"
+  mv "$(make_fixture_repo last)" "$HOME/Gits/b"
+  tree="$(add_branch_worktree "$HOME/Gits/a" held)"
+  python3 "$GC_FIXTURE_AGE" "$TEST_ROOT"
+  for deadline in 1 9999999999 9999999999; do
+    run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+      WORKTREE_GC_DEADLINE="$deadline" WORKTREE_GC_CMUX_REGISTRY="$TEST_ROOT/missing" \
+      WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+      WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" "$GC_SOURCE" --apply --idle-hours 0
+    report="$WORKTREE_GC_REPORT_DIR/latest.md"
+    if [[ "$deadline" == 1 ]]; then
+      [ "$status" -eq 4 ]
+      grep -F "$tree" "$report" | grep -F KEEP-undetermined
+      touch "$TEST_ROOT/missing"
+    elif [[ -d "$tree" ]]; then
+      [ "$status" -eq 0 ]
+      grep -F 'Resuming budgeted cycle' <<< "$output"
+      grep -F 'status=complete' "$report"
+      grep -F "$tree" "$report" | grep -F KEEP-undetermined
+      resumed=yes
+    else
+      [ "$status" -eq 0 ]
+      [ "${resumed:-}" = yes ]
+      ! grep -Fq "$tree" "$report" || false
+    fi
+  done
+  [ ! -e "$tree" ]
+}
+
+@test "legacy resume without owner rows cannot replace the full report" {
+  mkdir -p "$HOME/Gits" "$WORKTREE_GC_REPORT_DIR"
+  mv "$(make_fixture_repo last)" "$HOME/Gits/b"
+  printf 'worktree-gc-cursor-v1\n%s\n\n' "$HOME/Gits/b" > "$TEST_ROOT/cursor"
+  printf 'previous\n' > "$WORKTREE_GC_REPORT_DIR/latest.json"
+  run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    WORKTREE_GC_DEADLINE=9999999999 WORKTREE_GC_CURSOR_FILE="$TEST_ROOT/cursor" \
+    WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_REPORT_DIR="$WORKTREE_GC_REPORT_DIR" \
+    WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" "$GC_SOURCE" --apply
+  [ "$status" -eq 0 ]
+  [ ! -e "$TEST_ROOT/cursor" ]
+  [ "$(cat "$WORKTREE_GC_REPORT_DIR/latest.json")" = previous ]
+  grep -F 'status=partial' "$WORKTREE_GC_REPORT_DIR/last-run.md"
 }
 
 @test "every full scan rewrites latest artifacts with a new timestamp" {

@@ -11,7 +11,7 @@ if [ "${1:-}" = finalize ]; then
   [ $# -ge 5 ] && [ "$4" = --transcript ] || { echo 'usage: default.sh finalize <workdir> <qa-report.md> --transcript <judge-session.jsonl>' >&2; exit 2; }
   python3 "$SCRIPTS/reader-policy.py" "$2" "$5" "${@:6}"
   bash "$SCRIPTS/must-read-check.sh" "$2" "$3" --transcript "$5"
-  python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3"
+  python3 "$SCRIPTS/narration-evidence.py" check "$2" "$3" "$5"
   exec bun "$SCRIPTS/../../qa-verdict-gate/scripts/qa-verdict-gate-cli.mjs" "$5"
 fi
 
@@ -37,13 +37,18 @@ if [ "${1:-}" = "plan" ]; then
   python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"
 EOF
   fi
+  if [ "$MODE" = qa ]; then
+    budget="max(600, 24 x video minutes) s + 300 s synthesis"
+  else
+    budget="one deadline set before setup, max(600, 24 x video minutes) s total including synthesis. A parent deadline overrides it"
+  fi
   cat <<EOF
 ## /qa-video plan — mode=$MODE, gather-first
 Requesting seat (lead, or whoever got the request): do no media work. Dispatch ONE Opus judge child and wait:
-  T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: {fastMode: false}}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
+  T3: delegate_task({title: "qa-video judge", role: "test", target: {providerInstanceId: "claudeAgent", model: "$JUDGE_MODEL", options: {effort: "high", fastMode: false}}, task: "Read and follow $WORKDIR/briefs/qa-judge.md"})
   Claude terminal seat: Agent with that model and brief. Never t3_thread_launch/create_threads for QA.
   Wait for the judge with ONE bounded wait that always returns: t3_thread_wait({threadId: <childThreadId>, timeoutMs:
-  <judge budget left>}); budget = max(600, 24 x video minutes) s + 300 s synthesis. On timeout report PARTIAL from the
+  <remaining milliseconds>}); budget = $budget. On timeout report PARTIAL from the
   judge's progress.txt and findings so far; a late judge result becomes a dated addendum.
 Judge (you, if you were dispatched) — run these scripts in your own shell, polling each logs/<step>.exit for 0:
 EOF
@@ -72,7 +77,8 @@ EOF
   Count frame reads/waves within the same deadline; decoded PTS must lie inside the window, else refine or
   mark NOT DETERMINED. No 30 s coverage, no scene sweep.
   (Rigorous/full/exhaustive or a silent video: workflows/gems.md § Visual-first exhaustive, same gatherers.)
-  bash "$SCRIPTS/run-step.sh" "$WORKDIR" $MODE -- python3 "$SCRIPTS/debrief.py" "$VIDEO" --workdir "$WORKDIR" --mode $MODE $MUST_READ
+  Set remaining_seconds to the time left until that same deadline immediately before extraction. Stop if expired.
+  bash "$SCRIPTS/run-step.sh" "$WORKDIR" $MODE -- python3 "$SCRIPTS/debrief.py" "$VIDEO" --workdir "$WORKDIR" --mode $MODE --budget-seconds "\${remaining_seconds:?}" $MUST_READ
   (exit STILLS_READY: read transcript.srt, plan.json and debrief.md; the moment-NN-start.jpg / moment-NN-midpoint.jpg stills go to gatherers)
 Before any reader dispatch: run python3 "$SCRIPTS/reader-policy.py" admit "$WORKDIR" to admit the whole dense/index.tsv.
 For targeted debrief/review stills: use admit "$WORKDIR" <all moment paths> instead.
@@ -88,7 +94,7 @@ EOF
   Call orchestrator_capabilities. Pin target.model and providerInstanceId; fastMode:false only where offered.
   Mint each window first: python3 "$SCRIPTS/reader-policy.py" window "$WORKDIR" <window> <images...> (prints its window ID and opaque image IDs).
   delegate_task creates ONE visible child per window, in its own worktree (required), instructed READY FOR ATTACHMENT and no tools.
-  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL"}, task: "<window ID>. Use no tools or memory. Reply exactly READY FOR ATTACHMENT, then read attached images as visible facts only."})
+  delegate_task({title: "qa-video gather window N", role: "research", isolation: "worktree", target: {providerInstanceId: "claudeAgent", model: "$READER_MODEL", options: {effort: "medium"}}, task: "<window ID>. Use no tools or memory. Reply exactly READY FOR ATTACHMENT, then read attached images as visible facts only."})
   Run reader-policy.py upload-path <admission> <source image> for each attachment.
   t3_attachment_prepare_upload -> POST the returned file's exact bytes -> t3_thread_send_attachments to childThreadId, in minted order.
   The attachment message carries the window ID and the minted opaque IDs with decoded PTS/narration data; never parent paths or admission run ID.
@@ -101,7 +107,7 @@ EOF
   Zero valid reads: STOP with "no frames were read" and no QA verdict.
   With visual evidence, a stalled stage yields PARTIAL at the deadline: name the missing windows NOT DETERMINED, continue with what
   arrived, mark the report PARTIAL.
-Judge the gatherer text; spot-check <=2 full-size frames per reported finding (inspected.sh 'spot: ...' <id>).
+Judge the gatherer text; spot-check <=2 full-size frames or crops per reported finding (inspected.sh 'spot: ...' <id>).
 QA exception: open EVERY must-read frame yourself, one per call; log with inspected.sh 'judge: pointer ...',
 crop the identified pointer region via crop.sh and write MUST_READ report rows (references/must-read.md).
 Finalize QA automatically: bash "$SCRIPTS/default.sh" finalize "$WORKDIR" "$WORKDIR/qa-report.md" --transcript <judge-session.jsonl>
@@ -178,7 +184,7 @@ echo "### Available Workflows"
 echo ""
 echo "| Command | What it does |"
 echo "|---------|-------------|"
-echo "| \`/qa-video\` | This status check; \`default.sh plan <video> <workdir>\` prints the gather-first route |"
+echo "| \`/qa-video\` | This status check; \`default.sh plan <video> <workdir> <mode>\` prints the gather-first route |"
 echo "| Load \`workflows/record.md\` | Pre-QA checklist + recording setup |"
 echo "| Load \`workflows/process.md\` | Process video → structured findings |"
 echo "| Load \`workflows/handoff.md\` | Send findings to implementing agent |"
@@ -187,5 +193,5 @@ echo ""
 echo "### Quick Start"
 echo ""
 echo "1. **Record:** \`bash \"$ORCHESTRATOR_REPO/scripts/qa/qa-record.sh\" ~/Gits/<project>/docs/\`"
-echo "2. **Process:** \`bash $SCRIPTS/default.sh plan <video> <workdir>\` — one Opus judge child, gatherers read the frames"
+echo "2. **Process:** \`bash $SCRIPTS/default.sh plan <video> <workdir> <mode>\` — use qa, debrief or review. For gems see workflows/gems.md."
 echo "3. **Handoff:** I'll format findings and send to your implementing agent"

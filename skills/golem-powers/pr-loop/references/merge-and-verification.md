@@ -75,8 +75,24 @@ RIGHT: Post structured verdict as a PR comment after a clean bot-reviewed loop
 
 Merge authority: [Merge Authority](pr-creation.md#merge-authority) (Etan's ruling; SSOT).
 
-After a clean other-vendor review at `headRefOid`, follow [Hard Gates](../SKILL.md#hard-gates): preflight, exact
-head, `--admin`. Default merge, once preflight passes: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
+After a clean other-vendor review covering `headRefOid`, follow [Hard Gates](../SKILL.md#hard-gates): what "covering"
+means, preflight, exact head, `--admin`. Default merge, once preflight passes: `gh pr merge <N> --merge --match-head-commit <headRefOid you saw green>`.
+
+**A red check that is not required** does not stop the merge. Once the required checks and other gates pass and no
+review thread is unresolved, preflight prints `READY-WITH-NOTE` with the names; cancelled and timed-out count as red.
+No ruling is needed; `--advisory-ruling <ref>` adds a recorded disposition to the receipt. These still block:
+
+- any pending check, and any red check on a branch with no required checks;
+- a check that classic branch protection requires, when red, pending or missing, and protection that cannot be read;
+- a security analyzer that did not succeed. It is never optional, and is recognised by check, workflow or app name:
+  known scanners (CodeQL, Snyk, Semgrep, Sonar, Trivy, Checkmarx, GitGuardian, Gitleaks, TruffleHog, Dependabot, OSV,
+  Bandit, Socket, Aikido, Veracode, Checkov, OWASP Dependency-Check and others), any word containing "vuln", and the
+  whole words SAST, DAST, SCA, secret(s), security, audit and CVE.
+
+**One exception, in `EtanHey/brainlayer`:** preflight can accept a skipped Swift analysis together with a neutral GitHub
+CodeQL check that reports only the missing Swift configuration, with zero annotations. The base workflow must match the
+approved filter; the complete change list, old names included, must touch none of its paths; every other security check
+must succeed; and the latest completed push or scheduled CodeQL run on main must have passed with Swift within eight days.
 
 Never ask Etan to approve or merge a PR; only true one-way doors wait for him. Workers follow their
 brief's merge authority. Omit `--delete-branch`; retirement follows the workspace lifecycle contract.
@@ -102,8 +118,8 @@ gh pr view <N> --json statusCheckRollup --jq '.statusCheckRollup[]
    A pending entry, or a status context with no Actions run URL, needs its own diagnosis.
 2. Take the run id from each kept URL (`.../actions/runs/<run id>/job/...`), de-duplicate the ids
    (two stale jobs often share one run), and run `gh run rerun <run id> --failed` once per id.
-3. When those re-runs pass, re-check the required checks, findings and review at the unchanged
-   `headRefOid`, then merge under the rule above. A remaining protection block needs diagnosis; only the up-to-date rule qualifies for the admin exception.
+3. When those re-runs pass, re-check the required checks and findings at the unchanged
+   `headRefOid`, and that the review covers it, then merge under the rule above. A remaining protection block needs diagnosis; only the up-to-date rule qualifies for the admin exception.
 
 ### Worktree-Locked Local Merge
 
@@ -133,6 +149,11 @@ into multi-worktree repos must pin the exact worktree path (see /repogolem's
 brainlayer topology note).
 
 ### Stacked PR Branch-Delete Trap
+
+If GitHub refuses a merge because the PR belongs to a stack, the repo lead can
+dissolve the group with `gh stack unstack <number>` or
+`gh api -X POST repos/<owner>/<repo>/stacks/<number>/unstack`.
+Neither command changes a branch or a commit.
 
 If a child PR is based on the branch you are merging, deleting the base branch
 can auto-close the child. Closed PRs cannot be retargeted (`Cannot change the

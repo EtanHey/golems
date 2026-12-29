@@ -44,7 +44,7 @@ function loadCorpus() {
 
 test("thread-group evals cover active workers, ungrouping, and local evidence", () => {
   const { docs, evals } = loadCorpus();
-  const localGrouping = /grouping works only for threads on this Mac.+gate refuses group with a linked environmentId.+worker on the other Mac stays ungrouped/i;
+  const localGrouping = /other Mac.+gate passes only an exact entry.+cannot read that Mac's threads.+any other group stays refused/i;
   const groups = flat(section(docs["agent-routing/references/t3-native.md"], "### Thread groups"));
   expect(groups.replaceAll("`", "")).toMatch(localGrouping);
   const groupCases = new Map(evals["agent-routing"].filter(c => c.category === "t3-thread-groups")
@@ -52,7 +52,7 @@ test("thread-group evals cover active workers, ungrouping, and local evidence", 
   for (const [id, expectation] of [
     [118, localGrouping],
     [119, /lead stays ungrouped.+no top-level worker/i],
-    [120, /running top-level worker.+owner-created lead stays ungrouped/i],
+    [120, /running top-level worker.+BrainLayer group.+repo it works on, not its lead's.+owner-created lead stays ungrouped.+VoiceLayer group/i],
     [121, /delegate child stays ungrouped/i],
     [122, /ungroup.+lead.+same turn.+last worker settles/i],
   ]) {
@@ -364,7 +364,7 @@ function leadSelfSnooze(read) {
 test("large-plan turn end snoozes the lead's own idle thread", () => expect(leadSelfSnooze(readRepo)).toEqual([]));
 for (const [label, read] of [
   ["the rule removed", withEdit(LARGE_PLAN, SNOOZE_RULE, "**Then nothing.**")],
-  ["the rule moved out of the turn-end section", withEdit(LARGE_PLAN, `\n\n${SNOOZE_RULE}`, `\n\n## Moved\n${SNOOZE_RULE}`)],
+  ["the rule moved out of the turn-end section", withEdit(LARGE_PLAN, `\n4. ${SNOOZE_RULE}`, `\n\n## Moved\n${SNOOZE_RULE}`)],
   ["the lead settles itself", withEdit(LARGE_PLAN, "Never settle your own lead thread: the seat stays open.", "Then settle your own lead thread.")],
   ["Etan's own snooze overridden", withEdit(LARGE_PLAN, "If Etan snoozed your thread himself, leave it as he left it (#7 there).", "Re-snooze it even if Etan snoozed it.")],
   ["the mail waiter counted as active work", withEdit(LARGE_PLAN, "it never keeps you awake, and it stays armed", "it counts as running, so stay awake")],

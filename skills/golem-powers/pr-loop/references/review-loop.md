@@ -10,8 +10,9 @@ Before dispatch, verify access and bind the review to the implementation receipt
 
 ### NEVER Merge With 0 Reviews
 
-A `CLEAN` status with no routed review verdict at `headRefOid` means nobody looked: do not merge, however long you
-waited ([Hard Gates](../SKILL.md#hard-gates)). Check with `gh pr view <N> --json reviewDecision,comments`.
+A `CLEAN` status with no routed review verdict covering `headRefOid` means nobody looked at this change: do not merge,
+however long you waited. A verdict covers the head when it names it, or names the commit before a clean merge of master
+([Hard Gates](../SKILL.md#hard-gates)). Check with `gh pr view <N> --json reviewDecision,comments`.
 
 ### What each bot does after the flip
 
@@ -137,8 +138,8 @@ green PR you own (Etan, 2026-11-01). Take the first case that applies:
 **Held is visible, never silent.** A PR you are deliberately not moving yet is a draft and carries
 a comment that starts `**Held on purpose`. The comment says, in plain words, why it is held, the
 next step with its trigger, and the owner. Post a new one when the head moves. A wake on a held PR
-needs no action unless the reason is gone. When it is gone, mark the PR ready, get the current-head
-checks and the routed review, then apply merge law. Never merge a held draft. A red or green PR
+needs no action unless the reason is gone. When it is gone, go on at SKILL.md step 6: the
+routed review on the draft first, then the ready flip and the current-head checks, then merge law. Never merge a held draft. A red or green PR
 that is not visibly held is unnoticed, whatever you intended.
 
 **Watch claims need evidence.** Cite the same-turn `watch_pull_request` receipt with
@@ -156,7 +157,7 @@ comment-only wake limit can stop monitoring. A new monitoring request after a do
 rearm an eligible parent; never automatically undo User Stop or settle/archive. A normal wake is not a stop.
 
 **Act on both PR-watch outcomes.** Red checks or conflicts mean fix now or route the fix now.
-For green, verify current required checks and the routed review at the exact latest head before an
+For green, verify the required checks at the exact latest head, and that the routed review covers it, before an
 authorized merge; a completed notification is not approval. If blocked, report BLOCKED with a named blocker
 and next owner, mark the PR held (above), then hand off when appropriate. For [full stop](full-stop.md), report BLOCKED to the owner instead; never convert an upstream PR to draft or post hold comments. Always unwatch before handback or terminal completion.
 Do not leave ready work idle behind another PR's red checks.
@@ -278,7 +279,7 @@ Claude seat only because the
 An empty rollup is never READY. Required contexts must be present and green,
 and the default 180s settle window must stay quiet. See the
 [exit-code table](../../../../scripts/pr-watch-lib/README.md#usage-and-exits).
-Handle every terminal exit: 0 READY: proceed to the exact-head review and authorized merge path;
+Handle every terminal exit: 0 READY: check that the review covers this head, then take the authorized merge path;
 10 FAILED: fix the failure; on exit 11 HEAD_MOVED, read the new head and re-arm with that SHA;
 12 MERGED: stop; on exit 20 DEADLINE: act on the wait's exits (update, rerun or report BLOCKED), re-arming only after acting;
 30 GH_ERROR: back off and report stderr. If stderr says `state file already watched`,
@@ -290,7 +291,7 @@ before re-arming at expiry or after compaction. Never raise `timeout_ms` past 50
 Claude seat: a wake past the ~60-min cache window re-reads the whole context uncached (cache audit
 2026-10-19). Each re-arm costs one model turn. If the wait will
 need more than one, move it to the T3 watch or a bounded mechanical child instead. READY remains a CI
-fact; read the exact-head review before an authorized merge. Never route Codex's output through a
+fact; read the review that covers this head before an authorized merge. Never route Codex's output through a
 cmuxlayer file watch.
 
 #### cmux adapter (fallback: cmux fleets without T3)
@@ -491,10 +492,10 @@ Every PR is an opportunity to make reviewers smarter. Use the right format for e
 
 **Rule:** Always reply with context. The reply compounds knowledge across every future PR.
 
-### Review Loop (one clean exact-head review may merge)
+### Review Loop (one clean review covering the head may merge)
 
 ```
-Round 1: Read review at headRefOid; zero BLOCKING findings = APPROVE; required checks green + APPROVE may merge
+Round 1: Read the review covering headRefOid; zero BLOCKING findings = APPROVE; required checks green + APPROVE may merge
 Round 2: Only for BLOCKING findings; push fixes and request re-review (NON-BLOCKING never opens a round)
 ```
 
@@ -533,7 +534,7 @@ git push
 
 ### Only THEN merge
 
-Follow [Hard Gates](../SKILL.md#hard-gates): clean review and required checks green at `headRefOid`, preflight, pinned head.
+Follow [Hard Gates](../SKILL.md#hard-gates): required checks green at `headRefOid`, a clean review covering it, preflight, pinned head.
 
 ### Visual review validity and round counting
 

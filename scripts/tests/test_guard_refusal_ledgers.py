@@ -226,11 +226,14 @@ def test_a_slow_write_never_changes_the_answer(guard, home):
     want = run_hook(guard, home, g["deny"](home), environment(home, GOLEMS_GUARD_LEDGER_OFF="1",
                                                                 **{g["env"]: str(ledger)}))
     runs = 8
-    for delay in ("0.98", "1.0", "1.02", "1.05") * (runs // 4):
-        started = time.monotonic()
-        got = run_hook(guard, home, g["deny"](home), environment(home, **{g["env"]: str(ledger)}), f"slow:{delay}")
-        assert got == want and time.monotonic() - started < 0.9
+    for index, delay in enumerate(("0.98", "1.0", "1.02", "1.05") * (runs // 4)):
+        release = home / f"release-{index}"
+        env = environment(home, WRITE_RELEASE=str(release), **{g["env"]: str(ledger)})
+        got = run_hook(guard, home, g["deny"](home), env, f"slow:{delay}")
+        release.touch()
+        assert got == want
     assert len(wait_lines(ledger, runs, timeout=8)) == runs
+    assert not list(home.glob("release-*.waited"))
 
 
 def hung_tree(home, mode, seconds=30):
@@ -238,6 +241,13 @@ def hung_tree(home, mode, seconds=30):
     `seconds`, either while it loads or just before it writes. The hanging child leaves its pid in <home>/pids."""
     tree = home / "tree"
     copy_tree(tree)
+    # Give the other hooks and adapters time to start before checking all five children.
+    if mode in ("load", "write"):
+        for guard in GUARDS.values():
+            hook = tree / guard["hook"].relative_to(ROOT)
+            source = hook.read_text()
+            assert source.count("signal.alarm(5)") == 1
+            hook.write_text(source.replace("signal.alarm(5)", "signal.alarm(12)"))
     shutil.copytree(ROOT / "scripts/hooks", tree / "scripts/hooks", ignore=shutil.ignore_patterns("__pycache__"))
     for extra in ("skills/golem-powers/tmp-block",):
         shutil.copytree(ROOT / extra, tree / extra, ignore=shutil.ignore_patterns("tests", "evals", "__pycache__"))
@@ -248,7 +258,10 @@ def hung_tree(home, mode, seconds=30):
             f"    open({str(home / 'pids')!r} + '/' + str(_os.getpid()), 'w').close()\n"
             f"    _time.sleep({seconds})\n")
     text = helper.read_text()
-    if mode == "load":
+    if mode == "until-answer":
+        hang += (f"    while not _os.path.exists({str(home / 'answered')!r}):\n"
+                 "        _time.sleep(0.01)\n")
+    if mode in ("load", "until-answer"):
         text = hang + "_hang()\n" + text
     else:
         assert "        os.write(fd, line)\n" in text
@@ -275,12 +288,12 @@ def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(mode, h
     ledger = home / "ledger.jsonl"
     for guard, g in sorted(GUARDS.items()):
         off = run_hook(guard, home, g["deny"](home), environment(home, GOLEMS_GUARD_LEDGER_OFF="1"))
-        started = time.monotonic()
         # subprocess.run returns only once the hook has exited AND its pipes have closed.
         got = run_hook(guard, home, g["deny"](home), environment(home, **{g["env"]: str(ledger)}),
                        hook=tree / g["hook"].relative_to(ROOT), launcher=tree / "scripts/hooks/fail-open.py")
-        assert got == off and time.monotonic() - started < 2.0, (guard, got)
-    # Each launcher run left a child that reached the hang.
+        assert got == off, (guard, got)
+    # All three recorders must still be alive after the answers. Joining even
+    # one would wait for its alarm and leave a dead child here.
     end = time.monotonic() + 3
     while len(pids(home)) < 3 and time.monotonic() < end:
         time.sleep(0.02)
@@ -300,9 +313,8 @@ def test_a_hung_helper_never_holds_the_refusal_and_its_child_ends_itself(mode, h
         time.sleep(0.02)
     children = pids(home)
     assert len(children) == 5 and all(alive(pid) for pid in children), children
-    # No group kill reaches a hung child now: each ends itself at its own 5 s alarm. Once the guard
-    # has exited nobody has to reap it, so no zombie is left either.
-    end = time.monotonic() + 9
+    # Allow 16s for the fixture's 12s alarm to end each child before the 30s hang finishes.
+    end = time.monotonic() + 16
     while any(alive(pid) for pid in children) and time.monotonic() < end:
         time.sleep(0.1)
     assert not any(alive(pid) for pid in children), [pid for pid in children if alive(pid)]
@@ -314,16 +326,16 @@ def test_a_codex_record_outlives_the_adapters_group_kill(guard, home):
     # The adapter kills the gate's process group as soon as the gate answers. A recorder whose helper
     # takes 1 s to load is still working then; it must be outside that group to write its line.
     command, rule = CODEX_DENY[guard]
-    tree = hung_tree(home, "load", seconds=1)
+    tree = hung_tree(home, "until-answer", seconds=1)
     ledger = home / "ledger.jsonl"
     got = run_codex(CODEX_GATES[guard], home, {"tool_name": "Bash", "tool_input": {"command": command}},
                     environment(home, **{GUARDS[guard]["env"]: str(ledger)}),
                     adapter=tree / "scripts/hooks/codex-policy-hook.py")
-    answered = time.time()
+    # Hold the load through the group kill even if the adapter takes over 1s.
+    (home / "answered").touch()
     assert json.loads(got[0])["hookSpecificOutput"]["permissionDecision"] == "deny" and got[2] == 0
-    [child] = list((home / "pids").iterdir())
-    assert answered < child.stat().st_mtime + 1.0  # the refusal came back while the recorder slept
     assert [json.loads(line)["rule"] for line in wait_lines(ledger, 1)] == [rule]
+    assert len(pids(home)) == 1
 
 
 def load_ledger_module():
@@ -513,6 +525,24 @@ def test_parser_lease_and_archived_delete_refusals_get_their_own_rule(guard, com
     assert [json.loads(line)["rule"] for line in wait_lines(ledger, 1)] == [rule]
 
 
+def test_basename_override_creates_ledger(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    monkeypatch.setenv("GIT_GUARDIAN_LEDGER", "counts.jsonl")
+    load_ledger_module().record("git-guardian", "gg.deadline", None, "")
+    assert [json.loads(line)["rule"] for line in lines(tmp_path / "counts.jsonl")] == ["gg.deadline"]
+
+
+def test_basename_override_appends_to_existing_ledger(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    monkeypatch.setenv("HUMAN_CONFIRM_GATE_LEDGER", "counts.jsonl")
+    target = tmp_path / "counts.jsonl"
+    target.write_text('{"rule":"hc.force"}\n')
+    load_ledger_module().record("human-confirm-gate", "hc.lease", None, "")
+    assert [json.loads(line)["rule"] for line in lines(target)] == ["hc.force", "hc.lease"]
+
+
 def test_fixed_values_only(home, monkeypatch):
     ledger = load_ledger_module()
     target = home / "ledger.jsonl"
@@ -524,6 +554,58 @@ def test_fixed_values_only(home, monkeypatch):
     ledger.record("not-a-guard", "bdc.browser", None, "")
     got = [(r["rule"], r["harness"], r["tool"]) for r in map(json.loads, lines(target))]
     assert got == [("other", "claude", "mcp"), ("bdc.browser", "other", "other"), ("bdc.browser", "codex", "other")]
+
+
+@pytest.fixture(scope="module")
+def counter_total():
+    # Resolve PATH shims before any test changes HOME so they don't install Node in each fixture.
+    node = subprocess.run(["node", "-p", "process.execPath"], cwd=ROOT, env=environment(Path.home()),
+                          capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def total(cwd, env, *args):
+        run = subprocess.run([node, str(ROOT / "scripts/guards/refusal-count.mjs"), "--total", *args],
+                             cwd=cwd, env=env, capture_output=True, text=True, check=True)
+        return run.stdout
+
+    return total
+
+
+@pytest.mark.parametrize("guard", sorted(GUARDS))
+def test_counter_reads_home_override(guard, tmp_path, monkeypatch, counter_total):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("GOLEMS_GUARD_LEDGER_OFF", raising=False)
+    g = GUARDS[guard]
+    env = environment(home, **{g["env"]: "~/counts.jsonl"})
+    monkeypatch.setenv("HOME", env["HOME"])
+    monkeypatch.setenv(g["env"], env[g["env"]])
+    load_ledger_module().record(guard, g["rule"], None, "")
+    assert [json.loads(line)["rule"] for line in lines(home / "counts.jsonl")] == [g["rule"]]
+
+    assert counter_total(tmp_path, env) == "1 incomplete\n"
+
+
+def test_counter_keeps_legacy_home_override_literal(tmp_path, counter_total):
+    literal = tmp_path / "~"
+    literal.mkdir()
+    (literal / "counts.jsonl").write_text('{"ts":"2026-12-22","rule":"parse-error"}\n')
+    env = environment(tmp_path, HEREDOC_GUARD_LEDGER="~/counts.jsonl")
+    assert counter_total(tmp_path, env) == "1 incomplete\n"
+
+
+def test_counter_keeps_explicit_home_override_dir_literal(tmp_path, counter_total):
+    literal = tmp_path / "~" / "logs"
+    literal.mkdir(parents=True)
+    (literal / "git-guardian-ledger.jsonl").touch()
+    env = environment(tmp_path, GIT_GUARDIAN_LEDGER="~/counts.jsonl")
+    assert counter_total(tmp_path, env, "--dir", "~/logs") == "0 incomplete\n"
+
+
+def test_counter_keeps_tilde_filename_literal(tmp_path, counter_total):
+    (tmp_path / "~counts.jsonl").touch()
+    env = environment(tmp_path, GIT_GUARDIAN_LEDGER="~counts.jsonl")
+    assert counter_total(tmp_path, env) == "0 incomplete\n"
 
 
 def test_counter_rule_lists_match_the_writer():

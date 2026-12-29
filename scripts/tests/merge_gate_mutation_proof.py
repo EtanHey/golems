@@ -32,8 +32,7 @@ MUTANTS = [
     ('unreadable text refused', "            if STRICT.search(command):\n", "            if True:\n"),
     ('short SHA accepted', "SHA = re.compile(r'[0-9a-f]{40}')", "SHA = re.compile(r'[0-9a-fA-F]{7,40}')"),
     ('GraphQL auto-merge allowed', "'enablePullRequestAutoMerge': 'auto'", "'enablePullRequestAutoMerge': None"),
-    ('preflight never times out', "cwd=scratch, capture_output=True, text=True, timeout=remaining)",
-     "cwd=scratch, capture_output=True, text=True)"),
+    ('preflight never times out', "proc.communicate(timeout=remaining)", "proc.communicate()"),
     ('stack merge allowed', "    if merge.stack:\n", "    if False:\n"),
     ('help treated as a merge', "    if flags.get('help') or flags.get('disable-auto'):\n",
      "    if flags.get('disable-auto'):\n"),
@@ -65,6 +64,48 @@ MUTANTS = [
     ('more than one PR allowed', "    if len(positional) > 1:\n", "    if False:\n"),
     ('missing option value allowed', "                        problem = problem or f'{arg} has no value'\n",
      "                        pass\n"),
+    # The Codex (--static) path's preflight receipt.
+    ('static merge without a receipt', "        problem = receipt_problem(repo, number, merge.sha, base, base_commit)\n",
+     "        problem = None\n"),
+    ('receipt for another repo accepted', "receipt.get('repo') != repo.lower() or ", ""),
+    ('receipt PR number of any type', "type(receipt.get('pr')) is not int or ", ""),
+    ('receipt for another PR accepted', " or receipt['pr'] != number:\n", ":\n"),
+    ('receipt for another head accepted', "    if receipt.get('head') != sha:\n", "    if False:\n"),
+    ('running receipt not named', "    if receipt.get('verdict') == 'RUNNING':\n", "    if False:\n"),
+    ('red receipt accepted', "    if receipt.get('verdict') not in GREEN:\n", "    if False:\n"),
+    ('receipt time of any type', "    if type(stamp) not in (int, float):\n        return None\n",
+     "    if False:\n        return None\n"),
+    ('huge integer time crashes the check', "    except OverflowError:\n        return None\n",
+     "    except ZeroDivisionError:\n        return None\n"),
+    ('infinite or NaN time accepted', "return time.time() - stamp if math.isfinite(stamp) else None",
+     "return time.time() - stamp"),
+    ('future receipt within a second accepted', "    if age < 0:\n", "    if age < -1:\n"),
+    ('old receipt accepted', "    if age > RECEIPT_MAX_AGE:\n", "    if age > RECEIPT_MAX_AGE + 1:\n"),
+    ('a receipt exactly 15 minutes old refused', "    if age > RECEIPT_MAX_AGE:\n", "    if age >= RECEIPT_MAX_AGE:\n"),
+    ('receipt for another base branch accepted', "    if receipt.get('base') != base:", "    if False:"),
+    ('stale pin left to preflight', "    if merge.sha != head:  #", "    if False:  #"),
+    ('missing head read as a stale pin', "    if not head or not SHA.fullmatch(head):\n", "    if False:\n"),
+    ('preflight and merge in one call allowed', "        if merge.with_preflight:\n", "        if False:\n"),
+    ('merge-preflight not recognised', "    if base == 'merge-preflight':\n        return True\n",
+     "    if False:\n        return True\n"),
+    ('merge-preflight through python not recognised', "    return re.fullmatch(r'python[0-9.]*', base or '') is not None and any(",
+     "    return False and any("),
+    ('command words not watched', "    commands.syntax.wrapper_payload = command_word\n", ""),
+    ('receipt from another script accepted', " or script != os.path.realpath(installed):", ":"),
+    ('receipt without an installed script accepted', "    if not installed.is_file() or script", "    if script"),
+    ('receipt for an older base accepted', "    if receipt.get('base_commit') != base_commit:\n",
+     "    if False:\n"),
+    ('missing base commit accepted', "        if not SHA.fullmatch(str(base_commit or '')):\n", "        if False:\n"),
+    ('two merges into one default branch allowed', "    if repo.casefold() in landed:\n", "    if False:\n"),
+    ('two merges counted across repositories', "    landed.add(repo.casefold())\n", "    landed.update(('etanhey/golems', 'etanhey/brainlayer'))\n"),
+    ('repo spelling hides the second merge', "    if repo.casefold() in landed:\n", "    if repo in landed:\n"),
+    ('base commit not read', "'number,url,baseRefName,baseRefOid,headRefOid'", "'number,url,baseRefName,headRefOid'"),
+    ('symlinked receipt followed', "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NONBLOCK"),
+    ('FIFO receipt blocks the check', "os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK", "os.O_RDONLY | os.O_NOFOLLOW"),
+    ('oversized receipt read', "    if len(raw) > RECEIPT_MAX_BYTES:\n", "    if False:\n"),
+    ('non-object receipt read', "    if not isinstance(data, dict):\n", "    if False:\n"),
+    # No mutant for catching RecursionError: a 4 KiB nested receipt raises it only on older
+    # Pythons (3.9); 3.12 and later parse it, so the suite cannot tell the catch is gone.
 ]
 
 
@@ -90,15 +131,17 @@ def run(tree, source):
     (tree / HOOK_REL).write_text(source)
     proc = subprocess.run([sys.executable, '-m', 'pytest', 'scripts/tests/test_merge_gate.py', '-q', '-x', '-n', '4',
                            '-p', 'no:cacheprovider'], capture_output=True, text=True, env=child_env(), cwd=tree)
-    return proc.returncode
+    return proc
 
 
 def main():
     original = (REPO / HOOK_REL).read_text()
     with tempfile.TemporaryDirectory() as scratch:
         tree = export(scratch)
-        if run(tree, original) != 0:
+        baseline = run(tree, original)
+        if baseline.returncode != 0:
             print('BASELINE FAILED: the unmutated export does not pass')
+            print(baseline.stdout, baseline.stderr, sep='\n', file=sys.stderr)
             return 1
         print('baseline: unmutated export passes')
         survivors = 0
@@ -107,9 +150,16 @@ def main():
                 print(f'NOT APPLIED  {name}: pattern found {original.count(old)} times')
                 survivors += 1
                 continue
-            caught = run(tree, original.replace(old, new)) != 0
-            survivors += not caught
-            print(f'{"CAUGHT  " if caught else "SURVIVED"}  {name}', flush=True)
+            result = run(tree, original.replace(old, new))
+            if result.returncode == 1:  # pytest reported a test failure
+                print(f'CAUGHT    {name}', flush=True)
+                continue
+            survivors += 1
+            if result.returncode == 0:
+                print(f'SURVIVED  {name}', flush=True)
+            else:
+                print(f'INCOMPLETE  {name}: pytest exit {result.returncode}', flush=True)
+                print(result.stdout, result.stderr, sep='\n', file=sys.stderr)
         print(f'{len(MUTANTS) - survivors}/{len(MUTANTS)} mutants caught')
         return 1 if survivors else 0
 

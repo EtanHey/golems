@@ -149,24 +149,35 @@ test("early child exit while writing large stdin stays a controlled failure", as
   ));
 });
 
-test("settles within a bound even when a killed child never closes", async () => {
+// Allow 10s for fixture I/O. Without settlement the child never closes.
+test("settles within a bound even when a killed child never closes", { timeout: 10000 }, async t => {
   const { root, workDir } = await fixture("settlement", "");
   const child = new EventEmitter();
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
   child.stdin = new Writable({ write(_chunk, _encoding, callback) { callback(); } });
-  child.kill = () => true;
-  const started = Date.now();
-  await assert.rejects(
+  const signals = [];
+  child.kill = signal => signals.push(signal);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let ready;
+  const spawned = new Promise(resolve => { ready = resolve; });
+  const rejected = assert.rejects(
     runDigestCodex({
       ...options(root, workDir, 20),
       killGraceMs: 20,
       settleGraceMs: 20,
-      spawnImpl: () => child,
+      spawnImpl: () => { ready(); return child; },
     }),
     /did not settle after SIGKILL.*human-digest-codex\.stderr\.log/s,
   );
-  assert.ok(Date.now() - started < 500);
+  await spawned;
+  t.mock.timers.tick(20);
+  assert.deepEqual(signals, ["SIGTERM"]);
+  t.mock.timers.tick(20);
+  assert.deepEqual(signals, ["SIGTERM", "SIGKILL"]);
+  t.mock.timers.tick(20);
+  assert.ok(child.stdout.destroyed);
+  await rejected;
 });
 
 test("resolves CODEX_BIN first, then canonical home binary, then PATH", async () => {

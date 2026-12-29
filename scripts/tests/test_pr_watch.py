@@ -278,10 +278,19 @@ print(json.dumps(step))
         self.assertEqual((result.returncode, event['event']), (0, 'READY'))
         self.assertNotIn('/protection', (self.home / 'argv').read_text())
 
-    def test_required_context_from_second_rules_page(self):
+    def install_second_page_requirement(self):
         rules = [dict(type='deletion') for _ in range(100)] + [dict(type='required_status_checks',
             parameters=dict(required_status_checks=[dict(context='required')]))]
         (self.home / 'api').write_text(json.dumps({'repos/owner/repo/rules/branches/master': rules}))
+
+    def test_required_context_from_second_rules_page_blocks_unrelated_success(self):
+        self.install_second_page_requirement()
+        result, event = self.run_watch([snapshot([dict(context='unrelated', state='SUCCESS')])],
+                                       deadline='2s')
+        self.assertEqual((result.returncode, event['event']), (20, 'DEADLINE'))
+
+    def test_required_context_from_second_rules_page(self):
+        self.install_second_page_requirement()
         result, event = self.run_watch([snapshot([dict(context='required', state='SUCCESS')])])
         self.assertEqual((result.returncode, event['event']), (0, 'READY'))
         self.assertIn('rules/branches/master?per_page=100&page=2', (self.home / 'argv').read_text())

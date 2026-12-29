@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync, cpSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, cpSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -14,6 +14,9 @@ test('batch CLI resolves guarded history, binds coverage, rejects wrong tip and 
     if (r.status !== 0) throw Error(r.stderr);
     return r.stdout.trim();
   };
+  // The fixture repo's worktrees. Only the repo itself may be listed: the CLI must remove every
+  // instrument worktree it adds. The repo's own path sits under .worktrees/ when the caller's does.
+  const worktrees = () => git('worktree', 'list', '--porcelain').split('\n').filter(line => line.startsWith('worktree ')).map(line => line.slice(9));
   try {
     mkdirSync(join(dir, 'scripts/ratchet'), { recursive: true });
     mkdirSync(join(dir, 'scripts/hooks'), { recursive: true });
@@ -66,7 +69,7 @@ const r=require('child_process').spawnSync(${JSON.stringify(realGit)},a,{stdio:'
 const fs=require('fs'),a=process.argv.slice(2),e=process.env;
 fs.appendFileSync(e.LOG,'bash '+a.join(' ')+'\\n');
 if(a.includes('--status')) console.log('codex wiring=ok trust=ok');
-if(a[0].endsWith('local-run.sh')) { if(!a[0].includes('/.worktrees/') || process.cwd()!==require('path').resolve(a[0],'../../..') || a.includes('--no-post') || !a.includes('--batch-tip'))process.exit(9); console.log('local-run: fixture only'); console.log('<!-- ratchet-table: golems-ratchet-mac -->'+ '\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:!e.MAC_FAIL,real_pass:e.MAC_FAIL?0:1,real_total:1,bootstrap:false})+' -->'); console.log('<!-- ratchet-table-end: golems-ratchet-mac -->'); console.log('fixture trailer must never post'); if(e.MAC_FAIL)process.exit(1); }
+if(a[0].endsWith('local-run.sh')) { if(!a[0].includes('/.worktrees/') || process.cwd()!==require('path').resolve(a[0],'../../..') || a.includes('--no-post') || !a.includes('--batch-tip'))process.exit(9); console.log('local-run: fixture only'); console.log('<!-- ratchet-table: golems-ratchet-mac -->'+ '\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:!e.MAC_FAIL,real_pass:e.MAC_FAIL?0:1,real_total:1,bootstrap:false})+' -->'); console.log('<!-- ratchet-table-end: golems-ratchet-mac -->'); console.log('fixture trailer must never post'); if(e.MAC_FAIL)process.exit(Number(e.MAC_FAIL)); }
 if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:123,updated_at:'new',html_url:'https://example.invalid/receipt',user:{login:'EtanHey'},body:${JSON.stringify(marker)}+'\\n<!-- ratchet-verdict: '+JSON.stringify({head:e.TIP,ok:true,real_pass:1,real_total:1,bootstrap:false})+' -->'}));
 `, { mode: 0o755 });
     const run = (file, args = [], more = {}) => spawnSync('node', [join(dir, 'scripts/ratchet', file), ...args], { cwd: dir, encoding: 'utf8', timeout: 60000,
@@ -97,8 +100,13 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
     writeFileSync(state, 'null'); writeFileSync(macState, 'null');
     const complete = { TIP: heads[2], TIP_PR: '3' };
     const failedMac = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], { ...complete, MAC_FAIL: '1' });
-    expect(failedMac.status).toBe(1);
+    expect(failedMac.status).toBe(1); expect(failedMac.stderr).toContain('batch Mac rows failed');
     expect(readFileSync(state,'utf8')).toBe('null');
+    // Exit 75: the table never got a heavy slot. The receipt stops with the same code, posts nothing and calls no row failed.
+    writeFileSync(macState, 'null');
+    const waited = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], { ...complete, MAC_FAIL: '75' });
+    expect(waited.status).toBe(75); expect(waited.stderr).toContain('batch Mac rows NOT RUN'); expect(waited.stderr).not.toContain('rows failed');
+    expect(readFileSync(state,'utf8')).toBe('null'); expect(readFileSync(macState,'utf8')).toBe('null');
     const result = run('post-merge-live.mjs', ['--batch','cli','--lease-pr','7','--no-sync-m1','fixture'], complete);
     expect(result.stderr).toBe(''); expect(result.status).toBe(0);
     expect(result.stdout).toContain('https://example.invalid/receipt');
@@ -106,7 +114,7 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
     expect(sticky.body).toContain('"merges":[{"pr":1,"head":"'+heads[0]);
     expect(run('live-freshness.mjs', [], { ...scope, ...complete }).status).toBe(0); // undeclared candidate resumes after receipt
     expect(JSON.parse(readFileSync(macState,'utf8')).body).not.toContain('fixture trailer');
-    expect(git('worktree','list','--porcelain')).not.toContain('/.worktrees/');
+    expect(worktrees()).toEqual([realpathSync(dir)]);
     // Real forgotten-message histories at member 1 and at a middle member; PR bodies still declare them.
     for (const forgotten of [1, 2]) {
       git('checkout','-q','--detach',base);
@@ -131,8 +139,23 @@ if(a[0].endsWith('live-rows.sh')) fs.writeFileSync(e.STATE,JSON.stringify({id:12
       expect(close.stderr).toBe(''); expect(close.status).toBe(0);
       expect(run('live-freshness.mjs',[],boundary).status).toBe(0);
       expect(JSON.parse(readFileSync(state,'utf8')).body).toContain('declaration_mismatches');
-      expect(git('worktree','list','--porcelain')).not.toContain('/.worktrees/');
+      expect(worktrees()).toEqual([realpathSync(dir)]);
     }
-
+    // A batch tip whose table script is older than the line: nothing is measured, posted or installed.
+    git('checkout','-q','--detach',base);
+    const before = spawnSync('git', ['show','d631857eccee0aed379cf4a41d758cfc4dc7aaac:scripts/ratchet/local-run.sh'], { encoding: 'utf8' });
+    writeFileSync(join(dir,'scripts/ratchet/local-run.sh'), before.status === 0 ? before.stdout : '#!/usr/bin/env bash\nset -euo pipefail\n');
+    git('add','scripts/ratchet/local-run.sh'); git('commit','-qm','older\n\nBatch: older 1/2');
+    const older = git('rev-parse','HEAD');
+    map[`commits/${older}/pulls`] = [{number:31, body:'Batch: older 1/2', merged_at:new Date().toISOString(), base:{ref:'master'}, merge_commit_sha:older}];
+    map['issues/31/comments'] = [];
+    git('checkout','-q','--detach',heads[2]); git('update-ref','refs/remotes/origin/master',older);
+    writeFileSync(state,'null'); writeFileSync(macState,'null'); writeFileSync(log,'');
+    const stopped = run('post-merge-live.mjs',['--batch','older','--close-short','fixture','--lease-pr','7','--no-sync-m1','fixture'],{ TIP:older, TIP_PR:'31' });
+    expect(stopped.stderr).toContain("NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.");
+    expect(stopped.status).toBe(1);
+    expect(readFileSync(log,'utf8')).not.toMatch(/local-run\.sh|install-hooks\.sh|live-rows\.sh/);
+    expect([state, macState].map(path => readFileSync(path,'utf8'))).toEqual(['null','null']);
+    expect(worktrees()).toEqual([realpathSync(dir)]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 300000);

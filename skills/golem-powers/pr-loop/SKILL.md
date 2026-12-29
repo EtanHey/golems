@@ -45,11 +45,11 @@ Fix, open the draft, babysit to green and merge are separate turns.
 3. **Check claims.** Invoke `/never-fabricate`. A PR touching UI files also needs a `## Design skills` section naming `frontend-design:frontend-design` and `emil-design-eng` ([template](references/pr-creation.md#design-skills-template)), and [visual proof](#visual-proof).
 4. **Commit.** Run the bounded local CodeRabbit pass when available, then commit with the [identity trailer](references/github-identity.md#commit-trailer).
 5. **Push and open a draft** (`gh pr create --draft`): a [plain-words title](references/pr-creation.md#pr-title), a signed body with the proof and one Loop-record line, and exactly one `size:*` label (`scripts/ci/pr-size-labels.sh suggest` before opening, `compute` after). In T3, link every PR you create, take over or push, and every stack layer, right away; linking does not arm a watch.
-6. **Inner loop, on the draft.** The lead-routed other-vendor review runs while CI runs locally (pre-push hooks and suites), so bots stay quiet. When the inner reviewer APPROVEs and local checks pass, run `gh pr ready <N>`. That flip starts the bots and the draft-skipped suites, once.
+6. **Inner loop, on the draft.** The lead-routed other-vendor review runs while CI runs locally (pre-push hooks and suites), so bots stay quiet. When the inner reviewer APPROVEs (after a round 2 CHANGES: when the lead has checked the final fixes and posted `LEAD-CHECK`) and local checks pass, run `gh pr ready <N>`. That flip starts the bots and the draft-skipped suites, once.
 7. **Findings.** Label each one **BLOCKING** (correctness, security, data loss, a broken contract, a missing required proof) or **NON-BLOCKING** (everything else).
    - Fix BLOCKING findings, push and request re-review. List NON-BLOCKING ones as follow-ups; they never open another round, and a round with none BLOCKING is an APPROVE.
    - Reply to every CRITICAL, MAJOR or HIGH finding: fixed, or why not. Investigate before you dismiss one, even as "by design" ([how](references/review-loop.md#investigate-before-dismissing-critical)).
-   - **Every real bug you fix gets a guard against its class:** a lint rule, a ratchet row (repos with a ratchet table) or a fail-first test on the real code; for an order-of-events bug, a fail-first race test or a TLA+ property. Name it in the PR body beside the Loop-record defect count. Leave it out only for a concrete technical reason that none of these kinds can catch this bug class. One kind failing means try the next; effort or time never counts.
+   - **Every real bug you fix gets a guard against its class:** a lint rule, a ratchet row (repos with a ratchet table) or a fail-first test on the real code; for an order-of-events bug, a fail-first race test or a TLA+ property. Name it in the PR body beside the Loop-record defect count; golems fix PRs also fill its [Defect class](references/pr-creation.md#defect-class-template). Leave it out only for a concrete technical reason that none of these kinds can catch this bug class. One kind failing means try the next; effort or time never counts.
    - A defect in this PR's own behaviour is fixed here, even outside the changed lines. An unrelated one, or one found after merge, is fixed in a NEW PR (canon #9).
 8. **Wait** by the [waiting policy](references/review-loop.md#waiting-policy-no-polling-turns), on every wait and every wake: name the success, the failure and a time bound. In T3 the parent lead arms the PR watch, checks its receipt and ends its turn; workers never watch. When a decision needs the state now, make one bounded read. Outside T3, use one cheap watcher, never a polling turn.
 9. **Merge or hand off** by [Hard Gates](#hard-gates), as your brief permits.
@@ -63,7 +63,7 @@ Fix, open the draft, babysit to green and merge are separate turns.
 
 **Merging:** small PRs merge right away on fast CI + 1 review. Heavy or e2e tests run per FEATURE BATCH (a full plan or feature change tested together), not per PR and not as a pre-merge gate. XS/S: 1 reviewer, 1 round.
 
-| PR | Merge when (all at `headRefOid`) |
+| PR | Merge when (checks green at `headRefOid`, review [covering it](#hard-gates)) |
 |---|---|
 | XS/S | Fast CI green and one clean round from the routed reviewer: merge now |
 | M | The same; round 2 only for BLOCKING findings |
@@ -113,8 +113,8 @@ Reviewers open and cite the artifacts; a review that cites only code is INVALID 
 
 **Before every merge**
 
-- **Never merge with zero reviews.** Merge only after at least one review: the routed reviewer's verdict, covering the current head. Waiting does not waive the review gate. Golems CI enforces this; on other repos check it yourself, because merge-preflight only prints a note there.
-- One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
+- **Never merge with zero reviews.** Merge only after at least one review: the routed reviewer's verdict, covering the current head, or after its round 2 CHANGES the lead's `LEAD-CHECK` on that head. Waiting does not waive the review gate. Golems CI enforces this; on other repos check it yourself, because merge-preflight only prints a note there.
+- One clean review covering `headRefOid`, with required checks green at that exact head, may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.
 - Never merge a draft, or with an unreplied CRITICAL, MAJOR or HIGH finding.
 - **Check the head before you trust it.** First compare the PR's live `headRefOid` with the last commit the worker pushed, or with the authorised update from master. If they differ, stop: the PR may be stale or still changing. Then check that the review covers that head: a verdict on it, or one on the commit before a clean merge of master (no conflict resolution, no other commits). Then pin that head in the next step.
 - **Run `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <headRefOid>`** and merge only on `MERGE-READY` or `READY-WITH-NOTE`, with `gh pr merge <N> --merge --match-head-commit <that head>`. Every required check must be SUCCESS at that exact head: a run on an older SHA, SKIPPED, NEUTRAL, pending, cancelled and missing are not passes. After `gh pr ready`, wait for the suites the flip starts, then run it again.
@@ -128,7 +128,7 @@ Reviewers open and cite the artifacts; a review that cites only code is INVALID 
 
 **What you write on the PR**
 
-- **Never write that a review happened unless it exists** on the PR at the current head (`gh pr view <N> --json reviews,comments`). Otherwise write `requested, no review yet` or `unavailable (<reason>)`.
+- **Never write that a review happened unless it exists** on the PR and covers the current head (`gh pr view <N> --json reviews,comments`). Otherwise write `requested, no review yet` or `unavailable (<reason>)`.
 - On EtanHey repos, verdicts are PR comments, not formal self-reviews.
 - `--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description. Put caveats a reader needs in the PR body before the merge.
 - Commit or quote every artifact the PR refers to; a gitignored `docs.local/` path is not reviewable.

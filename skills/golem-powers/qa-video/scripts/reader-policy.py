@@ -287,8 +287,9 @@ def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
             if price is not None:
                 price = max(price, old.get('price_per_sheet_usd', price))
             images = list(dict.fromkeys(old.get('sheets', []) + images))
-    row = {**run, 'sheets': images, 'status': 'PENDING'}
+    row = {**run, **auth, 'sheets': images, 'status': 'PENDING'}
     try:
+        ceiling = authorization(auth)
         if not images:
             raise ValueError('COST_PENDING: no sheets yet; extract then admit the whole index')
         # Explicit prices are only used by the legacy evaluation adapter.
@@ -315,8 +316,7 @@ def admit(work, images, price=None, authorized_usd=None, authorized_by=None, *,
             if tokens is not None:
                 subscription_cost(row)
         else:
-            ceiling = authorization(auth)
-            row.update(auth, ceiling_usd=ceiling)
+            row.update(ceiling_usd=ceiling)
             if fallback:
                 price = FALLBACK_USD_PER_STILL
                 label = ('tokenlayer route unknown' if fallback == 'route unknown'
@@ -437,6 +437,7 @@ def check(work, transcript, *, t3=None):
         reader = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(reader)
         allowed = set(admission['sheets'])
+        seen_evidence = set()
         for path in sorted(work.rglob('helper-receipts/*.json')):
             entry = {'receipt': str(path.relative_to(work)), 'status': 'unread', 'reads': 0}
             ledger['windows'].append(entry)
@@ -450,6 +451,11 @@ def check(work, transcript, *, t3=None):
                 if any(row.get(k) != verified[k] for k in verified):
                     entry['reason'] = 'receipt differs from its T3 derivation'
                     continue
+                evidence = verified['evidence_sha256']
+                if evidence in seen_evidence:
+                    entry['reason'] = 'duplicate verified evidence'
+                    continue
+                seen_evidence.add(evidence)
                 images = [image for image in verified['image_sha256']
                           if image in allowed and Path(image).is_relative_to(work)
                           and 'must-read' not in Path(image).relative_to(work).parts]
@@ -460,10 +466,7 @@ def check(work, transcript, *, t3=None):
                 entry['reason'] = str(error)[:300]
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    try:
-        save(work/'visual/verified-reads.json', ledger)
-    except OSError:
-        pass
+    save(work/'visual/verified-reads.json', ledger)
     if not ledger['verified_reads']:
         raise ValueError(NO_READS)
     return ledger

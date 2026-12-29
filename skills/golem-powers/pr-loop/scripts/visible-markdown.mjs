@@ -7,6 +7,21 @@ const EXCLUDED_BLOCK_MARKERS = new Map([
 const RAW_HTML = /<\/?[a-z][a-z0-9-]*(?=[\s/>]|$)|<\?|<![A-Z\[]/i;
 const MACROSCOPE_FOOTER = /^ {0,3}>[ \t]*<sup><a href="https:\/\/app\.macroscope\.com">[^\r<>]*<\/a>[^\r<>]*<\/sup>[ \t]*$/;
 
+// Keep the caller's prose rules intact. Only discard a complete generated footer.
+export function withoutTrailingSummary(body) {
+  const lines = body.split(/\r?\n/);
+  const marker = line => line.replace(/^ {0,3}/, '').trimEnd();
+  const start = lines.findIndex(line => EXCLUDED_BLOCK_MARKERS.has(marker(line)));
+  if (start < 0) return body;
+  const { end } = EXCLUDED_BLOCK_MARKERS.get(marker(lines[start]));
+  const tail = lines.slice(start);
+  const close = tail.findIndex(line => marker(line) === end);
+  if (close < 0) throw Error('unclosed generated summary');
+  if (tail.slice(close + 1).some(line => line.trim())) return body;
+  visibleMarkdown(tail.join('\n'));
+  return lines.slice(0, start).join('\n');
+}
+
 export function visibleMarkdown(markdown) {
   let fence = null;
   let comment = false;

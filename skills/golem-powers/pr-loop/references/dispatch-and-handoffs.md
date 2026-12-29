@@ -6,8 +6,8 @@ Read this when a PR loop starts, stops early, runs autonomously, or has separate
 
 ## Stop-State and End-State
 
-**End state, precisely:** done = required checks GREEN and the routed review clean on the **LATEST**
-commit. Not "a green run exists" — green on the commit that is actually at the head of the PR. Review
+**End state, precisely:** done = required checks GREEN on the **LATEST** commit and a clean routed review
+covering it. Not "a green run exists" — green on the commit that is actually at the head of the PR. Review
 bots are advisory: answer a bot that flags something important, but a silent or rate-limited bot is
 recorded as unavailable in the PR body only if actually requested or a real usage notice was posted. Bots are never awaited ([Merge Cadence](../SKILL.md#merge-cadence-risk-sized)).
 
@@ -26,7 +26,7 @@ an early stop legible instead of a stall.
 
 If you are running autonomously (no human in the loop), these rules are mandatory:
 
-1. **The [Hard Gates](../SKILL.md#hard-gates) hold with nobody watching:** a routed review at the head, at most two rounds, a reply to every CRITICAL/MAJOR/HIGH finding before handoff or merge.
+1. **The [Hard Gates](../SKILL.md#hard-gates) hold with nobody watching:** a routed review covering the head, at most two rounds, a reply to every CRITICAL/MAJOR/HIGH finding before handoff or merge.
 2. **Wait** per the [waiting policy](review-loop.md#waiting-policy-no-polling-turns), never in a timed polling turn. No response, however long, does not waive the review.
 3. **Post to collab** with PR number immediately after creation and after worker handoff or lead merge (with test counts).
 
@@ -91,5 +91,6 @@ Never merge while the worker is still pushing fixes, or a CRITICAL/HIGH thread s
    the last commit the worker pushed, or the authorised update from master. If not, stop and ask the worker. A verdict
    on the PR's head does not show that the head is the worker's final push.
 2. **Check the review covers it.** The latest verdict names that head, or names the commit before a clean merge of
-   master ([what survives](review-loop.md#reading-review-comments)). After a fix commit, a new review is needed.
+   master ([what survives](review-loop.md#reading-review-comments)). After a fix commit, a new review
+   is needed; after a round 2 CHANGES there is no third one: the lead checks the final fixes and posts `LEAD-CHECK`.
 3. **Pin it.** Pass that head to merge-preflight and to `--match-head-commit`.

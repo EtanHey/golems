@@ -11,8 +11,9 @@ import time
 import pytest
 
 
+# Its own name: this copy must not become the one that test files collected before it already patch.
 SPEC = importlib.util.spec_from_file_location(
-    "proc_identity", Path(__file__).resolve().parents[1] / "hooks/proc_identity.py"
+    "proc_identity_under_test", Path(__file__).resolve().parents[1] / "hooks/proc_identity.py"
 )
 proc = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = proc
@@ -265,6 +266,33 @@ def test_kernel_identity_fallback_rejects_unverified_reads(monkeypatch, case):
     monkeypatch.setattr(proc._libc, 'sysctl', sysctl)
     with pytest.raises((OSError, ValueError)):
         proc._darwin_birth(os.getpid())
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin native error handling")
+@pytest.mark.parametrize("failing", ["size", "fill"])
+def test_pid_list_failure_never_reports_an_old_errno(monkeypatch, failing):
+    def listing(buffer, _):
+        if buffer is None and failing == "fill":
+            proc.ctypes.set_errno(1)  # Left behind by a call that worked.
+            return 1
+        return 0  # Fails without saying why.
+    monkeypatch.setattr(proc._libproc, "proc_listallpids", listing)
+    proc.ctypes.set_errno(1)
+    with pytest.raises(proc.ProcIdentityUnavailable) as caught:
+        proc.list_pids()
+    assert caught.value.__cause__.errno == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin native error handling")
+def test_short_info_failure_never_reports_an_old_errno(monkeypatch):
+    def birth(_):
+        proc.ctypes.set_errno(1)  # The EPERM that sent identity() to this fallback.
+        return 100, 1
+    monkeypatch.setattr(proc, "_darwin_birth", birth)
+    monkeypatch.setattr(proc._libproc, "proc_pidinfo", lambda *_: 0)
+    with pytest.raises(OSError) as caught:
+        proc._darwin_unprivileged_identity(os.getpid())
+    assert caught.value.errno == 0
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin list buffer growth")

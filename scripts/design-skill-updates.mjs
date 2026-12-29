@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -33,9 +33,23 @@ export async function update({ state, logFile, run = command, host = readHost, r
     }
     log("START design skill update (existing gh login)");
     run(gh, ["auth", "status", "--hostname", "github.com"]);
+    const projectUrl = `https://github.com/${repository}.git`;
+    const cache = path.join(state, "unchanged-heads");
+    // Only a completed payload comparison can establish a reusable no-op.
+    if (existsSync(cache)) {
+      const previous = readFileSync(cache, "utf8").split("\n");
+      if (previous.length === 3 && previous.every(sha => /^[a-f0-9]{40}$/.test(sha)) &&
+          [projectUrl, ...sources].every((url, i) => {
+            const ref = i === 0 ? "refs/heads/master" : "HEAD";
+            return run(git, ["ls-remote", url, ref]) === `${previous[i]}\t${ref}`;
+          })) {
+        log("NOOP project and upstream heads unchanged");
+        return { status: "NOOP", base: previous[0] };
+      }
+    }
     work = mkdtempSync(path.join(state, "work-"));
     const project = path.join(work, "golems"), clones = [path.join(work, "anthropic"), path.join(work, "emil")];
-    run(git, ["clone", "--depth", "1", "--branch", "master", `https://github.com/${repository}.git`, project]);
+    run(git, ["clone", "--depth", "1", "--branch", "master", projectUrl, project]);
     const base = run(git, ["rev-parse", "HEAD"], project);
     for (const [i, url] of sources.entries()) {
       run(git, ["clone", "--depth", "1", url, clones[i]]);
@@ -45,7 +59,12 @@ export async function update({ state, logFile, run = command, host = readHost, r
     log(`BASE ${base} UPSTREAM ${expected.join(" ")}`);
     const copier = refresh ?? (await import(pathToFileURL(path.join(project, "skills/golem-powers/golem-install/scripts/refresh-vendor.mjs")))).refreshVendor;
     const result = await copier({ vendor: path.join(project, "skills/vendor"), clones, expected, apply: true });
-    if (!result.changed) { log("NOOP payload hashes unchanged"); return { status: "NOOP", base }; }
+    if (!result.changed) {
+      const snapshot = path.join(work, "heads");
+      writeFileSync(snapshot, [base, ...expected].join("\n"));
+      renameSync(snapshot, cache);
+      log("NOOP payload hashes unchanged"); return { status: "NOOP", base };
+    }
     const branch = "auto/design-skills";
     const proposals = (state) => JSON.parse(run(gh, ["pr", "list", "--repo", repository, "--head", branch, "--state", state, "--limit", "1000", "--json", "url,body,mergedAt,isCrossRepository,headRepositoryOwner"], project))
       .filter((pr) => pr.isCrossRepository === false && pr.headRepositoryOwner?.login === "EtanHey");

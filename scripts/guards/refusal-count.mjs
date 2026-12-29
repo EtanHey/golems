@@ -33,8 +33,8 @@ const TOOLS = new Set(["shell", "write", "read", "mcp", "other"]);
 // and the older guards' deny() calls; an id outside the list counts as "other".
 export const LEDGERS = [
   { guard: "git-guardian", file: "git-guardian-ledger.jsonl", env: "GIT_GUARDIAN_LEDGER", schema: 1,
-    rules: ["gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.unchecked-write-target",
-      "gg.worktree-remove-force", "gg.symbolic-ref", "gg.protected-root-move", "gg.local-branch-delete",
+    rules: ["gg.import-failure", "gg.deadline", "gg.size-limit", "gg.unparseable", "gg.git-read-timeout",
+      "gg.unchecked-write-target", "gg.worktree-remove-force", "gg.symbolic-ref", "gg.protected-root-move", "gg.local-branch-delete",
       "gg.force-push", "gg.reset-hard", "gg.remote-branch-delete", "gg.clean", "gg.branch-delete",
       "gg.discard-changes", "gg.delete-files", "gg.sql-destructive", "gg.service-stop", "gg.secret-file-write",
       "gg.kill", "gg.destructive"] },
@@ -133,7 +133,12 @@ export function readLedgers({ dir, env = process.env, account }) {
   const status = [];
   let bad = 0;
   for (const ledger of LEDGERS) {
-    const file = dir ? path.join(dir, ledger.file) : (env[ledger.env] || path.join(homedir(), ".claude/logs", ledger.file));
+    let file = dir ? path.join(dir, ledger.file) : env[ledger.env];
+    // Match the shared writer's ~/ expansion without normalizing .. across symlinks.
+    if (!dir && ledger.schema === 1 && file?.startsWith("~/")) {
+      file = (env.HOME ?? homedir()).replace(/\/+$/, "") + file.slice(1);
+    }
+    file ||= path.join(homedir(), ".claude/logs", ledger.file);
     const opened = openLedger(file);
     if (opened.missing) { status.push({ guard: ledger.guard, count: null, note: `no record (looked for ${file})` }); continue; }
     if (opened.unavailable) { status.push({ guard: ledger.guard, count: null, note: `unavailable: ${opened.unavailable} (${file})` }); continue; }

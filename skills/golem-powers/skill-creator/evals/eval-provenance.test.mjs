@@ -1,5 +1,7 @@
 import { describe, expect, test, setDefaultTimeout } from "bun:test";
 import path from "node:path";
+import { mkdtempSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 import { validateEvalRecord } from "./eval-provenance-check.mjs";
@@ -13,6 +15,44 @@ const checker = path.join(here, "eval-provenance-check.mjs");
 const outputText = (bytes) => new TextDecoder().decode(bytes);
 
 describe("eval result provenance validity gate", () => {
+  function validateSample(value) {
+    const dir = mkdtempSync(path.join(tmpdir(), "eval-"));
+    const markdown = typeof value === "string";
+    const file = path.join(dir, markdown ? "sample.md" : "sample.json");
+    writeFileSync(file, markdown ? value : JSON.stringify(value));
+    try {
+      return validateEvalRecord(file).errors.map((error) => error.code);
+    } finally {
+      unlinkSync(file);
+      rmdirSync(dir);
+    }
+  }
+
+  test("checks comparisons after the provenance table", () => {
+    const sample = readFileSync(fixture("compliant.md"), "utf8").replace(/^\| with_skill .*$/m, "");
+    expect(validateSample(sample + "\n~~~\nDelta: +8\n~~~")).toEqual([]);
+    expect(validateSample(sample + "\nDelta: +8")).toEqual(["DELTA_CLAIM_REQUIRES_TWO_ARMS"]);
+  });
+
+  test("checks comparisons in result lists", () => {
+    const { provenance } = JSON.parse(readFileSync(fixture("single-arm-delta.json"), "utf8"));
+    expect(validateSample({ provenance, results: [{ score: 1 }] })).toEqual([]);
+    expect(validateSample({ provenance, results: [{ delta: 1 }] })).toEqual([
+      "DELTA_CLAIM_REQUIRES_TWO_ARMS",
+    ]);
+  });
+
+  test("matches an explicit variant to its runtime arm", () => {
+    const record = JSON.parse(readFileSync(fixture("top-level-runtime-mismatch.json"), "utf8"));
+    record.effective_model = record.provenance[0].model_effective;
+    expect(validateSample(record)).toEqual([]);
+    delete record.variant;
+    expect(validateSample(record)).toEqual([]);
+    expect(validateSample({ ...record, variant: "candidate" })).toEqual([
+      "TOP_LEVEL_PROVENANCE_ARM_NOT_FOUND",
+    ]);
+  });
+
   test("rejects a result that omits effective runtime provenance", () => {
     const resultPath =
       process.env.EVAL_PROVENANCE_RED_ARTIFACT ?? fixture("missing-provenance.md");

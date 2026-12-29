@@ -2,6 +2,7 @@
 import errno
 import importlib.util
 import os
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -43,30 +44,37 @@ class WatchdogTests(unittest.TestCase):
 
     def test_session_join_regression(self):
         for isolated in (False, True):
-            read, write = os.pipe()
+            parent, child = socket.socketpair()
+            parent.settimeout(15)
+            child.settimeout(15)
             leader = os.fork()
             if leader == 0:
-                os.close(read)
+                parent.close()
                 os.setsid() if isolated else os.setpgid(0, 0)
-                os.write(write, b'1')
-                os.close(write)
-                time.sleep(.5)
-                os._exit(0)
-            os.close(write)
-            os.read(read, 1)
-            os.close(read)
-            sibling = os.fork()
-            if sibling == 0:
+                child.sendall(b'1')
                 try:
-                    os.setpgid(0, leader)
-                    os._exit(1 if isolated else 0)
-                except OSError as error:
-                    os._exit(0 if isolated and error.errno == errno.EPERM else 2)
-            _, status = os.waitpid(sibling, 0)
-            os.waitpid(leader, 0)
+                    os._exit(0 if child.recv(1) == b'' else 1)
+                except OSError:
+                    os._exit(2)
+            child.close()
+            try:
+                self.assertEqual(parent.recv(1), b'1')
+                sibling = os.fork()
+                if sibling == 0:
+                    parent.close()
+                    try:
+                        os.setpgid(0, leader)
+                        os._exit(1 if isolated else 0)
+                    except OSError as error:
+                        os._exit(0 if isolated and error.errno == errno.EPERM else 2)
+                _, status = os.waitpid(sibling, 0)
+            finally:
+                parent.close()
+                _, leader_status = os.waitpid(leader, 0)
+            self.assertEqual(os.waitstatus_to_exitcode(leader_status), 0)
             self.assertEqual(os.waitstatus_to_exitcode(status), 0)
 
-    def run_case(self, source, expected, limit='.2', survived=False, absent=False, non_darwin=False):
+    def run_case(self, source, expected, limit='.2', asked=False, absent=False, non_darwin=False):
         (ROOT / 'docs.local').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory:
             env = {**os.environ, 'HOME': directory}
@@ -90,9 +98,9 @@ class WatchdogTests(unittest.TestCase):
             self.assertIn('CLEANUP FAILED' if expected == 70 else 'SUITE DONE',result.stderr)
             if absent:
                 self.assertFalse((Path(directory)/'survived').exists())
-            if survived:
-                self.assertEqual((Path(directory)/'survived').read_text(), 'yes')
-                self.assertFalse((Path(directory)/'signalled').exists())
+            if asked:
+                self.assertFalse((Path(directory)/'survived').exists())
+                self.assertEqual((Path(directory)/'signalled').read_text(), 'yes')
             if non_darwin:
                 from unittest.mock import patch
                 from types import SimpleNamespace
@@ -109,9 +117,9 @@ class WatchdogTests(unittest.TestCase):
             125, non_darwin=True)
         self.assertIn('MEMORY_LIMIT', log)
         self.assertIn('metric=rss', log)
-        source = 'import os,time; from pathlib import Path\nif os.fork()==0:\n os.setsid()\n time.sleep(.4)\n x=bytearray(260*1024*1024)\n time.sleep(4)\n (Path.home()/"survived").write_text("yes")\n os._exit(0)\ntime.sleep(10)\n'
-        _, log = self.run_case(source,126,survived=True,non_darwin=True)
-        self.assertIn('ALARM unkillable escapee', log)
+        source = 'import os,time; from pathlib import Path\nif os.fork()==0:\n os.setsid()\n time.sleep(.4)\n x=bytearray(260*1024*1024)\n time.sleep(6)\n (Path.home()/"survived").write_text("yes")\n os._exit(0)\ntime.sleep(10)\n'
+        _, log = self.run_case(source,126,absent=True,non_darwin=True)
+        self.assertIn('ALARM escapee outside the job group', log)
         self.assertIn('metric=rss', log)
 
     def test_exit(self):
@@ -129,9 +137,8 @@ class WatchdogTests(unittest.TestCase):
         self.assertIn('MEMORY_LIMIT',log)
         self.assertIn('cleanup=ok',result.stderr)
 
-    def test_escapee_not_signalled(self):
-        # subprocess.run waits for the escapee to close inherited stdout/stderr.
-        # Its marker proves voluntary survival after the alarm, without TERM.
+    def test_escapee_is_asked_then_stopped(self):
+        # It ignores the first signal (and notes it), so only the KILL after the grace ends it.
         source = '''import os,time,signal
 from pathlib import Path
 if os.fork()==0:
@@ -139,14 +146,16 @@ if os.fork()==0:
  signal.signal(signal.SIGTERM, lambda *_: (Path.home()/'signalled').write_text('yes'))
  time.sleep(.4)
  x=bytearray(260*1024*1024)
- time.sleep(4)
+ end = time.monotonic() + 6
+ while time.monotonic() < end: time.sleep(.1)
  (Path.home()/'survived').write_text('yes')
  os._exit(0)
 time.sleep(10)
 '''
         for launch in ('os.setsid()', 'os.setpgid(0, 0)'):
-            result,log=self.run_case(source.replace('os.setsid()', launch),126,survived=True)
-            self.assertIn('ALARM unkillable escapee',log)
+            result,log=self.run_case(source.replace('os.setsid()', launch),126,asked=True)
+            self.assertIn('ALARM escapee outside the job group',log)
+            self.assertIn('cleanup=ok',result.stderr)
 
     def test_term_releases_slot(self):
         import fcntl
@@ -226,24 +235,34 @@ time.sleep(10)
             live.communicate(b'x', timeout=10)
 
     def test_refused_fallbacks_share_one_time_budget(self):
+        self.check_fallback_budget(pause=0, expected=[2, 1.1, .2])
+
+    def test_pause_after_two_readings_leaves_no_time_for_another_fallback(self):
+        self.check_fallback_budget(pause=.25, expected=[2, 1.1])
+
+    def check_fallback_budget(self, pause, expected):
         from unittest.mock import patch
-        # Six refused PIDs and a slow but SUCCESSFUL ps (0.9 s): the reading stays inside its 2 s budget, and the
-        # rows it did read still count, so a first row over the limit can stop the job.
+        # Six refused PIDs share two seconds. A pause after the second success can
+        # consume the last 0.2 s before the next PID gets a turn.
+        now = 0
         calls = []
         def slow_ps(argv, timeout, **kwargs):
+            nonlocal now
             calls.append(timeout)
+            now += min(.9, timeout)
             if timeout < .9:
-                time.sleep(timeout); raise subprocess.TimeoutExpired(argv, timeout)
-            time.sleep(.9)
+                raise subprocess.TimeoutExpired(argv, timeout)
+            if len(calls) == 2:
+                now += pause
             return subprocess.CompletedProcess(argv, 0, stdout='9999999\n', stderr='')
         with refuse_native_read(PermissionError(errno.EPERM, 'refused')), \
+             patch.object(watchdog.time, 'monotonic', side_effect=lambda: now), \
              patch.object(subprocess, 'run', side_effect=slow_ps):
-            started = time.monotonic()
             with self.assertRaises(watchdog.ReadingFailed) as failed:
                 watchdog.measure(FakeTree(range(1001, 1007)))
-            elapsed = time.monotonic() - started
-        self.assertLess(elapsed, 2.5)
-        self.assertEqual(len(calls), 3)  # 0.9 s, 0.9 s, then the 0.2 s left; the other three start no ps.
+        self.assertEqual(len(calls), len(expected))
+        for actual, remaining in zip(calls, expected):
+            self.assertAlmostEqual(actual, remaining)
         self.assertEqual(failed.exception.total, 2 * 9999999 * 1024)
         self.assertGreater(failed.exception.total, 8 * 1024**3)
 
@@ -420,6 +439,21 @@ time.sleep(10)
             self.assertIn('MEMORY_READING_FAILED probe', stream.getvalue())
             self.assertIn('log_error=OSError(errno=ENOSPC)', stream.getvalue())
 
+    def test_stderr_line_never_swallows_a_cancel(self):
+        import signal
+        from unittest.mock import patch
+        import heavy_lane
+        class Cancelling:
+            def write(self, text): return len(text)
+            def flush(self): signal.raise_signal(signal.SIGTERM)
+        previous = signal.signal(signal.SIGTERM, heavy_lane.interrupted)
+        try:
+            with patch.object(sys, 'stderr', Cancelling()), self.assertRaises(heavy_lane.Cancelled) as caught:
+                watchdog._stderr('fixture')
+        finally:
+            signal.signal(signal.SIGTERM, previous)
+        self.assertEqual(caught.exception.signum, signal.SIGTERM)
+
     def test_broken_stderr_never_changes_a_result(self):
         # The reader of stderr is gone: every write to it fails (EPIPE). A healthy job with one failed reading
         # keeps its own exit code; a job stopped by the limit is still cleaned up and its log line written.
@@ -573,6 +607,38 @@ time.sleep(10)
         self.assertIn('error=PermissionError(errno=EPERM)', lines[0])
         self.assertIn('MEMORY_LIMIT', lines[1])
 
+    def test_partial_limit_wins_at_unreadable_deadline(self):
+        from functools import partial
+        from unittest.mock import patch
+        spec = importlib.util.spec_from_file_location('partial_limit_suite', HOOKS/'heavy-suite.py')
+        suite = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(suite)
+        now = 0
+
+        def advance(delay):
+            nonlocal now
+            if delay == .02:  # Only a sampling tick advances the fixture clock.
+                now += 5
+            else:
+                time.sleep(delay)  # Preserve process identity retries.
+
+        def sample(tree):
+            size = (9 if now >= 10 else 1) * 1024**3
+            raise watchdog.ReadingFailed(OSError(), size, [(tree.leader, size, 'fixture', 'rss')])
+
+        with tempfile.TemporaryDirectory(dir=ROOT/'docs.local') as directory, \
+             patch.dict(os.environ, {'HOME': directory, 'PATH': os.defpath}, clear=True), \
+             patch.object(suite, 'time', wraps=time) as clock, patch.object(suite, 'runtime_wait', advance), \
+             patch.object(watchdog, 'ReadingGuard', partial(watchdog.ReadingGuard, clock=lambda: now)), \
+             patch.object(watchdog, 'measure', sample):
+            clock.monotonic.side_effect = lambda: now
+            self.assertEqual(suite.run_command([sys.executable, '-c', 'import time; time.sleep(60)'],
+                                               grace=.05, limit_gb=8), 125)
+            log = watchdog.log_path(directory).read_text()
+        self.assertIn('MEMORY_READING_FAILED failures=3 seconds_without_good=10.0', log)
+        self.assertIn('MEMORY_LIMIT', log)
+        self.assertNotIn('STOP exit=70', log)
+
     def test_leader_reaped_after_signals(self):
         from unittest.mock import patch
         events=[]
@@ -581,6 +647,7 @@ time.sleep(10)
             incomplete=set()
             signalled=[]
             def scan(self, **kw): return {}
+            def strays(self): return {}
         class Child:
             pid=12345
             returncode=None

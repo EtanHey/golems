@@ -14,6 +14,7 @@ import {
   buildStandaloneSkillInstallCommands,
   buildStandaloneSkillVerifyCommand,
   compareManifests,
+  matchesStandaloneTree,
   compareGitInventory,
   needsStandaloneRecheck,
   parseArgs,
@@ -30,7 +31,12 @@ function execute(program, args, options = {}) {
     cwd: options.cwd,
     encoding: "utf8",
     maxBuffer: 20 * 1024 * 1024,
+    timeout: options.timeout,
+    killSignal: "SIGKILL",
   });
+  if (result.error?.code === "ETIMEDOUT") {
+    return { ok: false, status: 1, stdout: "", stderr: `Remote command timed out after ${options.timeout / 1000}s` };
+  }
   return {
     ok: result.status === 0,
     status: result.status ?? 1,
@@ -40,7 +46,8 @@ function execute(program, args, options = {}) {
 }
 
 function runRemote(sshHost, command) {
-  return execute("ssh", [sshHost, command]);
+  // Allow sequential doctor probes and cold provisioning to finish.
+  return execute("ssh", [sshHost, command], { timeout: 15 * 60_000 });
 }
 
 function buildCommittedManifest(sourceRef, skillPath, keyFiles) {
@@ -131,6 +138,12 @@ function auditStandaloneSkill(target, sourceRef, sourceCommit, standalone, skill
   const plan = plannedStandaloneSkill(target, sourceRef, sourceCommit, standalone, skillName);
   const verified = runRemote(target.sshHost, plan.verifyRemote);
   const { verifyRemote, ...receipt } = plan;
+  if (verified.ok) {
+    const tree = execute("git", ["ls-tree", "-rz", "--format=%(path)%x09%(objectname)", `${sourceCommit}:${plan.path}`]);
+    if (!tree.ok || !matchesStandaloneTree(tree.stdout, verified.stdout)) {
+      return { ...receipt, status: "drift", detail: tree.ok ? "Installed files differ from commit" : tree.stderr.trim() };
+    }
+  }
   return {
     ...receipt,
     status: verified.ok ? "ok" : "drift",

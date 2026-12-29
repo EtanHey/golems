@@ -67,8 +67,13 @@ Required evidence:
 - the running command path does not point at a stale worktree or dev artifact
 
 Acceptable checks:
-- `pgrep -alf <process-pattern>`
-- `ps -p <pid> -o pid=,ppid=,etime=,command=`
+- `pgrep -f <process-pattern>` (PIDs only: a whole command line can carry a key passed as an argument)
+- `ps -p <pid> -o pid=,ppid=,etime=,lstart=,comm=` (for an interpreter such as python, bun or node, `comm` is the interpreter, not the script)
+- `lsof -a -p <pid> -d cwd -Fn`: the process's working folder. It shows which copy of the code runs only when that folder is a code folder: a stale copy shows as an `n` line under a worktree (`.worktrees/<name>`, `.t3/worktrees/…`) or a dev checkout instead of the installed path. A working folder of `/`, the home folder or another shared folder proves nothing; for a launchd job, read the job's plist instead:
+  1. `launchctl list | grep '<label>'` gives the PID, the last exit status and the label, nothing more.
+  2. Read only the program and the script path from the plist on disk, one exact field each: `plutil -extract ProgramArguments.0 raw <plist>` (the program) and `plutil -extract ProgramArguments.1 raw <plist>` (the script it runs; use `Program` when the plist sets it). Compare each with the installed path.
+  3. The plist on disk can differ from the job launchd has loaded, so the build stamp or the live probe decides.
+  Never print the full arguments or the job's environment: no `launchctl print`, no `ps … command`.
 - path checks against known stale-process patterns from the canonical deploy registry
 
 Failure examples:
@@ -235,8 +240,13 @@ Recommended commands include:
 
 ```bash
 : "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
-pgrep -alf '<pattern>'
-launchctl print gui/$(id -u)/<service-label>
+pgrep -f '<pattern>'                                # PIDs only
+ps -p <pid> -o pid=,ppid=,lstart=,comm=             # start time and binary name, no arguments
+lsof -a -p <pid> -d cwd -Fn                         # working folder: proves the copy only when it is a code folder
+launchctl list | grep '<service-label>'             # PID, last exit status and label only
+plutil -extract ProgramArguments.0 raw <plist>      # working folder is / or shared: the program, one field only
+plutil -extract ProgramArguments.1 raw <plist>      # the script path; compare both with the installed path
+# The plist on disk can differ from the loaded job: the build stamp or live probe below decides.
 python3 "$ORCHESTRATOR_REPO/scripts/post-merge-deploy-check.py" <repo> <pr-number>
 <canonical-binary> --version
 <real socket, MCP, or endpoint probe>

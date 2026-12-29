@@ -11435,7 +11435,6 @@
       "3d54ecd8102beae4ce86249eb5f8c77faef4eef063316d9c72ca90bdd9264c7f": 1,
       "4949218de757741f2174599ad06408d4f369e2da90bbe7f4b32313bd792d7393": 1,
       "4f42995fdc2e573bc8bc51d10cf40cd436bda8478b7138310cc9e2ac15a4f5e5": 1,
-      "a80cb97b9957203203f4d349ec86289e44ce4ea96ad4d8c1b8444620049aa609": 1,
       "dbcee220ecda1bde4c3e1a543e808bd6a699241ac463f8d46f9d6a67c035aac7": 1
     },
     "scripts/tests/test-stalker-durable-failures.bats": {

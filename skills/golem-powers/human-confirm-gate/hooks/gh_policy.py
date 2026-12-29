@@ -38,6 +38,7 @@ def parse_api(args):
             positional += args[i:]; break
         pairs = []
         if arg.startswith('--'):
+            if arg == '--allow-escape-sequences': continue  # exact display flag only, no attached value
             name, eq, value = arg[2:].partition('=')
             if name in API_BOOL: continue
             if name not in API_VALUE: raise ValueError('unknown gh api flag')
@@ -358,6 +359,7 @@ def stack_operations(args, cwd):
 
 
 def operations(args, cwd, literal_names=frozenset(), splits=lambda word: '$' in word or '`' in word):
+    original = args
     while args and (args[0] in ('-R', '--repo', '--hostname') or args[0].startswith(('--repo=', '--hostname='))):
         args = args[2:] if '=' not in args[0] else args[1:]
     if not args: return []
@@ -433,6 +435,10 @@ def operations(args, cwd, literal_names=frozenset(), splits=lambda word: '$' in 
         endpoint = id_route(endpoint)
         if endpoint is None: raise ValueError('dynamic API endpoint')
     path = endpoint_path(endpoint)
+    # Only the literal, bodyless call has the same scope as gh stack unstack.
+    if original == ['api', '-X', 'POST', endpoint] and re.fullmatch(
+            r'repos/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/stacks/[0-9]+/unstack', endpoint):
+        return []
     if ('$' in method or '`' in method) and any(settings_path(path, m) for m in ('PATCH', 'DELETE', 'POST', 'PUT')):
         raise ValueError('dynamic settings API method')
     guarded = settings_path(path, method)

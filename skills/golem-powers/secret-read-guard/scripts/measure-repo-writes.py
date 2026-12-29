@@ -32,7 +32,8 @@ def main(argv):
         path = repo / name
         if not path.is_file() or path.is_symlink():
             continue
-        data = path.read_bytes()
+        with path.open("rb") as stream:
+            data = stream.read(MAX_BYTES + 1)
         if len(data) > MAX_BYTES or b"\0" in data[:8192]:
             continue  # binary or past the hook's inspection cap
         try:
@@ -42,7 +43,7 @@ def main(argv):
         checked += 1
         reason = secret_write.judge_target(secrets, home, str(path), text)
         if reason:
-            what = reason.split(" to ", 1)[0].removeprefix("it writes ")
+            what = reason.split("; the target", 1)[0].removeprefix("it writes ")
             # The older value scan refuses provider formats in any tool input,
             # in a repo or not: those writes were refused before this check.
             before = secret_write.secret_values.find_value_kind(text) is not None

@@ -46,19 +46,20 @@ function accountFreeAt(account, atMs) {
   const windows = [account.five_hour, account.weekly].filter(w => w && typeof w === 'object');
   const resets = windows.map(w => (w.resets_at ? Date.parse(w.resets_at) : null));
   let blocked; // undefined = not blocked
-  if (account.status === 'rejected') {
-    // The hub does not say which window rejected it: wait for the last known reset.
-    blocked = resets.some(r => r === null || !Number.isFinite(r)) || !resets.length ? null : Math.max(...resets);
-  }
+  const measured = windows.length === 2 && windows.every(w => Number.isFinite(w.used_pct));
   windows.forEach((w, i) => {
     if (typeof w.used_pct === 'number' && w.used_pct >= 100) blocked = latest(blocked, Number.isFinite(resets[i]) ? resets[i] : null);
   });
+  // Without complete readings and a full window to explain rejection, wait for all resets.
+  if (account.status === 'rejected' && (!measured || blocked === undefined)) {
+    blocked = resets.some(r => r === null || !Number.isFinite(r)) || !resets.length ? null : Math.max(...resets);
+  }
   const empty = account.projected_weekly_empty_at ? Date.parse(account.projected_weekly_empty_at) : NaN;
   const weeklyReset = account.weekly?.resets_at ? Date.parse(account.weekly.resets_at) : null;
   if (Number.isFinite(empty) && empty <= atMs) blocked = latest(blocked, Number.isFinite(weeklyReset) ? weeklyReset : null);
   if (blocked !== undefined) return blocked;
   // Room requires both windows to be measured; null/absent values are not zero usage.
-  return windows.length === 2 && windows.every(w => Number.isFinite(w.used_pct)) ? -Infinity : undefined;
+  return measured ? -Infinity : undefined;
 }
 
 /** usage.json `vendors` driver -> the T3 provider instance ids its account serves. */
@@ -141,7 +142,10 @@ export function mergeUsage(...maps) {
   for (const map of maps) {
     for (const [key, entry] of Object.entries(map ?? {})) {
       const prev = out[key];
-      out[key] = combineEntry(prev, entry);
+      const combined = combineEntry(prev, entry);
+      // An override can block a stale reading, but its expiry cannot refresh it.
+      const unknown = [prev, entry].find(item => item?.state === 'unknown') ?? prev?.afterReset ?? entry.afterReset;
+      out[key] = combined.state === 'exhausted' && unknown ? { ...combined, afterReset: unknown } : combined;
     }
   }
   return out;
@@ -154,7 +158,7 @@ function assess(usage, candidate, atMs) {
   // Expiry applies to each scope separately. An elapsed provider block cannot erase a
   // live model block, or turn an unknown model reading into verified room (and vice versa).
   const current = entries.map(entry => entry.state === 'exhausted' && entry.resets_at
-    && ms(entry.resets_at, 'resets_at') <= atMs ? { state: 'ok' } : entry);
+    && ms(entry.resets_at, 'resets_at') <= atMs ? entry.afterReset ?? { state: 'ok' } : entry);
   const worst = current.reduce(combineEntry);
   if (worst.state === 'ok') return { usable: true, verified: true };
   if (worst.state === 'unknown') return { usable: true, verified: false, entry: worst };

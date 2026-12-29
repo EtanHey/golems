@@ -79,7 +79,7 @@ class ArmingContract(unittest.TestCase):
         content = " ".join(text("references/review-loop.md").split())
         for phrase in ["Required contexts must be present and green", "default 180s settle window",
                        "on exit 20", "Cancel the old Monitor with TaskStop",
-                       "after compaction", "read the exact-head review", "`pr-watch` on PATH", "or `scripts/pr-watch` from a golems checkout"]:
+                       "after compaction", "read the review that covers this head", "`pr-watch` on PATH", "or `scripts/pr-watch` from a golems checkout"]:
             self.assertIn(phrase, content)
         self.assertRegex(content, r"exit 11.*new head.*re-arm with that SHA")
 
@@ -93,7 +93,7 @@ class ArmingContract(unittest.TestCase):
 
     def test_shared_guidance_gives_an_action_for_every_exit(self):
         content = " ".join(text("references/review-loop.md").split())
-        for action in ["0 READY: proceed to the exact-head review and authorized merge path",
+        for action in ["0 READY: check that the review covers this head, then take the authorized merge path",
                        "10 FAILED: fix the failure", "12 MERGED: stop",
                        "20 DEADLINE: act on the wait's exits (update, rerun or report BLOCKED), re-arming only after acting",
                        "30 GH_ERROR: back off and report stderr"]:

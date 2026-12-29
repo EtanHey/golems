@@ -11,7 +11,7 @@ from .positions import _segment_for_offset
 from .quotes import ansi_c_quote, ansi_c_opens_at
 
 
-def _parameter_expansion_end(command, start):
+def _parameter_expansion_end(command, start, ends=None):
     """Return the index after a balanced `${...}`, or None.
 
     Quotes inside a parameter expansion have their own state even when the
@@ -36,7 +36,7 @@ def _parameter_expansion_end(command, start):
                 i += 1
                 continue
             if quote == '"' and command.startswith("$(", i):
-                nested = _dollar_substitution(command, i)
+                nested = _dollar_substitution(command, i, ends)
                 if nested is None:
                     return None
                 _body, i = nested
@@ -52,7 +52,7 @@ def _parameter_expansion_end(command, start):
             i += 2
             continue
         if command.startswith("$(", i):
-            nested = _dollar_substitution(command, i)
+            nested = _dollar_substitution(command, i, ends)
             if nested is None:
                 return None
             _body, i = nested
@@ -73,8 +73,16 @@ def _parameter_expansion_end(command, start):
     return None
 
 
-def _dollar_substitution(command, start):
+def _dollar_substitution(command, start, ends=None):
     """Return (`body`, index_after_close) for `$(` at `start`, or None."""
+    # Callers that continue after an incomplete outer substitution can
+    # revisit its children. Each child starts with fresh parsing state.
+    if ends is not None:
+        if start in ends:
+            end = ends[start]
+            return None if end is None else (command[start + 2:end - 1], end)
+        # All early returns mean incomplete. Only a closing ')' replaces it.
+        ends[start] = None
     depth = 1
     case_states = []
     case_pattern_started = []
@@ -102,13 +110,13 @@ def _dollar_substitution(command, start):
                 i += 1
                 continue
             if command.startswith("${", i):
-                end = _parameter_expansion_end(command, i)
+                end = _parameter_expansion_end(command, i, ends)
                 if end is None:
                     return None
                 i = end
                 continue
             if command.startswith("$(", i) and not command.startswith("$((", i):
-                nested = _dollar_substitution(command, i)
+                nested = _dollar_substitution(command, i, ends)
                 if nested is None:
                     return None
                 _body, i = nested
@@ -126,13 +134,13 @@ def _dollar_substitution(command, start):
             i += 1
             continue
         if command.startswith("${", i):
-            end = _parameter_expansion_end(command, i)
+            end = _parameter_expansion_end(command, i, ends)
             if end is None:
                 return None
             i = end
             continue
         if command.startswith("$(", i):
-            nested = _dollar_substitution(command, i)
+            nested = _dollar_substitution(command, i, ends)
             if nested is None:
                 return None
             _body, i = nested
@@ -236,6 +244,8 @@ def _dollar_substitution(command, start):
                 continue
             depth -= 1
             if depth == 0:
+                if ends is not None:
+                    ends[start] = i + 1
                 return command[start + 2:i], i + 1
         elif not char.isspace():
             if case_states and case_states[-1] == "pattern":
@@ -270,6 +280,7 @@ def _executable_subcommands(command):
     as commands. Single quotes remain literal.
     """
     bodies = []
+    ends = {}
     in_double = False
     at_boundary = True
     parameter_quote_states = []
@@ -327,7 +338,7 @@ def _executable_subcommands(command):
         if command.startswith("$(", i) and not command.startswith("$((", i):
             start = i
             exposed_to_primary = not in_double and arithmetic_depth == 0
-            found = _dollar_substitution(command, i)
+            found = _dollar_substitution(command, i, ends)
             if found is None:
                 i += 2
                 continue

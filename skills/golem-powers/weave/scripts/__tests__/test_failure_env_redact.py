@@ -24,7 +24,10 @@ def test_failed_cli_omits_process_environment(tmp_path):
 
         class Probe(Tools):
             def test_forced_failure(self):
-                self.cli("missing-on-purpose.py", rc=0, env=dict(os.environ))
+                self.cli("missing-on-purpose.py", rc=0, env={{
+                    key: os.environ[key] for key in
+                    ("PATH", "HOME", "GOLEMS_FAKE_TOKEN", "SYNTHETIC_API_SECRET")
+                }})
     """))
     child = {
         "GOLEMS_FAKE_TOKEN": TOKEN,
@@ -34,13 +37,17 @@ def test_failed_cli_omits_process_environment(tmp_path):
         "PYTHONPATH": PYTEST_PATH,
         "PYTHONNOUSERSITE": "1",
     }
+    node = f"{probe.name}::Probe::test_forced_failure"
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", str(probe), "-q", "--tb=long",
+        [sys.executable, "-m", "pytest", node, "-q", "-rf", "--tb=long",
          "--noconftest", f"--rootdir={tmp_path}", "-p", "no:cacheprovider"],
         capture_output=True, text=True, env=child, cwd=tmp_path,
     )
     out = proc.stdout + proc.stderr
-    reported = proc.returncode != 0 and "AssertionError" in out
+    reported = (
+        proc.returncode == 1 and "AssertionError" in out
+        and f"FAILED {node}" in out
+    )
     leaked = TOKEN in out or OTHER in out
     proof = os.environ.get("ENV_REDACT_PROOF")
     if proof:

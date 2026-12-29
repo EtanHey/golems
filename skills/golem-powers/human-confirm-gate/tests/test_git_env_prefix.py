@@ -6,9 +6,8 @@ import test_gate
 import test_push_url_rewrites as fixtures
 
 
-class GitEnvironmentPrefix(unittest.TestCase):
+class GitEnvironmentPrefix(test_gate.GateFixture):
     setUp = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     run_hook = test_gate.Gate.run_hook
     unlock = test_gate.Gate.unlock
     commit_pins = test_gate.Gate.commit_pins

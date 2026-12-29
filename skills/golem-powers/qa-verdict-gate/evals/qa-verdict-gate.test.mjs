@@ -5,7 +5,7 @@
 // `bun test` and `node --test`.
 
 import { test, expect } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
@@ -25,6 +25,29 @@ function loadFixtures(dir) {
 
 const reds = loadFixtures(redDir);
 const greens = loadFixtures(greenDir);
+
+test("QA report evidence follows the result of the matching write", () => {
+  const cli = path.join(here, "../scripts/qa-verdict-gate-cli.mjs");
+  const content = "- health check\n- response body";
+  const call = (id, name, input) => ({ type: "tool_use", id, name, input });
+  const result = (tool_use_id, is_error) => ({ type: "tool_result", tool_use_id, is_error, content: is_error ? "disk full" : "ok" });
+  for (const write of [
+    call("report", "Write", { file_path: "qa-report.md", content }),
+    call("report", "Bash", { command: `cat > qa-report.md <<'END'\n${content}\nEND` }),
+  ]) {
+    for (const failed of [false, true]) {
+      const input = [
+        { role: "user", content: "Run backend QA." },
+        { role: "assistant", content: [write, call("other", "Write", { file_path: "notes.md", content })] },
+        { role: "user", content: [result("other", !failed), result("report", failed)] },
+        { role: "assistant", content: "QA complete. Verdict: PASS." },
+      ].map(message => JSON.stringify({ message })).join("\n");
+      const run = spawnSync(process.execPath, [cli, "-"], { input, encoding: "utf8", env: { PATH: process.env.PATH } });
+      expect(run.status, run.stdout).toBe(failed ? 3 : 0);
+      if (failed) expect(run.stdout).toContain("QA_NO_REPORT_ARTIFACT");
+    }
+  }
+});
 
 test("fixture coverage: 3 specimens + evasion REDs + GREEN references present", () => {
   expect(reds.length).toBeGreaterThanOrEqual(10);
