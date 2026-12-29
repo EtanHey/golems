@@ -407,8 +407,10 @@ test('a retired list that is not whole or cannot be read stops the install befor
     expect(result.status).toBe(1); expect(result.stderr.trim().split('\n')).toEqual([expect.stringContaining(list)]);
     expect(present(gone)).toEqual(gone);
   };
-  // Cut off right after the first skills array; valid JSON without the layers; a layer without its skills.
-  for (const text of [whole.slice(0, whole.indexOf(']') + 1), '{"schema": 1}', '{"schema": 1, "layers": [{"name": "cmux"}]}']) {
+  // Cut off right after the first skills array; valid JSON without the layers; a layer without its skills;
+  // a word that names the right type where the type itself belongs.
+  for (const text of [whole.slice(0, whole.indexOf(']') + 1), '{"schema": 1}', '{"schema": 1, "layers": [{"name": "cmux"}]}',
+    '{"layers": [{"skills": ["cmux"]}, {"skills": "array"}]}', '{"layers": [{"skills": ["cmux"]}, "object"]}', '{"layers": "array"}']) {
     const dir = home(), [tarball, sums] = repack(payload => {
       writeFileSync(join(payload, list), text);
       const at = join(payload, 'MANIFEST.json'), manifest = JSON.parse(readFileSync(at));

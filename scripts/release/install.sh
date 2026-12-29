@@ -59,9 +59,10 @@ read_retired_skills() {
   [ -e "$1" ] || return 0
   json_fields "$1" "$work/retired.tsv" true
   awk -F '\t' '
-    $1=="layers" {if($2=="array") list=1; next}
-    $1 ~ /^layers\.[0-9]+$/ {layers++; next}
-    $1 ~ /^layers\.[0-9]+\.skills$/ {if($2=="array") skills++; next}
+    # Containers have two fields; a third says the value is a string or a scalar.
+    $1=="layers" {if($2!="array" || NF!=2) exit 1; list=1; next}
+    $1 ~ /^layers\.[0-9]+$/ {if($2!="object" || NF!=2) exit 1; layers++; next}
+    $1 ~ /^layers\.[0-9]+\.skills$/ {if($2!="array" || NF!=2) exit 1; skills++; next}
     $1 ~ /^layers\.[0-9]+\.skills\.[0-9]+$/ {
       if($3!="string" || $2 !~ /^[A-Za-z0-9][A-Za-z0-9_-]*$/) exit 1
       print $2
