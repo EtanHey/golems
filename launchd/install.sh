@@ -25,12 +25,15 @@ source "$SCRIPT_DIR/unload-label.sh"
 remove_plists() {
     local plist label
     for plist in "$@"; do
-        label="${plist%.plist}"
-        unload_label "$label"
-        if [[ -f "$LAUNCH_AGENTS/$plist" ]]; then
-            echo "  Removing $plist..."
-            rm "$LAUNCH_AGENTS/$plist"
-        fi
+        (
+            label="${plist%.plist}"
+            lock_install "$label"
+            unload_label "$label"
+            if [[ -f "$LAUNCH_AGENTS/$plist" ]]; then
+                echo "  Removing $plist..."
+                rm "$LAUNCH_AGENTS/$plist"
+            fi
+        )
     done
 }
 
@@ -71,8 +74,9 @@ mkdir -p "$LAUNCH_AGENTS" "$HOME/.golems/fleet"
 
 "$NODE_BIN" "$SCRIPT_DIR/../scripts/install-google-drive-oauth-guard.mjs" install
 
-for plist in "${PLISTS[@]}"; do
-    label="${plist%.plist}"
+install_plist() (
+    local plist="$1" label="${1%.plist}"
+    lock_install "$label"
 
     # Prepare and verify before touching the loaded job or installed definition.
     echo "  Installing $plist..."
@@ -81,15 +85,12 @@ for plist in "${PLISTS[@]}"; do
     # A job-apps.json job owned by this installer gets its signed app; the rest keep the named wrapper.
     "$NODE_BIN" "$SCRIPT_DIR/job-app-program.mjs" "$candidate"
     plutil -lint "$candidate"
-    unload_label "$label"
-    mv "$candidate" "$LAUNCH_AGENTS/$plist"
-
-    # Bootstrap failures must stop installation before the success message.
     echo "  Loading $label..."
-    if ! launchctl bootstrap "$domain" "$LAUNCH_AGENTS/$plist"; then
-        echo "ERROR: Failed to bootstrap $label in $domain" >&2
-        exit 1
-    fi
+    activate_candidate "$label" "$LAUNCH_AGENTS/$plist"
+)
+
+for plist in "${PLISTS[@]}"; do
+    install_plist "$plist"
 done
 
 # Keep the previous monitor until its replacement has bootstrapped.

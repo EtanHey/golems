@@ -69,7 +69,7 @@ function run(command, env = {}, capture = false, patternSelected = false, retryS
 }
 const listedSuites = [];
 const suite = (command, patternSelected = false, direct = true) => {
-  const path = command.find(p => /^(?:\.\/)?(scripts|skills|packages)\//.test(p))?.replace(/^\.\//, '');
+  const path = command.find(p => /^(?:\.\/)?(scripts|skills|packages|launchd)\//.test(p))?.replace(/^\.\//, '');
   listedSuites.push({ command, path, patternSelected, direct });
 };
 function executeSuites() {
@@ -334,11 +334,23 @@ async function main() {
   const references = (suite, path) => suite === path || suite.startsWith(path + '/') ||
     text(suite).includes(path) || text(suite).includes(basename(path));
   const relevant = [...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/'));
+  const launchd = [...changed].filter(p => /^launchd\/[^/]+\.(sh|mjs)$/.test(p));
   const packages = [...changed].filter(p => p.startsWith('packages/'));
   const testFile = /[._-](test|spec)\.[cm]?[jt]sx?$|\/(?:test_[^/]+|[^/]+_test)\.py$/;
   const stem = p => p.replace(/\.[cm]?[jt]sx?$/, '');
-  const tracked = packages.length || relevant.length
-    ? git('ls-files', '-z', '--', 'packages', 'scripts').split('\0') : [];
+  const tracked = packages.length || relevant.length || launchd.length
+    ? git('ls-files', '-z', '--', 'packages', 'scripts', ...((all || launchd.length) ? ['launchd'] : [])).split('\0') : [];
+  // Installers share a transaction with relocation. Include their sibling
+  // tests and consumers of any shell entrypoint, using full paths so a bare
+  // "install.sh" from a different project doesn't match.
+  const launchdChecks = new Set();
+  if (all || launchd.length) {
+    const inputs = [...launchd, ...tracked.filter(p => /^launchd\/[^/]+\.sh$/.test(p))];
+    for (const p of tracked) {
+      if ((!testFile.test(p) && !p.endsWith('.bats')) || !existsSync(p)) continue;
+      if (p.startsWith('launchd/') || (p.startsWith('scripts/tests/') && inputs.some(file => text(p).includes(file)))) launchdChecks.add(p);
+    }
+  }
   const workspaces = new Map();
   for (const path of tracked.filter(p => /^packages\/[^/]+\/package\.json$/.test(p))) {
     if (!packages.length || !existsSync(path)) continue;
@@ -410,7 +422,7 @@ async function main() {
   };
   // Keep existing workflow commands. Discover additional tests from tracked files only.
   const known = new Set(inventory.map(s => s.path));
-  const candidates = tracked.filter(p => testFile.test(p) && !known.has(p) && existsSync(p));
+  const candidates = tracked.filter(p => !p.startsWith('launchd/') && testFile.test(p) && !known.has(p) && existsSync(p));
   const extra = new Set(candidates.filter(p => changed.has(p)));
   const unmatched = file => console.error('prepush-touched: WARNING no local test found for ' + file + '; GitHub runs the full suite');
   for (const file of packages) {
@@ -419,7 +431,7 @@ async function main() {
     for (const test of matches) extra.add(test);
   }
   const cap = 10;
-  const named = candidates.filter(p => !extra.has(p) && relevant.some(file => text(p).includes(file)));
+  const named = candidates.filter(p => !extra.has(p) && !launchdChecks.has(p) && relevant.some(file => text(p).includes(file)));
   if (named.length) console.error('prepush-touched: additional script references (cap ' + cap + '): ' +
     Math.min(cap, named.length) + ' of ' + named.length + ' selected locally');
   for (const path of named.slice(0, cap)) extra.add(path);
@@ -428,7 +440,9 @@ async function main() {
     const bun = path.startsWith('packages/') || /\bfrom\s*(['"])bun:test\1/.test(text(path));
     return bun ? ['bun', 'test', '--no-env-file', './' + path] : ['node', '--test', path];
   };
-  for (const path of extra) suite(extraCommand(path));
+  // Keep launchd additions out of the script reference cap and fallback decision.
+  const local = [...launchdChecks].filter(p => !known.has(p) && testFile.test(p));
+  for (const path of new Set([...extra, ...local])) suite(extraCommand(path));
   const quote = arg => /^[\w./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
   for (const path of named.slice(cap)) {
     console.error('prepush-touched: unmeasured (reference cap), run locally: ' + extraCommand(path).map(quote).join(' '));
@@ -442,9 +456,10 @@ async function main() {
     }
   }
   const touchedSkills = skills.map(s => `skills/golem-powers/${s}/`);
-  let selected = inventory.filter(s => [...relevant, ...touchedSkills].some(p => references(s.path, p)));
-  let selectedBats = bats.filter(s => [...relevant, ...touchedSkills].some(p => references(s, p)));
-  const directPaths = [...changed, ...touchedSkills];
+  const affected = path => launchdChecks.has(path) || [...relevant, ...touchedSkills].some(p => references(path, p));
+  let selected = inventory.filter(s => affected(s.path));
+  let selectedBats = bats.filter(affected);
+  const directPaths = [...changed, ...touchedSkills, ...launchdChecks];
   if ([...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/')).some(p => ![...known, ...bats, ...extra].some(s => references(s, p)))) {
     console.error('prepush-touched: unclear script mapping; running CI Script suite and registered Bats');
     selected = inventory;

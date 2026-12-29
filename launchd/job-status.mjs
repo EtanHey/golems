@@ -2,7 +2,7 @@
 // does launchd know it?   node launchd/job-status.mjs LABEL RENDERED.plist   (exit 0 ok, 1 not)
 // The program and AssociatedBundleIdentifiers are left out of the comparison, because the installer swaps the program
 // for the job's named app or wrapper (job-app-program.mjs). That program must exist and be executable instead.
-import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -75,7 +75,8 @@ export function lastRun(label, { home = homedir(), run = spawnSync } = {}) {
   return `${when}, ${row ? `last exit ${row[1]}` : 'no exit status'}`;
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// Node resolves directory links for the module URL, but not for argv[1].
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const [label, rendered] = process.argv.slice(2);
   const problem = jobProblem(label, rendered);
   console.log(`${label}: ${problem ?? 'ok'}${problem === 'not installed' ? '' : ` (${lastRun(label)})`}`);
