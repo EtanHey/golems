@@ -29,6 +29,72 @@ beforeEach(() => {
 });
 
 describe("generateCoaching without biometric data", () => {
+  test("warns the coach about an unreadable calendar", async () => {
+    await generateCoaching({ ...makeInput(), calendar: null });
+    expect(lastPrompt).toContain("Calendar could not be read");
+    expect(lastPrompt).toContain("Do not assume a free day");
+    expect(lastPrompt).not.toContain("Meetings: none");
+  });
+
+  for (const target of ["plan", "briefing"]) {
+    test("calendar outage in " + target, () => {
+      const run = Bun.spawnSync({
+        cwd: new URL("../../../../", import.meta.url).pathname,
+        env: { TARGET: target },
+        cmd: [process.execPath, "-e", `
+          import { mock } from "bun:test";
+          import { makeProtocol } from "./packages/coach/src/__tests__/protocol-fixture";
+          mock.module("@golems/shared/lib/load-env", () => ({}));
+          mock.module("@golems/shared/lib/vercel-llm", () => ({ runCloudFree: async () => null }));
+          mock.module("./packages/coach/src/protocol", () => ({ loadProtocol: makeProtocol, saveProtocol() {} }));
+          mock.module("./packages/coach/src/calendar-client", () => ({
+            getTodayEvents: async () => { throw Error("offline"); }
+          }));
+          const coach = await import("./packages/coach/src/index");
+          if (process.env.TARGET === "plan") {
+            console.log((await coach.planTodayWithCoaching()).plan.summary);
+          } else {
+            mock.module("@golems/coach/index", () => coach);
+            await (await import("./packages/services/src/briefing")).sendBriefing();
+          }
+        `],
+      });
+      expect(run.exitCode).toBe(0);
+      expect(run.stdout.toString()).toContain("Calendar could not be read");
+      expect(run.stdout.toString()).not.toContain("Clear day");
+    });
+  }
+
+  test("matches movement words in exclusion phrases", async () => {
+    for (const [entry, expected] of [
+      ["squatting", "walk + lunges, glute bridges, dead bugs"],
+      ["deep squats", "walk + lunges, glute bridges, dead bugs"],
+      ["squats and lunges", "walk + glute bridges, dead bugs"],
+      ["lunging, bridge and dead bug", "walk + squats"],
+      ["high-impact jumping", "walk + squats, lunges, glute bridges, dead bugs"],
+    ]) {
+      const input = makeInput("Tuesday");
+      input.protocol.body.injuries[0].avoidMovements = [entry];
+      expect((await generateCoaching(input)).workout.notes.split(".")[0]).toBe("10min " + expected);
+    }
+    for (const entry of ["running downhill", "slow jog", "short runs", "brunch"]) {
+      const input = makeInput("Monday");
+      input.protocol.body.injuries[0].avoidMovements = [entry];
+      expect((await generateCoaching(input)).workout.type).toBe(entry === "brunch" ? "walk + easy run" : "walk");
+    }
+  });
+
+  test("omits excluded exercises from the workout list", async () => {
+    const input = makeInput("Tuesday");
+    input.protocol.body.injuries[0].avoidMovements = ["squats", " Lunge "];
+    const { workout } = await generateCoaching(input);
+    expect(workout.notes.split(".")[0]).toBe("10min walk + glute bridges, dead bugs");
+    expect(workout.notes).toContain("avoid squats");
+    input.protocol.body.injuries[0].avoidMovements = ["running", "walk"];
+    input.dayOfWeek = "Monday";
+    expect((await generateCoaching(input)).workout.type).toBe("rest");
+  });
+
   test("uses protocol context without inventing a health state", async () => {
     const input = makeInput();
     input.protocol.career.phase = "career-transition";

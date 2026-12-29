@@ -14,12 +14,13 @@ import { getGreeting, getIsraelTimeStr } from "./schedule-engine";
 // --- Types ---
 
 export interface MorningBriefingData {
-  calendar: CalendarEvent[];
+  calendar: CalendarEvent[] | null;
   emails: Email[] | null;
   ecosystem: EcosystemStatus;
 }
 
 export interface CalendarOverview {
+  unavailable?: boolean;
   eventCount: number;
   events: Array<{ summary: string; start: string; end: string }>;
   allDayEvents: string[];
@@ -50,10 +51,11 @@ export function synthesizeBriefing(data: MorningBriefingData): MorningBriefing {
   const { calendar, emails, ecosystem } = data;
 
   // Calendar overview
-  const timedEvents = calendar.filter((e) => !e.allDay);
-  const allDayEvents = calendar.filter((e) => e.allDay).map((e) => e.summary);
+  const timedEvents = (calendar ?? []).filter((e) => !e.allDay);
+  const allDayEvents = (calendar ?? []).filter((e) => e.allDay).map((e) => e.summary);
 
   const calendarOverview: CalendarOverview = {
+    unavailable: calendar === null,
     eventCount: timedEvents.length,
     events: timedEvents.map((e) => ({
       summary: e.summary,
@@ -61,7 +63,7 @@ export function synthesizeBriefing(data: MorningBriefingData): MorningBriefing {
       end: getIsraelTimeStr(e.end),
     })),
     allDayEvents,
-    summary:
+    summary: calendar === null ? "Calendar could not be read" :
       timedEvents.length === 0
         ? "Schedule is clear today"
         : `${timedEvents.length} event${timedEvents.length > 1 ? "s" : ""} today`,
@@ -163,7 +165,7 @@ export function formatForVoice(briefing: MorningBriefing): string {
   // Calendar
   const cal = briefing.calendarOverview;
   if (cal.eventCount === 0) {
-    parts.push("Your schedule is clear today.");
+    parts.push(cal.unavailable ? `${cal.summary}.` : "Your schedule is clear today.");
   } else {
     const eventNames = cal.events.map((e) => e.summary).join(", ");
     parts.push(

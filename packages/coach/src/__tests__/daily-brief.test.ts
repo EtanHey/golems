@@ -8,7 +8,6 @@ import {
   generateReflections,
   generateEveningDebrief,
   generateDailyNote,
-  extractUserSections,
   mergeUserSections,
   type DailyData,
 } from "../daily-brief";
@@ -49,6 +48,17 @@ function makeDailyData(overrides: Partial<DailyData> = {}): DailyData {
 // --- Schedule Section Tests ---
 
 describe("generateScheduleSection", () => {
+  test("keeps the last schedule when the calendar cannot be read", () => {
+    const data = makeDailyData({ events: null });
+    const render = (old = "") => generateDailyNote(data, data.timeCtx.now, old);
+    const note = render("> [!example] Schedule\n> Team lunch\n\nOther text");
+    expect(note).toContain("Team lunch");
+    expect(note).toContain("Calendar could not be read");
+    expect(render(note)).toBe(note);
+    expect(render(generateScheduleSection([]))).not.toContain("open day");
+    expect(render()).not.toContain("open day");
+  });
+
   test("shows empty day message", () => {
     const result = generateScheduleSection([]);
     expect(result).toContain("No events today");
@@ -212,80 +222,6 @@ describe("generateDailyNote", () => {
 
 // --- Section Extraction & Merge ---
 
-describe("extractUserSections", () => {
-  test("returns null for unfilled template", () => {
-    const template = `> [!question]- Morning Check-in
-> _Fill in when you wake up_
->
-> How did I sleep?
->
-> Energy (1-5):
->
-> Mood (1-5):
->
-> Today's intention:
-
-> [!note]- Reflections
-> _Fill in during the day or evening_
->
-> **What went well:**
->
->
-> **What was hard:**
->
->
-> **What surprised me:**
->
-
-> [!warning]- Evening Debrief
-> _Fill in before bed_
->
-> - [ ] Followed the plan? (1-5):`;
-
-    const sections = extractUserSections(template);
-    expect(sections.morningCheckIn).toBeNull();
-    expect(sections.reflections).toBeNull();
-    expect(sections.eveningDebrief).toBeNull();
-  });
-
-  test("detects filled morning check-in", () => {
-    const filled = `> [!question]- Morning Check-in
-> _Fill in when you wake up_
->
-> How did I sleep? Pretty well actually
->
-> Energy (1-5): 4
->
-> Mood (1-5): 3
->
-> Today's intention: Ship the daily brief feature
-
-> [!note]- Reflections`;
-
-    const sections = extractUserSections(filled);
-    expect(sections.morningCheckIn).not.toBeNull();
-    expect(sections.morningCheckIn).toContain("Energy (1-5): 4");
-  });
-
-  test("detects filled evening debrief", () => {
-    const filled = `> [!warning]- Evening Debrief
-> _Fill in before bed_
->
-> - [x] Followed the plan? (1-5): 4
-> - [x] Ate 2 meals?
-> - [ ] Worked out?
->
-> **Biggest win:** Shipped daily brief
->
-> **Biggest struggle:** Calendar tokens
----`;
-
-    const sections = extractUserSections(filled);
-    expect(sections.eveningDebrief).not.toBeNull();
-    expect(sections.eveningDebrief).toContain("Shipped daily brief");
-  });
-});
-
 describe("daily note round trips", () => {
   test("expanded callouts retain all three answers on refresh", () => {
     const data = makeDailyData();
@@ -296,15 +232,14 @@ describe("daily note round trips", () => {
         .replace("Mood (1-5):", "Mood (1-5): 4")
         .replace("**What was hard:**", "**What was hard:**\n> The climb")
         .replace("**Biggest struggle:**", "**Biggest struggle:** Wind");
-      expect(mergeUserSections(fresh, extractUserSections(edited))).toBe(edited);
+      expect(mergeUserSections(fresh, edited)).toBe(edited);
     }
   });
 
   test("leaves a blank debrief unfilled", () => {
     const data = makeDailyData();
     const fresh = generateDailyNote(data, data.timeCtx.now);
-    expect(extractUserSections(fresh).eveningDebrief).toBeNull();
-    expect(mergeUserSections(fresh, extractUserSections(fresh))).toBe(fresh);
+    expect(mergeUserSections(fresh, fresh)).toBe(fresh);
   });
 
   test("replaces each complete callout once and keeps literal dollar signs", () => {
@@ -316,60 +251,47 @@ describe("daily note round trips", () => {
       .replace("**Biggest struggle:**", () => "**Biggest struggle:** $$");
     let note = filled;
     for (let i = 0; i < 2; i++) {
-      note = mergeUserSections(fresh, extractUserSections(note));
+      note = mergeUserSections(fresh, note);
       expect(note).toBe(filled);
     }
   });
 });
 
-describe("mergeUserSections", () => {
-  test("preserves user reflections when re-generating", () => {
-    const fresh = `> [!example] Schedule
-> New calendar data here
-
-> [!note]- Reflections
-> _Fill in during the day or evening_
->
-> **What went well:**
->
->
-> **What was hard:**
-
-> [!warning]- Evening Debrief
-> _Fill in before bed_
-
----`;
-
-    const user = {
-      morningCheckIn: null,
-      reflections: `> [!note]- Reflections
-> _Fill in during the day or evening_
->
-> **What went well:**
-> Got the PR merged and tests passing
->
-> **What was hard:**
-> Debugging calendar token refresh`,
-      eveningDebrief: null,
-    };
-
-    const result = mergeUserSections(fresh, user);
-    expect(result).toContain("New calendar data here");
-    expect(result).toContain("Got the PR merged"); // User reflections preserved
-    expect(result).toContain("Debugging calendar"); // User reflections preserved
-  });
-});
-
 describe("daily note answers", () => {
+  test("keeps handwritten prose in place during refresh", () => {
+    const data = makeDailyData();
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    const prose = "# Journal\r\n\r\n  $& my text  \r\n";
+    const old = prose + "> [!example] Schedule\n> old\nbetween\n\n> [!tip] Coach Says\n> old\nend";
+    const refresh = (text: string) => mergeUserSections(fresh, text);
+    expect(refresh(old)).toBe(prose + generateScheduleSection([]).replaceAll("\n", "\r\n") + "\nbetween\n\n" + generateCoachingSection(data).replaceAll("\n", "\r\n") + "\nend");
+    expect(refresh(prose).startsWith(prose)).toBe(true);
+    expect(refresh(refresh(prose))).toBe(refresh(prose));
+  });
   test("keeps a sleep answer or intention without scores", () => {
     const data = makeDailyData();
     const fresh = generateDailyNote(data, data.timeCtx.now);
     for (const prompt of ["How did I sleep?", "Today's intention:"]) {
       const edited = fresh.replace(prompt, prompt + " Take it easy");
-      expect(mergeUserSections(fresh, extractUserSections(edited))).toContain(
+      expect(mergeUserSections(fresh, edited)).toContain(
         prompt + " Take it easy",
       );
     }
+  });
+
+  test("refreshes folded blocks and preserves personal bullets", () => {
+    const data = makeDailyData({ pendingItems: ["[HIGH] New work"] });
+    const fresh = generateDailyNote(data, data.timeCtx.now);
+    const old = "> [!example]- Schedule\r\n> old\r\n\r\n> [!tip]+ Coach Says\r\n> stale";
+    const updated = mergeUserSections(fresh, old);
+    expect(updated).toContain("> [!example]- Schedule\r\n> _No events");
+    expect(updated).toContain("> [!tip]+ Coach Says\r\n> _LLM");
+    expect(updated).not.toMatch(/(?<!\r)\n/);
+    expect(updated).toContain("> - [HIGH] New work");
+    const edited = updated.replace("New work", "Previous\r\n> - handwritten");
+    expect(mergeUserSections(fresh, edited)).toBe(updated + "\r\n> - handwritten");
+    const offline = generateDailyNote({ ...data, events: null }, data.timeCtx.now, old);
+    expect(offline).toContain("> old");
   });
 
   test("keeps numbered choices while refreshing pending work", () => {
@@ -378,13 +300,13 @@ describe("daily note answers", () => {
       generateDailyNote({ ...data, pendingItems }, data.timeCtx.now);
     const choose = (text: string) =>
       text.replace("> 1.", "> 1. Fix the shelf").replace("> 3.", "> 3. Shop");
-    for (const previous of [[], ["Old item"]]) {
-      const saved = extractUserSections(choose(note(previous)));
-      for (const next of [[], ["New item"]]) {
+    for (const previous of [[], ["[HIGH] Old item"]]) {
+      const saved = choose(note(previous));
+      for (const next of [[], ["[LOW] New item"]]) {
         const fresh = note(next);
         const result = mergeUserSections(fresh, saved);
         expect(result).toContain(choose(generatePriorities(next)));
-        expect(result).not.toContain("Old item");
+        expect(result).not.toContain("[HIGH] Old item");
       }
     }
   });

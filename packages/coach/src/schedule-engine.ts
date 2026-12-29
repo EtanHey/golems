@@ -271,14 +271,14 @@ export function getGreeting(now?: Date): string {
  * Generate a daily plan from calendar events and ecosystem status.
  */
 export function generateDailyPlan(
-  events: CalendarEvent[],
+  events: CalendarEvent[] | null,
   statuses: EcosystemStatus,
 ): DailyPlan {
   const today = new Date();
   const date = getIsraelDateStr(today);
 
   // Convert non-allDay events to time blocks
-  const blocks: TimeBlock[] = events
+  const blocks: TimeBlock[] = (events ?? [])
     .filter((e) => !e.allDay)
     .map((e) => ({
       start: getIsraelTimeStr(e.start),
@@ -300,7 +300,10 @@ export function generateDailyPlan(
   const urgentCount = work.filter((w) => w.priority === "high").length;
 
   let summary: string;
-  if (meetingCount === 0 && urgentCount === 0) {
+  if (events === null) {
+    summary = "Calendar could not be read";
+    if (urgentCount) summary += ` — ${urgentCount} urgent item${urgentCount > 1 ? "s" : ""}`;
+  } else if (meetingCount === 0 && urgentCount === 0) {
     summary = `Clear day — ${work.length > 0 ? `${work.length} items to review` : "nothing pending"}`;
   } else {
     const parts: string[] = [];
