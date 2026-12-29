@@ -116,10 +116,10 @@ activate_candidate() {
     fi
     if [[ -z "$backup" ]]; then
       mv "$installed" "$candidate"
-      echo "No previous plist; failed candidate retained: $candidate" >&2
-      return 1
+      echo "No previous plist, inspect $candidate before retrying." >&2
+    else
+      cp -p "$backup" "$installed"
     fi
-    cp -p "$backup" "$installed"
   fi
   if [[ $previous == loaded && -n "$backup" ]]; then
     if ! launchctl bootstrap "$domain" "$installed"; then
@@ -127,6 +127,8 @@ activate_candidate() {
     else
       echo "Restored previous job; backup retained: $backup" >&2
     fi
+  elif [[ $previous == absent ]]; then
+    echo "$label was not loaded and stays unloaded, correct the failure and retry the install." >&2
   fi
   return 1
 }

@@ -170,6 +170,25 @@ test('a service label still waits for an installed calendar job', () => {
   } finally { rmSync(f.home, { recursive: true, force: true }); }
 });
 
+for (const existing of [true, false]) {
+  test(`failed install reports that an unloaded job stays unloaded (existing plist: ${existing})`, () => {
+    const f = fixture();
+    try {
+      writeFileSync(join(f.home, 'state'), '0');
+      if (!existing) rmSync(f.plist);
+      const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), 'com.golems.stream-watcher'], {
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0', FAIL_NEW: '1' },
+      });
+      expect(r.exitCode).toBe(1);
+      expect(readFileSync(join(f.home, 'state'), 'utf8').trim()).toBe('0');
+      expect(readFileSync(join(f.home, 'calls'), 'utf8')).not.toContain('bootstrap-old');
+      if (existing) expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
+      else expect(existsSync(f.plist)).toBe(false);
+      expect(r.stderr.toString(), 'missing unloaded outcome').toContain('com.golems.stream-watcher was not loaded and stays unloaded');
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
+  });
+}
+
 for (const fail of [false, true]) {
   test(`job reload waits for departure and ${fail ? 'restores old job on bootstrap failure' : 'bootstraps once'}`, () => {
     const f = fixture();
