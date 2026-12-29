@@ -250,10 +250,9 @@ Record documented provider family-to-tier normalization separately from a
 cross-family fallback, retaining requested family, observed tier and the provider
 observation. Unknown normalization is NON_COMPARABLE, never inferred.
 
-The requested alias is insufficient: cmuxlayer `spawn_agent.model` has a
-confirmed defect that silently drops non-alias models while reporting them
-honored. A requested model records intent, not runtime outcome—the same false
-surface class as `delivered:true` or exit 0 without live verification.
+The requested alias is insufficient: a dispatcher once silently dropped
+non-alias models while reporting them honored. A requested model records
+intent, not runtime outcome, like exit 0 without live verification.
 
 ### Behavioral Compliance Scoring
 

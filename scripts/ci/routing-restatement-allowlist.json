@@ -808,7 +808,7 @@
     },
     {
       "file": "skills/golem-powers/skill-creator/workflows/cleaner.md",
-      "marker": "**Known dupes** (per recon-01): retired CLI-agent launcher skill \u2194 cmux-agents, retired structural-authoring skill \u2194 skill-creator, claude-web-research \u2194 claude-desktop-research (already deprecated), retired review-router \u2194 coderabbit, golem-install \u2194 wizard, linkedin-post \u2194 maintenance/workflows/linkedin.",
+      "marker": "**Known dupes** (per recon-01): retired structural-authoring skill \u2194 skill-creator, claude-web-research \u2194 claude-desktop-research (already deprecated), retired review-router \u2194 coderabbit, golem-install \u2194 wizard, linkedin-post \u2194 maintenance/workflows/linkedin.",
       "class": "FALSE POSITIVE",
       "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
       "count": 1
