@@ -11,9 +11,8 @@ SITES = [
     ("agent-routing/SKILL.md", "**Settle at the terminal state:**", "cmux adapter: harvest"),
     ("agent-routing/references/t3-native.md", "## 4. On wake:", "## 5. Review rounds"),
     ("large-plan/SKILL.md", "6. **Settle**", "### cmux adapter:"),
-    ("large-plan/SKILL.md", "| **Watch cleanup (plan done)** |", "\n"),
     ("large-plan/adapters/capabilities.yaml", "  monitor_cleanup:", "    claude_code:"),
-    ("large-plan/workflows/collab.md", "17. **No watch cleanup**", "\n"),
+    ("large-plan/workflows/collab.md", "**No watch cleanup**", "\n"),
     ("agent-routing/evals/evals.json", "result-available-merged-settle-unwatch", None),
     ("large-plan/evals/evals.json", "t3-lane-terminal-settle-now", None),
 ]
@@ -58,6 +57,16 @@ def test_t3_settle_detaches_provider_session(path, start, end):
         assert "Goal Contract" in site, f"{where} must point to the worktree caveat"
 
 
+@pytest.mark.parametrize("path,start,end", [SITES[3], SITES[4]], ids=["skill-step-6", "adapter-yaml"])
+def test_terminal_state_cancels_then_unwatches_then_settles(path, start, end):
+    site = normalized(site_text(path, start, end))
+    steps = ("terminal state (PR merged or handed off", "task_cancel its taskId",
+             "unwatch_pull_request its PR", 't3_thread_organize {action: "settle", threadId: <childThreadId>}')
+    found = [site.find(step) for step in steps]
+    assert -1 not in found, f"{path} must say {steps[found.index(-1)]!r}"
+    assert found == sorted(found), f"{path} must keep this order: {' -> '.join(steps)}"
+
+
 def test_dispatch_step_four_keeps_the_implementer_through_review():
     site = normalized(site_text(*SITES[0]))
     for clause in ("at the PR's terminal state", "merged or handed off", "never at the first DONE",
@@ -92,12 +101,6 @@ def test_goal_contract_preserves_worktrees_needed_by_review_or_fixes():
 def test_missing_anchor_is_an_actionable_assertion(text, missing):
     with pytest.raises(AssertionError, match=f"fixture.md: missing anchor '{missing}'"):
         anchored_site(text, "fixture.md", "start", "end")
-
-
-def test_cleanup_adapter_matches_the_skill_table():
-    row = site_text(*SITES[4]).split("|")[2].strip()
-    adapter = site_text(*SITES[5])
-    assert adapter == normalized(row), "monitor_cleanup.t3 must match the skill table"
 
 
 def test_no_pr_children_settle_when_their_report_is_verified():

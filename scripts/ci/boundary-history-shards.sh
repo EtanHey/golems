@@ -11,7 +11,15 @@ count=${3:-1}
   || { echo 'shallow history cannot be sharded' >&2; exit 2; }
 resolved=$(git rev-parse --verify "$base^{commit}")
 git merge-base --is-ancestor "$resolved" HEAD
+# Only the local push discounts master. Keep both boundaries after a merge:
+# neither the previous branch tip nor master necessarily contains the other.
+set -- "$resolved..HEAD"
+if [[ ${PUBLISH_BOUNDARY_PRE_PUSH:-} == 1 ]] &&
+   master=$(git show-ref --verify --hash refs/remotes/origin/master 2>/dev/null) &&
+   [[ $(git cat-file -t "$master") == commit ]]; then
+  set -- "$@" "^$master"
+fi
 # pipefail propagates enumeration failures; callers materialize this output
 # before scanning rather than hiding errors in a process substitution.
-git rev-list --reverse "$resolved..HEAD" | awk -v shard="$index" -v count="$count" \
+git rev-list --reverse "$@" | awk -v shard="$index" -v count="$count" \
   '(NR - 1) % count == shard'

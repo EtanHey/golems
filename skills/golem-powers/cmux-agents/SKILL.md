@@ -13,7 +13,7 @@ Orchestration layer for AI agents in cmux panes. Low-level pane operations use *
 
 Fleet canon #5 owns model policy, #6 owns launcher naming/skip-perms, and #7 owns claim/guard/DONE/harvest-close. This skill keeps cmux pane mechanics, worker lifecycle controls, and delivery/recovery adapters.
 
-- Engine selection and review routing → `/agent-routing` § Review routing.
+- Engine selection and review routing → `/agent-routing` § Implementation and review.
 - Launcher, `-s`, `-m`, resume, and FR-01 workaround → `/repogolem`.
 - Monitor/cron/loop payloads, inbound guards and reviewer handoff → `/collab-monitor` (payload rules: its `references/cron-payloads.md`).
 - Full collab scaffolding → `/large-plan` `workflows/collab.md`; PR stop/end state → `/pr-loop`.

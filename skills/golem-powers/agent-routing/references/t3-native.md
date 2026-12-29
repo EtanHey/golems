@@ -210,7 +210,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ## 5. Review rounds
 
-- After the implementer's report, the repo's Claude lead starts each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. A Codex seat that leads a mission hands the finished report to that lead. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-exact-head-review-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
+- After the implementer's report, the repo's Claude lead starts each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. A Codex seat that leads a mission hands the finished report to that lead. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-review-covering-the-head-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
 
 ## 6. Pending questions
 
