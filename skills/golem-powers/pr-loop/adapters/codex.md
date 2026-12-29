@@ -14,7 +14,7 @@
 | PR | `gh pr create ...` | If `gh` is installed + authenticated |
 | Trigger review bots | `gh pr comment <N> --body "@codex review"` | Shell path, not a native reviewer tool |
 | Read comments | `gh api --paginate repos/{owner}/{repo}/issues/{N}/comments`; `gh api --paginate repos/{owner}/{repo}/pulls/{N}/comments`; `gh api --paginate repos/{owner}/{repo}/pulls/{N}/reviews` | Fetch once on a wake that shows a change — never in a poll loop |
-| Merge | `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>` then `gh pr merge <N> --merge --match-head-commit <green head>` | See worktree note below |
+| Merge | `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>` then, in a separate call, `gh pr merge <N> --merge --match-head-commit <green head>` | The Codex hook cannot run preflight in its time; it merges into the default branch only on that run's green receipt for this head, at most 15 minutes old. See worktree note below |
 
 ## Critical Gaps
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
 import re
 import shlex
@@ -19,6 +20,17 @@ from .paths import (
 )
 
 CreatedPath = str | None | tuple[str | None, str]
+
+_DIAGNOSING_LISTING = contextvars.ContextVar("guardian_diagnosing_listing", default=False)
+
+
+def listing_diagnostic(scan, command, cwd):
+    """The hook already refused. Look for a more specific reason across all payloads."""
+    token = _DIAGNOSING_LISTING.set(True)
+    try:
+        return scan(command, cwd=cwd) or branch_move.LISTING_REASON
+    finally:
+        _DIAGNOSING_LISTING.reset(token)
 
 _METADATA_PROBE_LIMIT = 1_000_000
 _METADATA_PROBE_SECONDS = 2.0
@@ -1057,6 +1069,8 @@ def is_dangerous_rm(
             _find_cache=_find_cache, _created_paths=_created_paths,
             allow_ignored_directory=allow_ignored_directory, trash_syntax_safe=literal_trash_syntax(active),
         )
+        if reason == branch_move.LISTING_REASON and _DIAGNOSING_LISTING.get():
+            continue
         if reason:
             return True, reason
     return False, None

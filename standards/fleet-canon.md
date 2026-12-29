@@ -34,7 +34,7 @@ with `scripts/ci/canon-drift-lint.mjs --install` (canon-7 ratified by Etan via o
    A non-default model is used only by explicit per-invocation selection.
    Every Agent/Workflow/Task spawn pins its model explicitly.
    Claude concurrency: at most 5 parallel Claude lead tracks fleet-wide, normally 3-4; a slot is an actually
-   running turn (idle, snoozed or waiting threads don't count). Claude workers (role ids in model-roles.json): <=2 `claude.judgment` (inside the shared
+   running turn (idle, snoozed or waiting threads don't count). Claude workers (role ids in model-roles.json): <=2 `claude.judgment` + `claude.build` together (inside the shared
    7-slot `claude.judgment` ceiling with leads), <=2 `claude.subagent.cheap`, <=4 `claude.subagent.mechanical`.
    No usage brake: tokenlayer `usage.json` is telemetry only and never pauses, slows or refuses an agent.
    (Etan, 2026-10-31, via orc: "we're doing telemetry we're not breaking things ... we're not pausing agents".)

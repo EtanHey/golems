@@ -210,8 +210,19 @@ class GoogleDriveSyncBackend:
         return structure["folders"]
 
     def sync_file(self, project: str, bucket: str, relative_name: str, source: pathlib.Path, dry_run: bool) -> str:
-        structure = self.ensure_structure(project)
-        parent_id = structure[bucket]
+        if dry_run:
+            DRIVE_MODULE.reject_legacy_project(self.backend, project)
+            parent_id = self.backend.root_id
+            chain = [*DRIVE_MODULE.ROOT_CHAIN, project]
+            if bucket != "project":
+                chain.append(bucket)
+            for name in chain:
+                folder = self.backend.find_folder(parent_id, name)
+                if folder is None:
+                    return "planned"
+                parent_id = folder["id"]
+        else:
+            parent_id = self.ensure_structure(project)[bucket]
         if "/" in relative_name:
             parts = relative_name.split("/")
             for folder_name in parts[:-1]:

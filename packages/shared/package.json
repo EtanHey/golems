@@ -32,5 +32,8 @@
     "googleapis": "^174.0.1",
     "yaml": "^2.8.3",
     "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "typescript": "^5.0.0"
   }
 }

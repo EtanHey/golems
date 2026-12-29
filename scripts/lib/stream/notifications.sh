@@ -42,15 +42,16 @@ notify_stalker_whatsapp() {
         printf 'WhatsApp send failed via %s\n' "$url" >&2
     done
 
-    mkdir -p "$queue_dir"
+    mkdir -p "$queue_dir" || return 1
     local queued_at queue_file
     queued_at=$(date -u '+%Y-%m-%dT%H:%M:%SZ')
     queue_file="$queue_dir/$(date -u '+%Y%m%dT%H%M%SZ')-$$-${RANDOM:-0}-stalker-whatsapp.json"
     python3 -c '
 import json, sys
 record = {"recipient": sys.argv[1], "message": sys.argv[2], "queued_at": sys.argv[3], "reason": "all WhatsApp bridge endpoints failed"}
-open(sys.argv[4], "w").write(json.dumps(record, indent=2) + "\n")
-' "$recipient" "$message" "$queued_at" "$queue_file"
+with open(sys.argv[4], "w") as queue:
+    queue.write(json.dumps(record, indent=2) + "\n")
+' "$recipient" "$message" "$queued_at" "$queue_file" || return 1
     printf 'WhatsApp queued for retry: %s\n' "$queue_file" >&2
     return 1
 }

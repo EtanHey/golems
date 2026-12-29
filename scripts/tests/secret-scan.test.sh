@@ -32,8 +32,8 @@ trap cleanup EXIT
 pass() { pass_count=$((pass_count + 1)); printf 'PASS %s\n' "$1"; }
 fail() { fail_count=$((fail_count + 1)); printf 'FAIL %s\n' "$1"; }
 
-# A fake scanner. Every call prints STUB_STDOUT to stdout and STUB_STDERR to
-# stderr, then exits STUB_RC, whatever its arguments. With STUB_ARGS_LOG set,
+# A fake scanner. By default it prints STUB_STDOUT to stdout and STUB_STDERR
+# to stderr, then exits STUB_RC. With STUB_ARGS_LOG set,
 # it also records its arguments there, and the contents of each
 # --exclude-paths file in STUB_ARGS_LOG.excludes.
 stub="$suite_root/stub-trufflehog"
@@ -46,6 +46,14 @@ if [[ -n ${STUB_ARGS_LOG:-} ]]; then
     [[ $prev == --exclude-paths ]] && cat "$a" >> "$STUB_ARGS_LOG.excludes"
     prev=$a
   done
+fi
+# Simulate a provider-rejected key. TruffleHog filters it out unless
+# unverified results are requested, even when verification is disabled.
+if [[ ${STUB_REJECTED:-} == 1 ]]; then
+  for arg in "$@"; do
+    [[ $arg == --results=* ]] && results=${arg#--results=}
+  done
+  [[ ,${results:-}, == *,unverified,* ]] || exit 0
 fi
 [[ -n ${STUB_STDOUT:-} ]] && printf '%s\n' "$STUB_STDOUT"
 [[ -n ${STUB_STDERR:-} ]] && printf '%s\n' "$STUB_STDERR" >&2
@@ -61,12 +69,16 @@ git -C "$fixture" config user.name "Scan Fixture"
 git -C "$fixture" config user.email "scan-fixture@example.com"
 commit() { git -C "$fixture" commit -q --allow-empty -m "$1"; git -C "$fixture" rev-parse HEAD; }
 genesis=$(commit genesis)
+before=$(commit before)
 commit head >/dev/null
+exceptions="$fixture/scripts/ci/secret-scan-exceptions.json"
+mkdir -p "$(dirname "$exceptions")"
+printf '[]\n' > "$exceptions"
 
 # The stub's fake finding carries this value in Raw and RawV2. The wrapper must
 # never print it.
 fake_secret="stub-raw-value-that-must-never-print"
-finding=$(printf '{"DetectorName":"AWS","Verified":false,"VerificationError":"dial tcp: refused","Raw":"%s","RawV2":"%s","Redacted":"%s","SourceMetadata":{"Data":{"Git":{"file":"config/app.yml","line":7,"commit":"0123456789abcdef"}}}}' \
+finding=$(printf '{"DetectorName":"AWS","Verified":false,"VerificationError":"","Raw":"%s","RawV2":"%s","Redacted":"%s","SourceMetadata":{"Data":{"Git":{"file":"config/app.yml","line":7,"commit":"0123456789abcdef"}}}}' \
   "$fake_secret" "$fake_secret" "$fake_secret")
 info_log='{"level":"info-0","msg":"finished scanning"}'
 error_log='{"level":"error","msg":"encountered errors during scan","error":"unknown revision"}'
@@ -82,10 +94,10 @@ expect_scan() {
   local label=$1 want=$2 out=$3 err=$4 rc=$5 must=${6:-} got=0 log
   log=$(cd "$fixture" && STUB_STDOUT=$out STUB_STDERR=$err STUB_RC=$rc TRUFFLEHOG=$stub \
     bash "$wrapper" scan schedule "$genesis" 2>&1) || got=$?
-  if [[ $got != "$want" ]]; then
+  if [[ $log == *"$fake_secret"* || $log =~ [0-9a-f]{64} ]]; then
+    fail "$label: printed the secret value or digest"
+  elif [[ $got != "$want" ]]; then
     fail "$label: want exit $want, got $got"$'\n'"$log"
-  elif [[ $log == *"$fake_secret"* ]]; then
-    fail "$label: printed the secret value"
   elif [[ -n $must && ! $log =~ $must ]]; then
     fail "$label: output does not match /$must/"$'\n'"$log"
   else
@@ -94,8 +106,8 @@ expect_scan() {
 }
 
 expect_scan "clean scan passes" 0 "" "$info_log" 0
-expect_scan "a finding fails, annotated with detector, file and line but no value" 1 \
-  "$finding" "$info_log" 183 '::error file=config/app\.yml,line=7::.*AWS.*unknown'
+STUB_REJECTED=1 expect_scan "a rejected key still fails with detector, file and line" 1 \
+  "$finding" "$info_log" 183 '::error file=config/app\.yml,line=7::.*AWS.*unverified'
 expect_scan "a scanner usage error fails (the old pip v2 install)" 2 \
   "" "error: unrecognized arguments: filesystem" 2 'exited 2'
 expect_scan "an unexpected exit status fails" 2 "" "$info_log" 1 'exited 1'
@@ -108,6 +120,43 @@ expect_scan "an error-level line's error field is not printed" 2 "" "$leaky_erro
 expect_scan "findings without the --fail exit status fail as a tool error" 2 "$finding" "$info_log" 0
 expect_scan "the --fail exit status without findings fails as a tool error" 2 "" "$info_log" 183
 expect_scan "output that is not JSON fails as a tool error" 2 "not json" "$info_log" 0
+
+# An exception covers only a particular detector, path and complete match.
+printf '%s' "$fake_secret" | python3 -c '
+import hashlib, json, sys
+print(json.dumps([dict(detector="AWS", path="config/app.yml",
+                       sha256=hashlib.sha256(sys.stdin.buffer.read()).hexdigest())]))
+' > "$exceptions"
+expect_scan "exact exception reports counts without the value or digest" 0 \
+  "$finding" "$info_log" 183 'excepted 1 .*AWS.*config/app\.yml'
+expect_scan "filesystem match uses the same path and Raw fallback" 0 \
+  "$(jq -c --arg file "$(cd "$fixture" && pwd -P)/config/app.yml" \
+    'del(.RawV2) | .SourceMetadata.Data = {Filesystem: {file: $file, line: 7}}' <<<"$finding")" \
+  "$info_log" 183 'excepted 1 .*AWS.*config/app\.yml'
+expect_scan "an exception cannot hide a verification attempt" 2 \
+  "$(jq -c '.VerificationError = "unexpected"' <<<"$finding")" "$info_log" 183
+expect_scan "an exception cannot hide verified output" 2 \
+  "$(jq -c '.Verified = true' <<<"$finding")" "$info_log" 183
+expect_scan "another secret paired with the same ID fails" 1 \
+  "$(jq -c '.RawV2 += "-different"' <<<"$finding")" "$info_log" 183 '::error file=config/app'
+expect_scan "another path fails" 1 \
+  "$(jq -c '.SourceMetadata.Data.Git.file = "other/app.yml"' <<<"$finding")" "$info_log" 183 '::error file=other/app'
+expect_scan "another detector fails" 1 \
+  "$(jq -c '.DetectorName = "Other"' <<<"$finding")" "$info_log" 183 '::error file=.*Other'
+expect_scan "mixed findings still fail" 1 \
+  "$finding"$'\n'"$(jq -c '.DetectorName = "Other"' <<<"$finding")" "$info_log" 183 '::error file=.*Other'
+expect_scan "status agreement is checked before exceptions" 2 "$finding" "$info_log" 0
+expect_scan "a stale exception is a full-scan notice" 0 "" "$info_log" 0 '::notice::.*AWS.*config/app\.yml'
+partial=$(cd "$fixture" && TRUFFLEHOG=$stub bash "$wrapper" scan push "$genesis" "$before" 2>&1) || partial=error
+if [[ $partial == error || $partial == *::notice::* ]]; then fail "incremental scan reported stale exceptions"
+else pass "incremental scan omits stale notices"; fi
+printf '[{"detector":"AWS","path":"config/app.yml","sha256":"bad"}]\n' > "$exceptions"
+expect_scan "invalid digest fails closed" 2 "" "$info_log" 0
+printf 'not json\n' > "$exceptions"
+expect_scan "invalid exception JSON fails closed" 2 "" "$info_log" 0
+mv "$exceptions" "$suite_root/invalid"
+expect_scan "missing exception file fails closed" 2 "" "$info_log" 0
+printf '[]\n' > "$exceptions"
 
 # Tracked content is scanned wherever it lives: history gets no path excludes,
 # and the working-tree scan excludes only .git/, which git cannot track.
@@ -166,12 +215,12 @@ fi
 for file in dist/credentials build/credentials node_modules/canary-pkg/credentials; do
   if [[ $metadata == Git ]]; then
     jq -nc --arg file "$file" '{
-      DetectorName: "AWS", Verified: false, VerificationError: "offline canary test",
+      DetectorName: "AWS", Verified: false, VerificationError: "",
       SourceMetadata: {Data: {Git: {file: $file, line: 2, commit: "canary"}}}
     }'
   else
     jq -nc --arg file "$repo/$file" '{
-      DetectorName: "AWS", Verified: false, VerificationError: "offline canary test",
+      DetectorName: "AWS", Verified: false, VerificationError: "",
       SourceMetadata: {Data: {Filesystem: {file: $file, line: 2}}}
     }'
   fi
@@ -325,12 +374,12 @@ for file in credentials dist/credentials build/credentials node_modules/canary-p
 
   if [[ $metadata == Git ]]; then
     jq -nc --arg file "$file" '{
-      DetectorName: "AWS", Verified: false, VerificationError: "offline canary test",
+      DetectorName: "AWS", Verified: false, VerificationError: "",
       SourceMetadata: {Data: {Git: {file: $file, line: 2, commit: "canary"}}}
     }'
   else
     jq -nc --arg file "$repo/$file" '{
-      DetectorName: "AWS", Verified: false, VerificationError: "offline canary test",
+      DetectorName: "AWS", Verified: false, VerificationError: "",
       SourceMetadata: {Data: {Filesystem: {file: $file, line: 2}}}
     }'
   fi
@@ -385,6 +434,30 @@ else
   TRUFFLEHOG=$unflagged bash "$wrapper" canary >/dev/null 2>&1 || got=$?
   if [[ $got != 0 ]]; then pass "canary is red when the scanner runs without --fail"
   else fail "canary passed without --fail"; fi
+
+  # Only the canary's invented keys are scanned here, behind its closed proxy.
+  for mutation in verify filter; do
+    mutant="$suite_root/$mutation-trufflehog"
+    cat > "$mutant" <<'MUTANT'
+#!/usr/bin/env bash
+args=()
+for arg in "$@"; do
+  case "$MUTATION:$arg" in
+    verify:--no-verification) continue ;;
+    filter:--results=*) arg=--results=verified,unknown ;;
+  esac
+  args+=("$arg")
+done
+exec "$REAL_SCANNER" "${args[@]}"
+MUTANT
+    chmod +x "$mutant"
+    got=0
+    log=$(MUTATION=$mutation REAL_SCANNER=$real TRUFFLEHOG=$mutant bash "$wrapper" canary 2>&1) || got=$?
+    reason="want status 1, got 0"
+    [[ $mutation != verify ]] || reason="verification attempted"
+    if [[ $got == 1 && $log == *"$reason"* ]]; then pass "canary rejects offline flag mutation: $mutation"
+    else fail "canary mutation $mutation: wanted '$reason' and exit 1, got exit $got"; fi
+  done
 
   # Re-adding a path exclude, in history or on disk, must turn the canary red:
   # it plants a key under each of these segments.

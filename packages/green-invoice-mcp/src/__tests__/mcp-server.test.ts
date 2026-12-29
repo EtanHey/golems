@@ -116,6 +116,26 @@ describe("MCP Server", () => {
   // --- invoice_create ---
 
   describe("invoice_create", () => {
+    it("inherits document currency for omitted item and payment currencies", async () => {
+      const spy = mockApiCall(MOCK_DOC);
+      const item = { description: "Item", quantity: 1, price: 25 };
+      const payment = { type: 4, price: 25 };
+      await handleInvoiceCreate({
+        type: 320,
+        clientId: "fixture",
+        currency: "USD",
+        items: [item, { ...item, currency: "EUR" }],
+        payment: [payment, { ...payment, currency: "EUR" }],
+      });
+      expect(spy.mock.calls).toHaveLength(2);
+      const [, options] = spy.mock.calls[1] as [string, RequestInit];
+      const body = JSON.parse(options.body as string);
+      expect(body.currency).toBe("USD");
+      for (const rows of [body.income, body.payment]) {
+        expect(rows.map((row: { currency: string }) => row.currency)).toEqual(["USD", "EUR"]);
+      }
+    });
+
     it("creates a document with valid args", async () => {
       mockApiCall(MOCK_DOC);
       const result = await handleInvoiceCreate({
@@ -323,7 +343,7 @@ describe("MCP Server", () => {
     });
 
     it("respects custom payment method", async () => {
-      mockApiCall(MOCK_DOC);
+      const spy = mockApiCall(MOCK_DOC);
       const result = await handleReceiptCreate({
         clientName: "Test",
         description: "Item",
@@ -331,10 +351,12 @@ describe("MCP Server", () => {
         paymentMethod: 3,
       });
       expect(result.content[0].text).toContain("Credit Card");
+      const [, options] = spy.mock.calls[1] as [string, RequestInit];
+      expect(JSON.parse(options.body as string).payment[0].type).toBe(3);
     });
 
     it("calculates total from amount * quantity", async () => {
-      mockApiCall(MOCK_DOC);
+      const spy = mockApiCall(MOCK_DOC);
       const result = await handleReceiptCreate({
         clientName: "Test",
         description: "Hours",
@@ -342,6 +364,8 @@ describe("MCP Server", () => {
         quantity: 5,
       });
       expect(result.content[0].text).toContain("ILS 1000.00");
+      const [, options] = spy.mock.calls[1] as [string, RequestInit];
+      expect(JSON.parse(options.body as string).payment[0].price).toBe(1000);
     });
 
     it("passes client email and tax ID when provided", async () => {

@@ -262,6 +262,23 @@ describe("M1 attestations", () => {
     expect(unnamed.stderr).toMatch(/--attestation-repo/);
     expect(spawnSync("node", [script, "--help"], { encoding: "utf8" }).stdout).toContain("--attestation-repo");
   });
+  test("the producer refuses failed git status even with empty output", () => {
+    const cwd = dir();
+    const rows = `${cwd}/rows.json`, out = `${cwd}/att.json`;
+    writeFileSync(rows, JSON.stringify(doc(row)));
+    writeFileSync(`${cwd}/git`, `#!/bin/sh
+case "$1" in
+  rev-parse) echo ${HEAD} ;;
+  status) exit 1 ;;
+  config) echo https://github.com/example/project.git ;;
+esac
+`, { mode: 0o755 });
+    const run = spawnSync("node", [producer, "--rows", rows, "--head", HEAD, "--out", out],
+      { cwd, encoding: "utf8", env: { PATH: `${cwd}:${process.env.PATH}` } });
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("git status failed");
+    expect(existsSync(out)).toBe(false);
+  });
   test("the producer refuses a head that is not the clean checkout, or a checkout with no origin", () => {
     const cwd = dir();
     const repo = checkout(cwd);

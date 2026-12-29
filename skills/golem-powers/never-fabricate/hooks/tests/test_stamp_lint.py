@@ -23,6 +23,28 @@ from pathlib import Path
 HOOK = Path(__file__).resolve().parents[1] / "stamp-lint.py"
 
 
+def test_cache_reads_only_for_rewrites(tmp_path, monkeypatch):
+    import runpy
+    from unittest.mock import Mock
+
+    lint = runpy.run_path(str(HOOK))["_lint"]
+    read = Mock(wraps=lint.__globals__["_read_cache"])
+    monkeypatch.setitem(lint.__globals__, "_read_cache", read)
+    target = tmp_path / "note"
+    target.write_text("a\n")
+    args = str(target), str(tmp_path), True, False
+    lint({"tool_name": "Write", "tool_response": {"type": "create"}}, {}, *args)
+    target.write_text("a\na\n")
+    lint({"tool_name": "Edit"}, {"new_string": "a"}, *args)
+    read.assert_not_called()
+    seen = []
+    monkeypatch.setitem(lint.__globals__, "_stamp_findings", lambda lines, *_: seen.extend(lines) or [])
+    target.write_text("a\na\nb\n")
+    lint({"tool_name": "Write"}, {}, *args)
+    read.assert_called_once()
+    assert seen == ["b"]
+
+
 def run_hook(tmp_path, file_path, now, tool_name="Write", tool_input=None,
              tool_response=None, content=None, write_file=True):
     """Simulate a PostToolUse event: put the post-tool file state on disk,

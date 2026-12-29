@@ -13,8 +13,20 @@ and treats echo/printf/grep/heredoc bodies as data. This hook only records the
 gh argv that reader reaches; it adds no shell parser of its own. A `for` loop
 over literal words is checked once per word.
 
---static (the Codex path, inside a 10 s hook): every rule except running
-preflight, because preflight takes 12-17 s on a ready golems PR.
+--static (the Codex path, inside a 10 s hook): every rule, but preflight is not
+run here, because it takes 12-17 s on a ready golems PR. Instead a merge into the
+default branch needs the receipt the installed preflight leaves behind
+(~/.golems/preflight-receipts/): this repo, PR and pinned head, MERGE-READY or
+READY-WITH-NOTE, 0 to 15 minutes old, written by the installed script, and for
+the PR's current base branch and base commit. So preflight runs first, in a
+separate call: a call that both runs merge-preflight and merges is refused even
+with a fresh green on disk, because this check runs before either. One call merges
+at most one PR into a repo's default branch: that merge moves the branch, so a
+second one's receipt would be for a base commit that is gone. The receipt
+stops a skipped step, not a forger: any local process can write it.
+On both paths a pin that is not the PR's current head is refused by name.
+--admin stays refused on this path. The Claude path runs preflight itself and
+never reads a receipt.
 """
 
 import os
@@ -31,7 +43,9 @@ sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) not in _DROP]
 
 import importlib.util  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import re  # noqa: E402
+import signal  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
 from contextlib import redirect_stderr, redirect_stdout  # noqa: E402
@@ -44,7 +58,7 @@ OWNER = 'etanhey'
 BUDGET_SECONDS = 40.0
 # Codex: the adapter shares 7 s (minus 1 s margin) between human-confirm and this check.
 STATIC_BUDGET_SECONDS = 4.5
-# The default-branch lookup gets its own limit and always leaves the PR reads a reserve.
+# Leave time for later PR reads or preflight when the event can have either.
 LOOKUP_SECONDS, RESERVE_SECONDS = 4.0, 20.0  # Claude: preflight (12-17 s) needs the rest
 STATIC_LOOKUP_SECONDS, STATIC_RESERVE_SECONDS = 1.5, 2.0
 EVENT = {'defaults': {}, 'lookup_seconds': LOOKUP_SECONDS, 'reserve_seconds': RESERVE_SECONDS}
@@ -63,6 +77,9 @@ RULING_VAR = 'MERGE_PREFLIGHT_ADVISORY_RULING'
 OWNER_VAR = 'MERGE_PREFLIGHT_CODEX_HOOKS_OWNER_PRESENT'
 ENV_KEYS = (RULING_VAR, OWNER_VAR, 'GH_REPO', 'GH_HOST')
 PREFLIGHT_HINT = '~/.golems/current/scripts/merge-preflight'
+RECEIPT_MAX_AGE = 15 * 60
+RECEIPT_MAX_BYTES = 4096
+GREEN = ('MERGE-READY', 'READY-WITH-NOTE')
 LOOP_HINT = ('Write the PR numbers out, one check per number: '
              'for n in 10 11; do gh pr merge "$n" -R <owner/repo> --merge; done '
              '(a merge into the default branch also needs its own --match-head-commit, so give it its own command)')
@@ -80,6 +97,7 @@ class Merge:
         self.sha, self.delete, self.auto, self.queue, self.admin, self.stack = sha, delete, auto, queue, admin, stack
         self.problem, self.env, self.unknown, self.branch_base = problem, env or {}, unknown, branch_base
         self.retarget, self.environment = retarget, environment
+        self.with_preflight = False  # the same call also runs merge-preflight
 
 
 def dynamic(word):
@@ -105,11 +123,26 @@ def load_reader():
     return commands, gh_policy
 
 
+def runs_preflight(base, args):
+    """Is this command word merge-preflight, run directly or by a Python interpreter?"""
+    if base == 'merge-preflight':
+        return True
+    return re.fullmatch(r'python[0-9.]*', base or '') is not None and any(
+        isinstance(a, str) and os.path.basename(a) == 'merge-preflight' for a in args)
+
+
 def gh_invocations(command, cwd):
-    """[(argv after `gh`, cwd, literal bindings)] for every gh the shell would run."""
+    """([(argv after `gh`, cwd, literal bindings)] for every gh the shell would run, gh_policy,
+    whether any command in it runs merge-preflight)."""
     commands, gh_policy = load_reader()
-    seen, last = [], {}
+    seen, last, preflight = [], {}, []
     original = commands.assigned_bindings
+    payload = commands.syntax.wrapper_payload
+
+    def command_word(base, args):  # the reader calls this for every command word, wrappers included
+        if runs_preflight(base, args):
+            preflight.append(True)
+        return payload(base, args)
 
     def bindings(*args, **kwargs):
         values = original(*args, **kwargs)
@@ -123,10 +156,11 @@ def gh_invocations(command, cwd):
         return []
 
     commands.assigned_bindings, gh_policy.operations = bindings, record
+    commands.syntax.wrapper_payload = command_word
     with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
         with commands.shell.policy_evaluation_deadline(5):
             commands.operations(unroll_loops(command), cwd)
-    return seen, gh_policy
+    return seen, gh_policy, bool(preflight)
 
 
 # ---- literal loops ---------------------------------------------------------
@@ -431,17 +465,20 @@ PR_SHORT_BOOL = {'d': 'delete-branch', 'm': 'merge', 'r': 'rebase', 's': 'squash
 PR_SHORT_VALUE = {'A': 'author-email', 'b': 'body', 'F': 'body-file', 't': 'subject', 'R': 'repo'}
 
 
-def pr_merge(args, repo, cwd, env):
+def pr_merge(args, repo, cwd, env, options):
     """`gh pr merge` argv (gh 2.103 grammar, pflag spelling) as a Merge, or None."""
     flags, values, positional, problem, i = {}, {}, [], None, 0
     while i < len(args):
+        start, names = i, []
         arg = args[i]
         i += 1
         if arg == '--':
+            options['--'] = args[i:]
             positional += args[i:]
             break
         if arg.startswith('--') and len(arg) > 2:
             name, eq, value = arg[2:].partition('=')
+            names.append(name)
             if name in PR_VALUE:
                 if not eq:
                     if i >= len(args):
@@ -470,8 +507,10 @@ def pr_merge(args, repo, cwd, env):
                         value = args[i]
                         i += 1
                     values[PR_SHORT_VALUE[char]] = value
+                    names.append(PR_SHORT_VALUE[char])
                     break
                 if char in PR_SHORT_BOOL:
+                    names.append(PR_SHORT_BOOL[char])
                     if cluster.startswith('='):
                         try:
                             flags[PR_SHORT_BOOL[char]] = truthy(cluster[1:])
@@ -484,6 +523,9 @@ def pr_merge(args, repo, cwd, env):
                     break
         else:
             positional.append(arg)
+        # Keep each flag with its value and preserve the order of repeated flags.
+        for name in names:
+            options.setdefault(name, []).append(args[start:i])
     if flags.get('help') or flags.get('disable-auto'):
         return None  # help text, or turning auto-merge off: nothing merges
     repo = values.get('repo', repo)
@@ -605,16 +647,19 @@ def api_call(args, cwd, gh_policy):
     return Merge('graphql', cwd, node=node, sha=sha, auto=kind == 'auto', queue=kind == 'queue', problem=problem)
 
 
-def strip_repo_flags(rest):
+def strip_repo_flags(rest, options):
     """(repo, argv) with -R/--repo/--hostname words removed from the front."""
     repo = None
     while rest and (rest[0] in ('-R', '--repo', '--hostname') or rest[0].startswith(('--repo=', '--hostname=', '-R'))):
         flag = rest[0]
+        name = 'hostname' if flag.startswith('--hostname') else 'repo'
         if '=' in flag or (flag.startswith('-R') and len(flag) > 2):
+            options.setdefault(name, []).append(rest[:1])
             value, rest = (flag.split('=', 1)[1] if '=' in flag else flag[2:]), rest[1:]
         else:
+            options.setdefault(name, []).append(rest[:2])
             value, rest = (rest[1] if len(rest) > 1 else None), rest[2:]
-        if not flag.startswith('--hostname'):
+        if name == 'repo':
             repo = value
     return repo, rest
 
@@ -626,12 +671,14 @@ def is_retarget(rest):
 
 
 def bash_merges(command, cwd):
-    invocations, gh_policy = gh_invocations(command, cwd)
+    invocations, gh_policy, preflight = gh_invocations(command, cwd)
     merges, retarget = [], False  # retarget: a base change seen BEFORE the merge, in shell order
+    retries = []
     for args, where, env in invocations:
-        repo, rest = strip_repo_flags(list(args))
+        options = {}
+        repo, rest = strip_repo_flags(list(args), options)
         if rest[:1] == ['pr']:  # gh pr -R <repo> merge ...
-            inner, tail = strip_repo_flags(rest[1:])
+            inner, tail = strip_repo_flags(rest[1:], options)
             repo, rest = inner or repo, ['pr', *tail]
         if 'GH_HOST' in env and (env['GH_HOST'] is None or env['GH_HOST'] not in ('github.com', 'api.github.com')):
             if env['GH_HOST'] is None and rest[:2] in (['pr', 'merge'], ['api']):
@@ -643,7 +690,12 @@ def bash_merges(command, cwd):
             retarget = True
             continue
         if rest[:2] == ['pr', 'merge']:
-            merge = pr_merge(rest[2:], repo, where, env)
+            merge = pr_merge(rest[2:], repo, where, env, options)
+            if merge and not merge.problem and SHA.fullmatch(merge.sha or ''):
+                key = (where, env, retarget, merge.repo, merge.selector, options)
+                if key in retries:
+                    continue
+                retries.append(key)
         elif rest[:1] == ['api']:
             merge = api_call(rest[1:], where, gh_policy)
             if merge == 'retarget':
@@ -652,7 +704,7 @@ def bash_merges(command, cwd):
         else:
             merge = None
         if merge:
-            merge.retarget = retarget
+            merge.retarget, merge.with_preflight = retarget, preflight
             merges.append(merge)
     return merges
 
@@ -682,7 +734,8 @@ class Unavailable(Refuse):
 def gh(args, cwd, deadline):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
-        raise Unavailable('Blocked: the merge check ran out of time before GitHub answered. A merge can wait a minute: retry it.')
+        error = Refuse if EVENT.get('static_t3') else Unavailable
+        raise error('Blocked: the merge check ran out of time before starting the lookup. Retry the merge.')
     try:
         proc = subprocess.run(['gh', *args], cwd=cwd or None, capture_output=True, text=True, timeout=remaining)
     except subprocess.TimeoutExpired:
@@ -739,7 +792,7 @@ def folder(merge, event_cwd, named):
 
 
 def target(merge, deadline, event_cwd):
-    """(repo, number, base, head, default) for an EtanHey merge, or None to allow."""
+    """(repo, number, base, head, default, base commit) for an EtanHey merge, or None to allow."""
     selector, repo, number = merge.selector, merge.repo, merge.number
     url = URL.fullmatch(selector or '')
     if url:
@@ -759,19 +812,21 @@ def target(merge, deadline, event_cwd):
         if (repo_owner(repo) or '').casefold() != OWNER:
             return None
         default = (node['repository'].get('defaultBranchRef') or {}).get('name') or None
-        return repo, number, node.get('baseRefName') or None, node.get('headRefOid'), default
+        # No base commit here: on Codex a GraphQL merge is refused by human-confirm before this gate.
+        return repo, number, node.get('baseRefName') or None, node.get('headRefOid'), default, None
     if not repo and where is None:
         raise Refuse('Blocked: the merge check cannot tell which repository this merge is in. '
                      'Name it: gh pr merge <N> -R <owner/repo> --merge --match-head-commit <head SHA>.')
     view = ['pr', 'view'] + ([str(number)] if number else [selector] if selector else []) + (['-R', repo] if repo else [])
-    data = json.loads(gh(view + ['--json', 'number,url,baseRefName,headRefOid'], where, deadline))
+    data = json.loads(gh(view + ['--json', 'number,url,baseRefName,baseRefOid,headRefOid'], where, deadline))
     found = URL.fullmatch(data.get('url') or '')
     if not found:
         raise Refuse('Blocked: the merge check could not read the PR URL from GitHub. Retry the merge.')
     repo, number = f'{found[1]}/{found[2]}', int(data['number'])
     if found[1].casefold() != OWNER:
         return None
-    return repo, number, data.get('baseRefName') or None, data.get('headRefOid'), default_branch(repo, where, deadline)
+    return (repo, number, data.get('baseRefName') or None, data.get('headRefOid'),
+            default_branch(repo, where, deadline), data.get('baseRefOid'))
 
 
 def folder_repo(merge, deadline, event_cwd):
@@ -828,8 +883,80 @@ def next_merge(merge, repo, number, head):
     return f'gh pr merge {number} -R {repo} --merge --match-head-commit {head}'
 
 
+def installed_preflight():
+    """The only merge-preflight the gate runs or trusts a receipt from."""
+    return Path.home() / '.golems' / 'current' / 'scripts' / 'merge-preflight'
+
+
+def receipt_path(repo, number):
+    """The file scripts/merge-preflight writes for this repo and PR (same name there)."""
+    owner, name = repo.lower().split('/')
+    return Path.home() / '.golems' / 'preflight-receipts' / f'{owner}+{name}+{number}.json'
+
+
+def read_receipt(path):
+    """The receipt as a dict; OSError/ValueError for missing, a symlink, a folder, too big or not JSON.
+    O_NONBLOCK: a FIFO in its place reads empty instead of hanging the hook."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as handle:
+        raw = handle.read(RECEIPT_MAX_BYTES + 1)
+    if len(raw) > RECEIPT_MAX_BYTES:
+        raise ValueError('too big')
+    data = json.loads(raw.decode('utf-8'))
+    if not isinstance(data, dict):
+        raise ValueError('not an object')
+    return data
+
+
+def receipt_age(stamp):
+    """Seconds since a receipt's time, or None when that is not a finite number."""
+    if type(stamp) not in (int, float):
+        return None
+    try:
+        stamp = float(stamp)  # an integer too large for a float is malformed, not a crash
+    except OverflowError:
+        return None
+    return time.time() - stamp if math.isfinite(stamp) else None
+
+
+def receipt_problem(repo, number, sha, base, base_commit):
+    """None when a fresh green receipt covers this merge, else what is wrong with it.
+    A clock set back can lengthen a receipt's life; nothing guards against that."""
+    path = receipt_path(repo, number)
+    try:
+        receipt = read_receipt(path)
+    except FileNotFoundError:
+        return 'there is no preflight receipt for this PR'
+    except (OSError, ValueError, RecursionError):
+        return 'its receipt is unreadable (not a plain, small JSON file)'
+    installed = installed_preflight()
+    script = receipt.get('script')
+    if receipt.get('repo') != repo.lower() or type(receipt.get('pr')) is not int or receipt['pr'] != number:
+        return 'its receipt is for another PR'
+    if receipt.get('head') != sha:
+        return 'its receipt is for another head'
+    if receipt.get('verdict') == 'RUNNING':
+        return 'a preflight is still running or was killed: run it again'
+    if receipt.get('verdict') not in GREEN:
+        return f'its last run said {str(receipt.get("verdict"))[:40]}'
+    age = receipt_age(receipt.get('time'))
+    if age is None:
+        return 'its receipt has no readable time'
+    if age < 0:
+        return 'its receipt is dated in the future'
+    if age > RECEIPT_MAX_AGE:
+        return f'its receipt is older than {RECEIPT_MAX_AGE // 60} minutes'
+    if not installed.is_file() or script != os.path.realpath(installed):  # preflight records its real path
+        return f'its receipt was not written by the installed merge-preflight ({PREFLIGHT_HINT})'
+    if receipt.get('base') != base:  # base is GitHub's name, a string: anything else differs
+        return 'its receipt is for another base branch'
+    if receipt.get('base_commit') != base_commit:
+        return 'its receipt is for an older base commit'
+    return None
+
+
 def run_preflight(repo, number, sha, env, deadline):
-    preflight = Path.home() / '.golems' / 'current' / 'scripts' / 'merge-preflight'
+    preflight = installed_preflight()
     if not preflight.is_file():
         raise Refuse(f'Blocked: the installed merge-preflight is missing ({PREFLIGHT_HINT}). Ask the lead to reinstall golems, then retry.')
     extra = []
@@ -843,15 +970,26 @@ def run_preflight(repo, number, sha, env, deadline):
     if remaining <= 1:
         raise Refuse('Blocked: the merge check ran out of time before preflight could run. A merge can wait a minute: retry it.')
     try:
-        proc = subprocess.run([sys.executable, '-B', str(preflight), repo, str(number), '--head', sha, *extra],
-                              cwd=scratch, capture_output=True, text=True, timeout=remaining)
+        command = [sys.executable, '-B', str(preflight), repo, str(number), '--head', sha, *extra]
+        with subprocess.Popen(command, cwd=scratch, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                              start_new_session=True, env={**os.environ, 'GOLEMS_MERGE_GATE_PID': str(os.getpid())}) as proc:
+            try:
+                stdout, stderr = proc.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                # Signal our private group before reaping its leader, while
+                # the child's PID still reserves the group ID.
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                raise
     except subprocess.TimeoutExpired:
         raise Refuse(f'Blocked: merge-preflight did not finish within {BUDGET_SECONDS:.0f} s (a busy machine, no network, '
                      f'or GitHub is slow). A merge can wait a minute: run {PREFLIGHT_HINT} {repo} {number} --head {sha} '
                      'and retry the merge.')
     except OSError as exc:
         raise Refuse(f'Blocked: merge-preflight could not run ({exc.strerror or exc}). Ask the lead to reinstall golems.')
-    return proc.returncode, (proc.stdout + '\n' + proc.stderr).splitlines()
+    return proc.returncode, (stdout + '\n' + stderr).splitlines()
 
 
 def decide_branch(merge, deadline, event_cwd):
@@ -867,7 +1005,8 @@ def decide_branch(merge, deadline, event_cwd):
                      'so preflight cannot check it. Open a PR and merge it with gh pr merge.')
 
 
-def decide(merge, deadline, static, event_cwd):
+def decide(merge, deadline, static, event_cwd, landed):
+    """Refuse or allow one merge. landed: the repos whose default branch an earlier merge in this call moves."""
     if literal_other_owner(merge):
         return  # another owner's repo, named literally: allowed before anything else
     if merge.kind == 'branch':
@@ -896,7 +1035,7 @@ def decide(merge, deadline, static, event_cwd):
     found = target(merge, deadline, event_cwd)
     if found is None:
         return
-    repo, number, base, head, default = found
+    repo, number, base, head, default, base_commit = found
     if base is None:
         raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no base branch, so the merge check cannot '
                      'tell where it merges. Retry once GitHub answers fully.')
@@ -904,6 +1043,10 @@ def decide(merge, deadline, static, event_cwd):
     if merge.retarget:  # before the base test: the base read now is not the one the merge will use
         raise Refuse(f'Blocked: this command changes a PR\'s base and merges in the same call, so the base the check '
                      f'reads is not the one the merge uses. Change the base first, then merge in a separate call. Next: {nxt}')
+    if static and merge.kind == 't3' and default is None:
+        # Codex T3 only: no side-branch pass on a guessed default (Bash and Claude keep USUAL_DEFAULTS).
+        raise Refuse(f'Blocked: GitHub did not answer which branch is {repo}\'s default, so the merge check cannot '
+                     f'tell whether {base} is a side branch. A merge can wait a minute: retry it. Next: {nxt}')
     if not into_default(base, default):
         return  # a stacked or side-branch merge: not into the default branch
     shown = default or base
@@ -926,10 +1069,36 @@ def decide(merge, deadline, static, event_cwd):
                      f'then: {nxt}')
     if not SHA.fullmatch(merge.sha):
         raise Refuse(f'Blocked: the pinned commit must be the full 40-character lowercase SHA. Next: {nxt}')
+    if not head or not SHA.fullmatch(head):
+        raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no readable head commit. '
+                     'Retry once GitHub answers fully.')
+    if merge.sha != head:  # from here on every refusal names one head: the pinned one, which is current
+        raise Refuse(f'Blocked: {repo}#{number} moved from {merge.sha} to {head}. Look at what changed, then run '
+                     f'{PREFLIGHT_HINT} {repo} {number} --head {head} and merge {head}: {nxt}')
+    if repo.casefold() in landed:
+        raise Refuse(f'Blocked: this call merges more than one PR into {repo} {shown}. The first merge moves '
+                     f'{shown}, so the preflight for #{number} no longer covers it. Merge one PR per call: '
+                     f'after the first, run {PREFLIGHT_HINT} {repo} {number} --head {head} again, then: {nxt}')
+    landed.add(repo.casefold())
     if static:
         if merge.admin:
             raise Refuse('Blocked: --admin needs merge-preflight to say ADMIN-ELIGIBLE, and this seat cannot run '
                          'preflight inside its hook time. Update the branch instead, or merge from a Claude seat.')
+        if merge.with_preflight:
+            raise Refuse(f'Blocked: this call runs merge-preflight and merges {repo}#{number} together. This check runs '
+                         'before either, so it can only read an older receipt, never this run\'s. Run '
+                         f'{PREFLIGHT_HINT} {repo} {number} --head {head} as its own call, then the merge alone in '
+                         f'a separate call: {nxt}')
+        if not SHA.fullmatch(str(base_commit or '')):
+            raise Refuse(f'Blocked: GitHub\'s answer for {repo}#{number} had no readable base commit, so nothing shows '
+                         'that its preflight still covers the base. Retry once GitHub answers fully.')
+        problem = receipt_problem(repo, number, merge.sha, base, base_commit)
+        if problem:
+            separate = ('as its own shell command' if merge.kind == 't3' else
+                        'in a separate call (not chained with the merge: this check runs before either)')
+            raise Refuse(f'Blocked: this seat cannot run merge-preflight inside its hook time, so a merge into {repo} '
+                         f'{shown} needs a fresh MERGE-READY from it, and {problem}. Run {PREFLIGHT_HINT} {repo} '
+                         f'{number} --head {merge.sha} {separate}, then repeat the merge: {nxt}')
         return
     code, lines = run_preflight(repo, number, merge.sha, merge.env, deadline)
     ready = code == 0 and any(line.startswith(('MERGE-READY', 'READY-WITH-NOTE')) for line in lines)
@@ -952,13 +1121,15 @@ def decide(merge, deadline, static, event_cwd):
 def evaluate(payload, static=False):
     started = time.monotonic()
     deadline = started + (STATIC_BUDGET_SECONDS if static else BUDGET_SECONDS)
-    EVENT.update(defaults={}, lookup_seconds=STATIC_LOOKUP_SECONDS if static else LOOKUP_SECONDS,
+    EVENT.update(defaults={}, static_t3=False, lookup_seconds=STATIC_LOOKUP_SECONDS if static else LOOKUP_SECONDS,
                  reserve_seconds=STATIC_RESERVE_SECONDS if static else RESERVE_SECONDS)
     name = payload.get('tool_name')
     cwd = payload.get('cwd') or os.getcwd()
     tool_input = payload.get('tool_input')
     if isinstance(name, str) and T3_MERGE.match(name):
         merges = [t3_merge(tool_input, cwd)]
+        if static:  # one PR, no preflight, and a missing default must refuse
+            EVENT.update(static_t3=True, reserve_seconds=0)
     elif name == 'Bash' and isinstance(tool_input, dict) and isinstance(tool_input.get('command'), str):
         command = tool_input['command']
         if not MERGEISH.search(command):
@@ -975,8 +1146,9 @@ def evaluate(payload, static=False):
             return None
     else:
         return None
+    landed = set()
     for merge in merges:
-        decide(merge, deadline, static, cwd)
+        decide(merge, deadline, static, cwd, landed)
     return None
 
 

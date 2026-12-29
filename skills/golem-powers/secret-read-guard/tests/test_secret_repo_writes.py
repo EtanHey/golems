@@ -86,10 +86,15 @@ def decide(world, tool, tool_input, host="claude", cwd=None):
     if host == "codex":
         payload["tool_input"] = {**tool_input, "cwd": payload["cwd"]}
     proc = run(payload, host)
-    value = json.loads(proc.stdout or "{}")
+    assert proc.returncode in (0, 2)
+    value = json.loads(proc.stdout)
+    # The adapter reports both decisions at exit zero.
+    assert (proc.returncode == 2) == (host == "claude" and value != {})
+    if value == {}:
+        return "allow", ""
     specific = value.get("hookSpecificOutput", {})
-    denied = value.get("decision") == "block" or specific.get("permissionDecision") == "deny"
-    return ("deny" if denied else "allow"), specific.get("permissionDecisionReason", "")
+    assert specific.get("permissionDecision") == "deny"
+    return "deny", specific["permissionDecisionReason"]
 
 
 def patch(*sections):
@@ -191,6 +196,19 @@ REFUSED = {
     "codex-jwt-after-equals": ("codex", "apply_patch", lambda w: {"command": patch(
         add_file("src/env.sh", f"export SERVICE_ROLE={SIGNED_JWT}"))}),
 }
+
+
+@pytest.mark.parametrize("host", ["claude", "codex"])
+def test_patch_example_is_only_printed(world, host):
+    body = patch(add_file("auth.json", "{}"))
+    example = f"echo 'apply_patch\n{body}'"
+    for command in (f"apply_patch '{body}'", example + " | apply_patch", example + " > auth.json",
+                    f"""echo "$(apply_patch '{body}')" """):
+        decision, reason = decide(world, "Bash", {"command": command}, host)
+        assert decision == "deny" and "inside a Git working tree" in reason
+    cwd = str(world["repo"])
+    proc = run({"tool_name": "Bash", "tool_input": {"command": example, "cwd": cwd}, "cwd": cwd}, host)
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {}, proc.stdout + proc.stderr
 
 
 @pytest.mark.parametrize("case", sorted(REFUSED))

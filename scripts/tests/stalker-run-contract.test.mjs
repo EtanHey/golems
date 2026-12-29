@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { artifactHashes, verifyRunDelivery, migrateCompletionReceipt, sha256 } from '../stalker/stalker-run-contract.mjs';
 import { MEDIA_RETENTION_RECEIPT } from '../stalker/stalker-media-retention.mjs';
 
@@ -64,6 +66,34 @@ test('replaced gems invalidate a previously delivered run', async t => {
   const { runDir } = await setup(t);
   await writeFile(join(runDir, 'gems.md'), 'rescored');
   await assert.rejects(verifyRunDelivery(runDir), /artifact hash mismatch/);
+});
+
+test('the receipt check qa-video documents accepts a real receipt and refuses a stale or foreign one', async t => {
+  const { runDir, receipt, save } = await setup(t);
+  const skill = new URL('../../skills/golem-powers/qa-video/', import.meta.url);
+  const text = await readFile(new URL('workflows/gems.md', skill), 'utf8');
+  const documented = text.match(/`node "\$SCRIPTS\/([\w.-]+)" <folder>`/)?.[1];
+  assert.ok(documented, 'gems.md documents no receipt check');
+  const check = dir => spawnSync(process.execPath, [fileURLToPath(new URL(`scripts/${documented}`, skill)), dir], { encoding: 'utf8' });
+  const accepts = dir => { const run = check(dir); assert.equal(run.stdout, 'RECEIPT OK\n'); assert.equal(run.status, 0); };
+  const refuses = (dir, reason) => { const run = check(dir); assert.match(run.stdout, reason); assert.equal(run.status, 1); };
+
+  receipt.artifacts = await artifactHashes(runDir, { includeDashboard: false });
+  for (const status of ['complete', 'published']) { receipt.status = status; await save(); accepts(runDir); }
+  receipt.status = 'failed'; await save(); refuses(runDir, /^NO RECEIPT: status/);
+  receipt.status = 'complete'; await save();
+
+  for (const name of ['gems.md', 'transcript.md', 'digest.md']) {
+    const bytes = await readFile(join(runDir, name));
+    const changed = Buffer.from(bytes); changed[0] ^= 1;
+    await writeFile(join(runDir, name), changed); refuses(runDir, new RegExp(`^NO RECEIPT: ${name} changed`));
+    await writeFile(join(runDir, name), bytes); accepts(runDir);
+  }
+  const renamed = `${runDir}-other`;
+  await rename(runDir, renamed); refuses(renamed, /^NO RECEIPT: it belongs to another run/);
+  await rename(renamed, runDir);
+  await writeFile(join(runDir, '.stalker-completion.json'), '{'); refuses(runDir, /^NO RECEIPT: /);
+  await rm(join(runDir, '.stalker-completion.json')); refuses(runDir, /^NO RECEIPT: /);
 });
 
 test('empty digest and decorative headings fail before delivery', async t => {

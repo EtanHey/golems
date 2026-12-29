@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, rmSync } from "fs";
+import { existsSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
 
 // Set test dir BEFORE importing state-store (it reads env at module level)
@@ -78,6 +78,8 @@ describe("state-store (file mode)", () => {
       // Count how many times "dup" appears
       const arr = [...ids];
       expect(arr.filter((x) => x === "dup").length).toBe(1);
+      const stored = readFileSync(join(TEST_DIR, "job-golem", "seen-jobs.json"), "utf8");
+      expect(JSON.parse(stored)).toEqual(["dup"]);
     });
   });
 

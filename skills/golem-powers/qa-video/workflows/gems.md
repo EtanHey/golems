@@ -14,6 +14,19 @@ or wants durable insights/takeaways from a video instead of QA findings.
 | Local recording plus "QA", "bugs", or "findings" | Use `process.md` instead |
 | Ambiguous "process this video" | Ask whether the target is QA findings or reusable gems |
 
+## Already recorded?
+
+Before any download or web fetch: if the source is a stream by a creator the stalker golem follows
+(the channel in `ProgramArguments` of `launchd/com.golems.stalker-live-guard.plist`), look in the main
+golems checkout's `docs.local/stalker-golem/<channel>-<date>-<time>/` (`LOG_DIR` in
+`scripts/stalker/stalker-live-guard.sh`). If that stream has a folder, run `node "$SCRIPTS/stalker-receipt.mjs" <folder>`
+(`SCRIPTS` is this skill's `scripts/`). It checks offline that `.stalker-completion.json` names that folder and
+still matches `transcript.md`, `gems.md` and `digest.md`. On `RECEIPT OK`, work from those three; status
+`published` counts too, since only the video clean-up is unfinished. On anything else, use only `transcript.md`,
+and only after checking that it reaches the end of the stream; if it does not, continue below.
+These files answer what was said. A request that needs frames still owes its frame reads: use `video.mp4` or
+`video.ts` if it is in the folder, and download only if neither is.
+
 ## Execution Contract
 
 All modes use visible T3 delegate_task readers pinned per SKILL.md § Execution routing (Gathering),
@@ -23,7 +36,7 @@ or video-gems seats return NEEDS_READERS to their parent with complete ordered
 window manifests. Without dispatch anywhere, stop with TOOLING FAILURE; no
 single-reader or shell inference fallback. One judge connects the returned text.
 The worker owns deterministic extraction and reader coordination in its own shell.
-Never use --presort in any mode. The judge spot-checks <=2 full-size frames per finding;
+Never use --presort in any mode. The judge spot-checks <=2 full-size frames or crops per finding;
 mandatory pointer/level evidence remains governed by SKILL.md.
 
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a

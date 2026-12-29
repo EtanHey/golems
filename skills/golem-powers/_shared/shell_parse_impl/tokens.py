@@ -74,7 +74,8 @@ def _shell_operator_words(command):
     return result
 
 
-def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quote_origin=False):
+def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quote_origin=False,
+                  _mark_escaped_braces=False):
     """Quote-aware tokenizer. Quoted content merges into the surrounding token
     (so `echo "x > /tmp/y"` carries no redirect), while >, >>, parens and
     statement separators become standalone tokens even when glued
@@ -234,6 +235,8 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quo
             closed = False
             while i < n:
                 if quote == '"' and command[i] == "\\" and i + 1 < n:
+                    if _mark_escaped_braces and command[i + 1] in "{}":
+                        buf += "\\"  # double quotes preserve this escape for a nested shell
                     if command[i + 1] != "\n":  # inside double quotes too
                         buf += command[i + 1]
                     i += 2
@@ -280,7 +283,9 @@ def _shell_tokens(command, *, _operator_origin=False, _strict_quotes=False, _quo
         if c == "\\":
             # Backslash-newline is a line continuation: Bash deletes both, so
             # continued lines read as one command, words joined across them.
-            if i + 1 < n and command[i + 1] != "\n":
+            if _mark_escaped_braces and i + 1 < n and command[i + 1] in "{}":
+                cur += _QUOTED_LBRACE if command[i + 1] == "{" else _QUOTED_RBRACE
+            elif i + 1 < n and command[i + 1] != "\n":
                 cur += command[i + 1]
             i += 2
             continue

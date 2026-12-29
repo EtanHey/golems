@@ -2,14 +2,9 @@ import { mock } from "bun:test";
 
 const dryRun = process.argv[2] === "dry-run";
 const effects = {
-  saved: [] as any[],
   routed: [] as any[],
-  senders: [] as any[],
-  subscriptions: [] as any[],
-  payments: [] as any[],
-  marked: 0,
+  writes: [] as string[],
   requests: 0,
-  syncs: 0,
   state: {} as Record<string, unknown>,
 };
 const emails = ["urgent", "subscription"].map((id) => ({
@@ -56,6 +51,7 @@ mock.module("../../lib/event-log", () => ({
 mock.module("../../lib/state-store", () => ({
   getState: async () => null,
   setState: async (key: string, value: unknown) => {
+    effects.writes.push(key);
     effects.state[key] = value;
   },
 }));

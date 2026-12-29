@@ -1,9 +1,12 @@
 """Real nested wrappers, with scoped observation faults; cleanup itself stays native."""
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from test_heavy_suite_lock import SCRIPT, env, load_module
@@ -18,9 +21,9 @@ spec.loader.exec_module(m)
 native_snapshot, native_identity = m.proc.children_snapshot, m.proc.identity
 target = None
 injected = False
-def snapshot():
+def snapshot(*args):
     global target, injected
-    rows = native_snapshot()
+    rows = native_snapshot(*args)
     if not injected:
         injected = True
         if {fault!r} == 'exception':
@@ -50,7 +53,8 @@ def test_nested_failure_survives_outer_cleanup_and_is_announced(tmp_path, fault)
     outer = json.loads(outer_path.read_text())
     assert outer['cleanup'] == 'ok' and outer['survivors'] == []
     assert not (directory / (outer['suite_id'] + '.json')).exists()
-    inner_path, = directory.glob(outer['suite_id'] + '.inner-*.json')
+    nested = directory / outer['suite_id']
+    inner_path, = nested.glob(outer['suite_id'] + '.inner-*.json')
     inner = json.loads(inner_path.read_text())
     assert inner['nested'] is True and inner['cleanup'] == 'failed'
     assert inner['suite_id'] == outer['suite_id'] and inner['survivors'] == []
@@ -69,9 +73,44 @@ def test_nested_failure_survives_outer_cleanup_and_is_announced(tmp_path, fault)
     assert inner['unattributed_marker_processes'] == []
     assert inner_path.stat().st_mode & 0o777 == 0o600
     assert directory.stat().st_mode & 0o777 == 0o700
-    assert len(list(directory.iterdir())) == 2, 'one inner record plus outer cleanup receipt'
+    assert nested.stat().st_mode & 0o777 == 0o700
+    assert set(directory.iterdir()) == {nested, outer_path}
+    assert list(nested.iterdir()) == [inner_path]
     done, = (line for line in result.stderr.splitlines() if 'SUITE DONE' in line)
-    assert f"inner_failures=1 (see {directory}/{outer['suite_id']}.inner-*.json)" in done
+    assert f"inner_failures=1 (see {nested}/{outer['suite_id']}.inner-*.json)" in done
+
+
+def test_inner_failure_lookup_skips_history(tmp_path, monkeypatch):
+    m = load_module()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    runs = tmp_path / '.local/state/golems/runs'
+    runs.mkdir(parents=True)
+    for number in range(10000):
+        (runs / f'{number:032x}.cleanup.json').touch()
+    suite = uuid.uuid4().hex
+    other = uuid.uuid4().hex
+    start = threading.Barrier(3, timeout=30)
+
+    def save(job):
+        pid, suite_id = job
+        record = dict(suite_id=suite_id, wrapper_pid=pid, wrapper_birth=[1, pid])
+        start.wait()
+        m.save_inner_failure(record, m.SuiteTree(None, suite_id, True), 'cancelled', [])
+
+    scanned = []
+    native = os.scandir
+
+    def scan(path):
+        scanned.append(m.Path(path))
+        return native(path)
+
+    monkeypatch.setattr(os, 'scandir', scan)
+    assert m.inner_failure_pointer(suite) == ''
+    with ThreadPoolExecutor(max_workers=3) as workers:
+        list(workers.map(save, [(1, suite), (2, suite), (3, other)]))
+    assert f'inner_failures=2 (see {runs / suite}/{suite}.inner-*.json)' in m.inner_failure_pointer(suite)
+    assert 'inner_failures=1' in m.inner_failure_pointer(other)
+    assert runs not in scanned
 
 
 @pytest.mark.parametrize('status', [0, 7])
@@ -104,7 +143,7 @@ def test_nested_failure_caps_members_without_dropping_total(monkeypatch, tmp_pat
         return False, [500000]
     monkeypatch.setattr(m, 'cleanup_tree', cleanup)
     assert m.run_command([sys.executable, '-c', f'raise SystemExit({status})'], grace=.1) == (status or 70)
-    path, = (tmp_path / '.local/state/golems/runs').glob(suite_id + '.inner-*.json')
+    path, = (tmp_path / '.local/state/golems/runs' / suite_id).glob(suite_id + '.inner-*.json')
     receipt = json.loads(path.read_text())
     assert len(receipt['members_seen']) == 200
     assert receipt['members_seen_count'] >= 17001
@@ -159,7 +198,7 @@ def test_all_diagnostic_collections_capped(monkeypatch, tmp_path, nested):
         return False, list(range(250))
     monkeypatch.setattr(m, 'cleanup_tree', cleanup)
     assert m.run_command([sys.executable, '-c', 'pass'], grace=.1) == 70
-    pattern = '*.inner-*.json' if nested else '*.cleanup.json'
+    pattern = '*/*.inner-*.json' if nested else '*.cleanup.json'
     path, = (tmp_path / '.local/state/golems/runs').glob(pattern)
     record = json.loads(path.read_text())
     for field in ('members_seen', 'signalled', 'survivors', 'incomplete',
@@ -243,6 +282,125 @@ def test_outer_failure_record_does_not_mask_supervision_error(monkeypatch, tmp_p
     monkeypatch.setattr(m.SuiteTree, 'scan', unavailable)
     assert m.run_command([sys.executable, '-c', 'pass'], grace=.1) == 70
     assert capsys.readouterr().err.count('WARNING outer record unavailable') == 1
+
+
+MARKER = 'SYNTHETIC-MARKER-5e1c'
+FAULT_DRIVER = f'''
+import errno, importlib.util, os, signal, sys
+script, fault, limit = sys.argv[1:4]
+spec = importlib.util.spec_from_file_location('heavy_suite', script)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+native_snapshot, calls = m.proc.children_snapshot, []
+def broken(*args):
+    calls.append(1)
+    if fault != 'start' and len(calls) != 3: return native_snapshot(*args)  # Healthy scans first; cleanup scans work.
+    if fault == 'own-file': m.proc.identity(0)  # Raises inside proc_identity.py.
+    raise OSError(12, 'denied {MARKER}', '/{MARKER}/python') from KeyError('{MARKER}')  # raised here
+setattr(m.proc, 'identity' if fault == 'start' else 'children_snapshot', broken)
+class Landing:
+    """An `errno` module during whose lookup a cancel lands."""
+    @property
+    def errorcode(self):
+        if fault == 'interrupted': raise KeyboardInterrupt()
+        os.kill(os.getpid(), signal.SIGTERM)
+        return errno.errorcode
+if fault == 'unnameable': m.errno = None  # Naming the cause fails inside the helper.
+if fault in ('interrupted', 'cancelled'): m.errno = Landing()
+sys.exit(m.run_command([sys.executable, '-c', 'import time; time.sleep(30)', '{MARKER}'], timeout=20, grace=.1,
+                       limit_gb=float(limit) if limit else None))
+'''
+RAISED_AT = next(i for i, line in enumerate(FAULT_DRIVER.splitlines(), 1) if '# raised here' in line)
+
+
+@pytest.mark.parametrize('limit', ['', '8'])
+@pytest.mark.parametrize('nested', [False, True])
+@pytest.mark.parametrize('fault', ['start', 'running', 'own-file', 'unnameable', 'interrupted', 'cancelled'])
+def test_lost_supervision_names_its_cause_and_nothing_private(tmp_path, fault, nested, limit):
+    folder = tmp_path / MARKER  # The directory and the name of the failing file are private too.
+    folder.mkdir()
+    driver = folder / f'{MARKER}.py'
+    driver.write_text(FAULT_DRIVER)
+    home = tmp_path / 'home'
+    home.mkdir()
+    suite_id = uuid.uuid4().hex
+    child_env = {**env(home), **({'GOLEMS_HEAVY_SUITE_ID': suite_id} if nested else {})}
+    result = subprocess.run([sys.executable, str(driver), str(SCRIPT), fault, limit],
+                            env=child_env, capture_output=True, text=True, timeout=30)
+    assert result.returncode == (143 if fault == 'cancelled' else 70), result.stderr
+    lost, = (line for line in result.stderr.splitlines() if 'supervision unavailable' in line)
+    old = 'heavy-suite: ' + ('supervision unavailable; refusing START' if fault == 'start'
+                             else 'CLEANUP FAILED; supervision unavailable')
+    records = [json.loads(path.read_text()) for path in (home / '.local/state/golems/runs').rglob('*.json')]
+    assert len(records) == (0 if fault == 'start' else 1)
+    if records and not nested: suite_id = records[0]['suite_id']
+    if fault in ('unnameable', 'interrupted'):
+        assert lost == old
+        assert 'cause' not in records[0]
+    else:
+        assert lost.startswith(f'{old}; cause=')
+        cause, reported = lost[len(f'{old}; cause='):].split(' suite_id=')
+        if fault == 'own-file':
+            assert re.fullmatch(r'ValueError at proc_identity\.py:\d+', cause)
+        else:
+            assert cause == f'OSError(ENOMEM) from KeyError at other:{RAISED_AT}'
+        assert len(reported) == 32 and (fault == 'start' and not nested or reported == suite_id)
+        assert all(record['cause'] == cause for record in records)
+    for record in records:
+        # A cancel is recorded as the cancel, like the exit status; the lost supervision stays in `incomplete`.
+        assert record['reason'] == ('cancelled' if fault == 'cancelled' else 'supervision-unavailable')
+        assert record['cleanup'] == 'failed' and 'supervision-unavailable' in record['incomplete']
+        assert record['signalled'] and record['survivors'] == []
+    written = [path.read_text() for path in home.rglob('*') if path.is_file()]
+    for text in (result.stdout, result.stderr, *written):
+        assert MARKER not in text
+
+
+@pytest.mark.parametrize('named', [True, False])
+@pytest.mark.parametrize('warning', ['holder record', 'inner failure record', 'inner failure pointer', 'outer record'])
+def test_record_warnings_name_the_cause_without_its_text(monkeypatch, tmp_path, capfd, warning, named):
+    m = load_module()
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.delenv('GOLEMS_HEAVY_SUITE_ID', raising=False)
+    def broken(*args, **kwargs):
+        raise PermissionError(13, f'denied {MARKER}', f'/{MARKER}/record')
+    if not named: monkeypatch.setattr(m, 'errno', None, raising=False)
+    if warning == 'holder record':
+        monkeypatch.setattr(m.os, 'lseek', broken)
+        m.write_record(-1, {})
+    elif warning == 'inner failure pointer':
+        monkeypatch.setattr(m.Path, 'glob', broken)
+        assert m.inner_failure_pointer(uuid.uuid4().hex) == ''
+    else:
+        monkeypatch.setattr(m, 'save_run', broken)
+        if warning == 'outer record':
+            assert m.run_command([sys.executable, '-c', 'pass'], grace=.1) == 0
+        else:
+            m.save_inner_failure({'suite_id': uuid.uuid4().hex, 'wrapper_pid': 1, 'wrapper_birth': [1, 1]},
+                                 m.SuiteTree(None, '', True), 'fixture', [])
+    out, err = capfd.readouterr()
+    line, = (line for line in err.splitlines() if 'WARNING' in line)
+    expected = f'heavy-suite: WARNING {warning} unavailable'
+    if named:
+        expected += f': PermissionError(EACCES) at other:{broken.__code__.co_firstlineno + 1}'
+    assert line == expected
+    assert MARKER not in out + err
+
+
+def test_cancel_while_naming_a_holder_record_error_still_ends_the_wait(monkeypatch):
+    # Outside supervision a signal arrives as an exception; naming a cause must not eat it.
+    m = load_module()
+    def broken(*args):
+        raise PermissionError(13, 'fixture')
+    class Landing:
+        @property
+        def errorcode(self):
+            m.exit_for_signal(m.signal.SIGTERM, None)
+    monkeypatch.setattr(m.os, 'lseek', broken)
+    monkeypatch.setattr(m, 'errno', Landing())
+    with pytest.raises(SystemExit) as ended:
+        m.write_record(-1, {})
+    assert ended.value.code == 143
 
 
 @pytest.mark.parametrize('status', [0, 7])

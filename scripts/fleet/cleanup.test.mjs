@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readdirSync, utimesSync, lstatSync, rmSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { sweep } from './worktree-sweeper.mjs';
-import { planDisk } from './disk-guard.mjs';
 import { execute, run } from './fleet-runtime.mjs';
 import { mockGh, rawPR } from './worktree-fixtures.mjs';
 const scratch = resolve('docs.local/fleet-tests');
@@ -41,14 +40,52 @@ test('real git fixtures preserve root, dirty, unpushed and recent output', () =>
     assert.equal(sweep([join(dir, 'repos')], result.state, now + 1000).posts.length, 0);
   } finally { process.env.PATH = oldPath; rmSync(dir, { recursive: true }); }
 });
-test('disk crossing, daily repeat, recovery and recrossing', () => {
-  const input = { free: 20, threshold: 40, sizes: { a: 5 }, host: 'fixture', now: 100000000 };
-  const a = planDisk(input); assert.equal(a.posts.length, 1);
-  const b = planDisk({ ...input, now: input.now + 3600000 }, a.state); assert.equal(b.posts.length, 0);
-  const c = planDisk({ ...input, now: input.now + 25 * 3600000 }, b.state); assert.equal(c.posts.length, 1);
-  const d = planDisk({ ...input, free: 80 }, c.state); assert.equal(d.posts.length, 0);
-  assert.equal(planDisk(input, d.state).posts.length, 1);
+test('unreadable fleet state preserves the queue for the next run', async t => {
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const dir = mkdtempSync(join(scratch, 'read-'));
+  const path = join(dir, 'sweeper.json');
+  const saved = JSON.stringify({ pending: ['waiting'] });
+  const delivered = [];
+  const options = { dir, config: () => ({ localOutbox: join(dir, 'outbox') }), ssh: text => delivered.push(text) };
+  const collect = t.mock.fn(state => ({ state, posts: [] }));
+  writeFileSync(path, saved);
+  const original = fs.readFileSync;
+  const read = t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === path) throw Object.assign(Error('read failed'), { code: 'EIO' });
+    return original(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try { assert.equal(execute('sweeper', collect, options), 1); }
+  finally { read.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(readFileSync(path, 'utf8'), saved);
+  assert.match(readFileSync(join(dir, 'outbox'), 'utf8'), /state read failed/);
+  assert.equal(collect.mock.callCount(), 0);
+  assert.deepEqual(delivered, []);
+  assert.equal(existsSync(path + '.lock'), false);
+  assert.equal(execute('sweeper', collect, options), 0);
+  assert.deepEqual(delivered, ['waiting']);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).pending, []);
+  for (const file of [path, join(dir, 'outbox'), join(dir, 'sweeper.log')]) fs.unlinkSync(file);
+  fs.rmdirSync(dir);
 });
+
+test('invalid fleet state remains available for recovery', async t => {
+  const fs = await import('node:fs');
+  const dir = mkdtempSync(join(scratch, 'invalid-'));
+  const path = join(dir, 'sweeper.json');
+  const collect = t.mock.fn(() => ({ state: {}, posts: [] }));
+  for (const saved of ['{', 'null', '[]', '1', '{"pending":"waiting"}']) {
+    writeFileSync(path, saved);
+    const config = () => ({ localOutbox: join(dir, 'outbox') });
+    assert.equal(execute('sweeper', collect, { dir, config, ssh: () => assert.fail('unexpected delivery') }), 1);
+    assert.equal(collect.mock.callCount(), 0);
+    assert.equal(readFileSync(path, 'utf8'), saved);
+  }
+  for (const file of [path, join(dir, 'outbox'), join(dir, 'sweeper.log')]) fs.unlinkSync(file);
+  fs.rmdirSync(dir);
+});
+
 test('missing config and failed SSH persist pending and OUTBOX with unhealthy exit', () => {
   const dir = mkdtempSync(join(scratch, 'delivery-'));
   try {

@@ -124,7 +124,7 @@ test('missing MIME type cannot be trusted as an archive folder', async t => {
 });
 
 test('transient retries back off and reset after each acknowledged chunk', async t => {
-  const unit=262144, size=unit*4, delays=[], failed=new Set(); let acknowledged=0;
+  const unit=262144, size=unit*4, delays=[], failures=new Map(); let acknowledged=0;
   const {request}=await fixture(t,()=>{}); request.size=size; await writeFile(request.absolutePath,Buffer.alloc(size));
   const archive=createDriveArchive({parentId,chunkBytes:unit,tokenImpl:async()=> 'token',delayImpl:async ms=>delays.push(ms),fetchImpl:async (url,init)=>{
     url=String(url);
@@ -135,13 +135,15 @@ test('transient retries back off and reset after each acknowledged chunk', async
       const range=init.headers['Content-Range'];
       if(range===`bytes */${size}`)return new Response(null,{status:308,headers:acknowledged?{Range:`bytes=0-${acknowledged-1}`}:{}});
       const start=Number(range.match(/bytes (\d+)/)[1]);
-      if(!failed.has(start)){failed.add(start);return json({},429);}
+      const count=failures.get(start) ?? 0;
+      if(count < (start===0 ? 2 : 1)){failures.set(start,count+1);return json({},429);}
       acknowledged=start+unit;
       return acknowledged===size?json({id:'uploaded'}):new Response(null,{status:308,headers:{Range:`bytes=0-${acknowledged-1}`}});
     }
     return json({id:'uploaded',name:'video.mp4',parents:['run-folder'],size:String(size),sha256Checksum:hash,trashed:false});
   }});
-  assert.equal((await archive(request)).size,size); assert.equal(delays.length,4); assert.ok(delays.every(ms=>ms>=1000&&ms<2000));
+  assert.equal((await archive(request)).size,size);
+  assert.deepEqual(delays.map(ms=>Math.floor(ms/1000)),[1,2,1,1,1]);
 });
 
 test('concurrent archives share one in-flight folder creation', async t => {

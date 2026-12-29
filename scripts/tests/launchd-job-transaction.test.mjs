@@ -1,3 +1,4 @@
+import { realNode } from './lib/node-home.mjs';
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, statSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
@@ -47,7 +48,7 @@ for (const fail of [false, true]) {
     const f = fixture();
     try {
       const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), 'com.golems.stream-watcher'], {
-        env: { ...process.env, HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: Bun.which('node'), LINGER: '3', FAIL_NEW: fail ? '1' : '0' }, stdout: 'pipe', stderr: 'pipe',
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '3', FAIL_NEW: fail ? '1' : '0' }, stdout: 'pipe', stderr: 'pipe',
       });
       const calls = readFileSync(join(f.home, 'calls'), 'utf8');
       if (fail) {

@@ -22,7 +22,8 @@
   check. Proposed dispositions, including `PR-FILED` and `SKILL-EDIT`, stay open
   without that receipt; skipped checks never certify application. The offline
   aggregator validates recorded fields; live `rescore` verifies state. Receipt reuse
-  is reported separately. (`FOLLOW-UP-FILED` = alias of `FOLLOW-UP`.)
+  is reported separately. An applied skill edit also needs a `guard` or a dated
+  `no_guard` (verification-and-discharge.md §4). (`FOLLOW-UP-FILED` = alias of `FOLLOW-UP`.)
 - **Secondary:** token cost per acted-on finding = total weave tokens ÷ converged.
   This is the number that says whether a given weave was worth running.
 - **Secondary:** corrections per 100 user messages, per model and bucket, emitted by

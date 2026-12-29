@@ -24,7 +24,7 @@ def _durable_mktemp_redirect(command, anchor, classify_prefix):
     # Only a literal command and an optional immediately preceding binding.
     # No intervening mutations, shell expansions or uncertain cwd changes.
     call = (r'\$\(mktemp[ \t]+(?P<directory>-d[ \t]+)?'
-            r"""(?P<quote>["']?)(?P<path>(?!-)[\w./-]*/[\w.-]*X{3,})(?P=quote)\)""")
+            r"""(?P<quote>["']?)(?P<path>(?!-)[\w./ -]*/[\w.-]*X{3,})(?P=quote)\)""")
     writer = r"""[\w./:% '"\t-]*>>?[ \t]*"""
     end = r'(?:[ \t]+2>&1)?[ \t]*'
     direct = re.fullmatch(writer + r'(?P<q>"?)' + call + r'(?P=q)' + end, command.strip())
@@ -41,6 +41,8 @@ def _durable_mktemp_redirect(command, anchor, classify_prefix):
         if match["child"] in ("/.", "/.."):
             return False
     path = match["path"]
+    if " " in path and (not match["quote"] or not match["q"] or path.startswith(" ")):
+        return False
     if ".." in path.split("/"):
         return False
     # Use the same lexical and realpath checks as a dynamic filename.

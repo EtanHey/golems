@@ -166,6 +166,25 @@ class ReaderPackTests(unittest.TestCase):
             self.assertFalse(self.out.exists())
         self.chunk.write_text(base)
 
+    def test_expand_rejects_non_integer_map_lines_before_output(self):
+        self.data = self.data[:1]
+        self.data[0][2]['raw_line'] = 1
+        self.write()
+        rp.pack(self.chunk, self.out)
+        findings = self.root / 'findings'
+        findings.write_text(json.dumps(self.finding()))
+        saved = self.out / 'row-map.json'
+        original = saved.read_text()
+        for key in ('raw_line', 'line'):
+            for value in (True, 1.0):
+                with self.subTest(key=key, value=value):
+                    data = json.loads(original)
+                    data['rows']['1'][key] = value
+                    saved.write_text(json.dumps(data))
+                    result = run_cli([sys.executable, SCRIPT, 'expand', findings, saved, self.chunk],
+                                     capture_output=True)
+                    self.assertEqual((result.returncode, result.stdout), (2, b''))
+
     def test_map_tampering_and_wrong_chunk(self):
         rp.pack(self.chunk, self.out)
         findings = self.root / 'findings'

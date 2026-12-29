@@ -45,9 +45,8 @@ class Profile(unittest.TestCase):
                     self.assertEqual(run.call_args.kwargs['input'], raw)
 
 
-class Reason(unittest.TestCase):
+class Reason(test_gate.GateFixture):
     setUp = test_enclave.Enclave.setUp
-    tearDown = test_enclave.Enclave.tearDown
     git = test_enclave.Enclave.git
     commit_pins = test_enclave.Enclave.commit_pins
     enclave = test_enclave.Enclave.enclave

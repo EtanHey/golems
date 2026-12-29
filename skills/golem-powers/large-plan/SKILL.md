@@ -129,7 +129,7 @@ For large or heavy plans, run `/plan-council` on the authored plan before execut
 
 ### Choosing effort per phase
 
-Every role line in a phase needs a resolved model, a chosen effort and a one-line reason before dispatch. The effort rungs and the phase template: [scaffold.md § 5](workflows/scaffold.md#5-fill-in-phase-readmes). Codex caps win over them: `/agent-routing` § Codex seats, rule D.
+Every role line in a phase needs a resolved model, a chosen effort and a one-line reason before dispatch. The effort rungs and the phase template: [scaffold.md § 5](workflows/scaffold.md#5-fill-in-phase-readmes). Codex caps (`/agent-routing` § Codex seats, rule D) and the Claude builder's default (§ Model pins and dispatch there) win over them.
 
 ## Close a phase
 

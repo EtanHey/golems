@@ -85,10 +85,12 @@ def test_n2_work_type_selects_instance_and_reviewer_exceptions():
     for text in (discover, instances):
         for required in ("ordinary Codex implementers, recon and reviewers",
                          "security (implementers + scans)", "UI / computer-use recorders",
-                         "browser / web-QA workers", "Codex has no lead seats",
+                         "browser / web-QA workers", "and Etan.",
                          "the role picks the model, the work type picks the instance",
                          "Codex reviewers on security or full-panel PRs stay on `codex`"):
             assert required in text, required
+        # Owner ruling, 28 Dec 2026: a Codex seat may lead a bounded mission orc names.
+        assert "no lead seats" not in text
     for server in ("codex-security", "computer-history", "node_repl", "cua_repl"):
         assert server in discover, server
 

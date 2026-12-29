@@ -47,11 +47,9 @@ jobs:
       - name: Run bun audit
         run: bun audit --audit-level=high
 
-  # A required check. It used to `pip install trufflehog`, which is TruffleHog
-  # v2 (no `filesystem` command), under continue-on-error, so every run errored
-  # and passed. Now: the pinned v3 release binary, checksum-verified, a canary
-  # that proves the scanner catches a leak before it is trusted, and nothing
-  # that swallows a failure. Logic and exit codes: scripts/ci/secret-scan.sh.
+  # Secret Scanning detects matches offline. The checksum verifies the
+  # TruffleHog binary. The canary requires unverified matches on disk and
+  # in history before the checkout is scanned. See scripts/ci/secret-scan.sh.
   secret-scan:
     name: Secret Scanning
     runs-on: ubuntu-latest
@@ -82,7 +80,7 @@ jobs:
       - name: Test the secret-scan wrapper
         run: bash scripts/tests/secret-scan.test.sh
 
-      - name: Canary (the scanner must flag a planted key)
+      - name: Canary (the scanner must flag planted keys offline)
         run: bash scripts/ci/secret-scan.sh canary
 
       - name: Scan for secrets
@@ -253,7 +251,7 @@ jobs:
             exit 1
           fi
           if [ "${{ needs.secret-scan.result }}" != "success" ]; then
-            echo "Secret scanning found a credential, or the scanner failed its canary."
+            echo "Secret Scanning found a possible credential or could not complete its checks."
             exit 1
           fi
           if [ "${{ needs.bun-audit.result }}" != "success" ]; then

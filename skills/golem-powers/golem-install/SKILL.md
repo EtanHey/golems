@@ -95,7 +95,8 @@ Release skills live in `$HOME/.golems/current/skills/golem-powers/`. The discove
 The release installer links the separate Claude and agents lists in
 `skills/catalog.json`; shared helpers without `SKILL.md` are never installed as
 skills. Existing foreign-repo links and real directories are preserved. Use the
-release installer to keep this curated set instead of linking every library directory:
+release installer to keep this curated set instead of linking every library directory.
+The owner runs this step; an agent's guards refuse a piped installer:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/EtanHey/golems/master/scripts/release/install.sh | sh -s -- --channel nightly

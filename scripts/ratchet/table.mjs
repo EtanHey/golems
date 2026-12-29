@@ -7,7 +7,7 @@
 // base that verifiably has no row file skips the direction check (bootstrap).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,6 +17,7 @@ const BYTES_METRICS = new Set(["payload_bytes", "db_bytes"]);
 // Higher is better only for throughput; every other perf metric is a ceiling, so its direction is fixed.
 const MIN_METRICS = new Set(["throughput_mbps"]);
 const MAX_REPEATS = 25; // bounds a row's wall time to repeats × timeout_s
+export const DEFAULT_TIMEOUT_S = 900;
 export const perfRepeats = (row) => row.repeats ?? 7;
 // A row that could not start for want of a tool (python-env.mjs): its result is
 // {cannot_run: <tool>}. Never a PASS; a row that ran and failed stays FAIL, and a result whose
@@ -41,7 +42,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 const FIXTURE_HASH = /^[0-9a-f]{8,64}$/;
 // Strict schema: a key nobody validates is a key a producer could later read unchecked.
 const FILE_KEYS = new Set(["schema", "rows"]);
-const ROW_KEYS = new Set(["id", "metric", "kind", "runner", "direction", "ceiling", "command", "timeout_s", "bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until", "repeats", "tolerance", "status"]);
+const ROW_KEYS = new Set(["id", "metric", "kind", "runner", "direction", "ceiling", "command", "timeout_s", "overlap", "bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until", "repeats", "tolerance", "status"]);
 // Evidence, not measurement: editing these is allowed but always listed in the table.
 const METADATA_KEYS = ["bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until"];
 const short = (sha) => (typeof sha === "string" && sha ? escapeCell(sha.slice(0, 8)) : "none");
@@ -115,6 +116,9 @@ export function parseRows(doc, { base = false } = {}) {
       throw new Error(`${where}: ceiling must be ${row.direction === "pass" ? "true" : "a number"}`);
     }
     if (typeof row.command !== "string" || !row.command) throw new Error(`${where}: command is required`);
+    if (row.overlap !== undefined && typeof row.overlap !== "boolean") throw new Error(`${where}: overlap must be boolean`);
+    if (row.overlap && (row.kind === "perf" || row.runner !== "ci" || ["live-tier-freshness", "ruleset-strict"].includes(row.id)))
+      throw new Error(`${where}: only independent CI checks may overlap`);
     if (row.kind === "real") {
       // Rule 1: a real row is a failure we hit, shown FAIL on the bug commit and PASS on the fix.
       for (const key of ["bug_sha", "fix_sha"]) {
@@ -176,7 +180,7 @@ function loosening(before, after) {
   if (before.direction === "min" && after.ceiling < before.ceiling) return `ceiling ${before.ceiling} → ${after.ceiling}`;
   for (const field of ["command", "metric"]) if (before[field] !== after[field]) return `${field} changed`;
   // More time to pass is a looser row; no timeout means the producer's default.
-  if (before.timeout_s !== undefined && (after.timeout_s === undefined || after.timeout_s > before.timeout_s)) return `timeout_s ${before.timeout_s} → ${after.timeout_s ?? "default"}`;
+  if ((after.timeout_s ?? DEFAULT_TIMEOUT_S) > (before.timeout_s ?? DEFAULT_TIMEOUT_S)) return `timeout_s ${before.timeout_s ?? "default"} → ${after.timeout_s ?? "default"}`;
   return null;
 }
 
@@ -403,6 +407,13 @@ export function upsertComment({ repo, pr, marker, author, body, gh = runGh }) {
   else gh(["api", "--method", "POST", `repos/${repo}/issues/${pr}/comments`, "--input", "-"], payload);
 }
 
+// Why the Mac table script of a checkout must not run, or null. pre-push.mjs and post-merge-live.mjs run the script of
+// another commit inside their slot of the heavy line. One that does not take a place in the line itself has an installer
+// that refuses to start in any slot, and would show that as a failed row.
+export const olderThanLine = (checkout) =>
+  readFileSync(resolve(checkout, "scripts/ratchet/local-run.sh"), "utf8").includes("take_line mac-table") ? null
+    : "NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.";
+
 // The row file as committed at the base, read by the script itself (never a caller-supplied copy).
 // null means the base commit verifiably has no row file: bootstrap. A bad ref throws.
 export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
@@ -411,9 +422,15 @@ export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
   if (run(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]).status !== 0) throw new Error(`--base-ref ${baseRef} is not a commit in this repository`);
   const spec = `${baseRef}:./${basename(rowsPath)}`;
   if (run(["cat-file", "-e", spec]).status !== 0) {
+    // An object read error is not evidence of absence. Check the directory entry.
+    const listing = run(["ls-tree", "-z", "--name-only", baseRef, "--", basename(rowsPath)]);
+    if (listing.status !== 0 || listing.stdout !== "") throw new Error(`cannot read ${basename(rowsPath)} at base ${baseRef}`);
     // Absent at base is a bootstrap only if the file did not arrive by rename/copy from a base path.
-    const rel = `${run(["rev-parse", "--show-prefix"]).stdout.trim()}${basename(rowsPath)}`;
+    const prefix = run(["rev-parse", "--show-prefix"]);
+    if (prefix.status !== 0) throw new Error("cannot read row file prefix");
+    const rel = `${prefix.stdout.trim()}${basename(rowsPath)}`;
     const diff = run(["diff", "--find-renames", "--find-copies", "--name-status", baseRef]);
+    if (diff.status !== 0) throw new Error(`cannot read row file changes since ${baseRef}`);
     for (const line of String(diff.stdout ?? "").split("\n")) {
       const [status, from, to] = line.split("\t");
       if (/^[RC]/.test(status ?? "") && to === rel) throw new Error(`${rel} was renamed from ${from} vs base ${baseRef}: a moved row file is FAIL, never a bootstrap`);
@@ -518,4 +535,4 @@ export function main(argv) {
   return evaluation.ok ? 0 : 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));

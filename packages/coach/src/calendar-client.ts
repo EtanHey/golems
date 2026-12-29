@@ -7,6 +7,8 @@
 
 import { google, type calendar_v3 } from "googleapis";
 
+import { getIsraelDateStr, getIsraelTimeStr } from "./schedule-engine";
+
 const TIMEZONE = "Asia/Jerusalem";
 
 export interface CalendarEvent {
@@ -66,22 +68,22 @@ export async function getEvents(
     .map(parseEvent);
 }
 
+export function getDayEvents(date: Date): Promise<CalendarEvent[]> {
+  const [year, month, day] = getIsraelDateStr(date).split("-").map(Number);
+
+  function midnight(dayOfMonth: number): Date {
+    // 20:00 UTC is still the previous evening in Jerusalem. Count forward
+    // to midnight separately for each boundary, even across a clock change.
+    const evening = new Date(Date.UTC(year, month - 1, dayOfMonth - 1, 20));
+    const [hour, minute] = getIsraelTimeStr(evening).split(":").map(Number);
+    return new Date(evening.getTime() + ((24 - hour) * 60 - minute) * 60_000);
+  }
+
+  return getEvents(midnight(day), midnight(day + 1));
+}
+
 export async function getTodayEvents(): Promise<CalendarEvent[]> {
-  const now = new Date();
-  // Build midnight in target timezone using Intl parts (avoids server-TZ mismatch)
-  const fmt = new Intl.DateTimeFormat("en-US", {
-    timeZone: TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  const parts = Object.fromEntries(
-    fmt.formatToParts(now).map((p) => [p.type, p.value])
-  );
-  const startOfDay = new Date(`${parts.year}-${parts.month}-${parts.day}T00:00:00`);
-  const endOfDay = new Date(startOfDay);
-  endOfDay.setDate(endOfDay.getDate() + 1);
-  return getEvents(startOfDay, endOfDay);
+  return getDayEvents(new Date());
 }
 
 export async function getUpcomingEvents(

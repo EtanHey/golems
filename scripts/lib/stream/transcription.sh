@@ -8,6 +8,22 @@ _stalker_sleep_between_retries() {
     sleep $((base * (2 ** (attempt - 1))))
 }
 
+_stalker_decode_transcription() {
+    if [[ "$1" =~ ^[[:space:]]*\{ ]]; then
+        python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+fields = [data.get(key) for key in ("text", "transcription", "result")]
+strings = [field for field in fields if isinstance(field, str)]
+if not strings:
+    sys.exit("missing transcription text")
+print(next((field for field in strings if field.strip()), ""))
+' <<< "$1"
+    else
+        printf '%s\n' "$1"
+    fi
+}
+
 transcribe_with_whisper_cli() {
     local segment_file="$1"
     local model_file="$2"
@@ -20,12 +36,7 @@ transcribe_with_whisper_cli() {
     for ((attempt=1; attempt<=max_attempts; attempt++)); do
         output=$(bash "$STREAM_HELPERS_DIR/stream/background.sh" whisper-cli -m "$model_file" -f "$segment_file" --no-timestamps 2>&1)
         status=$?
-        if [ "$status" -eq 0 ]; then
-            if [[ "$output" == \{* ]] && command -v python3 >/dev/null 2>&1; then
-                python3 -c 'import json, sys; d=json.load(sys.stdin); print(d.get("text") or d.get("transcription") or d.get("result") or json.dumps(d))' <<< "$output"
-            else
-                printf '%s\n' "$output"
-            fi
+        if [ "$status" -eq 0 ] && _stalker_decode_transcription "$output"; then
             return 0
         fi
         printf 'whisper-cli attempt %s/%s failed for %s: %s\n' "$attempt" "$max_attempts" "$segment_file" "$output" >&2
@@ -49,12 +60,7 @@ transcribe_with_whisper_server() {
             -F "file=@${segment_file}" \
             "$endpoint" 2>&1)
         status=$?
-        if [ "$status" -eq 0 ]; then
-            if [[ "$output" == \{* ]] && command -v python3 >/dev/null 2>&1; then
-                python3 -c 'import json, sys; d=json.load(sys.stdin); print(d.get("text") or d.get("transcription") or d.get("result") or json.dumps(d))' <<< "$output"
-            else
-                printf '%s\n' "$output"
-            fi
+        if [ "$status" -eq 0 ] && _stalker_decode_transcription "$output"; then
             return 0
         fi
         printf 'whisper-server attempt %s/%s failed for %s: %s\n' "$attempt" "$max_attempts" "$segment_file" "$output" >&2
@@ -82,7 +88,7 @@ transcribe_segment_with_fallback() {
         return 0
     fi
 
-    local message="Stalker: segment ${segment_id} transcription failed permanently after ${max_attempts} retries, audio at ${segment_file}"
+    local message="Stalker: segment ${segment_id} transcription failed permanently after ${max_attempts} retries, audio at ${5:-$segment_file}"
     mkdir -p "$out_dir"
     printf '%s %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$message" >> "$out_dir/transcription-failures.log"
     return 1

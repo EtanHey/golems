@@ -29,7 +29,7 @@ A Codex child inherits its parent's Codex instance. A Claude lead naming only th
 codex instance T3 lists first (OrchestratorMcpService.ts:1337-1386); always name the instance.
 Remember: the role picks the model, the work type picks the instance.
 Keep `codex` for security (implementers + scans), UI / computer-use recorders, browser / web-QA workers,
-Etan (Codex has no lead seats). Codex reviewers on security or full-panel PRs stay on `codex`; ordinary Codex reviewers use `codex-worker`.
+and Etan. Codex reviewers on security or full-panel PRs stay on `codex`; ordinary Codex reviewers use `codex-worker`.
 
 If `codex-worker` is missing from `orchestrator_capabilities`, fall back to `codex` per dispatch and
 report to the lead. This is not a BLOCKED condition: an instance isn't a model; keep the role's model pin.
@@ -128,15 +128,15 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ### Thread groups
 
-- A lead stays ungrouped until it has a top-level worker running or awaiting review. Use one group
-  for the lead and those workers. Name it for the domain. Never use a thread title as the group name.
-- Grouping works only for threads on this Mac, so the gate refuses `group` with a linked
-  `environmentId` and a worker on the other Mac stays ungrouped.
-- Delegate children already nest under their parent and stay ungrouped. Agents never group orc,
-  triage, coach or any owner-created thread, including a lead with active workers.
-- Ungroup workers as they settle. When the last worker settles, the lead ungroups itself in the same
-  turn. If T3 creates a group at launch that breaks these rules, use `t3_thread_group` with
-  `action: "ungroup"` to remove the agent-managed memberships.
+- A worker running or awaiting review sits in the group of the repo it works on, not its lead's.
+  `standards/thread-groups.json` names each repo's group; pass its id, name and icon exactly. A repo
+  without an entry uses its lead's group, named for the domain, never a thread title.
+- A lead stays ungrouped until it has such a worker, then joins its own repo's group if listed.
+- On the other Mac (`environmentId`) the gate passes only an exact entry of that file: it cannot
+  read that Mac's threads, so any other group stays refused.
+- Delegate children, orc, triage, coach and owner-created threads always stay ungrouped.
+- Ungroup workers as they settle, plus any group T3 adds at launch against these rules; the lead
+  leaves in the same turn as its last worker. Ungroup only what you can group again.
 
 ## 3. Wait
 
@@ -210,7 +210,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ## 5. Review rounds
 
-- After the implementer's report, start each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-exact-head-review-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
+- After the implementer's report, the repo's Claude lead starts each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. A Codex seat that leads a mission hands the finished report to that lead. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-exact-head-review-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
 
 ## 6. Pending questions
 
@@ -248,6 +248,6 @@ Worktree bases and the single post-launch preparation read follow the canonical
   SKILL.md § Lead Topology #5. Not restated here.
 - Vendors per work type and inner-loop order: SKILL.md § Routing rules (SSOT).
 - Model per role: `standards/model-roles.json`; effort per `/large-plan` phase.
-- Codex child limits (one task per fresh child, about 2 h or 40 turns, never waiting inside a turn,
-  no task that is only reading or running scripts or tests, effort caps): SKILL.md § Codex seats. Not restated here.
+- Codex child and Codex-led seat limits (how long, how many, what a seat may lead, never waiting
+  inside a turn, effort caps): SKILL.md § Codex seats. Not restated here.
 - Timed duties (a reading, publish or cutoff at a set time): [large-plan § At every turn end (lead)](../../large-plan/SKILL.md#at-every-turn-end-lead). Not restated here.

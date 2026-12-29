@@ -85,3 +85,13 @@ Rules:
 - One PR = one fresh implementer; supersede a changed mission within the same PR with one full file-backed goal (`/agent-routing` § Lead Topology #5).
 - Monitor/close lifecycle: fleet canon #7; worker-state detail: [delegation operations](delegation-operations.md#goal-delegation-contract).
 ```
+
+## Bench history
+
+Measurements kept as a record. They route nothing.
+
+**Neon bench for rule 2 (skill-creator, 2026-11-24, after the owner's ruling).** Gemini 4 Neon (agy, its Medium tier) against same-day Opus 5.5, in sandbox clones with nothing deleted, each answer scored by two independent graders. *Deletion-hazard recon* on the 2026-09-29 cleanup-routing cases (the cmuxlayer slice in `/agent-routing` § Evidence: deletion reachability, plus a golems scripts slice), original answer key, 3 reps per arm: Neon caught 15/15 hazards under both graders; Opus caught 15/15 under one grader and 14/15 under the other. Fisher p = 1.0, so read it as parity, not superiority. On the cmuxlayer slice, where Flash-High caught 0/3, Neon caught 9/9 across its 3 reps, including the by-name `_engine` test hook. It repeated one false positive in every rep: it counted a call inside a handler that is itself being deleted as a live caller. *Seeded-defect review* (4 PRs, 10 seeded defects, 2 reps): Neon found 14/20, Opus 13/20 (Opus on 2026-09-29: 13/20), Fisher p = 1.0. False positives were 0 for Neon under both graders and 6 and 2 for Opus. The samples are small (3 and 2 reps per arm), so this supports parity on these cases only. Since the owner ruling of 2026-12-01 this bench is history: Neon reviews and decides nothing (`/agent-routing` § Antigravity (Neon/Gemini)).
+
+Visual re-bench 2026-09-30 (22 visual items incl. 10 harder: near-dup screens, one-frame flash, 10 px OCR, contact-sheet diffs; n=2, headers verified): Flash-High 44/44, 0 fabrications, ~11 min per batch; Pro-High 43/44, ~3 min, fabricated its self-reported timing in 2/2 runs → visual tier = Flash-High.
+
+Historical, superseded on 2026-12-01: easy gathers once went to Antigravity Flash-high, other gathers to Antigravity first when Gemini Argon was out, with Codex Luna/Terra or Claude Haiku as the fallback. No Gemini model gathers, recons or verifies now, and a `gemini.gather.*` role is not a gather route (`/agent-routing` § Antigravity (Neon/Gemini)). A gatherer never implements, reviews or decides.

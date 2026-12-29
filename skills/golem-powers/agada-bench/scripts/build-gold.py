@@ -246,12 +246,10 @@ def resolve_split_pair(key, grades, primary_judges, shadow_judge, tiebreaker, co
                     gold = votes[tiebreaker]["resolved_label"]
                 else:
                     method = "pending-red-team"
-                    gold = top_label
                     notes.append(f"red-team tie unresolved: {dict(vote_counts)}")
             else:
                 method = "pending-red-team"
-                gold = top_label
-                notes.append("primary spread >= 2; red-team resolution missing - provisional gold = majority label")
+                notes.append("primary spread >= 2; red-team resolution missing")
         elif top_count == 2:
             method = "majority-2-primary"
             gold = top_label
@@ -263,8 +261,10 @@ def resolve_split_pair(key, grades, primary_judges, shadow_judge, tiebreaker, co
                 notes.append(f"primary split {dict(counts)}; {tiebreaker}Judge breaks")
             else:
                 method = "pending-red-team"
-                gold = top_label
                 notes.append(f"primary split {dict(counts)} and tiebreaker missing")
+        if method == "pending-red-team" and top_count >= 2:
+            gold = top_label
+            notes.append("provisional gold = primary majority")
 
     conf = consensus.get("avg_confidence")
     if conf is None:
@@ -450,7 +450,7 @@ def main():
         rows.append(row)
         method = row.get("resolution_method") or row.get("method")
         method_counts[method] += 1
-        if row["gold_label"] is None:
+        if row["gold_label"] is None or method == "pending-red-team":
             unresolved.append(row)
     write_outputs(gold_path, adj_path, fm_path, rows, unresolved, method_counts, off_rows, red_team_files, args.dry_run, args.schema)
     print(

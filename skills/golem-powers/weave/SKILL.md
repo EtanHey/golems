@@ -93,6 +93,7 @@ and verified change is not convergence.
 
 - Running the gate (T3 snapshot schema: §1.1; cmux fleet: §1.2), discovery, mining,
   dispatch, delta wave, or miner contract? Read [references/run-lifecycle.md](references/run-lifecycle.md).
+- Measuring tokens and dollars per distinct or held find? Read [references/run-cost.md](references/run-cost.md).
 - Aggregating, re-scoring, red-teaming, correcting, discharging edits, or computing
   correction rates? Read [references/verification-and-discharge.md](references/verification-and-discharge.md).
 - Emitting track intents, self-QA gates, grill carryover, name claims, or monitors?

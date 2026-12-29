@@ -134,9 +134,37 @@ def test_unreadable_linux_identity_is_uncertain_not_dead(workflow, live_pid, tmp
         workflow.process_identity_alive(identity)
 
 
+@pytest.mark.parametrize("ticks", ["not-ticks", " 123", "１２３", "0123"])
+def test_watch_keeps_running_worker_with_corrupt_linux_ticks(workflow, tmp_path, monkeypatch, ticks):
+    current = {"pid": 42, "stat": "S", "command": "worker",
+               "start_kind": "linux-start-ticks-v1", "start_time": "123"}
+    monkeypatch.setattr(workflow._process, "capture_process_identity", lambda pid: current)
+    manifest = tmp_path / "manifest.json"
+    log = tmp_path / "worker.log"
+    log.write_text('{"type":"item.completed","item":{"id":"final","type":"agent_message","text":"TASK_DONE"}}\n'
+                   '{"type":"turn.completed"}\n')
+    workflow.create_manifest(manifest, "fixture", str(tmp_path), "lead")
+    workflow.update_worker(manifest, "active", {
+        "status": "running", "process": dict(current, start_time=ticks), "log": str(log),
+    })
+    before = workflow.load_manifest(manifest)
+    with pytest.raises(workflow.CodexWorkflowError, match="worker active: malformed process identity.*start_time"):
+        workflow.watch_manifest(manifest, timeout=0)
+    assert workflow.load_manifest(manifest) == before
+
+
+def test_linux_ticks_distinguish_matching_and_reused_pid(workflow, monkeypatch):
+    current = {"pid": 42, "stat": "S", "command": "worker",
+               "start_kind": "linux-start-ticks-v1", "start_time": "123"}
+    monkeypatch.setattr(workflow._process, "capture_process_identity", lambda pid: current)
+    assert workflow.process_identity_alive(current)
+    assert not workflow.process_identity_alive(dict(current, start_time="122"))
+
+
 def test_reused_pid_and_changed_command_are_dead(workflow, live_pid):
     identity = workflow.capture_process_identity(live_pid)
-    assert not workflow.process_identity_alive(dict(identity, start_time="different"))
+    other = str(int(identity["start_time"]) + 1) if identity["start_kind"] == "linux-start-ticks-v1" else "different"
+    assert not workflow.process_identity_alive(dict(identity, start_time=other))
     assert not workflow.process_identity_alive(dict(identity, command="different"))
 
 

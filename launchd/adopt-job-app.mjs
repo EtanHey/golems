@@ -13,7 +13,7 @@ import { randomBytes } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildJobApp } from './build-job-app.mjs';
+import { buildJobApp, checkLocalInterpreter } from './build-job-app.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, '..');
@@ -384,6 +384,7 @@ function swapAndReload(c, next, restore, log, bundle) {
     }
     if (installed && published) step('restore', () => placePlist(c, previous, mode, nextBytes));
     if (stuck) throw report(stuck);
+    if (bundle?.unverified()) throw report(`job not restarted; previous definition kept at ${restore}`);
     if (wasLoaded) {
       step('bootstrap', () => { if (!bootstrap(c)) throw Error('the restored plist did not bootstrap'); });
       step('verify', () => { if (!loaded(c)) throw Error('the restored job is not listed'); });
@@ -393,18 +394,27 @@ function swapAndReload(c, next, restore, log, bundle) {
   }
 }
 
+function bundleKey(app, throwIfNoEntry = true) {
+  const info = lstatSync(app, { bigint: true, throwIfNoEntry });
+  return info && `${info.dev}:${info.ino}`;
+}
+
 /**
  * Exchange the bundle at `app` for the checked one at `staged` (same volume) by rename, for swapAndReload. The old
  * bundle waits beside `staged` until the job is back, so restoring it is a rename too. The two renames are not one
  * atomic step: a crash between them leaves no app, and --rollback recovers from the archive saved before the swap.
  */
-function bundleSwap(c, app, staged) {
+function bundleSwap(c, app, staged, original) {
   const held = path.join(path.dirname(staged), 'previous');
   let holding = false;
   let placed = false;
+  let unverified = false;
   return {
     publish() {
-      if (lstatOrUndefined(app)) { renameSync(app, held); holding = true; }
+      unverified = true;
+      if (bundleKey(app, false)) { renameSync(app, held); holding = true; }
+      if ((holding ? bundleKey(held) : undefined) !== original) throw Error(`${app} changed during the exchange`);
+      unverified = false;
       renameSync(staged, app); placed = true;
       if (!verifiedJobApp(app, c.id, c.host)) throw Error(`${app} does not verify after the swap`);
       command(c.lsregister, ['-f', app]);
@@ -416,16 +426,20 @@ function bundleSwap(c, app, staged) {
     },
     restore() {
       if (placed) { renameSync(app, staged); placed = false; }
-      if (holding) { renameSync(held, app); holding = false; command(c.lsregister, ['-f', app]); }
+      if (holding) {
+        renameSync(held, app); holding = false;
+        if (!unverified) command(c.lsregister, ['-f', app]);
+      }
     },
+    unverified: () => unverified,
     /** After restore(): the app path does not hold what it held before the swap. */
     displaced: () => placed || holding,
     whereabouts: () => holding ? `the previous app is at ${held}` : `there was no previous app; ${app} is the one this run placed`,
   };
 }
 /** Swap app and plist together, then drop the staging folder, unless a failed restore left the old app in it. */
-function swapBundleAndReload(c, { app, staged, next, restore }, log) {
-  const swap = bundleSwap(c, app, staged);
+function swapBundleAndReload(c, { app, staged, next, restore, original }, log) {
+  const swap = bundleSwap(c, app, staged, original);
   try { swapAndReload(c, next, restore, log, swap); }
   catch (error) { throw swap.displaced() ? Object.assign(error, { keepStaging: true }) : error; }
 }
@@ -538,10 +552,9 @@ function verifiedJobApp(app, id, host) {
   return Boolean(info?.verified && info.id === id && info.program && (host === undefined || hostFits(info, host)));
 }
 /** Re-point ProgramArguments[0] only (the bundle id, so the association, is unchanged). */
-function repointedPlist(c, launcher) {
-  let text = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', c.plist]);
+function repointedPlist(c, launcher, { bytes, args, associations }) {
+  let text = command('/usr/bin/plutil', ['-convert', 'xml1', '-o', '-', '--', '-'], { input: bytes });
   // `-replace ProgramArguments.0` inserts into an array instead of replacing: replace the whole array.
-  const { args, associations } = readJob(c.plist);
   text = command('/usr/bin/plutil', ['-replace', 'ProgramArguments', '-json', JSON.stringify([launcher, ...args.slice(1)]), '-o', '-', '--', '-'], { input: text });
   if (!associations.includes(c.id)) text = command('/usr/bin/plutil', ['-replace', 'AssociatedBundleIdentifiers', '-json', JSON.stringify([...associations, c.id]), '-o', '-', '--', '-'], { input: text });
   return text;
@@ -681,9 +694,9 @@ function relocateLocked(c, options, log) {
   if (state === 'build') log(buildApp(c, program, icon, options));
   registerApp(c);
   if (state !== 'already-relocated') {
-    const start = readFileSync(c.plist);
-    const patched = repointedPlist(c, c.launcher);
-    const backup = saveCopy(c, 'backup', start);
+    if (!readFileSync(c.plist).equals(current.bytes)) throw conflict(`${c.plist} changed during relocation; the newer file was left in place`);
+    const patched = repointedPlist(c, c.launcher, current);
+    const backup = saveCopy(c, 'backup', current.bytes);
     log(`backup: ${backup}`);
     const candidate = path.join(c.backupsDir, `${c.job.label}.${stamp()}.${randomBytes(3).toString('hex')}.candidate.plist`);
     writePrivate(candidate, patched);
@@ -721,6 +734,7 @@ function assertReprogramTarget(c, program) {
   if (!path.isAbsolute(program) || path.resolve(program) !== program || /[\x00-\x1f]/.test(program)) throw Error(`--reprogram needs a plain absolute path (no .., no // or trailing slash, no control characters): ${program}`);
   const why = whyNotStartable(c, program, [c.app]);
   if (why) throw Error(`${why}; nothing changed`);
+  checkLocalInterpreter(program, c.job.interpreter);
 }
 /**
  * Change the program an adopted job's app starts. The program is compiled into the signed launcher, so this builds a
@@ -756,8 +770,9 @@ function reprogramLocked(c, options, log) {
     const built = verifiedJobApp(staged, c.id, c.host) ? readAppInfo(staged) : undefined;
     if (built?.program !== next || built.name !== c.job.name) throw Error(`the new app for ${c.job.label} does not verify; nothing changed`);
     // The bytes planAdoption validated, not a new read: an edit made during the build is a conflict, not the new truth.
+    const original = bundleKey(c.app);
     const pending = savePending(c, plan.current.bytes);
-    try { swapBundleAndReload(c, { app: c.app, staged, next: pending, restore: pending }, log); }
+    try { swapBundleAndReload(c, { app: c.app, staged, next: pending, restore: pending, original }, log); }
     catch (error) {
       if (error.keepStaging) throw error; // The old app is not back: the pending pair is what --rollback recovers from.
       const failed = settledName(pending, 'failed');
@@ -838,10 +853,11 @@ function rollbackLocked(c, options, log) {
   if (reprogrammed) {
     withStaging(restore.staging, log, () => {
       const replaced = saveCopy(c, 'replaced', current.bytes);
-      const hasApp = Boolean(lstatOrUndefined(oldApp));
+      const original = bundleKey(oldApp, false);
+      const hasApp = Boolean(original);
       if (hasApp) archiveApp(oldApp, appArchive(replaced));
       log(hasApp ? `current plist and app kept at ${replaced} and ${appArchive(replaced)}` : `current plist kept at ${replaced}; there was no app to keep`);
-      swapBundleAndReload(c, { app: oldApp, staged: path.join(restore.staging, path.basename(oldApp)), next: newest, restore: replaced }, log);
+      swapBundleAndReload(c, { app: oldApp, staged: path.join(restore.staging, path.basename(oldApp)), next: newest, restore: replaced, original }, log);
       if (interrupted) {
         try { unlinkSync(newest); unlinkSync(appArchive(newest)); }
         catch (error) { log(`WARNING: could not remove ${newest} and its archive (${error.message}); remove them by hand`); }

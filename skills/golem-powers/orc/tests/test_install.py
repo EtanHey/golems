@@ -4,7 +4,6 @@ import os
 import shutil
 import subprocess
 import uuid
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -13,6 +12,7 @@ import pytest
 SKILL = Path(__file__).resolve().parents[1]
 INSTALL = SKILL / "scripts" / "install.sh"
 NAMES = ("orc-helper", "brain-worker", "deploy-local-prod", "coach-mail", "visual-gatherer", "qa-video-runner", "video-gems")
+BACKUP_DAY = "20310416"
 SCRATCH = Path(__file__).resolve().parent / ".scratch"
 
 
@@ -21,6 +21,9 @@ def home():
     root = SCRATCH / uuid.uuid4().hex
     path = root / "home"
     path.mkdir(parents=True)
+    clock = root / "date"
+    clock.write_text(f'#!/bin/sh\n[ "$1" = "+%Y%m%d" ] || exit 1\necho {BACKUP_DAY}\n')
+    clock.chmod(0o755)
     yield path
     shutil.rmtree(root)
     if not any(SCRATCH.iterdir()):
@@ -30,7 +33,7 @@ def home():
 def run_install(home, *args):
     return subprocess.run(
         ["bash", str(INSTALL), *args],
-        env={**os.environ, "HOME": str(home)},
+        env={"HOME": str(home), "PATH": f"{home.parent}{os.pathsep}{os.environ['PATH']}"},
         capture_output=True,
         text=True,
         timeout=30,
@@ -83,7 +86,7 @@ def test_hand_placed_file_is_backed_up(home, name):
     original.parent.mkdir(parents=True)
     original.write_bytes(b"hand placed\n")
     result = run_install(home)
-    backup = original.parent / f".{name}.md.bak-{date.today():%Y%m%d}"
+    backup = original.parent / f".{name}.md.bak-{BACKUP_DAY}"
     assert result.returncode == 0, result.stdout + result.stderr
     assert backup.read_bytes() == b"hand placed\n"
     assert original.is_symlink()
@@ -95,7 +98,7 @@ def test_existing_backup_refuses_without_data_loss(home, name):
     original = link(home, name)
     original.parent.mkdir(parents=True)
     original.write_bytes(b"new hand placed\n")
-    backup = original.parent / f".{name}.md.bak-{date.today():%Y%m%d}"
+    backup = original.parent / f".{name}.md.bak-{BACKUP_DAY}"
     backup.write_bytes(b"old backup\n")
     before = snapshot(home)
     result = run_install(home)

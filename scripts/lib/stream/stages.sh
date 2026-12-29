@@ -121,11 +121,16 @@ stalker_record_stage_failure() {
     local gem_count=0 chat_count
     mkdir -p "$out_dir"
     rm -f "$out_dir/.stage-${stage}.done"
-    if [ -f "$out_dir/gems.md" ]; then
-        gem_count=$(grep -c '^### \[' "$out_dir/gems.md" 2>/dev/null || true)
-        gem_count="${gem_count:-0}"
+    if [ "$#" -ge 6 ]; then
+        gem_count="$5"
+        chat_count="$6"
+    else
+        if [ -f "$out_dir/gems.md" ]; then
+            gem_count=$(grep -c '^### \[' "$out_dir/gems.md" 2>/dev/null || true)
+            gem_count="${gem_count:-0}"
+        fi
+        chat_count=$(count_chat_lines "$chat_file")
     fi
-    chat_count=$(count_chat_lines "$chat_file")
     {
         printf 'status=FAILED\n'
         printf 'stage=%s\n' "$stage"
@@ -153,10 +158,10 @@ stalker_require_run_quality() {
     if [ "$gem_count" -le 0 ]; then
         stalker_record_stage_failure "$out_dir" "run-quality" \
             "quality gate before ${stage}: requires gem_count>0 (got ${gem_count}); chat_count=${chat_count} is tracked independently" \
-            "$chat_file"
+            "$chat_file" "$gem_count" "$chat_count"
         if [ "$chat_count" -le 0 ]; then
             stalker_record_stage_failure "$out_dir" "chat" \
-                "chat_count=0; digest remains eligible only after gem_count>0" "$chat_file"
+                "chat_count=0; digest remains eligible only after gem_count>0" "$chat_file" "$gem_count" "$chat_count"
         fi
         return 1
     fi
@@ -164,7 +169,7 @@ stalker_require_run_quality() {
     rm -f "$out_dir/.stage-run-quality.failed"
     if [ "$chat_count" -le 0 ]; then
         stalker_record_stage_failure "$out_dir" "chat" \
-            "chat_count=0; curated gems remain eligible for delivery" "$chat_file"
+            "chat_count=0; curated gems remain eligible for delivery" "$chat_file" "$gem_count" "$chat_count"
     else
         rm -f "$out_dir/.stage-chat.failed"
     fi

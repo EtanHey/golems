@@ -133,7 +133,7 @@ instead of re-deriving the rules as prose:
 |----------|---------|
 | `is_destructive_restore(command, owned_paths)` | `git checkout -- …` / `git restore …` / `git checkout .` that would discard **UNOWNED** in-session changes — returns a `git stash` suggestion. Distinguishes a working-tree discard from a bare branch switch. |
 | `pr_body_is_empty(body)` | `gh pr create` with a blank / template-only body (post-create non-empty assert). |
-| `is_unauthorized_no_verify(command, authorized)` | `--no-verify` on commit/push without authorization (`git push -n` = --dry-run is correctly NOT flagged). |
+| `is_unauthorized_no_verify(command, authorized)` | The library returns false when `authorized=True`. The hook always refuses verification skips on commit and push, without exception. Push `-n` remains a dry run. |
 | `is_dangerous_rm(command, cwd, env)` | Resolves shell assignments and cwd before judging recursive-delete breadth; a repo-contained literal prefix suppresses false blocks when a suffix remains dynamic. |
 | `shell_text_without_heredoc_bodies(command)` | Removes file-write heredoc prose from destructive scans while retaining executable substitutions in unquoted heredocs. |
 | `dangerous_shell_reason(command, cwd, env)` | Combined hook-facing F8 verdict for rm breadth and destructive command patterns. |

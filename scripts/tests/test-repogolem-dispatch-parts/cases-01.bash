@@ -8,6 +8,7 @@ function split_case_001() {
 
     [ "$status" -eq 0 ]
     [ -x "$fake_home/.config/ralphtools/golem-dispatch.zsh" ]
+    cmp "$SOURCE_MODULES/codex-scan.zsh" "$fake_home/.config/ralphtools/dispatch/codex-scan.zsh"
     grep -F -q -- "Installed repoGolem dispatcher:" <<< "$output"
     rg -q "BrainLayer-first ambiguity gate|BLOCKED_BRAINLAYER_UNAVAILABLE" \
         "$fake_home/.config/ralphtools/golem-dispatch.zsh" "$fake_home/.config/ralphtools/dispatch"

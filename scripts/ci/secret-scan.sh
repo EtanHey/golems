@@ -12,7 +12,7 @@
 #       Self-test. Plants runtime-generated AWS-key-shaped canaries in a
 #       throwaway repo (at the root and under dist/, build/ and node_modules/)
 #       and asserts the same scan functions, with the same flags, flag every one
-#       in history and on disk, and that a clean tree passes. A missing, broken
+#       offline in history and on disk, and that a clean tree passes. A missing, broken
 #       or mis-invoked scanner, or a path exclude, fails here.
 #
 # Exit status: 0 clean, 1 findings, 2 tool error. A tool error is an exit
@@ -43,19 +43,16 @@ trap 'rm -rf -- "$work"' EXIT
 # reads a blank line in it as a pattern that excludes everything.
 printf '%s\n' '(^|/)\.git/' > "$work/tree-exclude-paths"
 
-# --results=verified,unknown: fail on a credential the provider confirmed live,
-# and on one whose verification could not finish (fail closed). A match the
-# provider rejected (unverified) is not reported: test fixtures and dead keys.
-# The comma is part of TruffleHog's single --results value.
+# Never test a match with its provider. Offline results are unverified, so
+# keep that class in the same invocation, along with any unexpected states.
 # shellcheck disable=SC2054
-scan_flags=(--no-update --fail --json --results=verified,unknown)
+scan_flags=(--no-update --fail --json --no-verification --results=verified,unknown,unverified)
 scanner_env=()
-annotate=1
 worst=0
 
 note_status() { (( $1 > worst )) && worst=$1; return 0; }
 
-# run_scanner <label> <scanner args...>: prints findings, returns 0/1/2.
+# Check the scanner's raw count before applying any reviewed exceptions.
 run_scanner() {
   local label=$1 out="$work/$1.jsonl" log="$work/$1.log" rc=0 errors count
   shift
@@ -75,26 +72,10 @@ run_scanner() {
     return 2
   fi
 
-  jq -r --argjson annotate "$annotate" '
-    (.SourceMetadata.Data.Git // .SourceMetadata.Data.Filesystem // {}) as $src
-    | (if .Verified then "verified" elif ((.VerificationError // "") | tostring) != "" then "unknown" else "unverified" end) as $status
-    | ($src.file // "?") as $file | ($src.line // 1) as $line
-    | (if $src.commit then " at commit \($src.commit[0:12])" else "" end) as $at
-    | if $annotate == 1
-      then "::error file=\($file),line=\($line)::Secret Scanning: \(.DetectorName) credential (\($status))\($at). Revoke and rotate it; removing it from the tree does not remove it from history."
-      else "  flagged: \(.DetectorName) (\($status)) in \($file)\($at)"
-      end' "$out"
-  jq -r '.DetectorName' "$out" > "$work/$label.detectors"
-  jq -r 'select(.DetectorName == "AWS")
-    | (.SourceMetadata.Data.Git // .SourceMetadata.Data.Filesystem // {}).file // ""' \
-    "$out" > "$work/$label.aws-files"
-
   if [[ $rc == 0 && $count == 0 ]]; then
-    printf 'Secret Scanning (%s): clean\n' "$label"
     return 0
   fi
   if [[ $rc == 183 && $count -gt 0 ]]; then
-    printf 'Secret Scanning (%s): %s finding(s)\n' "$label" "$count"
     return 1
   fi
   printf '::error::Secret Scanning (%s): TruffleHog exited %s but reported %s finding(s)\n' "$label" "$rc" "$count"
@@ -121,7 +102,8 @@ scan_tree() {
 cmd_scan() {
   local event=${1:?usage: secret-scan.sh scan <event> <genesis> [<push-before>]}
   local genesis=${2:?usage: secret-scan.sh scan <event> <genesis> [<push-before>]}
-  local before=${3:-} base head status
+  local before=${3:-} base head status scope=incremental
+  local reports=()
   if ! base=$(bash "$repo_root/scripts/ci/boundary-history-base.sh" "$event" "$genesis" "$before"); then
     printf '::error::Secret Scanning: no history base for %s\n' "$event"
     return 2
@@ -132,12 +114,20 @@ cmd_scan() {
   else
     printf 'Secret Scanning (history): %s..%s\n' "$base" "$head"
     status=0; scan_history history "$PWD" "$base" "$head" || status=$?; note_status "$status"
+    reports+=("$work/history.jsonl")
   fi
   case $event in
     push | schedule | workflow_dispatch)
-      status=0; scan_tree tree . || status=$?; note_status "$status" ;;
+      status=0; scan_tree tree . || status=$?; note_status "$status"
+      [[ $base == "$genesis" ]] && scope=full
+      reports+=("$work/tree.jsonl") ;;
   esac
-  return "$worst"
+  (( worst < 2 )) || return 2
+  # Compare exceptions against the union of history and tree, never the
+  # canary. Only a complete scan can tell whether an exception is stale.
+  status=0
+  python3 "$script_dir/secret-scan-findings.py" "$scope" ${reports[@]+"${reports[@]}"} || status=$?
+  case $status in 0|1) return "$status" ;; *) return 2 ;; esac
 }
 
 canary_files=(credentials dist/credentials build/credentials node_modules/canary-pkg/credentials)
@@ -155,6 +145,16 @@ expect_canary() {
     return 1
   fi
   [[ $want == 1 ]] || return 0
+  # A verification attempt behind the closed proxy still finds the key,
+  # but sets VerificationError. Only unverified results pass this control.
+  if ! jq -se 'all(.[]; .Verified == false and (.VerificationError // "") == "")' \
+      "$work/$label.jsonl" >/dev/null 2>&1; then
+    printf '::error::Secret Scanning canary (%s): verification attempted or missing offline state\n' "$label"
+    return 1
+  fi
+  jq -r 'select(.DetectorName == "AWS")
+    | (.SourceMetadata.Data.Git // .SourceMetadata.Data.Filesystem // {}).file // ""' \
+    "$work/$label.jsonl" > "$work/$label.aws-files" || return 1
   : > "$work/$label.relative-aws-files"
   while IFS= read -r path; do
     if [[ -z $tree_root ]]; then
@@ -225,13 +225,9 @@ cmd_canary() {
   git -C "$repo" add -A && git -C "$repo" commit -q -m canary || return 2
   head=$(git -C "$repo" rev-parse HEAD)
 
-  # Point every verification call at a closed local port, so the canary never
-  # reaches AWS and its verification cannot finish: the scanner reports it as
-  # unknown, which --results=verified,unknown keeps, exactly as it would keep a
-  # real credential whose provider was unreachable.
+  # Keep a closed proxy as a backstop if offline mode ever regresses.
   scanner_env=(HTTPS_PROXY=http://127.0.0.1:9 https_proxy=http://127.0.0.1:9
     HTTP_PROXY=http://127.0.0.1:9 http_proxy=http://127.0.0.1:9 NO_PROXY= no_proxy=)
-  annotate=0
 
   repo=$(cd "$repo" && pwd -P)
   clean=$(cd "$clean" && pwd -P)
