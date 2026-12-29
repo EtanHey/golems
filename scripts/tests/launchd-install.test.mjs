@@ -13,6 +13,7 @@ const retiredLabels = ["com.golemszikaron.briefing", "com.golems.agent-browser-r
 const activeLabels = ["com.golems.worktree-gc", "com.golems.marketplace-gc", "com.golems.disk-keeper"];
 const labels = [...retiredLabels, ...activeLabels];
 const domain = `gui/${process.getuid()}`;
+const keeperHelpers = ["guarded-remove", "lib/worktree-gc-state.py"];
 
 function stageKeeper(home, release = "complete") {
   if (release === "missing") return;
@@ -21,6 +22,13 @@ function stageKeeper(home, release = "complete") {
     const file = join(home, ".golems/current/scripts", name);
     mkdirSync(resolve(file, ".."), { recursive: true });
     writeFileSync(file, readFileSync(join(repoRoot, "scripts", name)));
+  }
+  // Runtime helpers must be present, but preflight must never run them.
+  for (const name of keeperHelpers) {
+    if (release === name) continue;
+    const file = join(home, ".golems/current/scripts", name);
+    mkdirSync(resolve(file, ".."), { recursive: true });
+    writeFileSync(file, 'raise SystemExit("unexpected runtime helper execution")\n');
   }
 }
 
@@ -271,6 +279,20 @@ describe("launchd installer lifecycle (stubbed launchctl)", () => {
   }
 
   for (const single of [false, true]) {
+    for (const missing of keeperHelpers) {
+      test(`keeper preflight stops before retirement without ${missing} (single=${single})`, () => {
+        runInstaller({ loaded: true, single, release: missing }, ({ result, agents, calls, helperAction }) => {
+          expect(calls.length, "contacted launchd with an incomplete keeper release").toBe(0);
+          expect(result.exitCode).toBe(1);
+          expect(result.stderr.toString()).toContain(missing);
+          expect(helperAction).toBe("");
+          for (const label of ["com.golems.disk-keeper", "com.golems.disk-guard"]) {
+            expect(readFileSync(join(agents, label + ".plist"), "utf8")).toBe("old definition");
+          }
+        });
+      }, 30000);
+    }
+
     test(`keeper preflight preserves loaded jobs for a missing or incomplete release (single=${single})`, () => {
       for (const release of ["missing", "incomplete"]) {
         runInstaller({ loaded: true, single, release }, ({ result, agents, calls, helperAction }) => {

@@ -25,6 +25,10 @@ its existing host-admission policy still applies. `render-plist.sh` stays a pure
 renderer (it asks the disk keeper for its interval), so rendering alone does not create wrappers or change installed jobs.
 Do not install a raw rendered plist: use an installer above.
 
+Before replacing the disk keeper, the installers check the installed release's
+interval and require readable, nonempty `scripts/guarded-remove` and
+`scripts/lib/worktree-gc-state.py` files. This check runs neither helper.
+
 On the M1, a first disk keeper install uses the named wrapper because the host has no
 signing identity. A matching signed app already on that host is still verified and reused.
 
