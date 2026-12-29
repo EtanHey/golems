@@ -32,11 +32,26 @@ The digest subcommand always prints its existing title/body to stdout and return
 the renderer status. It sends no message. `--dry-run` remains accepted; BrainLayer
 dry-run aliases affect ingestion only.
 
-Stores select the BrainLayer source environment's `.venv/bin/python` when present;
-`STALKER_BRAINLAYER_PYTHON` explicitly overrides it. Durable store acknowledgments
-are recorded as `chunk_id`. A custom `STALKER_BRAIN_STORE_CMD` must return one
-plain chunk-ID token on stdout; exit zero without an ID stays queued. The
-content-versioned human-digest payload includes `digest.md` itself.
+Stores select the BrainLayer source environment's `.venv/bin/python` when present.
+`STALKER_BRAINLAYER_PYTHON` explicitly overrides it. A custom
+`STALKER_BRAIN_STORE_CMD` must return one plain chunk-ID token on stdout.
+Ordinary records without an ID stay queued. A failure to launch the store
+or open the batch connection leaves every pending record eligible for replay.
+
+The human digest is keyed by the SHA-256 of the captured `digest.md` bytes.
+For a pending digest, `digest_writer.py` shares the CLI's run lock and sends
+one record at a time. Neither the custom executable nor the configured
+interpreter inherits the lock. The batch adapter uses one connection.
+Before sending the digest, the writer saves its payload and attempt in
+`.brainlayer-digest-<hash>.json`. It saves the acknowledged ID there before
+publishing the stored row. Both ingest and queue can finish that publication
+after an interruption.
+
+Once the store could have accepted a digest, a lost or malformed response
+leaves delivery `unresolved` (exit 75). Neither command sends or queues that
+version again. Keep the journal for reconciliation against the store. A
+process exit alone cannot prove whether a write committed. Historical replay
+rows do not establish delivery. Only the current digest's confirmed ID does.
 
 Dashboard HTML, card media, spike/quiet frames, and gem clips/annotations are
 opt-in with `STALKER_DASHBOARD_ENABLED=1`; the default keeps digest text, gems,

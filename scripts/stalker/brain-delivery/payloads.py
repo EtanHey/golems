@@ -193,9 +193,12 @@ records.append(payload(
     importance=default_importance,
 ))
 
-digest = read_text(stream_dir / "digest.md")
+digest_path = stream_dir / "digest.md"
+digest_bytes = digest_path.read_bytes() if digest_path.exists() else b""
+digest = digest_bytes.decode(errors="replace")
 if digest.strip():
-    digest_hash = hashlib.sha256(digest.encode()).hexdigest()
+    # The delivery verifier hashes the original bytes, including CRLF.
+    digest_hash = hashlib.sha256(digest_bytes).hexdigest()
     records.append(payload(f"human-digest:{digest_hash}", f"[{run_date}] {name} human digest\n\n{digest}", memory_type="journal"))
 
 for record in records:

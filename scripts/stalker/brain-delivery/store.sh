@@ -1,9 +1,32 @@
 #!/bin/bash
 # Sourced by the public stalker-brainlayer.sh entry.
 
+digest_writer() {
+    python3 -I -S -B "$SCRIPT_DIR/brain-delivery/digest_writer.py" "$@"
+}
+
 store_payloads() {
     local payloads_file="$1"
     local state_file="$2"
+    local digest_key="$3"
+    local brainlayer_src="${STALKER_BRAINLAYER_SRC:-$HOME/Gits/brainlayer/src}"
+    local store_python="${STALKER_BRAINLAYER_PYTHON:-$brainlayer_src/../.venv/bin/python}"
+    if [ -z "${STALKER_BRAIN_STORE_CMD:-}" ] && [ ! -x "$store_python" ]; then
+        [ -z "${STALKER_BRAINLAYER_PYTHON:-}" ] || { echo "Configured BrainLayer Python is not executable" >&2; return 127; }
+        store_python=python3
+    fi
+    if [ -n "$digest_key" ]; then
+        # Only the trusted receipt writer shares the CLI's locked descriptor.
+        digest_writer store "$state_file" "$digest_key" "$payloads_file" "$brainlayer_src" "$store_python"
+        return
+    fi
+
+    # In Bash 3.2 a redirection on a function call leaves a saved copy open.
+    (exec 9<&-; store_without_digest "$payloads_file" "$state_file" "$brainlayer_src" "$store_python")
+}
+
+store_without_digest() {
+    local payloads_file="$1" state_file="$2" brainlayer_src="$3" store_python="$4"
     if [ -n "${STALKER_BRAIN_STORE_CMD:-}" ]; then
         # STALKER_BRAIN_STORE_CMD is a single executable path. Use a wrapper script
         # when test fakes or local tools need additional arguments.
@@ -18,70 +41,7 @@ store_payloads() {
         return
     fi
 
-    local brainlayer_src="${STALKER_BRAINLAYER_SRC:-$HOME/Gits/brainlayer/src}"
-    local store_python="${STALKER_BRAINLAYER_PYTHON:-$brainlayer_src/../.venv/bin/python}"
-    if [ ! -x "$store_python" ]; then
-        [ -z "${STALKER_BRAINLAYER_PYTHON:-}" ] || { echo "Configured BrainLayer Python is not executable" >&2; return 127; }
-        store_python=python3
-    fi
-    PYTHONPATH="$brainlayer_src${PYTHONPATH:+:$PYTHONPATH}" "$store_python" - "$payloads_file" "$state_file" <<'PY'
-import hashlib
-import json
-import os
-import sys
-from datetime import datetime, timezone
-
-payloads = [json.loads(line) for line in open(sys.argv[1]) if line.strip()]
-state_file = sys.argv[2]
-
-def record_key(payload):
-    for tag in payload.get("tags") or []:
-        if tag.startswith("record:"):
-            return tag.split(":", 1)[1]
-    return "unknown"
-
-def append_stored(payload, chunk_id):
-    record = {
-        "record": record_key(payload),
-        "chunk_id": chunk_id,
-        "status": "stored",
-        "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-    if record["record"] == "curated-gems":
-        record["content_hash"] = hashlib.sha256(payload["content"].encode()).hexdigest()
-    os.makedirs(os.path.dirname(state_file), exist_ok=True)
-    with open(state_file, "a") as handle:
-        handle.write(json.dumps(record, sort_keys=True) + "\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-
-try:
-    from brainlayer.paths import get_db_path
-    from brainlayer.store import store_memory
-    from brainlayer.vector_store import VectorStore
-    store = VectorStore(get_db_path())
-except Exception as exc:
-    print(f"BrainLayer batch startup failed: {exc}", file=sys.stderr)
-    raise SystemExit(1)
-
-for payload in payloads:
-    try:
-        result = store_memory(
-            store=store,
-            embed_fn=None,
-            content=payload["content"],
-            memory_type=payload.get("memory_type", "note"),
-            project=payload.get("project"),
-            tags=payload.get("tags") or [],
-            importance=payload.get("importance"),
-        )
-        chunk_id = result.get("id") if isinstance(result, dict) else None
-        if not isinstance(chunk_id, str) or not chunk_id.strip():
-            raise ValueError("BrainLayer returned no durable chunk id")
-        append_stored(payload, chunk_id)
-    except Exception as exc:
-        print(f"BrainLayer store failed: {exc}", file=sys.stderr)
-PY
+    PYTHONPATH="$brainlayer_src${PYTHONPATH:+:$PYTHONPATH}" "$store_python" - "$payloads_file" "$state_file" < "$SCRIPT_DIR/brain-delivery/batch.py"
 }
 
 queue_payload() {
@@ -149,7 +109,11 @@ with open(state_file, errors="replace") as handle:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if record.get("record") == record_key and record.get("status") == status:
+        if isinstance(record, dict) and record.get("record") == record_key and record.get("status") == status:
+            if status == "stored" and record_key.startswith("human-digest:"):
+                chunk = record.get("chunk_id")
+                found = isinstance(chunk, str) and bool(chunk.strip())
+                continue
             # The latest receipt wins. Legacy receipts have no fingerprint.
             found = record.get("content_hash", content_hash) == content_hash
 sys.exit(0 if found else 1)
@@ -179,8 +143,14 @@ if record_key == "curated-gems":
     record["content_hash"] = hashlib.sha256(content.encode()).hexdigest()
 if os.environ.get("STALKER_CHUNK_ID"):
     record["chunk_id"] = os.environ["STALKER_CHUNK_ID"]
-with open(state_file, "a") as handle:
-    handle.write(json.dumps(record, sort_keys=True) + "\n")
+with open(state_file, "ab+") as handle:
+    if handle.tell():
+        handle.seek(-1, os.SEEK_END)
+        if handle.read(1) != b"\n":
+            handle.write(b"\n")
+    handle.write((json.dumps(record, sort_keys=True) + "\n").encode())
+    handle.flush()
+    os.fsync(handle.fileno())
 PY
 }
 

@@ -1,0 +1,179 @@
+"""Digest delivery via real CLI calls and private synthetic adapters only."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_stalker_delivery_interruption as fixture
+from test_stalker_delivery_interruption import DIGEST, KEY, STORE
+
+# Count every call in the original fake, then choose how the ID reaches the
+# writer. Check the directory itself, not just a particular descriptor number.
+CHECK_LOCK = '''
+def check_lock():
+    run = (root / "fixture-2026-01-02").stat()
+    for fd in os.listdir("/dev/fd"):
+        try:
+            info = os.fstat(int(fd))
+        except OSError:
+            continue
+        if (run.st_dev, run.st_ino) == (info.st_dev, info.st_ino):
+            (root / "leaked-lock").touch()
+check_lock()
+'''
+
+FAULTS = '''
+    if attempt == "lost":
+        os._exit(71)
+    if attempt == "malformed":
+        return {"id": "  "}
+    if attempt == "change":
+        (root / "fixture-2026-01-02/digest.md").write_text("New version")
+'''
+
+
+class DeliveryFixture(unittest.TestCase):
+    # Same hermetic run, FIFOs and source Python as the locked parent race.
+    setUp = fixture.InterruptedDelivery.setUp
+    fifo = fixture.InterruptedDelivery.fifo
+    calls = fixture.InterruptedDelivery.calls
+    receipts = fixture.InterruptedDelivery.receipts
+    ingest = fixture.InterruptedDelivery.ingest
+    event = fixture.InterruptedDelivery.event
+
+    def prepare(self, custom):
+        self.store.write_text(STORE.replace("def store_memory", CHECK_LOCK + "\ndef store_memory")
+                              .replace('    if attempt == "first":', FAULTS + '    if attempt == "first":'))
+        if custom:
+            self.env["STALKER_BRAIN_STORE_CMD"] = str(self.store)
+        else:
+            # Check even before importing the fake package.
+            wrapper = self.root / "adapter"
+            wrapper.write_text("#!/usr/bin/env python3\nimport os, sys\nfrom pathlib import Path\n"
+                               "root = Path(os.environ['HOME'])\n" + CHECK_LOCK +
+                               "\nos.execv(sys.executable, [sys.executable, '-S', *sys.argv[1:]])\n")
+            wrapper.chmod(0o700)
+            self.env["STALKER_BRAINLAYER_PYTHON"] = str(wrapper)
+        self.stage = self.run_dir / ".stage-brainlayer.done"
+        self.state = self.run_dir / ".brainlayer-store-state.jsonl"
+        self.replay = self.run_dir / "orphaned_stores.jsonl"
+        self.journal = self.run_dir / (".brainlayer-digest-" + KEY.split(":")[1] + ".json")
+
+    def queue(self):
+        return subprocess.run([self.command[0], "queue-run", str(self.run_dir), "brain_store_timeout"],
+                              cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+
+    def tearDown(self):
+        self.assertFalse((self.root / "leaked-lock").exists(), "adapter inherited the run lock")
+
+
+class DigestRecovery(DeliveryFixture):
+    def uncertain(self, custom, fault):
+        self.prepare(custom)
+        first = self.ingest(fault)
+        queued = self.queue()
+        again = self.ingest("retry")
+        self.assertEqual(self.calls(), [f"{fault} {KEY}"], "unconfirmed digest was dispatched twice")
+        for proc in (first, queued, again):
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("reconcil", proc.stderr.lower())
+        self.assertFalse(self.stage.exists())
+        self.assertFalse(self.replay.exists(), "ambiguous digest entered the replay queue")
+        self.assertEqual(self.receipts(), [])
+        journal = json.loads(self.journal.read_text())
+        self.assertEqual(journal["record"], KEY)
+        self.assertNotIn("chunk_id", journal)
+        self.assertIn("record:" + KEY, journal["payload"]["tags"])
+        self.assertIn("status=unresolved", (self.run_dir / ".brainlayer-status").read_text())
+
+    def test_batch_lost_response(self):
+        self.uncertain(False, "lost")
+
+    def test_command_lost_response(self):
+        self.uncertain(True, "lost")
+
+    def test_batch_malformed_response(self):
+        self.uncertain(False, "malformed")
+
+    def test_command_malformed_response(self):
+        self.uncertain(True, "malformed")
+
+    def test_digest_changes_while_storing(self):
+        self.prepare(True)
+        first = self.ingest("change")
+        self.assertEqual(self.receipts(), [("stored", "chunk-change")])
+        self.assertFalse(self.stage.exists(), "the old digest ID closed a new version")
+        self.assertNotEqual(first.returncode, 0)
+        again = self.ingest("new")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertEqual(self.calls(), [f"change {KEY}", "new human-digest:" + hashlib.sha256(b"New version").hexdigest()])
+        self.assertTrue(self.stage.exists())
+
+    def test_versions_are_independent(self):
+        self.prepare(False)
+        self.ingest("lost")
+        (self.run_dir / "digest.md").write_bytes(b"new")
+        result = self.ingest("other")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.stage.exists())
+        (self.run_dir / "digest.md").write_bytes(DIGEST)
+        result = self.ingest("retry")
+        self.assertFalse(self.stage.exists(), "stale version left marked done")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.calls(), [f"lost {KEY}", "other human-digest:" + hashlib.sha256(b"new").hexdigest()])
+
+    def test_blank_legacy_digest_id_is_not_confirmation(self):
+        self.prepare(True)
+        self.state.write_text(json.dumps({"record": KEY, "status": "stored", "chunk_id": "  "}) + "\n")
+        result = self.queue()
+        self.assertNotEqual(result.returncode, 0, "blank digest receipt counted as delivered")
+        self.assertFalse(self.stage.exists())
+        self.assertFalse((self.root / "calls").exists())
+
+    def test_unreadable_attempt_stays_unresolved(self):
+        self.prepare(True)
+        self.journal.write_bytes(b'{"attempt":')
+        result = self.ingest("retry")
+        self.assertFalse((self.root / "calls").exists(), "discarded unreadable intent")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.journal.read_bytes(), b'{"attempt":')
+        self.assertFalse(self.stage.exists())
+        self.assertFalse(self.replay.exists())
+
+    def test_startup_failure_can_retry(self):
+        self.prepare(False)
+        db = self.root / "brainlayer/vector_store.py"
+        source = db.read_text()
+        db.write_text("raise ImportError('fixture startup failure')\n")
+        failed = self.ingest("offline")
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(len(self.replay.read_text().splitlines()), 4)
+        self.assertFalse(self.stage.exists())
+        db.write_text(source)
+        retry = self.ingest("recover")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.calls(), [f"recover {KEY}"])
+        self.assertEqual(self.receipts(), [("queued", None), ("stored", "chunk-recover")])
+        self.assertTrue(self.stage.exists())
+
+    def test_missing_command_can_retry(self):
+        self.prepare(True)
+        self.env["STALKER_BRAIN_STORE_CMD"] = str(self.root / "missing")
+        failed = self.ingest("offline")
+        self.assertEqual(failed.returncode, 0, failed.stderr)
+        self.assertFalse(self.journal.exists())
+        self.assertEqual(len(self.replay.read_text().splitlines()), 4)
+        self.env["STALKER_BRAIN_STORE_CMD"] = str(self.store)
+        retry = self.ingest("recover")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.calls(), [f"recover {KEY}"])
+        self.assertTrue(self.stage.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
