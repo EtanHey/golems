@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -346,6 +346,24 @@ esac
       }
     }, 15000);
   }
+
+  test("linked checkout status helper reports every missing job", () => {
+    const home = mkdtempSync(join(tmpdir(), "linked-status-"));
+    try {
+      const linked = join(home, "linked checkout");
+      symlinkSync(repoRoot, linked, "dir");
+      mkdirSync(join(home, "Library/LaunchAgents"), { recursive: true });
+      writeFileSync(join(home, "launchctl"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const rows = activeLabels.map(label => {
+        const result = Bun.spawnSync([realNode, join(linked, "launchd/job-status.mjs"), label, join(linked, "launchd", label + ".plist")],
+          { env: { HOME: home, PATH: home }, stdout: "pipe", stderr: "pipe" });
+        return [result.exitCode, result.stdout.toString().trim()];
+      });
+      expect(rows, "linked checkout skipped job status").toEqual(activeLabels.map(label => [1, `${label}: not installed`]));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   test("--status names a missing, drifted, scriptless or unloaded job and changes nothing", () => {
     const scratch = mkdtempSync(join(tmpdir(), "golems-launchd-status-"));
