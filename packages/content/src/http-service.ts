@@ -248,15 +248,6 @@ async function handlePipelineExecute(
     project: body.project as string | undefined,
     serviceUrl: `http://localhost:${PORT}`,
   });
-  const missing = result.outputs.find(output =>
-    !output.outputPath?.trim() && !output.outputBase64?.trim());
-  if (result.success && missing) {
-    const error = `${missing.pipelineId} returned no file or data`;
-    return Response.json({
-      routing: plan,
-      execution: { ...result, success: false, error },
-    }, { status: 502 });
-  }
 
   return Response.json({
     routing: plan,

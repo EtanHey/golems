@@ -52,7 +52,9 @@ it("B21 stops before sending a dependent step with no artifact", async () => {
   const send = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}));
   try {
     expect((await run(video)).error).toContain("Missing previous output");
-    expect((await run(image, video)).error).toContain("Missing previous output");
+    const missing = await run(image, video);
+    expect(missing.error).toBe("comfyui returned no file or data");
+    expect(missing.outputs).toEqual([]);
     expect((await run({ ...image, input: "$previous" })).error).toContain("Unsupported previous output");
     expect(send).toHaveBeenCalledTimes(1);
   } finally {

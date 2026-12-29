@@ -62,6 +62,12 @@ export async function executePlan(
     try {
       const stepStart = Date.now();
       const output = await executeStep(step, serviceUrl, context, outputs);
+      if (!output.outputPath?.trim() && !output.outputBase64?.trim()) {
+        return {
+          success: false, outputs, totalDurationMs: Date.now() - startTime,
+          error: `${step.pipelineId} returned no file or data`,
+        };
+      }
       output.durationMs = Date.now() - stepStart;
       outputs.push(output);
     } catch (err) {
