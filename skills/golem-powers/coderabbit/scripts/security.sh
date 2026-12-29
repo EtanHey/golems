@@ -33,11 +33,8 @@ echo ""
 echo "### Security Findings"
 echo ""
 
-if ! REVIEW=$(cr review --plain 2>&1) ||
-    grep -qiE 'rate[ _-]?limit(ed|[ _-](exceeded|reached|hit)|:|$)|too many requests|not (authenticated|logged in|signed in)|authentication (failed|required)|please (sign|log)[ -]?in|cr auth login|(sign|log)[ -]?in (required|to continue)' <<< "$REVIEW"; then
-    printf 'Review incomplete\n%s\n' "$REVIEW" >&2
-    exit 1
-fi
+source "$SCRIPT_DIR/review-output.sh"
+REVIEW=$(finished_review --plain)
 RESULTS=$(grep -iE 'security|inject|xss|csrf|auth|secret|password|token|credential|vulnerab' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then
