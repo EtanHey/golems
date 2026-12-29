@@ -65,6 +65,25 @@ describe("generateCoaching without biometric data", () => {
     });
   }
 
+  test("matches movement words in exclusion phrases", async () => {
+    for (const [entry, expected] of [
+      ["squatting", "walk + lunges, glute bridges, dead bugs"],
+      ["deep squats", "walk + lunges, glute bridges, dead bugs"],
+      ["squats and lunges", "walk + glute bridges, dead bugs"],
+      ["lunging, bridge and dead bug", "walk + squats"],
+      ["high-impact jumping", "walk + squats, lunges, glute bridges, dead bugs"],
+    ]) {
+      const input = makeInput("Tuesday");
+      input.protocol.body.injuries[0].avoidMovements = [entry];
+      expect((await generateCoaching(input)).workout.notes.split(".")[0]).toBe("10min " + expected);
+    }
+    for (const entry of ["running downhill", "slow jog", "short runs", "brunch"]) {
+      const input = makeInput("Monday");
+      input.protocol.body.injuries[0].avoidMovements = [entry];
+      expect((await generateCoaching(input)).workout.type).toBe(entry === "brunch" ? "walk + easy run" : "walk");
+    }
+  });
+
   test("omits excluded exercises from the workout list", async () => {
     const input = makeInput("Tuesday");
     input.protocol.body.injuries[0].avoidMovements = ["squats", " Lunge "];

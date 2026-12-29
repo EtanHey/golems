@@ -83,15 +83,14 @@ function pickWorkout(
     .map((i) => `${i.area}: avoid ${i.avoidMovements.join(", ")}`)
     .join(". ");
 
-  const excluded = new Set(protocol.body.injuries.flatMap((injury) =>
-    injury.avoidMovements.map((name) => name.trim().toLowerCase()),
-  ));
-  const walk = !["walk", "walking"].some((name) => excluded.has(name));
+  // Match named movements only. High-impact jumping names none of these.
+  const exclusions = protocol.body.injuries.flatMap((i) => i.avoidMovements);
+  const allowed = (pattern: RegExp) => !exclusions.some((text) => pattern.test(text));
+  const walk = allowed(/\bwalk(?:s|ed|ing)?\b/i);
   const isRunDay = ["Sunday", "Monday", "Wednesday", "Friday"].includes(
     dayOfWeek,
   );
-  const run = !["run", "running", "easy run", "jog", "jogging", "easy jog"]
-    .some((name) => excluded.has(name));
+  const run = allowed(/\b(?:run(?:s|ning)?|jog(?:s|ged|ging)?)\b/i);
   if (isRunDay && run) {
     return {
       type: walk ? "walk + easy run" : "easy run",
@@ -100,8 +99,15 @@ function pickWorkout(
     };
   }
 
-  const strength = isRunDay ? [] : ["squats", "lunges", "glute bridges", "dead bugs"]
-    .filter((name) => !excluded.has(name) && !excluded.has(name.slice(0, -1)));
+  const movements: [string, RegExp][] = [
+    ["squats", /\bsquat(?:s|ted|ting)?\b/i],
+    ["lunges", /\blung(?:e|es|ed|ing)\b/i],
+    ["glute bridges", /\bbridg(?:e|es|ed|ing)\b/i],
+    ["dead bugs", /\bdead\s+bugs?\b/i],
+  ];
+  const strength = isRunDay ? [] : movements
+    .filter(([, pattern]) => allowed(pattern))
+    .map(([name]) => name);
   if (!strength.length) {
     return walk
       ? { type: "walk", duration: "10 min", notes: `10min walk. ${injuries}` }
