@@ -295,7 +295,7 @@ fact; read the review that covers this head before an authorized merge.
 
 #### Review handoffs outside T3
 
-A Claude seat uses native `Monitor` with `/collab-monitor`'s filter for addressed review handoffs.
+A seat with native `Monitor` uses it, with `/collab-monitor`'s filter, for addressed review handoffs.
 Codex seats never arm it ("No collab-monitor wakes in Codex"). Query slim state/activity counts, then
 fetch full review bodies once when they change. The bans above still apply: no ScheduleWakeup or
 CronCreate polling turns for CI or reviews.
