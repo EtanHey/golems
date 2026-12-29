@@ -6333,7 +6333,7 @@ def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index
         yield bound, size, digest, ids, keys
 
 
-# ---------------------------------------------------------------- source-copy: files unpacked from pushed commits
+# ---------------------------------------------------------------- source-copy: files unpacked from known commits
 
 def source_copy_place(target):
     """The top of the checkout around the copy, which ignores the copy. No checkout around it tracks anything in it."""
@@ -6358,8 +6358,8 @@ def source_commit_files(top, commits):
             raise Refused(f'source-copy: {oid} is not a commit in this checkout. Fetch it or correct the row, '
                           'then preview again.')
         if not retirement_git(top, 'for-each-ref', '--count=1', '--contains', oid, 'refs/tags', 'refs/remotes'):
-            raise Refused(f'source-copy: no tag or remote-tracking branch reaches commit {oid}. Push it or name a '
-                          'pushed commit, then preview again.')
+            raise Refused(f'source-copy: no tag or remote-tracking branch reaches commit {oid}. Tag it here or '
+                          'list one that is reached, then preview again.')
         for row in retirement_git(top, 'ls-tree', '-r', '-t', '-z', '--full-tree', oid).split(b'\0')[:-1]:
             about, path = row.split(b'\t', 1)
             mode, _, blob = about.split(b' ')
@@ -6418,21 +6418,15 @@ def require_blobs(top, blobs):
         batch, total = [], 0
 
 
-def bytecode_sources(rel):
-    """The .py paths that <folder>/__pycache__/<name>.pyc can come from; a module's own name may hold dots."""
-    folder, _, name = rel.rpartition('/')
-    if not name.endswith('.pyc') or folder.rpartition('/')[2] != '__pycache__':
-        return []
-    parts = name.split('.')
-    return [folder.removesuffix('__pycache__') + '.'.join(parts[:count]) + '.py' for count in range(1, len(parts))]
+# Exactly the names CPython and pytest give the bytecode of <folder>/<stem>.py.
+BYTECODE = re.compile(r'((?:.+/)?)__pycache__/([^/]+)\.cpython-[0-9]+'
+                      r'(?:\.opt-[12]|-pytest-[0-9]+(?:\.[0-9]+)*(?:(?:a|b|rc|\.dev)[0-9]+)?)?\.pyc', re.DOTALL)
 
 
-def names_its_source(rel, sources):
-    """Whether bytecode has exactly the name Python or pytest gives it for a .py in sources, the proven ones."""
-    return any(source in sources and re.fullmatch(
-        re.escape(source.rpartition('/')[2].removesuffix('.py'))
-        + r'\.[a-z]+-[0-9]+(?:-pytest-[0-9][0-9a-z.]*)?(?:\.opt-[12])?\.pyc', rel.rpartition('/')[2])
-        for source in bytecode_sources(rel))
+def bytecode_source(rel):
+    """The .py that a bytecode file is named after, or None for any other name."""
+    match = BYTECODE.fullmatch(rel)
+    return match and f'{match[1]}{match[2]}.py'
 
 
 def source_saved_files(entry, entries, loose):
@@ -6475,9 +6469,11 @@ def source_copy_proof(bound, home, entry, entries, tracked):
         rows = tracked.get(rel, ())
         oid = None if kind == _DIR else blob_id(fd, name, info)
         proven = any(row[0] == kind and oid in (None, row[1]) for row in rows)
-        # A pushed commit lifts the name lists, never the session history rule.
+        # A listed commit lifts the name lists, never the session history rule.
         label = deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, kind == _FILE,
                            {'session history'} if proven else None)
+        if kind == _DIR and not proven and bytecode_source(rel):
+            label = 'a folder named like bytecode'
         if label:
             denied[rel] = label
         if proven and oid:
@@ -6488,14 +6484,17 @@ def source_copy_proof(bound, home, entry, entries, tracked):
             loose[rel] = oid
         elif not proven and kind == _LINK:
             links.append(rel)
-    bytecode = {rel for rel in loose if not sources.isdisjoint(bytecode_sources(rel))}
+    if links:
+        raise Refused(f'source-copy: {count_of(len(links), "link is", "links are")} in no listed commit: '
+                      f'{listing(links)}. List its commit or move it out, then preview again.')
+    bytecode = {rel for rel in loose if bytecode_source(rel) in sources}
     edited = {rel: oid for rel, oid in loose.items() if rel not in bytecode}
     saved = source_saved_files(entry, entries, edited) if 'saved_to' in entry else None
-    if unknown := sorted(links + [rel for rel in edited if saved is None or rel not in saved[1]]):
+    if unknown := [rel for rel in edited if saved is None or rel not in saved[1]]:
         raise Refused(f'source-copy: {count_of(len(unknown), "file fits", "files fit")} no listed commit and no copy '
                       f'under saved_to: {listing(unknown)}. Name the commit or save the files, then preview again.')
     for rel, label in denied.items():
-        if label == 'session history' or not names_its_source(rel, sources):
+        if rel not in bytecode:
             raise Refused(f'source-copy: contains {label} ({rel}). Move it out if it is yours to keep, '
                           'then preview again.')
     note = (f'{count_of(len(keys) - 1, "entry", "entries")}, all files in the listed commits except {len(bytecode)} '
