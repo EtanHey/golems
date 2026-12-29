@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,6 +17,9 @@ beforeEach(() => {
   for (const script of ["backup-workflows.sh", "restore-workflows.sh"]) {
     copyFileSync(join(import.meta.dir, "../../scripts", script), join(root, "scripts", script));
   }
+  // The original standalone scripts are also exercised by the regression replay.
+  const helper = join(import.meta.dir, "../../scripts/workflow_snapshot.py");
+  if (existsSync(helper)) copyFileSync(helper, join(root, "scripts/workflow_snapshot.py"));
   posted.length = 0;
   server = Bun.serve({
     hostname: "127.0.0.1",
@@ -41,7 +44,10 @@ async function run(action: "backup" | "restore", body: unknown, status = 200) {
   answer = typeof body === "function" ? (url) => body(url) : () => Response.json(body, { status });
   const proc = Bun.spawn(["bash", `scripts/${action}-workflows.sh`, server.url.origin], {
     cwd: root,
-    env: { PATH: process.env.PATH },
+    env: {
+      PATH: process.env.PATH, HOME: root, CURL_HOME: root, TMPDIR: root,
+      PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1",
+    },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -56,7 +62,7 @@ test("backup follows encoded cursors and refuses incomplete pages", async () => 
   for (const mode of ["ok", "error", "missing", "repeat"]) {
     let calls = 0;
     const result = await run("backup", (url: URL) => {
-      if (++calls === 1) return Response.json({ data: [{ id: "1", name: "A" }], nextCursor: cursor });
+      if (++calls === 1) return Response.json({ data: [{ id: "1", name: "A", revision: mode }], nextCursor: cursor });
       if (calls > 2 || url.searchParams.get("cursor") !== cursor) return new Response(null, { status: 400 });
       if (mode === "error") return Response.json({ data: [] }, { status: 503 });
       if (mode === "missing") return Response.json({});
@@ -71,6 +77,11 @@ test("backup follows encoded cursors and refuses incomplete pages", async () => 
       expect(result.code).not.toBe(0);
       expect(result.stdout).not.toContain("Backup complete");
     }
+    const first = { id: "1", name: "A", revision: "ok" };
+    expect(readFileSync(join(workflows, "1_a.json"), "utf8")).toBe(JSON.stringify(first, null, 2));
+    posted.length = 0;
+    expect((await run("restore", {})).code).toBe(0);
+    expect(posted).toEqual([first, { id: "2", name: "B" }]);
   }
 }, 20000);
 
@@ -182,4 +193,13 @@ test("restore counts only accepted workflows", async () => {
   const accepted = await run("restore", {}, 201);
   expect(accepted.code).toBe(0);
   expect(accepted.stdout).toContain("Restored 1");
+}, 20000);
+
+test("restore stops on an HTTP rejection after one accepted workflow", async () => {
+  for (const name of ["a", "b", "c"]) writeFileSync(join(workflows, name + ".json"), JSON.stringify({ name }));
+  const result = await run("restore", () => new Response(null, { status: posted.length === 1 ? 201 : 422 }));
+  expect(result.code).not.toBe(0);
+  expect(result.stderr).toContain("Restore failed (HTTP 422) after 1 workflows");
+  expect(result.stdout).not.toContain("Restored");
+  expect(posted).toEqual([{ name: "a" }, { name: "b" }]);
 }, 20000);
