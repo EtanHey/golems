@@ -73,7 +73,7 @@ except OSError as error:
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
          'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph', 'released-clone',
-         'store-work-copy', 'runtime-copy', 'old-keg', 'codeql-database')
+         'store-work-copy', 'runtime-copy', 'old-keg', 'codeql-database', 'source-copy')
 KEG_PREFIX = Path('/opt/homebrew')
 KEG_SYSTEM_JOBS = (Path('/Library/LaunchAgents'), Path('/Library/LaunchDaemons'))
 KEG_FORMULAS = frozenset(('brainlayer', 'voicelayer', 'cmuxlayer'))
@@ -89,6 +89,7 @@ KIND_KEYS = {'app-bundle-with-release': APP_KEYS, 'release-asset-copy': {'releas
              'moved-aside-app': {'release'},  # optional: without it the copy can only go by age
              'retired-checkout': {'bundles', 'patches'},
              'released-clone': {'reflog_only', 'release_tags', 'saved_to'},
+             'source-copy': {'commits', 'saved_to'},
              'unreleased-bundle': UNRELEASED_KEYS, 'verified-archive': {'receipt_dir'},
              **dict.fromkeys(RULING_KINDS, {'ruling_file'}),
              'store-work-copy': {'ruling_file', 'live_store', 'backup'},
@@ -1243,7 +1244,13 @@ def validate_entry(entry, home):
             # Refusals print this path in a tab-separated row, so a tab would split it.
             if key in entry and (not clean_absolute(entry[key]) or entry[key].startswith('//')
                                  or '\t' in entry[key] or entry[key] == '/'):
-                raise Refused('released-clone: saved_to must be an absolute, normalized folder path')
+                raise Refused(f'{kind}: saved_to must be an absolute, normalized folder path')
+            continue
+        if key == 'commits':
+            commits = entry.get(key)
+            if not isinstance(commits, list) or not 1 <= len(commits) <= 5 or not all(
+                    isinstance(oid, str) and re.fullmatch('[0-9a-f]{40}', oid) for oid in commits):
+                raise Refused('source-copy: commits must list one to five full 40-hex commit ids')
             continue
         if key == 'release_tags':
             tags = entry.get(key, [])
@@ -1340,6 +1347,8 @@ def validate_entry(entry, home):
         raise Refused(f'model-graph: expected one .dot or .json file below <checkout>/{NOINDEX}/')
     if kind == 'codeql-database' and NOINDEX not in rel.parts[1:-1]:
         raise Refused(f'codeql-database: name only the database directory below <checkout>/{NOINDEX}/')
+    if kind == 'source-copy' and NOINDEX not in rel.parts[1:-1]:
+        raise Refused(f'source-copy: name the top folder of one copy below <checkout>/{NOINDEX}/')
     if kind == 'model-graph' and target.suffix == '.json' and not (
             target.name == 'graph.json' or target.name.endswith('-graph.json')):
         raise Refused('model-graph: a .json must be named graph.json or end in -graph.json')
@@ -1584,14 +1593,16 @@ def open_parent(target, *, mount_root=None, owned_from=None):
 
 
 def check_path(target, home, *, archive_file=False, retired=False, released=False, scratch=False, ruled=False, raw=False,
-               work_copy=False, moved_aside=False, graph=False, store_copy=False, runtime=None, keg=False, codeql=False):
+               work_copy=False, moved_aside=False, graph=False, store_copy=False, runtime=None, keg=False, codeql=False,
+               source_copy=False):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds. work_copy judges no name here: every file in it is
     proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
     came from, and its signature says what it is (inspect_moved_aside)."""
     if archive_file and (retired or released):
         raise Refused('archive_file and retired cannot both be set')
-    own_volume = archive_file or scratch or ruled or raw or work_copy or graph or store_copy or runtime or codeql
+    own_volume = (archive_file or scratch or ruled or raw or work_copy or graph or store_copy or runtime or codeql
+                  or source_copy)
     parent_fd = open_parent(target, mount_root=home if own_volume or keg else None, owned_from=home if keg else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
@@ -6221,14 +6232,14 @@ def clone_file_proof(path, rel, expected=None):
         os.close(fd)
 
 
-def clone_saved_files(bound, keys, saved, loose, entries):
-    """Check both names after the last slow lookup. Bind the copies and their bytes to the preview."""
+def saved_folder(saved, entries, clones=None):
+    """(folder, its stat) for a saved_to that is no temporary folder and overlaps no row's target, nor lies in
+    clones, the stat of a released clone's parent folder."""
     folder = Path(saved)
     root = bind_identity(folder)
     if root is None or not stat.S_ISDIR(root.st_mode):
         raise Refused(f'saved_to must be a directory reached without symlinks ({saved})')
-    parent = os.fstat(bound.parent_fd)
-    if os.path.samestat(root, parent) or inside_by_identity(saved, parent):
+    if clones is not None and (os.path.samestat(root, clones) or inside_by_identity(saved, clones)):
         raise Refused(f'saved_to is in the clone worktrees folder ({saved})')
     temporary = ('/tmp', '/var/tmp', '/var/folders', '/private/tmp', '/private/var/tmp',
                  '/private/var/folders', '/dev/shm', *(os.environ.get(k) for k in ('TMPDIR', 'TEMP', 'TMP')))
@@ -6239,7 +6250,12 @@ def clone_saved_files(bound, keys, saved, loose, entries):
         target = other.get('path') if isinstance(other, dict) else None
         if clean_absolute(target) and (overlaps(target, folder) or overlaps_by_identity(target, folder)):
             raise Refused(f'saved_to overlaps a manifest target ({target})')
+    return folder, root
 
+
+def clone_saved_files(bound, keys, saved, loose, entries):
+    """Check both names after the last slow lookup. Bind the copies and their bytes to the preview."""
+    folder, root = saved_folder(saved, entries, os.fstat(bound.parent_fd))
     proofs = {}
     for rel in loose:
         try:
@@ -6316,6 +6332,153 @@ def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index
         yield bound, size, digest, ids, keys
 
 
+# ---------------------------------------------------------------- source-copy: files unpacked from pushed commits
+
+def source_copy_place(target):
+    """The top of the checkout around the copy, which ignores the copy. No checkout around it tracks anything in it."""
+    top, tracked = tracked_inside(target, committed=True)
+    if top is None or inside_archive(top) or not target.parent.is_relative_to(top / NOINDEX):
+        raise Refused(f'source-copy: name one copy below {NOINDEX} at the top of its Git checkout')
+    if tracked:
+        raise Refused('source-copy: Git tracks content here. Leave this folder in place.')
+    try:
+        ignored_output(top, target, 'copy')
+    except Refused as error:
+        raise Refused(f'source-copy: {error}. Leave this folder in place.') from None
+    return top
+
+
+def source_commit_files(top, commits):
+    """{path: {(file type, blob or tree id)}} over the commits. A tag or a remote-tracking branch reaches each one."""
+    tracked = {}
+    for oid in commits:
+        kind = retirement_git(top, 'cat-file', '--batch-check=%(objecttype)', data=oid.encode() + b'\n')
+        if kind != b'commit\n':
+            raise Refused(f'source-copy: {oid} is not a commit in this checkout. Fetch it or correct the row, '
+                          'then preview again.')
+        if not retirement_git(top, 'for-each-ref', '--count=1', '--contains', oid, 'refs/tags', 'refs/remotes'):
+            raise Refused(f'source-copy: no tag or remote-tracking branch reaches commit {oid}. Push it or name a '
+                          'pushed commit, then preview again.')
+        for row in retirement_git(top, 'ls-tree', '-r', '-t', '-z', '--full-tree', oid).split(b'\0')[:-1]:
+            about, path = row.split(b'\t', 1)
+            mode, _, blob = about.split(b' ')
+            tracked.setdefault(os.fsdecode(path), set()).add((stat.S_IFMT(int(mode, 8)), blob.decode()))
+    return tracked
+
+
+def blob_id(dir_fd, name, info):
+    """Git's object id of a regular file's raw bytes or of a symlink's target text. No Git filter runs."""
+    digest = hashlib.sha1(b'blob %d\0' % info.st_size, usedforsecurity=False)
+    if stat.S_ISLNK(info.st_mode):
+        digest.update(os.fsencode(os.readlink(name, dir_fd=dir_fd)))
+        return digest.hexdigest()
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=dir_fd)
+    with os.fdopen(fd, 'rb') as handle:
+        before = unlink_key(os.fstat(fd))
+        while chunk := handle.read(SCAN_CHUNK):
+            digest.update(chunk)
+        if not before == unlink_key(os.fstat(fd)) == unlink_key(info):
+            raise Refused(f'source-copy: {name} changed while it was read. Preview again when nothing writes to it.')
+    return digest.hexdigest()
+
+
+def bytecode_sources(rel):
+    """The .py paths that <folder>/__pycache__/<name>.pyc can come from; a module's own name may hold dots."""
+    folder, _, name = rel.rpartition('/')
+    if not name.endswith('.pyc') or folder.rpartition('/')[2] != '__pycache__':
+        return []
+    parts = name.split('.')
+    return [folder.removesuffix('__pycache__') + '.'.join(parts[:count]) + '.py' for count in range(1, len(parts))]
+
+
+def source_saved_files(entry, entries, loose):
+    """The (saved_to identity, {path: (file identity, blob id)}) of the loose files with an identical copy there."""
+    folder, root = saved_folder(entry['saved_to'], entries)
+    proofs = {}
+    for rel, oid in loose.items():
+        path = folder / rel
+        try:
+            fd = open_parent(path)
+        except Refused:
+            continue  # no copy there: the caller names the file
+        try:
+            info = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
+            if stat.S_ISREG(info.st_mode) and blob_id(fd, path.name, info) == oid:
+                proofs[rel] = file_identity(info), oid
+        finally:
+            os.close(fd)
+    return (root.st_dev, root.st_ino), proofs
+
+
+def source_copy_proof(bound, home, entry, entries, tracked):
+    """Every file is in one of the commits, or is bytecode of such a file, or has an identical copy under saved_to.
+    Returns the allocated size, the unlink key of every entry, the saved copies and a note."""
+    ancestors = bound.target.relative_to(home).parts
+    keys, size = {'.': unlink_key(bound.info)}, bound.info.st_blocks * 512
+    sources, loose, links, denied = set(), {}, [], None
+    for rel, info, fd, name in walk_fd(bound.root_fd):
+        kind = stat.S_IFMT(info.st_mode)
+        if fold(name) == '.git':
+            raise Refused(f'source-copy: contains Git metadata ({rel}). A clone or worktree is not a plain copy, '
+                          'leave it in place.')
+        if kind not in ENTRY_TYPES or info.st_dev != bound.info.st_dev or info.st_uid != os.getuid():
+            raise Refused(f'source-copy: {rel} is a special file, a mount point or another user\'s. Look at it before '
+                          'previewing again.')
+        if kind != _DIR and info.st_nlink != 1:
+            raise Refused(f'source-copy: {rel} has a second hard link. Look at it before previewing again.')
+        keys[rel] = unlink_key(info)
+        size += info.st_blocks * 512
+        rows = tracked.get(rel, ())
+        oid = None if kind == _DIR else blob_id(fd, name, info)
+        proven = any(row[0] == kind and oid in (None, row[1]) for row in rows)
+        # A pushed commit lifts the name lists, never the session history rule.
+        label = deny_class(name, ancestors + tuple(rel.split('/')[:-1]), info.st_size, kind == _FILE,
+                           {'session history'} if proven else None)
+        if label and denied is None:
+            denied = f'source-copy: contains {label} ({rel})'
+        if proven and kind == _FILE:
+            sources.add(rel)
+        elif not proven and kind == _FILE:
+            loose[rel] = oid
+        elif not proven and kind == _LINK:
+            links.append(rel)
+    bytecode = {rel for rel in loose if not sources.isdisjoint(bytecode_sources(rel))}
+    edited = {rel: oid for rel, oid in loose.items() if rel not in bytecode}
+    saved = source_saved_files(entry, entries, edited) if 'saved_to' in entry else None
+    if unknown := sorted(links + [rel for rel in edited if saved is None or rel not in saved[1]]):
+        raise Refused(f'source-copy: {count_of(len(unknown), "file fits", "files fit")} no listed commit and no copy '
+                      f'under saved_to: {listing(unknown)}. Name the commit or save the files, then preview again.')
+    if denied:
+        raise Refused(f'{denied}. Move it out if it is yours to keep, then preview again.')
+    note = (f'{count_of(len(keys) - 1, "entry", "entries")}, all files in the listed commits except {len(bytecode)} '
+            f'bytecode and {len(edited)} saved')
+    return size, keys, saved, note
+
+
+@contextmanager
+def proven_source_copy(entry, home, entries, *, plan=None, idents=None, index=None):
+    target = validate_entry(entry, home)
+    with check_path(target, home, source_copy=True) as bound:
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        tracked = source_commit_files(source_copy_place(target), entry['commits'])
+        size, keys, saved, note = source_copy_proof(bound, home, entry, entries, tracked)
+    # Our own descriptors are closed for lsof. Then bind the folder again and compare the whole tree.
+    unused(target)
+    with check_path(target, home, source_copy=True) as bound:
+        source_copy_place(target)
+        check_no_process(target, 'source-copy')
+        digest = sha256_bytes(canonical_json([keys, saved]))
+        if plan is not None and (bound.root_id() != plan['root'] or digest != plan['tree_sha256']):
+            raise Refused('source-copy: changed since the preview. Preview again when nothing writes to it.')
+        if saved is not None:
+            recheck_clone_copies(Path(entry['saved_to']), saved)
+        if entry_keys(bound) != keys:
+            raise Refused('source-copy: changed during the checks. Preview again when nothing writes to it.')
+        confirm_root(bound)
+        yield bound, size, digest, {rel: (*key[:3], (key, None)) for rel, key in keys.items() if rel != '.'}, note
+
+
 # ---------------------------------------------------------------- evaluation
 
 def manifest_proofs(entries, targets, home):
@@ -6332,6 +6495,9 @@ def manifest_proofs(entries, targets, home):
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
         elif entry['kind'] == 'released-clone':
             proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
+            if 'saved_to' in entry:
+                folders.append((index, 'saved_to', entry['saved_to']))
+        elif entry['kind'] == 'source-copy':
             if 'saved_to' in entry:
                 folders.append((index, 'saved_to', entry['saved_to']))
         elif entry['kind'] == 'verified-archive':
@@ -6620,6 +6786,11 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                         check_clone_links(result, keys, clone_links)
                     del keys
                 continue
+            if entry['kind'] == 'source-copy':
+                with proven_source_copy(entry, home, entries, idents=idents, index=index) as (
+                        bound, size, digest, _, note):
+                    result.update(bytes=size, tree_sha256=digest, root=bound.root_id(), verdict='ELIGIBLE', why=note)
+                continue
             if entry['kind'] == 'drive-verified-raw':
                 with verified_raw(entry, home, drive, idents=idents, index=index) as (bound, digest, ruling):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
@@ -6856,7 +7027,8 @@ def remove_contents(fd, prefix, ids, unlinked, digest_file, remove_name, *, last
     right after their stat: POSIX has no unlink-by-handle, so that gap is the one window left.
     unlinked (remove_bound) counts the names unlinked so far per hard-linked inode (require_checked).
     """
-    names = sorted(os.listdir(fd))
+    # Bytecode goes before the sources beside it, which prove it to a source-copy row previewed again after a stop.
+    names = sorted(os.listdir(fd), key=lambda name: (name != '__pycache__', name))
     for name in last:
         # Keep the evidence needed to recheck an interrupted cleanup. Only the
         # root call defers names; they are checked before anything goes and again at their turn.
@@ -6970,6 +7142,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
                 raise failure(f'removal stopped in place at {bound.target}. Any remaining files stay there. '
                               + 'The install receipt is gone, so look at the folder by hand. ' * by_hand +
                               f'{type(error).__name__}: {error}') from error
+        return
+    if entry['kind'] == 'source-copy':
+        with proven_source_copy(entry, home, entries, plan=plan) as (bound, _, _, ids, _):
+            remove_bound(bound, ids)
         return
     if entry['kind'] == 'drive-verified-raw':
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
@@ -7975,6 +8151,8 @@ def row(mode, entry, result, preview_id):
     if result.get('kind') == 'released-clone':
         ruling.update(result.get('clone', {}))
         ruling['authority_checked'] = result.get('authority_checked', 'unverified')
+    if result.get('kind') == 'source-copy':
+        ruling.update(commits=entry.get('commits'), saved_to=entry.get('saved_to'))
     return {'time': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'host': socket.gethostname(),
             'caller': caller(), 'mode': mode, 'preview': preview_id, 'path': result.get('path'),
             'script_sha256': SCRIPT_SHA256, 'inputs_sha256': INPUTS_SHA256,
@@ -8149,7 +8327,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                     why = 'tree or verdict changed since preview; nothing removed'
                     if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
                                            'model-graph', 'released-clone', 'store-work-copy', 'runtime-copy', 'old-keg',
-                                           'unreleased-bundle', 'codeql-database')
+                                           'unreleased-bundle', 'codeql-database', 'source-copy')
                             and result['path'] in drift):
                         if 'checks' in result:
                             compare_authority_pin(result, plan)

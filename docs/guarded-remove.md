@@ -112,6 +112,7 @@ refused for another reason still refuses the rows it conflicts with.
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
 | `codeql-database` | One [idle CodeQL database](#codeql-database) below a checkout's ignored `.build.noindex/`, with a language marker and its matching database folder. |
+| `source-copy` | One [unpacked copy of pushed commits](#source-copy) below a checkout's ignored `.build.noindex/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -1137,6 +1138,53 @@ those go with it. Copy out any results you still need first.
   and file identities to the preview and repeat the checks before removal.
   If the evidence changes, inspect the folder and preview again.
 
+## `source-copy`
+
+A review often unpacks whole commits with `git archive` to compare them. Git can
+make every byte of such a copy again. Name the copy's own top folder and the
+commits its files come from.
+
+```json
+[{
+  "kind": "source-copy",
+  "path": "/Users/<you>/work/project/.build.noindex/review/run-1/mix",
+  "commits": ["0123456789abcdef0123456789abcdef01234567"],
+  "saved_to": "/Users/<you>/work/project/docs.local/review-edits",
+  "reason": "Finished review, only two files were edited by hand",
+  "authority": "Example owner decision, row 5"
+}]
+```
+
+- **The place.** The copy is below `.build.noindex` at the top of its nearest Git
+  checkout. That checkout ignores it, and no checkout around it tracks anything in
+  it. The current user owns every entry. A `.git` file or folder anywhere inside
+  refuses, so a clone or a worktree is never a source copy.
+- **`commits`.** One to five full 40-character commit ids of that checkout. A tag or
+  a remote-tracking branch must reach each one. This reads local refs and does not
+  fetch. A copy may mix files of several listed commits.
+- **The files.** Each regular file must have the same bytes as the file at the same
+  path in one of the commits. A symlink must have the same target text as the
+  tracked symlink there. It is never followed. Git's own object id over the raw
+  bytes decides, and no Git filter runs. File modes are not compared. A missing
+  file is fine, and an empty folder is too.
+- **Files in no commit.** Two sorts are allowed. One is
+  `__pycache__/<name>.pyc` beside a `.py` file that a commit proves. The other is a
+  regular file with an identical copy at the same relative path under `saved_to`.
+  Anything else refuses the row, which names the first five paths and the count.
+- **`saved_to`** is optional. It is a folder outside every manifest target and every
+  temporary folder. The remover reads it and never writes there.
+- **Names.** The database, model, backup and secret [name lists](#refusals-the-whole-entry-nothing-removed)
+  do not apply to a file or folder that a commit proves. They do apply to the copy's
+  own name and to files in no commit, so bytecode of a tracked `token.py` refuses.
+  Session history refuses even when a commit has it.
+- **Links and use.** A file with a second hard link refuses. Preview and apply check
+  open files and running programs. Every entry must be unchanged from the preview
+  until its removal.
+- **After a stop.** Preview the same row again and apply it. Within a folder the
+  bytecode goes before the sources that prove it, so the rest can still be checked.
+
+Receipts add `commits` and `saved_to`, which say how to make the copy again.
+
 ## `model-graph`
 
 TLC, the TLA+ model checker, writes its whole state graph to disk when it runs with `-dump dot`. One file can reach
@@ -1501,7 +1549,7 @@ refusals below still apply.
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
-- For released clones, store work copies, unreleased bundles, moved-aside apps, CodeQL databases and old kegs,
+- For released clones, store work copies, unreleased bundles, moved-aside apps, CodeQL databases, source copies and old kegs,
   a command line naming the folder counts as running. Both spellings of a path count.
   A calling system shell started with
   command text does not count. End the program or restart the computer and preview again.
@@ -1764,6 +1812,7 @@ Checks it never reached say `not evaluated`. The line number and digest stay
 empty unless that round found the exact authority line in the record.
 `drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
 `archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`;
+`source-copy` adds `commits` and `saved_to`;
 `moved-aside-app` adds `route` (`release` or `age`) and `ds_store` (each unlisted `.DS_Store`). A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.
