@@ -229,6 +229,8 @@ def test_only_the_push_line_names_destinations(tmp_path, _run):
         ("git push -u origin feature\ngh pr create --base main --fill", 0),
         ("git push origin feature # note\ngit checkout main", 0),
         ("git push origin feature # don't retry\necho main", 0),
+        ("git push origin feature # not main", 0),
+        ("git push origin main # don't retry", 2),
         ("git push -u \\\n  origin feature", 0),
         ("git push origin \\\n  main", 2),
         ("git push origin main\necho don't", 2),
