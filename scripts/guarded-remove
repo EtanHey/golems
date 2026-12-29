@@ -72,7 +72,7 @@ except OSError as error:
 KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy', 'retired-checkout',
          'unreleased-bundle', 'verified-archive', 'worktree-scratch', 'ignored-eval-run', 'ruled-folder',
          'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph', 'released-clone',
-         'store-work-copy')
+         'store-work-copy', 'runtime-copy')
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
 RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy',
                 'store-work-copy'}
@@ -1233,6 +1233,8 @@ def validate_entry(entry, home):
     if extra:
         raise Refused(f'unknown field(s): {", ".join(sorted(extra))}')
     for key in sorted(allowed):
+        if kind == 'runtime-copy' and key == 'reason' and key not in entry:
+            continue
         if key == 'saved_to':
             # Refusals print this path in a tab-separated row, so a tab would split it.
             if key in entry and (not clean_absolute(entry[key]) or entry[key].startswith('//')
@@ -1277,9 +1279,13 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
-            if root == '.t3' and kind in SCRATCH_KINDS and in_t3_worktrees(rel):
-                continue
+            if root == '.t3' and in_t3_worktrees(rel):
+                # The runtime suffix itself cannot supply the project or worktree ID.
+                if kind in SCRATCH_KINDS or (kind == 'runtime-copy' and 'vite-plus' in rel.parts[4:]):
+                    continue
             raise Refused(f'path is inside protected root ~/{root}')
+    if kind == 'runtime-copy':
+        runtime_shared(target, home)
     if kind == 'ignored-eval-run':
         if target.parts[-4:-2] != ('docs.local', 'evals'):
             raise Refused('ignored-eval-run: expected docs.local/evals/<set>/<name> inside a linked worktree')
@@ -1563,22 +1569,22 @@ def open_parent(target, *, mount_root=None):
 
 
 def check_path(target, home, *, archive_file=False, retired=False, released=False, scratch=False, ruled=False, raw=False,
-               work_copy=False, moved_aside=False, graph=False, store_copy=False):
+               work_copy=False, moved_aside=False, graph=False, store_copy=False, runtime=None):
     """Bind one directory or allowed file. Refuse links, aliases, repos and mount points.
     The caller closes the parent and target fds. work_copy judges no name here: every file in it is
     proven by its bytes (inspect_work_copy). Nor does moved_aside: the update names a copy after the path it
     came from, and its signature says what it is (inspect_moved_aside)."""
     if archive_file and (retired or released):
         raise Refused('archive_file and retired cannot both be set')
-    own_volume = archive_file or scratch or ruled or raw or work_copy or graph or store_copy
+    own_volume = archive_file or scratch or ruled or raw or work_copy or graph or store_copy or runtime
     parent_fd = open_parent(target, mount_root=home if own_volume else None)
     try:
         info = os.stat(target.name, dir_fd=parent_fd, follow_symlinks=False)
         if stat.S_ISLNK(info.st_mode):
             raise Refused(f'path is a symlink or is reached through one ({target})')
-        is_file = archive_file or raw or graph or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
+        is_file = archive_file or raw or graph or runtime or ((scratch or work_copy) and stat.S_ISREG(info.st_mode))
         file_kind = ('drive-verified-raw' if raw else 'archive-work-copy' if work_copy else
-                     'model-graph' if graph else 'verified-archive')
+                     'model-graph' if graph else 'runtime-copy' if runtime else 'verified-archive')
         if is_file:
             if not stat.S_ISREG(info.st_mode):
                 raise Refused(f'{file_kind}: expected one regular file')
@@ -1603,11 +1609,11 @@ def check_path(target, home, *, archive_file=False, retired=False, released=Fals
                 raise Refused('store-work-copy: other owner')
             if stat.S_IMODE(bound.info.st_mode) != 0o700:
                 raise Refused('store-work-copy: expected mode 0700')
-        if (ruled or raw or work_copy or graph) and bound.info.st_uid != os.getuid():
+        if (ruled or raw or work_copy or graph or runtime) and bound.info.st_uid != os.getuid():
             kind = 'ruled-folder' if ruled else file_kind
             raise Refused(f'{kind}: other owner (.)')
         if is_file:
-            if bound.info.st_nlink != 1:
+            if runtime != 'shared' and bound.info.st_nlink != 1:
                 kind = 'worktree-scratch' if scratch else file_kind
                 raise Refused(f'{kind}: link count must be one')
         else:
@@ -4691,6 +4697,64 @@ def proven_graph(entry, home, *, plan=None, idents=None, index=None):
         yield bound, digest
 
 
+# ---------------------------------------------------------------- runtime-copy
+def runtime_shared(target, home):
+    version = r'[0-9]+\.[0-9]+\.[0-9]+'
+    match = re.search(rf'(?:^|/)vite-plus/(js_runtime/node/{version}/bin/node|'
+                      rf'package_manager/bun/{version}/bun/bin/bun\.native)\Z', target.relative_to(home).as_posix())
+    if not match:
+        raise Refused('runtime-copy: expected a versioned Node or Bun executable under vite-plus')
+    return home / '.local/share/vite-plus' / match[1]
+
+
+def runtime_hash(bound):
+    digest = hashlib.sha256()
+    while block := os.read(bound.root_fd, 1 << 20):
+        digest.update(block)
+    if os.lseek(bound.root_fd, 0, os.SEEK_CUR) != bound.info.st_size:
+        raise Refused('runtime-copy: incomplete read')
+    return digest.hexdigest()
+
+
+@contextmanager
+def proven_runtime(entry, home, hashes, *, plan=None, idents=None, index=None):
+    target = validate_entry(entry, home)
+    shared = runtime_shared(target, home)
+    with ExitStack() as stack, ExitStack() as target_check:
+        bound = target_check.enter_context(check_path(target, home, runtime='target'))
+        if plan is None:
+            require_bound_as_checked(bound, idents, index)
+        try:
+            source = stack.enter_context(check_path(shared, home, runtime='shared'))
+            if inside_by_identity(target, (home / '.local/share/vite-plus').stat()):
+                raise Refused('target is inside the shared folder')
+            key = unlink_key(source.info)
+            if key not in hashes:
+                hashes[key] = runtime_hash(source)
+        except (OSError, Refused) as error:
+            raise Refused(f'runtime-copy: shared runtime {shared}: {error}') from None
+        digest = runtime_hash(bound)
+        if digest != hashes[key]:
+            raise Refused('runtime-copy: SHA-256 differs from shared runtime')
+        proof = sha256_bytes(canonical_json([file_identity(bound.info), file_identity(source.info), digest]))
+        if plan is not None:
+            if plan['root'] != bound.root_id() or plan['tree_sha256'] != proof:
+                raise Refused('runtime-copy: target or shared runtime changed since preview')
+            # Close our own reader before lsof, then bind the exact file we hashed again.
+            identity = file_identity(bound.info)
+            target_check.close()
+            check_lsof(['--', str(target)])
+            bound = stack.enter_context(check_path(target, home, runtime='target'))
+            if file_identity(bound.info) != identity:
+                raise Refused('runtime-copy: target changed during busy check')
+        for item in (source, bound):
+            confirm_root(item)
+            now = os.stat(item.name, dir_fd=item.parent_fd, follow_symlinks=False)
+            if file_identity(now) != file_identity(item.info):
+                raise Refused(f'runtime-copy: file changed during verification ({item.target})')
+        yield bound, proof
+
+
 # ---------------------------------------------------------------- archive-work-copy
 # What an archive job leaves behind: the stage it packed, the pack files, and the download it fetched back to
 # check, with the tree extracted from it. The receipts are the ones verified-archive reads. Every byte removed is
@@ -5787,7 +5851,7 @@ def proven_clone(entry, home, receipt, entries, *, plan=None, idents=None, index
 
 # ---------------------------------------------------------------- evaluation
 
-def manifest_proofs(entries, targets):
+def manifest_proofs(entries, targets, home):
     """The proof files and receipt folders that validated rows rely on: proofs as (owner row, role, path),
     folders as (owner row, role, path), and blind as (owner row, receipt folder) for each staged receipt
     whose stage cannot be established. A new kind lists its proof files here; every other row's target
@@ -5795,7 +5859,9 @@ def manifest_proofs(entries, targets):
     proofs, folders, blind, staged = [], [], [], {}
     for index in targets:
         entry = entries[index]
-        if entry['kind'] == 'retired-checkout':
+        if entry['kind'] == 'runtime-copy':
+            proofs.append((index, 'shared runtime', str(runtime_shared(Path(entry['path']), home))))
+        elif entry['kind'] == 'retired-checkout':
             proofs += [(index, 'archive', path) for path in entry['bundles'] + entry['patches']]
         elif entry['kind'] == 'released-clone':
             proofs.append((index, 'main checkout config', str(clone_peer(Path(entry['path'])) / '.git/config')))
@@ -5902,14 +5968,14 @@ def bind_identity(target):
         os.close(fd)
 
 
-def manifest_conflicts(entries, targets, results):
+def manifest_conflicts(entries, targets, results, home):
     """One pass over the whole manifest before any eligibility check. Bind every validated target,
     including rows already refused for another reason, and compare it by (st_dev, st_ino) with every
     other row's proofs: a target that is a proof file, a directory target that is or contains a proof
     file or a receipt_dir, or a file target inside a receipt_dir. Every pair is collected first; then
     every row in any pair is refused, naming the other row. Returns the bound identities, which the
     eligibility pass requires its own binding to match."""
-    proofs, folders, blind = manifest_proofs(entries, targets)
+    proofs, folders, blind = manifest_proofs(entries, targets, home)
     idents = {index: bind_identity(Path(path)) for index, path in targets.items()}
     notes, paired = {}, set()
 
@@ -6024,7 +6090,8 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
         for index, target in targets.items():
             if target == path:
                 results[index].update(verdict='REFUSED', why=why)
-    idents = manifest_conflicts(entries, targets, results)
+    idents = manifest_conflicts(entries, targets, results, home)
+    runtime_hashes = {}
     for index, result in enumerate(results):
         if progress:
             print(f'Checking entry {index + 1}/{len(entries)}', file=sys.stderr, flush=True)
@@ -6065,10 +6132,16 @@ def evaluate(entries, home, releases, drive_host=None, *, progress=False, applyi
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, ruling_sha256=ruling,
                                   root=bound.root_id(), verdict='ELIGIBLE', why='all checks passed')
                 continue
-            if entry['kind'] == 'model-graph':
-                with proven_graph(entry, home, idents=idents, index=index) as (bound, digest):
+            if entry['kind'] in ('model-graph', 'runtime-copy'):
+                runtime = entry['kind'] == 'runtime-copy'
+                proof = (proven_runtime(entry, home, runtime_hashes, idents=idents, index=index) if runtime else
+                         proven_graph(entry, home, idents=idents, index=index))
+                with proof as (bound, digest):
                     result.update(bytes=bound.info.st_blocks * 512, tree_sha256=digest, root=bound.root_id(),
                                   verdict='ELIGIBLE', why='all checks passed')
+                if runtime:
+                    files.append(result)
+                    result['runtime_hashes'] = runtime_hashes
                 continue
             if entry['kind'] == 'archive-work-copy':
                 with proven_work_copy(entry, home, drive, idents=idents, index=index) as (
@@ -6353,7 +6426,7 @@ def remove_checked_tree(bound, ids, digest_file):
 
 
 def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_proofs=None, drive_host=None,
-                 compiled=None, plain_swift=False, cleared=None, entries=None):
+                 compiled=None, plain_swift=False, cleared=None, entries=None, runtime_hashes=None):
     """lsof first (slow), then the path, bundle and identity checks on fds, then removal.
 
     unreleased-bundle runs all five checks once more here: the slow ones (identity, LaunchServices,
@@ -6389,8 +6462,10 @@ def remove_entry(entry, home, plan, work_root, unlink_keys=None, hub=None, scan_
         with verified_raw(entry, home, DriveLookups(drive_host), plan=plan) as (bound, _, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
-    if entry['kind'] == 'model-graph':
-        with proven_graph(entry, home, plan=plan) as (bound, _):
+    if entry['kind'] in ('model-graph', 'runtime-copy'):
+        proof = (proven_runtime(entry, home, runtime_hashes, plan=plan) if entry['kind'] == 'runtime-copy' else
+                 proven_graph(entry, home, plan=plan))
+        with proof as (bound, _):
             os.unlink(bound.name, dir_fd=bound.parent_fd)
         return
     if entry['kind'] == 'archive-work-copy':
@@ -7398,6 +7473,8 @@ def load_manifest(path):
         raise Refused(f'cannot read manifest: {type(error).__name__}') from None
     if not isinstance(entries, list) or not entries:
         raise Refused('manifest must be a non-empty JSON list of entries')
+    if sum(isinstance(row, dict) and row.get('kind') == 'runtime-copy' for row in entries) > 200:
+        raise Refused('manifest may contain at most 200 runtime-copy entries')
     return raw, entries
 
 
@@ -7542,7 +7619,7 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 if plan.get('verdict') == 'ELIGIBLE':
                     why = 'tree or verdict changed since preview; nothing removed'
                     if (result['kind'] in ('ruled-folder', 'drive-verified-raw', 'archive-work-copy', 'moved-aside-app',
-                                           'model-graph', 'released-clone', 'store-work-copy')
+                                           'model-graph', 'released-clone', 'store-work-copy', 'runtime-copy')
                             and result['path'] in drift):
                         if result['verdict'] == 'REFUSED':
                             ruled_reasons.append(result['why'])
@@ -7574,7 +7651,8 @@ def apply(raw, entries, home, state, preview_id, drive_host=None):
                 outcome = remove_entry(entry, home, plan, state / 'work', unlink_keys=result.get('unlink_keys'),
                                        hub=result.get('hub'), scan_proofs=result.get('scan_proofs'),
                                        drive_host=drive_host, compiled=result.get('compiled'), cleared=result.get('cleared'),
-                                       plain_swift=result.get('plain_swift', False), entries=entries)
+                                       plain_swift=result.get('plain_swift', False), entries=entries,
+                                       runtime_hashes=result.get('runtime_hashes'))
                 # Once removal returns, defer Ctrl-C only until the terminal row is durable.
                 previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
             except (Exception, KeyboardInterrupt) as error:
