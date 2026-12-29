@@ -58,16 +58,27 @@ class DefectClass(unittest.TestCase):
         self.assertEqual(empty.returncode, 1)
         self.assertIn('SyntaxError', empty.stderr)
 
-    def test_input_that_arrives_late_is_read(self):
+    def assertReadsSlowInput(self, *pieces):
         with subprocess.Popen(['node', str(ROOT / 'scripts/ci/defect-class.mjs')], env={'PATH': node_path()}, text=True,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as checker:
             try:
-                time.sleep(1)
+                for piece in pieces:
+                    checker.stdin.write(piece)
+                    checker.stdin.flush()
+                    time.sleep(1)
                 out, error = checker.communicate(json.dumps(dict(repo='EtanHey/golems', number=1, title='x', branch='x')), timeout=12)
+            except BrokenPipeError:
+                self.fail('the checker ended before its input was complete')
             finally:
                 checker.kill()
         self.assertEqual((checker.returncode, error), (0, ''))
         self.assertTrue(out.startswith('SKIP '), out)
+
+    def test_input_that_arrives_late_is_read(self):
+        self.assertReadsSlowInput('')
+
+    def test_input_in_two_pieces_is_read(self):
+        self.assertReadsSlowInput(' \n')
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
