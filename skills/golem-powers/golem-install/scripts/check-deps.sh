@@ -44,6 +44,10 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if [ "$JSON_OUTPUT" = true ]; then
+    exec 3>&1 >/dev/null
+fi
+
 echo -e "${BLUE}Checking golems dependencies...${NC}"
 echo ""
 
@@ -128,6 +132,7 @@ MISSING_COUNT=$(count_items "$MISSING")
 # Summary
 if [ "$JSON_OUTPUT" = true ]; then
     # Build JSON arrays
+    exec 1>&3 3>&-
     installed_json=""
     for cmd in $INSTALLED; do
         if [ -n "$installed_json" ]; then

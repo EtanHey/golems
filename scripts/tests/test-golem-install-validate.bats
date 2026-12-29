@@ -35,6 +35,25 @@ run_validate() {
   run bash -c "bash '$SCRIPT' --skills-only >'$BATS_TEST_TMPDIR/out' 2>&1; rc=\$?; sed \$'s/\033\\[[0-9;]*m//g' '$BATS_TEST_TMPDIR/out'; exit \$rc"
 }
 
+@test "dependency JSON is one document even in verbose mode" {
+  bin="$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$bin"
+  for name in gh op gum fswatch jq git bun cr; do
+    printf '%s\n' '#!/bin/bash' 'echo version' > "$bin/$name"
+    chmod +x "$bin/$name"
+  done
+  for name in head wc tr; do
+    ln -s "$(command -v "$name")" "$bin/$name"
+  done
+  run env -i PATH="$bin" /bin/bash "${SCRIPT%/*}/check-deps.sh" --verbose --json
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; assert json.load(sys.stdin)["complete"]' <<< "$output"
+  rm "$bin/gh" "$bin/cr"
+  run env -i PATH="$bin" /bin/bash "${SCRIPT%/*}/check-deps.sh" --json
+  [ "$status" -eq 1 ]
+  python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["missing"] == ["gh"] and d["optional_missing"] == ["cr"]' <<< "$output"
+}
+
 @test "--skills-only passes on a clean skills/-only install" {
   run_validate
   [ "$status" -eq 0 ]
