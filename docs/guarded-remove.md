@@ -1175,8 +1175,11 @@ commits its files come from.
   temporary folder. The remover reads it and never writes there.
 - **Names.** The database, model, backup and secret [name lists](#refusals-the-whole-entry-nothing-removed)
   do not apply to a file or folder that a commit proves. They do apply to the copy's
-  own name and to files in no commit, so bytecode of a tracked `token.py` refuses.
-  Session history refuses even when a commit has it.
+  own name and to files in no commit. The one exception is bytecode beside a `.py`
+  that a commit proves, if it has exactly the name Python or pytest gives it:
+  `token.cpython-314.pyc` or `token.cpython-314-pytest-9.0.2.pyc` for `token.py`,
+  each also with `.opt-1` or `.opt-2` before `.pyc`. If that `.py` is missing or
+  edited, the lists apply. Session history refuses even when a commit has it.
 - **Links and use.** A file with a second hard link refuses. Preview and apply check
   open files and running programs. Every entry must be unchanged from the preview
   until its removal.
