@@ -4820,6 +4820,9 @@ def keg_tree(bound):
     installed = receipt.get('time')
     if type(installed) is not int or not 0 < installed <= time.time():
         raise Refused('old-keg: invalid install time in INSTALL_RECEIPT.json')
+    finished_ns = stamp.st_mtime_ns
+    if not installed * 1_000_000_000 <= finished_ns <= time.time_ns():
+        raise Refused('old-keg: invalid modification time (INSTALL_RECEIPT.json)')
     size, ids, rows = 0, {}, [identity_row('.', bound.info)]
     for rel, info, _, name in walk_fd(bound.root_fd):
         if info.st_dev != bound.info.st_dev or info.st_uid != os.getuid():
@@ -4833,8 +4836,9 @@ def keg_tree(bound):
             if stat.S_ISREG(info.st_mode):
                 if rel == 'INSTALL_RECEIPT.json' and unlink_key(info) != unlink_key(stamp):
                     raise Refused(f'old-keg: receipt changed ({rel})')
-                # Homebrew records whole seconds.
-                if info.st_mtime_ns // 1_000_000_000 > installed and not (
+                # Homebrew writes the top-level SBOM just after the receipt.
+                limit_ns = finished_ns + (5_000_000_000 if rel == 'sbom.spdx.json' else 0)
+                if info.st_mtime_ns > limit_ns and not (
                         name.endswith('.pyc') and Path(rel).parent.name == '__pycache__'):
                     raise Refused(f'old-keg: newer than install ({rel})')
             elif not stat.S_ISLNK(info.st_mode):

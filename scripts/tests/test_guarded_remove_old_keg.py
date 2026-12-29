@@ -2,6 +2,7 @@
 import os
 import plistlib
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -13,6 +14,7 @@ else:
 
 @unittest.skipIf(sys.version_info < (3, 11), 'guarded-remove needs Python 3.11+')
 class OldKegTests(unittest.TestCase):
+    receipt_ns = 1_700_000_000_000_000_000
     stub = fixtures.GuardedRemoveTests.stub
     child_env = fixtures.GuardedRemoveTests.child_env
     run_tool = fixtures.GuardedRemoveTests.run_tool
@@ -28,10 +30,11 @@ class OldKegTests(unittest.TestCase):
             folder.mkdir(parents=True)
             receipt = folder / 'INSTALL_RECEIPT.json'
             receipt.write_text('{"time": 1700000000}')
-            os.utime(receipt, (1700000000, 1700000000))
+            os.utime(receipt, ns=(self.receipt_ns, self.receipt_ns))
+        self.receipt = self.target / 'INSTALL_RECEIPT.json'
         self.program = self.target / 'tool'
         self.program.write_text('installed')
-        os.utime(self.program, (1699999999, 1699999999))
+        self.date_file(self.program, -1_000_000_000)
         self.program.chmod(0o444)
         self.opt = self.prefix / 'opt/brainlayer'
         self.linked = self.prefix / 'var/homebrew/linked/brainlayer'
@@ -176,6 +179,54 @@ class OldKegTests(unittest.TestCase):
         self.refused('property list names target')
         path.write_bytes(b'bad')
         self.refused('unreadable property list')
+
+    def date_file(self, path, offset_ns):
+        stamp = self.receipt_ns + offset_ns
+        os.utime(path, ns=(stamp, stamp))
+
+    def add_sbom(self, offset_ns, folder='.'):
+        path = self.target / folder / 'sbom.spdx.json'
+        path.parent.mkdir(exist_ok=True)
+        path.write_text('{}')
+        self.date_file(path, offset_ns)
+
+    def test_install_sequence(self):
+        self.receipt.write_text('{"time": 1699999940}')
+        self.date_file(self.receipt, 0)
+        self.add_sbom(100_000_000)
+        self.preview()
+
+    def test_sbom_limit(self):
+        self.add_sbom(5_000_000_000)
+        self.preview()
+        self.add_sbom(5_000_000_001)
+        self.refused('newer than install (sbom.spdx.json)')
+
+    def test_late_program(self):
+        self.date_file(self.program, 100_000_000)
+        self.refused('newer than install (tool)')
+
+    def test_late_sbom(self):
+        self.add_sbom(6_000_000_000)
+        self.refused('newer than install (sbom.spdx.json)')
+
+    def test_nested_sbom(self):
+        self.add_sbom(100_000_000, 'lib')
+        self.refused('newer than install (lib/sbom.spdx.json)')
+
+    def test_early_receipt(self):
+        self.date_file(self.receipt, -1)
+        self.refused('invalid modification time (INSTALL_RECEIPT.json)')
+
+    def test_future_receipt(self):
+        future = time.time_ns() + 3_600_000_000_000
+        os.utime(self.receipt, ns=(future, future))
+        self.refused('invalid modification time (INSTALL_RECEIPT.json)')
+
+    def test_changed_after_preview(self):
+        preview = self.preview()
+        self.date_file(self.program, -500_000_000)
+        self.stopped(preview, 'changed since preview')
 
     def test_newer(self):
         (self.target / 'late.pyc').touch()

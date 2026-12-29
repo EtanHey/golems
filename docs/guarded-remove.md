@@ -489,8 +489,10 @@ The path from the prefix must be owned by the caller and contain no links. Both 
 lie strictly between them so a rollback stays available. Both survivors need readable receipts.
 
 Preview and apply check pins, running programs, open files, prefix links and LaunchAgents.
-Unreadable evidence stops removal. Regular files must date from the install second recorded
-in `INSTALL_RECEIPT.json` or earlier, except for `.pyc` files directly in `__pycache__`.
+Unreadable evidence stops removal. The modification time of `INSTALL_RECEIPT.json` must
+fall between the recorded install start and now, inclusive. Regular files must be no newer
+than the receipt, except that top-level `sbom.spdx.json` may be up to five seconds newer
+and `.pyc` files directly in `__pycache__` have no age limit.
 Hard links, special files and Git metadata stop removal. Read-only files are fine.
 The remover never invokes Homebrew.
 
