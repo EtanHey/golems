@@ -88,6 +88,16 @@ test('only for the three clients the installer visits does the advice name the i
   expect(found.map(line => line.includes('the golems install removes it'))).toEqual([true, true, true, false, false, false]);
   for (const line of found) expect(line).toContain('delete the link');
 });
+test("the retired layer's launch calls are replaced, and its two general rules stand where a lead dispatches", () => {
+  const skill = path => readFileSync(join(repo, 'skills/golem-powers', path), 'utf8');
+  for (const name of ['ab-compare', 'live-eval']) {
+    const text = skill(`skill-creator/workflows/${name}.md`);
+    expect(text).toContain('`delegate_task`'); expect(text).not.toMatch(/^spawn-agent |cmux `read_screen`/m);
+  }
+  const dispatch = skill('large-plan/SKILL.md').split('## Before every dispatch')[1].split('\n### ')[0];
+  expect(dispatch).toContain('Tell every active worker in one line when its context changed or a skill it uses had a critical edit.');
+  expect(dispatch).toContain('Start agents that store memory at least 10 seconds apart.');
+});
 test('an unknown argument is refused, never read as this Mac', () => {
   for (const args of [['--home'], ['--hme', root], ['--home', root, 'x']]) {
     expect(spawnSync('node', [script, ...args], { encoding: 'utf8' }).status).toBe(2);
