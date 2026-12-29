@@ -146,8 +146,8 @@ test('Grok Build is scoped to T3 children and has separate docs and core review 
   assert.match(workflow, /delegate_task/);
   assert.match(workflow, /fastMode:false/);
   assert.doesNotMatch(workflow, /Refuse Cursor dispatch|No Cursor in the fleet/);
-  // The skill sends Codex-built reviews to Grok and nothing else, and leaves the core-path rule to /agent-routing.
-  assert.match(workflow, /Grok Build reviews Codex-built work first, and does nothing else: no build, recon, gathering or edits/);
+  // The skill keeps Grok to reviews and leaves which PRs it takes to /agent-routing.
+  assert.match(workflow, /Grok Build is review-only: never recon, gathering or edits/);
   assert.match(workflow, /`\/agent-routing` § Grok Build/);
   assert.match(workflow, /read-only brief/);
   assert.doesNotMatch(workflow, /role expired|if the owner renews|authorized window|during its .*window/i);
