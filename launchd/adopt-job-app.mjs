@@ -580,7 +580,7 @@ function removeTree(d) {
   for (const name of readdirSync(d)) { const f = path.join(d, name); const st = lstatSync(f); if (st.isDirectory() && !st.isSymbolicLink()) removeTree(f); else unlinkSync(f); }
   rmdirSync(d);
 }
-function retire(c, app, log, checkLoaded) {
+function retire(c, app, log, { beforeUnregister, beforeRemoval }) {
   assertRemovableBundle(c, app);
   const before = lstatSync(app);
   assertNoSymlinks(c.home, c.retiredDir);
@@ -588,10 +588,11 @@ function retire(c, app, log, checkLoaded) {
   const target = path.join(c.retiredDir, `${path.basename(app, '.app')}.${stamp()}.${randomBytes(3).toString('hex')}${RETIRED}`);
   archiveApp(app, target);
   assertRemovableBundle(c, app);
-  checkLoaded?.();
+  beforeUnregister();
   const after = lstatSync(app);
   if (before.dev !== after.dev || before.ino !== after.ino) throw Error(`${app} was replaced during archiving; archive kept at ${target}`);
   spawnSync(c.lsregister, ['-u', app], { stdio: 'ignore' });
+  beforeRemoval?.();
   removeTree(app);
   log(`retired ${app} -> ${target}`);
   const dir = path.dirname(app);
@@ -649,7 +650,7 @@ function retireJob(c, options, log = console.log) {
     const checkLoaded = () => assertUnreferenced(c, app);
     checkLoaded();
     if (options['dry-run']) { log(`dry run: would archive ${app} under ${c.retiredDir} and remove the bundle`); return; }
-    retire(c, app, log, checkLoaded);
+    retire(c, app, log, { beforeUnregister: checkLoaded });
   };
   if (options['dry-run']) return work();
   assertNoSymlinks(c.home, c.backupsDir);
@@ -661,7 +662,14 @@ function retireJob(c, options, log = console.log) {
  * plist inside the same backup/lock/recovery transaction as adopt, reload, then retire the old app.
  */
 export function relocate(c, options, log = console.log) {
-  return options['dry-run'] ? relocateLocked(c, options, log) : withLock(c, () => relocateLocked(c, options, log));
+  if (options['dry-run']) return relocateLocked(c, options, log);
+  return withLock(c, () => {
+    // An owner installer may still need the old launcher for rollback.
+    // Use the same directory as lock_install in unload-label.sh.
+    const lock = c.plist + '.install-lock';
+    mkdirSync(lock, { mode: 0o700 });
+    try { return relocateLocked(c, options, log); } finally { rmdirSync(lock); }
+  });
 }
 function relocateLocked(c, options, log) {
   const current = readJob(c.plist);
@@ -691,10 +699,18 @@ function relocateLocked(c, options, log) {
   if (state !== 'already-relocated') log(`ProgramArguments[0]: ${argv0} -> ${c.launcher}`);
   log(`retire: ${strays.length ? strays.join(', ') : 'nothing'}`);
   if (options['dry-run']) { log('dry run: would build, register, back up, re-point, reload and retire'); return state; }
+  // Registration and archiving can each outlive a change by another writer.
+  // Pin the bytes we validated (or published), never a fresh, unverified read.
+  let expected = current.bytes;
+  const checkSelection = () => {
+    if (!lstatOrUndefined(c.plist)?.isFile() || !readFileSync(c.plist).equals(expected)) {
+      throw conflict(`${c.plist} changed during relocation; the newer file was left in place`);
+    }
+  };
   if (state === 'build') log(buildApp(c, program, icon, options));
   registerApp(c);
+  checkSelection();
   if (state !== 'already-relocated') {
-    if (!readFileSync(c.plist).equals(current.bytes)) throw conflict(`${c.plist} changed during relocation; the newer file was left in place`);
     const patched = repointedPlist(c, c.launcher, current);
     const backup = saveCopy(c, 'backup', current.bytes);
     log(`backup: ${backup}`);
@@ -703,9 +719,13 @@ function relocateLocked(c, options, log) {
     try {
       command('/usr/bin/plutil', ['-lint', candidate]);
       swapAndReload(c, candidate, backup, log); // on failure the old plist and old app are both still in place
+      expected = Buffer.from(patched);
     } finally { unlinkSync(candidate); }
   }
-  for (const stray of strays) retire(c, stray, log);
+  for (const stray of strays) {
+    checkSelection();
+    retire(c, stray, log, { beforeUnregister: checkSelection, beforeRemoval: checkSelection });
+  }
   if (strays.length) registerApp(c); // the new app is again the only registered bundle for this id
   log(`relocated ${c.job.label}`);
   return state;

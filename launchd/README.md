@@ -54,10 +54,10 @@ Wrappers stay on uninstall so an uninstall never deletes a modified executable.
 TTS belongs to VoiceLayer and has no installer here. Ecosystem health and storage
 cleanup have no tracked golems plist/installer and are outside this installation.
 
-Both installers claim `<label>.plist.install-lock` in `~/Library/LaunchAgents`
-before staging a job. A competing install of that label exits before changing
+Both installers and `--relocate` claim `<label>.plist.install-lock` in `~/Library/LaunchAgents`
+before staging or moving a job. A competing install of that label exits before changing
 its candidate or loaded job. Retry after the first finishes. If a crash left
-the empty lock directory behind, confirm no installer is active before removing it.
+the empty lock directory behind, confirm no installer or relocation is active before removing it.
 
 `install-job.sh` keeps a uniquely named `.prev.*` plist backup until bootstrap
 succeeds. It waits for the old label to leave launchd before activating the new
