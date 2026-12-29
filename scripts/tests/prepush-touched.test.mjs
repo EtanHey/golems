@@ -283,6 +283,30 @@ test('script changes select importing node and bats suites', t => {
   assert.match(r.log, /run-bats-suites.mjs.*--run.*test-example.bats/);
   assert.doesNotMatch(r.log, /other.test.mjs/);
 });
+for (const [file, checks] of [
+  ['install-job.sh', 'both'], ['install.sh', 'both'], ['check-disk-keeper.sh', 'both'],
+  ['job-app-program.mjs', 'both'], ['job-status.mjs', 'portable'],
+  ['unload-label.sh', 'both+digest'], ['render-plist.sh', 'both+digest'],
+  ['install-stalker-morning-digest.sh', 'digest'], ['README.md', 'none'],
+]) {
+  test(`launchd selection for a change only to ${file}`, t => {
+    const installer = 'scripts/tests/launchd-install.test.mjs';
+    const transaction = 'scripts/tests/launchd-job-transaction.test.mjs';
+    const digest = 'scripts/tests/test-digest-unload.bats';
+    const files = Object.fromEntries([installer, transaction, digest, 'scripts/ci/bun-suites.json'].map(path =>
+      [path, readFileSync(join(source, path), 'utf8')]));
+    files['scripts/ci/bats-suites.json'] = JSON.stringify({ run: ['test-digest-unload.bats'], skip: {} });
+    const r = fixture(t, ['launchd/' + file], { files, args: ['--list', 'base..head'] });
+    assert.equal(r.status, 0, r.stderr);
+    const { suites, bats } = JSON.parse(r.stdout);
+    const commands = suites.map(s => s.command.join(' ')).sort();
+    const expected = [];
+    if (checks.startsWith('both')) expected.push('bun test --no-env-file ./' + transaction);
+    if (checks.startsWith('both') || checks === 'portable') expected.push('bun test ./' + installer);
+    assert.deepEqual(commands, expected, 'installer change missed its transaction or portable checks');
+    assert.deepEqual(bats, checks.endsWith('digest') ? [digest] : [], 'digest change missed its departure checks');
+  });
+}
 test('changed unlisted mjs tests select their static import runtime', t => {
   const files = {
     'scripts/tests/new-bun-single.test.mjs': "import { test } from 'bun:test';\n",

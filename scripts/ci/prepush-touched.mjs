@@ -334,10 +334,22 @@ async function main() {
   const references = (suite, path) => suite === path || suite.startsWith(path + '/') ||
     text(suite).includes(path) || text(suite).includes(basename(path));
   const relevant = [...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/'));
+  // A launchd edit has no scripts/ input. Select the actual consumers here:
+  // matching a basename such as install.sh would pull in unrelated installers.
+  const launchdChecks = new Set();
+  const touchesLaunchd = (...files) => files.some(file => changed.has('launchd/' + file));
+  if (touchesLaunchd('install.sh', 'install-job.sh', 'unload-label.sh', 'check-disk-keeper.sh', 'render-plist.sh', 'job-app-program.mjs')) {
+    launchdChecks.add('scripts/tests/launchd-install.test.mjs');
+    launchdChecks.add('scripts/tests/launchd-job-transaction.test.mjs');
+  }
+  if (touchesLaunchd('job-status.mjs')) launchdChecks.add('scripts/tests/launchd-install.test.mjs');
+  if (touchesLaunchd('install-stalker-morning-digest.sh', 'unload-label.sh', 'render-plist.sh')) {
+    launchdChecks.add('scripts/tests/test-digest-unload.bats');
+  }
   const packages = [...changed].filter(p => p.startsWith('packages/'));
   const testFile = /[._-](test|spec)\.[cm]?[jt]sx?$|\/(?:test_[^/]+|[^/]+_test)\.py$/;
   const stem = p => p.replace(/\.[cm]?[jt]sx?$/, '');
-  const tracked = packages.length || relevant.length
+  const tracked = packages.length || relevant.length || launchdChecks.size
     ? git('ls-files', '-z', '--', 'packages', 'scripts').split('\0') : [];
   const workspaces = new Map();
   for (const path of tracked.filter(p => /^packages\/[^/]+\/package\.json$/.test(p))) {
@@ -411,7 +423,7 @@ async function main() {
   // Keep existing workflow commands. Discover additional tests from tracked files only.
   const known = new Set(inventory.map(s => s.path));
   const candidates = tracked.filter(p => testFile.test(p) && !known.has(p) && existsSync(p));
-  const extra = new Set(candidates.filter(p => changed.has(p)));
+  const extra = new Set(candidates.filter(p => changed.has(p) || launchdChecks.has(p)));
   const unmatched = file => console.error('prepush-touched: WARNING no local test found for ' + file + '; GitHub runs the full suite');
   for (const file of packages) {
     const matches = candidates.filter(test => test.startsWith('packages/') && owns(test, file));
@@ -442,9 +454,10 @@ async function main() {
     }
   }
   const touchedSkills = skills.map(s => `skills/golem-powers/${s}/`);
-  let selected = inventory.filter(s => [...relevant, ...touchedSkills].some(p => references(s.path, p)));
-  let selectedBats = bats.filter(s => [...relevant, ...touchedSkills].some(p => references(s, p)));
-  const directPaths = [...changed, ...touchedSkills];
+  const affected = path => launchdChecks.has(path) || [...relevant, ...touchedSkills].some(p => references(path, p));
+  let selected = inventory.filter(s => affected(s.path));
+  let selectedBats = bats.filter(affected);
+  const directPaths = [...changed, ...touchedSkills, ...launchdChecks];
   if ([...changed].filter(p => p.startsWith('scripts/') || p.startsWith('.githooks/')).some(p => ![...known, ...bats, ...extra].some(s => references(s, p)))) {
     console.error('prepush-touched: unclear script mapping; running CI Script suite and registered Bats');
     selected = inventory;
