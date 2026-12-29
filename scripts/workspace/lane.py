@@ -161,6 +161,25 @@ def verify_removed(record, repo, path, evidence):
             raise ValueError("REMOVED absence proofs incomplete: " + "; ".join(errors))
 
 
+def restore_receipt(record, state, receipt):
+    """Publish the child's exact stdout, without replacing conflicting evidence."""
+    payload = state["pending_receipt"]
+    evidence = json.loads(payload)
+    if (not isinstance(evidence, dict) or evidence.get("disposition") != "REMOVED"
+            or evidence.get("receipt_out") != str(receipt)
+            or evidence.get("archive_manifest_sha256") != state["manifest_sha256"]
+            or evidence.get("resource_generation") != record.get("resource_generation")):
+        raise ValueError("pending retirement receipt differs from close-state")
+    lease.matching_resource(record, evidence)
+    if receipt.exists():
+        if receipt.read_text() != payload:
+            raise ValueError("existing receipt conflicts with pending retirement")
+    else:
+        retire.write_receipt(receipt, payload)
+    # The on-disk backup stays until verification and the next state write.
+    del state["pending_receipt"]
+
+
 def lease_command(*args):
     result = subprocess.run([sys.executable, str(Path(lease.__file__)), *args],
                             capture_output=True, text=True)
@@ -213,7 +232,10 @@ def close_lane(args):
             return summary, 1
         require_w2b()
         token = record.get("close_token")
-        if record["state"] not in ("closing", "closed"):
+        if record["state"] in ("closing", "closed"):
+            # A previous call may already have retired the source.
+            summary["disposition"] = "PENDING"
+        else:
             expected = close_identity(record)
             token = lease_command("begin-close", "--lease-id", args.lease_id)["close_token"]
             record = lease.read_json(target)
@@ -240,6 +262,8 @@ def close_lane(args):
                     # Preserve the refusal without replaying it as this attempt's result.
                     receipt.rename(destination / f"retained-{uuid.uuid4().hex}.json")
                 state["close_token"] = token
+                if "pending_receipt" in state:
+                    restore_receipt(record, state, receipt)
             if not receipt.exists():
                 lease.require_open(record)
                 if "resource_generation" in record:
@@ -260,6 +284,7 @@ def close_lane(args):
                     archive_files(path, entries, destination, record)
                 elif state.get("source_identity") != identity:
                     raise ValueError("worktree identity changed since close began")
+                summary["disposition"] = "RETAINED"
                 verify_close_archive(record, path, destination, state, source_present=True)
                 state["stage"] = "archived"
                 write_close_state(destination, state)
@@ -270,20 +295,32 @@ def close_lane(args):
                     "--archive-manifest", str(manifest), "--receipt-out", str(receipt), *generation_args],
                     capture_output=True, text=True)
                 retire_code = result.returncode
-                if result.returncode == 0 and not receipt.exists():
-                    raise ValueError("retire succeeded without a durable receipt; recovery required")
+                summary["disposition"] = "PENDING"
+                if not receipt.exists():
+                    # A publication failure changes the child exit code, not
+                    # the remover result. Save that result before returning.
+                    reported = json.loads(result.stdout)
+                    if isinstance(reported, dict) and reported.get("disposition") == "REMOVED":
+                        state["pending_receipt"] = result.stdout
+                        write_close_state(destination, state)
+                        raise ValueError("retirement receipt saved in close-state.json")
+                    if (retire_code == 2 and isinstance(reported, dict)
+                            and reported.get("disposition") == "RETAINED"):
+                        summary["disposition"] = "RETAINED"
+                        raise ValueError(reported["reason"])
+                    raise ValueError("retire returned without a durable receipt")
+            # Re-read and verify the durable result before ending exclusion.
+            summary["disposition"] = "PENDING"
             if state is None:
                 raise ValueError("retirement receipt has no matching close-state")
             evidence = lease.read_json(receipt)
             if evidence["disposition"] == "REMOVED":
-                # Rechecking absence can fail after removal. Never restore the
-                # old lease while reconciling the remover's receipt.
-                summary["disposition"] = "PENDING"
                 if retire_code not in (None, 0):
                     raise ValueError("retire reported REMOVED with a nonzero exit; recovery required")
                 verify_removed(record, repo, path, evidence)
-                summary["disposition"] = "REMOVED"
                 verify_close_archive(record, path, destination, state, source_present=False)
+            elif evidence["disposition"] != "RETAINED":
+                raise ValueError("unknown retirement disposition")
             summary.update(disposition=evidence["disposition"], reason=evidence["reason"],
                            generation_check=evidence.get("generation_check", generation.LEGACY),
                            archive_manifest=str(manifest), receipt=str(receipt))

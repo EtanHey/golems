@@ -106,3 +106,61 @@ def test_observation_error_after_retirement(closing, monkeypatch, quarantine):
     result, code = closing.close()
     assert failed and "fixture observation failure" in result["reason"]
     assert_replay(closing, result, code)
+
+
+@pytest.mark.parametrize("fault", ["write", "read"])
+def test_receipt_io_after_retirement(closing, monkeypatch, fault):
+    owner, name = ((lane.retire, "write_receipt") if fault == "write" else (lane.lease, "read_json"))
+    original = getattr(owner, name)
+    failed = []
+
+    def fail_once(path, *args):
+        if Path(path) == closing.archive / "receipt.json" and not failed:
+            failed.append(path)
+            raise OSError("fixture receipt failure")
+        return original(path, *args)
+
+    monkeypatch.setattr(owner, name, fail_once)
+    result, code = closing.close()
+    assert failed and json.loads(closing.receipts[0])["disposition"] == "REMOVED"
+    if fault == "write":
+        assert "receipt write failed" in closing.receipts[0]
+    assert_replay(closing, result, code)
+
+
+def test_receipt_replay_requires_fresh_absence_and_intact_archive(closing, monkeypatch):
+    write = lane.retire.write_receipt
+
+    def fail_receipt(path, payload):
+        if Path(path).name == "receipt.json":
+            raise OSError("fixture unavailable receipt file")
+        write(path, payload)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(lane.retire, "write_receipt", fail_receipt)
+        result, code = closing.close()
+        assert code == 1 and closing.record()["state"] == "closing", "preserve the original receipt"
+        assert closing.close()[1] == 1 and closing.record()["state"] == "closing"
+    closing.source.mkdir()
+    assert "absence" in closing.close()[0]["reason"]
+    assert closing.record()["state"] == "closing"
+    closing.source.rmdir()
+    note = closing.archive / "files/docs.local/note"
+    note.write_text("damaged")
+    assert "hash/size mismatch" in closing.close()[0]["reason"]
+    assert closing.record()["state"] == "closing"
+    note.write_text("original note")
+    assert_replay(closing, result, code)
+
+
+def test_keep_refusal_still_releases_close(closing, monkeypatch):
+    def refuse(options):
+        return dict(disposition="RETAINED", reason="KEEP marker: fixture", path=options.path), 2
+
+    with monkeypatch.context() as hold:
+        hold.setattr(lane.retire, "retire", refuse)
+        result, code = closing.close()
+    assert code == 1 and result["disposition"] == "RETAINED" and "KEEP" in result["reason"]
+    assert closing.record()["state"] == "bound" and closing.source.is_dir()
+    closing.receipts.clear()
+    assert closing.close()[1] == 0 and len(closing.receipts) == 1
