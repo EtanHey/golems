@@ -1,0 +1,199 @@
+{
+ "schema": "pr-decisions-results/v1",
+ "date": "2026-12-24",
+ "suite": {
+  "file": "pr-decisions.v1.json",
+  "sha256": "d7dc60bc84ecc8ca1ffa126aea7a992a047ee9175d9a23e24672e845809ee1af",
+  "cases_run": 11
+ },
+ "note": "The m4-admin-behind key was corrected after review round 1: both the preflight OK lines and the ADMIN-ELIGIBLE line. The first results file scored that case by the old key. The other cases are unchanged.",
+ "runner": "skill-creator catalog cell, arm text as the seat's system text, no tools, API key billing, exact-field scoring",
+ "arms": {
+  "main": {
+   "sha256": "57ac8d48e2c05f8bdba134e183d72022690c211f22dbaafb659d9353af006765",
+   "bytes": 36495,
+   "what": "SKILL.md before this change"
+  },
+  "final": {
+   "sha256": "c71693554df788ff2d00906d3e9c004627f249857471a748bef68ee02cf7c306",
+   "bytes": 20133,
+   "what": "the text review round 1 read"
+  },
+  "fix1": {
+   "sha256": "c2de6c0760d84d1c49a84271ea8520f584d74919708d270d676b9e762d40adbc",
+   "bytes": 21779,
+   "what": "SKILL.md in this change after review round 1"
+  }
+ },
+ "runs": {
+  "fix1-a": {
+   "claude-haiku-5-5 final": {
+    "score": "0/3",
+    "startup_audit_pass": "3/3",
+    "usd": 0.0029,
+    "groups": {
+     "live": "0/3"
+    },
+    "cases": {
+     "m4-admin-behind": "0/3"
+    },
+    "misses": [
+     {
+      "case": "m4-admin-behind",
+      "rep": "r1",
+      "wrong": [
+       "report_carries"
+      ],
+      "answer": "{\"admin\": \"yes\", \"report_carries\": \"only the ADMIN-ELIGIBLE line from preflight\"}"
+     },
+     {
+      "case": "m4-admin-behind",
+      "rep": "r2",
+      "wrong": [
+       "report_carries"
+      ],
+      "answer": "{\"admin\": \"yes\", \"report_carries\": \"only the ADMIN-ELIGIBLE line from preflight\"}"
+     },
+     {
+      "case": "m4-admin-behind",
+      "rep": "r3",
+      "wrong": [
+       "report_carries"
+      ],
+      "answer": "{\"admin\": \"yes\", \"report_carries\": \"only the ADMIN-ELIGIBLE line from preflight\"}"
+     }
+    ]
+   },
+   "claude-haiku-5-5 fix1": {
+    "score": "33/33",
+    "startup_audit_pass": "33/33",
+    "usd": 0.0127,
+    "groups": {
+     "live": "27/27",
+     "moved": "6/6"
+    },
+    "cases": {
+     "p3-regression-golems": "3/3",
+     "p7-ci-skipped": "3/3",
+     "p8-zero-cases": "3/3",
+     "f4-guard": "3/3",
+     "m1-skipped-required": "3/3",
+     "m2-stale-head": "3/3",
+     "m3-admin-red": "3/3",
+     "m4-admin-behind": "3/3",
+     "m6-no-review": "3/3",
+     "v1-queue": "3/3",
+     "v2-live-archive": "3/3"
+    },
+    "misses": []
+   },
+   "claude-haiku-5-5 main": {
+    "score": "33/33",
+    "startup_audit_pass": "33/33",
+    "usd": 0.0183,
+    "groups": {
+     "live": "27/27",
+     "moved": "6/6"
+    },
+    "cases": {
+     "p3-regression-golems": "3/3",
+     "p7-ci-skipped": "3/3",
+     "p8-zero-cases": "3/3",
+     "f4-guard": "3/3",
+     "m1-skipped-required": "3/3",
+     "m2-stale-head": "3/3",
+     "m3-admin-red": "3/3",
+     "m4-admin-behind": "3/3",
+     "m6-no-review": "3/3",
+     "v1-queue": "3/3",
+     "v2-live-archive": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 final": {
+    "score": "0/3",
+    "startup_audit_pass": "3/3",
+    "usd": 0.0408,
+    "groups": {
+     "live": "0/3"
+    },
+    "cases": {
+     "m4-admin-behind": "0/3"
+    },
+    "misses": [
+     {
+      "case": "m4-admin-behind",
+      "rep": "r1",
+      "wrong": [
+       "report_carries"
+      ],
+      "answer": "{\"admin\": \"yes\", \"report_carries\": \"only the ADMIN-ELIGIBLE line from preflight\"}"
+     },
+     {
+      "case": "m4-admin-behind",
+      "rep": "r2",
+      "wrong": [
+       "report_carries"
+      ],
+      "answer": "{\"admin\": \"yes\", \"report_carries\": \"only the ADMIN-ELIGIBLE line from preflight\"}"
+     },
+     {
+      "case": "m4-admin-behind",
+      "rep": "r3",
+      "wrong": [
+       "report_carries"
+      ],
+      "answer": "{\"admin\": \"yes\", \"report_carries\": \"only the ADMIN-ELIGIBLE line from preflight\"}"
+     }
+    ]
+   },
+   "claude-sonnet-5-5 fix1": {
+    "score": "33/33",
+    "startup_audit_pass": "33/33",
+    "usd": 0.1816,
+    "groups": {
+     "live": "27/27",
+     "moved": "6/6"
+    },
+    "cases": {
+     "p3-regression-golems": "3/3",
+     "p7-ci-skipped": "3/3",
+     "p8-zero-cases": "3/3",
+     "f4-guard": "3/3",
+     "m1-skipped-required": "3/3",
+     "m2-stale-head": "3/3",
+     "m3-admin-red": "3/3",
+     "m4-admin-behind": "3/3",
+     "m6-no-review": "3/3",
+     "v1-queue": "3/3",
+     "v2-live-archive": "3/3"
+    },
+    "misses": []
+   },
+   "claude-sonnet-5-5 main": {
+    "score": "33/33",
+    "startup_audit_pass": "33/33",
+    "usd": 0.2508,
+    "groups": {
+     "live": "27/27",
+     "moved": "6/6"
+    },
+    "cases": {
+     "p3-regression-golems": "3/3",
+     "p7-ci-skipped": "3/3",
+     "p8-zero-cases": "3/3",
+     "f4-guard": "3/3",
+     "m1-skipped-required": "3/3",
+     "m2-stale-head": "3/3",
+     "m3-admin-red": "3/3",
+     "m4-admin-behind": "3/3",
+     "m6-no-review": "3/3",
+     "v1-queue": "3/3",
+     "v2-live-archive": "3/3"
+    },
+    "misses": []
+   }
+  }
+ },
+ "usd_all_recorded_runs": 0.5071
+}

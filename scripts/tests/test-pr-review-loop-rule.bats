@@ -57,7 +57,8 @@ teardown() {
 
 @test "PR merge receipts distinguish the commit message from the PR body" {
   grep -F -- '--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description.' "$PR_LOOP"
-  grep -F 'git log is where you look when you already know something is wrong; the PR page is where you look to find out.' "$PR_LOOP"
+  grep -F 'git log is where you look when you already know something is wrong; the PR page is where you look to find out.' \
+    "$REPO_ROOT/skills/golem-powers/pr-loop/references/merge-and-verification.md"
 }
 
 @test "unique recurring and launchd guidance is preserved on demand" {
