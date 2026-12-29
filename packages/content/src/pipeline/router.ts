@@ -195,11 +195,13 @@ function fallbackRoute(
 
   let pipelineId = "dataviz";
   let outputFormat: OutputFormat = "png";
+  const dataRequest = /\b(?:brain(?:layer)?|jobs?|finance|activity)\b/.test(idea)
+    && /\b(?:charts?|reports?|infographics?|graphs?|statistics|stats|counts?)\b/.test(idea);
 
   if (videoKeywords.some((kw) => idea.includes(kw))) {
     pipelineId = "remotion";
     outputFormat = "mp4";
-  } else if (imageKeywords.some((kw) => idea.includes(kw)) || /\bart\b/.test(idea)) {
+  } else if (!dataRequest && (imageKeywords.some((kw) => idea.includes(kw)) || /\bart\b/.test(idea))) {
     pipelineId = "comfyui";
     outputFormat = "png";
   }

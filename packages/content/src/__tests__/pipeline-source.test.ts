@@ -4,6 +4,25 @@ import { executePlan, getRegistry, routeIdea } from "../pipeline";
 import { handleRequest } from "../http-service";
 import schedule from "../../workflows/data-viz-schedule.json";
 
+it("routes generated data charts before generic image generation", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  try {
+    const brain = await routeIdea({ idea: "generate a BrainLayer chart" });
+    expect(brain.steps[0].pipelineId).toBe("dataviz");
+    expect(brain.steps[0].params.type).toBe("brain");
+    for (const idea of ["generate a jobs chart", "generate a finance report", "generate an activity infographic"]) {
+      const result = await routeIdea({ idea });
+      expect(result.success).toBe(false);
+      expect(result.steps).toEqual([]);
+      expect(result.reasoning).toContain("Unsupported data source");
+    }
+    expect((await routeIdea({ idea: "generate a finance illustration" })).steps[0].pipelineId).toBe("comfyui");
+    expect((await routeIdea({ idea: "generate a fantasy star chart" })).steps[0].pipelineId).toBe("comfyui");
+  } finally {
+    router.mockRestore();
+  }
+});
+
 it("distinguishes the BrainLayer source from a finance or jobs audience", async () => {
   const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
   try {
