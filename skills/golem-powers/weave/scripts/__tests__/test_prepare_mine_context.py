@@ -48,7 +48,11 @@ class PrepareMineContextUserMessages(unittest.TestCase):
     def test_counts_only_matched_dialog_replies(self):
         rows = [{"type": "user", "message": {"content": "hello"}}]
         for index, (name, value) in enumerate([
-            ("voice_ask", "Please fix the first example"),
+            ("voice_ask", {"transcript": "Please fix the first example"}),
+            ("voice_ask", "Timed out waiting for a reply"),
+            ("voice_ask", "Recording stopped"),
+            ("AskUserQuestion", "User has answered your questions: ignored"),
+            ("AskUserQuestion", 'User has answered your questions: "Which?"="Please fix the "first" example". You can now continue.'),
             ("mcp__voicelayer__voice_ask", [{"type": "text", "text": '{"transcript":"yes"}'}]),
             ("AskUserQuestion", {"answers": {"wrong option": "Please fix the second example"}}),
             ("AskUserQuestion", {"questions": ["wrong option"], "answers": {}}),
@@ -58,7 +62,10 @@ class PrepareMineContextUserMessages(unittest.TestCase):
             call = {"type": "tool_use", "id": str(index), "name": name}
             result = {"type": "tool_result", "tool_use_id": str(index), "content": value}
             rows.append({"type": "assistant", "message": {"content": [call]}})
-            rows.append({"type": "user", "message": {"content": [result]}})
+            row = {"type": "user", "message": {"content": [result]}}
+            if value == "User has answered your questions: ignored":
+                row["toolUseResult"] = {"answers": {"Which?": 'Please fix the "last" example'}}
+            rows.append(row)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "sample.jsonl"
             path.write_text("\n".join(map(json.dumps, rows)))
@@ -68,7 +75,9 @@ class PrepareMineContextUserMessages(unittest.TestCase):
                 env={}, capture_output=True, text=True, check=True,
             )
             text = Path(proc.stdout.strip()).read_text()
-            self.assertIn("**user_messages:** 4", text)
+            self.assertIn("**user_messages:** 6", text)
+            self.assertIn('USER: Please fix the "last" example', text)
+            self.assertIn('USER: Please fix the "first" example', text)
             self.assertIn("USER: Please fix the second example", text)
             self.assertNotIn("USER: [tool_result]", text)
 
