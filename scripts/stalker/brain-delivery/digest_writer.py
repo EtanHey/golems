@@ -172,9 +172,15 @@ def store_pending(digest, pending, source, python):
 
 def main():
     mode, state, key, *args = sys.argv[1:]
+    if mode == "confirm" and not key:
+        if Path(state).with_name("digest.md").read_text(errors="replace").strip():
+            raise ValueError("digest appeared during delivery")
+        return
     digest = Digest(Path(state), key)
-    if mode == "check":
-        digest.recover()
+    if mode in ("check", "confirm"):
+        chunk = digest.recover()
+        if mode == "confirm" and not chunk:
+            raise ValueError("no matching digest receipt")
         digest.check_version()
     elif mode == "store":
         store_pending(digest, *args)

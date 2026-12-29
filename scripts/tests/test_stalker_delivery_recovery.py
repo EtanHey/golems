@@ -72,6 +72,57 @@ class DeliveryFixture(unittest.TestCase):
 
 
 class DigestRecovery(DeliveryFixture):
+    def change_during_count(self, queue):
+        self.prepare(True)
+        if queue:
+            self.assertEqual(self.ingest("saved").returncode, 0)
+        # The last stored-row lookup runs after the writer has returned.
+        # Replace the digest at that boundary before the stage can close.
+        (self.root / "python3").write_text(
+            '#!/bin/sh\nif [ "$4" = stored ] && [ "$3" = "' + KEY + '" ] && [ -s "$HOME/calls" ]; then\n'
+            '  echo "Later digest" > "$HOME/fixture-2026-01-02/digest.md"\nfi\n'
+            'exec "$FIXTURE_PYTHON" -S "$@"\n')
+        proc = self.queue() if queue else self.ingest("saved")
+        self.assertEqual((self.run_dir / "digest.md").read_text(), "Later digest\n")
+        self.assertFalse(self.stage.exists(), "a stale receipt closed the run during accounting")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertEqual(self.receipts(), [("stored", "chunk-saved")])
+        self.assertEqual(self.ingest("new").returncode, 0)
+        self.assertTrue(self.stage.exists())
+
+    def test_change_during_ingest_accounting(self):
+        self.change_during_count(False)
+
+    def test_change_during_queue_accounting(self):
+        self.change_during_count(True)
+
+    def test_late_first_digest(self):
+        self.prepare(True)
+        (self.run_dir / "digest.md").unlink()
+        self.store.write_text(self.store.read_text().replace(
+            "    if not key.startswith", '    (root / "fixture-2026-01-02/digest.md").write_text("late")\n'
+            '    if not key.startswith'))
+        result = self.ingest("late")
+        self.assertFalse(self.stage.exists(), "newly appeared digest marked complete without an ID")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.ingest("current").returncode, 0)
+        self.assertTrue(self.stage.exists())
+
+    def test_partial_batch_with_confirmed_digest(self):
+        self.prepare(False)
+        self.store.write_text(self.store.read_text().replace(
+            '    if not key.startswith', '    if key == "curated-gems" and os.environ["ATTEMPT"] == "partial":\n'
+            '        raise RuntimeError("fixture outage")\n    if not key.startswith'))
+        first = self.ingest("partial")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(self.receipts(), [("stored", "chunk-partial")])
+        self.assertFalse(self.stage.exists())
+        self.assertIn("record:curated-gems", json.loads(self.replay.read_text())["payload"]["tags"])
+        retry = self.ingest("recover")
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertTrue(self.stage.exists())
+        self.assertEqual(self.calls(), [f"partial {KEY}"])
+
     def uncertain(self, custom, fault):
         self.prepare(custom)
         first = self.ingest(fault)
