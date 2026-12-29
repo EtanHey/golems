@@ -64,7 +64,9 @@ its candidate or loaded job. Retry after the first finishes. If a crash left
 the empty lock directory behind, confirm no installer or relocation is active before removing it.
 Both entrypoints let a running finite job finish before replacing it. If it
 is still running after 120 seconds, they exit with the job loaded and the
-installed definition intact.
+installed definition intact. An untimed ComfyUI server or stream watcher
+can run indefinitely even when `KeepAlive` is false or absent. The installer
+replaces those services without waiting for them to finish.
 
 The batch, single-job and morning digest installers keep a uniquely named
 `.prev.*` plist backup until bootstrap succeeds. They wait for the old label

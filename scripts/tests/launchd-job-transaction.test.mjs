@@ -120,6 +120,40 @@ for (const busy of [2, 121]) {
   });
 }
 
+for (const [label, policy] of [
+  ['com.golems.comfyui', '<key>KeepAlive</key><false/>'],
+  ['com.golems.stream-watcher', ''],
+]) {
+  test(`untimed service skips the finite wait for ${label}`, () => {
+    const f = fixture(label, policy);
+    try {
+      writeFileSync(join(f.home, 'busy'), '121');
+      const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), label], {
+        env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+        stdout: 'pipe', stderr: 'pipe',
+      });
+      expect(existsSync(join(f.home, 'waits')), 'waited for a long-running service').toBe(false);
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      expect(readFileSync(join(f.home, 'calls'), 'utf8')).toContain('bootstrap-new');
+      expect(readFileSync(join(f.home, 'state'), 'utf8').trim()).toBe('loaded');
+    } finally { rmSync(f.home, { recursive: true, force: true }); }
+  }, 30000);
+}
+
+test('a service label still waits for an installed calendar job', () => {
+  const label = 'com.golems.stream-watcher';
+  const f = fixture(label, '<key>StartCalendarInterval</key><dict><key>Hour</key><integer>8</integer></dict>');
+  try {
+    writeFileSync(join(f.home, 'busy'), '1');
+    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), label], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    expect(readFileSync(join(f.home, 'waits'), 'utf8')).toBe('sleep 1\n');
+  } finally { rmSync(f.home, { recursive: true, force: true }); }
+});
+
 for (const fail of [false, true]) {
   test(`job reload waits for departure and ${fail ? 'restores old job on bootstrap failure' : 'bootstraps once'}`, () => {
     const f = fixture();
