@@ -549,7 +549,7 @@ for (const fault of ['CLI path', 'activation']) {
   });
 }
 
-function pinHistory(pending) {
+function pinHistory(pending, receipt = true) {
   const dir = home(), prefix = join(dir, '.golems'), releases = join(prefix, 'releases');
   const history = join(prefix, 'release-history'), plan = join(prefix, 'release-prune-plan');
   const pin = join(prefix, 'release-pins/client.pin');
@@ -562,7 +562,7 @@ function pinHistory(pending) {
   symlinkSync(`releases/${initial[0].version}`, join(prefix, 'current'));
   // Only a matching receipt proves that the first release is fully installed.
   const digest = file => createHash('sha256').update(readFileSync(file)).digest('hex');
-  writeFileSync(join(prefix, 'release.json'), JSON.stringify({ version: initial[0].version, tarball_sha256: digest(initial[0].tarball),
+  if (receipt) writeFileSync(join(prefix, 'release.json'), JSON.stringify({ version: initial[0].version, tarball_sha256: digest(initial[0].tarball),
     manifest_sha256: digest(join(releases, initial[0].version, 'MANIFEST.json')) }));
   writeFileSync(history, initial.map(item => item.version + '\n').join(''));
   if (pending) writeFileSync(plan, initial.map((item, i) => `${i < 3 ? 'keep' : 'prune'}\t${item.version}\n`).join(''));
@@ -628,6 +628,23 @@ test('interrupted plan cancellation saves all surviving releases before removing
   expect(existsSync(plan)).toBe(false);
   expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
   expect(readdirSync(releases).sort()).toEqual(kept.sort());
+});
+
+for (const pinned of [true, false]) test(`a release without a receipt finishes activation after pins are repaired (pinned: ${pinned})`, () => {
+  const { dir, prefix, releases, history, plan, pin, initial } = pinHistory(true, false);
+  const versions = initial.map(item => item.version);
+  const env = failingTool(dir, 'rm', 'if [ "$1" = "$HOME/.golems/release-prune-plan" ]; then exit 77; fi');
+  expect(installGeneration(dir, initial[0], installer, env).status).toBe(77);
+  expect(existsSync(join(prefix, 'release.json'))).toBe(false);
+  expect(readdirSync(releases).sort()).toEqual([...versions].sort());
+  if (pinned) writeFileSync(pin, `${versions[3]}\tclient\tStill used\n`);
+  else rmSync(pin);
+  ok(installGeneration(dir, initial[0]));
+  const kept = versions.slice(0, pinned ? 4 : 3);
+  expect(JSON.parse(readFileSync(join(prefix, 'release.json'), 'utf8')).version).toBe(versions[0]);
+  expect(existsSync(plan)).toBe(false);
+  expect(readFileSync(history, 'utf8').trim().split('\n')).toEqual(kept);
+  expect(readdirSync(releases).sort()).toEqual([...kept].sort());
 });
 
 const brokenPins = [
