@@ -451,14 +451,14 @@
     },
     {
       "file": "skills/golem-powers/plan-council/SKILL.md",
-      "marker": "- Pin every seat explicitly and verify the effective model from the pane. The Fable seat uses raw",
+      "marker": "- Pin every seat explicitly and verify the effective model from the thread. The Fable seat pins",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
     },
     {
       "file": "skills/golem-powers/plan-council/SKILL.md",
-      "marker": "`claude --dangerously-skip-permissions --model claude-fable-5` because the repoGolem launcher cannot express it.",
+      "marker": "`claude-fable-5`, a target `model-pin-gate` accepts only from an apex lead.",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
@@ -479,14 +479,14 @@
     },
     {
       "file": "skills/golem-powers/plan-council/references/seat-briefs.md",
-      "marker": "MODEL PIN: this seat MUST be launched with the raw command `claude --dangerously-skip-permissions --model claude-fable-5`; if the",
+      "marker": "MODEL PIN: this seat MUST be launched with model `claude-fable-5`; if your",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
     },
     {
       "file": "skills/golem-powers/plan-council/references/seat-briefs.md",
-      "marker": "live pane does not report Fable 5, stop and report MODEL_PIN_MISMATCH_R3.",
+      "marker": "session does not report Fable 5, stop and report MODEL_PIN_MISMATCH_R3.",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
@@ -494,13 +494,6 @@
     {
       "file": "skills/golem-powers/plan-council/references/seat-briefs.md",
       "marker": "Signature: \u2014 R3 \u00b7 fable \u00b7 Claude CLI",
-      "class": "FUNCTIONAL",
-      "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/plan-council/references/seat-briefs.md",
-      "marker": "Launch: `claude --dangerously-skip-permissions --model claude-fable-5 \"Read and follow [R3_BRIEF_PATH]\"`.",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
@@ -535,21 +528,21 @@
     },
     {
       "file": "skills/golem-powers/plan-council/workflows/run-council.md",
-      "marker": "2. Create 3 visible cmux panes for R1\u2013R3. Use repo launchers for the judgment and implement roles; use the separate raw Fable command. The R4 seat is vacant: never dispatch a Neon or Gemini judge (owner ruling 2026-12-01, `/agent-routing` \u00a7 Antigravity (Neon/Gemini)).",
+      "marker": "2. Start R1\u2013R3 as 3 visible T3 children, per the seat launch contract below. The R4 seat is vacant: never dispatch a Neon or Gemini judge (owner ruling 2026-12-01, `/agent-routing` \u00a7 Antigravity (Neon/Gemini)).",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
     },
     {
       "file": "skills/golem-powers/plan-council/workflows/run-council.md",
-      "marker": "| R2 | `codex.implement` | `<repo>Codex -s -m \"$(node scripts/model-roles.mjs codex.implement --field model)\" -E \"$phase_effort\" \"Read and follow <R2-brief-path>\"`; verify model and phase effort. |",
+      "marker": "| R2 | `node scripts/model-roles.mjs codex.implement --field model`; verify model and phase effort. |",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1
     },
     {
       "file": "skills/golem-powers/plan-council/workflows/run-council.md",
-      "marker": "| R3 | Fable 5 | `claude --dangerously-skip-permissions --model claude-fable-5 \"Read and follow <R3-brief-path>\"`. |",
+      "marker": "| R3 | `claude-fable-5` (Fable 5), from an apex lead |",
       "class": "FUNCTIONAL",
       "reason": "plan-council seat/launch contract; the R3 Fable seat is an explicit per-invocation selection (canon #5); R2 resolves via model-roles.mjs",
       "count": 1

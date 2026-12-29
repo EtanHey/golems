@@ -41,15 +41,15 @@ Load-bearing rules from those references, so a router that stops here still gets
 
 ### 1. Seats
 
-- Convene **3 voting seats from 3 model families**, each visible in cmux panes: R1 `claude.judgment`,
+- Convene **3 voting seats from 3 model families**, each a visible T3 child: R1 `claude.judgment`,
   R2 `codex.implement`, and the separately declared R3 Fable 5 seat. Never use background subagents.
 - **The R4 seat is vacant** (owner ruling 2026-12-01, `/agent-routing` § Antigravity (Neon/Gemini)): no
   Neon or other Gemini model sits on a council. No substitute fills it: each seat is a distinct model
   family, and R1–R3 already hold every family eligible to judge. Scoring uses the three seats: the merge
   is the min over the non-author families among them (§ 2 Merge), and the calculator refuses a ballot
   signed by any Gemini model (exit 2).
-- Pin every seat explicitly and verify the effective model from the pane. The Fable seat uses raw
-  `claude --dangerously-skip-permissions --model claude-fable-5` because the repoGolem launcher cannot express it.
+- Pin every seat explicitly and verify the effective model from the thread. The Fable seat pins
+  `claude-fable-5`, a target `model-pin-gate` accepts only from an apex lead.
 - Supply no shared rubric. Each judge invents named dimensions and weights totaling 100.
 - Each judge forms and seals a first pass from primary evidence before reading shared audits,
   another candidate's critique or another judge's scores. Record earlier exposure as
@@ -154,10 +154,10 @@ forms and can include a paper-contract finding beside live verified findings.
 
 | Don't | Evidence |
 |---|---|
-| Run judges as background subagents | Etan distrusted the council; visible panes from round one. |
-| `tail -f` a collab for judge output | It dies silently; use marker-count polling, one monitor per lane, killed with the lane. |
-| Assume a spawned seat booted | A lane was lost to a silently dead launcher; verify with `read_screen` within 30 seconds. |
-| Re-brief a running judge by editing a file | Files do not bind running agents; re-brief in-pane. |
+| Run judges as background subagents | Etan distrusted the council; visible threads from round one. |
+| `tail -f` a collab for judge output | It dies silently; each judge's completion wakes you, then count the markers. |
+| Assume a spawned seat booted | A lane was lost to a silently dead launcher; verify with one `t3_thread_read`. |
+| Re-brief a running judge by editing a file | Files do not bind running agents; re-brief with `t3_thread_send`. |
 | Accept prose-first ballots | Use table-first, one page: running / needs-receipt / needs-rework. |
 | Average disputed scores | Same-family bias ran +3 to +5; the conservative non-family read governs. |
 | Park approved work behind ratification | Conditions to the author are work; apply and go. |

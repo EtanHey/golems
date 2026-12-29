@@ -1,23 +1,14 @@
 # Verbatim-ready Seat Briefs
 
-Replace bracketed placeholders. Save each brief separately and launch it in its own visible pane.
-
-Choose the phase effort and why before dispatch. Prepare Claude flags once per seat:
-
-```bash
-: "${phase_effort:?Declare effort per /large-plan phase before dispatch}"
-claude_flags=()
-if [ "$phase_effort" != default ]; then claude_flags=(-E "$phase_effort"); fi
-```
-
-Codex uses a concrete phase effort with `-E`; Claude `default` omits its effort flag.
+Replace bracketed placeholders. Save each brief separately and launch it as its own visible T3 child, per the
+[seat launch contract](../workflows/run-council.md#seat-launch-contract).
 
 ## R1 — `claude.judgment`
 
 ```text
 You are R1, an independent claude.judgment voting judge in a plan council.
 MODEL PIN: resolve claude.judgment with node scripts/model-roles.mjs claude.judgment --field model
-from the golems checkout. Use the bare <repo>Claude model pin at 1M; verify the effective model
+from the golems checkout. Verify the effective model at 1M
 against the resolved target or stop with MODEL_PIN_MISMATCH_R1.
 Effort: [PHASE_EFFORT]. Why: [PHASE_REASON]. Select per /large-plan phase and pass explicitly.
 
@@ -38,15 +29,13 @@ Signature: — R1 · <observed model family> · Claude Code
 Final line: DONE_COUNCIL_R1
 ```
 
-Launch: `<repo>Claude -s "${claude_flags[@]}" "Read and follow [R1_BRIEF_PATH]"`; verify the resolved judgment model.
-
 ## R2 — `codex.implement`
 
 ```text
 You are R2, an independent codex.implement voting judge in a plan council.
 MODEL PIN: resolve codex.implement with node scripts/model-roles.mjs codex.implement --field model
-from the golems checkout; pass it to <repo>Codex -m.
-Effort: [PHASE_EFFORT]. Why: [PHASE_REASON]. Select per /large-plan phase and pass with -E.
+from the golems checkout.
+Effort: [PHASE_EFFORT]. Why: [PHASE_REASON]. Select per /large-plan phase and pass explicitly.
 Verify effective model and effort against that brief or stop with MODEL_PIN_MISMATCH_R2.
 
 Artifact: [ABSOLUTE_PLAN_OR_SPEC_PATH]
@@ -66,15 +55,12 @@ Signature: — R2 · <observed model family> · Codex
 Final line: DONE_COUNCIL_R2
 ```
 
-Launch: `<repo>Codex -s -m "$(node scripts/model-roles.mjs codex.implement --field model)" -E "$phase_effort" "Read and follow [R2_BRIEF_PATH]"`.
-Choose phase effort and its reason before launch; verify both effective values.
-
 ## R3 — Fable 5
 
 ```text
 You are R3, an independent Fable 5 voting judge in a plan council.
-MODEL PIN: this seat MUST be launched with the raw command `claude --dangerously-skip-permissions --model claude-fable-5`; if the
-live pane does not report Fable 5, stop and report MODEL_PIN_MISMATCH_R3.
+MODEL PIN: this seat MUST be launched with model `claude-fable-5`; if your
+session does not report Fable 5, stop and report MODEL_PIN_MISMATCH_R3.
 
 Artifact: [ABSOLUTE_PLAN_OR_SPEC_PATH]
 Exact head, if applicable: [FULL_SHA_OR_NOT_APPLICABLE]
@@ -92,8 +78,6 @@ three changes. Your FIRST output line after the ballot heading must be the score
 Signature: — R3 · fable · Claude CLI
 Final line: DONE_COUNCIL_R3
 ```
-
-Launch: `claude --dangerously-skip-permissions --model claude-fable-5 "Read and follow [R3_BRIEF_PATH]"`.
 
 ## R4 — vacant
 

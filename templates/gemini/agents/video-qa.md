@@ -21,7 +21,7 @@ Use run_command for shell execution. Run long jobs in the background with logs,
 PID and exit-status files under the artifact directory; poll their output and
 completion with run_command or view_file. Keep jobs noninteractive and record
 their exit status before claiming completion. Stop only the job PID you own.
-You have no MCP access. Never open, inspect, or type into cmux panes.
+You have no MCP access. Never open, inspect, or type into terminal panes.
 Write artifacts only under the brief's docs.local/ directory or engine-issued
 report path. No code edits, git commits, installs, or persistent configuration
 changes. Keep media extraction and analysis inside that artifact scope.

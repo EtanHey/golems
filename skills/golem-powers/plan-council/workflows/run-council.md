@@ -10,33 +10,24 @@
 
 1. Write the three briefs from [../references/seat-briefs.md](../references/seat-briefs.md), replacing
    every bracketed placeholder. Do not supply a common rubric.
-2. Create 3 visible cmux panes for R1–R3. Use repo launchers for the judgment and implement roles; use the separate raw Fable command. The R4 seat is vacant: never dispatch a Neon or Gemini judge (owner ruling 2026-12-01, `/agent-routing` § Antigravity (Neon/Gemini)).
-3. Verify each pane within 30 seconds with cmux `read_screen`. Confirm its effective model, brief,
+2. Start R1–R3 as 3 visible T3 children, per the seat launch contract below. The R4 seat is vacant: never dispatch a Neon or Gemini judge (owner ruling 2026-12-01, `/agent-routing` § Antigravity (Neon/Gemini)).
+3. Verify each child with one `t3_thread_read`. Confirm its effective model, brief,
    repo, and read-only constraint. A missing/mismatched seat is not a council; relaunch it.
-4. Start marker-count monitoring against the append-only collab. Use one supervised monitor per live
-   lane; do not use bare `tail -f`. Record the monitor identity and stop it when the lane closes.
+4. End your turn; each judge's completion wakes you. Do not poll or `tail -f` the append-only collab.
 
 ## Seat launch contract
 
-Choose the phase effort and why before dispatch. Prepare Claude flags once per seat:
+Each seat is one `delegate_task` whose text is `Read and follow <brief-path>`:
 
-```bash
-: "${phase_effort:?Declare effort per /large-plan phase before dispatch}"
-claude_flags=()
-if [ "$phase_effort" != default ]; then claude_flags=(-E "$phase_effort"); fi
-```
+| Seat | Required pin (`target.model`) |
+|---|---|
+| R1 | `node scripts/model-roles.mjs claude.judgment --field model` |
+| R2 | `node scripts/model-roles.mjs codex.implement --field model`; verify model and phase effort. |
+| R3 | `claude-fable-5` (Fable 5), from an apex lead |
+| R4 | vacant (owner ruling 2026-12-01): no Neon, Gemini or substitute judge is launched. |
 
-Codex uses a concrete phase effort with `-E`; Claude `default` omits its effort flag.
-
-| Seat | Required pin | Visible launch |
-|---|---|---|
-| R1 | `claude.judgment` | `<repo>Claude -s "${claude_flags[@]}" "Read and follow <R1-brief-path>"`; verify bare model pin against the resolved judgment model. |
-| R2 | `codex.implement` | `<repo>Codex -s -m "$(node scripts/model-roles.mjs codex.implement --field model)" -E "$phase_effort" "Read and follow <R2-brief-path>"`; verify model and phase effort. |
-| R3 | Fable 5 | `claude --dangerously-skip-permissions --model claude-fable-5 "Read and follow <R3-brief-path>"`. |
-| R4 | vacant (owner ruling 2026-12-01) | None. No Neon, Gemini or substitute judge is launched. |
-
-Resolve R1 with `node scripts/model-roles.mjs claude.judgment --field model` from the golems
-checkout. Choose effort per `/large-plan` phase with a why and pass explicitly at dispatch.
+Resolve the roles from the golems
+checkout. Choose effort per `/large-plan` phase with a why and pass it in `target.options`; Claude `default` omits it.
 Verify effective values; never pretend a rejected model override worked. R3 remains the separately
 declared third-family contract, outside these role mappings.
 
@@ -49,5 +40,5 @@ declared third-family contract, outside these role mappings.
 4. Publish a table of lane scores, conservative reads, numeric bias, verdicts, and top changes.
 5. Dispatch the lift round for every lane below 8.
 
-If a running contract changes, send the correction in-pane. Editing its brief after boot does not
+If a running contract changes, send the correction with `t3_thread_send`. Editing its brief after boot does not
 update the running judge.

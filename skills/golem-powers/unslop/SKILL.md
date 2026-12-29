@@ -138,7 +138,7 @@ causes, PR reports, and handoffs, skip the soul step entirely and spend the effo
 
 ### Jargon
 
-26. **Abstract metaphor nouns.** Substrate, wedge, vector, locus, vantage, nexus, primitive (as noun), harness (as metaphor), surface (as in "API surface"), bedrock, scaffolding (as metaphor), modality, paradigm, gold-plating, ratchet (as metaphor), evacuate (for moving code), endgame, north star, flywheel. "Substrate" becomes "base". "Wedge in" becomes "add". "Vector" becomes "way". "Evacuate" becomes "move out". Pick the concrete word. Exception: a term that names a real thing in this fleet (surface as a cmux pane, primitive as a named MCP tool) is a proper noun, not a metaphor. Leave it.
+26. **Abstract metaphor nouns.** Substrate, wedge, vector, locus, vantage, nexus, primitive (as noun), harness (as metaphor), surface (as in "API surface"), bedrock, scaffolding (as metaphor), modality, paradigm, gold-plating, ratchet (as metaphor), evacuate (for moving code), endgame, north star, flywheel. "Substrate" becomes "base". "Wedge in" becomes "add". "Vector" becomes "way". "Evacuate" becomes "move out". Pick the concrete word. Exception: a term that names a real thing in this fleet (primitive as a named MCP tool) is a proper noun, not a metaphor. Leave it.
 
 ### Plain speech
 
