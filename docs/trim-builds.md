@@ -244,9 +244,11 @@ Run only after producers have stopped. This is not filesystem fencing.
 
 ## Register in T3 (lead applies after merge)
 
-In the golems project on official T3 Code nightly, replace the earlier build-only
-settle entry in the project's root `t3.json` `scripts` array. Keep the other
-entries. The terminal starts in the worktree, so the command first leaves it:
+The current golems settle command runs only `trim-builds` and files nothing.
+After the updated script lands, replace that entire command with the
+`settle-worktree` command below. In the project's root `t3.json`, update the
+settle entry in `scripts` and keep the other entries. The command first leaves
+the worktree where T3 started the terminal.
 
 ```json
 {
@@ -261,18 +263,17 @@ entries. The terminal starts in the worktree, so the command first leaves it:
 }
 ```
 
-Update existing registrations to include both `--hold-on-filing-error` and
-`|| [ $? -ne 4 ]`. T3 leaves a failed settle terminal open and keeps every
-worktree with an open terminal. The flag maps a filing failure to exit 4,
+T3 leaves a failed settle terminal open and keeps every worktree with an
+open terminal. The flag maps a filing failure to exit 4,
 so the suffix keeps the terminal open just as it does for KEEP, including
 binding or state holds during trimming. Without the flag, direct callers get
 the original filing error (usually 1 or 2). Filing status 3 means unmerged
 work, which the wrapper keeps and handles internally.
 
 An ordinary trim failure still allows filing. The suffix lets T3 close the
-terminal after that failure if filing succeeds or the work is unmerged. It
-also tolerates an ordinary binding precheck failure, a checkout error, a
-failed `cd` or a command that cannot start. Those cases can skip filing.
+terminal after that failure if filing succeeds or the work is unmerged.
+An ordinary precheck failure, a checkout error, a failed `cd` or a missing
+script lets T3 close the terminal **without filing**.
 Check stderr and the receipt for refusals even when T3 sees success.
 
 The command first refuses both steps while a KEEP marker holds or another T3 thread is bound
@@ -284,8 +285,9 @@ A proven unmerged tree skips filing after the trim. An undetermined filing
 reports its hold even if trimming succeeded. If the hold occurred before archive
 creation, retry through T3 settlement after it clears. Once the dated branch
 directory exists, a same-day retry refuses that destination, even if filing was
-incomplete. Preserve the archive and any newer local notes for inspection.
-Keep the failed settle terminal open until the newer material is safe.
+incomplete. Keep the failed settle terminal open to protect unfiled notes.
+Preserve the existing archive and retry on a later day, or save the newer
+notes by hand outside the worktree before closing the terminal.
 T3's official cleanup owns
 worktree removal and may retain a tree with local changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
 Do not register multiple settle scripts: T3 selects the **first** one with
