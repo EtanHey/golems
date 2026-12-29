@@ -23,6 +23,15 @@ audio() {
     ' _ "$BATS_TEST_DIRNAME/.."
 }
 
+@test "a short recording is transcribed once before completion" {
+    printf '4\n10\n' > silences.txt
+    printf '%s\n' '#!/bin/bash' 'echo 10' > ffprobe
+    audio
+    [ -f .stage-1e-transcript.done ]
+    grep -Fq 'Segment 1 (10s)' transcript.md
+    [ "$(grep -c 'invented speech' transcript.md)" -eq 1 ]
+}
+
 @test "short closing speech stays in the preceding segment" {
     printf '60\n' > silences.txt
     printf '%s\n' '#!/bin/bash' 'echo 70' > ffprobe
