@@ -10,7 +10,7 @@ import { SPACING, springProgress, type BrandColors, defaultDark, FONT_FAMILY } f
 
 export interface CostEntry {
   label: string;
-  value: number;
+  value?: number;
   color?: string;
 }
 
@@ -46,7 +46,8 @@ export const MonthlyFinance: React.FC<MonthlyFinanceProps> = ({
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
 
-  const total = costs.reduce((s, c) => s + c.value, 0) || 1;
+  const total = costs.reduce((s, c) => s + (c.value ?? 0), 0);
+  const share = (value = 0) => total === 0 ? 0 : value / total;
   const titleProgress = springProgress(frame, fps, "smooth", 0);
 
   // Donut dimensions
@@ -102,9 +103,9 @@ export const MonthlyFinance: React.FC<MonthlyFinanceProps> = ({
           // Calculate start and end angles
           let startAngle = 0;
           for (let j = 0; j < i; j++) {
-            startAngle += (costs[j].value / total) * Math.PI * 2;
+            startAngle += share(costs[j].value) * Math.PI * 2;
           }
-          const sliceAngle = (entry.value / total) * Math.PI * 2 * progress;
+          const sliceAngle = share(entry.value) * Math.PI * 2 * progress;
           const color = entry.color ?? DONUT_COLORS[i % DONUT_COLORS.length];
 
           if (sliceAngle < 0.01) return null;
@@ -176,7 +177,7 @@ export const MonthlyFinance: React.FC<MonthlyFinanceProps> = ({
           const delay = 15 + i * stagger;
           const progress = springProgress(frame, fps, "snappy", delay);
           const color = entry.color ?? DONUT_COLORS[i % DONUT_COLORS.length];
-          const pct = ((entry.value / total) * 100).toFixed(1);
+          const pct = (share(entry.value) * 100).toFixed(1);
 
           return (
             <div

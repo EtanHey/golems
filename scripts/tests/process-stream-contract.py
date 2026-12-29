@@ -272,6 +272,14 @@ def main():
                                   .replace("<AGY_MODEL>", roles["gemini.gather.text"]["model"]))
             # Completion now ingests and verifies the current digest in both modes.
             for step in expected:
+                files = step["files"]
+                if "gems-manifest.json" in files:
+                    manifest = json.loads(files["gems-manifest.json"])
+                    speech = re.findall(r"(?m)^\*\*Transcript:\*\* (.+)$", files["gems.md"])
+                    assert len(speech) == len(manifest["gems"])
+                    for gem, line in zip(manifest["gems"], speech):
+                        gem["transcript"] = line
+                    files["gems-manifest.json"] = json.dumps(manifest, indent=2, ensure_ascii=False)
                 commands = step["commands"]
                 for i in range(len(commands)-1, -1, -1):
                     if commands[i]["command"] == "node" and commands[i]["argv"][0].endswith("stalker-complete-run.mjs"):

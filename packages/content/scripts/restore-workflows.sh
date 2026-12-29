@@ -3,7 +3,7 @@
 #
 # Usage: bash scripts/restore-workflows.sh [n8n-url]
 #
-# Import the newest export per workflow ID and each standalone template.
+# Use the last backup list. Older folders select the newest export per ID.
 
 set -euo pipefail
 
@@ -28,8 +28,24 @@ def updated_at(value):
     except ValueError:
         return None
 
+manifest = os.path.join(os.path.dirname(sys.argv[1]), ".workflow-list")
+selected = None
+if os.path.exists(manifest):
+    with open(manifest) as source:
+        names = json.load(source)
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        sys.exit("Invalid workflow list")
+    selected = set(names)
+    available = {os.path.basename(path) for path in sys.argv[1:] if os.path.isfile(path)}
+    if not selected.issubset(available):
+        sys.exit("Missing workflow export from backup list")
+else:
+    print("Warning: no workflow list found, restoring legacy exports", file=sys.stderr)
+
 groups = {}
 for index, path in enumerate(sys.argv[1:]):
+    if selected is not None and os.path.basename(path) not in selected:
+        continue
     if not os.path.isfile(path):
         continue
     with open(path) as source:

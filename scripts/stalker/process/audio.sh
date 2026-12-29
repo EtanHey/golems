@@ -121,7 +121,15 @@ else
         END=$(echo "$SILENCE_END" | cut -d. -f1)
         SEGMENT_DURATION=$((END - PREV_END))
 
-        [ "$SEGMENT_DURATION" -lt "$SEGMENT_MIN_DURATION" ] && continue
+        # A short recording has no preceding segment to absorb its speech.
+        if (( SEGMENT_DURATION < SEGMENT_MIN_DURATION )) &&
+           ! (( PREV_END == 0 && END == DURATION && DURATION > 0 )); then
+            continue
+        fi
+        # Leave a short tail attached to this segment at the end marker.
+        if (( END < DURATION && DURATION - END < SEGMENT_MIN_DURATION )); then
+            continue
+        fi
 
         SEG_NUM=$((SEG_NUM + 1))
         SEG_FILE="$OUT_DIR/segment-$(printf '%03d' $SEG_NUM).wav"

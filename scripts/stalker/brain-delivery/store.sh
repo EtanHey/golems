@@ -12,7 +12,7 @@ store_payloads() {
             [ -n "$payload" ] || continue
             if chunk_id=$(printf '%s\n' "$payload" | "$STALKER_BRAIN_STORE_CMD") && [[ "$chunk_id" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]*$ ]]; then
                 record_key="$(payload_record_key "$payload")"
-                append_store_state "$state_file" "$record_key" "stored" "$chunk_id"
+                append_store_state "$state_file" "$record_key" "stored" "$payload" "$chunk_id"
             fi
         done < "$payloads_file"
         return
@@ -25,6 +25,7 @@ store_payloads() {
         store_python=python3
     fi
     PYTHONPATH="$brainlayer_src${PYTHONPATH:+:$PYTHONPATH}" "$store_python" - "$payloads_file" "$state_file" <<'PY'
+import hashlib
 import json
 import os
 import sys
@@ -46,6 +47,8 @@ def append_stored(payload, chunk_id):
         "status": "stored",
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if record["record"] == "curated-gems":
+        record["content_hash"] = hashlib.sha256(payload["content"].encode()).hexdigest()
     os.makedirs(os.path.dirname(state_file), exist_ok=True)
     with open(state_file, "a") as handle:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
@@ -127,11 +130,15 @@ store_state_has() {
     local record_key="$2"
     local status="$3"
     [ -f "$state_file" ] || return 1
-    python3 - "$state_file" "$record_key" "$status" <<'PY'
+    PAYLOAD_JSON="$4" python3 - "$state_file" "$record_key" "$status" <<'PY'
+import hashlib
 import json
+import os
 import sys
 
 state_file, record_key, status = sys.argv[1:4]
+content = json.loads(os.environ["PAYLOAD_JSON"])["content"]
+content_hash = hashlib.sha256(content.encode()).hexdigest()
 found = False
 with open(state_file, errors="replace") as handle:
     for line in handle:
@@ -143,8 +150,8 @@ with open(state_file, errors="replace") as handle:
         except json.JSONDecodeError:
             continue
         if record.get("record") == record_key and record.get("status") == status:
-            found = True
-            break
+            # The latest receipt wins. Legacy receipts have no fingerprint.
+            found = record.get("content_hash", content_hash) == content_hash
 sys.exit(0 if found else 1)
 PY
 }
@@ -154,7 +161,8 @@ append_store_state() {
     local record_key="$2"
     local status="$3"
     mkdir -p "$(dirname "$state_file")"
-    STALKER_CHUNK_ID="${4:-}" python3 - "$state_file" "$record_key" "$status" <<'PY'
+    PAYLOAD_JSON="$4" STALKER_CHUNK_ID="${5:-}" python3 - "$state_file" "$record_key" "$status" <<'PY'
+import hashlib
 import json
 import os
 import sys
@@ -166,6 +174,9 @@ record = {
     "status": status,
     "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
 }
+if record_key == "curated-gems":
+    content = json.loads(os.environ["PAYLOAD_JSON"])["content"]
+    record["content_hash"] = hashlib.sha256(content.encode()).hexdigest()
 if os.environ.get("STALKER_CHUNK_ID"):
     record["chunk_id"] = os.environ["STALKER_CHUNK_ID"]
 with open(state_file, "a") as handle:

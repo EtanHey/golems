@@ -25,7 +25,7 @@ ingest_run() {
     while IFS= read -r payload; do
         [ -n "$payload" ] || continue
         record_key="$(payload_record_key "$payload")"
-        if store_state_has "$state_file" "$record_key" "stored"; then
+        if store_state_has "$state_file" "$record_key" "stored" "$payload"; then
             stored_count=$((stored_count + 1))
             continue
         fi
@@ -34,18 +34,19 @@ ingest_run() {
 
     batch_status=0
     if [ -s "$pending_file" ]; then
-        store_payloads "$pending_file" "$state_file" || batch_status=$?
+        # In Bash 3.2 a redirection on a function call leaves a saved copy of the lock open.
+        (exec 9<&-; store_payloads "$pending_file" "$state_file") || batch_status=$?
     fi
 
     while IFS= read -r payload; do
         [ -n "$payload" ] || continue
         record_key="$(payload_record_key "$payload")"
-        if store_state_has "$state_file" "$record_key" "stored"; then
+        if store_state_has "$state_file" "$record_key" "stored" "$payload"; then
             stored_count=$((stored_count + 1))
         else
-            if ! store_state_has "$state_file" "$record_key" "queued"; then
+            if ! store_state_has "$state_file" "$record_key" "queued" "$payload"; then
                 queue_payload "$replay_file" "brain_store_failed" "$payload"
-                append_store_state "$state_file" "$record_key" "queued"
+                append_store_state "$state_file" "$record_key" "queued" "$payload"
             fi
             queued_count=$((queued_count + 1))
         fi
@@ -85,13 +86,13 @@ queue_unfinished_run() {
     while IFS= read -r payload; do
         [ -n "$payload" ] || continue
         record_key="$(payload_record_key "$payload")"
-        if store_state_has "$state_file" "$record_key" "stored"; then
+        if store_state_has "$state_file" "$record_key" "stored" "$payload"; then
             stored_count=$((stored_count + 1))
             continue
         fi
-        if ! store_state_has "$state_file" "$record_key" "queued"; then
+        if ! store_state_has "$state_file" "$record_key" "queued" "$payload"; then
             queue_payload "$replay_file" "$reason" "$payload"
-            append_store_state "$state_file" "$record_key" "queued"
+            append_store_state "$state_file" "$record_key" "queued" "$payload"
         fi
         queued_count=$((queued_count + 1))
     done < "$payloads_file"

@@ -91,3 +91,6 @@ scripts/dist/
 
 # Agent build/review scratch (Xcode-style .noindex); never tracked
 .build.noindex/
+
+# Current workflow backup selection
+/packages/content/workflows/.workflow-list

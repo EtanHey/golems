@@ -3,6 +3,19 @@ import { join } from "node:path";
 import { testBun } from "../../../shared/src/test-bun";
 import { executePlan } from "../pipeline/executor";
 
+it("pipeline CLI refuses a completed render without a file or bytes", () => {
+  const child = Bun.spawnSync([...testBun, "-e", `
+    import { mock } from "bun:test";
+    mock.module("@golems/shared/lib/llm", () => ({ runLLMJSON: async () => null }));
+    globalThis.fetch = async () => Response.json({ status: "done" });
+    process.argv = ["bun", "pipeline.ts", "route", "animate a background", "--execute"];
+    await import("./pipeline.ts");
+  `], { cwd: join(import.meta.dir, "../../scripts"), env: { PATH: process.env.PATH } });
+  expect(child.exitCode).toBe(1);
+  expect(child.stderr.toString()).toContain("remotion returned no file or data");
+  expect(child.stdout.toString()).not.toMatch(/Done in|\(base64\)/);
+}, 30000);
+
 it("B20 returns failed video and still jobs as HTTP errors", () => {
   const child = Bun.spawnSync([...testBun, join(import.meta.dir, "helpers/render-failure.ts")], {
     env: { PATH: process.env.PATH },

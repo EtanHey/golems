@@ -83,9 +83,15 @@ async function main() {
         });
 
         if (execResult.success) {
+          for (const output of execResult.outputs) {
+            if (!output.outputPath?.trim() && !output.outputBase64?.trim()) {
+              console.error(`Execution failed: ${output.pipelineId} returned no file or data`);
+              process.exit(1);
+            }
+          }
           console.log(`Done in ${execResult.totalDurationMs}ms`);
           for (const output of execResult.outputs) {
-            console.log(`  ${output.pipelineId}: ${output.outputPath ?? "(base64)"} [${output.mimeType}]`);
+            console.log(`  ${output.pipelineId}: ${output.outputPath?.trim() || "(base64)"} [${output.mimeType}]`);
           }
         } else {
           console.error(`Execution failed: ${execResult.error}`);
