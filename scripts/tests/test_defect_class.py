@@ -15,6 +15,7 @@ import runpy
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -56,6 +57,17 @@ class DefectClass(unittest.TestCase):
         empty = subprocess.run(command, env=env, input='', capture_output=True, text=True)
         self.assertEqual(empty.returncode, 1)
         self.assertIn('SyntaxError', empty.stderr)
+
+    def test_input_that_arrives_late_is_read(self):
+        with subprocess.Popen(['node', str(ROOT / 'scripts/ci/defect-class.mjs')], env={'PATH': node_path()}, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as checker:
+            try:
+                time.sleep(1)
+                out, error = checker.communicate(json.dumps(dict(repo='EtanHey/golems', number=1, title='x', branch='x')), timeout=12)
+            finally:
+                checker.kill()
+        self.assertEqual((checker.returncode, error), (0, ''))
+        self.assertTrue(out.startswith('SKIP '), out)
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
