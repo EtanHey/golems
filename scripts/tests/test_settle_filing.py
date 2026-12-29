@@ -92,6 +92,9 @@ def test_changed_note_on_same_day_keeps_settle_terminal(settle):
     assert "archive destination exists" in again.stdout and "filing held" in again.stderr
     assert filed.read_text() == "first" and settle.note.read_text() == "second"
     assert again.returncode != 0, "settle must report the filing collision"
+    assert ("terminal open to protect unfiled notes" in again.stderr
+            and "retry on a later day" in again.stderr
+            and "save the newer notes by hand" in again.stderr), "explain how to resolve a same-day hold"
 
 
 @pytest.mark.parametrize("failure", [1, 2])
