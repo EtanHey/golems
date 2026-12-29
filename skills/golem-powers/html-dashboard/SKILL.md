@@ -86,7 +86,7 @@ The Lakebed/allowedEmails standard still applies to the legacy Lakebed handoff.
   that gmail is Etan's general account and the harness injects it as "the user's email" — publishing
   with that default is exactly what propagated fleet-wide and would have locked him out
 - **NEVER** share tokens, unlisted links, or republished share-URL dashboards as the deliverable
-- After publish verified: **delete local dev servers** (no orphaned `0.0.0.0` binds)
+- After publish verified: **delete local dev servers** (no orphaned server still listening on every network interface)
 
 Evidence: `71a8e3f5 [4103]` — *"Not republished dashboards with share tokens. I want it to be under my account."*;
 `10d0e9da [775]` — *"maintainer@example.com account mtfkr"*; cursor-nightaudit#5 — the prior standard text named no
