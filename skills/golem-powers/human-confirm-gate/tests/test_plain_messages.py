@@ -71,11 +71,12 @@ def test_push_environment_message(tmp_path, command, reason):
     ('gh repo edit o/r --enable-wiki', 'changing repo settings'),
     ('gh secret set KEY', 'changing GitHub secrets or keys'),
     ('gh workflow disable build', 'disabling a workflow'),
+    ('gh api -X PUT repos/o/r/actions/workflows/1/disable', 'disabling a workflow'),
     ('gh variable set KEY', 'changing GitHub variables'),
     ('git push "$FLAGS"', None),
 ])
 def test_plain_denial(tmp_path, command, action):
-    env = {**os.environ, 'HOME': str(tmp_path)}
+    env = {'HOME': str(tmp_path), 'PATH': '/usr/bin:/bin'}
     repo = tmp_path / 'repo'
     # Push inspection reads Git config and HEAD; never inherit the host checkout.
     subprocess.run(['git', 'init', '-q', '-b', 'topic', str(repo)], check=True, env=env)
@@ -88,6 +89,9 @@ def test_plain_denial(tmp_path, command, action):
     reason = json.loads(result.stdout)['hookSpecificOutput']['permissionDecisionReason']
     expected = (f"Blocked: {action} can't be undone, so Etan has to approve it. Ask the lead to route it to him."
                       if action else "Blocked: this command couldn't be checked safely. Rewrite it as a plain, literal command.")
+    if action == 'disabling a workflow':
+        expected = ("Blocked: Etan has to disable the workflow or approve disabling it. "
+                    "Ask the lead to route it to him. The workflow can be enabled again later.")
     if action == 'deleting a remote branch':
         expected += (' To delete a fleet branch: run scripts/fleet/archive-and-delete-branch.sh, '
                      'then the command it prints.')
