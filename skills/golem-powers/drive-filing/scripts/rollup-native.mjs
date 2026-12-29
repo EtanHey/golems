@@ -16,7 +16,10 @@ export function withRollupLock(docs, run) {
     if (result.error || result.status !== 0) {
       const reason = result.error?.message || result.stderr.trim().split("\n").at(-1) || result.signal;
       if (args[0] !== "lock") throw new Error(reason);
-      throw new Error(`rollup lock failed (${reason}). Applying requires Python 3 and exclusive rename, check both before retrying.`);
+      if (/^E(AGAIN|WOULDBLOCK)\b/.test(reason)) {
+        throw new Error("Another rollup is running. Wait for it to finish and retry --apply.");
+      }
+      throw new Error(`Rollup requires Python 3 and exclusive rename (${reason}). Check both before retrying --apply.`);
     }
   }
   try {

@@ -64,7 +64,8 @@ test("a second organizer cannot reconcile or move while the first is applying", 
   `);
   const second = read(join(repo, "second.json"));
   expect(second.status).not.toBe(0);
-  expect(second.stderr).toMatch(/rollup lock failed.*E(AGAIN|WOULDBLOCK)/);
+  expect(second.stderr.trim()).toMatch(/^Another rollup is running\. Wait .*retry --apply\.$/);
+  expect(second.stderr).not.toContain("Python");
   expect(result.status, result.stderr).toBe(0);
   expect(entries(repo, "plan")).toHaveLength(1);
   expect(entries(repo, "handoff")).toHaveLength(1);
