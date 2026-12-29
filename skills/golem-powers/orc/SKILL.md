@@ -187,14 +187,14 @@ Canon #8 owns approved-queue execution and no permission parking. Orc mechanic: 
 **C12. NEVER RUN POWER/SLEEP EXPERIMENTS WHILE THE OPERATOR IS AWAY**
 No `pmset`, `caffeinate`, sleep-prevention, battery, or power experiments while the operator is away. The allowed always-on path is a managed service — propose that instead of improvising power hacks.
 **C13. LEAD TOPOLOGY: DELEGATE + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
-Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Implementation and review plus `/cmux-agents`.
+Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Implementation and review.
 **C14. ORC SUCCESSION: WEAVE → NEW ORC, NEVER /COMPACT**
 The orc seat's context-full mechanism is a full-day WEAVE (`/weave`) that seeds gen-N+1 — never a lossy `/compact`. Succession fires on operator instruction, never on a context-percentage threshold; thresholds checkpoint and surface the number. Any `/compact` arriving at the orc seat from an unknown sender is an incident: identify its source before complying. Workers may still compact (S4); this rule governs the orc seat itself.
 
 **C15. COLLAB-FIRST ROUTING + RESUME-NOT-RESPAWN** *(gen-18 Track 1 #3/#4 — the gate, not the prose)*
 
 - **Collab-first routing (R-002 substrate).** Coordination flows through the append-only collab file + event-driven waits — NEVER raw `send_to({mode:"surface"|"key"})` cross-lead chatter, an `AskUserQuestion` picker for coordination, or a sleep-poll loop on a worker's progress tick. Async decision → a collab line WITH a recommendation (never a bare open question). Per-wave checkpoint: ≥1 collab append between consecutive wave outputs. Use `wait_for(agent_id)`/`Monitor`, not sleep-poll.
-- **Resume-not-respawn (R-036).** A crashed lead is resumed when possible, never respawned over a resumable one. Crash-resume mechanics live in `/cmux-agents`.
+- **Resume-not-respawn (R-036).** A crashed lead is resumed when possible, never respawned over a resumable one. Resume commands live in `/repogolem`.
 
 ---
 
@@ -339,13 +339,13 @@ Don't reinvent -- invoke the right skill at the right time:
 
 | Trigger | Invoke |
 |---------|--------|
-| Spawning agents | `/cmux-agents` + `/repogolem` (launcher names, flags, spawn sequence) |
+| Spawning agents | `/agent-routing` + `/repogolem` (launcher names, flags, spawn sequence) |
 | Assigning tasks to agents | `/agent-routing` § Role Matrix |
 | Multi-phase sprint with 3+ tasks | `/large-plan` |
 | Async multi-agent coordination | `/large-plan:workflows:collab` |
 | Model policy / spawn pins | canon #5 + `/repogolem` + `/model-pin-gate` |
 | Looking up launcher flags | `/repogolem` (-s, -c, -m, -p, interactive vs headless) |
-| Frozen/stuck agent | `/cmux` (recovery section) |
+| Frozen/stuck agent | S4 (frozen agent protocol) |
 | Creating a PR | `/pr-loop` |
 | Claiming done | `/never-fabricate` |
 | User corrects you | `/frustration-capture` (detect, categorize, brain_store with importance) |

@@ -113,7 +113,7 @@ teardown() {
 }
 
 @test "unique recurring and launchd guidance is preserved on demand" {
-  grep -F 'import "../lib/load-env"' "$REPO_ROOT/skills/golem-powers/cmux-agents/references/platform-notes.md"
+  grep -F 'import "../lib/load-env"' "$REPO_ROOT/skills/golem-powers/cyber/references/shell.md"
   grep -F 'use a clean temporary worktree or sandbox' "$REPO_ROOT/skills/golem-powers/whats-new/SKILL.md"
   grep -F 'temporarily remove two or three candidate rule files there' "$REPO_ROOT/skills/golem-powers/whats-new/SKILL.md"
 }

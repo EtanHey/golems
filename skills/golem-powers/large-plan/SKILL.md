@@ -15,7 +15,6 @@ Plan work, dispatch it, keep it moving, close it. Who builds, reviews or gathers
 | Run the next phase | [workflows/execute-phase.md](workflows/execute-phase.md) |
 | Write or join a collab | [workflows/collab.md](workflows/collab.md) |
 | Close a phase or a plan | [Close a phase](#close-a-phase), [evaluator](workflows/phase-evaluator.md) |
-| Run visible panes outside T3 | [adapters/cmux.md](adapters/cmux.md) |
 
 ## Kickoff contract
 
@@ -37,8 +36,10 @@ Check this at each dispatch, not only at scaffold time: a lane added later count
 Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agent` call. Otherwise, don't dispatch yet.
 
 **Every worker, always (a first single worker too):**
-- The dispatched thread's `title` starts with the seat prefix (e.g. `skillcreator-w93`). Follow [the thread grouping rule](../agent-routing/references/t3-native.md#thread-groups) for active top-level workers.
+- The dispatched thread's `title` starts with the seat prefix (e.g. `skillcreator-w93`). Follow [the thread grouping rule](../agent-routing/references/t3-native.md#thread-groups) for open top-level workers.
 - The brief's LAST step is on the worker's own thread: `t3_thread_organize` settle (its own `threadId`) if its work is merged or handed back, or snooze to a stated time if its PR is still open. Its DONE line says which (`Thread: settled` or `Thread: snoozed until <ISO>`).
+- Tell every active worker in one line when its context changed or a skill it uses had a critical edit.
+- Start agents that store memory at least 10 seconds apart.
 
 **New work while a lane runs:** unrelated work goes in the shared plan with an owner and trigger. Corrections, retries and findings for the lane's active behaviour stay with that worker. An urgent interruption names the priority change and checkpoints the current head, next step and who resumes.
 
@@ -63,7 +64,7 @@ Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agen
 
 ### cmux adapter: parallel rounds
 
-Outside T3, with visible panes, read [adapters/cmux.md](adapters/cmux.md) before you dispatch. It owns the monitor and liveness watchers, the kickoff order and the platform table.
+Outside T3: [adapters/cmux.md](adapters/cmux.md).
 
 ## At every turn end (lead)
 

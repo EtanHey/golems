@@ -246,7 +246,6 @@ When the outgoing window includes a weave doc, the successor orc boot doc MUST r
 | `/frustration-capture` | Corrections section in handoff file — most valuable knowledge to transfer |
 | `/agent-routing` | Agent State table includes routing assignments (which agent has which workers) |
 | `/orc` | W6 is the minimal version — this skill is the complete version |
-| `/cmux-agents` | Spawn-and-verify pattern from `spawn_agent` / `wait_for` for the new agent |
 | `/never-fabricate` | Verify handoff file contents before declaring complete |
 
 ---

@@ -95,8 +95,7 @@ address, 3 republished dashboards carried the wrong email and would have locked 
 ## Scope note — UI work: dashboards are SECONDARY
 
 For UI work, the primary deliverable is the RUNNING APP launched on Etan's screen,
-verified by a screenshot Read, with the exact relaunch command posted (see the
-cmux-agents delivery rules). `open -a Helium <file>` without verification is NOT
+verified by a screenshot Read, with the exact relaunch command posted. `open -a Helium <file>` without verification is NOT
 delivery. An HTML dashboard is a secondary surface for UI work — never substitute
 it for the running app.
 

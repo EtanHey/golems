@@ -344,7 +344,7 @@ Pick 3-5 skills and verify their evals exist and pass:
 
 ```bash
 : "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
-for skill in coach pr-loop commit research cmux-agents; do
+for skill in coach pr-loop commit research; do
   echo "=== $skill ==="
   ls "$ORCHESTRATOR_REPO/skill-evals/$skill/" 2>/dev/null || echo "NO EVALS"
 done

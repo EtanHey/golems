@@ -319,7 +319,6 @@ with a why and pass explicitly at dispatch. Never use the mechanical candidate b
 
 ## Integration with Other Skills
 
-- `/cmux-agents` — spawning live eval agents in cmux panes
 - `/never-fabricate` — Read() every file before reporting results
 - `/pr-loop` — shipping skill changes through the full PR lifecycle
 

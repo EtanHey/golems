@@ -77,7 +77,7 @@ If the owner set is empty AND the fact is `ambiguous → objective` (default), d
 
 For each `(objective_fact, owner)` pair:
 
-1. **Send the fact to the owner** via `mcp__cmuxlayer__send_to({ agent_id: owner_agent_id, text: HEADS_UP_MESSAGE })` when the owner is a registered visible-pane agent — that is the default `mode:"agent"` path. `send_to({ mode: "surface", surface: owner_surface, text: HEADS_UP_MESSAGE })` is the lower-level escape hatch (consult `/cmux-agents` for surface-targeting hygiene).
+1. **Send the fact to the owner** via `mcp__cmuxlayer__send_to({ agent_id: owner_agent_id, text: HEADS_UP_MESSAGE })` when the owner is a registered visible-pane agent — that is the default `mode:"agent"` path. `send_to({ mode: "surface", surface: owner_surface, text: HEADS_UP_MESSAGE })` is the lower-level escape hatch.
 2. **`brain_store` the fact** at `importance ≥ 8` with `tags = [objective-fact, fact-propagation, <fact-kind>, ...]`. If BrainLayer transport fails, fall back per `/brain-store-fallback` (SHIP-2). Eat your own dogfood — this workflow's facts must persist even when BL is down.
 3. **Log the relay** in `$HOME/Gits/golems/docs.local/audits/fact-propagation/<YYYY-MM-DD>-relays.md` (one line per relay: time, fact, owner, transport status). If `docs.local/audits/fact-propagation/` does not exist, create it.
 
@@ -292,7 +292,6 @@ If any one fails, the others backstop it.
 - **`/frustration-capture`** (SHIP-1, merged) — when the user expresses frustration about an un-relayed fact (the 9-time `"Sunday"` pattern before the May 21 correction), frustration-capture stores the verbatim correction at importance ≥9 AND triggers Step 1 of this workflow on the correction segment. Frustration-detected corrections are always classified OBJECTIVE.
 - **`/session-handoff`** — handoff packets MUST include a `## Pending fact-relays` section listing any in-flight HEADS-UPs that haven't verified yet, so the next orc generation doesn't drop them.
 - **`/agent-routing`** — when routing decisions reference an objective fact (`"Codex-3 is on PR #225"`), the PR # propagates per this workflow.
-- **`/cmux-agents`** — the HEADS-UP delivery uses `mcp__cmuxlayer__send_to` (agent mode, or surface mode as the escape hatch) per the standard surface-targeting pattern. See `/cmux-agents` for surface-ref hygiene and registry drift recovery.
 - **`/orc`** body — references this workflow in a "Fact Propagation (Objective vs Subjective Facts)" section near the dispatch-policy area. The body of the workflow is loaded only when this workflow is invoked (Tier-2 progressive disclosure).
 
 ---
