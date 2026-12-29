@@ -100,14 +100,15 @@ export async function installSkill(
       if (file.path.endsWith(".sh")) await chmod(path, 0o755);
     }
 
-    // Another installer may have finished while this one was downloading.
+    if (before) keepLocalFiles(skillDir, next);
+
+    // A second installer can finish during either the download or the copy.
     const current = installedEntry(skillDir);
     if (!force && current) return skipped(name, current.source);
     if (current?.dev !== before?.dev || current?.ino !== before?.ino) {
       throw new Error(`Skill ${name} changed during installation, so retry the command.`);
     }
     if (current) {
-      keepLocalFiles(skillDir, next);
       replaceSkillDirectory(next, skillDir);
     } else {
       try {

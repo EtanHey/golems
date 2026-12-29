@@ -1,5 +1,6 @@
 import { testBun } from "@golems/shared/test-bun";
-import { describe, test, expect, beforeEach, afterEach, mock, setDefaultTimeout } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, mock, setDefaultTimeout, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import {
   mkdtemp,
   rm,
@@ -127,6 +128,26 @@ describe("installSkill()", () => {
       expect(await readFile(file, "utf8")).toBe("keep me");
       expect(fetch).not.toHaveBeenCalled();
     }
+  });
+
+  test("a publisher finishing during the local copy keeps its installation", async () => {
+    const live = join(commandsDir, "sample");
+    const winner = join(tmpDir, "winner");
+    await mkdir(live);
+    await mkdir(winner);
+    await writeFile(join(winner, "SKILL.md"), "winner");
+    mockGitHub("sample", [{ path: "SKILL.md", content: "slow" }]);
+    const copy = fs.cpSync;
+    const barrier = spyOn(fs, "cpSync").mockImplementationOnce((from, to, options) => {
+      copy(from, to, options);
+      fs.renameSync(winner, live);
+    });
+    try {
+      await expect(installSkill("sample", { commandsDir, force: true })).rejects.toThrow(/changed.*retry/i);
+    } finally {
+      barrier.mockRestore();
+    }
+    expect(await readFile(join(live, "SKILL.md"), "utf8")).toBe("winner");
   });
 
   test("refuses to write through a symlinked skill directory", async () => {
