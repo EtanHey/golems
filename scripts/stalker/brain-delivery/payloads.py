@@ -13,9 +13,9 @@ if "DELIVERY_LOCK_FD" in os.environ:
     import fcntl
     import math
     import time
-    # A normal run sends a handful of records in one local batch. Allow a
-    # minute for a slow start, well inside both callers' 15-minute watchdogs.
-    wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "60"))
+    # The holder hashes the whole recording. Both callers allow 15 minutes,
+    # so two five-minute waits still leave time for delivery.
+    wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "300"))
     if not math.isfinite(wait) or wait < 0:
         sys.exit("Invalid delivery lock timeout")
     deadline = time.monotonic() + wait
