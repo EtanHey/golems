@@ -350,6 +350,7 @@ describe("publishing a multi-file skill", () => {
       } finally {
         rename.mockRestore();
       }
+      expect(await listInstalledSkills(commandsDir)).toEqual(["sample"]);
       await checkTree("old", 0o751);
       await checkLocalFiles();
     });
