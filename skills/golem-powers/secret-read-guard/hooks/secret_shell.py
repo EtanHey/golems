@@ -2174,11 +2174,13 @@ def _divides_numbers(ctx, code, start, token, *, literals_only=False):
     if getattr(code, "python", None) is None or "/" not in token:
         return False
     if code.divisions is None:
+        code.divisions = {}
+    if literals_only not in code.divisions:
         offset, program = code.python
         found = () if _names_protected(ctx, program) else division_offsets(
             _unmark_braces(ctx, program), literals_only=literals_only)
-        code.divisions = {offset + at for at in found}
-    return all(start + k in code.divisions for k, char in enumerate(token) if char == "/")
+        code.divisions[literals_only] = {offset + at for at in found}
+    return all(start + k in code.divisions[literals_only] for k, char in enumerate(token) if char == "/")
 
 
 def _import_context(text, start):
