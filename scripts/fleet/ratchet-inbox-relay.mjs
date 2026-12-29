@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, statSync, fstatSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync, renameSync, mkdirSync, openSync, closeSync, unlinkSync, linkSync, fstatSync, lstatSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { guardedPrefixes, manifestsAt } from '../ratchet/guarded-set.mjs';
 import { parseRows, expectedReporting, findSticky, readVerdict } from '../ratchet/table.mjs';
@@ -165,20 +165,127 @@ function routingFor(settings) {
   return { ...routing, fingerprint: createHash('sha256').update(JSON.stringify(routing)).digest('hex') };
 }
 
+function processStart(pid) {
+  const result = spawnSync('/bin/ps', ['-p', String(pid), '-o', 'lstart='], {
+    encoding: 'utf8', env: { LC_ALL: 'C', TZ: 'UTC' },
+  });
+  return result.status === 0 ? result.stdout.trim() : '';
+}
+
+function ownerGone(text) {
+  let owner;
+  try { owner = JSON.parse(text); } catch { return false; }
+  if (!Number.isSafeInteger(owner?.pid) || owner.pid <= 0 ||
+      typeof owner.start !== 'string' || !owner.start) return false;
+  try { process.kill(owner.pid, 0); } catch (error) { return error.code === 'ESRCH'; }
+  const start = processStart(owner.pid);
+  return Boolean(start && start !== owner.start);
+}
+
+// Serialize the identity check and replacement on the observed inode, including
+// normal release. The kernel drops this short lock even on abrupt termination.
+function changeObserved(path, fd, replacement) {
+  const result = spawnSync('python3', ['-I', '-c', `
+import fcntl, os, sys
+fcntl.flock(3, fcntl.LOCK_EX)
+try:
+    if not os.path.samestat(os.fstat(3), os.lstat(sys.argv[1])):
+        print("changed")
+        sys.exit()
+    if len(sys.argv) == 3:
+        if sys.argv[2]:
+            os.replace(sys.argv[2], sys.argv[1])
+    else:
+        os.unlink(sys.argv[1])
+    print("ok")
+except FileNotFoundError:
+    print("changed")
+`, path, ...replacement === undefined ? [] : [replacement]], {
+    stdio: ['ignore', 'pipe', 'pipe', fd], env: { PATH: process.env.PATH },
+  });
+  if (result.status === 0) {
+    const reply = result.stdout.toString().trim();
+    if (reply === 'ok' || reply === 'changed') return reply === 'ok';
+  } // undefined means the helper failed, distinct from a changed lock.
+}
+
+function stillHeld(path, fd) {
+  const current = lstatSync(path, { throwIfNoEntry: false }), held = fstatSync(fd);
+  return current?.ino === held.ino && current.dev === held.dev;
+}
+
+function pruneCandidates(path, now) {
+  const prefix = basename(path) + '.';
+  for (const name of readdirSync(dirname(path))) {
+    if (!name.startsWith(prefix) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(name.slice(prefix.length))) continue;
+    const file = join(dirname(path), name);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (stat?.isFile() && now - stat.mtimeMs > 24 * HOUR) unlinkSync(file);
+  }
+}
+
+function acquire(path, now) {
+  const start = processStart(process.pid);
+  const failure = start ? undefined : 'lock identity failed';
+  const candidate = path + '.' + randomUUID();
+  const fd = openSync(candidate, 'wx', 0o600);
+  let held = false;
+  try {
+    // Publish only a complete record. An empty legacy lock means wait.
+    writeFileSync(fd, JSON.stringify({ pid: process.pid, start }));
+    try {
+      linkSync(candidate, path);
+      held = true;
+      return { fd, recovered: false, failure };
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    let prior;
+    try { prior = openSync(path, 'r'); } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    try {
+      const young = now - fstatSync(prior).mtimeMs <= 90 * 60000;
+      if (young && !ownerGone(readFileSync(prior, 'utf8'))) return;
+      const changed = changeObserved(path, prior, candidate);
+      if (changed === false) return;
+      if (changed === undefined) {
+        if (young || !stillHeld(path, prior)) return;
+        unlinkSync(path);
+        try { linkSync(candidate, path); } catch (e) { if (e.code === 'EEXIST') return; throw e; }
+      }
+      held = true;
+      return { fd, recovered: true, failure: changed ? failure : 'lock helper failed' };
+    } finally { closeSync(prior); }
+  } finally {
+    if (!held) closeSync(fd);
+    try { unlinkSync(candidate); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+}
+
 export function executeRelay({ path, now = Date.now(), config = readConfig, fetch = () => run('git', ['fetch', 'origin', 'master']),
   collect: gather = collect, ssh, outbox, dry = false, scheduled = false,
   api = endpoint => JSON.parse(run('gh', ['api', endpoint], undefined, 10000)) }) {
   mkdirSync(dirname(path), { recursive: true });
   let lock; let recovered = false; let state; let stage = 'state read failed'; let due = true;
+  let lockFailure, previousFailures;
+  const lockPath = path + '.lock';
   const save = value => { writeFileSync(`${path}.new`, JSON.stringify(value), { mode: 0o600 }); renameSync(`${path}.new`, path); };
+  const failure = reason => ({ count: (previousFailures?.count ?? 0) + 1, since: previousFailures?.since ?? new Date(now).toISOString(), reason });
   try {
     if (!dry) {
-      try { lock = openSync(`${path}.lock`, 'wx'); }
-      catch (e) {
-        if (e.code !== 'EEXIST') throw e;
-        if (now - statSync(`${path}.lock`).mtimeMs <= 90 * 60000) return 0;
-        unlinkSync(`${path}.lock`); lock = openSync(`${path}.lock`, 'wx'); recovered = true;
+      stage = 'lock acquisition failed';
+      const claim = acquire(lockPath, now);
+      if (!claim) {
+        console.error('ratchet inbox relay: lock held or changed, skipping this run');
+        return 0;
       }
+      lock = claim.fd;
+      lockFailure = claim.failure;
+      try { pruneCandidates(lockPath, now); } catch { console.error('relay lock cleanup failed'); }
+      recovered = claim.recovered;
+      stage = 'state read failed';
     }
     try {
       const saved = JSON.parse(readFileSync(path, 'utf8'));
@@ -189,6 +296,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       state = {};
     }
     state.pending ??= [];
+    previousFailures = state.failures;
     due = !scheduled || state.lastRatchet === undefined || now - state.lastRatchet >= 55 * 60000;
     if (scheduled && due && !dry) state.lastRatchet = now;
     stage = 'config missing or invalid'; const settings = config();
@@ -268,7 +376,7 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
       state.pending.push(settings.owner ? { target: 'owner', text: body } : body);
     };
     if (recovered || state.recoveredLock) {
-      queueHealth('RELAY stale lock recovered (older than 90 minutes)');
+      queueHealth('RELAY stale lock recovered');
       delete state.recoveredLock;
     }
     if (!settings.owner && !state.ownerUnconfiguredNoted) {
@@ -277,10 +385,12 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     stage = 'git fetch failed'; fetch();
     stage = 'incident collection or planning failed'; state = planRelay({ ...gather(), now, state, owner: settings.owner }).state;
     if (state.failures?.count >= 3) {
+      // An empty replacement verifies the helper before announcing recovery.
+      if (!dry && changeObserved(lockPath, lock, '') === undefined) lockFailure = 'lock helper failed';
       // A recovery append can itself fail: replace its queued summary with the
       // latest count rather than accumulating one health post per failed run.
       state.pending = state.pending.filter(p => !pendingText([p]).includes('RELAY was failing for '));
-      queueHealth(`RELAY was failing for ${state.failures.count} runs since ${state.failures.since}: ${state.failures.reason}`);
+      if (!lockFailure) queueHealth(`RELAY was failing for ${state.failures.count} runs since ${state.failures.since}: ${state.failures.reason}`);
     }
     const text = pendingText(state.pending);
     if (dry) { console.log(text || 'No posts due.'); return 0; }
@@ -319,17 +429,26 @@ export function executeRelay({ path, now = Date.now(), config = readConfig, fetc
     delete state.failures; stage = 'state write failed'; save(state); return Number(watcherFailed);
   } catch {
     if (!dry && state) {
-      if (due)
-        state.failures = { count: (state.failures?.count ?? 0) + 1, since: state.failures?.since ?? new Date(now).toISOString(), reason: stage };
+      if (due) state.failures = failure(stage);
       save(state);
     }
     console.error(`ratchet inbox relay: ${stage}; configure ~/.golems/ratchet/relay.json; pending state retained`);
     return 1;
   } finally {
     if (lock !== undefined) {
-      const held = fstatSync(lock); closeSync(lock);
-      // Do not remove a replacement lock after this run was considered stale.
-      if (statSync(`${path}.lock`).ino === held.ino) unlinkSync(`${path}.lock`);
+      try {
+        if ((lockFailure || changeObserved(lockPath, lock) === undefined) && stillHeld(lockPath, lock)) {
+          try {
+            const reason = lockFailure ?? 'lock helper failed';
+            console.error(`ratchet inbox relay: ${reason}`);
+            if (state) { state.failures = failure(reason); save(state); }
+            return 1;
+          } finally {
+            if ((!lockFailure || changeObserved(lockPath, lock) === undefined) && stillHeld(lockPath, lock)) unlinkSync(lockPath);
+          }
+        }
+      }
+      finally { closeSync(lock); }
     }
   }
 }
