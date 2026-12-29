@@ -217,6 +217,26 @@ for (const busy of [2, 121]) {
   }, 30000);
 }
 
+for (const busy of [2, 121]) {
+  test(`finite job starts between idle check and bootout (${busy})`, () => {
+    timedInstall({ states: ["idle", ...Array(busy).fill("running"), "idle"] }, ({ result, original, installed, loaded, events }) => {
+      expect(events, "ignored the final running observation").not.toContain("bootout running");
+      if (busy > 120) {
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain("leaving it loaded");
+        expect(events).toEqual(Array(120).fill("wait 1"));
+        expect(loaded).toBe(original);
+        expect(installed).toBe(original);
+      } else {
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        expect(events).toEqual(["wait 1", "wait 1", "bootout idle", "bootstrap"]);
+        expect(loaded).toBe(installed);
+        expect(readPlist(loaded).StartInterval).toBe(3600);
+      }
+    });
+  }, 30000);
+}
+
 describe("launchd installer lifecycle (stubbed launchctl)", () => {
   for (const single of [false, true]) {
     test(`keeper preflight preserves loaded jobs for a missing or incomplete release (single=${single})`, () => {

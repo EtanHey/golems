@@ -13,22 +13,24 @@ lock_install() {
 
 # Shared launchd departure barrier. Caller supplies domain.
 unload_label() {
-    local label="$1"
-    local attempt
-    if launchctl print "$domain/$label" >/dev/null 2>&1; then
-        echo "  Unloading existing $label..."
-        launchctl bootout "$domain/$label" 2>/dev/null || true
-        # bootout can return before launchd finishes removing the service.
-        for ((attempt = 0; attempt < 25; attempt++)); do
-            if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
-                break
-            fi
-            sleep 0.2
-        done
-        if launchctl print "$domain/$label" >/dev/null 2>&1; then
-            echo "ERROR: $label still loaded after bootout" >&2
-            return 1
+    if launchctl print "$domain/$1" >/dev/null 2>&1; then
+        bootout_and_wait "$1"
+    fi
+}
+bootout_and_wait() {
+    local label="$1" attempt
+    echo "  Unloading existing $label..."
+    launchctl bootout "$domain/$label" 2>/dev/null || true
+    # bootout can return before launchd finishes removing the service.
+    for ((attempt = 0; attempt < 25; attempt++)); do
+        if ! launchctl print "$domain/$label" >/dev/null 2>&1; then
+            break
         fi
+        sleep 0.2
+    done
+    if launchctl print "$domain/$label" >/dev/null 2>&1; then
+        echo "ERROR: $label still loaded after bootout" >&2
+        return 1
     fi
 }
 
@@ -43,12 +45,19 @@ job_summary() {
     }'
 }
 unload_idle() {
-  local summary attempt=0 deadline=$((SECONDS + 120))
+  local summary idle=0 attempt=0 deadline=$((SECONDS + 120))
   while summary=$(job_summary "$1" 2>/dev/null); do
+    # A timer can fire between the idle observation and the final presence
+    # check. Inspect both states and keep one deadline across transitions.
     if ! grep -qx 'state = running' <<< "$summary"; then
-      unload_label "$1"
+      if (( ! idle )); then
+        idle=1
+        continue
+      fi
+      bootout_and_wait "$1"
       return
     fi
+    idle=0
     if (( attempt >= 120 || SECONDS >= deadline )); then
       echo "ERROR: $1 still running after 120 seconds, leaving it loaded. Retained $candidate${backup:+ and $backup}" >&2
       return 1
