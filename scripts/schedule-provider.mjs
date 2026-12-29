@@ -222,8 +222,8 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
     }
   } else if (candidate.provider === 'cursor') {
     if (!grok || candidate.model !== grok.model) return 'Cursor requires the configured Grok Build model';
-    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: allowed uses are ${grok.use_only.join(', ')}`;
-    if (isModelRoleExpired(grok, atMs)) return `Grok Build routing window expired at ${grok.expires_at}`;
+    if (!grok.use_only.includes(use)) return `Grok Build is not for ${use}: it only reviews Codex-built work (${grok.use_only.join(', ')})`;
+    if (isModelRoleExpired(grok, atMs)) return `the cursor.grok role expired at ${grok.expires_at}`;
   }
 }
 
@@ -234,7 +234,7 @@ function ineligibleReason(candidate, use, atMs, grok, ag) {
  * `opts.use` names the work. Cursor candidates and Antigravity Gemini (or unknown) candidates require
  * it; every candidate is checked for eligibility before usage. A Claude model on Antigravity needs no
  * use (normal Claude routing) but never takes a Neon-only use; an unknown Antigravity model is refused.
- * Cursor also requires the configured Grok model and an active window.
+ * Cursor also requires the configured Grok model, and refuses it past an expires_at if the role carries one.
  * None usable -> { ok: false, refusal, retry_after }.
  */
 export function pickScheduleProvider(usage, candidates, at, opts = {}) {

@@ -6,7 +6,7 @@
     "claude.judgment": {
       "model": "claude-opus-5-5",
       "alias": "opus",
-      "use_for": "decision-grade/multi-source work, deletion and test-edit decisions, review of Codex-built work, UX/UI taste review, council seat; building is claude.build",
+      "use_for": "decision-grade/multi-source work, deletion and test-edit decisions, review of Codex-built work on core paths (after Grok Build) or when Grok Build is out, UX/UI taste review, council seat; building is claude.build",
       "evidence": "skill-creator 2026-09-29 subagent-routing RESULTS.md; 2026-09-29/30 cleanup-routing; 22 Dec 2026 deletion-review bench at high effort, 9 runs each: this model 9/9, claude-opus-5-6 7/9 (p 0.47), both caught every hazard, claude-opus-5-6 cost 2.08x per run; owner ruling, 27 Dec 2026: this model changes only after one paired review test",
       "t3_delegate": {
         "provider": "claudeAgent",
@@ -84,11 +84,10 @@
     },
     "cursor.grok": {
       "model": "grok-4.7",
-      "use_for": "Grok Build T3 review children for non-core PRs, only when a review is really needed (owner ruling 2026-12-03; /agent-routing § Grok Build)",
-      "use_only": ["non-core-pr-review"],
-      "never_for": "core PR review, same-vendor review, lead or council seats, security scans, work outside use_only",
-      "gate": "T3 child work only during the temporary routing window; see /agent-routing.",
-      "expires_at": "2026-12-04T19:00:00.000Z",
+      "use_for": "Grok Build T3 review children: the first review of every Codex-built PR; off core paths it is the required review, on a core path a fresh claude.judgment reviews after it (owner ruling, 30 Dec 2026; /agent-routing § Grok Build)",
+      "use_only": ["codex-non-core-pr-review", "codex-core-pr-first-review"],
+      "never_for": "the required review on a core path, review of Claude-built work, building, gathering, verifying, lead or council seats, security scans, deletion or test-edit decisions, taste, work outside use_only",
+      "gate": "T3 child work only, renewed with no end date (owner ruling, 30 Dec 2026); see /agent-routing § Grok Build.",
       "t3_delegate": {
         "provider": "cursor",
         "options": {

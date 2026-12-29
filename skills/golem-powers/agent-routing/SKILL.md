@@ -37,12 +37,12 @@ This section is the single source of truth for fleet routing. Fleet canon, globa
 | Gathers, recons, audits | Codex Terra at low or medium | — | read-only; § Gathering |
 | Pure file lookups | a Haiku child (`claude.subagent.mechanical`), 2026-11-27 | — | read-only |
 | UX/UI | `claude.build` at medium | Codex (`codex.implement`) | a fresh red-team Claude for taste; § Review sizing |
-| Security | `codex.security` at effort `high` | `claude.judgment` | a `codex-security` deep scan per security PR: [which scan, how to start it](references/security-scans.md) |
+| Security | `codex.security` at effort `high` | Grok Build, then `claude.judgment` | a `codex-security` deep scan per security PR: [which scan, how to start it](references/security-scans.md) |
 | Holistic/product work (skill and doc text, product behaviour, multi-file features, anything where judgment and coherence matter) | `claude.build` at medium (Opus; Sonnet/Haiku only as sub-agents for trivial wording edits), 2026-10-29 | Codex Astra (`codex.implement`) | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
-| Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, performance work, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
-| Ratchets and TLC/TLA+ specs (ratchet rows, budgets, runners and attestation; formal models and their invariants) | `claude.build` at medium (Opus) designs and builds, 2026-10-29. Tiny exception: Codex may build a mechanical edit to an existing Opus-designed threshold or row (no new runner, attestation, model or invariant design) | Codex Astra (`codex.implement`) reviews an Opus build; a fresh `claude.judgment` reviews a tiny Codex build, including design conformance | this row wins over "CI script" above; any other Codex-built ratchet or model gets a `claude.judgment` design-conformance review and rework before merge; a lead self-edit also stays inside the Lead Topology cap |
+| Narrow technical work (a bounded fix, a parser/guard/CI script, a mechanical refactor, a dependency bump, performance work, tests, deletions) | Codex Astra at medium by default (high with one line of why), § Codex seats D, 2026-12-14 | Grok Build; on a core path, then `claude.judgment` | a deletion/test-edit decision by the judgment tier first (decision rule 2) |
+| Ratchets and TLC/TLA+ specs (ratchet rows, budgets, runners and attestation; formal models and their invariants) | `claude.build` at medium (Opus) designs and builds, 2026-10-29. Tiny exception: Codex may build a mechanical edit to an existing Opus-designed threshold or row (no new runner, attestation, model or invariant design) | Codex Astra (`codex.implement`) reviews an Opus build; after Grok Build, a fresh `claude.judgment` reviews a tiny Codex build, including design conformance | this row wins over "CI script" above; any other Codex-built ratchet or model gets a `claude.judgment` design-conformance review and rework before merge; a lead self-edit also stays inside the Lead Topology cap |
 
-The reviewer is always the other vendor. A Codex review of an XS or S diff runs on Terra at medium; larger diffs keep the table's reviewer (§ Codex seats D).
+The reviewer is always the other vendor. Codex-built work goes to Grok Build first (§ Grok Build). A Codex review of an XS or S diff runs on Terra at medium; larger diffs keep the table's reviewer (§ Codex seats D).
 
 | Pass with every dispatch | Options |
 |---|---|
@@ -96,7 +96,7 @@ Every Codex dispatch follows this section. Why: turn count times context size bu
 - **What stays with that lead:** the review by the other vendor, the merge, installs and releases. A Codex seat never starts a reviewer, never merges and never changes a guard.
 - **How long:** about 100 turns or 6 hours, then a five-line handoff and a fresh seat. Every other Codex child keeps the short limit: about 2 hours or 40 turns.
 - **How many per Claude lead:** four Codex builders at once, up to eight Codex children while the others only read.
-- **Who builds:** narrow and performance work goes to Astra. Design, product text, skill text and UI stay with Claude, and so does the review of what Codex built.
+- **Who builds:** narrow and performance work goes to Astra. Design, product text, skill text and UI stay with Claude. What Codex built goes to Grok Build first, and to Claude as well on a core path (§ Grok Build).
 - **Unchanged:** never fast; xhigh only on orc's word; nobody waits inside a turn; the heavy line on each Mac; the daily Codex count.
 - **Look back:** Sun 3 Jan 2027. orc then decides whether the 100-turn limit is right.
 
@@ -120,7 +120,7 @@ The rules for every Codex child:
   - The older Astras (gpt-6-astra, gpt-6.2-astra) still need Etan's own explicit ask; a lead's or worker's suggestion does not count.
   - Dispatch respects configured candidate gates until the separate RT-2 model-role evaluation changes them. Daybreak Blue is not on this list and needs Etan's ruling before the swap.
 - Effort is per `/large-plan` phase; declare effort + why and pass it explicitly at dispatch. Codex caps: § Codex seats D.
-- **The Claude builder and the Claude reviewer are two roles (owner ruling, 27 Dec 2026).** `claude.build` builds, designs and writes text: pass `effort:"medium"` and no `fastMode`. `claude.judgment` reviews Codex-built work, decides deletions and test edits, and holds the council seat and the red-team taste review, none of which go to `claude.build`: pass the phase's effort and `fastMode:false`. Its model changes only after one paired review test. Lead seats keep their pin.
+- **The Claude builder and the Claude reviewer are two roles (owner ruling, 27 Dec 2026).** `claude.build` builds, designs and writes text: pass `effort:"medium"` and no `fastMode`. `claude.judgment` reviews Codex-built work on core paths or when Grok Build is out, decides deletions and test edits, and holds the council seat and the red-team taste review, none of which go to `claude.build`: pass the phase's effort and `fastMode:false`. Its model changes only after one paired review test. Lead seats keep their pin.
   - Pin the full model id (`--field model`) wherever a tool takes one, such as `delegate_task`. A short name is not a pin: an in-process sub-agent started with the `claude.judgment` alias runs on its parent's own version when the parent is itself in that model family ([Claude Code sub-agents](https://code.claude.com/docs/en/sub-agents)), and the Agent tool's `model` takes only short names. So dispatch a builder, or a review or decision that must run on `claude.judgment`, as a `delegate_task` child. `claude.build` has no alias, so `--field alias` fails for it.
 - Claude concurrency (lead/worker caps): fleet canon #5 owns the numbers. Until Mon 4 Jan 2027 02:00 Jerusalem time a dated override lifts its Claude Opus worker caps (§ Lead Topology #5).
 - A temporary lane override records its issuing authority, affected rule and source, exact scope, start, and expiry or landing PR. Verify the authority and link the replacement before applying it. Recency alone never waives repository data, secret or access boundaries.
@@ -152,10 +152,13 @@ An Antigravity thread has no guard hooks, so every brief says what the child may
 
 ### Grok Build
 
-**The `cursor.grok` role expired on 4 Dec 2026** (`expires_at` in `standards/model-roles.json`), **so no work goes to Grok Build now.** The role resolver and the scheduled selector enforce that cutoff: past it they refuse the role, and the block is reported. The rules below apply only if the owner renews the role.
+**Grok Build reviews all Codex-built work first** (owner ruling, 30 Dec 2026, no end date), so Claude's allowance lasts longer. It never builds, gathers, verifies or leads.
 
-- It reviews non-core PRs only, and only when a review is really needed; it never builds, gathers, verifies or leads (owner ruling 2026-12-03). A non-core PR is docs, tests or small tools. Every core-path PR (daemon, engine, release, installer and guards) is outside the Grok review route, whoever built it.
-- Dispatch it as a T3 `delegate_task` child only: provider instance `cursor`, the resolved `cursor.grok` model, and `target.options: {fastMode:false, reasoning_effort:"high"}` (fast mode defaults to on). If either is unavailable, report the block. Bugbot, the Cursor diff pass and the Cursor CLI remain retired.
+- Off core paths its review is the required other-vendor review, and it is enough.
+- On a core path (engine or daemon, release, installer, guard, data path, every security PR) a fresh `claude.judgment` reviews after it. Both must be satisfied; the Claude review is the required one, so never merge on Grok alone.
+- Grok Build unavailable (role, model, options or allowance): the Claude reviewer does it, as before. Report the block; never take another Cursor model.
+- One round, two reviewers. The Loop-record names the required reviewer, and the last `Review-verdict:` comment must be that reviewer's: on a core path, Claude's.
+- Dispatch a T3 `delegate_task` child only: provider instance `cursor`, the resolved `cursor.grok` model, `target.options: {fastMode:false, reasoning_effort:"high"}` (fast mode defaults on). Its brief is read-only: it writes nothing, and its findings come back in its report. Bugbot, the Cursor diff pass, the Cursor CLI and other Cursor models stay retired.
 
 ### Using the pools (owner ruling 2026-12-11)
 
