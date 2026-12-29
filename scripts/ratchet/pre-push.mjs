@@ -128,8 +128,13 @@ try {
     if (branch) {
       const r = run('gh', ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number,headRefName,state,isCrossRepository,body']);
       if (r.status === 0) {
-        pr = JSON.parse(r.stdout).find(found => found.state === 'OPEN' &&
-          found.headRefName === branch && found.isCrossRepository === false) ?? null;
+        const matches = JSON.parse(r.stdout).filter(found => found.state === 'OPEN' &&
+          found.headRefName === branch && found.isCrossRepository === false);
+        if (matches.length > 1) {
+          const message = `${branch} has multiple open PRs (${matches.map(p => '#' + p.number).join(', ')})`;
+          if (phase === '--mac') throw new Error(`${message}. Make the Mac table manually for one of them with scripts/ratchet/local-run.sh --pr <number>`);
+          console.log(`ratchet: ${message}. Checking CI rows without a PR body.`);
+        } else pr = matches[0] ?? null;
       }
     }
     let scratch = null, added = false, cwd = root;

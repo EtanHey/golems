@@ -57,7 +57,9 @@ if(name==='gh') {
   if(e.NO_PR) process.exit(1);
   const pr={number:42,headRefName:'fixture',headRefOid:'${old}',state:'OPEN',isCrossRepository:false,body:''};
   const others=[{...pr,isCrossRepository:true},{...pr,state:'CLOSED'},{...pr,headRefName:'other'}];
-  console.log(JSON.stringify(a[1]==='list' ? (e.OTHERS ? others : [pr]) : pr)); process.exit(0);
+  if(e.MULTIPLE) pr.body='ratchet-loosen: fixture-ci change approved';
+  const matches=e.MULTIPLE ? [pr,{...pr,number:73}] : [pr];
+  console.log(JSON.stringify(a[1]==='list' ? (e.OTHERS ? others : matches) : pr)); process.exit(0);
 }
 if(name==='git') {
   if(a[0]==='-C') a.splice(0,2);
@@ -68,7 +70,11 @@ if(name==='git') {
   }
   if(a[0]==='diff') { if(e.DIFF_ERROR) process.exit(2); const f=e.UNGUARDED?'README.md':'scripts/ratchet/example'; if(a.includes('-z')) process.stdout.write(f+'\\0'); else console.log(f); }
   else if(a[0]==='ls-tree') {} // no hook manifest in the fixture: static guarded set
-  else if(a[0]==='show') console.log(fs.readFileSync(e.ROWS_FILE,'utf8'));
+  else if(a[0]==='show') {
+    const rows=JSON.parse(fs.readFileSync(e.ROWS_FILE,'utf8'));
+    if(e.CHANGED_ROW) rows.rows[0].command='true';
+    console.log(JSON.stringify(rows));
+  }
   else if(a[0]==='rev-parse' && a.includes('--local-env-vars')) {}
   else if(a[0]==='rev-parse' && e.RENAMED && a.includes('refs/heads/fixture')) process.exit(1);
   else if(a[0]==='rev-parse') console.log(a.some(x=>x.includes('origin/master'))?'${base}':'${head}');
@@ -116,6 +122,20 @@ test('remote PR lookup excludes forks, closed PRs and other branches', () => fix
   expect(r.status).toBe(0);
   expect(r.output).toContain('no open PR');
   expect(r.calls).not.toContain('mac --pr');
+}));
+test('multiple open PRs stop Mac measurement and name the manual command', () => fixture(run => {
+  const r = run({ HOST_NAME: 'MacBook-Pro', MULTIPLE: '1' });
+  expect(r.status).toBe(1);
+  expect(r.output).toContain('local CI gate PASS');
+  expect(r.output).toMatch(/#42, #73.*Make the Mac table manually.*scripts\/ratchet\/local-run\.sh --pr <number>/);
+  expect(r.calls).not.toContain('mac --pr');
+}));
+test('multiple open PRs give CI no body for a loosening ruling', () => fixture(run => {
+  const r = run({ HOST_NAME: 'MacBook-Pro', MULTIPLE: '1', CHANGED_ROW: '1' });
+  expect(r.status).toBe(1);
+  expect(r.output).toMatch(/#42, #73.*without a PR body/);
+  expect(r.output).toContain('BLOCKED fixture-ci loosened');
+  expect(r.calls).not.toContain('touched held=');
 }));
 test('M4 open PR gets exact pending SHA; Mac failure blocks; no PR continues', () => fixture(run => {
   const r = run({ HOST_NAME: 'MacBook-Pro' });
