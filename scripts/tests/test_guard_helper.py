@@ -744,6 +744,15 @@ def test_a_checkout_launcher_never_asks_a_helper(rel):
     assert not fake.served.is_set()
 
 
+def test_an_ssh_login_starts_no_helper_but_may_ask_one(rel):
+    login = rel.env(SSH_CONNECTION="somewhere 1 here 22")
+    assert rel.ask("deny", env=login).returncode == 2
+    assert not rel.folder.exists()
+    rel.ask("deny")
+    rel.ready()
+    assert _from_helper(rel, "pid", env=login)[1]
+
+
 def test_first_question_does_not_wait_for_the_helper(rel):
     done = rel.ask("deny")
     assert done.returncode == 2  # answered here, before any helper exists
