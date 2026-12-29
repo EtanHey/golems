@@ -2,10 +2,9 @@
 // remote command in the second one, and invented codex/claude binaries.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { shipped } from "../release/build-release.mjs";
 import { nodePath, realNode } from "./lib/node-home.mjs";
 
 const root = resolve(import.meta.dir, "../..");
@@ -69,9 +68,13 @@ beforeEach(() => {
 });
 
 const lines = () => (existsSync(f.inbox) ? readFileSync(f.inbox, "utf8").split("\n").filter(Boolean) : []);
-function run({ status = 0, script = join(root, "scripts/sync/worker-setup.mjs") } = {}) {
+// daily: the local time the command sees, with --daily.
+function run({ status = 0, daily, script = join(root, "scripts/sync/worker-setup.mjs") } = {}) {
   const before = lines().length;
-  const result = spawnSync(realNode, [script], { env: { PATH: `${f.m1}/bin:${nodePath}`, HOME: f.m1 }, encoding: "utf8", timeout: 50_000 });
+  const clock = join(f.dir, "clock.cjs");
+  if (daily) writeFileSync(clock, `const at = new Date("${daily}").getTime(); globalThis.Date = class extends Date { constructor(...a) { super(...(a.length ? a : [at])); } };`);
+  const args = daily ? ["--require", clock, script, "--daily"] : [script];
+  const result = spawnSync(realNode, args, { env: { PATH: `${f.m1}/bin:${nodePath}`, HOME: f.m1 }, encoding: "utf8", timeout: 50_000 });
   expect(result.status, result.stderr).toBe(status);
   f.seen += result.stdout + result.stderr;
   for (const file of [f.inbox, f.state]) if (existsSync(file)) f.seen += readFileSync(file, "utf8");
@@ -225,16 +228,34 @@ test("without the allow-list part a new tool server would pass unseen", () => {
   expect(only(run({ script }))).toContain("shiny");
 }, LONG);
 
-test("the job starts the released command once a day at 06:40, and the release carries all of it", () => {
-  const plist = join(f.dir, "job.plist");
-  const result = spawnSync("bash", [join(root, "launchd/render-plist.sh"), join(root, "launchd/com.golems.worker-setup.plist"), plist],
-    { env: { PATH: nodePath, HOME: "/fixture/home", NODE_BIN: "/fixture/node" }, encoding: "utf8" });
-  expect(result.status, result.stderr).toBe(0);
-  const text = readFileSync(plist, "utf8").replace(/\s+/g, "");
-  expect(text).toContain("<array><string>/fixture/node</string><string>/fixture/home/.golems/current/scripts/sync/worker-setup.mjs</string></array>");
-  expect(text).toContain("<key>Hour</key><integer>6</integer><key>Minute</key><integer>40</integer>");
-  expect(text).not.toContain("RunAtLoad");
-  for (const file of ["scripts/sync/worker-setup.mjs", "scripts/sync/worker-setup-read.py", "scripts/sync/t3-provider-parity-lib.mjs", "standards/worker-setup.json"]) {
-    expect(shipped(file), file).toBe(true);
-  }
-});
+test("--daily checks once a day from 06:40, and a run without it is not held back", () => {
+  const shiny = `${TOML}\n[mcp_servers.shiny]\n`;
+  both(".codex/config.toml", shiny);
+  expect(run({ daily: "2026-12-29T06:39" })).toEqual([]);
+  expect(existsSync(f.state)).toBe(false);
+  expect(only(run({ daily: "2026-12-29T06:40" }))).toContain("shiny");
+  both(".codex/config.toml", TOML);
+  expect(run({ daily: "2026-12-29T23:59" })).toEqual([]);
+  expect(run({ daily: "2026-12-30T00:10" })).toEqual([]);
+  expect(only(run({ daily: "2026-12-30T09:00" }))).toContain("good again");
+  // A day without news counts too: what appears after it waits for the next day.
+  expect(run({ daily: "2026-12-31T07:00" })).toEqual([]);
+  both(".codex/config.toml", shiny);
+  expect(run({ daily: "2026-12-31T07:15" })).toEqual([]);
+  expect(only(run())).toContain("shiny");
+}, LONG);
+
+test("--daily tries again after a run that could not check, and is quiet without a config", () => {
+  const file = join(f.m1, ".golems/worker-setup/config.json");
+  const good = readFileSync(file);
+  both(".codex/config.toml", `${TOML}\n[mcp_servers.shiny]\n`);
+  writeFileSync(file, "{");
+  expect(run({ daily: "2026-12-29T07:00", status: 2 })).toEqual([]);
+  rmSync(file);
+  f.seen = "";
+  expect(run({ daily: "2026-12-29T07:15" })).toEqual([]);
+  expect(f.seen).toBe("");
+  expect(run({ status: 2 })).toEqual([]);
+  writeFileSync(file, good);
+  expect(only(run({ daily: "2026-12-29T07:30" }))).toContain("shiny");
+}, LONG);

@@ -9,12 +9,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, 'adopt-job-app.mjs');
 const manifestFile = path.join(here, 'job-apps.json');
 
-test('checked-in manifest: 29 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
+test('checked-in manifest: 28 active jobs, installer-owned jobs await owner reinstall, no private paths', async () => {
   const { validateManifest } = await import('./adopt-job-app.mjs');
   const text = readFileSync(manifestFile, 'utf8');
   const manifest = validateManifest(JSON.parse(text));
   assert.ok(!manifest.jobs.some(job => job.label === 'com.golems.tts-daemon'), 'VoiceBar owns the speech daemon');
-  assert.equal(manifest.jobs.length, 29);
+  assert.equal(manifest.jobs.length, 28);
   // The original M4 jobs are adopted. The two cleaning jobs still await installation on both Macs.
   const loader = manifest.jobs.filter(j => j.privacy === 'needs-loader');
   assert.deepEqual(loader.filter(j => j.adopted.length).map(j => j.label), [], 'needs-loader jobs wait for their protected loader');
@@ -44,9 +44,7 @@ test('checked-in manifest: 29 active jobs, installer-owned jobs await owner rein
     assert.deepEqual(job.hosts, ['m4', 'm1'], job.label);
     assert.deepEqual(job.adopted, [], `${job.label} still awaits installation`);
   }
-  const worker = rest.find(j => j.label === 'com.golems.worker-setup');
-  assert.deepEqual([worker.hosts, worker.adopted], [['m1'], []], 'M1 only, behind the named wrapper');
-  for (const job of rest.filter(j => j !== worker && !waiting.includes(j))) assert.deepEqual(job.adopted, ['m4'], job.label);
+  for (const job of rest.filter(j => !waiting.includes(j)))assert.deepEqual(job.adopted, ['m4'], job.label);
   assert.doesNotMatch(text, /\/Users\/|\/home\//);
   for (const job of loader) assert.ok(job.note, `${job.label} says why`);
 });

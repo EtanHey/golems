@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Daily check of the lean Codex worker setup on both Macs (launchd com.golems.worker-setup).
-// Settings, in ~/.golems/worker-setup/config.json:
+// Checks the lean Codex worker setup on both Macs. With --daily, which ratchet-inbox-relay.mjs
+// passes every 15 minutes, only the first call after 06:40 that can check does so.
+// Settings, in ~/.golems/worker-setup/config.json (no such file: --daily does nothing):
 //   macs            [this Mac's name, the other Mac's ssh name]
 //   inbox           absolute path of the file that gets the line
 //   to              who the line is addressed to (default orc)
@@ -8,19 +9,20 @@
 // Exit 0: checked, whatever it found. Exit 2: could not check or write; the next run starts over.
 
 import { spawnSync } from "node:child_process";
-import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 
 import { compareParity, formatReport, validateSettings, VERSION_BINARIES } from "./t3-provider-parity-lib.mjs";
 
 const DIR = join(homedir(), ".golems/worker-setup");
+const CONFIG = join(DIR, "config.json");
 const STATE = join(DIR, "state.json");
 const READER = readFileSync(new URL("./worker-setup-read.py", import.meta.url), "utf8");
 const READ = `export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"; python3 -I - ${VERSION_BINARIES.map((bin) => `'${bin}'`).join(" ")}`;
 
 function config() {
-  const { macs, inbox, to = "orc", maxFullWorkers = 10 } = JSON.parse(readFileSync(join(DIR, "config.json"), "utf8"));
+  const { macs, inbox, to = "orc", maxFullWorkers = 10 } = JSON.parse(readFileSync(CONFIG, "utf8"));
   const name = (value) => typeof value === "string" && /^\w[\w.@-]*$/.test(value);
   if (!Array.isArray(macs) || macs.length !== 2 || !macs.every(name) || !name(to) || !Number.isFinite(maxFullWorkers) ||
       typeof inbox !== "string" || !isAbsolute(inbox)) throw new Error("bad config");
@@ -69,8 +71,8 @@ function fullSetupText(macs, read) {
 }
 
 // null (unreadable) equals no result, so the next line is written rather than lost.
-function yesterday() {
-  try { return JSON.parse(readFileSync(STATE, "utf8")); } catch (error) { return error.code === "ENOENT" ? [] : null; }
+function lastRun() {
+  try { return JSON.parse(readFileSync(STATE, "utf8")); } catch (error) { return error.code === "ENOENT" ? { problems: [] } : null; }
 }
 
 function append(file, line) {
@@ -84,6 +86,11 @@ function append(file, line) {
 }
 
 try {
+  const now = new Date();
+  const day = now.toDateString(); // local date
+  const last = lastRun();
+  if (process.argv.includes("--daily") && (now.getHours() * 60 + now.getMinutes() < 6 * 60 + 40 ||
+      last?.day === day || !statSync(CONFIG, { throwIfNoEntry: false }))) process.exit(0);
   const { macs, inbox, to, maxFullWorkers } = config();
   const allowed = JSON.parse(readFileSync(new URL("../../standards/worker-setup.json", import.meta.url), "utf8"));
   const problems = [];
@@ -92,17 +99,16 @@ try {
   problems.push(...differences(macs, read), ...macs.flatMap((mac, i) => notAllowed(mac, read[i]?.loaded, allowed)));
   problems.sort();
 
-  const changed = JSON.stringify(yesterday()) !== JSON.stringify(problems);
+  const changed = JSON.stringify(last?.problems) !==JSON.stringify(problems);
   const full = fullSetupText(macs, read);
   const finding = !changed ? `nothing new, ${problems.length} open`
     : problems.join(" | ") || "good again: the Macs match and workers load only what is on the allow list";
   const line = `### @worker-setup → @${to} — ${new Date().toISOString()} ${finding} | ${full.text}`.replace(/[\x00-\x1f\x7f]+/g, " ");
-  // Line first, then state: a kill in between repeats the line tomorrow, never loses it.
+  // The state is published after the line: a kill in between repeats the line, never loses it.
+  // It is written before the line, so a full disk cannot repeat the line every 15 minutes.
+  writeFileSync(`${STATE}.new`, JSON.stringify({ day, problems }), { mode: 0o600 });
   if (changed || full.total > maxFullWorkers) append(inbox, line);
-  if (changed) {
-    writeFileSync(`${STATE}.new`, JSON.stringify(problems), { mode: 0o600 });
-    renameSync(`${STATE}.new`, STATE);
-  }
+  renameSync(`${STATE}.new`, STATE);
   console.log(line);
 } catch (error) {
   // The message could quote a settings file, so only the error's code is shown.
