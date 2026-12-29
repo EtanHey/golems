@@ -253,7 +253,7 @@ entries. The terminal starts in the worktree, so the command first leaves it:
   "scripts": [
     {
       "name": "File merged worktree and trim build output",
-      "command": "cd \"$T3CODE_PROJECT_ROOT\" && \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" \"${T3CODE_WORKTREE_PATH:?worktree required}\" || [ $? -ne 4 ]",
+      "command": "cd \"$T3CODE_PROJECT_ROOT\" && \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" --hold-on-filing-error \"${T3CODE_WORKTREE_PATH:?worktree required}\" || [ $? -ne 4 ]",
       "runOnSettle": true,
       "stopOnSettle": false
     }
@@ -261,15 +261,18 @@ entries. The terminal starts in the worktree, so the command first leaves it:
 }
 ```
 
-Install the command above including `|| [ $? -ne 4 ]`. T3 leaves a failed
-settle terminal open and keeps every worktree with an open terminal. The
-suffix lets T3 close it after ordinary failures while leaving it open for
-exit 4 (KEEP, including binding or state holds during trimming). The scripts
-keep their original statuses. Zero means success, 1 an ordinary refusal or
-failed binding precheck, and 2 a usage or checkout error. Filing errors can
-return either 1 or 2. The suffix also closes the terminal if `cd` fails or
-the command cannot start. Filing
-status 3 means unmerged work, which the wrapper keeps and handles internally.
+Update existing registrations to include both `--hold-on-filing-error` and
+`|| [ $? -ne 4 ]`. T3 leaves a failed settle terminal open and keeps every
+worktree with an open terminal. The flag maps a filing failure to exit 4,
+so the suffix keeps the terminal open just as it does for KEEP, including
+binding or state holds during trimming. Without the flag, direct callers get
+the original filing error (usually 1 or 2). Filing status 3 means unmerged
+work, which the wrapper keeps and handles internally.
+
+An ordinary trim failure still allows filing. The suffix lets T3 close the
+terminal after that failure if filing succeeds or the work is unmerged. It
+also tolerates an ordinary binding precheck failure, a checkout error, a
+failed `cd` or a command that cannot start. Those cases can skip filing.
 Check stderr and the receipt for refusals even when T3 sees success.
 
 The command first refuses both steps while a KEEP marker holds or another T3 thread is bound
@@ -281,7 +284,9 @@ A proven unmerged tree skips filing after the trim. An undetermined filing
 reports its hold even if trimming succeeded. If the hold occurred before archive
 creation, retry through T3 settlement after it clears. Once the dated branch
 directory exists, a same-day retry refuses that destination, even if filing was
-incomplete. Preserve the archive for inspection. T3's official cleanup owns
+incomplete. Preserve the archive and any newer local notes for inspection.
+Keep the failed settle terminal open until the newer material is safe.
+T3's official cleanup owns
 worktree removal and may retain a tree with local changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
 Do not register multiple settle scripts: T3 selects the **first** one with
 `runOnSettle: true`; combine with an existing settle command if necessary.
