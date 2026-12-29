@@ -122,6 +122,10 @@ else
         SEGMENT_DURATION=$((END - PREV_END))
 
         [ "$SEGMENT_DURATION" -lt "$SEGMENT_MIN_DURATION" ] && continue
+        # Leave a short tail attached to this segment at the end marker.
+        if (( END < DURATION && DURATION - END < SEGMENT_MIN_DURATION )); then
+            continue
+        fi
 
         SEG_NUM=$((SEG_NUM + 1))
         SEG_FILE="$OUT_DIR/segment-$(printf '%03d' $SEG_NUM).wav"

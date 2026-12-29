@@ -23,6 +23,14 @@ audio() {
     ' _ "$BATS_TEST_DIRNAME/.."
 }
 
+@test "short closing speech stays in the preceding segment" {
+    printf '60\n' > silences.txt
+    printf '%s\n' '#!/bin/bash' 'echo 70' > ffprobe
+    audio
+    grep -Fq 'Segment 1 (70s)' transcript.md
+    [ "$(grep -c '^## ' transcript.md)" -eq 1 ]
+}
+
 @test "interruption on segment two never publishes a partial transcript" {
     touch interrupt
     run audio
