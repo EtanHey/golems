@@ -156,6 +156,29 @@ class GuardedRemoveTests(unittest.TestCase):
             self.assertEqual(shared.read_bytes(), b'fixture runtime')
             self.assertEqual(other.read_bytes(), b'other')
 
+    def test_runtime_t3_worktree(self):
+        target, shared = self.runtime_pair()
+        checkout = self.home / '.t3/worktrees/project/id'
+        self.fixture_git('init', '-q', checkout)
+        copy = checkout / target.relative_to(self.home / 'project')
+        copy.parent.mkdir(parents=True)
+        target.rename(copy)
+        result = self.apply_with([self.entry(copy, 'runtime-copy')])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(copy.exists())
+        self.assertEqual(shared.read_bytes(), b'fixture runtime')
+
+    def test_runtime_protected_roots(self):
+        target, shared = self.runtime_pair()
+        for root in ('.t3/userdata/project/id', '.t3/worktrees', '.t3/worktrees/project',
+                     '.ssh/worktrees/project/id'):
+            with self.subTest(root=root):
+                copy = self.home / root / shared.relative_to(self.home / '.local/share')
+                copy.parent.mkdir(parents=True)
+                shutil.copyfile(target, copy)
+                self.assert_refused(self.entry(copy, 'runtime-copy'), 'protected root')
+                self.assertTrue(copy.exists())
+
     def test_runtime_shapes(self):
         for suffix in ('js_runtime/node/1.2.3/bin/npm', 'js_runtime/node/1.2.3/lib/node',
                        'js_runtime/node/1.2.3/include/node', 'js_runtime/node/1.2.3/bin/node.lock',
@@ -254,6 +277,28 @@ class GuardedRemoveTests(unittest.TestCase):
             result = self.apply_with([row])
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    @unittest.skipUnless(shutil.which('lsof'), 'needs lsof')
+    def test_runtime_running(self):
+        target, shared = self.runtime_pair()
+        # A copied system binary can be killed by macOS before it runs.
+        subprocess.run(['cc', '-x', 'c', '-', '-o', str(target)], check=True, env=self.child_env(stubs=False),
+                       input=b'#include <unistd.h>\nint main(void) { sleep(120); return 0; }\n')
+        shutil.copy(target, shared)
+        (self.bin / 'lsof').unlink()
+        row = self.entry(target, 'runtime-copy')
+        with subprocess.Popen([str(target)], env=self.child_env(stubs=False)) as process:
+            try:
+                result = self.run_tool([row])
+                self.assertIsNone(process.poll())
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertIn('busy', result.stdout)
+            finally:
+                process.terminate()
+        result = self.apply_with([row])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(target.exists())
+        self.assertTrue(shared.exists())
+
     def test_runtime_swaps(self):
         for which in (0, 1):
             with self.subTest(which=which):
@@ -280,6 +325,37 @@ class GuardedRemoveTests(unittest.TestCase):
         result = self.apply_with([self.entry(target, 'runtime-copy')],
                                  patches=[mock.patch.object(self.module, 'remove_entry', changed)])
         self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_cache_rewrite(self):
+        target, shared = self.runtime_pair()
+        row = self.entry(target, 'runtime-copy')
+        remove = self.module.remove_entry
+
+        def rewrite(*args, **kwargs):
+            before = shared.stat()
+            shared.write_bytes(b'fixture runtimE')
+            os.utime(shared, ns=(before.st_atime_ns, before.st_mtime_ns - 1000000000))
+            self.assertEqual(shared.stat().st_ino, before.st_ino)
+            return remove(*args, **kwargs)
+
+        result = self.apply_with([row], patches=[mock.patch.object(self.module, 'remove_entry', rewrite)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('SHA-256', result.stderr)
+        self.assertTrue(target.exists())
+
+    def test_runtime_shared_during_busy_check(self):
+        target, shared = self.runtime_pair()
+        remove = self.module.remove_entry
+
+        def late(*args, **kwargs):
+            with mock.patch.object(self.module, 'check_lsof', lambda args: shared.write_bytes(b'changed')):
+                return remove(*args, **kwargs)
+
+        result = self.apply_with([self.entry(target, 'runtime-copy')],
+                                 patches=[mock.patch.object(self.module, 'remove_entry', late)])
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('file changed during verification', result.stderr)
         self.assertTrue(target.exists())
 
     def test_runtime_target_metadata(self):

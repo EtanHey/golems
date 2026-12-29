@@ -1279,8 +1279,10 @@ def validate_entry(entry, home):
     rel_folded = fold(rel.as_posix())
     for root, folded in zip(PROTECTED_ROOTS, FOLDED_PROTECTED):
         if rel_folded == folded or rel_folded.startswith(folded + '/'):
-            if root == '.t3' and kind in SCRATCH_KINDS and in_t3_worktrees(rel):
-                continue
+            if root == '.t3' and in_t3_worktrees(rel):
+                # The runtime suffix itself cannot supply the project or worktree ID.
+                if kind in SCRATCH_KINDS or (kind == 'runtime-copy' and 'vite-plus' in rel.parts[4:]):
+                    continue
             raise Refused(f'path is inside protected root ~/{root}')
     if kind == 'runtime-copy':
         runtime_shared(target, home)

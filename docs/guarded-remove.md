@@ -487,6 +487,7 @@ Use up to 200 `runtime-copy` rows per manifest. Each names one file under a fold
 The matching path under `~/.local/share/vite-plus` must be readable. Both files must be regular,
 owned by the caller and reached without symlinks. The target must have one hard link and be outside
 the shared folder even by directory identity. Only the target must be unused.
+Under `~/.t3`, the `vite-plus` folder must be below `worktrees/<project>/<id>/`.
 
 Preview and apply compare full SHA-256 hashes. Apply checks the target again before unlinking it.
 The shared hash can be reused within a run while the file identity is unchanged. Neither file may
@@ -1399,7 +1400,8 @@ refusals below still apply.
   (`~/.claude`, `~/.codex`, `~/.t3`, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config`, `~/.golems`,
   `~/.gemini`, `~/.docker`, `~/.kube`, keyrings, `Library/Keychains`, Mail, Messages, iCloud
   and CloudStorage folders, Group Containers, MobileSync), compared case-folded and NFC.
-  The only exception under `~/.t3` is eligible [worktree scratch](#worktree-scratch).
+  Exceptions under `~/.t3` are eligible [worktree scratch](#worktree-scratch) and
+  [runtime copies](#runtime-copies) under `worktrees/<project>/<id>/`.
 - Inside Git metadata (any component that folds to `.git`); a Git repository root, or any `.git`
   inside (only `retired-checkout` and `released-clone` permit their own root and immediate `.git` directory);
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
