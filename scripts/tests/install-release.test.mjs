@@ -184,7 +184,7 @@ test('real Codex skills root migrates catalog checkout and release links through
   rmSync(join(skills, 'fleet-wrap')); symlinkSync(join(checkout, 'redirect/missing'), join(skills, 'fleet-wrap'));
   rmSync(join(skills, 'orc')); mkdirSync(join(skills, 'orc')); writeFileSync(join(skills, 'orc/SKILL.md'), 'custom skill');
   rmSync(join(skills, 'coach')); symlinkSync(join(dir, '.golems/releases/retired/skills/golem-powers/coach'), join(skills, 'coach'));
-  rmSync(join(skills, 'cmux')); symlinkSync(join(dir, 'Gits/golems/.worktrees/old/skills/golem-powers/cmux/'), join(skills, 'cmux'));
+  rmSync(join(skills, 'cyber')); symlinkSync(join(dir, 'Gits/golems/.worktrees/old/skills/golem-powers/cyber/'), join(skills, 'cyber'));
   for (const name of ['.system', 'codex-primary-runtime']) {
     mkdirSync(join(skills, name)); writeFileSync(join(skills, name, 'sentinel'), name);
   }
@@ -336,6 +336,59 @@ test('real Codex retirement removes only exact agents links owned by the release
     expect(kept.map(name => hookEntry(join(skills, name)))).toEqual(before);
     for (const name of kept) expect(result.stdout).toContain(`Keeping existing path ${join(skills, name)}`);
   } finally { writeFileSync(at, original); git('add', '.'); git('commit', '-m', 'restore retirement catalog fixture'); }
+});
+// Both links of the retired layer, in each client's root, for each place such a link can point to.
+function plantRetired() {
+  const dir = home(), gone = [];
+  for (const client of ['.claude', '.agents', '.codex']) {
+    const skills = join(dir, client, 'skills'); mkdirSync(skills, { recursive: true });
+    symlinkSync(join(dir, 'Gits/golems/skills/golem-powers/cmux'), join(skills, 'cmux'));
+    symlinkSync(join(dir, 'Gits/golems/.worktrees/old/skills/golem-powers/cmux-agents/'), join(skills, 'cmux-agents'));
+    gone.push(join(skills, 'cmux'), join(skills, 'cmux-agents'));
+  }
+  return { dir, gone };
+}
+const present = paths => paths.filter(path => { try { return lstatSync(path); } catch { return false; } });
+for (const previous of [false, true]) test(`a retired layer's links into a checkout go, a person's own stay (previous release: ${previous})`, () => {
+  const { dir, gone } = plantRetired();
+  if (previous) {
+    // An older release is current, so the links retire in the phase after activation.
+    const old = join(dir, '.golems/releases/2026.01.01-aaaaaaa'); mkdirSync(old, { recursive: true });
+    symlinkSync('releases/2026.01.01-aaaaaaa', join(dir, '.golems/current'));
+  }
+  const check = () => spawnSync('node', [join(repo, 'scripts/sync/retired-layers.mjs'), '--home', dir], { encoding: 'utf8' });
+  expect(check().status).toBe(1);
+  const result = install(dir); ok(result);
+  expect(present(gone)).toEqual([]);
+  expect(check().stdout).toBe('retired layers: nothing left\n');
+  for (const path of gone) expect(result.stdout.split(`Removed retired layer link ${path}\n`)).toHaveLength(2);
+});
+test("a retired layer's links into a release go, and only links into golems go", () => {
+  const plant = () => {
+    const dir = home(), mine = join(dir, 'my-skills/cmux'), gone = [], own = [];
+    mkdirSync(mine, { recursive: true }); writeFileSync(join(mine, 'SKILL.md'), 'my own');
+    for (const client of ['.claude', '.agents']) {
+      const skills = join(dir, client, 'skills'); mkdirSync(skills, { recursive: true });
+      symlinkSync(mine, join(skills, 'cmux')); own.push(join(skills, 'cmux'));
+      symlinkSync(join(dir, '.golems/releases/old/skills/golem-powers/cmux-agents'), join(skills, 'cmux-agents'));
+      gone.push(join(skills, 'cmux-agents'));
+    }
+    const folder = join(dir, '.codex/skills/cmux'); mkdirSync(folder, { recursive: true }); own.push(folder);
+    return { dir, mine, gone, own };
+  };
+  const { dir, mine, gone, own } = plant(), result = install(dir); ok(result);
+  expect(present(gone)).toEqual([]); expect(present(own)).toEqual(own);
+  expect(readFileSync(join(mine, 'SKILL.md'), 'utf8')).toBe('my own');
+  for (const path of own) expect(result.stdout.split('\n').filter(line => line.startsWith('Keeping existing') && line.includes(` ${path}`))).toHaveLength(1);
+  // Broken copy: an installer that goes by the name alone also takes the person's own link.
+  const at = join(source, 'scripts/release/install.sh'), original = readFileSync(at, 'utf8');
+  const broken = original.replace('*/skills/golem-powers/*) is_golems_checkout_skill "$2" ;; *) return 1 ;;', '*) return 0 ;;');
+  expect(broken).not.toBe(original);
+  try {
+    const bad = upgrade(() => writeFileSync(at, broken)), again = plant();
+    ok(install(again.dir, [], bad.tarball, join(dirname(bad.tarball), 'SHA256SUMS')));
+    expect(present(again.own)).not.toEqual(again.own);
+  } finally { writeFileSync(at, original); git('add', '.'); git('commit', '-m', 'restore installer fixture'); }
 });
 test('real Codex links report creation and a checkout swap to custom agents content', () => {
   const dir = home(), skills = join(dir, '.codex/skills'), target = join(dir, '.agents/skills/pr-loop');

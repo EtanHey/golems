@@ -609,18 +609,38 @@ resolve_skill_link() (
     case "$target" in /*) path=$target ;; *) path=$(dirname "$path")/$target ;; esac
   done
 )
+# Skill names of retired layers. A payload from before the list has none.
+retired_list=$(dirname "$0")/../../standards/retired-layers.json
+[ -f "$retired_list" ] || retired_list=/dev/null
+awk '{s=s $0} END {
+  while (match(s, /"skills"[ \t]*:[ \t]*\[[^]]*\]/)) {
+    names=substr(s,RSTART,RLENGTH); s=substr(s,RSTART+RLENGTH); sub(/^[^[]*/,"",names)
+    while (match(names, /"[^"]*"/)) {print substr(names,RSTART+1,RLENGTH-2); names=substr(names,RSTART+RLENGTH)}
+  }
+}' "$retired_list" > "$work/retired-skills"
+is_retired_skill() { [ -n "$(awk -v name="$1" '$0==name {print "yes"; exit}' "$work/retired-skills")" ]; }
+# A retired layer's link goes from any golems checkout too. Every other target is somebody's own.
+is_retired_checkout_link() {
+  is_retired_skill "$1" || return 1
+  case "$2" in */skills/golem-powers/*) is_golems_checkout_skill "$2" ;; *) return 1 ;; esac
+}
 for client in .claude .agents; do
   mkdir -p "$HOME/$client/skills"
   awk -F '\t' -v client="${client#.}" '$1==client {print $2}' "$work/catalog" > "$work/client-catalog"
   for link in "$HOME/$client/skills/"*; do
     [ "${1-all}" != add ] || break
-    [ -L "$link" ] || continue
     name=$(basename "$link")
+    if [ ! -L "$link" ]; then
+      if [ -e "$link" ] && is_retired_skill "$name"; then printf 'Keeping existing path %s\n' "$link"; fi
+      continue
+    fi
     in_catalog "$name" && continue
-    resolved=$(resolve_skill_link "$link") || continue
+    resolved=$(resolve_skill_link "$link") || resolved=''
     case "$resolved" in
       "$prefix/releases/"*) rm "$link"; printf 'Removed retired release link %s\n' "$link" ;;
       "$prefix/skills/golem-powers/"*) rm "$link"; printf 'Removed retired golems-sync link %s\n' "$link" ;;
+      *) if is_retired_checkout_link "$name" "$resolved"; then rm "$link"; printf 'Removed retired layer link %s\n' "$link"
+        elif is_retired_skill "$name"; then printf 'Keeping existing link %s -> %s\n' "$link" "$(readlink "$link")"; fi ;;
     esac
   done
   [ "${1-all}" != retire ] || continue
@@ -648,6 +668,8 @@ elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
         if [ "$remove_retired" = true ]; then
           rm "$link"; printf 'Removed retired release link %s\n' "$link"; continue
         fi
+      elif [ -L "$link" ] && resolved=$(resolve_skill_link "$link") && is_retired_checkout_link "$name" "$resolved"; then
+        rm "$link"; printf 'Removed retired layer link %s\n' "$link"; continue
       fi ;;
     esac
     printf 'Keeping existing path %s\n' "$link"

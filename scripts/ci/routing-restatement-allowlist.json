@@ -163,27 +163,6 @@
       "count": 1
     },
     {
-      "file": "skills/golem-powers/cmux-agents/adapters/claude.md",
-      "marker": "- `-S` / `--sonnet` is a legacy model selector, refused for full panes; resolve roles for new commands",
-      "class": "FALSE POSITIVE",
-      "reason": "Legacy selector refusal describes launcher compatibility; not a recommended model choice.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/cmux-agents/references/delivery-and-recovery.md",
-      "marker": "> when they're Fable, make sure they're not creating Fable sub-agents and workflows full of Fables",
-      "class": "DATA",
-      "reason": "Preserve historical quote, incident or measured evidence; not a current model assignment.",
-      "count": 1
-    },
-    {
-      "file": "skills/golem-powers/cmux-agents/workflows/prompt-audit.md",
-      "marker": "| Research/audit | Claude Desktop/Gemini research path, `/coderabbit:review` |",
-      "class": "FALSE POSITIVE",
-      "reason": "Tool/path/capability or changelog mention; clause scanner pairs neighboring review/implementation prose.",
-      "count": 1
-    },
-    {
       "file": "skills/golem-powers/coach/agents/coach-mail.md",
       "marker": "model: sonnet",
       "class": "FUNCTIONAL",
@@ -1041,10 +1020,6 @@
     { "file": "skills/golem-powers/agada-bench/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude adapter: the run command resolves its model with scripts/model-roles.mjs, and the receipt records the role." },
     { "file": "skills/golem-powers/agada-bench/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex adapter: the run command resolves its model with scripts/model-roles.mjs, and the receipt records the role." },
     { "file": "skills/golem-powers/agada-bench/workflows/pending-rt-routing.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing, then resolves the adjudicator's model with scripts/model-roles.mjs." },
-    { "file": "skills/golem-powers/cmux-agents/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Points to /agent-routing for which work a Gemini pane takes, then resolves the launcher tier from the role." },
-    { "file": "skills/golem-powers/cmux-agents/adapters/claude.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Claude launcher adapter: resolves the alias or model for each launch with scripts/model-roles.mjs; the role-use cell points to /agent-routing." },
-    { "file": "skills/golem-powers/cmux-agents/adapters/codex.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Codex launcher adapter: resolves the model with scripts/model-roles.mjs codex.implement." },
-    { "file": "skills/golem-powers/cmux-agents/adapters/gemini-agy.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Gemini launcher adapter: resolves the launcher tier with scripts/model-roles.mjs." },
     { "file": "skills/golem-powers/coach/agents/coach-mail.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Agent definition: the frontmatter role names the role its model comes from." },
     { "file": "skills/golem-powers/codex-workflows/SKILL.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Resolves the Codex model through scripts/model-roles.mjs --stable." },
     { "file": "skills/golem-powers/codex-workflows/workflows/agent.md", "scope": "file", "class": "FUNCTIONAL", "reason": "Says which role the runner resolves when no model is passed." },
