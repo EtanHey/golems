@@ -36,6 +36,18 @@ digest_job() {
     grep -qx bootout calls
 }
 
+@test "digest uninstall refuses an install lock even when skipping launchctl" {
+    mkdir -p "$plist.install-lock/owner-$$-1-aaaaaaaa"
+    touch delayed
+    for option in '' --skip-launchctl; do
+        run digest_job --uninstall ${option:+"$option"}
+        [ -f "$plist" ]
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"another install holds com.golems.stalker-morning-digest (PID $$ "* ]] || false
+        [ ! -f calls ]
+    done
+}
+
 @test "install waits for the previous digest job to depart before bootstrap" {
     touch delayed
     run digest_job

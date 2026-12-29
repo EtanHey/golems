@@ -25,12 +25,15 @@ source "$SCRIPT_DIR/unload-label.sh"
 remove_plists() {
     local plist label
     for plist in "$@"; do
-        label="${plist%.plist}"
-        unload_label "$label"
-        if [[ -f "$LAUNCH_AGENTS/$plist" ]]; then
-            echo "  Removing $plist..."
-            rm "$LAUNCH_AGENTS/$plist"
-        fi
+        (
+            label="${plist%.plist}"
+            lock_install "$label"
+            unload_label "$label"
+            if [[ -f "$LAUNCH_AGENTS/$plist" ]]; then
+                echo "  Removing $plist..."
+                rm "$LAUNCH_AGENTS/$plist"
+            fi
+        )
     done
 }
 

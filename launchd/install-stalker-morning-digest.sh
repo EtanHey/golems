@@ -22,6 +22,7 @@ for argument in "$@"; do
   esac
 done
 
+lock_install "$label"
 if [[ $uninstall == 1 ]]; then
   if [[ $skip_launchctl == 0 ]]; then
     unload_label "$label"
@@ -31,7 +32,6 @@ if [[ $uninstall == 1 ]]; then
   exit 0
 fi
 
-lock_install "$label"
 NODE_BIN=${NODE_BIN:-$(command -v node)} GOLEMS_ROOT=$golems_root HOME=$task_home \
   "$script_dir/render-plist.sh" "$source_plist" "$installed_plist.candidate"
 "${NODE_BIN:-$(command -v node)}" "$script_dir/named-program.mjs" "$installed_plist.candidate"

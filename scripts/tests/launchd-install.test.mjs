@@ -174,6 +174,10 @@ function timedInstall({ states, rival, batch = false, label = timedLabel, failFi
           if [[ -n "$FAIL_FIRST" && ! -e "$HOME/failed" ]]; then
             cp "$3" "$HOME/failed"
             if [[ "$FAIL_FIRST" == partial ]]; then cp "$3" "$HOME/loaded"; fi
+            if [[ "$RIVAL" == uninstall ]]; then
+              RIVAL= bash launchd/install.sh --uninstall > "$HOME/rival" 2>&1
+              echo "$?" >> "$HOME/rival"
+            fi
             exit 5
           fi
           cp "$3" "$HOME/loaded" ;;
@@ -202,6 +206,17 @@ function timedInstall({ states, rival, batch = false, label = timedLabel, failFi
     rmSync(home, { recursive: true, force: true });
   }
 }
+
+test("batch uninstall cannot claim success during installer rollback", () => {
+  timedInstall({ states: ["idle"], failFirst: "partial", rival: "uninstall" }, ({ result, installed, loaded, original, contender }) => {
+    expect(result.exitCode).toBe(1);
+    expect(loaded).toBe(original);
+    expect(installed).toBe(original);
+    expect(contender, "uninstall succeeded before rollback put the job back").toContain(`another install holds ${timedLabel}`);
+    expect(contender.trim().endsWith("\n1")).toBe(true);
+    expect(contender).not.toContain("Uninstalled!");
+  });
+}, 30000);
 
 for (const rival of ["single", "batch"]) {
   test(`same-label install keeps a loaded executable when racing ${rival}`, () => {
