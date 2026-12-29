@@ -42,12 +42,39 @@ fi
 
 domain="gui/$(id -u)"
 source "$script_dir/unload-label.sh"
-unload_label "$label"
+# Read only service fields, never nested dictionaries such as the environment.
+job_summary() {
+  launchctl print "$domain/$1" | awk '
+    NR == 1 && / = \{$/ { next }
+    / = \{$/ { depth++; next }
+    /^[[:space:]]*\}$/ { depth--; next }
+    !depth && /^[[:space:]]*(state|last exit code|program) = / {
+      sub(/^[[:space:]]*/, ""); print
+    }'
+}
+unload_idle() {
+  local summary attempt=0 deadline=$((SECONDS + 120))
+  while summary=$(job_summary "$1" 2>/dev/null); do
+    if ! grep -qx 'state = running' <<< "$summary"; then
+      unload_label "$1"
+      return
+    fi
+    if (( attempt >= 120 || SECONDS >= deadline )); then
+      echo "ERROR: $1 still running after 120 seconds, leaving it loaded" >&2
+      return 1
+    fi
+    sleep 1
+    attempt=$((attempt + 1))
+  done
+  # As in unload_label, a missing service needs no bootout.
+  return 0
+}
+unload_idle "$label"
 mv "$candidate" "$installed"
 if ! launchctl bootstrap "$domain" "$installed"; then
   echo "ERROR: bootstrap failed for $label; restoring previous definition" >&2
   # A failed bootstrap may still have registered a job: remove it before restore.
-  if ! unload_label "$label"; then
+  if ! unload_idle "$label"; then
     echo "ERROR: could not unload failed job; previous plist retained: $backup" >&2
     exit 1
   fi
@@ -66,8 +93,9 @@ if ! launchctl bootstrap "$domain" "$installed"; then
 fi
 [[ -z "$backup" ]] || rm "$backup"
 if [[ $label == com.golems.disk-keeper ]]; then  # it replaced this job, whose script is gone (install.sh: RETIRED)
-  unload_label com.golems.disk-guard
+  unload_idle com.golems.disk-guard
   old_job="$HOME/Library/LaunchAgents/com.golems.disk-guard.plist"
   if [[ -f "$old_job" ]]; then rm "$old_job"; fi
 fi
-launchctl print "$domain/$label"
+echo "label = $label"
+job_summary "$label"

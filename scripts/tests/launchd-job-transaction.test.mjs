@@ -22,7 +22,25 @@ state=$(cat "$HOME/state")
 case "$1" in
   print)
     case "$state" in
-      loaded) exit 0 ;;
+      loaded)
+        busy=0
+        if [[ -f "$HOME/busy" ]]; then busy=$(cat "$HOME/busy"); fi
+        echo "$2 = {"
+        if (( busy > 0 )); then
+          echo "  state = running"
+          echo "$((busy - 1))" > "$HOME/busy"
+        else
+          echo "  state = not running"
+        fi
+        echo "  program = /fixture/job with spaces"
+        echo "  last exit code = 7"
+        echo "  environment = {"
+        echo "    program = hidden"
+        echo "    VARIABLE => hidden"
+        echo "  }"
+        echo "  pid = 999"
+        echo "}"
+        exit 0 ;;
       0) exit 1 ;;
       *) echo "$((state - 1))" > "$HOME/state"; exit 0 ;;
     esac ;;
@@ -40,9 +58,37 @@ case "$1" in
 esac
 `, { mode: 0o755 });
   // Deterministic poll transitions; no wall-clock sleeps in the fixture.
-  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\necho "sleep $1" >> "$HOME/waits"\n', { mode: 0o755 });
   return { home, bin, plist, old, oldWrapper };
 }
+for (const busy of [2, 121]) {
+  test(`busy job waits for completion or stops before unload (${busy})`, () => {
+    const f = fixture();
+    writeFileSync(join(f.home, 'busy'), String(busy));
+    const r = Bun.spawnSync(['bash', join(root, 'launchd/install-job.sh'), 'com.golems.stream-watcher'], {
+      env: { HOME: f.home, PATH: `${f.bin}:${process.env.PATH}`, NODE_BIN: realNode, LINGER: '0' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const calls = readFileSync(join(f.home, 'calls'), 'utf8');
+    expect(readFileSync(join(f.home, 'waits'), 'utf8')).toBe('sleep 1\n'.repeat(Math.min(busy, 120)));
+    if (busy > 120) {
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr.toString().split('\n').filter(line => line.startsWith('ERROR:')))
+        .toEqual(['ERROR: com.golems.stream-watcher still running after 120 seconds, leaving it loaded']);
+      expect(calls).not.toMatch(/bootout|bootstrap/);
+      expect(readFileSync(f.plist, 'utf8')).toBe(f.old);
+      expect(readFileSync(join(f.home, 'state'), 'utf8')).toBe('loaded');
+    } else {
+      expect(r.exitCode, r.stderr.toString()).toBe(0);
+      expect(calls).toContain('bootstrap-new');
+      const output = r.stdout.toString();
+      for (const field of ['label = com.golems.stream-watcher', 'state = not running',
+        'last exit code = 7', 'program = /fixture/job with spaces']) expect(output).toContain(field);
+      expect(output + r.stderr.toString()).not.toMatch(/hidden|environment =|pid =/);
+    }
+  });
+}
+
 for (const fail of [false, true]) {
   test(`job reload waits for departure and ${fail ? 'restores old job on bootstrap failure' : 'bootstraps once'}`, () => {
     const f = fixture();
