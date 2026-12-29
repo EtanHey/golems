@@ -8,24 +8,26 @@ export interface InstalledSkillEntry {
   source: "github" | "local";
 }
 
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+  if (error.code !== "ENOENT") throw error;
+}
+
 export async function listInstalledSkillEntries(
   commandsDir: string = DEFAULT_COMMANDS_DIR,
 ): Promise<InstalledSkillEntry[]> {
-  try {
-    const entries = await readdir(commandsDir);
-    const skills: InstalledSkillEntry[] = [];
-    for (const entry of entries) {
-      const entryStat = await lstat(join(commandsDir, entry));
-      if (entryStat.isSymbolicLink()) {
-        skills.push({ name: entry, source: "local" });
-      } else if (entryStat.isDirectory()) {
-        skills.push({ name: entry, source: "github" });
-      }
+  const entries = await readdir(commandsDir).catch(ignoreMissing);
+  const skills: InstalledSkillEntry[] = [];
+  for (const entry of entries ?? []) {
+    // Another process can remove one entry between readdir and lstat.
+    const entryStat = await lstat(join(commandsDir, entry)).catch(ignoreMissing);
+    if (!entryStat) continue;
+    if (entryStat.isSymbolicLink()) {
+      skills.push({ name: entry, source: "local" });
+    } else if (entryStat.isDirectory()) {
+      skills.push({ name: entry, source: "github" });
     }
-    return skills;
-  } catch {
-    return [];
   }
+  return skills;
 }
 
 export async function listInstalledSkills(

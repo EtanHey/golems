@@ -93,3 +93,16 @@ test("install all exits with failure after reporting the batch", () => {
   expect(stdout).toContain("0 installed, 0 skipped, 1 failed.");
   expect(exitCode).toBe(1);
 });
+
+for (const args of [["skills", "list", "--installed"], ["skills", "update"], ["update"]]) {
+  test(`${args.join(" ")} reports an unreadable skills root`, async () => {
+    await mkdir(join(home, ".claude"));
+    await writeFile(skills, "existing file");
+    const { stdout, stderr, exitCode } = batch(...args);
+    expect(stderr).toContain("ENOTDIR");
+    expect(stderr).toContain(skills);
+    expect(stdout).not.toContain("No skills installed");
+    expect(stdout).not.toContain("Everything is up to date.");
+    expect(exitCode).toBe(1);
+  });
+}

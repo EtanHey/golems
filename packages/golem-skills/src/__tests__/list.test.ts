@@ -1,12 +1,14 @@
-import { describe, test, expect, beforeEach, afterEach, mock } from "bun:test";
+import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdtemp, rm, mkdir, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   listInstalledSkillEntries,
   listInstalledSkills,
   listRemoteSkills,
 } from "../list";
+import { refreshSkills } from "../update";
 
 describe("list module", () => {
   let tmpDir: string;
@@ -43,6 +45,55 @@ describe("list module", () => {
     test("returns empty array when commands dir does not exist", async () => {
       const skills = await listInstalledSkills(join(tmpDir, "nonexistent"));
       expect(skills).toEqual([]);
+    });
+
+    test("refreshes the surviving skill when a later entry vanishes", async () => {
+      await mkdir(join(commandsDir, "alpha"));
+      await mkdir(join(commandsDir, "bravo"));
+      const inspect = fs.lstat;
+      let first = "";
+      const stat = spyOn(fs, "lstat").mockImplementationOnce(async (path) => {
+        first = basename(String(path));
+        await fs.rmdir(join(commandsDir, first === "alpha" ? "bravo" : "alpha"));
+        return inspect(path);
+      });
+      let entries;
+      try {
+        entries = await listInstalledSkillEntries(commandsDir);
+        expect(stat).toHaveBeenCalledTimes(2);
+      } finally {
+        stat.mockRestore();
+      }
+      expect(entries).toEqual([{ name: first, source: "github" }]);
+      global.fetch = (async (url: string) => url === "https://example.invalid/file"
+        ? new Response("new")
+        : Response.json([{
+          path: `skills/golem-powers/${first}/SKILL.md`, type: "file",
+          download_url: "https://example.invalid/file",
+        }])) as unknown as typeof fetch;
+      expect((await refreshSkills(entries, commandsDir)).skillsUpdated).toBe(1);
+      expect(await fs.readFile(join(commandsDir, first, "SKILL.md"), "utf8")).toBe("new");
+    });
+
+    test("does not turn a root permission error into an empty inventory", async () => {
+      const denied = Object.assign(new Error("EACCES: skills"), { code: "EACCES" });
+      const read = spyOn(fs, "readdir").mockRejectedValueOnce(denied);
+      try {
+        await expect(listInstalledSkills(commandsDir)).rejects.toBe(denied);
+      } finally {
+        read.mockRestore();
+      }
+    });
+
+    test("does not hide permission errors inspecting an entry", async () => {
+      await mkdir(join(commandsDir, "alpha"));
+      const denied = Object.assign(new Error("EACCES: alpha"), { code: "EACCES" });
+      const stat = spyOn(fs, "lstat").mockRejectedValueOnce(denied);
+      try {
+        await expect(listInstalledSkills(commandsDir)).rejects.toBe(denied);
+      } finally {
+        stat.mockRestore();
+      }
     });
 
     test("classifies symlinked skill directories as local", async () => {
