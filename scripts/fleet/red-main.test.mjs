@@ -31,6 +31,7 @@ function fixture(t) {
     collect() { ratchet.push(true); return { incident: null, rows: [] }; },
     api(endpoint) {
       calls.push(endpoint);
+      if (endpoint.startsWith('user/repos?')) return [];
       const name = endpoint.split('/')[2];
       if (endpoint.endsWith('/' + name)) return { default_branch: 'stable/v1' };
       if (endpoint.endsWith('/workflows?per_page=100')) return { total_count: 2, workflows: [1, 2].map(id => ({ id, state: 'active' })) };

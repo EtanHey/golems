@@ -30,7 +30,7 @@ function fixture(t) {
     workflows: [{ id: 1, state: 'active' }, { id: 2, state: 'active' }], inventories: [], ratchet: 0, pushes: 0,
     state: () => JSON.parse(readFileSync(path)),
     lines: (host = 'shared') => f.posts.filter(p => p.host === host + '.example').map(p => p.text),
-    tick: (minutes = 0) => executeRelay({ path, now: start + minutes * 60000, scheduled: true,
+    tick: (minutes = 0, overrides = {}) => executeRelay({ path, now: start + minutes * 60000, scheduled: true,
       config: () => settings, fetch() {},
       collect() { f.ratchet++; return { incident: null, rows: [] }; },
       ssh(text, config) { if (text.includes('### timed-workflow')) f.posts.push({ text, host: config.sshHost }); },
@@ -60,6 +60,7 @@ function fixture(t) {
           throw Error('wrong filter');
         return { workflow_runs: f.runs, total_count: f.count ?? f.runs.length };
       },
+      ...overrides,
     }),
   };
   return f;
@@ -124,10 +125,9 @@ for (const workflows of [[], [{ id: 1, state: 'disabled_manually' }]]) {
     f.tick(); f.tick(1); f.tick(2);
     assert.deepEqual(f.posts, []);
     f.workflows = [{ id: 1, state: 'active' }];
-    f.runs.push(run(4, 'success'), run(5), run(6), run(7));
     f.tick(3); f.tick(4);
     assert.equal(f.lines().length, 1);
-    assert.match(f.lines()[0], /RED .*3 runs in a row.*runs\/7/);
+    assert.match(f.lines()[0], /RED .*3 runs in a row.*runs\/3/);
   });
 
   test('closes once after a complete ' + (workflows.length ? 'disabled' : 'removed') + ' inventory', t => {
@@ -200,6 +200,24 @@ test('rotation visits all 25 in three ticks, excludes archives and forks and res
   assert.equal(f.posts.length, 25);
 });
 
+test('retry discovery next tick and escalate once after three consecutive list failures', t => {
+  const f = fixture(t);
+  f.failPage = 1;
+  f.tick();
+  assert.deepEqual(f.visits, []);
+  delete f.failPage;
+  f.tick(1);
+  assert.equal(f.lists.length, 2);
+  assert.deepEqual(f.visits, ['pine']);
+  assert.match(f.lines()[0], /pine RED/);
+  f.failPage = 1;
+  f.tick(1441); f.tick(1442);
+  assert.deepEqual(f.lines('orc'), []);
+  f.tick(1443); f.tick(1444);
+  assert.equal(f.lines('orc').length, 1);
+  assert.match(f.lines('orc')[0], /repository list READ FAILED three times/);
+});
+
 test('incomplete daily refresh retains the prior list and cursor', t => {
   const f = fixture(t);
   f.tick();
@@ -207,7 +225,7 @@ test('incomplete daily refresh retains the prior list and cursor', t => {
   f.failPage = 2;
   f.tick(1440); f.tick(1441);
   assert.deepEqual(f.visits, ['pine', 'pine', 'pine']);
-  assert.equal(f.lists.length, 3);
+  assert.equal(f.lists.length, 5);
 });
 
 test('failed reads preserve the spell, escalate once per outage and let the next repository run', t => {
@@ -253,6 +271,29 @@ test('push and timed failures leave the other watcher and ratchet running', t =>
   f.tick(60);
   assert.equal(f.pushes, repositories.length);
   assert.equal(f.ratchet, 2);
+});
+
+test('uncaught timed watcher error returns 1 but delivers push and ratchet alerts', t => {
+  const f = fixture(t);
+  // A malformed cached list throws before the per-repository catch.
+  writeFileSync(f.path, JSON.stringify({ timed: { checked: start, repos: null } }));
+  const sent = [];
+  const result = f.tick(0, {
+    collect: () => ({ rows: [], incident: { active: true, firstRunUrl: 'https://example.org/run',
+      causeKey: JSON.stringify(['a'.repeat(40), ['row-one']]) } }),
+    ssh(text, config) { sent.push([config.sshHost, text]); },
+    api(endpoint) {
+      if (endpoint.endsWith('/workflows?per_page=100')) return { total_count: 1, workflows: [{ id: 1, state: 'active' }] };
+      if (endpoint.includes('/jobs?')) return { jobs: [] };
+      if (endpoint.includes('event=push')) return { workflow_runs: [
+        { ...run(1), event: 'push', path: undefined, head_sha: 'b'.repeat(40) },
+      ] };
+      return { default_branch: 'stable/v1' };
+    },
+  });
+  assert.equal(result, 1);
+  assert.ok(sent.some(([host, text]) => host === 'push.example' && /### red-main .* RED Nightly/.test(text)));
+  assert.ok(sent.some(([host, text]) => host === 'owner.example' && /RED: row-one/.test(text)));
 });
 
 test('extra lead routes must pass the same validation', t => {

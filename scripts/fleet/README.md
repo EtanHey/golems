@@ -167,7 +167,10 @@ clears entirely between polls can go unseen.
 
 The same relay checks up to ten owned repositories per tick, skipping forks and archives and refreshing the list daily.
 Three consecutive unsuccessful scheduled runs on the default branch alert the shared inbox and any configured repository lead once, counting cancellations and ignoring skipped, neutral and stale runs.
-The relay reads the latest 100 scheduled runs and checks workflow status in the same visit only for open or prospective alerts, so disabled or removed workflows stay quiet and open alerts get one GREEN or CLOSED update.
+The relay checks workflow status in the same visit only for open or prospective alerts, so disabled or removed workflows stay quiet and open alerts get one GREEN or CLOSED update.
+Re-enabling a workflow can trigger RED immediately if its last three qualifying runs failed before it was disabled.
+Only the newest 100 scheduled runs per repository are read, so a busy timer can hide a rare one.
+Every key under `redMain` must be a valid route, and a route named after a repository also receives that repository’s timed alerts.
 
 Offline replay: `node --test scripts/fleet/red-main.test.mjs scripts/fleet/timed-workflows.test.mjs`.
 

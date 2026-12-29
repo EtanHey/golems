@@ -69,10 +69,16 @@ export function watchTimed(state, settings, now, api, account) {
   const timed = state.timed ??= { repos: [], cursor: 0, observations: {} };
   state.branchQueue ??= [];
   if (timed.checked === undefined || now - timed.checked >= 86400000) {
-    timed.checked = now;
     try {
       timed.repos = owned(api, account).filter(r => !r.archived || Object.keys(timed.observations['/' + r.name]?.active ?? {}).length);
-    } catch { console.error('timed-workflow: repository list unavailable, keeping last complete list'); }
+      timed.checked = now;
+      timed.listFailures = 0;
+    } catch {
+      console.error('timed-workflow: repository list unavailable, keeping last complete list');
+      timed.listFailures = (timed.listFailures ?? 0) + 1;
+      if (timed.listFailures === 3) state.branchQueue.push({ route: settings.escalate,
+        text: `\n### timed-workflow → @${settings.escalate.name} — repository list READ FAILED three times\n` });
+    }
   }
   const { repos, observations } = timed;
   for (let i = 0; i < Math.min(10, repos.length); i++) {
