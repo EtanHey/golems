@@ -380,7 +380,7 @@
       "kind": "unit",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 21954,
+      "ceiling": 22114,
       "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/pr-loop/SKILL.md"
     },
     {

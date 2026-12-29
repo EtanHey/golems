@@ -914,11 +914,12 @@ for (const [name, file, start, has] of [
 });
 
 // The checks above only prove that the right words are there. A sentence added beside them can still take the rule
-// back, so refuse a ban on what the mission bullets and rule C allow, and a permission for what rule C bans.
+// back, so refuse a ban on what the mission bullets and rule C allow, and a permission for what they ban.
 const SEAT_CONTRADICTIONS = [
-  /\b(?:never|not|no|nor|cannot|can't|doesn't|don't|mustn't)\b[^.;]*\b(?:orchestrat|coordinat|gather|recon|audit|leads? (?:a|an|any|bounded|the) )/i,
+  /\b(?:never|not|no|nor|cannot|can't|doesn't|don't|mustn't)\b[^.;]*\b(?:orchestrat|coordinat|gather|recon|audit|leads? (?:(?:a|an|any|the|bounded|named) )*missions?\b)/i,
   /\b(?:orchestrat\w*|coordinat\w*|gather\w*|recons?|audits?)\b[^.;]*\b(?:never|not|no longer|cannot|off Codex)\b/i,
   /\bonly runs? scripts\b(?:(?!\b(?:not|never|cannot)\b)[^.;])*\b(?:may|can|goes?)\b[^.;]*\bCodex\b/i,
+  /\b(?:may|can)\b(?:(?!\b(?:not|never|nor)\b)[^.;])*\bleads? (?:a|an|any|the) repos?\b/i,
 ];
 const seatContradiction = line => SEAT_CONTRADICTIONS.map(re => re.exec(line)?.[0]).find(Boolean);
 
@@ -938,8 +939,11 @@ test('Codex-led seats: nothing beside the mission bullets or rule C contradicts 
   for (const [line, added] of [
     [repo, 'It never orchestrates.'], [repo, 'A Codex seat does not gather.'], [mission, 'Orchestration is not for Codex.'],
     [mission, 'A Codex seat may not lead a mission.'], [ruleC, 'Codex never gathers.'], [ruleC, 'Recons stay off Codex.'],
-    [ruleC, 'A job that only runs scripts may go to Codex.'],
+    [ruleC, 'A job that only runs scripts may go to Codex.'], [repo, 'A Codex seat may lead a repo.'],
   ]) assert.ok(seatContradiction(`${line} ${added}`), added);
+  // And it must let the rule itself through, in other words.
+  for (const sound of ['A Codex seat must never lead a repo.', 'It may not lead the repo.', 'A Codex seat may lead a mission orc names.'])
+    assert.equal(seatContradiction(`${repo} ${sound}`), undefined, sound);
 });
 
 test('the Claude Opus worker override is dated, scoped and points back from every Claude-cap mention', () => {

@@ -138,8 +138,8 @@ green PR you own (Etan, 2026-11-01). Take the first case that applies:
 **Held is visible, never silent.** A PR you are deliberately not moving yet is a draft and carries
 a comment that starts `**Held on purpose`. The comment says, in plain words, why it is held, the
 next step with its trigger, and the owner. Post a new one when the head moves. A wake on a held PR
-needs no action unless the reason is gone. When it is gone, mark the PR ready, get the current-head
-checks and the routed review, then apply merge law. Never merge a held draft. A red or green PR
+needs no action unless the reason is gone. When it is gone, go on at SKILL.md step 6: the
+routed review on the draft first, then the ready flip and the current-head checks, then merge law. Never merge a held draft. A red or green PR
 that is not visibly held is unnoticed, whatever you intended.
 
 **Watch claims need evidence.** Cite the same-turn `watch_pull_request` receipt with

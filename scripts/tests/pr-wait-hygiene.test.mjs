@@ -149,7 +149,7 @@ test('waiting policy: ownership survives settle and covers worker and bot PRs', 
 test('waiting policy: a hold is a draft plus a plain HELD comment', () => {
   const paragraph = policyParagraph('**Held is visible, never silent.**');
   for (const text of ['is a draft', '`**Held on purpose`', 'why it is held', 'next step', 'owner',
-    'when the head moves', 'mark the PR ready, get the current-head checks and the routed review',
+    'when the head moves', 'the routed review on the draft first, then the ready flip and the current-head checks',
     'Never merge a held draft', 'not visibly held is unnoticed']) assert.ok(paragraph.includes(text), text);
   assert.ok(waitingPolicy().includes('mark the PR held (above)'), 'BLOCKED marks the PR held');
 });
