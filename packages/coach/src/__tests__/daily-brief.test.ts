@@ -49,6 +49,17 @@ function makeDailyData(overrides: Partial<DailyData> = {}): DailyData {
 // --- Schedule Section Tests ---
 
 describe("generateScheduleSection", () => {
+  test("keeps the last schedule when the calendar cannot be read", () => {
+    const data = makeDailyData({ events: null });
+    const render = (old = "") => generateDailyNote(data, data.timeCtx.now, old);
+    const note = render("> [!example] Schedule\n> Team lunch\n\nOther text");
+    expect(note).toContain("Team lunch");
+    expect(note).toContain("Calendar could not be read");
+    expect(render(note)).toBe(note);
+    expect(render(generateScheduleSection([]))).not.toContain("open day");
+    expect(render()).not.toContain("open day");
+  });
+
   test("shows empty day message", () => {
     const result = generateScheduleSection([]);
     expect(result).toContain("No events today");

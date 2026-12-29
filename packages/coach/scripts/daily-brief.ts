@@ -24,7 +24,6 @@ import {
   registerAllGolems,
   getPendingWork,
 } from "../src/status-aggregator";
-import type { CalendarEvent } from "../src/calendar-client";
 import {
   generateDailyNote,
   extractUserSections,
@@ -53,9 +52,10 @@ async function fetchDailyData(targetDate: Date): Promise<DailyData> {
   const protocol = loadProtocol();
   const timeCtx = getTimeContext(protocol, targetDate);
 
-  const events = await getDayEvents(targetDate).catch(
-    () => [] as CalendarEvent[],
-  );
+  const events = await getDayEvents(targetDate).catch(() => {
+    console.warn("Calendar could not be read");
+    return null;
+  });
 
   // Try to get coaching advice
   let coaching = null;
@@ -70,7 +70,7 @@ async function fetchDailyData(targetDate: Date): Promise<DailyData> {
     );
     coaching = await generateCoaching({
       protocol,
-      calendar: events,
+      calendar: events ?? [],
       pending,
       dayOfWeek: dayName(targetDate),
     });
@@ -136,7 +136,10 @@ async function main(): Promise<void> {
       return;
     }
     const userSections = extractUserSections(existing);
-    const merged = mergeUserSections(markdown, userSections);
+    const fresh = data.events === null
+      ? generateDailyNote(data, targetDate, existing)
+      : markdown;
+    const merged = mergeUserSections(fresh, userSections);
     writeFileSync(filePath, merged);
     console.log(`Updated: ${filePath}`);
   } else {

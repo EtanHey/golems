@@ -15,7 +15,7 @@ import { getIsraelTimeStr } from "./schedule-engine";
 // --- Types ---
 
 export interface DailyData {
-  events: CalendarEvent[];
+  events: CalendarEvent[] | null;
   coaching: CoachingOutput | null;
   timeCtx: TimeContext;
   protocol: CoachProtocol;
@@ -171,7 +171,7 @@ export function generateEveningDebrief(): string {
 /**
  * Generate a complete daily note from fetched data.
  */
-export function generateDailyNote(data: DailyData, targetDate: Date): string {
+export function generateDailyNote(data: DailyData, targetDate: Date, previous = ""): string {
   const title = formatDate(targetDate);
 
   const sections: string[] = [];
@@ -180,7 +180,16 @@ export function generateDailyNote(data: DailyData, targetDate: Date): string {
   sections.push("");
 
   // Auto-generated sections (open)
-  sections.push(generateScheduleSection(data.events));
+  if (data.events === null) {
+    const warning = "> _Calendar could not be read_";
+    const saved = previous.match(/^> \[!example\] Schedule((?:\r?\n>(?! \[!)[^\r\n]*)*)/m)?.[1] ?? "";
+    const entries = saved.split(/\r?\n/).filter((line) =>
+      line && line !== warning && line !== "> _No events today — open day_"
+    );
+    sections.push(["> [!example] Schedule", warning, ...entries].join("\n"));
+  } else {
+    sections.push(generateScheduleSection(data.events));
+  }
   sections.push("");
   sections.push(generateCoachingSection(data));
   sections.push("");
