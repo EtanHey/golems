@@ -6,7 +6,8 @@ coverage. The parent must authorize retirement and exclude uncontrolled writers
 under the workspace lifecycle contract before calling. T3 roots use settle and
 T3's cleanup instead. Failures keep their lease/archive recovery evidence.
 Close resumes from close-state.json and verifies existing archive bytes rather
-than overwriting them. Only direct-git leases in the main repo's .worktrees fit.
+than overwriting them. PENDING is a nonterminal result: retry close with the
+same lease and archive root. Only direct-git leases in the main repo's .worktrees fit.
 Retirement requires W2b's begin-close/close-token/abort-close lease interface.
 """
 import argparse
@@ -228,7 +229,6 @@ def close_lane(args):
         receipt, manifest = destination / "receipt.json", destination / "manifest.json"
         state = None
         retire_code = None
-        removed = False
         try:
             if destination.exists() or destination.is_symlink():
                 state = read_close_state(destination, record)
@@ -276,10 +276,13 @@ def close_lane(args):
                 raise ValueError("retirement receipt has no matching close-state")
             evidence = lease.read_json(receipt)
             if evidence["disposition"] == "REMOVED":
+                # Rechecking absence can fail after removal. Never restore the
+                # old lease while reconciling the remover's receipt.
+                summary["disposition"] = "PENDING"
                 if retire_code not in (None, 0):
                     raise ValueError("retire reported REMOVED with a nonzero exit; recovery required")
                 verify_removed(record, repo, path, evidence)
-                removed = True
+                summary["disposition"] = "REMOVED"
                 verify_close_archive(record, path, destination, state, source_present=False)
             summary.update(disposition=evidence["disposition"], reason=evidence["reason"],
                            generation_check=evidence.get("generation_check", generation.LEGACY),
@@ -287,10 +290,8 @@ def close_lane(args):
             state.update(stage="retired", summary=summary)
             write_close_state(destination, state)
         except (OSError, ValueError) as error:
-            if removed:
-                # Leave the token in closing so recovery can replay the verified receipt.
-                summary.update(disposition="REMOVED", receipt=str(receipt),
-                               reason=f"removed, close recovery required: {error}")
+            if summary["disposition"] in ("PENDING", "REMOVED"):
+                summary.update(receipt=str(receipt), reason=f"close recovery required: {error}")
                 return summary, 1
             summary.update(disposition="RETAINED", reason=str(error))
             if isinstance(error, generation.Mismatch):
