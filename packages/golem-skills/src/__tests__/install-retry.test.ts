@@ -1,9 +1,11 @@
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdtemp, readFile, rmdir, unlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { installSkill } from "../install";
+import { listInstalledSkills } from "../list";
 
 test("retry downloads the skill after a first file failure", async () => {
   const commandsDir = await mkdtemp(join(tmpdir(), "skill-retry-"));
@@ -39,4 +41,155 @@ test("retry downloads the skill after a first file failure", async () => {
     if (existsSync(folder)) await rmdir(folder);
     await rmdir(commandsDir);
   }
+});
+
+describe("publishing a multi-file skill", () => {
+  let root: string;
+  let commandsDir: string;
+  let folder: string;
+  let manifest: string;
+  let script: string;
+  let original: typeof fetch;
+
+  beforeEach(async () => {
+    original = globalThis.fetch;
+    root = await mkdtemp(join(tmpdir(), "skill-publish-"));
+    commandsDir = join(root, "skills");
+    await fs.mkdir(commandsDir);
+    folder = join(commandsDir, "sample");
+    manifest = join(folder, "SKILL.md");
+    script = join(folder, "scripts/run.sh");
+  });
+
+  afterEach(async () => {
+    globalThis.fetch = original;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+
+  function serve(version: string, second?: () => Promise<Response>) {
+    globalThis.fetch = (async (url: string) => {
+      if (url.endsWith("/sample")) {
+        return Response.json(["SKILL.md", "scripts/run.sh"].map(file => ({
+          type: "file", path: "skills/golem-powers/sample/" + file,
+          download_url: "https://example.invalid/" + file,
+        })));
+      }
+      if (url.endsWith("/SKILL.md")) return new Response(version + " guide");
+      if (url.endsWith("/run.sh")) return second ? second() : new Response(version + " script");
+      throw new Error("Unexpected download");
+    }) as unknown as typeof fetch;
+  }
+
+  async function seed() {
+    await fs.mkdir(join(folder, "scripts"), { recursive: true });
+    await writeFile(manifest, "old guide");
+    await writeFile(script, "old script");
+    await fs.chmod(script, 0o751);
+    await writeFile(join(folder, "notes"), Buffer.from([0, 255, 17]));
+    await fs.symlink("notes", join(folder, "alias"));
+  }
+
+  async function checkTree(version: string, mode = 0o755) {
+    expect(await readFile(manifest, "utf8")).toBe(version + " guide");
+    expect(await readFile(script, "utf8")).toBe(version + " script");
+    expect((await fs.stat(script)).mode & 0o777).toBe(mode);
+    expect(await fs.readdir(commandsDir)).toEqual(["sample"]);
+    expect(await fs.readdir(root)).toEqual(["skills"]);
+  }
+
+  async function checkLocalFiles() {
+    expect((await fs.readdir(folder)).sort()).toEqual(["SKILL.md", "alias", "notes", "scripts"]);
+    expect(await readFile(join(folder, "notes"))).toEqual(Buffer.from([0, 255, 17]));
+    expect(await fs.readlink(join(folder, "alias"))).toBe("notes");
+  }
+
+  test("ordinary retry installs both files after the script download fails", async () => {
+    serve("new", async () => new Response(null, { status: 503 }));
+    await expect(installSkill("sample", { commandsDir })).rejects.toThrow("503");
+    const leftovers = await fs.readdir(commandsDir);
+    serve("new");
+    expect(await installSkill("sample", { commandsDir })).toMatchObject({
+      installed: true, skipped: false, filesWritten: 2,
+    });
+    expect(leftovers).toEqual([]);
+    await checkTree("new");
+    serve("unwanted");
+    expect(await installSkill("sample", { commandsDir })).toMatchObject({
+      installed: false, skipped: true, filesWritten: 0,
+    });
+    await checkTree("new");
+  });
+
+  test("a failed second download preserves the entire previous tree", async () => {
+    await seed();
+    serve("new", async () => new Response(null, { status: 503 }));
+    await expect(installSkill("sample", { commandsDir, force: true })).rejects.toThrow("503");
+    await checkTree("old", 0o751);
+    await checkLocalFiles();
+  });
+
+  test("failed chmod leaves the previous refresh and no temporary files", async () => {
+    await seed();
+    serve("new");
+    const chmod = spyOn(fs, "chmod").mockRejectedValueOnce(new Error("chmod failed"));
+    try {
+      await expect(installSkill("sample", { commandsDir, force: true })).rejects.toThrow("chmod failed");
+    } finally {
+      chmod.mockRestore();
+    }
+    await checkTree("old", 0o751);
+    await checkLocalFiles();
+  });
+
+  test("refresh exposes the old version until both downloads finish", async () => {
+    await seed();
+    serve("new", async () => {
+      expect(await listInstalledSkills(commandsDir)).toEqual(["sample"]);
+      expect(await readFile(manifest, "utf8")).toBe("old guide");
+      expect(await readFile(script, "utf8")).toBe("old script");
+      return new Response("new script");
+    });
+    expect((await installSkill("sample", { commandsDir, force: true })).filesWritten).toBe(2);
+    await checkTree("new");
+    await checkLocalFiles();
+  });
+
+  test("an ordinary installer yields to a concurrent completed install", async () => {
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    serve("slow", async () => {
+      waiting.resolve();
+      await release.promise;
+      return new Response("slow script");
+    });
+    const slow = installSkill("sample", { commandsDir });
+    await waiting.promise;
+    const during = await listInstalledSkills(commandsDir);
+    serve("winner");
+    const winner = await installSkill("sample", { commandsDir }).finally(release.resolve);
+    const late = await slow;
+    expect(winner.installed).toBe(true);
+    expect(late).toMatchObject({ installed: false, skipped: true, filesWritten: 0 });
+    expect(during).toEqual([]);
+    await checkTree("winner");
+  });
+
+  test("overlapping forced refreshes never combine two versions", async () => {
+    await seed();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    serve("slow", async () => {
+      waiting.resolve();
+      await release.promise;
+      return new Response("slow script");
+    });
+    const slow = installSkill("sample", { commandsDir, force: true });
+    await waiting.promise;
+    serve("winner");
+    const winner = await installSkill("sample", { commandsDir, force: true }).finally(release.resolve);
+    expect(winner.installed).toBe(true);
+    await expect(slow).rejects.toThrow(/changed.*retry/i);
+    await checkTree("winner");
+    await checkLocalFiles();
+  });
 });

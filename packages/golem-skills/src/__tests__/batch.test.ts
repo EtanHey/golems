@@ -1,6 +1,6 @@
 import { testBun } from "@golems/shared/test-bun";
 import { afterEach, beforeEach, expect, test, setDefaultTimeout } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -92,6 +92,42 @@ test("install all exits with failure after reporting the batch", () => {
   expect(stderr).toContain("broken: failed (GitHub API error: 503)");
   expect(stdout).toContain("0 installed, 0 skipped, 1 failed.");
   expect(exitCode).toBe(1);
+});
+
+test("install all retries a failed second download and installs the executable", async () => {
+  const preload = join(home, "offline.js");
+  await writeFile(preload, `
+    let available = false;
+    globalThis.fetch = async (url) => {
+      if (url.includes("/git/trees/")) {
+        return Response.json({ tree: [{ type: "blob", path: "sample/SKILL.md" }] });
+      }
+      if (url.endsWith("/sample")) {
+        return Response.json(["SKILL.md", "scripts/run.sh"].map(file => ({
+          type: "file", path: "skills/golem-powers/sample/" + file,
+          download_url: "https://example.invalid/" + file,
+        })));
+      }
+      if (url.endsWith("/SKILL.md")) return new Response("guide");
+      if (available && url.endsWith("/run.sh")) return new Response("#!/bin/sh");
+      return new Response(null, { status: 503 });
+    };
+  `);
+  const args = ["skills", "install", "--all"];
+  const failure = batch(...args);
+  expect(failure.exitCode).toBe(1);
+  expect(failure.stderr).toContain("sample: failed (Failed to download file: 503)");
+  expect(failure.stdout).toContain("0 installed, 0 skipped, 1 failed.");
+  await appendFile(preload, "available = true;");
+  const retry = batch(...args);
+  expect(retry.exitCode).toBe(0);
+  expect(retry.stdout).toContain("1 installed, 0 skipped, 0 failed.");
+  expect(await readdir(skills)).toEqual(["sample"]);
+  expect(await readFile(join(skills, "sample/SKILL.md"), "utf8")).toBe("guide");
+  const script = join(skills, "sample/scripts/run.sh");
+  expect(await readFile(script, "utf8")).toBe("#!/bin/sh");
+  expect((await stat(script)).mode & 0o777).toBe(0o755);
+  expect(batch(...args).stdout).toContain("0 installed, 1 skipped, 0 failed.");
 });
 
 for (const args of [["skills", "list", "--installed"], ["skills", "update"], ["update"]]) {
