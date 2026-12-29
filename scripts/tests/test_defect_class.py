@@ -37,6 +37,25 @@ FILES = [dict(filename='scripts/a.py', status='modified', patch='@@ -1 +1 @@\n-x
 
 
 class DefectClass(unittest.TestCase):
+    def test_usage_on_terminal_and_help(self):
+        command = ['node', str(ROOT / 'scripts/ci/defect-class.mjs')]
+        env = {'PATH': node_path()}
+        master, slave = os.openpty()
+        try:
+            terminal = subprocess.run(command, env=env, stdin=slave, capture_output=True, text=True, timeout=12)
+        finally:
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(terminal.returncode, 2)
+        help_result = subprocess.run(command + ['--help'], env=env, input='', capture_output=True, text=True)
+        self.assertEqual(help_result.returncode, 0)
+        self.assertEqual(terminal.stderr, help_result.stdout)
+        for field in ('merge-preflight', 'JSON', '## Defect class', 'Class:', 'Search:', '| Place | State |', 'Variant tests:'):
+            self.assertIn(field, help_result.stdout)
+        empty = subprocess.run(command, env=env, input='', capture_output=True, text=True)
+        self.assertEqual(empty.returncode, 1)
+        self.assertIn('SyntaxError', empty.stderr)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

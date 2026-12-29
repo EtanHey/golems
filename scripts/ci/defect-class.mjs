@@ -356,5 +356,27 @@ function main(input) {
 }
 
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main(JSON.parse(readFileSync(0, 'utf8')));
+  const help = process.argv.includes('--help');
+  if (help || process.stdin.isTTY) {
+    const usage = [
+      'Usage: node scripts/ci/defect-class.mjs < input.json',
+      'merge-preflight sends PR metadata, files and sources as JSON on stdin.',
+      '',
+      '## Defect class',
+      'Class: <one sentence describing the defect>',
+      'Search: `<command used to find related places>`',
+      '| Place | State |',
+      '|---|---|',
+      '| <path> | fixed |',
+      '| <other path> | not affected: <reason> |',
+      'Variant tests: `<first added test>`, `<second added test>`',
+    ].join('\n');
+    if (help) console.log(usage);
+    else {
+      console.error(usage);
+      process.exitCode = 2;
+    }
+  } else {
+    main(JSON.parse(readFileSync(0, 'utf8')));
+  }
 }
