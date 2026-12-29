@@ -246,7 +246,7 @@ def _start_helper(root, path):
     guards that ask gh would refuse. The question is answered in this process instead."""
     if "SSH_CONNECTION" in os.environ:
         return
-    helper =os.path.join(root, "scripts", "hooks", HELPER_NAME)
+    helper = os.path.join(root, "scripts", "hooks", HELPER_NAME)
     folder = os.path.dirname(path)
     try:
         os.makedirs(os.path.dirname(folder), exist_ok=True)
