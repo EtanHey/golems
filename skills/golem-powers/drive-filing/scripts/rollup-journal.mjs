@@ -170,6 +170,12 @@ function moveOne(record, i, { renameExclusive, linkExclusive }) {
       renameExclusive(from, join(intent.repo, move.recovery));
     }
   } catch (error) {
+    const seen = observe(intent, move);
+    if (matches(move, seen[move.from]) && Object.keys(seen).length === 1) {
+      setState(record, i, "pending", seen);
+      saveProgress(record);
+      throw new Error(`Could not move ${move.from} (${error.message}), fix the filesystem error and retry --apply.`);
+    }
     conflict(record, i, error.message);
   }
   if (move.recovery) retireCapture(record, i, renameExclusive);

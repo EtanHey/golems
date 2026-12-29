@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { nodePath, realNode } from "../../../../scripts/tests/lib/node-home.mjs";
@@ -17,8 +17,8 @@ const entries = (repo, type) => readdirSync(join(repo, journal))
   .filter((n) => n.startsWith("rollup-" + type + "-") && n.endsWith(".json"));
 
 // Every barrier acts in the actual CLI, with a fresh process on each retry.
-function apply(repo, hook = "", path = nodePath) {
-  const args = [ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply", "--json"];
+function apply(repo, hook = "", path = nodePath, now = NOW) {
+  const args = [ROLLUP, "--repo", repo, "--keep-months", "2", "--now", now, "--apply", "--json"];
   if (hook) {
     const file = join(repo, "barrier.mjs");
     writeFileSync(file, `
@@ -259,4 +259,32 @@ test("a legacy destination without capture evidence remains unresolved", () => {
   writeFileSync(intent.progressFile, JSON.stringify(progress));
   renameSync(join(repo, source), join(repo, "unconfirmed"));
   retryConflict(repo, intent, { [target]: "original" });
+});
+
+test.each(["read-only month", "hard-link refusal"])("an unchanged failure retries after %s", (cause) => {
+  const later = "2026-06-10-new.md";
+  const repo = fixture({ [name]: "original", "2026-01/other.md": "existing", [later]: "new" });
+  const month = join(repo, "docs.local/2026-01");
+  const readonly = cause === "read-only month";
+  if (readonly) chmodSync(month, 0o555);
+  const stopped = apply(repo, readonly ? "" : `
+    child.spawnSync = (exe, argv, options) => argv.at(-3) === "link-exclusive"
+      ? { status: 1, stderr: "EOPNOTSUPP" } : spawn(exe, argv, options);
+  `);
+  chmodSync(month, 0o755);
+  expect(stopped.status).not.toBe(0);
+  expect(stopped.stderr).toMatch(readonly ? /EACCES|EPERM/ : /EOPNOTSUPP/);
+  expect(readFileSync(join(repo, source), "utf8")).toBe("original");
+  expect(existsSync(join(repo, target))).toBe(false);
+  expect(entries(repo, "handoff")).toEqual([]);
+  const intent = intentOf(repo);
+  const before = read(intent.progressFile);
+  const retry = apply(repo);
+  const next = apply(repo, "", nodePath, "2026-07-15");
+  expect([retry.status, next.status], retry.stderr + next.stderr).toEqual([0, 0]);
+  expect(before.moves[0].state).not.toBe("conflict");
+  expect(read(intent.progressFile).complete).toBe(true);
+  expect(readFileSync(join(repo, target), "utf8")).toBe("original");
+  expect(readFileSync(join(month, "other.md"), "utf8")).toBe("existing");
+  expect(readFileSync(join(repo, "docs.local/2026-06", later), "utf8")).toBe("new");
 });
