@@ -17,17 +17,10 @@ function owned(api, account) {
 }
 
 function observe(repo, data, root, api, post) {
-  const { active, closed } = data;
-  // The runs endpoint has no workflow state. Spend a separate visit on it.
-  if (repo.archived || data.inventory) {
-    const workflows = repo.archived ? new Map() : workflowList(api, root);
-    for (const [id, spell] of Object.entries(active)) {
-      if (!retired(workflows.get(Number(id)))) continue;
-      post('CLOSED', spell);
-      closed[id] = spell.id;
-      delete active[id];
-    }
-    data.inventory = false;
+  const { active } = data;
+  if (repo.archived) {
+    for (const spell of Object.values(active)) post('CLOSED', spell);
+    data.active = {};
     return;
   }
   const { workflow_runs: runs, total_count: count } = api(
@@ -45,23 +38,31 @@ function observe(repo, data, root, api, post) {
     if (!groups.has(run.workflow_id)) groups.set(run.workflow_id, []);
     groups.get(run.workflow_id).push(run);
   }
+  // Runs survive retirement. Check once per repository before any transition.
+  let workflows;
+  const inactive = id => retired((workflows ??= workflowList(api, root)).get(id));
+  for (const [id, spell] of Object.entries(active)) {
+    if (!inactive(Number(id))) continue;
+    post('CLOSED', spell);
+    delete active[id];
+  }
   for (const [id, history] of groups) {
     history.sort((a, b) => b.id - a.id);
     const latest = history[0];
-    if (latest.id <= closed[id] || latest.id < active[id]?.id) continue;
+    if (latest.id < active[id]?.id) continue;
     const success = history.findIndex(run => run.conclusion === 'success');
     const n = success < 0 ? history.length : success;
     if (active[id] && !n) {
       post('GREEN', { ...active[id], id: latest.id, last: 'success', n: 0 });
       delete active[id];
     } else if (active[id] || n >= 3) {
+      if (inactive(id)) continue;
       const spell = { id: latest.id, name: label(latest.name) + ' (' + label(latest.path) + ')',
         since: active[id]?.since ?? runTime(history[n - 1]), last: latest.conclusion, n };
       if (!active[id]) post('RED', spell);
       active[id] = spell;
     }
   }
-  data.inventory = Object.keys(active).length > 0;
 }
 
 export function watchTimed(state, settings, now, api, account) {
@@ -78,7 +79,7 @@ export function watchTimed(state, settings, now, api, account) {
     const repo = repos[timed.cursor % repos.length];
     timed.cursor = (timed.cursor + 1) % repos.length;
     const key = '/' + repo.name, slug = account + key;
-    const previous = observations[key] ??= { active: {}, closed: {} };
+    const previous = observations[key] ??= { active: {} };
     const queue = [];
     const send = ({ name, host, inbox }, body) => queue.push({ route: { name, host, inbox },
       text: `\n### timed-workflow → @${name} — ${label(repo.name)} ${body}\n` });
@@ -88,7 +89,7 @@ export function watchTimed(state, settings, now, api, account) {
       if (repo.name !== 'shared' && Object.hasOwn(settings.redMain, repo.name)) send(settings.redMain[repo.name], body);
     };
     try {
-      const next = structuredClone(previous);
+      const next = { active: structuredClone(previous.active) };
       observe(repo, next, 'repos/' + slug, api, post);
       next.failures = 0;
       observations[key] = next;

@@ -27,7 +27,7 @@ function fixture(t) {
     redMain: { ...Object.fromEntries(repositories.map(name => [name, route('push')])),
       shared: route('shared'), pine: route('lead') } };
   const f = { settings, path, repos: [repository('pine')], runs: red(), posts: [], visits: [], lists: [],
-    workflows: [{ id: 1, state: 'active' }], ratchet: 0, pushes: 0,
+    workflows: [{ id: 1, state: 'active' }, { id: 2, state: 'active' }], inventories: [], ratchet: 0, pushes: 0,
     state: () => JSON.parse(readFileSync(path)),
     lines: (host = 'shared') => f.posts.filter(p => p.host === host + '.example').map(p => p.text),
     tick: (minutes = 0) => executeRelay({ path, now: start + minutes * 60000, scheduled: true,
@@ -49,10 +49,13 @@ function fixture(t) {
           f.pushes++;
           return { workflow_runs: [] };
         }
+        if (endpoint.endsWith('/workflows?per_page=100')) {
+          f.inventories.push(name);
+          if (f.inventoryOffline) throw Error('offline');
+          return { total_count: f.total ?? f.workflows.length, workflows: f.workflows };
+        }
         f.visits.push(name);
         if (f.offline === name) throw Error('offline');
-        if (endpoint.endsWith('/workflows?per_page=100'))
-          return { total_count: f.total ?? f.workflows.length, workflows: f.workflows };
         if (!endpoint.endsWith('/actions/runs?event=schedule&branch=stable%2Fv1&status=completed&per_page=100'))
           throw Error('wrong filter');
         return { workflow_runs: f.runs, total_count: f.count ?? f.runs.length };
@@ -96,6 +99,7 @@ test('two failures, an older success and another workflow do not count as three'
     { ...run(6), event: 'push' }, { ...run(7), head_branch: 'topic' }, { ...run(8), status: 'queued' }];
   f.tick();
   assert.deepEqual(f.visits, ['pine']);
+  assert.deepEqual(f.inventories, []);
   assert.deepEqual(f.posts, []);
 });
 
@@ -114,6 +118,18 @@ test('names and file paths cannot introduce markup or recipients', t => {
 });
 
 for (const workflows of [[], [{ id: 1, state: 'disabled_manually' }]]) {
+  test('historical failures stay silent until active again: ' + (workflows.length ? 'disabled' : 'removed'), t => {
+    const f = fixture(t);
+    f.workflows = workflows;
+    f.tick(); f.tick(1); f.tick(2);
+    assert.deepEqual(f.posts, []);
+    f.workflows = [{ id: 1, state: 'active' }];
+    f.runs.push(run(4, 'success'), run(5), run(6), run(7));
+    f.tick(3); f.tick(4);
+    assert.equal(f.lines().length, 1);
+    assert.match(f.lines()[0], /RED .*3 runs in a row.*runs\/7/);
+  });
+
   test('closes once after a complete ' + (workflows.length ? 'disabled' : 'removed') + ' inventory', t => {
     const f = fixture(t);
     f.tick();
@@ -128,6 +144,35 @@ for (const workflows of [[], [{ id: 1, state: 'disabled_manually' }]]) {
     assert.equal(f.visits.length, 5);
   });
 }
+
+test('one inventory covers multiple alerts and clears them on the first successful visit', t => {
+  const f = fixture(t);
+  f.runs.push(run(4, 'failure', 2), run(5, 'failure', 2), run(6, 'failure', 2));
+  f.tick();
+  assert.deepEqual(f.inventories, ['pine']);
+  f.runs = [run(7, 'success'), run(8, 'success', 2)];
+  f.workflows.pop();
+  f.tick(1);
+  assert.deepEqual(f.inventories, ['pine', 'pine']);
+  assert.deepEqual(f.lines().map(line => line.match(/RED|GREEN|CLOSED/)[0]).sort(), ['CLOSED', 'GREEN', 'RED', 'RED']);
+});
+
+test('unavailable inventory holds both opening and recovery until a complete read', t => {
+  const f = fixture(t);
+  f.inventoryOffline = true;
+  f.tick();
+  assert.deepEqual(f.posts, []);
+  f.inventoryOffline = false;
+  f.tick(1);
+  f.runs = [run(4, 'success')];
+  f.inventoryOffline = true;
+  f.tick(2); f.tick(3); f.tick(4);
+  assert.equal(f.lines('orc').length, 1);
+  assert.equal(f.lines().length, 1);
+  f.inventoryOffline = false;
+  f.tick(5);
+  assert.match(f.lines()[1], /GREEN/);
+});
 
 test('archive closes once on daily refresh without another repository call', t => {
   const f = fixture(t);
