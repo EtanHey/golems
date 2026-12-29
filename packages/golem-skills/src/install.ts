@@ -86,6 +86,8 @@ export async function installSkill(
   if (!files.length) throw new Error(`No files found for ${name}. Check the skill name and retry.`);
   const scratch = await mkdtemp(join(root, STAGING_PREFIX));
   const next = join(scratch, "next");
+  const old = join(scratch, "old");
+  let published = false;
   try {
     for (const file of files) {
       const relative = file.path.slice(prefix.length);
@@ -109,7 +111,7 @@ export async function installSkill(
       throw new Error(`Skill ${name} changed during installation, so retry the command.`);
     }
     if (current) {
-      replaceSkillDirectory(next, skillDir);
+      await replaceSkillDirectory(next, skillDir, old);
     } else {
       try {
         await rename(next, skillDir);
@@ -120,9 +122,11 @@ export async function installSkill(
         throw error;
       }
     }
+    published = true;
     return { name, installed: true, skipped: false, source: "github", filesWritten: files.length };
   } finally {
-    await rm(scratch, { recursive: true, force: true }).catch((error) => {
+    // An old version that could not go back is the user's only copy. Keep it.
+    if (published || !existsSync(old)) await rm(scratch, { recursive: true, force: true }).catch((error) => {
       console.warn(`Check leftover skill files at ${scratch} after cleanup failed (${error.message}).`);
     });
   }

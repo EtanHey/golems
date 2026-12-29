@@ -1,4 +1,5 @@
 import { dlopen } from "bun:ffi";
+import { rename } from "node:fs/promises";
 
 // rename(2) cannot replace a nonempty directory. These two platforms can
 // exchange directories in one operation, leaving the old tree at "next".
@@ -27,13 +28,22 @@ function exchange(next: string, current: string): number {
   }
 }
 
-export function replaceSkillDirectory(next: string, current: string) {
-  // Two renames would strand the installed skill if interrupted between them.
-  const message = `Cannot safely replace ${current} here, so retry skills install with --skills-dir pointing to a new folder.`;
+export async function replaceSkillDirectory(next: string, current: string, old: string) {
   try {
     if (exchange(next, current) === 0) return;
-  } catch (cause) {
-    throw new Error(message, { cause });
+  } catch {
+    // This system has no such library or call, for example musl Linux.
   }
-  throw new Error(message);
+  // Move the old tree aside, then the new one in. A real refusal (permission,
+  // full disk) fails these moves too and is reported with its own error code.
+  // A kill in between leaves no skill, which the next ordinary install fills.
+  await rename(current, old);
+  try {
+    await rename(next, current);
+  } catch (error) {
+    await rename(old, current).catch(() => {
+      throw new Error(`The previous copy of ${current} is kept at ${old} (${error}). Move it back or install again.`);
+    });
+    throw error;
+  }
 }

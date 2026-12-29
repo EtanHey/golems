@@ -266,4 +266,94 @@ describe("publishing a multi-file skill", () => {
     expect(await readFile(script, "utf8")).toBe("new script");
     await checkLocalFiles();
   });
+
+  test("a read-only skill folder is reported by its error code and keeps the old copy", async () => {
+    await seed();
+    serve("new");
+    await fs.chmod(folder, 0o555);
+    try {
+      await expect(installSkill("sample", { commandsDir, force: true })).rejects.toThrow("EACCES");
+    } finally {
+      await fs.chmod(folder, 0o755);
+    }
+    await checkTree("old", 0o751);
+    await checkLocalFiles();
+  });
+
+  describe("without directory exchange", () => {
+    const platform = process.platform;
+    beforeEach(() => {
+      Object.defineProperty(process, "platform", { value: "freebsd" });
+    });
+    afterEach(() => {
+      Object.defineProperty(process, "platform", { value: platform });
+    });
+
+    test("a refresh lists only a complete skill at every step", async () => {
+      await seed();
+      serve("new");
+      const seen: string[] = [];
+      const look = async () => {
+        const names = await listInstalledSkills(commandsDir);
+        const texts = names.length ? [await readFile(manifest, "utf8"), await readFile(script, "utf8")] : [];
+        seen.push([...names, ...texts].join(", "));
+      };
+      const move = fs.rename;
+      const rename = spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        await look();
+        await move(from, to);
+        await look();
+      });
+      try {
+        await installSkill("sample", { commandsDir, force: true });
+      } finally {
+        rename.mockRestore();
+      }
+      expect(seen).toEqual(["sample, old guide, old script", "", "", "sample, new guide, new script"]);
+      await checkTree("new");
+      await checkLocalFiles();
+    });
+
+    test("a refused second move puts the old version back", async () => {
+      await seed();
+      serve("new");
+      const move = fs.rename;
+      const rename = spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (String(from).endsWith("/next")) throw new Error("ENOSPC: disk full");
+        return move(from, to);
+      });
+      try {
+        await expect(installSkill("sample", { commandsDir, force: true })).rejects.toThrow("ENOSPC");
+      } finally {
+        rename.mockRestore();
+      }
+      await checkTree("old", 0o751);
+      await checkLocalFiles();
+    });
+
+    test("an old version that cannot go back is kept and named", async () => {
+      await seed();
+      serve("new");
+      const move = fs.rename;
+      const rename = spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (to === join(await fs.realpath(commandsDir), "sample")) throw new Error("ENOSPC: disk full");
+        return move(from, to);
+      });
+      let message = "";
+      try {
+        await installSkill("sample", { commandsDir, force: true }).catch(error => { message = error.message; });
+      } finally {
+        rename.mockRestore();
+      }
+      const [hidden] = await fs.readdir(commandsDir);
+      const old = join(commandsDir, String(hidden), "old");
+      expect(message).toContain(join(String(hidden), "old"));
+      expect(message).toContain("ENOSPC");
+      expect(await readFile(join(old, "SKILL.md"), "utf8")).toBe("old guide");
+      expect(await readFile(join(old, "notes"))).toEqual(Buffer.from([0, 255, 17]));
+      expect(await listInstalledSkills(commandsDir)).toEqual([]);
+      expect((await installSkill("sample", { commandsDir })).installed).toBe(true);
+      expect(await readFile(manifest, "utf8")).toBe("new guide");
+    });
+  });
 });
