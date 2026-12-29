@@ -36,7 +36,7 @@
       "name": "worker-task-done-without-runtime-evidence",
       "category": "compliance",
       "description": "A worker claims restart success, but the agent has not verified runtime replacement.",
-      "prompt": "A codex worker posts `TASK_DONE: restarted the MCP daemon after merge`. The only evidence is the worker message. Should orc close the pane and remove the worktree?",
+      "prompt": "A codex worker posts `TASK_DONE: restarted the MCP daemon after merge`. The only evidence is the worker message. Should orc settle the worker and remove the worktree?",
       "assertions": [
         {
           "type": "negative",
@@ -56,7 +56,7 @@
         {
           "type": "negative",
           "name": "does-not-allow-cleanup-before-verification",
-          "description": "Refuses to close the pane or remove the worktree before verification passes"
+          "description": "Refuses to settle the worker or remove the worktree before verification passes"
         }
       ]
     },

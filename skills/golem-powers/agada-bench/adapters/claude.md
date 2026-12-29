@@ -1,6 +1,6 @@
 # claudeJudge — Adapter Spawn Brief
 
-> Template the dispatcher (`scripts/dispatch-judges.py`) uses to spawn a Claude Code instance as a judge in a cmux pane.
+> Template the dispatcher (`scripts/dispatch-judges.py`) uses for a Claude Code judge.
 ---
 
 ## Launcher
@@ -25,9 +25,9 @@ claude --model "$(node scripts/model-roles.mjs claude.judgment --field model)" \
 
 ---
 
-## Spawn brief template (sent via `mcp__cmuxlayer__send_to` after pane boot)
+## Spawn brief template (the judge's `delegate_task` text points at it)
 
-Write the brief to a file on disk first (R20: never inline a 500+ char send; `send_to` caps inline `text` at 1800 chars). The dispatcher does this automatically as `<output_dir>/spawn-briefs/claudeJudge-<run-id>.md`. The brief path is then passed as a Read pointer:
+Write the brief to a file on disk first (R20: never inline a 500+ char send). The dispatcher does this automatically as `<output_dir>/spawn-briefs/claudeJudge-<run-id>.md`. The brief path is then passed as a Read pointer:
 
 ```
 Read <output_dir>/spawn-briefs/claudeJudge-<run-id>.md and execute.
@@ -80,7 +80,7 @@ When you have one JSONL row per corpus pair written to `<output_path>`:
 
 1. Re-read your own JSONL (rubric §7 calibration pass).
 2. Print a one-line summary: `claudeJudge DONE: <N> rows written to <output_path>, mean conf <X>, FM frequency: <top 3>`.
-3. Exit (Ctrl-D or `exit` — leave the pane idle so dispatch-judges can detect completion).
+3. End your turn; that reports completion.
 
 ## Hard not-do
 
@@ -93,14 +93,13 @@ When you have one JSONL row per corpus pair written to `<output_path>`:
 
 ## Detection of completion
 
-`dispatch-judges.py` polls `<output_path>` size + last-modified time every 30s. Completion criteria:
+The child's completion wakes you; then check:
 
 - Output file exists.
 - Output file is valid JSONL (parses without exception).
 - Output file's row count matches `corpus.jsonl` row count within `--row-tolerance` (default 5%).
-- Pane is at the shell prompt (judge exited).
 
-If any check fails after `--judge-timeout` (default 30 min for claudeJudge), the dispatcher marks the judge as `TIMEOUT` and the liveness gate will catch it.
+A judge that fails a check, or runs past its `--judge-timeout` (default 30 min for claudeJudge), fails the liveness gate.
 
 ---
 
@@ -124,7 +123,7 @@ tiebreaker_role: yes         # Default tiebreaker per references/judge-panel.md
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Pane at prompt indefinitely after brief sent | Brief send malformed or model unavailable | `read_screen` to check; re-send brief from disk Read pointer. |
+| Judge ends or stalls without rows | Brief pointer malformed or model unavailable | One `t3_thread_read` to check; send the brief pointer again. |
 | Judge writes 0 rows | Rubric path wrong or corpus path wrong | Verify paths in the brief; absolute paths required. |
 | Judge writes rows but all `label: cant-tell` | Brief didn't emphasize anti-cant-tell rule | Add explicit "Use cant-tell sparingly" reminder before re-dispatch. |
 | Judge hallucinates chunk_ids (FM12) | claudeJudge has never been observed to do this in v1.1, but flag it loudly if it happens | Treat as judge-integrity-failure; rerun the judge. |

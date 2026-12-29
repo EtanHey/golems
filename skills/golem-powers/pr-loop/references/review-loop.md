@@ -291,17 +291,14 @@ before re-arming at expiry or after compaction. Never raise `timeout_ms` past 50
 Claude seat: a wake past the ~60-min cache window re-reads the whole context uncached (cache audit
 2026-10-19). Each re-arm costs one model turn. If the wait will
 need more than one, move it to the T3 watch or a bounded mechanical child instead. READY remains a CI
-fact; read the review that covers this head before an authorized merge. Never route Codex's output through a
-cmuxlayer file watch.
+fact; read the review that covers this head before an authorized merge.
 
-#### cmux adapter (fallback: cmux fleets without T3)
+#### Review handoffs outside T3
 
-Still the right tool where a cmux fleet has no T3 thread to wake. For addressed review handoffs, a
-seat with native `Monitor` uses it; otherwise it uses `/collab-monitor`'s packaged fallback with an
-attached consumer. Codex seats never arm it ("No collab-monitor wakes in Codex"):
-their lead delivers the handoff into the pane. Query slim state/activity counts, then fetch full
-review bodies once when they change. The bans above still apply: no ScheduleWakeup or CronCreate
-polling turns for CI or reviews.
+A seat with native `Monitor` uses it, with `/collab-monitor`'s filter, for addressed review handoffs.
+Codex seats never arm it ("No collab-monitor wakes in Codex"). Query slim state/activity counts, then
+fetch full review bodies once when they change. The bans above still apply: no ScheduleWakeup or
+CronCreate polling turns for CI or reviews.
 
 ```bash
 # Fetch after a review handoff or activity-count change

@@ -52,10 +52,9 @@ re-arm on expiry after TaskStop cancellation, since re-arming restarts the deadl
 Each re-arm is a model turn, so a long wait belongs on the T3 watch instead.
 
 No `ScheduleWakeup`, `CronCreate` or `/loop` polling turns for CI or reviews, and no second watcher on
-the same PR. In a cmux fleet without T3, addressed review handoffs follow the
-[cmux adapter](../references/review-loop.md#cmux-adapter-fallback-cmux-fleets-without-t3): native
-Monitor, `/collab-monitor` for filtering, TaskStop cancellation and re-arming at expiry/after
-compaction. Fetch review bodies once a handoff or slim activity count changes.
+the same PR. Addressed review handoffs:
+[outside T3](../references/review-loop.md#review-handoffs-outside-t3), with TaskStop cancellation and
+re-arming at expiry/after compaction. Fetch review bodies once a handoff or slim activity count changes.
 
 ## Post-merge BrainLayer Store (Claude-only)
 
@@ -71,8 +70,8 @@ brain_store(
 
 Convention + failure modes: [../references/github-identity.md](../references/github-identity.md).
 `harness` is `claude-code`. Claude's job is supplying `model` and `session` from **live** session
-metadata at write time — not from launcher env, not from self-report, not from the cmux spawn
-registry, and never cached at spawn (Etan switches models mid-session).
+metadata at write time — not from launcher env, not from self-report, not from what the
+dispatch requested, and never cached at spawn (Etan switches models mid-session).
 
 ```bash
 # Session JSONL for this session (Claude Code writes one file per session):

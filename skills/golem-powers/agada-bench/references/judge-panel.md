@@ -92,7 +92,7 @@ If any of these fire, the judge is OUT of the default panel until the issue is d
 
 ## Per-judge spawn briefs
 
-Each judge has a spawn-brief template in `adapters/<judge>.md`. The dispatcher reads the template, interpolates `{corpus_path}` and `{rubric_path}` and `{output_path}`, and sends the resulting prompt via cmux MCP to the judge's pane. See `adapters/claude.md` for the canonical example.
+Each judge has a spawn-brief template in `adapters/<judge>.md`. The dispatcher reads the template, interpolates `{corpus_path}` and `{rubric_path}` and `{output_path}`, and writes the brief the judge's child task points at. See `adapters/claude.md` for the canonical example.
 
 ---
 

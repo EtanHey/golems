@@ -51,7 +51,6 @@ class ArmingContract(unittest.TestCase):
         self.assertIn("new head pin", content)
         self.assertIn("re-arming if waiting continues", content)
         self.assertIn("stderr diagnosis", content)
-        self.assertIn("Do not route its output through a cmuxlayer file watch", content)
 
     def test_codex_adapter_starts_pr_watch_in_background_and_ends_its_turn(self):
         codex = " ".join(text("adapters/codex.md").split())
@@ -166,12 +165,12 @@ class WaitingPolicy(unittest.TestCase):
             with self.subTest(surface=relative):
                 self.assertNotIn("Timed one-shot wakes", flat(relative))
 
-    def test_cmux_fallback_is_labelled_not_deleted(self):
+    def test_review_handoffs_outside_t3_are_labelled(self):
         content = flat("references/review-loop.md")
-        self.assertIn("#### cmux adapter", content)
-        cmux = content.split("#### cmux adapter", 1)[1].split("###", 1)[0]
-        self.assertIn("/collab-monitor", cmux)
-        self.assertIn("Codex seats never arm it", cmux)
+        self.assertIn("#### Review handoffs outside T3", content)
+        outside = content.split("#### Review handoffs outside T3", 1)[1].split("###", 1)[0]
+        self.assertIn("/collab-monitor", outside)
+        self.assertIn("Codex seats never arm it", outside)
 
     def test_every_adapter_points_at_the_policy(self):
         for relative in ADAPTERS:
@@ -234,7 +233,7 @@ class WaitingPolicy(unittest.TestCase):
     def test_behavioral_cases_cover_the_waiting_policy(self):
         cases = {case["id"]: case for case in json.loads(text("evals/evals.json"))["evals"]}
         for case_id, name in [(40, "t3-seat-links-and-watches-pr"), (41, "rate-limited-bot-not-awaited"),
-                              (42, "codex-no-collab-monitor-after-push"), (43, "cmux-seat-one-watcher-process")]:
+                              (42, "codex-no-collab-monitor-after-push"), (43, "non-t3-seat-one-watcher-process")]:
             with self.subTest(case=name):
                 case = cases.get(case_id)
                 self.assertIsNotNone(case)

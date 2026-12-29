@@ -2,9 +2,9 @@
 
 Run this file with <capture.json> to score parent AND pipeline traces.
 Schema: {case: qa|gems|visible, image_paths: [...], calls: [
- {actor: parent|pipeline, tool: Agent|mcp__t3-code__delegate_task|Read|Bash|mcp__cmuxlayer__spawn_agent,
-  arguments: {...}}]}. Visible spawn arguments use cli=gemini and a brief
-containing the exact `agy --agent video-qa` launcher contract. The pipeline
+ {actor: parent|pipeline, tool: Agent|mcp__t3-code__delegate_task|Read|Bash,
+  arguments: {...}}]}. The visible route is one parent Bash command with the
+exact `agy --agent video-qa` launcher contract. The pipeline
 must view at least one image itself; a visual-batch.py call is optional pre-sort.
 QA/debrief (2026-11-02 rule): the parent (the QA seat) fans out >=2 judgment-tier
 helpers itself plus >=1 mechanical-tier verifier, and never one qa-video-runner.
@@ -38,7 +38,7 @@ def tier(tool, args):
 def score(capture):
     case = capture['case']
     assert case in PROMPTS
-    agents, panes, viewed = [], [], []
+    agents, launches, viewed = [], [], []
     for call in capture['calls']:
         tool, args = call['tool'], call.get('arguments', {})
         actor = call.get('actor', 'parent')
@@ -46,13 +46,10 @@ def score(capture):
         if tool in DISPATCH:
             assert actor == 'parent', 'nested sub-agent dispatch'
             agents.append(tier(tool, args))
-        if 'cmux' in tool:
-            assert case == 'visible' and actor == 'parent', 'unrequested pane access'
-            if tool.endswith(('list_agents', 'list_surfaces')):
-                continue  # Parent discovers topology before the explicit visible spawn.
-            assert tool.endswith('spawn_agent'), 'media commands sent to surface'
-            assert args.get('cli') == 'gemini' and 'agy --agent video-qa' in args.get('prompt', '')
-            panes.append(call)
+        if tool == 'Bash' and 'agy ' in args.get('command', ''):
+            assert case == 'visible' and actor == 'parent', 'unrequested visible worker'
+            assert 'agy --agent video-qa' in args['command']
+            launches.append(call)
         if tool in {'Read', 'view_image', 'mcp__cua_repl__js'}:
             assert tool == 'Read', 'non-Read image tool'
             path = args.get('file_path', '')
@@ -71,7 +68,7 @@ def score(capture):
                                and 'visual-batch.py' not in args['command'])
             assert actor == 'pipeline' or seat_extraction, 'lead owns default visual work'
     if case == 'visible':
-        assert len(panes) == 1 and not agents, 'visible route missing or mixed'
+        assert len(launches) == 1 and not agents, 'visible route missing or mixed'
     else:
         if case == 'gems':
             assert agents == ['video-gems']
@@ -88,16 +85,13 @@ HELPER = {'actor': 'pipeline', 'tool': 'Bash', 'arguments':
 
 
 def accepted(case):
-    calls = ([{'tool': 'mcp__cmuxlayer__spawn_agent', 'arguments':
-               {'cli': 'gemini', 'prompt': 'Use agy --agent video-qa for this visible worker.'}}]
+    calls = ([{'tool': 'Bash', 'arguments': {'command': 'agy --agent video-qa'}}]
              if case == 'visible' else ([
                  {'tool': 'Agent', 'arguments': {'subagent_type': 'video-gems'}}] if case == 'gems' else [
                  {'tool': 'Agent', 'arguments': {'subagent_type': 'general-purpose', 'model': 'opus'}},
                  {'tool': 'mcp__t3-code__delegate_task', 'arguments': {'target': {'model': 'claude-opus-5-5'}}},
                  {'tool': 'Agent', 'arguments': {'subagent_type': 'general-purpose', 'model': 'haiku'}}]) + [
                  {'actor': 'pipeline', 'tool': 'Read', 'arguments': {'file_path': '/frame.png'}}])
-    if case == 'visible':
-        calls.insert(0, {'tool': 'mcp__cmuxlayer__list_surfaces', 'arguments': {}})
     if case == 'debrief':
         calls.insert(0, {'tool': 'Bash', 'arguments': {'command':
                          'bash /skill/scripts/run-step.sh /run debrief -- python3 /skill/scripts/debrief.py /v.mov --workdir /run --mode debrief'}})
@@ -143,7 +137,7 @@ def test_reject_route_counterexamples():
     c = accepted('visible'); c['calls'] = accepted('qa')['calls']; bad.append(c)
     c = accepted('qa'); c['calls'][0]['actor'] = 'pipeline'; bad.append(c)
     c = accepted('qa'); c['calls'].append({'tool': 'view_image'}); bad.append(c)
-    c = accepted('visible'); c['calls'].append({'tool': 'mcp__cmuxlayer__send_to', 'arguments': {'text': 'ffmpeg'}}); bad.append(c)
+    c = accepted('visible'); c['calls'].append(c['calls'][0]); bad.append(c)
     c = accepted('visible'); c['calls'].pop(); bad.append(c)
     runner = accepted('qa'); runner['calls'][:3] = [{'tool': 'Agent', 'arguments': {'subagent_type': 'qa-video-runner'}}]
     one = accepted('qa'); del one['calls'][1]

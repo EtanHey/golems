@@ -1,7 +1,7 @@
 # Agent Workflow
 
-Use `agent` for one headless worker when cmux is unavailable or when a headless
-run is explicitly requested. For a normal reachable single worker, use cmux.
+Use `agent` for one headless worker when T3 is unavailable or when a headless
+run is explicitly requested. For a reachable single worker, use a T3 child.
 
 ## Launch
 

@@ -47,7 +47,7 @@ A no-dispatch runner returns NEEDS_READERS with window manifests. No shell model
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a
 Gemini worker using `agy --agent video-qa` (golems#563). That worker owns the
 same loop in its own shell and views the images itself (Etan's explicit request). **Never open a terminal pane**
-or type into another surface to run media tools; never `send_to` media commands.
+to run media tools.
 If the selected profile has no shell, stop and ask the lead for the shell-enabled
 pipeline profile (or `video-qa` for the explicitly requested visible route).
 

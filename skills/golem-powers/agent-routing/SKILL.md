@@ -75,7 +75,7 @@ Review is sized to risk; the PR's `size:*` label sets the tier.
 - The implementer goes first. The reviewer is spawned or briefed only after the implementer reports done: its DONE marker or report line, or for a cloud implementer, PR head stable ≥10 min with checks finished.
 - The PR may be open as a **draft** at any point, so the work is visible; a reviewer still never reads a half-finished diff. They iterate until both are happy, then the implementer marks it ready (`gh pr ready <N>`) and runs the rest of `/pr-loop`. Merge follows the lane's merge authority.
 - The LEAD routes the reviewer; a worker never starts its own. The repo's Claude lead starts the reviewer. A Codex seat that leads a mission hands the finished report to that lead. No reviewer means ask the lead. The lead is the escalation path, not a gate; its call is final when invoked, and it delegates the review decision to a reviewer worker.
-- `/pr-loop` bot and PR reviewers are separate and start at the ready flip. Pane mechanics live in `/collab-monitor`.
+- `/pr-loop` bot and PR reviewers are separate and start at the ready flip.
 
 ### Gathering
 
@@ -194,7 +194,7 @@ Read every reference your dispatch triggers before you dispatch. This file and t
 - UI, motion or visual work? [references/design-skills.md](references/design-skills.md).
 - Dispatching to the other Mac (linked T3 environment, remote code writes, project ids, admission ledger)? [references/cross-machine.md](references/cross-machine.md).
 - Choosing or verifying a Codex model or effort? [references/model-and-effort.md](references/model-and-effort.md).
-- Launching, reusing, monitoring, recovering or closing a cmux worker lane? [references/delegation-operations.md](references/delegation-operations.md). Its monitor loop and no-worktree route are the cmux adapter.
+- Writing, superseding, recovering or closing a worker's goal? [references/delegation-operations.md](references/delegation-operations.md).
 - Fanning out independent units? [references/fan-out-engines.md](references/fan-out-engines.md).
 - Creating or auditing a collab, or diagnosing a routing failure? [references/verification-and-incidents.md](references/verification-and-incidents.md).
 
@@ -205,7 +205,7 @@ Who takes which work is the table in § Implementation and review. Decision rule
 1. Read-only query, scan, search, recon or audit -> § Gathering (2026-11-27 21:09): Codex Terra at low or medium; pure file lookups -> a Haiku child; its two exceptions are listed there.
 2. Anything that decides a code deletion or a test edit (callers=0, dispatch sites, tool→test maps, "safe to delete") -> `claude.judgment`. A gatherer's grep may feed it; the gatherer never concludes it.
 3. Code or file changes follow the Routing rules (SSOT) table: narrow technical work -> Codex Astra at medium by default (§ Codex seats D); holistic, UX/UI and ratchet work -> `claude.build`; security -> `codex.security`.
-4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; the one exception is the coordination of a mission orc named, which its Codex-led seat does (§ Codex seats). Judgment decisions (deletions, test edits, design) stay with `claude.judgment`. Pane mechanics and bounded verifiers -> § Cheap sub-agents.
+4. Coordination, synthesis, monitoring, or decisions -> `claude.judgment`; the one exception is the coordination of a mission orc named, which its Codex-led seat does (§ Codex seats). Judgment decisions (deletions, test edits, design) stay with `claude.judgment`. Bounded verifiers -> § Cheap sub-agents.
 5. Mixed gather + implement work -> select the gatherer from § Gathering and the implementer from the standing work table. The lead records the findings under `docs.local/`, and the implementer builds from that handoff. A deletion or test edit gets its rule 2 decision before implementation.
 6. Independent parallel units -> § Fan-out engine.
 7. Video QA, debrief or review -> `/qa-video`: the requesting seat dispatches ONE `claude.judgment` judge as a delegate child (never a top-level thread) on the machine that holds the recording. The judge runs the extraction scripts, sends the frame windows to `visual-batch.py` (else TOOLING FAILURE), judges their text and spot-checks ≤2 frames per reported finding; a missing measurement becomes a script row, never eyeballing. Standalone frame OCR or bulk screenshot reads -> `visual-batch.py` or § Gathering, never a Gemini reader.
@@ -223,7 +223,6 @@ For the one-shot verifiers and packaged agents below, whose tools a `delegate_ta
 `node scripts/model-roles.mjs claude.subagent.cheap --field alias`. Pass this rule into every judgment worker's brief.
 
 - **brain-worker:** single-fact recall ("when did X merge", "what did Etan rule on Y"), instead of the judgment seat's own context.
-- **orc-helper:** spawn/resume/send/read/wait/close pane mechanics.
 - **Verifiers (one-shot):** rerun a claimed command once, check now whether an artifact exists, or read a report's DONE marker.
 - **Deploy hops:** release → install → restart → live probe → seat reconnect go to the
   `deploy-local-prod` sub-agent (Agent tool `subagent_type: "deploy-local-prod"`, model pinned to the
@@ -251,7 +250,7 @@ Fan out the read-heavy discovery; make the changes in one agent that holds the w
 
 ## T3-native dispatch
 
-A lead in a T3 thread dispatches child work through the T3 MCP, not panes. Full lifecycle: [references/t3-native.md](references/t3-native.md).
+A lead in a T3 thread dispatches child work through the T3 MCP. Full lifecycle: [references/t3-native.md](references/t3-native.md).
 
 1. **Discover:** call `orchestrator_capabilities` first; pin provider, model and effort in `target` from its live catalog (canon #5).
    For ordinary Codex implementers, recon and reviewers, explicitly name `target.providerInstanceId: "codex-worker"` every time. Instance `codex` stays for: security (implementers + scans), UI / computer-use recorders, browser / web-QA workers and Etan. Codex reviewers on security or full-panel PRs stay on `codex`. Remember: the role picks the model, the work type picks the instance.
@@ -276,12 +275,7 @@ A lead in a T3 thread dispatches child work through the T3 MCP, not panes. Full 
 - **Two Macs (owner ruling 2026-12-11).** Work is divided between them: the M4 and the M1 Pro both take builds, suites and lanes, and neither is a test-only rig. Deploys are the one exception: deploy hops (release, install, restart, live proof, seat reconnect) stay on the M4, and the M1 stays read-only for deploys until the owner authorizes M1 deploys. Performance is measured on the M1, the weaker chip: timing budgets, perf rows and "is it fast enough" checks run there.
   **Heavy jobs** (full suites, builds, E2E, XCUITest) never bypass their Mac's heavy admission, and you never take a second slot yourself. **On the M1, heavy jobs run one at a time:** do not start one there while another is running. That is the rule even though `heavy-suite.py`'s own lock does not enforce it yet. The tools: `heavy-run` (golems `docs/heavy-run.md`) has 1 lane slot on the M1 and 2 on the M4, both M4 slots behind its pressure gate; a pre-push or full suite run through `scripts/hooks/heavy-suite.py` takes one of that tool's own slots, max 3 per Mac by default (`GOLEMS_HEAVY_SUITE_SLOTS`). The two are separate locks. A child that only reads or edits files takes no slot; quick focused unit tests run where you are. On the M1 the ≥10 GiB disk guard, the no-sync-window rule and PHX admission before any launch on the M1 still hold ([cross-machine](references/cross-machine.md) § 5).
 
-### cmux adapter
-
-Visible cmux fleets only.
-
-- Visible, multi-vendor, long-running, human-watchable workers -> cmux fleet. Pane monitoring and reviewer handoff: `/collab-monitor`.
-- Visible-worker launch law lives in fleet canon #6; `/repogolem` owns invocation mechanics and [delegation operations](references/delegation-operations.md#launcher-boundary) owns the `--fast` prohibition.
+- Launch law lives in fleet canon #6; `/repogolem` owns invocation mechanics and [delegation operations](references/delegation-operations.md#launcher-boundary) owns the `--fast` prohibition.
 - Codex workers edit only their delegated worktree; their Claude lead owns acceptance.
 
 ### M1 dispatch adapter
@@ -296,14 +290,14 @@ Domain leads are orchestrators one tier below orc:
 
 1. Leads delegate implementation according to Routing rules (SSOT); fleet canon #7 owns their worker-monitor guard.
 2. Lead goals preserve orchestration duties: delegate, maintain health gates, synthesize, and verify.
-3. A cmux lead is a managed `agent_id` with `role:"orchestrator"` and left-column placement.
+3. A lead is a T3 thread; its workers are its `delegate_task` children (§ T3-native dispatch #7).
 4. Tiny lead self-edits are capped at <=20 changed lines, one single-purpose change, and zero new files. They require an isolated worktree plus same-post collab disclosure of what changed, why urgent, and line count. Urgency alone never qualifies; everything else follows Routing rules (SSOT).
 5. **One PR = one fresh implementer.** A new PR gets a new implementer with fresh context, even when a healthy idle worker exists in the same repo or role. Only that PR's own fixes (its review rounds) may reuse it, and only under the cap below. Dependent stacks are no exception: each stack layer is its own PR, so it gets its own implementer, handed a compact checkpoint. Why: "it re-uses workers instead of settling and opening new ones, like that ship 2246 chat that had 25 prs, 24 merged" (Etan 2026-10-18, via orc collab).
    - **Lifetime cap:** a Codex child ends at one PR, or about 2 h or 40 turns; a Codex-led seat at about 100 turns or 6 h (§ Codex seats). Then a five-line handoff and a fresh one. Never re-inject full plans or logs.
    - **Reviewers:** "reviewers fresh per implementer (same PR may reuse them)" (Etan 2026-10-18, via orc collab).
    - **Concurrency:** at most four Codex builders at once per lead, and up to eight Codex children while the others only read (§ Codex seats, 28 Dec 2026). A fifth builder queues until one settles; the Claude cap is separate.
    - **Claude Opus workers, dated override (owner ruling, 23 Dec 2026).** <!-- dated-override start=2026-12-23T21:35:00+02:00 expires=2027-01-04T02:00:00+02:00 --> *Authority:* the owner. *Affects:* fleet canon #5's Claude worker caps. *Scope:* every Claude lead. *Start:* Wed 23 Dec 2026 21:35 Jerusalem time. *Expiry:* Mon 4 Jan 2027 02:00 Jerusalem time. Until then there is no limit of two or four Claude Opus workers and no shared ceiling of seven: each Claude lead runs as many Opus workers as its queue can use properly and its Mac can carry. Unchanged: the heavy-job rules on each Mac, one fresh builder per PR, the other-vendor reviewer, never fast or priority, and the Codex concurrency cap (above). *Reverts to:* at the expiry the numbers in fleet canon #5 apply again by themselves, with no new ruling needed.
-   - **Settle, then open new:** keep the implementer through its own PR's review rounds (under the cap), not past them. At the PR's terminal state (merged or handed off, artifacts harvested) settle it; the next PR opens a new one. On cmux, canon #7's "minimize pane churn" never means keeping one worker across PRs.
+   - **Settle, then open new:** keep the implementer through its own PR's review rounds (under the cap), not past them. At the PR's terminal state (merged or handed off, artifacts harvested) settle it; the next PR opens a new one.
 
 6. A lead's model is written in its lane brief, signature line and claim post; a mid-sprint tier change names its reason (budget | quality | stall).
 7. **Leads never do ops themselves:** "Leads never do ops themselves: deploy hops go to the `deploy-local-prod` sub-agent; mechanical checks and waits go to Haiku or gpt-6-luna." (Etan 2026-10-19, via orc) Resolve both through § Cheap sub-agents; never write the model names. The lead's part is routing the hop and verifying the artifact it reports; the lead never runs the hop, the probe or the wait in its own session.
@@ -334,8 +328,7 @@ Every complex or multi-hour dispatch uses one absolute file-backed goal: the ful
 **Questions go to the lead:** "workers never ask Etan routing questions" (Etan 2026-10-18, via orc collab). A worker
 unsure about routing, scope, model or reviewer asks its lead. T3: the child's pending question, which the lead reads with
 `t3_pending_request_read` and answers with `t3_pending_request_respond` ([t3-native § 6](references/t3-native.md#6-pending-questions)).
-cmux adapter: one addressed collab line to the lead. The lead answers from this skill and escalates only a decision Etan
-alone can make, as an `@etan` ask in the collab. Etan alone decides only true one-way doors (deleting
+The lead answers from this skill and escalates only a decision Etan alone can make, as an `@etan` ask in the collab. Etan alone decides only true one-way doors (deleting
 data/creds/accounts, money, messaging people); a tag, release, install, deploy or upgrade ships without asking (Etan
 2026-10-19, via orc; `/pr-loop` § Hard Gates).
 
@@ -343,8 +336,7 @@ data/creds/accounts, money, messaging people); a tag, release, install, deploy o
 settles its worker. T3: no new sends, apply [schedule cleanup under t3-native § 4](references/t3-native.md#4-on-wake-verify-relay-settle), `task_cancel` its `taskId` so queued runs stop, and `unwatch_pull_request` the lane's PR, then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread.
 This releases its provider session (Claude: MCP children exit at once; shared Codex: the thread unloads and its MCPs close after Codex's unload delay); `task_cancel` alone does not detach.
 Settle once nothing still needs the child's worktree (a pending reviewer or fix round): T3's hourly cleanup removes settled threads' worktree checkouts (it keeps the branch).
-Source: T3 `storageCleanup.ts:85-90,1017-1029,1236-1261`. cmux adapter: harvest,
-then close the pane through the cmuxlayer MCP (`close_surface`). Idle with no artifact pending = settle now, not later.
+Source: T3 `storageCleanup.ts:85-90,1017-1029,1236-1261`. Idle with no artifact pending = settle now, not later.
 The implementer removes its own
 worktree at DONE (`/pr-loop` § Cleanup Receipt): `git worktree remove` (no `--force`), then `git worktree prune`. Before
 settling, the lead verifies the path is absent from `git worktree list --porcelain`. Dirty files or local-only commits
@@ -357,6 +349,6 @@ explain the evidence-backed state, and store the correction separately.
 
 - `/repogolem`: launcher flags, defaults, resume behavior, and raw escape hatches.
 - `/pr-loop`: branch through draft PR to ready-for-review; the inner-loop pair above runs on the draft.
-- `/collab-monitor`: cmux/collab-mail only: pane worker monitoring and reviewer handoff mechanics. T3 children use completion notifications.
+- `/collab-monitor`: a lead's one name waiter on its collab. T3 children use completion notifications.
 - `/qa-video`: video QA/debrief pipeline (decision rule 7).
 - `/whats-new`: tool-surface changes; they do not revise Routing rules (SSOT) by implication.

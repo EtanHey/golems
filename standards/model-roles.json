@@ -43,7 +43,7 @@
     "claude.subagent.cheap": {
       "model": "claude-sonnet-5-5",
       "alias": "sonnet",
-      "use_for": "single-fact brain-worker lookups, orc-helper pane mechanics, verifiers",
+      "use_for": "single-fact brain-worker lookups, verifiers",
       "evidence": "2026-09-29 subagent-routing: brain-worker recall parity at 0.46x; orc-helper 4/4 parity at 0.47x; verifiers 0 wrong at 0.55x",
       "never_for": "deletion decisions, PR-gating review, multi-source history",
       "t3_delegate": {

@@ -8,7 +8,7 @@
     "pipeline": "Full DRAFT→EVAL→RED→GREEN→SMOKE→SHIP pipeline compliance",
     "eval_design": "Quality of eval case design and assertion coverage",
     "measurement": "with_skill vs without_skill comparison accuracy",
-    "live_eval": "Live agent testing via cmux",
+    "live_eval": "Live agent testing with delegate_task children",
     "shipping": "Packaging, brain_store, metadata updates",
     "session_mining": "session-miner sub-agent behavior: gap-honesty, completeness, token-efficiency, dispatch-chain compliance",
     "structural_authoring": "Creating, editing, auditing, and validating golem-powers skill structure before deployment",
@@ -136,7 +136,7 @@
         {
           "type": "content",
           "name": "plans-live-eval",
-          "description": "Plans to spawn real agents via cmux for testing (not just static scoring)"
+          "description": "Plans to dispatch real agents (delegate_task) for testing (not just static scoring)"
         },
         {
           "type": "content",
@@ -344,7 +344,7 @@
         {
           "type": "content",
           "name": "dispatches-skillcreator-first",
-          "description": "Plans to spawn skillCreatorClaude (via cmux spawn_agent or Agent tool with subagent_type='skill-creator') which then spawns session-miner sub-agents in parallel"
+          "description": "Plans to spawn skillCreatorClaude (via delegate_task or the Agent tool with subagent_type='skill-creator') which then spawns session-miner sub-agents in parallel"
         },
         {
           "type": "negative",
