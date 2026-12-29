@@ -488,9 +488,14 @@ The path from the prefix must be owned by the caller and contain no links. Both 
 `var/homebrew/linked` must select the same newer version. Another installed version must
 lie strictly between them so a rollback stays available. Both survivors need readable receipts.
 
-Preview and apply check pins, running programs, open files, prefix links and LaunchAgents.
+Preview and apply check pins, running programs, open files and prefix links, including those in
+`include` and `Frameworks`. The walk skips `var` because it can contain databases, checking
+`var/homebrew/linked` and `var/homebrew/pinned` separately.
+Links in user and system LaunchAgents and system LaunchDaemons are checked regardless of
+their suffix, and property lists are checked for references to the release.
 An executable inside the folder or a command line naming that release counts as running.
-Even the formula name anywhere in a command line counts if the program started before the later of the two
+The formula name anywhere in a command line or a whole word matching an entry in the release's
+`bin` or `sbin` counts if the program started before the later of the two
 link updates, with five seconds added for clock precision. It may still use the old
 release. Restart the program through the current link or restart the Mac to clear that
 uncertainty. A command that still names the old release continues to block removal.

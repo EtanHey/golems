@@ -75,6 +75,7 @@ KINDS = ('app-bundle-with-release', 'build-output', 'cache', 'release-asset-copy
          'drive-verified-raw', 'hub-model', 'archive-work-copy', 'moved-aside-app', 'model-graph', 'released-clone',
          'store-work-copy', 'runtime-copy', 'old-keg')
 KEG_PREFIX = Path('/opt/homebrew')
+KEG_SYSTEM_JOBS = (Path('/Library/LaunchAgents'), Path('/Library/LaunchDaemons'))
 KEG_FORMULAS = frozenset(('brainlayer', 'voicelayer', 'cmuxlayer'))
 SCRATCH_KINDS = {'worktree-scratch', 'ignored-eval-run'}
 RULING_KINDS = {'ignored-eval-run', 'ruled-folder', 'drive-verified-raw', 'hub-model', 'archive-work-copy',
@@ -4789,7 +4790,7 @@ def keg_survivors(bound):
 
 
 def keg_references(bound, home):
-    for folder in ('bin', 'sbin', 'lib', 'libexec', 'share', 'etc', 'opt'):
+    for folder in ('bin', 'sbin', 'lib', 'libexec', 'share', 'etc', 'opt', 'include', 'Frameworks'):
         root = KEG_PREFIX / folder
         try:
             root.lstat()
@@ -4806,12 +4807,20 @@ def keg_references(bound, home):
                         raise Refused(f'old-keg: link leads into target ({link})')
         finally:
             os.close(fd)
-    agents = home / 'Library/LaunchAgents'
+    for agents in (home / 'Library/LaunchAgents', *KEG_SYSTEM_JOBS):
+        keg_jobs(bound, agents)
+
+
+def keg_jobs(bound, agents):
     try:
         agents.lstat()
     except FileNotFoundError:
         return
     for path in agents.iterdir():
+        if stat.S_ISLNK(path.lstat().st_mode):
+            hops = hub_link_hops(str(agents.resolve(strict=True)), os.readlink(path), strict=True)
+            if any(os.path.samestat(hop, bound.info) for hop in hops):
+                raise Refused(f'old-keg: link leads into target ({path})')
         if fold(path.suffix) != '.plist':
             continue
         try:
@@ -4846,14 +4855,21 @@ def keg_processes():
         raise Refused('old-keg: cannot read process list') from None
 
 
-def check_keg_processes(target, relink_ns):
+def check_keg_processes(target, relink_ns, ids):
     path = re.compile(re.escape(fold(str(target))) + r'(?![0-9]|\.[0-9])')
     formula = fold(target.parent.name)
+    names = []
+    for rel in ids:
+        folder, _, name = rel.rpartition('/')
+        if fold(folder) in ('bin', 'sbin'):
+            names.append(re.escape(fold(name)))
+    tools = re.compile(r'(?<!\w)(?:' + '|'.join(names) + r')(?!\w)') if names else None
     for pid, started, args in keg_processes():
         command = fold(args)
         if path.search(command):
             raise Refused(f'old-keg: process {pid} names the target')
-        if started * 1_000_000_000 < relink_ns + 5_000_000_000 and formula in command:
+        if started * 1_000_000_000 < relink_ns + 5_000_000_000 and (
+                formula in command or (tools and tools.search(command))):
             raise Refused(f'old-keg: process {pid} may use an older release')
 
 
@@ -4925,7 +4941,7 @@ def proven_keg(entry, home, *, plan=None, idents=None, index=None):
         if keg_survivors(bound) != (active, relink_ns):
             raise Refused('old-keg: linked version changed during checks')
         check_no_process(target, 'old-keg')
-        check_keg_processes(target, relink_ns)
+        check_keg_processes(target, relink_ns, ids)
         confirm_root(bound)
         yield bound, size, digest, ids
 

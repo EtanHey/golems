@@ -25,6 +25,7 @@ class OldKegTests(unittest.TestCase):
         fixtures.GuardedRemoveTests.setUp(self)
         self.prefix = self.base / 'brew'
         self.module.KEG_PREFIX = self.prefix
+        self.module.KEG_SYSTEM_JOBS = (self.base / 'LaunchAgents', self.base / 'LaunchDaemons')
         self.rack = self.prefix / 'Cellar/brainlayer'
         self.target, self.rollback, self.active = [self.rack / v for v in ('1.6.8', '1.6.9', '1.6.10')]
         for folder in (self.target, self.rollback, self.active):
@@ -191,6 +192,35 @@ class OldKegTests(unittest.TestCase):
             self.ps.communicate.return_value = (self.line(args, -1), None)
             self.refused('process 42 may use an older release')
 
+    def install_command(self, folder):
+        command = self.target / folder / 'run.me'
+        command.parent.mkdir()
+        command.symlink_to('../tool')
+
+    def test_bin_command(self):
+        self.install_command('bin')
+        self.ps.communicate.return_value = (self.line('/prefix/bin/RUN.ME', -1), None)
+        self.refused('process 42 may use an older release')
+
+    def test_sbin_command(self):
+        self.install_command('sbin')
+        self.ps.communicate.return_value = (self.line('run.me --help', -1), None)
+        self.refused('process 42 may use an older release')
+
+    def test_command_after_relink(self):
+        self.install_command('bin')
+        self.ps.communicate.return_value = (self.line('run.me', 10), None)
+        preview = self.preview()
+        self.ps.communicate.return_value = (self.line('run.me', -1), None)
+        self.stopped(preview, 'process 42 may use an older release')
+
+    def test_command_word(self):
+        self.install_command('bin')
+        self.ps.communicate.return_value = (self.line('outrun.me run.menu runXme', -1), None)
+        self.preview()
+        self.ps.communicate.return_value = (self.line('run.me', -1), None)
+        self.refused('process 42 may use an older release')
+
     def test_relink_margin(self):
         for link in (self.opt, self.linked):
             os.utime(link, (1700000020, 1700000020), follow_symlinks=False)
@@ -271,6 +301,16 @@ class OldKegTests(unittest.TestCase):
             self.refused('link leads into target')
             link.unlink()
 
+    def test_include_link(self):
+        (self.prefix / 'include').mkdir()
+        (self.prefix / 'include/header').symlink_to(self.program)
+        self.refused('link leads into target')
+
+    def test_framework_link(self):
+        (self.prefix / 'Frameworks').mkdir()
+        (self.prefix / 'Frameworks/example').symlink_to(self.program)
+        self.refused('link leads into target')
+
     def test_unreadable_link(self):
         (self.opt.parent / 'bad').symlink_to('missing')
         self.refused('unresolved link')
@@ -284,6 +324,49 @@ class OldKegTests(unittest.TestCase):
         self.refused('property list names target')
         path.write_bytes(b'bad')
         self.refused('unreadable property list')
+
+    def test_linked_agent(self):
+        job = self.target / 'job.plist'
+        job.write_bytes(plistlib.dumps({'Program': str(self.opt / 'tool')}))
+        self.date_file(job, -1)
+        preview = self.preview()
+        link = self.home / 'Library/LaunchAgents/example.plist'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(job)
+        with self.subTest(stage='preview'):
+            self.refused('link leads into target')
+        with self.subTest(stage='apply'):
+            self.stopped(preview, 'link leads into target')
+
+    def test_agent_other_suffix(self):
+        link = self.home / 'Library/LaunchAgents/example.saved'
+        link.parent.mkdir(parents=True)
+        link.symlink_to(self.program)
+        self.refused('link leads into target')
+
+    def test_dangling_agent(self):
+        link = self.home / 'Library/LaunchAgents/example.saved'
+        link.parent.mkdir(parents=True)
+        link.symlink_to('missing')
+        self.refused('unresolved link')
+
+    def test_system_job(self):
+        agents, _ = self.module.KEG_SYSTEM_JOBS
+        agents.mkdir()
+        (agents / 'example.plist').write_bytes(plistlib.dumps({'Program': str(self.program)}))
+        self.refused('property list names target')
+
+    def test_unreadable_system_job(self):
+        _, daemons = self.module.KEG_SYSTEM_JOBS
+        daemons.mkdir()
+        (daemons / 'example.plist').write_bytes(b'bad')
+        self.refused('unreadable property list')
+
+    def test_system_job_link(self):
+        _, daemons = self.module.KEG_SYSTEM_JOBS
+        daemons.mkdir()
+        (daemons / 'example.saved').symlink_to(self.program)
+        self.refused('link leads into target')
 
     def date_file(self, path, offset_ns):
         stamp = self.receipt_ns + offset_ns
