@@ -5,6 +5,8 @@
     { "repo": "brainlayer", "id": "efd7e364-3c09-408d-a1f3-82cd124ad21c", "name": "BrainLayer",
       "icon": { "kind": "lucide", "name": "brain", "color": "violet" } },
     { "repo": "voicelayer", "id": "365e9b37-2d21-494e-8fee-145f5914df22", "name": "VoiceLayer",
-      "icon": { "kind": "lucide", "name": "audio-lines", "color": "emerald" } }
+      "icon": { "kind": "lucide", "name": "audio-lines", "color": "emerald" } },
+    { "repo": "audio-dashboard", "id": "50fd4a26-bea2-44b3-972b-e25d29ff20bc", "name": "Fleet orchestration and triage",
+      "icon": { "kind": "lucide", "name": "headphones", "color": "amber" } }
   ]
 }

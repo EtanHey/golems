@@ -1847,7 +1847,7 @@ function groupingFixture(body, { tool = groupTool, caller = "lead", state = true
       CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT NOT NULL, deleted_at TEXT);
       INSERT INTO projection_projects VALUES ('project', '/work/project', NULL), ('separate-project', '/work/separate', NULL),
         ('brainlayer', '/work/brainlayer/', NULL), ('brainlayer-tree', '/work/BrainLayer/.worktrees/w-1', NULL),
-        ('voicelayer', '/work/voicelayer', NULL), ('gone', '/work/brainlayer', '2026-12-21');
+        ('voicelayer', '/work/voicelayer', NULL), ('audio-dashboard', '/work/audio-dashboard', NULL), ('gone', '/work/brainlayer', '2026-12-21');
     `);
     function thread(id, title, payload = {}, { archived = null, deleted = null, project = "project" } = {}) {
       db.run("INSERT INTO orchestration_v2_projection_threads VALUES (?, ?, ?, ?, ?, ?)",
@@ -2042,6 +2042,19 @@ test("thread-group repo list names the BrainLayer and VoiceLayer groups and ship
   const shipped = JSON.parse(readFileSync(path.join(sourceRoot, "scripts/release/shipped-paths.json"), "utf8"));
   expect(shipped.support).toContain("standards/thread-groups.json");
   expect(shipped.roots).toContain("skills/golem-powers/");
+});
+
+// The orchestrator's group carries its own thread title, so only the list can allow it.
+test("the audio-dashboard lead may join the orchestrator's group although a thread has that title", () => {
+  const group = asGroup(repoGroups.find(g => g.repo === "audio-dashboard"));
+  delete group.icon;
+  groupingFixture(({ thread, launch, invoke }) => {
+    thread("orc", group.name, { createdBy: "system" });
+    launch("lead", "orc", "running", {}, { project: "audio-dashboard" });
+    expect(invoke({ action: "group", threadId: "lead", group })).toEqual(allowed);
+    expectGroupRefusal(invoke, "repo has its own group", { action: "group", threadId: "lead",
+      group: { ...group, name: "Orchestrator" } });
+  }, { caller: "orc" });
 });
 
 function crossRepoWorker(body) {
