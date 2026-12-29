@@ -146,6 +146,8 @@ jobs:
   publish-boundary-shards:
     name: Publish Boundary Shard (${{ matrix.shard }})
     runs-on: ubuntu-latest
+    env:
+      PUBLISH_BOUNDARY_HISTORY_BASE: 5857c663fe37f3dd1fba1d573f813878f3e73875
     outputs:
       shard_0: ${{ matrix.shard == 0 && steps.scan.outcome || '' }}
       shard_1: ${{ matrix.shard == 1 && steps.scan.outcome || '' }}
@@ -185,6 +187,15 @@ jobs:
       - name: Test history shard coverage
         run: bash scripts/tests/boundary-history-shards.test.sh
 
+      - name: Check for dropped history exceptions
+        if: matrix.shard == 0
+        run: |
+          bash scripts/ci/dropped-boundary-exceptions.sh "$PUBLISH_BOUNDARY_HISTORY_BASE" || {
+            rc=$?
+            if [ "$rc" = 1 ]; then echo "Missing exceptions above — put them back as history-only in .publish-boundary-allow"; fi
+            exit "$rc"
+          }
+
       - name: Enforce publication boundary
         id: scan
         env:
@@ -196,7 +207,6 @@ jobs:
           # Scan every commit added after the declared public baseline. Known
           # violations are hash-ratcheted and may burn down, never grow.
           PUBLISH_BOUNDARY_HISTORY_MODE: ratchet
-          PUBLISH_BOUNDARY_HISTORY_BASE: 5857c663fe37f3dd1fba1d573f813878f3e73875
           PUSH_BEFORE: ${{ github.event.before }}
         # The nightly schedule and workflow_dispatch ratchet from genesis. A pull
         # request only adds its own commits on top of master, which already

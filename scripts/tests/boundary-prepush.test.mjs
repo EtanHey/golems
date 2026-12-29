@@ -8,6 +8,97 @@ import { syncClones } from '../ci/boundary-clones.mjs';
 const checker = resolve('scripts/ci/boundary-prepush.mjs');
 const run = (cwd, cmd, args, input, env = process.env, timeout) => spawnSync(cmd, args, { cwd, input, env, timeout, encoding: 'utf8' });
 
+function exceptionHistory(t) {
+  const root = mkdtempSync(join(tmpdir(), 'boundary-exceptions-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const env = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
+  const git = (...args) => {
+    const result = run(root, 'git', args, undefined, env);
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const commit = (list) => {
+    writeFileSync(join(root, '.publish-boundary-allow'), list);
+    git('add', '.');
+    git('commit', '-qm', 'fixture');
+    return git('rev-parse', 'HEAD');
+  };
+  git('init', '-q');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.com');
+  writeFileSync(join(root, 'original'), 'base');
+  const base = commit('before-start\n');
+  writeFileSync(join(root, 'later file'), 'later');
+  writeFileSync(join(root, '++extra'), 'extra');
+  const full = '# fixtures\noriginal\nlater file\n++extra\n';
+  commit(full);
+  commit('');
+  const check = (start = base, list = [], cwd = root) =>
+    run(cwd, 'bash', [resolve('scripts/ci/dropped-boundary-exceptions.sh'), start, ...list], undefined, env);
+  return { root, git, check, env };
+}
+
+test('history reports dropped exceptions for later files', t => {
+  const { check } = exceptionHistory(t);
+  const result = check();
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, '++extra\nlater file\n');
+});
+
+test('history keeps listed exceptions and discounts baseline files', t => {
+  const { root, check } = exceptionHistory(t);
+  writeFileSync(join(root, 'alternate'), 'later file\r\n++extra\n');
+  const result = check(undefined, ['alternate']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, '');
+});
+
+test('history includes retired side branch entries and merge additions', t => {
+  const { root, git, check } = exceptionHistory(t);
+  const start = git('rev-parse', 'HEAD');
+  git('switch', '-qc', 'side');
+  const list = join(root, '.publish-boundary-allow');
+  writeFileSync(list, 'side-only\n');
+  git('commit', '-qam', 'side addition');
+  writeFileSync(list, '');
+  git('commit', '-qam', 'side removal');
+  git('switch', '-q', '--detach', start);
+  git('merge', '--no-ff', '--no-commit', 'side');
+  writeFileSync(list, 'merge-only\n');
+  git('commit', '-qam', 'merge addition');
+  writeFileSync(list, '');
+  const result = check(start);
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.stdout, 'merge-only\nside-only\n');
+});
+
+test('history rejects an unknown or unrelated start', t => {
+  const { git, check } = exceptionHistory(t);
+  assert.equal(check('missing').status, 2);
+  const unrelated = git('commit-tree', 'HEAD^{tree}', '-m', 'unrelated');
+  assert.equal(check(unrelated).status, 2);
+});
+
+test('history reports failed log and tree reads as errors', t => {
+  const { root, check, env } = exceptionHistory(t);
+  env.PATH = root + ':' + env.PATH;
+  writeFileSync(join(root, 'git'), [
+    '#!/bin/sh',
+    'for arg do [ "$arg" != "$FAIL_COMMAND" ] || exit 7; done',
+    'PATH=${PATH#*:} exec git "$@"',
+  ].join('\n'), { mode: 0o755 });
+  for (const command of ['log', 'ls-tree']) {
+    env.FAIL_COMMAND = command;
+    assert.equal(check().status, 2, command);
+  }
+});
+
+test('history rejects a shallow checkout even with a known start', t => {
+  const { root, git, check } = exceptionHistory(t);
+  git('clone', '-q', '--depth=1', 'file://' + root, 'shallow');
+  assert.equal(check('HEAD', [], join(root, 'shallow')).status, 2);
+});
+
 const publicationCases = [
   ['prose from #1656', '// Read the session' + ' transcript.', null],
   ['Claude user record', JSON.stringify({

@@ -67,6 +67,11 @@ ruby -ryaml -ropen3 -rjson -e '
     end
   end
   j = wf.fetch("jobs").fetch("publish-boundary-shards")
+  steps = j.fetch("steps")
+  check = steps.fetch(steps.index { |s| s["name"] == "Test history shard coverage" } + 1)
+  abort "missing shared history base" unless j.fetch("env").fetch("PUBLISH_BOUNDARY_HISTORY_BASE").match?(/\A[0-9a-f]{40}\z/)
+  abort "check exceptions once per run" unless check["if"] == "matrix.shard == 0"
+  abort "missing history exception check" unless check.fetch("run").include?(%q{bash scripts/ci/dropped-boundary-exceptions.sh "$PUBLISH_BOUNDARY_HISTORY_BASE"})
   expected_outputs = (0...16).to_h { |i| ["shard_#{i}", "${{ matrix.shard == #{i} && steps.scan.outcome || #{39.chr}#{39.chr} }}"] }
   abort "distinct scan outputs missing" unless j.fetch("outputs") == expected_outputs
   abort "missing fail-fast false" unless j.fetch("strategy").fetch("fail-fast") == false
