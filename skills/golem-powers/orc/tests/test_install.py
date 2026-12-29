@@ -11,7 +11,7 @@ import pytest
 
 SKILL = Path(__file__).resolve().parents[1]
 INSTALL = SKILL / "scripts" / "install.sh"
-NAMES = ("orc-helper", "brain-worker", "deploy-local-prod", "coach-mail", "visual-gatherer", "qa-video-runner", "video-gems")
+NAMES = ("brain-worker", "deploy-local-prod", "coach-mail", "visual-gatherer", "qa-video-runner", "video-gems")
 BACKUP_DAY = "20310416"
 SCRATCH = Path(__file__).resolve().parent / ".scratch"
 
@@ -110,7 +110,7 @@ def test_existing_backup_refuses_without_data_loss(home, name):
 @pytest.mark.parametrize("hand_placed", [False, True])
 def test_dry_run_changes_nothing(home, hand_placed):
     if hand_placed:
-        original = link(home, "orc-helper")
+        original = link(home, "brain-worker")
         original.parent.mkdir(parents=True)
         original.write_bytes(b"hand placed\n")
     before = snapshot(home)

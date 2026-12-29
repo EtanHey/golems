@@ -1033,7 +1033,7 @@
       "category": "structure",
       "description": "Large-plan must point phase completion through pr-loop, which points pre-PR review ownership to agent-routing. Requires agent-routing, large-plan and pr-loop SKILL.md in context; not answerable from agent-routing alone.",
       "prompt": "Where does `/large-plan` say who reviews a bounded implementation phase? Follow the owning references and name the source of truth.",
-      "expected_output": "`/large-plan` only says that a bounded implementation phase ends in `/pr-loop`. `/pr-loop` points pre-PR reviewer identity and pane ownership to `/agent-routing` § Routing rules (SSOT), which is the source of truth; large-plan does not restate the routing rule.",
+      "expected_output": "`/large-plan` only says that a bounded implementation phase ends in `/pr-loop`. `/pr-loop` points pre-PR reviewer identity and ownership to `/agent-routing` § Routing rules (SSOT), which is the source of truth; large-plan does not restate the routing rule.",
       "assertions": [
         {
           "type": "content",
@@ -1044,7 +1044,7 @@
         {
           "type": "content",
           "name": "resolves-owner-to-agent-routing",
-          "description": "Resolves pre-PR reviewer and pane ownership to agent-routing Routing rules (SSOT).",
+          "description": "Resolves pre-PR reviewer ownership to agent-routing Routing rules (SSOT).",
           "text": "Names /agent-routing § Routing rules (SSOT) as the owner"
         },
         {
