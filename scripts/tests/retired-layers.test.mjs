@@ -73,6 +73,21 @@ test('broken copy: a check that forgets the agents root misses a link', () => {
   file(copy, broken); file(join(tree, 'standards/retired-layers.json'), readFileSync(join(repo, 'standards/retired-layers.json'), 'utf8'));
   expect(check('--home', home, copy).status).toBe(0);
 });
+test('a folder that does not exist, or a file, is an error and never "nothing left"', () => {
+  const text = join(root, 'a-file'); file(text);
+  for (const flag of ['--home', '--tree']) for (const at of [join(root, 'missing'), text, join(text, 'below')]) {
+    const result = check(flag, at);
+    expect(result.status).toBe(2); expect(result.stdout).toBe('');
+    expect(result.stderr).toBe(`retired-layers: ${at} is not a folder\n`);
+  }
+});
+test('only for the three clients the installer visits does the advice name the installer', () => {
+  const home = folder(), roots = ['.claude', '.agents', '.codex', '.cursor', '.gemini', '.golems'];
+  for (const name of roots) link(join(home, 'gone'), join(home, name, 'skills/cmux'));
+  const found = lines(check('--home', home)); expect(found).toHaveLength(roots.length);
+  expect(found.map(line => line.includes('the golems install removes it'))).toEqual([true, true, true, false, false, false]);
+  for (const line of found) expect(line).toContain('delete the link');
+});
 test('an unknown argument is refused, never read as this Mac', () => {
   for (const args of [['--home'], ['--hme', root], ['--home', root, 'x']]) {
     expect(spawnSync('node', [script, ...args], { encoding: 'utf8' }).status).toBe(2);
