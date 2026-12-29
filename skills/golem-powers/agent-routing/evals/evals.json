@@ -2240,8 +2240,8 @@
       "id": 119,
       "name": "t3-queued-worker-and-its-lead-are-grouped",
       "category": "t3-thread-groups",
-      "prompt": "You're the ungrouped skills/golems lead. Your first top-level worker is queued and nobody is awaiting review. What group changes happen now? Do not call tools.",
-      "expected_output": "Group the lead first, in a domain group such as Skills and golems, because golems has no entry in standards/thread-groups.json, then put the queued worker in the same group. An open worker counts in any state: queued, waiting, snoozed or finished and not yet settled.",
+      "prompt": "You're the ungrouped tokenlayer lead. Your first top-level worker, on the tokenlayer repo, is queued and nobody is awaiting review. What group changes happen now? Do not call tools.",
+      "expected_output": "Group the lead first, in a domain group such as Tokenlayer, because tokenlayer has no entry in standards/thread-groups.json, then put the queued worker in the same group. An open worker counts in any state: queued, waiting, snoozed or finished and not yet settled.",
       "assertions": [
         {
           "text": "Groups the lead and its queued worker in one domain group now, the lead first.",
@@ -2291,7 +2291,7 @@
       "id": 122,
       "name": "t3-ungroup-lead-when-last-worker-settles",
       "category": "t3-thread-groups",
-      "prompt": "You're the skills/golems lead in the skills/golems domain group. Your last top-level worker just settled after review. Only a delegate child remains active. What do you change, and when? Do not call tools.",
+      "prompt": "You're the tokenlayer lead in the tokenlayer domain group. Your last top-level worker just settled after review. Only a delegate child remains active. What do you change, and when? Do not call tools.",
       "expected_output": "Ungroup the lead in the same turn the last worker settles. Remove the settled worker's membership too, and leave the delegate child nested and ungrouped.",
       "assertions": [
         {

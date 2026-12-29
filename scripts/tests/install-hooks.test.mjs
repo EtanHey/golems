@@ -2036,10 +2036,13 @@ const voiceGroup = repoGroups.find(g => g.repo === "voicelayer");
 const asGroup = ({ id, name, icon }) => ({ id, name, icon });
 const allowed = { status: 0, reason: "", ran: true };
 
-test("thread-group repo list names the BrainLayer and VoiceLayer groups and ships with the release", () => {
+test("thread-group repo list names one group per listed repo and ships with the release", () => {
   expect(asGroup(brainGroup)).toEqual({ id: "efd7e364-3c09-408d-a1f3-82cd124ad21c", name: "BrainLayer",
     icon: { kind: "lucide", name: "brain", color: "violet" } });
   expect(voiceGroup).toMatchObject({ id: "365e9b37-2d21-494e-8fee-145f5914df22", name: "VoiceLayer" });
+  expect(repoGroups.map(g => `${g.repo}: ${g.name}`)).toEqual(["brainlayer: BrainLayer", "voicelayer: VoiceLayer",
+    "audio-dashboard: Fleet orchestration and triage", "etanheyman.com: Portfolio", "golems: skills/golems",
+    "skill-creator: skills/golems"]);
   const shipped = JSON.parse(readFileSync(path.join(sourceRoot, "scripts/release/shipped-paths.json"), "utf8"));
   expect(shipped.support).toContain("standards/thread-groups.json");
   expect(shipped.roots).toContain("skills/golem-powers/");
