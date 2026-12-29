@@ -14,11 +14,10 @@ ingest_run() {
 
     local payloads_file pending_file replay_file state_file total_count stored_count queued_count payload status record_key batch_status
     local digest_key="" pending_digest="" unresolved=0
-    payloads_file="$(mktemp)"
-    pending_file="$(mktemp)"
+    local delivery_started delivery_python
     replay_file="$stream_dir/orphaned_stores.jsonl"
     state_file="$stream_dir/.brainlayer-store-state.jsonl"
-    build_brain_payloads "$stream_dir" > "$payloads_file"
+    build_brain_payloads "$stream_dir" ingest
     total_count=$(wc -l < "$payloads_file" | tr -d ' ')
     stored_count=0
     queued_count=0
@@ -100,10 +99,10 @@ queue_unfinished_run() {
 
     local payloads_file replay_file state_file total_count stored_count queued_count payload record_key status
     local unresolved=0
-    payloads_file="$(mktemp)"
+    local delivery_started delivery_python
     replay_file="$stream_dir/orphaned_stores.jsonl"
     state_file="$stream_dir/.brainlayer-store-state.jsonl"
-    build_brain_payloads "$stream_dir" > "$payloads_file"
+    build_brain_payloads "$stream_dir" queue
     total_count=$(wc -l < "$payloads_file" | tr -d ' ')
     stored_count=0
     queued_count=0

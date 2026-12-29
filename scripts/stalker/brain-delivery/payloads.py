@@ -12,8 +12,21 @@ default_importance = int(sys.argv[4])
 if "DELIVERY_LOCK_FD" in os.environ:
     import fcntl
     import math
+    import signal
     import time
     started = time.monotonic()
+    if "DELIVERY_CODE_DIR" in os.environ:
+        # The stdin entry has no usable __file__. Use the CLI's adjacent
+        # deadline helper and count lock wait and payload hashing against it.
+        sys.path.insert(0, os.environ["DELIVERY_CODE_DIR"])
+        from deadline import deadline as delivery_deadline
+
+        def timed_out(*_):
+            print("BrainLayer delivery timed out", file=sys.stderr)
+            sys.exit(124)
+
+        signal.signal(signal.SIGALRM, timed_out)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, delivery_deadline() - time.monotonic()))
     # The holder hashes the whole recording. Both callers allow 15 minutes,
     # so two five-minute waits still leave time for delivery.
     wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "300"))
@@ -27,7 +40,8 @@ if "DELIVERY_LOCK_FD" in os.environ:
         except BlockingIOError:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                sys.exit(f"Delivery lock still busy after {wait:g} seconds")
+                print(f"Delivery lock still busy after {wait:g} seconds", file=sys.stderr)
+                sys.exit(75)
             time.sleep(min(remaining, 0.1))
 
 name = stream_dir.name
