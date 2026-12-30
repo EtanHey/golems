@@ -147,20 +147,16 @@ def dedup(rows):
     A skill-text winner that cannot close yields to a copy that can, if the whole title matches."""
     seen, closing = {}, {}
 
-    def same_finding(key, r):
-        return key, r.get("title", "").strip().casefold()
-
     for r in rows:
-        key = (r.get("track"), (r.get("title", "")[:50]).lower().strip())
+        key = (r.get("track"), r.get("title", "").strip().casefold())
         rank = (applied_receipt_key(r) is not None, r.get("importance", 0))
         if key not in seen or rank > (
                 applied_receipt_key(seen[key]) is not None, seen[key].get("importance", 0)):
             seen[key] = r
-        same = same_finding(key, r)
         if is_skill_text(r) and can_convert(effective_disposition(r)) and settle(r)[0] and (
-                same not in closing or r.get("importance", 0) > closing[same].get("importance", 0)):
-            closing[same] = r
-    return [closing.get(same_finding(key, r), r) if is_skill_text(r) and not settle(r)[0] else r
+                key not in closing or r.get("importance", 0) > closing[key].get("importance", 0)):
+            closing[key] = r
+    return [closing.get(key, r) if is_skill_text(r) and not settle(r)[0] else r
             for key, r in seen.items()]
 
 

@@ -396,12 +396,15 @@ class RescoreCLI(unittest.TestCase):
             return dict(row(name, "SKILL-EDIT", importance=importance,
                             applied_receipt=self.live_receipt(**extra)), title=title)
         bare = copy("a", "x" * 50 + " A", 9)
-        for title, built in (("x" * 50 + " B", dict(a="open")), ("X" * 50 + " a ", dict(b="landed"))):
+        for title, built in (("x" * 50 + " B", dict(a="open", b="landed")),
+                             ("X" * 50 + " a ", dict(b="landed"))):
             closes = copy("b", title, 1, guard=GUARD)
             for rows in ([bare, closes], [closes, bare]):
                 with self.subTest(title=title, first=rows[0]["id"]):
                     result = self.everywhere(rows)
                     self.assertEqual(result["build"][0], built)
+                    metrics = result["build"][1]
+                    self.assertEqual((metrics["open"], metrics["converged"]), (len(built) - 1, 1))
                     for mode in ("offline", "live"):
                         self.assertEqual(result[mode][0], dict(a="open", b="landed"))
 
