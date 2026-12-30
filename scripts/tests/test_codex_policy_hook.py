@@ -209,6 +209,39 @@ class CodexPolicyHookTests(unittest.TestCase):
             patch = f"*** Begin Patch\n*** Delete File: {path}\n*** End Patch\n"
             self.check(run(gate, payload(patch, "apply_patch")), deny)
 
+    def test_guardian_patch_tracked_scan_script(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            script = root / "skills/golem-powers/coderabbit/scripts/secrets.sh"
+            named = "skills/golem-powers/coderabbit/scripts/secrets.sh"
+            secret = root / "config/secrets.yaml"
+            env = {"PATH": os.defpath, "HOME": scratch, "GIT_CONFIG_NOSYSTEM": "1"}
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True, env=env)
+            for path in (script, secret):
+                path.parent.mkdir(parents=True)
+                path.write_text("old\n")
+            subprocess.run(["git", "add", "--", str(script), str(secret)], cwd=root, check=True, env=env)
+            for body, deny in [
+                (f"*** Update File: {script}\n@@\n-old\n+new", False),
+                (f"*** Update File: {secret}\n@@\n-old\n+new", True),
+                (f"*** Add File: {script}\n+new", True),
+                (f"*** Delete File: {script}", True),
+                (f"*** Update File: {script}\n@@\n-old\n+new\n*** Delete File: {script}", True),
+                (f"*** Update File: {script}\n*** Move to: other", True),
+                (f"*** Update File: other\n*** Move to: {script}", True),
+                (f"*** Update File: {named}\n@@\n-old\n+new", False),
+                ("*** Update File: config/secrets.yaml\n@@\n-old\n+new", True),
+                (f"*** Update File: config/../{named}\n@@\n-old\n+new", True),
+                (f"*** Update File: {named}\n@@\n-old\n+new\n*** Delete File: {script}", True),
+                (f"*** Update File: {script}\n@@\n-old\n+new\n*** Move to: other", True),
+            ]:
+                with self.subTest(body=body):
+                    event = payload(f"*** Begin Patch\n{body}\n*** End Patch\n", "apply_patch")
+                    event["cwd"] = str(root)
+                    self.check(run("git-guardian", event, cwd=root), deny)
+            wrapped = f"apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: {script}\n@@\n-old\n+new\n*** End Patch\nEOF"
+            self.check(run("git-guardian", dict(payload(wrapped), cwd=str(root)), cwd=root), True)
+
     def test_bash_patch_envelopes_use_both_existing_policies(self):
         with tempfile.TemporaryDirectory(dir=ROOT / "docs.local") as scratch:
             env = clean_env(); env["TMPDIR"] = scratch

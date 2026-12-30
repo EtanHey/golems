@@ -269,6 +269,38 @@ def sensitive_path(path):
     return any(re.search(p, os.path.basename(path)) for p in RED_FILE_REGEXES)
 
 
+SCAN_FILES = (
+    'skills/golem-powers/coderabbit/scripts/secrets.sh',
+    'skills/golem-powers/coderabbit/workflows/secrets.md',
+)
+
+
+def tracked_scan_edit(file_path, relative):
+    path = Path(file_path)
+    if not path.is_absolute() or '..' in path.parts or not file_path.endswith('/' + relative):
+        return False
+    root = Path(file_path[:-len(relative)])
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or root.is_symlink():
+            return False
+        physical = root.resolve(strict=True)
+        if path.resolve(strict=True) != physical / relative:
+            return False
+        # Discover from the file's directory so a nested checkout cannot use
+        # an enclosing repository's index. The shared reader strips GIT_*.
+        read = _git_safety._pkg.branch_aliases._git
+        top = read('-C', path.parent, 'rev-parse', '--show-toplevel')
+        if top.returncode or top.stdout != os.fsencode(physical) + b'\n':
+            return False
+        tracked = read('-C', physical, '--literal-pathspecs', 'ls-files', '--stage', '-z', '--', relative)
+        entry, _, name = tracked.stdout.partition(b'\t')
+        return (tracked.returncode == 0 and name == os.fsencode(relative) + b'\0'
+                and re.fullmatch(rb'100(?:644|755) [0-9a-f]+ 0', entry) is not None)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def schema_comment_safe(line):
     """Closed annotation grammar; comments never exempt credential shapes."""
     if (re.search(r'[A-Za-z0-9_+/-]{20,}={0,2}', line)
@@ -1245,9 +1277,13 @@ def classify_tool(tool_name, tool_input):
     # Edit/Write are YELLOW
     if tool_name in ("Edit", "Write", "NotebookEdit"):
         file_path = tool_input.get("file_path", "")
-        basename = os.path.basename(file_path)
-        # RED if touching sensitive files
-        if sensitive_path(file_path):
+        # Case variants stay blocked even on case-insensitive filesystems.
+        candidate = '/' + file_path.casefold()
+        scan = next((name for name in SCAN_FILES if candidate.endswith('/' + name)), None)
+        if sensitive_path(file_path) or scan:
+            if (scan and tool_name in ('Edit', 'Write') and tool_input.get('patch_update', True)
+                    and tracked_scan_edit(file_path, scan)):
+                return "YELLOW", None
             if safe_schema_edit(tool_name, tool_input):
                 return "YELLOW", None
             return "RED", f"Editing sensitive file: {file_path}"
