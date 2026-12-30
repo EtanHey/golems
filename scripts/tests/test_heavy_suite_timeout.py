@@ -549,6 +549,72 @@ def test_signal_between_the_gate_check_and_the_write_is_held_then_cancels(monkey
     assert (receipt['reason'], receipt['cleanup']) == ('cancelled', 'ok')
 
 
+def _cancel_during_fork(monkeypatch, tree, other_group=False):
+    home, marker, _ = tree
+    monkeypatch.setattr(os, 'environ', {'HOME': str(home), 'PATH': os.environ['PATH'], 'LIFECYCLE_FIXTURE_ID': marker})
+    m = load_module()
+    write, killpg = os.write, os.killpg
+    gate, members = [], []
+    stranger = None
+
+    def delay_start(fd, data):
+        if data != b'1': return write(fd, data)
+        gate.append(fd)
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        return 1
+
+    def term_after_fork(group, sig):
+        nonlocal stranger
+        if not gate: return killpg(group, sig)
+        # The first cleanup scan has finished. Let the command start before TERM.
+        assert sig == signal.SIGTERM
+        write(gate.pop(), b'1')
+        wait_for(home / 'ready')
+        member = proc.identity(int((home / 'ready').read_text()))
+        assert member.ppid == member.pgid == group
+        members.append(member)
+        if other_group:
+            suite_id = _receipts(home)['json']['suite_id']
+            stranger = subprocess.Popen([sys.executable, '-'], stdin=subprocess.PIPE, start_new_session=True,
+                env={**env(home), 'GOLEMS_HEAVY_SUITE_ID': suite_id})
+            assert os.getpgid(stranger.pid) != group
+        killpg(group, sig)
+        # Even the first poll after TERM must find the leader dead.
+        deadline = time.monotonic() + 5
+        while proc.identity(member.pid).ppid == group:
+            assert time.monotonic() < deadline
+            m.runtime_wait(.001)
+
+    monkeypatch.setattr(os, 'write', delay_start)
+    monkeypatch.setattr(os, 'killpg', term_after_fork)
+    command = [sys.executable, str(Path(__file__).with_name('heavy_cancel_child.py'))]
+    try:
+        assert m.run_command(command, timeout=5, grace=.5) == 128 + signal.SIGTERM
+        receipt = _receipts(home)['cleanup.json']
+        if other_group:
+            assert stranger.poll() is None
+            assert stranger.pid not in {s['pid'] for s in receipt['signalled']}
+        return receipt, members[0], stranger.pid if stranger else None
+    finally:
+        if stranger is not None:
+            stranger.communicate(timeout=5)
+
+
+def test_cancel_recognizes_child_first_seen_after_leader_exit(monkeypatch, tree):
+    receipt, member, _ = _cancel_during_fork(monkeypatch, tree)
+    assert (receipt['reason'], receipt['cleanup']) == ('cancelled', 'ok')
+    assert member.pid in {row['pid'] for row in receipt['members_seen']}
+    assert not proc.same_process(member)
+
+
+def test_cancel_still_reports_marker_in_another_group(monkeypatch, tree):
+    receipt, member, stranger = _cancel_during_fork(monkeypatch, tree, other_group=True)
+    assert (receipt['reason'], receipt['cleanup']) == ('cancelled', 'failed')
+    assert receipt['incomplete'] == [f'unattributed marker process (not signalled):{stranger}']
+    assert [row['pid'] for row in receipt['unattributed_marker_processes']] == [stranger]
+    assert not proc.same_process(member)
+
+
 @pytest.mark.parametrize('moment', ['child made', 'before the hold', 'held'])
 @pytest.mark.parametrize('limit_gb', [None, 8])
 def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, capfd, limit_gb, moment):
