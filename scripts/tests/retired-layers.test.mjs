@@ -13,6 +13,10 @@ const file = (path, text = '') => { mkdirSync(dirname(path), { recursive: true }
 const link = (target, path) => { mkdirSync(dirname(path), { recursive: true }); symlinkSync(target, path); };
 const check = (flag, dir, at = script) => spawnSync('node', [at, flag, dir], { encoding: 'utf8' });
 const lines = result => result.stdout.trimEnd().split('\n');
+function copyMatcher(tree) {
+  const relative = 'scripts/hooks/retired-hooks.mjs';
+  file(join(tree, relative), readFileSync(join(repo, relative)));
+}
 
 test('names everything of the layer that is left, with its path and what to do, and removes nothing', () => {
   const home = folder(), at = path => join(home, path);
@@ -79,6 +83,7 @@ test('a layer retires by its entry in the list alone, agent definitions included
   file(list, JSON.stringify({ schema: 1, layers: [{ name: 'demo', skills: ['demo'], agents: ['demo-helper'],
     programs: [], launchJobs: [], apps: [], formulae: [] }] }));
   const copy = join(tree, 'scripts/sync/retired-layers.mjs'); file(copy); copyFileSync(script, copy);
+  copyMatcher(tree);
   file(join(home, '.claude/agents/demo-helper.md')); file(join(home, '.claude/skills/cmux/SKILL.md'));
   expect(lines(check('--home', home, copy))).toEqual([expect.stringContaining(join(home, '.claude/agents/demo-helper.md'))]);
 });
@@ -130,6 +135,7 @@ test('broken copy: a check that forgets the agents root misses a link', () => {
   const broken = text.replace("'.agents/skills', ", '');
   expect(broken).not.toBe(text);
   file(copy, broken); file(join(tree, 'standards/retired-layers.json'), readFileSync(join(repo, 'standards/retired-layers.json'), 'utf8'));
+  copyMatcher(tree);
   expect(check('--home', home, copy).status).toBe(0);
 });
 test('a folder that does not exist, or a file, is an error and never "nothing left"', () => {

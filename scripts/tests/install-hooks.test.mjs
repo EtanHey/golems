@@ -24,7 +24,7 @@ const realManifest = JSON.parse(readFileSync(path.join(here, "..", "hooks", "man
 // Copy the cross-directory dependencies of the standalone installer fixtures.
 const sourceRoot = path.resolve(here, "../..");
 const launchdSupport = JSON.parse(readFileSync(path.join(sourceRoot, 'scripts/release/shipped-paths.json'), 'utf8')).support.filter(file => file.startsWith('launchd/'));
-const installerSupport = [...launchdSupport, 'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs'];
+const installerSupport = [...launchdSupport, 'skills/golem-powers/golem-install/scripts/codex-env-scrub.mjs', 'scripts/hooks/retired-hooks.mjs'];
 function copyInstallerSupport(destinationRoot) {
   for (const file of installerSupport) {
     mkdirSync(path.dirname(path.join(destinationRoot, file)), { recursive: true });

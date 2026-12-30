@@ -8,6 +8,7 @@
 import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { retiredScript } from '../hooks/retired-hooks.mjs';
 
 const INSTALLER_ROOTS = ['.claude/skills', '.agents/skills', '.codex/skills'];
 const SKILL_ROOTS = [...INSTALLER_ROOTS, '.cursor/skills', '.gemini/skills', '.gemini/config/skills', '.golems/skills', '.golems/skills/golem-powers'];
@@ -21,7 +22,7 @@ const entry = path => {
   catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null; throw error; }
 };
 
-async function onMac(layers, home, system) {
+function onMac(layers, home, system) {
   const left = [], seen = new Set();
   const look = (what, root, name, advice) => {
     const path = join(root, name), found = entry(path);
@@ -41,7 +42,6 @@ async function onMac(layers, home, system) {
   const names = new Set(layers.flatMap(layer => layer.hooks ?? []));
   for (const name of names) look('hook file', dir, name, () => 'move it to the Trash');
   if (entry(settings)) {
-    const { retiredScript } = await import('../hooks/install-hooks.mjs');
     try {
       const { hooks } = JSON.parse(readFileSync(settings, 'utf8'));
       for (const groups of Object.values(hooks ?? {})) for (const group of groups) {
@@ -117,6 +117,6 @@ if (folder && !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
   process.exit(2);
 }
 const { layers } = JSON.parse(readFileSync(new URL('../../standards/retired-layers.json', import.meta.url), 'utf8'));
-const left = flag === '--tree' ? inTree(layers, folder) : await onMac(layers, folder ?? homedir(), folder ?? '/');
+const left = flag === '--tree' ? inTree(layers, folder) : onMac(layers, folder ?? homedir(), folder ?? '/');
 console.log(left.length ? left.join('\n') : 'retired layers: nothing left');
 process.exitCode = left.length ? 1 : 0;

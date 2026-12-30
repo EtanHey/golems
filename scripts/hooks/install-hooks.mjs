@@ -12,6 +12,8 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync,
   rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { INTERPRETER, handlersOf, retiredList, retiredHookNames, retiredScript, withoutRetired } from "./retired-hooks.mjs";
+export { withoutRetired };
 import { hookDriftPaths } from "./hook-paths.mjs";
 import { installContextFleetJobs, reportFleetJobsStatus } from "./fleet-jobs.mjs";
 import { prepareFirecrawlConfig, reportFirecrawlStatus } from "./firecrawl-services.mjs";
@@ -88,17 +90,6 @@ function stamp() {
 
 const NO_PYTHON = `no acceptable hook interpreter (absolute, Python >= ${MIN_HOOK_PYTHON.join(".")}; tried `;
 const tried = (o) => (o.python ? [o.python] : [...HOOK_PYTHON_CANDIDATES, "PATH python3"]).join(", ");
-
-const retiredList = "standards/retired-layers.json";
-function retiredHookNames(text) {
-  if (text === null) return new Set(); // Older pins predate the list.
-  const { layers } = JSON.parse(text);
-  return new Set(layers.flatMap(({ hooks = [] }) => {
-    if (!Array.isArray(hooks) || hooks.some(name => typeof name !== "string" || !/^[\w-][\w.-]*$/.test(name)))
-      die("invalid hooks in " + retiredList + ": expected a list of file names");
-    return hooks;
-  }));
-}
 
 function context(o, sha) {
   const retiredHooks = retiredHookNames(git(o.repo, "show", sha + ":" + retiredList));
@@ -235,23 +226,6 @@ export function withoutHooks(hooks, refused) {
 }
 
 // Ownership follows executed paths, never paths passed as data (#661).
-const INTERPRETER = /^(python[0-9.]*|node|bun|bash|sh|zsh)$/;
-// Match a literal executable or script operand. Never search arguments for a filename.
-export function retiredScript(command, dir, names) {
-  if (!names?.size || typeof command !== "string") return;
-  const words = command.trim().match(/"[^"]*"(?=\s|$)|'[^']*'(?=\s|$)|\S+/g)?.map(word => word.replace(/^(['"])(.*)\1$/, "$2"));
-  if (!words) return;
-  let script = words[0];
-  if (INTERPRETER.test(path.basename(script))) {
-    let i = 1;
-    if (path.basename(script).startsWith("python")) while (/^-[BIOSsuE]+$/.test(words[i])) i++;
-    if (words[i] === "--") i++;
-    script = words[i];
-  }
-  if (!script) return;
-  const name = path.basename(script);
-  if (names.has(name) && script === path.join(dir, name)) return name;
-}
 function unwrapFailClosed(command) {
   const body = /^\/bin\/sh -c '([\s\S]*)'$/.exec(command)?.[1]?.replaceAll("'\\''", "'");
   const run = /^out=\$\(([\s\S]*)\); s=\$\?;/.exec(body ?? "")?.[1];
@@ -291,7 +265,6 @@ function retiredName(ctx, command) {
   return p;
 }
 const groupsOf = (groups) => (Array.isArray(groups) ? groups : []);
-const handlersOf = (group) => (Array.isArray(group?.hooks) ? group.hooks : []);
 export function retiredRegistrations(ctx, hooks) {
   const found = [];
   for (const [event, groups] of Object.entries(hooks ?? {})) {
@@ -315,23 +288,6 @@ export function retiredRegistrations(ctx, hooks) {
     }
   }
   return found;
-}
-// Preserve mixed groups and pre-existing empty or malformed foreign entries (#661).
-export function withoutRetired(hooks, retired) {
-  const drop = new Set(retired.map((r) => `${r.event}\0${r.command}`));
-  for (const event of new Set(retired.map((r) => r.event))) {
-    if (!Array.isArray(hooks[event])) continue;
-    let emptied = false;
-    hooks[event] = hooks[event].flatMap((g) => {
-      const kept = handlersOf(g).filter((h) => !drop.has(`${event}\0${String(h?.command ?? "")}`));
-      if (kept.length === handlersOf(g).length) return [g];
-      if (kept.length) return [{ ...g, hooks: kept }];
-      emptied = true;
-      return [];
-    });
-    if (emptied && hooks[event].length === 0) delete hooks[event];
-  }
-  return hooks;
 }
 export function danglingGolemsLinks(ctx) {
   if (!existsSync(ctx.hooksDir)) return [];
@@ -883,15 +839,7 @@ async function status(o) {
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const o = parseArgs(process.argv.slice(2));
   if (!o.source) process.exit(o.status ? await status(o) : await install(o));
-  const list = path.join(o.source, retiredList);
-  const retiredHooks = retiredHookNames(existsSync(list) ? readFileSync(list, "utf8") : null);
   const { runReleaseHooks } = await import("./release-hooks.mjs");
   process.exit(runReleaseHooks(o, { E1_DELETED, desiredHooks, failClosedCommand, permissionGuardCommand, hookSpec,
-    linkState, pathPython, pinnedFingerprints, readSettings, resolveHookPython, withoutHooks, withoutRetired,
-    retiredRegistrations(ctx, hooks) {
-      const retired = retiredRegistrations({ ...ctx, retiredHooks }, hooks);
-      const label = o.status ? "retired-registered" : (o.apply ? "removing" : "would remove") + " retired registration";
-      for (const r of retired) if (retiredHooks.has(r.name)) console.log(`${label}: ${r.name} (${r.event})`);
-      return retired;
-    } }));
+    linkState, pathPython, pinnedFingerprints, readSettings, resolveHookPython, retiredRegistrations, withoutHooks, withoutRetired }));
 }
