@@ -79,7 +79,7 @@ test('a document or agent definition that sends an agent to a retired tool fails
   // The repository's name, a path, evals and an allowed place are not a tool an agent is sent to.
   file(at('skills/golem-powers/pr-loop/SKILL.md'), 'cmuxlayer PR #21; in `cmuxlayer`; skills/cmux-agents/SKILL.md; t3_thread_send; preview_wait_for\n');
   file(at('skills/golem-powers/pr-loop/evals/results/old.md'), 'read_screen\n');
-  file(at('skills/golem-powers/model-pin-gate/SKILL.md'), 'cmux `spawn_agent`\n');
+  file(at('skills/golem-powers/claude-desktop-research/SKILL.md'), 'cmux `spawn_agent`\n');
   expect(check('--tree', tree).stdout).toBe('retired layers: nothing left\n');
   file(at('skills/golem-powers/orc/SKILL.md'), '# orc\nOpen a cmux pane for the worker.\nUse `/cmux-agents`.\nInvoke /cmux.\nRun cmuxlayer doctor.\n');
   file(at('skills/golem-powers/orc/agents/helper.md'), 'tools: mcp__cmuxlayer__list_agents\n');
