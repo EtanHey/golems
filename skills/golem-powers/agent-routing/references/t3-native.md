@@ -160,12 +160,20 @@ Worktree bases and the single post-launch preparation read follow the canonical
   Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
   (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
   (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
-- **Children stand at `starting` after a usage limit was reset early.** T3 holds every start of that
-  provider account until the reset time the limit message named, and does not notice an early reset.
-  Call `orchestrator_capabilities {refresh: true}` once per Mac (`environmentId` for the other one): a
-  complete, newer usage report ends the hold. The waiting children then begin by themselves, a few
-  every half minute. Never cancel and send them again (the work runs twice), and stop no process.
-  Source: T3 `DelegateLaunches.ts` (`reconcileQuota`); seen on both Macs on 30 Dec 2026.
+- **Children stand at `starting` after a usage limit.** One usage-limit error on any thread of a
+  provider account holds that account's delegated starts, in the server's memory, until the reset time
+  the message named. Held: a turn an agent sends to a delegated child, whether the child is new or the
+  lead writes to an old one. Not held: top-level threads, and a message Etan types himself.
+  - No tool shows the hold. Its signs: children stay at `starting`, and `t3_thread_read` of the thread
+    that failed shows `usage_limit` with a reset time.
+  - After an early reset, or after the account was changed outside T3 (Claude too), call
+    `orchestrator_capabilities {refresh: true}` once per Mac (`environmentId` for the other one). A
+    complete, newer usage report or a new sign-in ends the hold, and the children begin by themselves, a
+    few every half minute. Never cancel and send them again (the work runs twice), and stop no process.
+  - Still at `starting` after that? Look for a limit on that one model, a pause after overload errors,
+    another start in the same worktree, or many starts of that account under way. These end by themselves.
+  - Source: T3 `DelegateLaunches.ts` (`reconcileQuota`, `updateLogin`, `dispatch`) and
+    `ProviderTurnStartService.ts` (`launches.acquire`); seen on both Macs on 30 Dec 2026.
 
 ## 4. On wake: verify, relay, settle
 

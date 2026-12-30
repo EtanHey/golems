@@ -23,7 +23,7 @@ description: "Invoke before any git/gh and before starting another agent: dispat
 - Pass Claude `fastMode:false` only when that model's `orchestrator_capabilities` options list `fastMode` (`claude.judgment` today; never `claude.build` or the `claude.subagent.*` roles): T3 refuses a child given an option its model lacks. Always pass Codex `serviceTier:"default"`. Each role's `t3_delegate.options` in `standards/model-roles.json` holds what to pass.
 - Elevated service requires Etan's explicit request for that task. Harness examples do not authorize elevated service.
 - Lead threads use the repo root checkout (`t3_thread_launch` with `workspaceStrategy:{type:"root"}`); only worker threads bind worktrees.
-- Lead launch prompts say: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`); delegates' briefs never name it.
+- Lead launch prompts say: "Read and follow <repo>/LEAD.md and the global LEAD.md" (`~/.codex/LEAD.md`); delegates' briefs never name it; no shared file imports it.
 - Use Theo's official T3 Code nightly; never build or install T3 from our fork. (Etan, 2026-10-26)
 
 ## Routing rules (SSOT)
