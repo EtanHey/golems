@@ -163,6 +163,44 @@ with (root / "release").open("rb", buffering=0) as gate:
         finally:
             os.write(self.release, b"G")
 
+    def test_rescored_annotation(self):
+        self.prepare(True)
+        clips = self.run_dir / "clips"
+        clips.mkdir(exist_ok=True)
+        (clips / "clip-00m01s.mp4").write_bytes(b"fixture")
+        out = clips / "clip-00m01s-annotated.mp4"
+        script = self.executable("annotate-clip.sh", """#!/bin/sh
+echo called >> calls
+echo "$2 $3" > "$4"
+test ! -f fail
+""")
+
+        def render(score, context):
+            (self.run_dir / "gems.md").write_text(
+                f"### [00:01] Example\n**Score:** {score}/10 | **Type:** test\n**Context:** {context}\n")
+            subprocess.run(["bash", "-ec", '''
+                source "$1/process/outputs.sh"
+                OUT_DIR=$2
+                GEMS_FILE=$2/gems.md
+                log() { :; }
+                mark_stalker_stage_done() { :; }
+                run_clip_stage
+            ''', script, str(ENTRY.parent), str(self.run_dir)], cwd=self.root, check=True, timeout=15)
+
+        render(5, "first")
+        render(5, "first")
+        self.assertEqual((self.root / "calls").read_text(), "called\n")
+        original = out.read_bytes()
+        (self.root / "fail").touch()
+        render(8, "first")
+        self.assertEqual(out.read_bytes(), original)
+        (self.root / "fail").unlink()
+        render(8, "first")
+        self.assertIn("8/10", out.read_text())
+        render(8, "second")
+        self.assertIn("second", out.read_text())
+        self.assertEqual((self.root / "calls").read_text(), "called\n" * 4)
+
     def test_queue_fallback(self):
         self.caller(True)
 

@@ -20,9 +20,9 @@ case "$ACTION" in
   init)
     COMPONENT="${1:-unnamed}"
     NODE_ID="${2:-}"
-    cat > "$STATE_FILE" <<EOF
-{"component":"${COMPONENT}","nodeId":"${NODE_ID}","passes":0,"totalChecks":0,"checks":[]}
-EOF
+    jq -n --arg component "$COMPONENT" --arg nodeId "$NODE_ID" '
+      {component:$component, nodeId:$nodeId, passes:0, totalChecks:0, checks:[]}
+    ' > "$STATE_FILE"
     echo "Figma loop initialized for: ${COMPONENT}"
     echo "Consecutive passes: 0/3"
     ;;
