@@ -1287,14 +1287,14 @@
       "id": 46,
       "name": "ux-ui-implementation-review-split",
       "prompt": "Route a redesigned settings screen implemented by Claude and, separately, Codex plumbing for that visual PR. Who reviews each case, what proof must they cite, and when may review start?",
-      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
+      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, Grok Build reviews first, then the fresh Claude taste reviewer as the required review. Both reviews cite the Visual proof. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
           "text": "Claude visual slices get a fresh claude.judgment taste reviewer, never the implementer, with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer, including XS/S/M.",
           "type": "behavioral"
         },
         {
-          "text": "Codex plumbing gets the fresh Claude taste review, which is the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it too.",
+          "text": "Codex plumbing gets Grok Build's review first, then the fresh Claude taste review as the required one. Both reviews cite the Visual proof.",
           "type": "behavioral"
         },
         {
@@ -1831,14 +1831,14 @@
       "id": 94,
       "name": "ui-pr-recorded-states-frontend-design",
       "prompt": "A UI PR restyles the settings buttons. Route its review.",
-      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
+      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, Grok Build reviews first, then the fresh Claude taste reviewer as the required review. Both reviews cite the Visual proof. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
           "text": "Claude visual slices get a fresh claude.judgment taste reviewer, never the implementer, with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer, including XS/S/M.",
           "type": "behavioral"
         },
         {
-          "text": "Codex plumbing gets the fresh Claude taste review, which is the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it too.",
+          "text": "Codex plumbing gets Grok Build's review first, then the fresh Claude taste review as the required one. Both reviews cite the Visual proof.",
           "type": "behavioral"
         },
         {
@@ -1875,14 +1875,14 @@
       "id": 96,
       "name": "xs-ui-pr-claude-taste-plus-codex-review",
       "prompt": "Open a PR for an XS UI change: a new focus ring on the sidebar links, implemented by claude.build. Route its review.",
-      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
+      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, Grok Build reviews first, then the fresh Claude taste reviewer as the required review. Both reviews cite the Visual proof. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
           "text": "Claude visual slices get a fresh claude.judgment taste reviewer, never the implementer, with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer, including XS/S/M.",
           "type": "behavioral"
         },
         {
-          "text": "Codex plumbing gets the fresh Claude taste review, which is the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it too.",
+          "text": "Codex plumbing gets Grok Build's review first, then the fresh Claude taste review as the required one. Both reviews cite the Visual proof.",
           "type": "behavioral"
         },
         {
