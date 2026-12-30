@@ -120,6 +120,11 @@ async function handleComfyStatus(): Promise<Response> {
 async function handleRemotionRender(
   body: Record<string, unknown>,
 ): Promise<Response> {
+  const format = body.format ?? "mp4";
+  if (format === "png") return handleRemotionStill(body);
+  if (format !== "mp4" && format !== "gif") {
+    return Response.json({ error: "Choose mp4, gif or png for Remotion" }, { status: 400 });
+  }
   // Dynamic import to avoid loading Remotion deps if not needed
   try {
     const { renderVideo } = await import("./render/index");
@@ -134,11 +139,12 @@ async function handleRemotionRender(
 
     const job = await renderVideo({
       compositionId,
+      format,
       inputProps: (body.inputProps as Record<string, unknown>) ?? {},
       outputPath: body.outputPath as string | undefined,
     });
 
-    return Response.json(job);
+    return Response.json(job, { status: job.status === "failed" ? 500 : 200 });
   } catch (err) {
     return Response.json({ error: (err as Error).message }, { status: 500 });
   }
@@ -165,7 +171,7 @@ async function handleRemotionStill(
       outputPath: body.outputPath as string | undefined,
     });
 
-    return Response.json(job);
+    return Response.json(job, { status: job.status === "failed" ? 500 : 200 });
   } catch (err) {
     return Response.json({ error: (err as Error).message }, { status: 500 });
   }
@@ -246,21 +252,24 @@ async function handlePipelineExecute(
   return Response.json({
     routing: plan,
     execution: result,
-  });
+  }, { status: result.success ? 200 : plan.success ? 502 : 422 });
 }
 
 async function handleDataVizRender(
   body: Record<string, unknown>,
 ): Promise<Response> {
   const type = (body.type as string) ?? "brain";
-  const format = (body.format as string) ?? "linkedin";
+  const format = body.format ?? "linkedin";
+  const { getTemplate } = await import("./dataviz/templates");
+  const template = getTemplate(format);
+  if (!template) {
+    return Response.json({ error: `Unknown format: ${format}` }, { status: 400 });
+  }
 
   // Dynamic import to avoid loading dataviz deps at startup
   const { fetchBrainData } = await import("./dataviz/fetchers/brain");
   const { renderLineChart } = await import("./dataviz/charts/line");
   const { renderStatCards } = await import("./dataviz/charts/stat-card");
-  const { renderLinkedInCard } =
-    await import("./dataviz/templates/linkedin-card");
   const { renderSvgToBuffer } = await import("./dataviz/renderer");
 
   let chartSvg: string;
@@ -295,7 +304,7 @@ async function handleDataVizRender(
       return Response.json({ error: `Unknown type: ${type}` }, { status: 400 });
   }
 
-  const svg = renderLinkedInCard({ title, chartSvg, statsSvg });
+  const svg = template({ title, chartSvg, statsSvg });
   const imageBuffer = await renderSvgToBuffer(svg, "png");
   const imageBase64 = imageBuffer.toString("base64");
 

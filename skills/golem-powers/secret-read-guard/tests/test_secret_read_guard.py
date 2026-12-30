@@ -162,6 +162,7 @@ DENY = [
     ("env", "repo"),
     ("env | grep -i proxy", "repo"),
     ("printenv", "repo"),
+    ("xctest -help", "repo"),
     ("printenv ANTHROPIC_AUTH_TOKEN", "repo"),
     ("export -p", "repo"),
     ("declare -x", "repo"),
@@ -223,6 +224,8 @@ DENY = [
 ]
 
 ALLOW = [
+    ("xctest Sample.xctest", "repo"),
+    ("echo xctest -help", "repo"),
     ("cat README.md", "repo"),
     ("cat .env.example", "repo"),
     ("head -20 src/app.ts", "repo"),
@@ -243,7 +246,9 @@ ALLOW = [
     ("test -f .env && echo present", "repo"),
     ("chmod 600 .env", "repo"),
     ("set -a; . ~/.config/golems/openai-api.env; set +a; true", "repo"),
-    ("cp .env .env.bak-2026-11-24", "repo"),
+    # A backup beside a key file outside any repo; inside a repo it is a new
+    # secret file there (test_secret_repo_writes.py: bash-cp-backup-in-repo).
+    ("cp ~/.config/golems/openai-api.env ~/.config/golems/openai-api.env.bak-2026-11-24", "repo"),
     ("cat src/*.ts", "repo"),
     ("cd src && cat app.ts", "repo"),
     ("echo ~/.codex/auth.json", "repo"),
@@ -273,7 +278,6 @@ ALLOW = [
     ("echo hi | python3 consumer.py", "repo"),
     ("git log --oneline -3 | python3 -c \"import sys; print(len(sys.stdin.read()))\"", "repo"),
     ("awk '{print $1}' README.md", "repo"),
-    ("jq '.env | keys' ~/.claude/settings.json", "repo"),
     ("echo 'print(1 + 1)' | python3", "repo"),
     ("bash <<'EOF'\necho hi\nEOF", "repo"),
     ("sh <<< 'ls -la'", "repo"),
@@ -443,6 +447,25 @@ def test_ordinary_work_is_allowed(world, command, where):
     proc = run(bash(command, _cwd(world, where)))
     assert proc.returncode == 0, (command, proc.stdout, proc.stderr)
     assert json.loads(proc.stdout) == {}
+
+
+@pytest.mark.parametrize("options", ["", "--sdk iphonesimulator ", "-toolchain Example "],
+                         ids=["plain", "sdk", "toolchain"])
+def test_xcrun_refuses_xctest_help(world, options):
+    proc = run(bash(f"xcrun {options}xctest -help", world["repo"]))
+    assert proc.returncode == 2 and decision(proc) == "deny"
+    assert "print environment variables" in reason(proc)
+
+
+@pytest.mark.parametrize("command", [
+    "xcrun xctest Example.xctest",
+    "xcrun swift xctest -help",
+    "xcrun --sdk xctest swift -help",
+    "xcrun -help xctest Example.xctest",
+], ids=["bundle", "other-tool", "option-value", "launcher-help"])
+def test_xcrun_allows_xctest_bundle_and_data(world, command):
+    proc = run(bash(command, world["repo"]))
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {}
 
 
 def test_masked_reader_is_the_sanctioned_path(world):

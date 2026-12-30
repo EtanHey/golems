@@ -33,10 +33,7 @@ Full procedure: [references/wizard.md](references/wizard.md); phase checklist:
    reads `release-gate.json` (the only classification): `INSTALL` never clones, `CLONE` only for
    `kind:"none"` on a workspace, `REFUSE` clones nothing. Then
    `bun <golem-install-dir>/scripts/install-codex-config.mjs --source-dir <source>/config/codex`
-   renders the implementation/internal-mechanical roles into the two model keys, preserving all non-model settings. Then
-   `bun <golem-install-dir>/scripts/install-cmuxlayer-fleet.mjs` writes cmuxlayer's
-   `~/.config/cmuxlayer/fleet.json` (golems coordination/outbox/launcher paths) only if absent;
-   add `--with-worktree-bootstrap` only once the installed cmuxlayer supports that key (after #857).
+   renders the implementation/internal-mechanical roles into the two model keys, preserving all non-model settings.
 4. **MCP:** `golems/scripts/sync/sync-config.sh --diff`, confirm, then `--enforce`.
 5. **`.claude.local.md`** in each existing checkout that has a `CLAUDE.md` (gitignored).
    A machine whose skill links point at a stale `~/.golems/skills` copy: `bun <golem-install-dir>/scripts/repoint-skills.mjs
@@ -95,7 +92,8 @@ Release skills live in `$HOME/.golems/current/skills/golem-powers/`. The discove
 The release installer links the separate Claude and agents lists in
 `skills/catalog.json`; shared helpers without `SKILL.md` are never installed as
 skills. Existing foreign-repo links and real directories are preserved. Use the
-release installer to keep this curated set instead of linking every library directory:
+release installer to keep this curated set instead of linking every library directory.
+The owner runs this step; an agent's guards refuse a piped installer:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/EtanHey/golems/master/scripts/release/install.sh | sh -s -- --channel nightly

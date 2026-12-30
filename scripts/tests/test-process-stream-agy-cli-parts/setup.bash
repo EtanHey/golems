@@ -508,20 +508,13 @@ EOF
     printf '%s\n' "$dir"
 }
 
+# Each fake scorer appends one start line and one finish line to an append-only
+# log; scorer_max_concurrency reads the peak from it. No shared counter and no
+# lock: Ubuntu 26.04's uutils mkdir can let two racers create the same
+# directory, so a mkdir mutex lost increments here (CI: max 3 of 4).
 install_timed_parallel_agy() {
     cat > "$FAKE_BIN/agy" <<'SH'
 #!/bin/bash
-lock="$PARALLEL_STATE_DIR/lock"
-while ! mkdir "$lock" 2>/dev/null; do
-    sleep 0.01
-done
-active=$(cat "$PARALLEL_STATE_DIR/active" 2>/dev/null || echo 0)
-active=$((active + 1))
-printf '%s\n' "$active" > "$PARALLEL_STATE_DIR/active"
-maximum=$(cat "$PARALLEL_STATE_DIR/max" 2>/dev/null || echo 0)
-[ "$active" -le "$maximum" ] || printf '%s\n' "$active" > "$PARALLEL_STATE_DIR/max"
-rmdir "$lock"
-
 case "$*" in
     *"segment ONE"*) label="ONE"; delay=0.5; title="First Finishes Last" ;;
     *"segment TWO"*) label="TWO"; delay=0.1; title="Second Frees First Slot" ;;
@@ -556,17 +549,52 @@ else
     sleep "$delay"
 fi
 printf 'finish:%s\n' "$label" >> "$PARALLEL_STATE_DIR/events"
-
-while ! mkdir "$lock" 2>/dev/null; do
-    sleep 0.01
-done
-active=$(cat "$PARALLEL_STATE_DIR/active")
-printf '%s\n' $((active - 1)) > "$PARALLEL_STATE_DIR/active"
-rmdir "$lock"
-
 printf '{"score":9,"type":"hype","title":"%s","summary":"A deterministic parallel scoring fixture completes out of order."}\n' "$title"
 SH
     chmod +x "$FAKE_BIN/agy"
+}
+
+# scorer_max_concurrency <state-dir> — peak number of fake scorers between their
+# start and finish lines. Each line is one O_APPEND write by bash's own printf,
+# so the log order is the real order and needs no coreutils lock.
+scorer_max_concurrency() {
+    awk '/^start:/ { n++; if (n > m) m = n } /^finish:/ { n-- } END { print m + 0 }' "$1/events"
+}
+
+# install_nonexclusive_mkdir_with_read_gate — test double for the CI failure.
+# mkdir lets every caller into "$PARALLEL_STATE_DIR/lock", as uutils mkdir did
+# on Ubuntu 26.04. cat holds the first two readers of "$PARALLEL_STATE_DIR/active"
+# until both have read it, so a counter guarded by that lock loses an update
+# every run instead of 1 run in ~25. Every other mkdir and cat is the real one.
+install_nonexclusive_mkdir_with_read_gate() {
+    cat > "$FAKE_BIN/mkdir" <<'SH'
+#!/bin/bash
+if [ "$#" -eq 1 ] && [ -n "${PARALLEL_STATE_DIR:-}" ] && [ "$1" = "$PARALLEL_STATE_DIR/lock" ]; then
+    /bin/mkdir -p "$1"
+    exit 0
+fi
+exec /bin/mkdir "$@"
+SH
+
+    cat > "$FAKE_BIN/cat" <<'SH'
+#!/bin/bash
+if [ "$#" -ne 1 ] || [ -z "${PARALLEL_STATE_DIR:-}" ] || [ "$1" != "$PARALLEL_STATE_DIR/active" ]; then
+    exec /bin/cat "$@"
+fi
+content=$(/bin/cat "$1" 2>/dev/null)
+read_status=$?
+gate="$PARALLEL_STATE_DIR/read-gate"
+if ( set -C; : > "$gate.1" ) 2>/dev/null || ( set -C; : > "$gate.2" ) 2>/dev/null; then
+    deadline=$((SECONDS + 5))
+    while [ ! -e "$gate.1" ] || [ ! -e "$gate.2" ]; do
+        [ "$SECONDS" -lt "$deadline" ] || break
+        sleep 0.01
+    done
+fi
+[ "$read_status" -eq 0 ] || exit "$read_status"
+printf '%s\n' "$content"
+SH
+    chmod +x "$FAKE_BIN/mkdir" "$FAKE_BIN/cat"
 }
 
 make_parallel_circuit_fixture() {
@@ -589,13 +617,8 @@ make_parallel_circuit_fixture() {
 install_failing_parallel_agy_with_codex_fallback() {
     cat > "$FAKE_BIN/agy" <<'SH'
 #!/bin/bash
-lock="${AGY_CALLS_FILE}.lock"
-while ! mkdir "$lock" 2>/dev/null; do
-    sleep 0.01
-done
-calls=$(cat "$AGY_CALLS_FILE" 2>/dev/null || echo 0)
-printf '%s\n' $((calls + 1)) > "$AGY_CALLS_FILE"
-rmdir "$lock"
+# One appended line per call: a lock-free count (see install_timed_parallel_agy).
+printf 'call\n' >> "$AGY_CALLS_FILE"
 sleep 0.15
 printf 'agy unavailable\n' >&2
 exit 9

@@ -9,6 +9,41 @@ stream_dir = Path(sys.argv[1])
 agent_tag = sys.argv[2]
 project = sys.argv[3]
 default_importance = int(sys.argv[4])
+if "DELIVERY_LOCK_FD" in os.environ:
+    import fcntl
+    import math
+    import signal
+    import time
+    started = time.monotonic()
+    if "DELIVERY_CODE_DIR" in os.environ:
+        # The stdin entry has no usable __file__. Use the CLI's adjacent
+        # deadline helper and count lock wait and payload hashing against it.
+        sys.path.insert(0, os.environ["DELIVERY_CODE_DIR"])
+        from deadline import TIMEOUT_MESSAGE, deadline as delivery_deadline
+
+        def timed_out(*_):
+            print(TIMEOUT_MESSAGE, file=sys.stderr)
+            sys.exit(124)
+
+        signal.signal(signal.SIGALRM, timed_out)
+        signal.setitimer(signal.ITIMER_REAL, max(0.001, delivery_deadline() - time.monotonic()))
+    # The holder hashes the whole recording. Both callers allow 15 minutes,
+    # so two five-minute waits still leave time for delivery.
+    wait = float(os.environ.get("STALKER_DELIVERY_LOCK_SECONDS", "300"))
+    if not math.isfinite(wait) or wait < 0:
+        sys.exit("Invalid delivery lock timeout")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(int(os.environ["DELIVERY_LOCK_FD"]), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print(f"Delivery lock still busy after {wait:g} seconds", file=sys.stderr)
+                sys.exit(75)
+            time.sleep(min(remaining, 0.1))
+
 name = stream_dir.name
 date_match = re.search(r"(\d{4}-\d{2}-\d{2})", name)
 run_date = date_match.group(1) if date_match else "unknown-date"
@@ -173,10 +208,17 @@ records.append(payload(
     importance=default_importance,
 ))
 
-digest = read_text(stream_dir / "digest.md")
+digest_path = stream_dir / "digest.md"
+digest_bytes = digest_path.read_bytes() if digest_path.exists() else b""
+digest = digest_bytes.decode(errors="replace")
 if digest.strip():
-    digest_hash = hashlib.sha256(digest.encode()).hexdigest()
+    # The delivery verifier hashes the original bytes, including CRLF.
+    digest_hash = hashlib.sha256(digest_bytes).hexdigest()
     records.append(payload(f"human-digest:{digest_hash}", f"[{run_date}] {name} human digest\n\n{digest}", memory_type="journal"))
 
+if "DELIVERY_LOCK_FD" in os.environ:
+    # Private header consumed by build_brain_payloads. Pin the trusted
+    # supervisor to the lock owner's interpreter, never the configured adapter.
+    print(started, sys.executable)
 for record in records:
     print(json.dumps(record, sort_keys=True))

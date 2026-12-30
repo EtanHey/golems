@@ -8,6 +8,7 @@ label=com.golems.stalker-morning-digest
 source_plist="$script_dir/$label.plist"
 installed_plist="$task_home/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
+source "$script_dir/unload-label.sh"
 
 mkdir -p "$task_home/Library/LaunchAgents" "$golems_root/docs.local/stalker-golem"
 
@@ -21,9 +22,10 @@ for argument in "$@"; do
   esac
 done
 
+lock_install "$label"
 if [[ $uninstall == 1 ]]; then
   if [[ $skip_launchctl == 0 ]]; then
-    launchctl bootout "$domain/$label" 2>/dev/null || true
+    unload_label "$label"
   fi
   rm -f "$installed_plist"
   printf 'uninstalled %s\n' "$label"
@@ -34,11 +36,10 @@ NODE_BIN=${NODE_BIN:-$(command -v node)} GOLEMS_ROOT=$golems_root HOME=$task_hom
   "$script_dir/render-plist.sh" "$source_plist" "$installed_plist.candidate"
 "${NODE_BIN:-$(command -v node)}" "$script_dir/named-program.mjs" "$installed_plist.candidate"
 plutil -lint "$installed_plist.candidate" >/dev/null
-mv "$installed_plist.candidate" "$installed_plist"
-
 if [[ $skip_launchctl == 0 ]]; then
-  launchctl bootout "$domain/$label" 2>/dev/null || true
-  launchctl bootstrap "$domain" "$installed_plist"
+  activate_candidate "$label" "$installed_plist"
+else
+  mv "$installed_plist.candidate" "$installed_plist"
 fi
 
 printf 'installed %s\n' "$installed_plist"

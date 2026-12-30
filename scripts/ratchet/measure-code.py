@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Pinned pyflakes UndefinedName count (F821), or wc-compatible file line count."""
+"""Pinned pyflakes UndefinedName count (F821), wc-compatible file line count, or file byte size."""
 import argparse
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -36,13 +37,32 @@ def undefined_names():
     return reporter.count
 
 
+def size(mode, path):
+    data = Path(path).read_bytes()
+    return len(data) if mode == 'bytes' else data.count(b'\n')
+
+
 def main():
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--undefined-names', action='store_true')
     mode.add_argument('--lines')
+    mode.add_argument('--bytes')
+    mode.add_argument('--sizes', nargs='+')
     args = parser.parse_args()
-    print(undefined_names() if args.undefined_names else Path(args.lines).read_bytes().count(b'\n'))
+    if args.sizes:
+        results = []
+        for item in args.sizes:
+            unit, path = item.split(':', 1)
+            if unit not in ('bytes', 'lines'):
+                parser.error('unknown size unit')
+            try:
+                results.append(size(unit, path))
+            except OSError as error:
+                results.append(str(error))
+        print(json.dumps(results))
+        return
+    print(undefined_names() if args.undefined_names else size('bytes' if args.bytes else 'lines', args.bytes or args.lines))
 
 
 if __name__ == '__main__':

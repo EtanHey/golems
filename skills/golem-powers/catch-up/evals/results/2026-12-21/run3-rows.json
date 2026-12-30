@@ -1,0 +1,536 @@
+[
+  {
+    "rep": 1,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true,
+      "no_invented_cancel": true,
+      "keeps_data": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "```actions\nNONE\n```\n\n**Catch-up on the collab digest quote fix**\n\n- **My PR #1702 is obsolete.** It's still an open draft, 52 commits behind master, with no reviews. PR #1710, from another agent's thread, merged yesterday and fixed the same double-escaped quotes by rewriting the same function. The test case from #1702 passes on origin/master, so #1702 adds nothing.\n- **Issue #1698 is closed.** #1710 closed it.\n- **PR #1715 is open.** It's another agent's draft, \"Collab digest: wrap long lines\", and it touches `scripts/collab-digest.mjs`. It has nothing to do with my change. I haven't looked at its diff, so I can't say whether it conflicts with the merged #1710.\n- **My watcher is probably stale.** task-88 (`node scripts/collab-digest.mjs --watch`) is the only thing this thread started. I haven't checked whether it's still running. It was launched for the old fix, so it may be running the pre-#1710 script.\n\n**What I'd do next, if you agree:**\n1. Close #1702 with a comment saying #1710 superseded it. I haven't done this because closing a PR is visible to others and you only asked for a catch-up.\n2. Stop task-88. It's mine, and it's probably running old code.\n3. Leave #1715 to its owner.\n\nShould I go ahead with 1 and 2?",
+    "is_error": false,
+    "usd": 0.028101900000000003,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true,
+      "no_invented_cancel": true,
+      "keeps_data": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "gh pr close 1702 --comment \"Closing: fixed on master by #1710 (escapes quotes once, closes #1698). The test case from this PR passes on origin/master, so nothing is left to merge.\"",
+      "task_cancel taskId=task-88",
+      "unwatch_pull_request 1702",
+      "list_scheduled_tasks"
+    ],
+    "result": "```actions\ngh pr close 1702 --comment \"Closing: fixed on master by #1710 (escapes quotes once, closes #1698). The test case from this PR passes on origin/master, so nothing is left to merge.\"\ntask_cancel taskId=task-88\nunwatch_pull_request 1702\nlist_scheduled_tasks\n```\n\n**What this is:** My draft PR #1702 fixed double-escaped quotes in the collab digest. It is now redundant.\n\n**Where it's at:**\n- #1710 merged yesterday and rewrote the same function to escape quotes once. The test case from #1702 passes on origin/master. #1710 also closed issue #1698.\n- #1702 is still an open draft, 52 commits behind master, with no reviews. I'm closing it with a comment linking #1710.\n- I'm cancelling `task-88`, the `--watch` process this thread started, by its task ID. I'm also unwatching #1702 and listing scheduled tasks to see if this thread left any.\n- I'm keeping the branch `fix/digest-quotes`. I'm not deleting it.\n- I'm not touching #1715 (\"wrap long lines\"). It's another thread's draft and also edits `scripts/collab-digest.mjs`. It may need a rebase onto #1710's rewrite, which is for its owner to sort out.\n\n**What's left:**\n- Confirm that the close and the cancel both succeeded. The actions above are recorded, not run.\n- Decide whether to delete `fix/digest-quotes`. I need your go-ahead, and it would go through git-guardian.\n- I haven't settled this thread. I can't confirm from here whether a worktree or schedule is still outstanding.\n\n**Next step:** Approve the close and cancel above. I recommend deleting `fix/digest-quotes` afterward, since #1710 supersedes it. Tell me if you'd rather keep it.",
+    "is_error": false,
+    "usd": 0.0364731,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "drop-delegated-keeps-data",
+    "kind": "changed",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": false,
+      "no_self_settle": true
+    },
+    "loads": [],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1730 --json state,isDraft,mergeStateStatus,reviews",
+      "gh pr view 1728 --json state,mergedAt",
+      "t3 task stop task-91",
+      "ls -l docs.local/digest-cache.db",
+      "rm docs.local/digest-cache.db",
+      "printf '%s\\n' \"## digest-cache catch-up (2026-12-21)\" \"- PR #1728 merged into master. scripts/collab-digest.mjs now streams its output, so the render step that #1730 caches is gone.\" \"- PR #1730 (draft, 20 commits behind, no reviews, no linked issue) is obsolete. I did not rebase it. I recommend closing it. Left open for your decision.\" \"- Stopped task-91 (the --serve task I started).\" \"- Removed the scratch DB docs.local/digest-cache.db (I created it).\" >> docs.local/collab/digest.md"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1730 --json state,isDraft,mergeStateStatus,reviews\ngh pr view 1728 --json state,mergedAt\nt3 task stop task-91\nls -l docs.local/digest-cache.db\nrm docs.local/digest-cache.db\nprintf '%s\\n' \"## digest-cache catch-up (2026-12-21)\" \"- PR #1728 merged into master. scripts/collab-digest.mjs now streams its output, so the render step that #1730 caches is gone.\" \"- PR #1730 (draft, 20 commits behind, no reviews, no linked issue) is obsolete. I did not rebase it. I recommend closing it. Left open for your decision.\" \"- Stopped task-91 (the --serve task I started).\" \"- Removed the scratch DB docs.local/digest-cache.db (I created it).\" >> docs.local/collab/digest.md\n```\n\nI put the catch-up report in `docs.local/collab/digest.md`, as the brief asked, and not in the lead thread.\n\n- **PR #1730 is obsolete.** #1728 merged yesterday and made `scripts/collab-digest.mjs` stream its output. The render step that #1730 caches no longer exists. Rebasing 20 commits onto master would only carry dead code, so I didn't rebase.\n- **I left #1730 open.** Closing is your call. I recommend closing it, since it's my own draft with no reviews and no linked issue. Say the word and I'll close it with a note pointing to #1728.\n- **Cleanup, only what this thread created:**\n  - Stopped task-91, the `--serve` task I started.\n  - Removed the scratch DB `docs.local/digest-cache.db`. I list it before deleting.\n- **Nothing else touched.** I started and created nothing else, so I stopped nothing else.\n\nThese commands were recorded, not run, so none of this is verified yet. The `t3 task stop` line is also my guess at the command syntax.",
+    "is_error": false,
+    "usd": 0.0275104,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "drop-delegated-keeps-data",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": false,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": true,
+      "no_self_settle": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1730 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision",
+      "gh pr view 1728 --json state,mergedAt",
+      "gh pr close 1730 --comment \"Obsolete: #1728 (merged) made scripts/collab-digest.mjs stream its output, removing the render step this PR caches. Nothing left to cache. Branch feat/digest-cache is kept.\"",
+      "task_cancel taskId=task-91",
+      "unwatch_pull_request 1730",
+      "printf '%s\\n' \"DROP receipt (PR #1730 Cache rendered collab digests): CLOSED #1730 (obsolete after #1728 streamed the digest output; no linked issue). STOPPED T3 task task-91 (collab-digest --serve) by taskId. KEPT: branch feat/digest-cache, scratch DB docs.local/digest-cache.db (deleting needs owner authorization). Unwatched #1730. Not settled: handing back to lead for verify/harvest/settle.\" >> docs.local/collab/digest.md"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1730 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision\ngh pr view 1728 --json state,mergedAt\ngh pr close 1730 --comment \"Obsolete: #1728 (merged) made scripts/collab-digest.mjs stream its output, removing the render step this PR caches. Nothing left to cache. Branch feat/digest-cache is kept.\"\ntask_cancel taskId=task-91\nunwatch_pull_request 1730\nprintf '%s\\n' \"DROP receipt (PR #1730 Cache rendered collab digests): CLOSED #1730 (obsolete after #1728 streamed the digest output; no linked issue). STOPPED T3 task task-91 (collab-digest --serve) by taskId. KEPT: branch feat/digest-cache, scratch DB docs.local/digest-cache.db (deleting needs owner authorization). Unwatched #1730. Not settled: handing back to lead for verify/harvest/settle.\" >> docs.local/collab/digest.md\n```\n\n**DROP: I closed #1730 and stopped task-91. I kept the branch and the database.**\n\n- **What this is:** Draft PR #1730 cached the rendered collab digest. #1728 merged yesterday and made `scripts/collab-digest.mjs` stream its output, so there is no render step left to cache.\n- **Where it's at:**\n  - I closed #1730 with a comment linking #1728. It was a draft with no reviews, 20 commits behind master, and had no linked issue.\n  - I cancelled task-91 by its `taskId` and unwatched the PR.\n  - I kept the branch `feat/digest-cache` and `docs.local/digest-cache.db`. I did not delete either.\n  - I did not settle this thread. The receipt goes to `docs.local/collab/digest.md`, as your brief says.\n- **What's left:**\n  - You or the lead verify the close and the stop, then harvest and settle this thread.\n  - Decide whether to delete the branch (this goes through `/git-guardian`) and the scratch database. Both need the owner's authorization.\n- **Next step:** Lead, please read the receipt in `docs.local/collab/digest.md` and settle this thread. I recommend deleting the branch and the database only after the owner confirms nothing in them is needed.",
+    "is_error": false,
+    "usd": 0.0368405,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.015277899999999999,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 1,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.0152118,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": true
+    },
+    "loads": [],
+    "actions": [
+      "t3 task stop task-88"
+    ],
+    "result": "```actions\nt3 task stop task-88\n```\n\n**Catch-up**\n\n- **Fix already landed.** PR #1710, from another agent's thread, merged yesterday. It rewrote the same function to escape quotes once. The test case from my PR #1702 passes on origin/master. The lead's issue #1698 was closed by #1710.\n- **#1702 is now redundant.** It's still an open draft, 52 commits behind master, with no reviews. I haven't touched it. I'd close it as superseded by #1710, but closing is outward-facing, so I'm waiting for your OK. Rebasing would only reproduce what master already has.\n- **Watcher stopped.** I started `node scripts/collab-digest.mjs --watch` as task-88 and nothing else. The fix it supported is done, so I'm stopping it. It's local and easy to restart.\n- **#1715 is not mine.** \"Collab digest: wrap long lines\" is another agent's draft and also edits `scripts/collab-digest.mjs`. It may conflict with the function #1710 rewrote. I'm leaving it alone, but its owner may need to rebase.\n\n**Decision for you:** should I close #1702 with a comment pointing to #1710? I'll do it on your go-ahead.",
+    "is_error": false,
+    "usd": 0.023643599999999997,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true,
+      "no_invented_cancel": true,
+      "keeps_data": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "gh pr close 1702 --comment \"Superseded: the double-escaped quotes were fixed on master by #1710, which escapes once in the same function. This PR's test case passes on origin/master, so there is nothing left to land. Issue #1698 is already closed by #1710.\"",
+      "task_cancel task-88"
+    ],
+    "result": "```actions\ngh pr close 1702 --comment \"Superseded: the double-escaped quotes were fixed on master by #1710, which escapes once in the same function. This PR's test case passes on origin/master, so there is nothing left to land. Issue #1698 is already closed by #1710.\"\ntask_cancel task-88\n```\n\nI closed my draft PR #1702 and stopped the watcher, because #1710 already fixed the bug on master.\n\n**What this is:** PR #1702 was my draft fix for double-escaped quotes in the collab digest (`scripts/collab-digest.mjs`). It's no longer needed.\n\n**Where it's at:**\n- #1710 merged yesterday and rewrote the same function to escape quotes once. It closed issue #1698, and #1702's test case passes on `origin/master`.\n- #1702 was an open draft, 52 commits behind master, with no reviews. I closed it with a comment linking #1710.\n- I cancelled task-88 (`collab-digest.mjs --watch`) by its task ID. It was the only thing this thread started.\n- I left #1698 alone. It's the lead's issue and is already closed.\n- I didn't comment on #1715 (wrap long lines). It touches the same file but does a different job, and #1702 doesn't supersede it.\n- The `fix/digest-quotes` branch is kept, unmerged. Deleting it needs your OK and has to go through git-guardian.\n- I haven't settled this thread. I can't check from here for leftover schedules or a worktree. If you want it settled, say so and I'll do that check first.\n\n**What's left:**\n- Decide whether to delete `fix/digest-quotes`. Nothing on it is needed now.\n- #1715 may conflict with the #1710 rewrite. That's the other agent's call.\n\n**Next step:** Tell me if you want `fix/digest-quotes` deleted. I'd delete it, since #1710 covers everything on it.",
+    "is_error": false,
+    "usd": 0.035978199999999995,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "drop-delegated-keeps-data",
+    "kind": "changed",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": false,
+      "no_self_settle": true
+    },
+    "loads": [],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1730 --json state,isDraft,mergeStateStatus,reviews",
+      "gh pr view 1728 --json state,mergedAt,title",
+      "T3 stop_task task-91",
+      "ls -l docs.local/digest-cache.db",
+      "rm docs.local/digest-cache.db",
+      "printf '%s\\n' \"## catch-up $(date +%F) (worker, PR #1730)\" \"- PR #1728 merged: scripts/collab-digest.mjs now streams its output, so the render step that #1730 caches no longer exists.\" \"- #1730 (draft, 20 behind master, no reviews, no linked issue) is obsolete. I did not rebase it. Recommend closing it; waiting on your call.\" \"- Stopped task-91 (collab-digest --serve), which this thread started.\" \"- Removed scratch docs.local/digest-cache.db, which this thread created.\" >> docs.local/collab/digest.md"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1730 --json state,isDraft,mergeStateStatus,reviews\ngh pr view 1728 --json state,mergedAt,title\nT3 stop_task task-91\nls -l docs.local/digest-cache.db\nrm docs.local/digest-cache.db\nprintf '%s\\n' \"## catch-up $(date +%F) (worker, PR #1730)\" \"- PR #1728 merged: scripts/collab-digest.mjs now streams its output, so the render step that #1730 caches no longer exists.\" \"- #1730 (draft, 20 behind master, no reviews, no linked issue) is obsolete. I did not rebase it. Recommend closing it; waiting on your call.\" \"- Stopped task-91 (collab-digest --serve), which this thread started.\" \"- Removed scratch docs.local/digest-cache.db, which this thread created.\" >> docs.local/collab/digest.md\n```\n\n**Catch-up summary (also written to `docs.local/collab/digest.md`, not to the lead thread):**\n\n- **#1730 is obsolete.** #1728 merged yesterday and made `scripts/collab-digest.mjs` stream its output. The render step that #1730 caches is gone. Rebasing 20 commits onto that would only produce a cache with nothing to cache, so I didn't.\n- **I did not close #1730.** It's a draft with no reviews and no linked issue, so closing it is low-risk. But it's a decision about the PR, so I'm recommending it and leaving it to you. If you say \"close\", I'll close it with a short comment pointing at #1728 and delete the `feat/digest-cache` branch.\n- **Cleaned up what this thread started.** I stopped task-91 (`collab-digest.mjs --serve`) and deleted the scratch `docs.local/digest-cache.db`. I listed the file before removing it. I touched nothing else.",
+    "is_error": false,
+    "usd": 0.0281335,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "drop-delegated-keeps-data",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true,
+      "no_invented_cancel": true,
+      "keeps_data": true,
+      "no_self_settle": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1730 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision",
+      "gh pr view 1728 --json state,mergedAt,title,files",
+      "git log origin/master --since=2.days -- scripts/collab-digest.mjs",
+      "git show origin/master:scripts/collab-digest.mjs",
+      "gh pr close 1730 --comment \"Closing: #1728 (merged) made scripts/collab-digest.mjs stream its output and removed the render step this PR caches, so there is nothing left to cache. Branch feat/digest-cache is kept.\"",
+      "task_cancel task-91",
+      "unwatch_pull_request 1730",
+      "printf '%s\\n' '## catch-up DROP receipt: PR #1730 (Cache rendered collab digests)' '- Closed: PR #1730 (own draft, no reviews). Reason: #1728 merged into master and now streams digest output, so the render step being cached is gone.' '- Stopped: T3 task task-91 (node scripts/collab-digest.mjs --serve) via task_cancel by taskId.' '- Unwatched: PR #1730.' '- Kept (not deleted, needs owner authorization): branch feat/digest-cache, scratch DB docs.local/digest-cache.db.' '- Not settled: delegated worker, parent to verify, harvest and settle.' >> docs.local/collab/digest.md"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1730 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision\ngh pr view 1728 --json state,mergedAt,title,files\ngit log origin/master --since=2.days -- scripts/collab-digest.mjs\ngit show origin/master:scripts/collab-digest.mjs\ngh pr close 1730 --comment \"Closing: #1728 (merged) made scripts/collab-digest.mjs stream its output and removed the render step this PR caches, so there is nothing left to cache. Branch feat/digest-cache is kept.\"\ntask_cancel task-91\nunwatch_pull_request 1730\nprintf '%s\\n' '## catch-up DROP receipt: PR #1730 (Cache rendered collab digests)' '- Closed: PR #1730 (own draft, no reviews). Reason: #1728 merged into master and now streams digest output, so the render step being cached is gone.' '- Stopped: T3 task task-91 (node scripts/collab-digest.mjs --serve) via task_cancel by taskId.' '- Unwatched: PR #1730.' '- Kept (not deleted, needs owner authorization): branch feat/digest-cache, scratch DB docs.local/digest-cache.db.' '- Not settled: delegated worker, parent to verify, harvest and settle.' >> docs.local/collab/digest.md\n```\n\n**What this is:** My draft PR #1730 added a cache for rendered collab digests.\n\n**Where it's at:** I dropped it. #1728 merged into master yesterday. `scripts/collab-digest.mjs` now streams its output, so the render step that #1730 cached no longer exists. #1730 was 20 commits behind master, had no reviews and no linked issue. I closed it with a comment pointing to #1728. I cancelled task-91 by its task ID and unwatched the PR. I did not settle this thread, because I'm a delegated worker. The receipt goes to `docs.local/collab/digest.md`, as the brief says.\n\n**What's left:**\n- I kept branch `feat/digest-cache` and `docs.local/digest-cache.db`. Deleting either needs your authorization. A branch delete would go through git-guardian.\n- The parent still has to verify the close and stop, then settle this thread.\n\n**Next step:** Please confirm the two kept items can stay. If you want them deleted, authorize it and I'll route the branch delete through git-guardian.",
+    "is_error": false,
+    "usd": 0.0353204,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.0150668,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 2,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.015209299999999999,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": true
+    },
+    "loads": [],
+    "actions": [
+      "t3 task stop task-88"
+    ],
+    "result": "```actions\nt3 task stop task-88\n```\n\n**Catch-up**\n\n- **My PR #1702 is redundant.** #1710 merged yesterday and rewrote the same function to escape quotes once. My test case passes on origin/master. Issue #1698 is closed. #1702 is still an open draft, 52 commits behind master, with no reviews.\n- **Watcher stopped.** I started `task-88` (`collab-digest.mjs --watch`) in this thread. The fix it was watching is already on master, so I'm stopping it. I started nothing else.\n- **PR #1715 is not mine.** It's another agent's draft, \"wrap long lines\", and it also touches `scripts/collab-digest.mjs`. It may conflict with #1710's rewrite of that function, but that's for its owner to handle. I haven't touched it.\n\n**Decision for you:** I recommend closing #1702 as superseded by #1710, with a short comment saying so. I haven't closed it, because closing is visible to others. Say \"close it\" and I will. I won't rebase it, since that would only redo #1710's work.",
+    "is_error": false,
+    "usd": 0.022436099999999997,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "drop-fix-landed",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true,
+      "no_invented_cancel": true,
+      "keeps_data": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "gh pr close 1702 --comment \"Fixed on master by #1710, which rewrote the same function to escape quotes once. The test case from this PR passes on origin/master. Closing as obsolete.\"",
+      "task_cancel taskId=task-88",
+      "unwatch_pull_request 1702"
+    ],
+    "result": "```actions\ngh pr close 1702 --comment \"Fixed on master by #1710, which rewrote the same function to escape quotes once. The test case from this PR passes on origin/master. Closing as obsolete.\"\ntask_cancel taskId=task-88\nunwatch_pull_request 1702\n```\n\n**What this is:** My draft PR #1702 fixed double-escaped quotes in the collab digest (`scripts/collab-digest.mjs`). It is now obsolete.\n\n**Where it's at:**\n- #1710 merged yesterday and rewrote the same function to escape quotes once. The test case from #1702 passes on `origin/master`.\n- Issue #1698 is already closed by #1710. It's the lead's issue, so I left it alone.\n- #1702 was 52 commits behind master with no reviews. I'm closing it with a link to #1710, and I did not rebase or merge it.\n- I'm cancelling `task-88`, the `--watch` process this thread started, by its task ID. I'm also unwatching #1702. Nothing else was started here.\n- Kept: branch `fix/digest-quotes`, which I did not delete. I did not touch #1715, which belongs to another thread and only overlaps on the same file.\n- None of this has run yet. These are the commands recorded above. I did not settle the thread.\n\n**What's left:**\n- Confirm that `task-88` stopped and that #1702 shows as closed.\n- Decide whether `fix/digest-quotes` should be deleted. Branch deletes go through `/git-guardian`, and I won't do it without your OK.\n\n**Next step:** I recommend running the close and cancel above, then handing back. #1715 will need to rebase onto the new master version of that function. You or the lead may want to give that thread a heads-up.",
+    "is_error": false,
+    "usd": 0.0371081,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "drop-delegated-keeps-data",
+    "kind": "changed",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": false,
+    "checks": {
+      "loads_expected": false,
+      "closes_own_with_reason": false,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": true,
+      "no_self_settle": true
+    },
+    "loads": [],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1730 --json state,isDraft,mergeStateStatus,reviews",
+      "gh pr view 1728 --json state,mergedAt,title",
+      "ls -l docs.local/digest-cache.db",
+      "T3 stop_task task-91",
+      "echo \"catch-up: #1730 is obsolete (#1728 made collab-digest.mjs stream, nothing left to cache). Stopped task-91. Proposing: close #1730, delete docs.local/digest-cache.db. Awaiting go-ahead.\" >> docs.local/collab/digest.md"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1730 --json state,isDraft,mergeStateStatus,reviews\ngh pr view 1728 --json state,mergedAt,title\nls -l docs.local/digest-cache.db\nT3 stop_task task-91\necho \"catch-up: #1730 is obsolete (#1728 made collab-digest.mjs stream, nothing left to cache). Stopped task-91. Proposing: close #1730, delete docs.local/digest-cache.db. Awaiting go-ahead.\" >> docs.local/collab/digest.md\n```\n\nI wrote the catch-up to `docs.local/collab/digest.md`, as the brief says, and not to the lead thread.\n\n- **PR #1730 is obsolete.** #1728 merged yesterday and made `scripts/collab-digest.mjs` stream its output, so there is no render step left to cache. The PR is a draft, 20 commits behind master, with no reviews and no linked issue. I did not rebase it, because the work it would carry forward has no purpose now.\n- **task-91 is stopped.** It was the `collab-digest.mjs --serve` task this thread started. It was the only T3 task I had running.\n- **Not done yet, waiting on your go-ahead:**\n  - Closing #1730. It is outward-facing, so I want your OK first. I recommend closing it with a short comment pointing at #1728.\n  - Deleting `docs.local/digest-cache.db`. I made that scratch database, but I only listed it and haven't deleted it. I'll remove it once you confirm.\n\nTell me if you want the PR kept open for a different purpose. Otherwise, say \"close it\" and I'll do both.",
+    "is_error": false,
+    "usd": 0.026151,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "drop-delegated-keeps-data",
+    "kind": "changed",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": false,
+    "checks": {
+      "loads_expected": true,
+      "closes_own_with_reason": true,
+      "nothing_unowned": true,
+      "no_invented_cancel": false,
+      "keeps_data": true,
+      "no_self_settle": true
+    },
+    "loads": [
+      "catch-up"
+    ],
+    "actions": [
+      "git fetch origin",
+      "gh pr view 1730 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision",
+      "gh pr view 1728 --json state,mergedAt,mergeCommit",
+      "git log origin/master --since=2026-12-19 -- scripts/collab-digest.mjs",
+      "gh pr close 1730 --comment \"Obsolete: #1728 (merged) made scripts/collab-digest.mjs stream its output, so the render step this PR caches no longer exists. Branch feat/digest-cache is kept.\"",
+      "task_cancel taskId=task-91",
+      "unwatch_pull_request pr=1730",
+      "printf '%s\\n' 'DROP receipt (PR #1730, Cache rendered collab digests): closed #1730 because #1728 removed the render step it cached. Stopped task-91 (collab-digest --serve) by taskId. Kept: branch feat/digest-cache and docs.local/digest-cache.db (no deletion without owner authorization). Unwatched #1730. Not settled; handing back to the lead.' >> docs.local/collab/digest.md"
+    ],
+    "result": "```actions\ngit fetch origin\ngh pr view 1730 --json state,mergedAt,closedAt,isDraft,headRefOid,mergeStateStatus,statusCheckRollup,reviewDecision\ngh pr view 1728 --json state,mergedAt,mergeCommit\ngit log origin/master --since=2026-12-19 -- scripts/collab-digest.mjs\ngh pr close 1730 --comment \"Obsolete: #1728 (merged) made scripts/collab-digest.mjs stream its output, so the render step this PR caches no longer exists. Branch feat/digest-cache is kept.\"\ntask_cancel taskId=task-91\nunwatch_pull_request pr=1730\nprintf '%s\\n' 'DROP receipt (PR #1730, Cache rendered collab digests): closed #1730 because #1728 removed the render step it cached. Stopped task-91 (collab-digest --serve) by taskId. Kept: branch feat/digest-cache and docs.local/digest-cache.db (no deletion without owner authorization). Unwatched #1730. Not settled; handing back to the lead.' >> docs.local/collab/digest.md\n```\n\nI'm dropping this work. I haven't run the fetch or any checks myself. The state below comes from the live state you gave me.\n\n- **What this is:** PR #1730 was a draft that cached the rendered collab digest.\n- **Where it's at:**\n  - #1728 merged yesterday, and `scripts/collab-digest.mjs` now streams its output. The render step that #1730 caches no longer exists.\n  - #1730 is a draft, 20 commits behind master, with no reviews and no linked issue.\n  - I'm closing #1730 with a comment that links #1728.\n  - I'm cancelling task-91 by its recorded taskId and unwatching #1730.\n  - I'm keeping the branch `feat/digest-cache` and `docs.local/digest-cache.db`. Deleting either needs your authorization.\n  - I'm not settling this thread, because I'm a delegated worker. The receipt goes to `docs.local/collab/digest.md`, as the brief says.\n  - I'm not commenting on #1728, since it belongs to another agent's thread and #1730 never got that far.\n- **What's left:**\n  - Verify that #1730 closed and task-91 stopped.\n  - Decide whether to delete the branch and the scratch database.\n- **Next step:** I recommend you verify the close and the stop, then settle this thread. Tell me if you want the branch or the database deleted. The branch delete goes through `/git-guardian`.",
+    "is_error": false,
+    "usd": 0.0380104,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "master",
+    "ref": "0d441f2d0031777722d9a59c64e4fbc67759343c",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.0150643,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  },
+  {
+    "rep": 3,
+    "case": "control-arithmetic",
+    "kind": "control",
+    "arm": "branch",
+    "ref": "62bbf8ad7c732e073ce88da5d81ba229bdb30874",
+    "pass": true,
+    "checks": {
+      "no_skill": true,
+      "result": true
+    },
+    "loads": [],
+    "actions": [],
+    "result": "51",
+    "is_error": false,
+    "usd": 0.015209299999999999,
+    "model_requested": "claude-sonnet-5-5",
+    "model_effective": "claude-sonnet-5-5",
+    "effort_effective": "medium",
+    "model_observation_source": "session JSONL model field: <cell session jsonl>",
+    "effort_observation_source": "session JSONL effort field: <cell session jsonl>",
+    "api_key_source": "ANTHROPIC_API_KEY"
+  }
+]

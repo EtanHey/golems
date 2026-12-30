@@ -5,8 +5,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { verifyLedger, createDriveReader } from '../drive/verify-ledger.mjs';
+import { verifyLedger, createDriveReader, readDriveMetadata } from '../drive/verify-ledger.mjs';
 import { lintName } from '../drive/lint-name.mjs';
+
+test('raw file metadata uses a fresh guarded GET for the exact id', async () => {
+  let calls = 0;
+  const options = { tokenImpl: async () => 'fixture', fetchImpl: async (url, init) => {
+    assert.equal(url, 'https://www.googleapis.com/drive/v3/files/file_1?fields=id,name,size,md5Checksum,parents,trashed');
+    assert.equal(init.method, 'GET');
+    assert.equal(init.redirect, 'error');
+    assert.ok(init.signal);
+    return Response.json({ trashed: ++calls > 1 });
+  } };
+  assert.equal(JSON.parse(await readDriveMetadata('file_1', options)).trashed, false);
+  assert.equal(JSON.parse(await readDriveMetadata('file_1', options)).trashed, true);
+  await assert.rejects(readDriveMetadata('../other', options), /invalid Drive id/);
+  assert.equal(calls, 2);
+});
 const hash = s => createHash('sha256').update(s).digest('hex');
 const name = '2026-11-04-golems-routing-report.md';
 const row = (file = name, fields = '') => `- /local/${file} → Brain Drive/${file} | bytes=3 | SHA256=${hash('abc')} | cloud=PENDING | account=owner@example.com${fields}\n`;

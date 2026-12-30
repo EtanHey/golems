@@ -69,8 +69,7 @@ function launcherBody(text: string) {
   return text.slice(at + marker.length);
 }
 
-// The exact text cmuxlayer's line parser reads: `seatRegistry:` up to the
-// next column-0 line (seat-identity.ts parseSeatRegistryConfig).
+// Compare the complete seatRegistry block up to the next column-zero key.
 function seatBlock(text: string) {
   const lines = text.split("\n");
   const start = lines.findIndex((l) => /^seatRegistry:\s*$/.test(l));

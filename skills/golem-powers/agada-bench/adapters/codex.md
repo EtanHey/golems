@@ -23,9 +23,9 @@ codex --model "$(node scripts/model-roles.mjs codex.implement --field model)" \
 
 ---
 
-## Spawn brief template (sent via `mcp__cmuxlayer__send_to` after pane boot)
+## Spawn brief template (the judge's `delegate_task` text points at it)
 
-Written to disk at `<output_dir>/spawn-briefs/codexJudge-<run-id>.md` and dispatcher sends:
+Written to disk at `<output_dir>/spawn-briefs/codexJudge-<run-id>.md`; the task text is:
 
 ```
 Read <output_dir>/spawn-briefs/codexJudge-<run-id>.md and execute.
@@ -98,7 +98,7 @@ For every row in `<corpus_path>`, emit one JSONL line to `<output_path>` with:
 
 ## Detection of completion
 
-Same as claudeJudge: `dispatch-judges.py` polls output file size + last-modified + row count match against corpus.
+Same as claudeJudge: completion wakes you, then the row count must match the corpus.
 
 `--judge-timeout`: 35 min for codexJudge (Codex CLI has slightly slower per-row latency than Claude Code).
 
@@ -128,7 +128,7 @@ unique_catches:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Codex CLI auth prompt at boot | `~/.codex/auth.json` missing or expired | Run `codex auth login` in a separate pane; restart codexJudge. |
+| Codex CLI auth prompt at boot | `~/.codex/auth.json` missing or expired | Run `codex auth login`; restart codexJudge. |
 | Judge writes rows with all label=0 | Brief didn't emphasize codex's role as independent voter | Codex tends to be conservative; verify it's actually reading chunk bodies, not just summaries. |
 | Slower per-row than claudeJudge | Codex API latency naturally higher | Acceptable. Set `--judge-timeout 35` (default for this adapter). |
 | FM12 hallucinations | Has never been observed in v1.1; flag loudly if it happens | Treat as judge-integrity-failure; rerun. |
@@ -147,6 +147,6 @@ Don't drop codex unless its mean κ jumps > 0.65 sustained across 2+ runs.
 
 ## Provenance
 
-- Launcher convention: `$HOME/.golems/skills/golem-powers/cmux-agents/adapters/codex.md`
+- Launcher convention: `/repogolem`
 - W3.2 measurement: `references/judge-panel.md` §"W3.2's κ matrix"
 - v1.1 reference behavior: Runs 2/3/4 codex outputs in `$ORCHESTRATOR_ROOT/docs.local/plans/2026-05-15-agada-bench-4way-judge/phase-1-judgments/codex.jsonl`

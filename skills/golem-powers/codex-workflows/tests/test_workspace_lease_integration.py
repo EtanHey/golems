@@ -75,6 +75,42 @@ def test_reserve_failure_does_not_allocate(workflow):
         workflow.ledger.chmod(0o700)
 
 
+@pytest.mark.parametrize('command', ['harvest', 'cleanup'])
+def test_harvest_and_cleanup_require_reconciling_malformed_identity(workflow, command):
+    assert workflow.launch().returncode == 0
+    watched = workflow.cli('watch', '--manifest', workflow.manifest, '--timeout', '5', '--interval', '0.05')
+    assert watched.returncode == 0, watched.stderr
+    if command == 'cleanup':
+        harvested = workflow.cli('harvest', '--manifest', workflow.manifest)
+        assert harvested.returncode == 0, harvested.stderr
+    data = json.loads(workflow.manifest.read_text())
+    worker = data['workers']['worker']
+    path = Path(worker['worktree'])
+
+    def set_process(identity):
+        worker['process'] = identity
+        workflow.manifest.write_text(json.dumps(data))
+
+    set_process([])
+    before = workflow.manifest.read_bytes()
+    result = workflow.cli(command, '--manifest', workflow.manifest)
+    assert result.returncode == 1, (result.returncode, result.stderr)
+    assert 'malformed process identity' in result.stderr
+    assert 'Set "process": null only after confirming the original worker exited' in result.stderr
+    assert workflow.manifest.read_bytes() == before
+    assert path.is_dir()
+
+    set_process(None)
+    result = workflow.cli(command, '--manifest', workflow.manifest)
+    assert result.returncode == 0, result.stderr
+    worker = json.loads(workflow.manifest.read_text())['workers']['worker']
+    if command == 'cleanup':
+        assert worker['retirement_disposition'] == 'REMOVED'
+        assert not path.exists()
+    else:
+        assert worker['harvested_at']
+
+
 def test_cleanup_retains_replacement_at_same_path_and_head(workflow):
     assert workflow.launch().returncode == 0
     assert workflow.cli('watch', '--manifest', workflow.manifest, '--timeout', '5', '--interval', '0.05').returncode == 0

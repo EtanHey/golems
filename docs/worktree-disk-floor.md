@@ -2,8 +2,7 @@
 
 Every automated golems-owned Git worktree creator checks the target volume before
 adding a worktree: Codex workflows, live-eval sandboxes, hook installation, private
-regression gate, and Mac ratchet runner. repoGolem's `-w` consumes an existing tree;
-cmuxlayer owns its external creation path and must adopt this same environment contract.
+regression gate, and Mac ratchet runner. repoGolem's `-w` consumes an existing tree.
 
 `GOLEMS_WORKTREE_MIN_FREE_GB` overrides the floor. The helper fallback is 15 GiB.
 The private machine config sets 15 for the MBP and 50 for the M1 through each

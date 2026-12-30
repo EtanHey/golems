@@ -24,7 +24,7 @@ def hook_runtime(bin_dir):
     (bin_dir / "cat").symlink_to(shutil.which("cat"))
     bash = bin_dir / "bash"
     # Run the real suite shell; isolate touched-suite behavior in its own harness.
-    bash.write_text('#!/bin/sh\nif [ "$1" = scripts/ci/prepush-touched.sh ]; then exit 0; fi\n'
+    bash.write_text('#!/bin/sh\nif [ "$1" = scripts/ci/prepush-touched.sh ]; then exec touched "$@"; fi\n'
                     + 'exec ' + shlex.quote(shutil.which("bash")) + ' "$@"\n')
     bash.chmod(0o755)
     node = bin_dir / "node"
@@ -46,9 +46,9 @@ def test_pre_push_wraps_suite_and_preserves_fallback_status(tmp_path, availabili
     dev = home / "Gits/golems/scripts/hooks/heavy-suite.py"
     dev.parent.mkdir(parents=True); dev.write_text("raise SystemExit(99)\n")
     record, lock = tmp_path / "argv", tmp_path / "suite.lock"
-    bun = bin_dir / "bun"
-    bun.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$SUITE_RECORD"\nexit "$SUITE_STATUS"\n')
-    bun.chmod(0o755)
+    touched = bin_dir / "touched"
+    touched.write_text('#!/bin/sh\nprintf "%s\\n" "$*" > "$SUITE_RECORD"\nexit "$SUITE_STATUS"\n')
+    touched.chmod(0o755)
     env = {k: v for k, v in os.environ.items() if not k.startswith("GOLEMS_HEAVY_")}
     env.update(HOME=str(home), PATH=str(bin_dir), SUITE_RECORD=str(record),
                SUITE_STATUS=str(status), GOLEMS_HEAVY_LOCK=str(lock),
@@ -56,7 +56,7 @@ def test_pre_push_wraps_suite_and_preserves_fallback_status(tmp_path, availabili
     result = subprocess.run([shutil.which("bash"), str(HOOK)], cwd=ROOT,
                             env=env, capture_output=True, text=True, timeout=5)
     assert result.returncode == status, result.stderr
-    assert record.read_text().strip() == "--no-env-file run test"
+    assert record.read_text().strip() == "scripts/ci/prepush-touched.sh"
     if availability == "installed":
         assert "QUEUED" in result.stderr and "SUITE START" in result.stderr
         assert "SUITE DONE" in result.stderr
@@ -111,9 +111,9 @@ def git_env_hook(tmp_path, request):
 
 def run_git_env_hook(setup, body):
     bin_dir, decoy, env, record, before, decoy_git = setup
-    bun = bin_dir / "bun"
-    bun.write_text(f"#!{sys.executable}\n" + body)
-    bun.chmod(0o755)
+    touched = bin_dir / "touched"
+    touched.write_text(f"#!{sys.executable}\n" + body)
+    touched.chmod(0o755)
     result = subprocess.run([shutil.which("bash"), str(HOOK)], cwd=decoy,
                             env=env, capture_output=True, text=True, timeout=10)
     assert result.returncode == 0, result.stderr
@@ -185,9 +185,9 @@ def test_pre_push_delete_only_real_git(tmp_path, push_args, runs_suite):
     bin_dir.mkdir()
     hook_runtime(bin_dir)
     marker = tmp_path / "suite-ran"
-    bun = bin_dir / "bun"
-    bun.write_text('#!/bin/sh\nprintf ran > "$SUITE_RECORD"\n')
-    bun.chmod(0o755)
+    touched = bin_dir / "touched"
+    touched.write_text('#!/bin/sh\nprintf ran > "$SUITE_RECORD"\n')
+    touched.chmod(0o755)
     scripts = repo / "scripts"
     scripts.mkdir()
     (scripts / "ci").mkdir()

@@ -44,9 +44,13 @@ export function scriptReferences(file, source) {
     for (const step of match[1].matchAll(/\.parent(?:s\[(\d+)\])?/g)) {
       for (let n = 0; n < Number(step[1] ?? 0) + 1; n++) base = path.dirname(base);
     }
-    const tail = code.slice(match.index + match[0].length);
+    let tail = code.slice(match.index + match[0].length);
     const sibling = tail.match(new RegExp('^\\.with_name\\(\\s*' + literal + '\\s*\\)'));
-    if (sibling) add(path.dirname(base), sibling[1]);
+    if (sibling) {
+      base = path.join(path.dirname(base), sibling[1]);
+      references.add(path.normalize(base));
+      tail = tail.slice(sibling[0].length);
+    }
     const joined = tail.match(/^(?:\s*\/\s*['"][^'"]+['"])+/);
     if (joined) for (const piece of joined[0].matchAll(/['"]([^'"]+)['"]/g)) { base = path.join(base, piece[1]); references.add(path.normalize(base)); }
     const prefix = code.slice(0, match.index).match(/(\w+)\s*=\s*$/);
@@ -57,6 +61,7 @@ export function scriptReferences(file, source) {
       let target = base;
       for (const piece of match[1].matchAll(/['"]([^'"]+)['"]/g)) { target = path.join(target, piece[1]); references.add(path.normalize(target)); }
     }
+    for (const match of code.matchAll(new RegExp('\\b' + name + '\\.with_name\\(\\s*' + literal + '\\s*\\)', 'g'))) add(path.dirname(base), match[1]);
     for (const match of code.matchAll(new RegExp('os\\.path\\.join\\(\\s*' + name + '((?:\\s*,\\s*[\'\"][^\'\"]+[\'\"])+)\\s*\\)', 'g'))) {
       add(base, [...match[1].matchAll(/['"]([^'"]+)['"]/g)].map(piece => piece[1]).join('/'));
     }

@@ -338,7 +338,7 @@ AI-powered routing: describe an idea, get the best pipeline(s) to produce it.
 
 ```bash
 # Route an idea to the best pipeline
-bun run pipeline route "Weekly job market bar chart"
+bun run pipeline route "BrainLayer store counts chart"
 
 # Route + execute in one command
 bun run pipeline route "Animated code demo" --execute
@@ -364,17 +364,19 @@ import { routeIdea, executePlan } from "@golems/content/pipeline";
 
 // Route an idea
 const plan = await routeIdea({
-  idea: "Create a weekly job market infographic",
+  idea: "Create a BrainLayer store counts infographic",
   project: "golems-showcase",
 });
 
+if (!plan.success || !plan.steps.length) throw new Error(plan.reasoning);
 console.log(plan.steps[0].pipelineId); // "dataviz"
-console.log(plan.reasoning); // "Job market data → dataviz pipeline..."
+console.log(plan.reasoning);
 
 // Execute the plan
 const result = await executePlan(plan, {
   project: "golems-showcase",
 });
+if (!result.success) throw new Error(result.error);
 ```
 
 ### Multi-Pipeline Combinations

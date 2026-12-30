@@ -17,8 +17,8 @@
 - Reviewing a payload that mentions PR state, agent state, collab state, or filesystem freshness
 - Debugging repeated identical tick frames or "SILENT" loops that keep restating stale facts
 - Any payload that is long enough to hide stale assumptions inside boilerplate
-- Supervising merge queues, worker queues, collab tails, file-producing tasks, or quiet cmux workers
-- Deciding whether a repeated parsed-only surface is genuinely idle, frozen, or still active
+- Supervising merge queues, worker queues, collab tails, file-producing tasks, or quiet workers
+- Deciding whether a worker with unchanged output is genuinely idle, frozen, or still active
 
 ## The Shared Primitive
 
@@ -35,7 +35,7 @@ That means the payload should render live facts before Claude reasons about them
 Forbidden examples:
 - `PR #123 is BLOCKED REVIEW_REQUIRED`
 - `3 PRs are waiting at merge gate`
-- `surface:7 is idle`
+- `worker-7 is idle`
 - `no collab changes since last tick`
 
 Required replacement pattern:
@@ -48,7 +48,7 @@ Tick frame:
 
 Step 1: run a live query with `!`
   !gh pr view <repo> <pr> --json mergeable,mergeStateStatus,reviewDecision
-  !list_surfaces
+  !git log --oneline -5 <branch>
   !find <dir> -newer <last-action-timestamp>
   !brain_search "<topic>"
 
@@ -74,8 +74,7 @@ Step 1 in every cron payload must execute a live query.
 Acceptable first-step queries:
 - `!gh pr view`
 - `!gh pr list`
-- `!list_surfaces`
-- `!read_screen`
+- `!git log`
 - `!find <dir> -newer <timestamp>`
 - `!brain_search`
 
@@ -159,21 +158,17 @@ No-op pings, identical telemetry, timestamp changes, and worker replies like
 
 ### 7. Freeze Detection Uses Rotating Full Reads
 
-Repeated `parsed_only` output, unchanged token counts, or quiet panes are hints,
-not verdicts. When several surfaces look frozen:
+Repeated status output, unchanged token counts, or quiet workers are hints,
+not verdicts. When several workers look frozen:
 
-1. Track `parsed_only_signature`, `consecutive_matching_parsed_ticks`,
-   `last_full_read_time`, `last_full_read_summary`,
-   `last_known_long_running_op`, and `idle_candidate_since`.
-2. Escalate exactly one worst offender to a full read per suspicious tick.
-3. Classify that surface as `active`, `idle-candidate`, `long-running`, or
+1. Give exactly one worst offender a full read (`t3_thread_read` in T3) per
+   suspicious tick; keep its time, summary and last known long-running operation.
+2. Classify that worker as `active`, `idle-candidate`, `long-running`, or
    `unknown-needs-recheck`.
-4. Rotate to another offender on later ticks if needed.
+3. Rotate to another offender on later ticks if needed.
 
-Idle requires both:
-
-- bottom-of-screen prompt proof (`›`, `>`, or `$`)
-- materially identical full-screen reads for at least `60s`
+Idle requires proof that its turn ended, or materially identical full reads for
+at least `60s`.
 
 Known long-running operations (tests, builds, installs, deploys, migrations)
 park the monitor branch, not the worker. Record the operation and re-check after
@@ -189,13 +184,13 @@ If a cron payload exceeds 30 lines and does not run a live query in step 1, trea
 
 **Codex and T3 seats are excluded from this gate.** They never arm `/collab-monitor`, never run recurring channel reads and keep no monitor alive after DONE: "Codex seats must not poll collabs; T3 delegate completions already wake you." (Etan 2026-10-18, via orc collab). They rely on `delegate_task` completion notifications and `watch_pull_request`; see [`../SKILL.md#codex-and-t3-seats`](../SKILL.md#codex-and-t3-seats).
 
-The gate applies only to a cmux-fleet lead/orchestrator/weaver that receives collab-routed work: a Claude seat (native Monitor, `../SKILL.md` § Native Monitor first), or a Codex seat running inside a cmux fleet with no T3 parent (the legacy cmux-only adapter, `../SKILL.md` § Legacy cmux-only adapter). For such a cmux seat:
+The gate applies only to a Claude lead/orchestrator/weaver outside T3 that receives collab-routed work:
 
-- **An armed persistent inbound monitor is a precondition, not an option.** The seat's FIRST action is arming `/collab-monitor` on its channel (Claude: native Monitor with `collab-monitor.sh run`; legacy cmux-only Codex: `collab-monitor.sh start @<own-claim> <channel.md>`, attached via `follow`) — it fires only on mail addressed to the seat, never its own posts; a raw `^### ` grep fires on every post. A recurring tick whose seat has no armed monitor is invalid — fix the seat before the tick.
+- **An armed persistent inbound monitor is a precondition, not an option.** The seat's FIRST action is arming `/collab-monitor` on its channel (native Monitor with `collab-monitor.sh run`, `../SKILL.md` § Native Monitor first) — it fires only on mail addressed to the seat, never its own posts; a raw `^### ` grep fires on every post. A recurring tick whose seat has no armed monitor is invalid — fix the seat before the tick.
 - **"Stand by" / "keep monitoring" ticks are only valid with a live inbound monitor AND a consumed live query.** Restate the channel tail (new lines addressed to you per the rule above — the `/collab-monitor` log, not a raw `###` grep) in step 1 and branch on it. A tick that says "still standing by" without reading the channel is the passive-output violation of Rule 5.
 - **Going idle-and-blind is never a valid terminal outcome.** Lane done → `dispatch` (pick up monitor-surfaced work) or an explicit `✅ DONE … monitor ARMED, standing by` that keeps the monitor running — never a stopped monitor.
 
-Canonical law: `/cmux-agents` → "LEAD/ORCHESTRATOR MONITOR LAW"; `/orc` → "THE SECOND CARDINAL RULE".
+Canonical law: `/orc` → "THE SECOND CARDINAL RULE".
 
 ## Rewrite Protocol
 
@@ -208,7 +203,7 @@ When a payload violates these rules:
 5. Add monitor counters when the payload supervises a queue.
 6. Rewrite the decision tree so it consumes rendered query output.
 7. End in `dispatch`, `verify-and-decrement`, or `escalate-park`.
-8. For suspected freezes, add the one-full-read rotation and prompt-proof idle gate.
+8. For suspected freezes, add the one-full-read rotation and the idle proof.
 
 ## Anti-Patterns
 
@@ -219,7 +214,7 @@ When a payload violates these rules:
 | `SILENT autonomous` repeated with no timestamps | Cannot tell fresh tick from copied frame | Add `$(date)`, cycle, last-action-timestamp |
 | `BLOCKED REVIEW_REQUIRED` copied from yesterday | Model parrots stale state | Query review state live every tick |
 | Resetting because a worker replied "looking" | Reply is not queue-decrement | Keep counting until a side-effect is verified |
-| Parsed-only wrapper says idle | Wrapper text is telemetry, not truth | Rotate one full read onto the worst offender |
+| Status line says idle | Status is telemetry, not truth | Rotate one full read onto the worst offender |
 | Token count frozen, so worker is idle | Tool calls may continue without token movement | Full-read before any idle verdict |
 | Build output stable for 2 minutes | Long-running ops can look unchanged | Park monitor branch and re-check later |
 
@@ -228,5 +223,4 @@ When a payload violates these rules:
 | Skill | How it composes |
 |---|---|
 | `/never-fabricate` | Prevents reporting prompt-state as verified reality |
-| `/cmux-agents` | Supplies surface/agent inspection and prompt-delivery mechanics |
 | `/pr-loop` | Merge queues should use these tick rules before claiming PR state |

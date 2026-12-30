@@ -1,8 +1,7 @@
 # T3-Native Dispatch
 
 > The child lifecycle for a lead running in a T3 thread. SKILL.md § Routing rules (SSOT) picks the
-> vendors; this file owns the T3 mechanics. Visible cmux fleets follow SKILL.md § Dispatch
-> Boundaries › cmux adapter instead.
+> vendors; this file owns the T3 mechanics.
 
 Why this exists: "Codex seats must not poll collabs; T3 delegate completions already wake you."
 (Etan 2026-10-18, via orc collab)
@@ -13,16 +12,14 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   instance and model from its live catalog (the composer's catalog, custom models included), never a native tool's model list:
   that list is not the full set.
 - Resolve the role first (`node scripts/model-roles.mjs <role> --field model`), then match it in
-  the catalog. (Ended, history: Until Fri 4 Dec 2026 21:00 Jerusalem time a Codex worker pins `gpt-6.2-sol` instead of the model
-  `codex.implement` resolves to; that pin reverts at the reset (SKILL.md § Temporary: until a Claude weekly
-  meter resets).) Heavy steps, scheduled runs included, go through each Mac's heavy slot (SKILL.md
+  the catalog. Heavy steps, scheduled runs included, go through each Mac's heavy slot (SKILL.md
   § Dispatch Boundaries › Two Macs); file reads and edits alone take no slot. Pin `target.providerInstanceId`, `target.model` and the effort option the catalog
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
-- For eligible Grok Build work in the window, match the `cursor.grok` role against provider instance
-  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. Check SKILL.md § Grok Build
-  and the temporary window before dispatch.
+- For a Grok Build review, match the `cursor.grok` role against provider instance
+  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. SKILL.md § Grok Build
+  says which PRs it may take: check it before dispatch.
 
 ### Codex instances
 
@@ -31,7 +28,7 @@ A Codex child inherits its parent's Codex instance. A Claude lead naming only th
 codex instance T3 lists first (OrchestratorMcpService.ts:1337-1386); always name the instance.
 Remember: the role picks the model, the work type picks the instance.
 Keep `codex` for security (implementers + scans), UI / computer-use recorders, browser / web-QA workers,
-Etan (Codex has no lead seats). Codex reviewers on security or full-panel PRs stay on `codex`; ordinary Codex reviewers use `codex-worker`.
+and Etan. Codex reviewers on security or full-panel PRs stay on `codex`; ordinary Codex reviewers use `codex-worker`.
 
 If `codex-worker` is missing from `orchestrator_capabilities`, fall back to `codex` per dispatch and
 report to the lead. This is not a BLOCKED condition: an instance isn't a model; keep the role's model pin.
@@ -124,37 +121,25 @@ Worktree bases and the single post-launch preparation read follow the canonical
   "Read and follow" into the old child: waking a cold child re-reads its whole context uncached
   (Claude 7.4M + Codex 0.4M tokens a week, cache audit 2026-10-19). A same-PR fix round inside the
   window may still reuse the child (SKILL.md § Lead Topology #5).
+- When a lane arms a `schedule_task`, record its `scheduledTaskId` in the plan
+  ([large-plan § At every turn end](../../large-plan/SKILL.md#at-every-turn-end-lead)). The close-out in § 4 uses
+  that record to check eligibility.
 
 ### Thread groups
 
-> "one group per domain, holding that domain's lead AND its threads" (orc, 2026-12-08 22:18 IST).
-> "no no orc needs to be first line, triage is snoozed when not working - no?" (Etan via orc, 2026-12-08 22:19 IST).
-> "you and coach that is" (Etan via orc, 2026-12-08 22:20 IST).
-> "The domain-group shape applies to what you add." (orc, 2026-12-08 22:22 IST, on Etan's "Leads" group).
-
-- Use one group named for the domain (for example, VoiceLayer, BrainLayer, T3 Code, skills/golems,
-  tokenlayer, madafbotim, audio dashboard or weave) for new workers, reviewers and delegate children
-  across projects and Macs. Orc and coach are pinned and ungrouped on the first line. Never group orc
-  or coach, or move, message or wake coach. Triage stays ungrouped. Do not create a "Fleet" group.
-- Find the domain group by name in `t3_thread_list` and reuse its `{id, name}` across Macs. If absent,
-  use a new UUID and the domain name. An ungrouped, agent-created lead joins its domain group
-  before dispatch. A lead already in a group, including "Leads", stays there. Never rename, empty or
-  delete a group you did not create.
-- At dispatch, change group membership only for new threads you dispatch, plus the ungrouped
-  agent-created lead joining its domain group as above. Never change a `createdBy: "user"` thread.
-  Same-Mac `delegate_task` and `t3_thread_launch` children inherit the caller's group:
-  - Already in the domain group: no group call.
-  - Inherited a different group: `t3_thread_group` with `action: "ungroup"` on the child, then
-    `action: "group"` on that child with the domain group's `{id, name}`. Each thread can belong to
-    one group, with no nesting.
-  - Arrived ungrouped: call `t3_thread_group {action: "group", threadId, environmentId, group: {id, name}}`.
-    An other-Mac child arrives ungrouped. Pass that Mac's `environmentId`.
-- An ungrouped caller's `t3_thread_launch` puts the new thread and the caller itself into a new group
-  named after the caller (orc, 2026-12-08 22:38 IST: orc had to ungroup itself). Right after such a
-  launch, move the new thread by the cases above, then ungroup the caller if it stays ungrouped (orc).
-  An ungrouped lead avoids this by joining its domain group before it dispatches.
-- Leave a group as is once all its threads are settled. Settled threads leave the sidebar and the
-  group tool has no delete action.
+- Every open top-level worker or seat sits in a group whatever its state: running, waiting, snoozed, or
+  finished and not yet settled. If `standards/thread-groups.json` lists the repo it works on, that is the
+  group, not its lead's; pass its id, name and icon exactly. Any other repo uses the group its lead sits
+  in, so group the lead first.
+- A lead joins its own repo's group if listed. Otherwise it may join the group of the lead that launched
+  it or, once it has an open top-level thread of its own, open a group named for its domain, never for a
+  thread title. A lead in a listed group or its launcher's stays there while it is open.
+- On the other Mac (`environmentId`) the gate passes only an exact entry of that file: it cannot
+  read that Mac's threads, so any other group stays refused.
+- Agents never group delegate children, orc, triage, coach or owner-created threads.
+- Settle a finished worker the same hour. Ungroup workers as they settle, plus any group T3 adds at
+  launch against these rules; a lead leaves a domain group it opened in the same turn as its last worker.
+  Ungroup only what you can group again.
 
 ## 3. Wait
 
@@ -166,12 +151,27 @@ Worktree bases and the single post-launch preparation read follow the canonical
   background-watcher interval), keep the delay inside the seat's cache window: ≤50 min on a Claude
   seat, ≤25 min on a Codex seat. Never 3600 s: wakes past the window cost Claude 7.4M tokens a week
   (20 busts; 35 Monitor arms at 3600 s, cache audit 2026-10-19). Prefer the completion notification. A one-shot `schedule_task` for a duty at a set time is not a polling timer and is outside this delay cap.
+- Reading a finished child yourself uses up its wake. When its final result reaches you through
+  `task_status`, a `delegate_task` wait, or a `t3_thread_read` page that shows it, T3 marks the task
+  read (`acknowledged`) and sends no completion wake for it. A wake already queued drops that child,
+  and is cancelled once every child in it has been read. So a peek at a finished child before its
+  wake replaces the wake: act on what you read in that turn, because nothing wakes you for it later.
+  Reading a child that is still running, `t3_thread_wait` and `task_cancel` mark nothing.
+  Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
+  (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
+  (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
+- **Children stand at `starting` after a usage limit was reset early.** T3 holds every start of that
+  provider account until the reset time the limit message named, and does not notice an early reset.
+  Call `orchestrator_capabilities {refresh: true}` once per Mac (`environmentId` for the other one): a
+  complete, newer usage report ends the hold. The waiting children then begin by themselves, a few
+  every half minute. Never cancel and send them again (the work runs twice), and stop no process.
+  Source: T3 `DelegateLaunches.ts` (`reconcileQuota`); seen on both Macs on 30 Dec 2026.
 
 ## 4. On wake: verify, relay, settle
 
 - A lifecycle proof links launch, first wait, completion, interruption and recovery receipts for
   the current task path. Report the first failed transition and surviving owned descendants;
-  spawn success or historical cmux results cannot certify the current T3 lifecycle.
+  spawn success or historical results cannot certify the current T3 lifecycle.
 - Session/helper launch receipts bind the owning task and PID to native process birth identity,
   not an executable basename or PPID alone. Retain ownership-unknown processes for investigation.
   Harvest and settle through the owning harness before claiming helper release. For footprint
@@ -197,6 +197,20 @@ Worktree bases and the single post-launch preparation read follow the canonical
   receipt's removal proof that the path is absent from `git worktree list --porcelain`.
   Preserve dirty files or local-only commits; the receipt names the path, reason, and lead escalated to
   (`/pr-loop` § Cleanup Receipt). Neither proof nor an escalated exception = invalid receipt.
+- **Cancel the lane's scheduled runs.** Before a lane settles, whoever closes it (the worker as its
+  last step before DONE, else the lead before settle) runs `list_scheduled_tasks` on each Mac and
+  project the lane scheduled in. It calls `delete_scheduled_task` on each task the lane created
+  that has no purpose once the lane ends, such as an hourly re-check of a hunt that is over. The
+  list does not say who created a task: match it against the `scheduledTaskId`s the plan recorded
+  (§ 2). Leave these alone:
+  - a schedule the owner created;
+  - a schedule the lane did not record;
+  - one whose runs still have a purpose. A scheduled-task thread ending a run snoozes to its
+    next run and cancels nothing (SKILL.md § T3-native dispatch #10).
+
+  The DONE line names them: `schedules cancelled: <ids>` or `schedules cancelled: none`. Why: a
+  finished lane left its hourly runs going ("I should have stopped them when the hunt ended", a
+  captain thread's close-out, relayed by orc 2026-12-20).
 - Then `task_cancel` the `taskId`, `unwatch_pull_request` its PR, and `t3_thread_organize {action: "settle", threadId: <childThreadId>}`.
   Never omit threadId: an omitted threadId settles the calling lead thread.
   See /agent-routing § Goal Contract for provider release timing and the worktree caveat.
@@ -205,7 +219,7 @@ Worktree bases and the single post-launch preparation read follow the canonical
 
 ## 5. Review rounds
 
-- After the implementer's report, start each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-exact-head-review-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
+- After the implementer's report, the repo's Claude lead starts each [reviewer](../../large-plan/workflows/reviewer.md) round with a NEW `delegate_task`, fresh `taskId` and `clientRequestId`. A Codex seat that leads a mission hands the finished report to that lead. Include the original brief, PR URL, head SHA, prior findings, responses and open objections. Count eligible rounds under the [review cap](../../pr-loop/references/review-loop.md#review-loop-one-clean-review-covering-the-head-may-merge), including disputed blockers. Never use `t3_thread_send` to the `childThreadId` for review.
 
 ## 6. Pending questions
 
@@ -243,6 +257,6 @@ Worktree bases and the single post-launch preparation read follow the canonical
   SKILL.md § Lead Topology #5. Not restated here.
 - Vendors per work type and inner-loop order: SKILL.md § Routing rules (SSOT).
 - Model per role: `standards/model-roles.json`; effort per `/large-plan` phase.
-- Codex child limits (one task per fresh child, about 2 h or 40 turns, never waiting inside a turn,
-  no task that is only reading or running scripts or tests, effort caps): SKILL.md § Codex seats. Not restated here.
+- Codex child and Codex-led seat limits (how long, how many, what a seat may lead, never waiting
+  inside a turn, effort caps): SKILL.md § Codex seats. Not restated here.
 - Timed duties (a reading, publish or cutoff at a set time): [large-plan § At every turn end (lead)](../../large-plan/SKILL.md#at-every-turn-end-lead). Not restated here.

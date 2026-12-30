@@ -16,8 +16,10 @@ describe("MockMcpServer", () => {
   });
 
   describe("core lifecycle", () => {
-    test("creates server with custom name", () => {
+    test("creates server with custom name", async () => {
       expect(server).toBeDefined();
+      const client = await server.connect();
+      expect(client.getServerVersion()?.name).toBe("test-server");
     });
 
     test("connect returns a client", async () => {

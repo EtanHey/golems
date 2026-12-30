@@ -80,6 +80,8 @@ describe("runMorningBriefing", () => {
 
     expect(result.success).toBe(true);
     expect(result.briefing!.calendarOverview.eventCount).toBe(0);
+    expect(result.voiceText).toContain("Calendar could not be read");
+    expect(result.voiceText).not.toContain("clear today");
   });
 
   test("returns voice output when mode is voice", async () => {
@@ -97,6 +99,7 @@ describe("runMorningBriefing", () => {
     await expect(runMorningBriefing({ mode: "background" as "voice", deps }))
       .rejects.toThrow("explicit voice mode");
     expect(deps.getCalendarEvents).not.toHaveBeenCalled();
+    expect(deps.getEcosystem).not.toHaveBeenCalled();
   });
 
   test("CLI requires an explicit voice request", async () => {
@@ -115,34 +118,31 @@ describe("runMorningBriefing", () => {
 
   test("all data fetches run concurrently", async () => {
     const callOrder: string[] = [];
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
     const deps = makeDeps({
       getCalendarEvents: mock(async () => {
         callOrder.push("calendar-start");
+        await pending;
         const result = makeEvents();
         callOrder.push("calendar-end");
         return result;
       }),
       getEcosystem: mock(async () => {
         callOrder.push("ecosystem-start");
+        await pending;
         const result = makeEcosystem();
         callOrder.push("ecosystem-end");
         return result;
       }),
     });
 
-    await runMorningBriefing({ mode: "voice", deps });
+    const briefing = runMorningBriefing({ mode: "voice", deps });
+    const beforeRelease = [...callOrder];
+    release();
+    await briefing;
 
-    // All starts should come before any ends (concurrent)
-    // With Promise.all, microtask scheduling means all start before any end
-    const startIndices = callOrder
-      .map((v, i) => (v.endsWith("-start") ? i : -1))
-      .filter((i) => i >= 0);
-    const endIndices = callOrder
-      .map((v, i) => (v.endsWith("-end") ? i : -1))
-      .filter((i) => i >= 0);
-
-    // Verify both remaining sources were called.
-    expect(startIndices).toHaveLength(2);
-    expect(endIndices).toHaveLength(2);
+    expect(beforeRelease.sort()).toEqual(["calendar-start", "ecosystem-start"]);
+    expect(callOrder.slice(2).sort()).toEqual(["calendar-end", "ecosystem-end"]);
   });
 });

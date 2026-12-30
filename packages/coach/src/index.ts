@@ -34,10 +34,7 @@ export async function planToday(): Promise<DailyPlan> {
 }
 
 /** Return the morning plan; this API does not deliver notifications. */
-export async function morningNudge(): Promise<DailyPlan> {
-  const plan = await planToday();
-  return plan;
-}
+export { planToday as morningNudge };
 
 /** Get CoachGolem's own status */
 export async function getStatus(): Promise<GolemStatus> {
@@ -65,7 +62,7 @@ export interface CoachedPlan {
 /** Generate today's plan with protocol-aware LLM coaching. */
 export async function planTodayWithCoaching(): Promise<CoachedPlan> {
   const [events, status] = await Promise.all([
-    getTodayEvents().catch(() => []),
+    getTodayEvents().catch(() => null),
     getEcosystemStatus(),
   ]);
 

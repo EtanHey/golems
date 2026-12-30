@@ -190,12 +190,17 @@ async function processEmails(
   const processedIds = new Set(state.processedEmailIds || []);
 
   // Fetch emails
+  const pollStart = new Date().toISOString();
+  let backlog = false;
   let emails: GmailEmail[] = [];
   try {
     if (state.lastEmailCheck) {
       console.log(`\nFetching emails since ${state.lastEmailCheck}...`);
       const since = new Date(state.lastEmailCheck);
-      emails = await fetchEmailsSince(since, maxEmails);
+      // Look ahead one message so a full final batch can advance the checkpoint.
+      emails = await fetchEmailsSince(since, maxEmails + 1, processedIds);
+      backlog = emails.length > maxEmails;
+      if (backlog) emails = emails.slice(0, maxEmails);
     } else {
       console.log(`\nFetching ${maxEmails} recent emails...`);
       emails = await fetchRecentEmails(maxEmails);
@@ -206,7 +211,7 @@ async function processEmails(
       "❌ Gmail fetch failed:",
       err instanceof Error ? err.message : String(err),
     );
-    return;
+    throw err;
   }
 
   // Filter out already-processed emails
@@ -246,8 +251,9 @@ async function processEmails(
   // Update state (writes to both state-store and local file)
   if (!dryRun) {
     await saveStateAsync({
-      lastEmailCheck: new Date().toISOString(),
-      processedEmailIds: Array.from(processedIds).slice(-500), // Keep last 500 IDs
+      lastEmailCheck: backlog ? state.lastEmailCheck : pollStart,
+      // Keep the whole pending window until all its pages have drained.
+      processedEmailIds: backlog ? [...processedIds] : [...processedIds].slice(-500),
     });
     console.log("\n✓ State saved");
   }

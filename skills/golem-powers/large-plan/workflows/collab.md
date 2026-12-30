@@ -38,7 +38,7 @@ HERE is orc's fleet collab for a lead's progress; a plan's `collab.md` follows t
 3. **Progress never goes into orc's T3 thread** or the lead's thread as a message. A T3 child writes its report to the collab, then ends its task; its final message is one line pointing at that entry, and the `delegate_task` completion wakes the lead, which overwrites STATUS.md only: the worker's own line already recorded the change, so the lead appends no second line. It appends one only when no line for that change landed (the child ended without writing it).
 4. **Wake words only for a wake:** `@orc`, `### <lead> → orc`, or a **terminal line**, and only for blocked, a lane done, or an Etan decision. A terminal line is a heading whose first word after the time is DONE, CLOSED, RELEASED, TAGGED, READY or BLOCKED, or PLAN asking for a ruling, or a heading containing `@<lead-of-leads> DECISION` (`@orc DECISION`). Inside a plan, the `### @<agent> → @<listen-name> — … done|blocked` headings below are the same wake for the lead. A progress line carries no `@` tag.
 5. **`@etan`** is for a decision only Etan can make. Routing, scope and model questions go to the lead, never Etan (`/agent-routing` § Goal Contract).
-   Only one-way doors qualify (Etan 2026-10-19, via orc; canonical: `/pr-loop` § Hard Gates). A tag, release, install, deploy or upgrade is never an `@etan` ask or a dashboard "Waiting on you" item: ship it, then report it as done. A remote branch delete or force push still needs the `human-confirm-gate` token (deleting data is a one-way door).
+   Only one-way doors qualify (Etan 2026-10-19, via orc; canonical: `/pr-loop` § Hard Gates). A tag, release, install, deploy or upgrade is never an `@etan` ask or a dashboard "Waiting on you" item: ship it, then report it as done.
 6. **Names:** a lead's workers post as `<lead>-w<N>` (`skill-lead-w2`), numbered in dispatch order.
 7. **A lead's terminal line always wakes the lead-of-leads** (orc rulings, 11 Dec 2026). This binds every lead-of-leads (orc, or any lead whose workers are leads) and every triage, digest or sweep job that reads a leads' inbox or OUTBOX:
    - A new terminal line (item 4) from a **lead** wakes the lead-of-leads **in the same run, whatever the digest slot**: one message with the line numbers and one sentence each. It is never an "empty digest": no slot or empty-digest rule suppresses it. A worker's terminal line goes to its own lead, which harvests and settles it (item 3, canon #7); it does not wake the lead-of-leads.
@@ -57,7 +57,7 @@ Every collab file MUST have these sections in this order. Copy this template.
 ```markdown
 # [Project Name] Collab
 
-> [One-line purpose]. No polling: in T3 the `delegate_task` completion notification wakes the lead and PR waits are the parent's `watch_pull_request`; read this file on each wake. cmux adapter: arm the addressed watch per `/collab-monitor`. Status lives in `STATUS.md` (overwritten in place); this file gets ONE appended line per status change.
+> [One-line purpose]. No polling: in T3 the `delegate_task` completion notification wakes the lead and PR waits are the parent's `watch_pull_request`; read this file on each wake. Status lives in `STATUS.md` (overwritten in place); this file gets ONE appended line per status change.
 
 ## References
 
@@ -84,7 +84,7 @@ Staff by role from golems `standards/model-roles.json`; resolve with
 | lead-w2 | `gemini.gather.text` | 2, 4 | $HOME/Gits/repo-b |
 | lead-w3 | <role per `/agent-routing` § Routing rules (SSOT)> | PR gates | $HOME/Gits/repo-a |
 
-Workers are named `<lead>-w<N>`. Frame batches use `gemini.gather.visual`; single-fact recall, pane mechanics and
+Workers are named `<lead>-w<N>`. Frame batches use `gemini.gather.visual`; single-fact recall and
 verifiers use `claude.subagent.cheap`. Candidate roles require their bench gate.
 
 Status values: `idle` | `ready` | `learning` | `working` | `blocked:reason` | `done` | `signed-off`
@@ -215,18 +215,9 @@ Every agent must know:
 **T3 (default in T3):** arm nothing per dispatch; the lead's one name waiter already watches
 the lane collab, for awareness only (`/collab-monitor` § Lanes with a collab). The lead dispatches
 with `delegate_task`, and the completion notification is the guard and the dispatch wake (SKILL.md
-§ T3-native execution). On wake, verify
-the report and requested artifact before advancing.
-
-**cmux adapter:** Watches: follow `/collab-monitor` before dispatch and after every compaction;
-a DONE marker or version match still needs artifact or real-client verification.
-Use native Monitor (cmux adapter) for addressed collab and PR events, with its documented
-30-minute expiry and re-arm rules. Record its returned task ID and use TaskStop
-before replacing a watch or closing its lane; preserve routing state and avoid
-duplicate streams. Codex seats arm no collab monitor: "Codex seats must not poll
+§ T3-native execution). "Codex seats must not poll
 collabs; T3 delegate completions already wake you." (Etan 2026-10-18, via orc collab)
-Also arm a separate process-exit or process/registry liveness watcher before dispatch.
-Every DONE/BLOCKED heading needs a unique ISO timestamp; verify the report and
+Every DONE/BLOCKED heading needs a unique ISO timestamp; on wake, verify the report and
 requested artifact before advancing.
 
 ### 5. Launch agents with the collab path in their prompt
@@ -283,25 +274,18 @@ Short. Timestamped. Bold status keywords. One line per update.
 2. **Decisions buried in Messages** — use the `## Decisions` section. Messages scroll; decisions must be findable.
 3. **Unbounded findings in collab** — detailed analysis goes in `agent-specific.md` files. Collab has one-line summaries only.
 4. **Freeform status prose** — "I'm working on the thing and it's going well" is not a status update. Use the gate format.
-5. **No sign-off** — without explicit sign-off, other agents keep waiting for updates that will never come.
-6. **No pre-flight** — always verify tests pass before starting work. Report the count.
-7. **No forward-looking handoff** — "Phase 1 done" is incomplete. "Phase 1 done. **Next: Phase 2 (agentB unblocked).**" is correct.
-8. **Scope creep** — health data, calendar schedules, workout plans, side project specs DO NOT BELONG in a collab file.
-9. **No orchestrator** — someone must advance rounds and resolve conflicts. If nobody is designated, nobody does it.
-10. **Human writes the protocol at 4am** — if the coordination protocol wasn't in the collab BEFORE agents started, the collab was set up wrong.
-11. **Status drift** — agents invent new statuses (`in-progress`, `almost done`) instead of using the defined values. Stick to the status list.
-12. **Dual sources of truth** — STATUS.md says one thing, plan README says another. The STATUS.md Task Board is authoritative during execution. Plan README gets updated after merge.
-13. **Concurrent edit clobbering** — two agents edit collab.md simultaneously, one overwrites the other. Messages section is append-only. STATUS.md has one writer, the lead.
-14. **Stale `working` status** — agent crashes or hangs, status stays `working` forever. cmux adapter: if no Messages update for 30+ min from a `working` agent, the orchestrator checks the liveness watcher once. In T3 the completion notification (or one bounded `task_status` check) answers this; never a polling turn.
-15. **Missing MCP servers in cross-repo agents** — agent launched in repo B has no access to MCP servers configured in repo A's `.mcp.json`. ALWAYS use `--mcp-config` when launching agents in different repos. See scaffold step 9 for CLI template.
-16. **Registering hooks before creating the file** — Agent adds a hook to `settings.json` pointing to a file that doesn't exist yet. Hook runner returns exit code 2 (file not found), which blocks ALL tool calls for ALL agents in the repo. **Rule: create the hook file first, register it second. Never the reverse.**
-17. **No watch cleanup** — when a collab ends, stop owned Monitor task IDs with TaskStop (cmux adapter). In T3, at each child's terminal state (PR merged or handed off), `task_cancel` its taskId; `unwatch_pull_request` its PR; then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat.
-18. **`/loop` without termination** (cmux adapter, Claude seats only) — `/loop` runs indefinitely. When all phases are `done` or `signed-off`, stop the loop. Don't leave it polling a dead collab. In T3 and on Codex seats, never start one.
-19. **Fire-and-forget delegation** — Orchestrator sends a task to an agent without an armed liveness watcher. A crash or stall emits no addressed message, so the collab monitor alone cannot detect it. **Rule (cmux adapter): before EVERY delegation, arm a process-exit or scheduled process/registry liveness watcher. The collab monitor may additionally deliver addressed status, blocker, and completion messages, but MUST NOT be the only worker-liveness guard.** In T3 the `delegate_task` completion notification is that guard; arm nothing else (the lead's one name waiter on the collab is for awareness only).
-20. **Silent progress** — Agent does work but doesn't use `TaskCreate`/`TaskUpdate`. Orchestrator and UI have no visibility into what's happening. **All agents MUST use task tools for progress tracking.**
-21. **Lazy reviewer teaching** — Agent responds to CodeRabbit with "Fixed in X" without explaining the design decision. Next review, CodeRabbit flags the same pattern. **Always `@coderabbitai` with a Learning explaining WHY the pattern is correct.**
-22. **Unknown neighbors** — Agent works in isolation without discovering what other agents/daemons/services exist. **Run `brain_entity()` at kickoff to discover the ecosystem before writing code.**
-23. **Mid-file insertion** — a message appended via a context-matching patch tool (anchored on a signature line that repeats) lands mid-file where a tail-reading pair never sees it. **Append at EOF, then tail-read to verify placement (see Append Protocol).**
+5. **No pre-flight** — always verify tests pass before starting work. Report the count.
+6. **No forward-looking handoff** — "Phase 1 done" is incomplete. "Phase 1 done. **Next: Phase 2 (agentB unblocked).**" is correct.
+7. **Scope creep** — health data, calendar schedules, workout plans, side project specs DO NOT BELONG in a collab file.
+8. **No orchestrator** — someone must advance rounds and resolve conflicts. If nobody is designated, nobody does it.
+9. **Status drift** — agents invent new statuses (`in-progress`, `almost done`) instead of using the defined values. Stick to the status list.
+10. **Dual sources of truth** — STATUS.md says one thing, plan README says another. The STATUS.md Task Board is authoritative during execution. Plan README gets updated after merge.
+11. **Stale `working` status** — agent crashes or hangs, status stays `working` forever. The completion notification (or one bounded `task_status` check) answers this; never a polling turn.
+12. **Missing MCP servers in cross-repo agents** — agent launched in repo B has no access to MCP servers configured in repo A's `.mcp.json`. ALWAYS use `--mcp-config` when launching agents in different repos. See scaffold step 9 for CLI template.
+13. **Hook file before registration**: create the file first; a hand-registered hook with no file blocks every matching call (installed golems hooks fail open).
+14. **No watch cleanup** — at each child's terminal state (PR merged or handed off), apply [schedule cleanup under t3-native § 4](../../agent-routing/references/t3-native.md#4-on-wake-verify-relay-settle); `task_cancel` its taskId; `unwatch_pull_request` its PR; then `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. See /agent-routing § Goal Contract for provider release timing and the worktree caveat.
+15. **`/loop` on a collab** — never start one: it runs indefinitely and polls a dead collab.
+16. **Silent progress** — Agent does work but doesn't use `TaskCreate`/`TaskUpdate`. Orchestrator and UI have no visibility into what's happening. **All agents MUST use task tools for progress tracking.**
 
 ---
 
@@ -309,7 +293,7 @@ Short. Timestamped. Bold status keywords. One line per update.
 
 ### WATCH RULE (Monitoring Before Delegation)
 
-Canon #7 owns guard/monitor law. **T3 (default in T3):** the `delegate_task` completion notification is the guard and the dispatch wake; arm no monitor or liveness watcher beyond the lead's one name waiter, which watches the collab for awareness only. **cmux adapter:** Before sending a task, arm a process-exit or scheduled process/registry liveness watcher that wakes the orchestrator on a worker exit or stall. For addressed status, blocker, and completion messages, also arm native Monitor (Claude) per `/collab-monitor`; Codex seats arm none. The collab monitor MUST NOT be the only worker-liveness guard. Follow the lifecycle in step 4 above, including expiry, compaction re-arm and cleanup. For PR events, query current PR state on each tick per `/collab-monitor`; do not reuse a stale review payload.
+Canon #7 owns guard/monitor law. **T3 (default in T3):** the `delegate_task` completion notification is the guard and the dispatch wake; arm no monitor or liveness watcher beyond the lead's one name waiter, which watches the collab for awareness only. On a PR wake, query the current PR state; do not reuse a stale review payload.
 
 ### TASK USAGE (Progress Visibility)
 
@@ -336,18 +320,6 @@ WRONG: Research lives in docs.local/research/ and nowhere else
 RIGHT: Research linked from roadmap phase, design doc section, AND plan phase README
 ```
 
-### CHECKPOINT CADENCE
-
-**`brain_store` every 3 completed tasks.** Don't wait until the end of a session.
-
-```text
-Task 1 done → collab update
-Task 2 done → collab update
-Task 3 done → collab update + brain_store(summary of tasks 1-3, decisions made, surprises found)
-```
-
-**Why:** In long sprints, context compaction can erase early work. Checkpointing every 3 tasks ensures knowledge survives compaction boundaries.
-
 ### HONESTY RULE
 
 **Do NOT just push through to finish.** If something concerns you — a design gap, a potential bug, a CodeRabbit comment that might be right, a surprise in the codebase — RAISE IT.
@@ -373,20 +345,9 @@ RIGHT: "@coderabbitai This pattern uses INSERT OR IGNORE with content-hash dedup
         The duplicate is expected, not an error. Please learn this for future reviews."
 ```
 
-**Why:** In the Three-Daemon Sprint, teaching CodeRabbit on design decisions (dual-protocol sockets, content-hash dedup, single-writer SQLite) prevented repeat flags across PR review rounds.
+### KNOW YOUR NEIGHBORS
 
-### AGENT ENTITY AWARENESS
-
-**At kickoff, run `brain_entity()` to discover the ecosystem.** Know what other agents, daemons, and services exist before writing code.
-
-```bash
-# At agent kickoff:
-brain_entity("voicelayer")   # What does this system do? What are its components?
-brain_entity("brainlayer")   # What tools does it expose? What's the architecture?
-brain_entity("cmux")         # How does it dispatch commands?
-```
-
-**Why:** Agents that understand the ecosystem write better integration code and avoid reimplementing existing functionality.
+**At kickoff, know what other agents, daemons and services exist before writing code.**
 
 ---
 
@@ -395,7 +356,7 @@ brain_entity("cmux")         # How does it dispatch commands?
 When agents work while the human sleeps:
 
 1. **Scaffold the collab BEFORE the human goes to sleep.** All sections filled, all constraints declared.
-2. **Wake-ups are set before sleep** — T3: completion notifications wake the lead and carry the next dispatch; nothing is armed beyond the lead's one name waiter (awareness only). cmux adapter: each Claude seat arms an addressed watch per `/collab-monitor`, including expiry and compaction re-arm; Codex seats arm none.
+2. **Wake-ups are set before sleep** — T3: completion notifications wake the lead and carry the next dispatch; nothing is armed beyond the lead's one name waiter (awareness only).
 3. **CPU/thermal safety rules in Key Constraints** — which heavy processes can run simultaneously.
 4. **Blocker escalation** — if blocked on human action, update status to `blocked:human` with exactly what's needed. Don't keep retrying.
 5. **Sign off when done** — prevents other agents from waiting for you.
@@ -434,14 +395,10 @@ section MUST state so every joining agent inherits it:
   ends its task; the `delegate_task` completion notification wakes the lead, whose one name
   waiter reads this file for awareness only. "Codex seats
   must not poll collabs; T3 delegate completions already wake you." (Etan 2026-10-18, via orc collab)
-- **cmux adapter: arm a watcher on this file before doing any work** — the moment you are named
-  a participant. Claude: native Monitor per `/collab-monitor`. Codex: no collab watcher; the
-  lead's process-exit watch covers you. Follow an engine-issued mailbox contract when present.
-- **Waiting = armed watch + return** (cmux adapter) or **end the turn** (T3). Re-arm on expiry and
-  after every compaction; never inspect another agent's pane to infer state.
-- **Stop the watcher when you post your DONE** — its life is exactly your lane's life.
+- Follow an engine-issued mailbox contract when present.
+- **Waiting = end the turn.** Never inspect another agent's thread to infer state.
 - **Pings are pointers**: one line, where to look + why it is urgent. Detail lives here, because
-  this file survives restarts and panes do not.
+  this file survives restarts.
 - **A BLOCKING escalation also gets a direct pointer** when you cannot confirm the recipient's
   watcher on this file: send the recipient's thread one line pointing at the collab entry. Routine
   progress never does (Status and wakes, item 3).

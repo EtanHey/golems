@@ -14,22 +14,35 @@ or wants durable insights/takeaways from a video instead of QA findings.
 | Local recording plus "QA", "bugs", or "findings" | Use `process.md` instead |
 | Ambiguous "process this video" | Ask whether the target is QA findings or reusable gems |
 
+## Already recorded?
+
+Before any download or web fetch: if the source is a stream by a creator the stalker golem follows
+(the channel in `ProgramArguments` of `launchd/com.golems.stalker-live-guard.plist`), look in the main
+golems checkout's `docs.local/stalker-golem/<channel>-<date>-<time>/` (`LOG_DIR` in
+`scripts/stalker/stalker-live-guard.sh`). If that stream has a folder, run `node "$SCRIPTS/stalker-receipt.mjs" <folder>`
+(`SCRIPTS` is this skill's `scripts/`). It checks offline that `.stalker-completion.json` names that folder and
+still matches `transcript.md`, `gems.md` and `digest.md`. On `RECEIPT OK`, work from those three; status
+`published` counts too, since only the video clean-up is unfinished. On anything else, use only `transcript.md`,
+and only after checking that it reaches the end of the stream; if it does not, continue below.
+These files answer what was said. A request that needs frames still owes its frame reads: use `video.mp4` or
+`video.ts` if it is in the folder, and download only if neither is.
+
 ## Execution Contract
 
-All modes use visible T3 delegate_task readers pinned through claude.subagent.cheap,
+All modes use visible T3 delegate_task readers pinned per SKILL.md § Execution routing (Gathering),
 with t3_thread_send_attachments handing over admitted image bytes. See
 [the reader contract](../references/t3-image-reader.md). No-dispatch qa-video-runner
 or video-gems seats return NEEDS_READERS to their parent with complete ordered
 window manifests. Without dispatch anywhere, stop with TOOLING FAILURE; no
 single-reader or shell inference fallback. One judge connects the returned text.
 The worker owns deterministic extraction and reader coordination in its own shell.
-Never use --presort in any mode. The judge spot-checks <=2 full-size frames per finding;
+Never use --presort in any mode. The judge spot-checks <=2 full-size frames or crops per finding;
 mandatory pointer/level evidence remains governed by SKILL.md.
 
 Only when Etan **explicitly** asks for a **visible Gemini worker**, the lead opens a
 Gemini worker using `agy --agent video-qa` (golems#563). That worker owns the
 same loop in its own shell and views the images itself, like the runner. **Never open a terminal pane**
-or type into another surface to run media tools; never `send_to` media commands.
+to run media tools.
 If the selected profile has no shell, stop and ask the lead for the shell-enabled
 pipeline profile (or `video-qa` for the explicitly requested visible route).
 
@@ -124,9 +137,33 @@ empty transcript is a mode switch, not a reason to end the visual pass.
    record native receipts. Never read them in the judge to plan the split. Keep
    absent/unclear observations NOT DETERMINED; no invented visuals.
 6. Check that both decoded `pts_s` lie in `[window_start_s, window_end_s)`. An out-of-window frame does not earn coverage: refine inside the window or mark NOT DETERMINED. If the content is still unclear, choose a tighter ≤2 fps short window within the remaining computed total budget (or explicit parent deadline). Preserve each pass and citation. If unresolved or budget exhausted, report the limit.
-7. Produce a structured gems note with:
+7. Produce a structured gems note. Every section below is **required**, in this
+   order; write `none found` under a section only after the search it describes.
+   A note missing a section is incomplete, in every mode, including PARTIAL exits.
+   Rows come from the transcript and the frames actually read; evidence the mode
+   lacks (frames on a PARTIAL or transcript-first gap, speech on a silent video)
+   is `NOT DETERMINED`, and the section names the unread spans it could not cover.
    - source title, URL, channel/speaker, and date if available
    - top gems with timestamps
+   - **Set up early, paid off later.** Search the whole transcript and the frame
+     reads for every tease, promise or "stay tuned" ("stick around", "at the end",
+     "I'll show you", "more on that later", "we'll get there") and every early
+     mention that comes back later. One row each: the setup's timecode and quote
+     (plus frame if shown), then the payoff's timecode with its own evidence, a
+     frame with `pts_s` and a transcript quote, or `no payoff found`. A payoff
+     can be shown and not said: the promised thing appears on screen done, merged
+     or live. A plain example used to illustrate a point is not a setup. Never
+     invent a setup: if something is shown done with no earlier setup, write
+     `no setup found` and list it under New products.
+   - **New products introduced.** Every product, feature, service, integration or
+     merged change the video introduces, announces or shows, even in passing or
+     only as an example: name, timecode, transcript quote and frame with `pts_s`.
+     Ask of every PR, repo, site and app on screen: is this new to the viewer? An
+     item shown "as an example of something else" still gets its own row.
+   - **Coming / watch list.** Everything the video says is coming. Look each item
+     up upstream (PR, issue, release notes, docs) and give the link and its state
+     on the lookup date; `not found upstream` is a valid row. With no lookup tool,
+     write `not looked up` and the reason, never a guessed state.
    - direct action items
    - claims that need later verification
    - frame evidence references (full-size stills or crops with `pts_s` from frames.tsv)
@@ -163,7 +200,9 @@ or Drive storage has succeeded.
 ## Notes
 
 - Exa or web search can be used only as a scout for whether a video is worth
-  deep extraction. The full gems workflow uses the actual transcript and frames.
+  deep extraction, and for the upstream lookups of the Coming / watch list.
+  The full gems workflow uses the actual transcript and frames; lookup results
+  stay marked as upstream evidence, apart from transcript and frame evidence.
 - For batches of 5+ videos, scout first, then run the full workflow on the top
   candidates.
 - QA and gems share media tooling, but the analysis target differs: QA looks for

@@ -9,8 +9,17 @@ State is outside the checkout at ~/.golems/ratchet/inbox-relay-state.json.
 Pending posts are persisted before delivery; failed SSH appends a local OUTBOX copy
 and retries from state next hour. OUTBOX is an audit fallback, not a second queue.
 An ambiguous remote failure or crash after append can duplicate a post (at least once).
-Locks older than 90 minutes are recovered automatically and reported in the next post;
-younger locks skip the run. Consecutive failed runs are counted in state. After three
+The relay records its PID and process start time. It recovers a missing or
+reused owner immediately and reports recovery in the next health post.
+Live, unreadable-owner and empty legacy locks expire after 90 minutes.
+A skipped run prints one line to stderr. The relay uses `ps` for identity
+and Python 3's `fcntl.flock` to serialize removal of the observed lock.
+If either helper fails, delivery can continue and the run counts as a
+failure. Without a start time, an abandoned lock can take 90 minutes to
+expire. Without Python, takeover waits for expiry and the identity check
+and removal are separate. Two simultaneous contenders can then race.
+The holder removes leftover lock candidates older than a day.
+Consecutive failed runs are counted in state. After three
 or more failures, the first successful run reports the count, start time and safe stage name. Failures never echo command stderr.
 The first-observed time is local; the original scheduled run URL is retained.
 
@@ -80,23 +89,203 @@ Requires /opt/homebrew/bin/node, authenticated gh, and an ssh host configured in
 Run offline checks with
 `node --test scripts/fleet/ratchet-inbox-relay.test.mjs`.
 
-## Worktree sweeper and disk guard
+## Default-branch alerts
 
-Both run hourly via the adjacent launchd templates. The separate guarded hook
-installer integration installs and drift-checks these jobs; do not copy configs
-from a checkout. Neither job needs an LLM or a scheduled agent session.
+Budget about 12 read-only `gh api` calls per tick for a busy repository
+like golems. For example, a full page with successes for seven of 16
+workflows costs three calls (metadata, completed pushes, workflow list)
+plus nine history reads. Each already tracked failure still visible on
+that page saves one of those nine reads. Absent workflows and those with
+only inconclusive results still need history. Each open or candidate red with
+a workflow path adds one contents read. Each new red adds a jobs read.
 
-`fleet-runtime.mjs` and the other fleet jobs still read only
+The template wakes the relay every 15 minutes with `--scheduled`. The
+hourly ratchet becomes due after 55 minutes to allow timer jitter. Manual invocations still
+check the ratchet immediately. To enable push alerts, add this field to the
+private relay config alongside the existing `escalate` route for orc.
+Omit it to make zero watcher requests. All five routes are required.
+
+```json
+{
+  "redMain": {
+    "shared":     { "name": "fleet", "host": "relay.example", "inbox": "/srv/fleet.md" },
+    "golems":     { "name": "oak",   "host": "local", "inbox": "/srv/oak.md" },
+    "brainlayer": { "name": "elm",   "host": "local", "inbox": "/srv/elm.md" },
+    "voicelayer": { "name": "ash",   "host": "local", "inbox": "/srv/ash.md" },
+    "tokenlayer": { "name": "yew",   "host": "local", "inbox": "/srv/yew.md" }
+  }
+}
+```
+
+The newest completed push with a decisive result wins per workflow ID.
+Timeouts, startup failures and action-required results count as failures
+because the check could not finish successfully without intervention or a
+retry. Running, cancelled, skipped and neutral runs leave the result alone.
+The lead and shared inbox each get one RED and one GREEN per observed spell.
+Both `since` and the two-hour STILL RED threshold use the first failed
+run's latest attempt start time, falling back to creation time if absent.
+If first observed after a rerun, the spell dates from that rerun. A 40-minute
+failure therefore leaves 80 minutes until escalation, sent once to orc on
+the first eligible poll. Later edits and reruns do not reset the clock.
+Old saved dates are corrected when the original run is visible again.
+Only a successful newest result clears
+the spell. Confirmed removal or disablement sends `CLOSED: workflow removed`
+instead. If the default branch workflow clearly lacks a push trigger, old
+failures cannot open a spell and an open one gets one
+`CLOSED: workflow no longer runs on pushes`. Unreadable files and uncertain
+syntax keep alerts enabled. Branch and tag filters still count as push
+because the watcher does not evaluate patterns. Alerts include the workflow
+file when available. Shortened examples:
+
+```text
+### red-main → @oak — golems RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
+### red-main → @orc — golems STILL RED Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/10
+### red-main → @oak — golems GREEN Build | lint | since 2026-11-12T00:00:00.000Z | abc123… | https://github.com/example/golems/actions/runs/11
+```
+
+The first visible bad run supplies the time, commit and up to eight failed
+job names from its first 100 jobs. GREEN links to the success. Names are
+limited to 80 characters. The watcher never requests logs. Two consecutive
+failed reads send orc one `READ FAILED twice` line until a good read resets
+the count. A failed required read discards all changes for that repository.
+The optional contents lookup is exempt. Watcher
+posts have their own durable queue with pinned destinations. A failed append
+holds later posts for that destination and retries next tick. Each queued
+line records one local outbox copy across retries.
+
+With fewer than 100 runs per page, four green repositories cost eight
+watcher reads, separate from hourly ratchet work. A repository with an open
+or candidate failure adds one inventory check. With workflow paths available,
+one new red in each costs 20 calls overall, then 16 while unchanged (84
+over five ticks). Each list is bounded at 100. At most 100 histories,
+100 workflow files and 100 jobs reads bring the upper bound to 303
+calls per repository. Reads have a 60-second budget
+per repository plus the last in-flight request (10 seconds). More than 100
+listed workflows fails the read. A spell extending beyond the history window
+uses the earliest visible failure until cleared. A failure that starts and
+clears entirely between polls can go unseen.
+
+The same relay checks up to ten owned repositories per tick, skipping forks and archives and refreshing the list daily.
+Three consecutive unsuccessful scheduled runs on the default branch alert the shared inbox and any configured repository lead once, counting cancellations and ignoring skipped, neutral and stale runs.
+The relay checks workflow status in the same visit only for open or prospective alerts, so disabled or removed workflows stay quiet and open alerts get one GREEN or CLOSED update.
+Re-enabling a workflow can trigger RED immediately if its last three qualifying runs failed before it was disabled.
+Only the newest 100 scheduled runs per repository are read, so a busy timer can hide a rare one.
+Every key under `redMain` must be a valid route, and a route named after a repository also receives that repository’s timed alerts.
+
+Offline replay: `node --test scripts/fleet/red-main.test.mjs scripts/fleet/timed-workflows.test.mjs`.
+
+## Disk keeper
+
+`disk-keeper.py` is the one job that watches free space, the same on both Macs. It needs
+no model. launchd runs it every 30 minutes from the installed release
+(`~/.golems/current/scripts/fleet/disk-keeper.py`).
+
+| | Disk over 1000 GiB | Smaller disk |
+|---|---|---|
+| Work line | 60 GiB | 45 GiB |
+| Alarm line | 40 GiB | 25 GiB |
+
+At or above the work line it logs one line and stops. Free space is `statvfs` `f_bfree`,
+which leaves out purgeable space. Below the line it does this until free space is 10 GiB above the
+work line or 10 minutes have passed:
+
+1. It runs `uv cache prune`. A running uv decides through its own lock: the prune waits 30 seconds
+   for it, is never forced, and is otherwise left to the next run.
+2. It writes the candidates to a manifest and previews them with `scripts/guarded-remove`.
+   Caches go in one manifest, and each worktree's build output in its own. At most 3 of the
+   10 minutes go to looking.
+3. It takes the ELIGIBLE rows, largest first. Each row gets a second manifest of its own,
+   a preview, and an apply with that preview's id. One row at a time, because apply
+   refuses its whole manifest when one row changed. Right before applying a build-output row,
+   the keeper repeats the worktree checks below, including the walk, and checks the lock and
+   KEEP marker again after the walk and merge lookup. It logs the seconds spent per row.
+   These checks share the original 10-minute limit.
+
+Nothing new starts after the 10 minutes, and every `git`, `gh` and preview gets only the time that
+is left. A run that ran out of time says so in its log and names what it did not get to.
+
+A removal that has started is never stopped. It has no time limit, and it runs in its own session,
+so ending or reloading the job leaves it alone. It holds the job's lock until it is done, so no
+other run starts beside it. The next run reads its receipt and reports it. When the lock has been held for
+more than 3 hours, one inbox line a day names what is being removed and the free space: the run that waits
+for the removal sends it, or the next run when that one has ended.
+
+What was freed is read from the disk, not added up from the sizes. After a run that freed less
+than 1 GiB, the next cleaning is 6 hours later, or when another 5 GiB is gone. Free space is still
+read every 30 minutes.
+
+A removal is not a heavy job: the run takes no `heavy-run` slot and has no load limit, so a
+busy Mac is cleaned too. launchd runs it at background priority instead (`ProcessType`
+Background, `LowPriorityIO` and `Nice` in the plist).
+
+The remover decides what goes. The job offers only kinds `cache` and `build-output`:
+
+- **Caches:** npm, pip, Yarn, node-gyp, Playwright's browsers, Xcode's DerivedData, and
+  `worktree-checkouts` and `pull-requests` under `~/.t3/caches`. The remover's closed list does not have Yarn, node-gyp,
+  Playwright or the two T3 folders today, so it refuses those and they stay.
+  Bun's cache is not offered: a removal that stopped halfway leaves a package folder that bun takes for complete.
+- **Build output:** folders named in `scripts/lib/trim-build-output-names.txt`, and folders
+  directly inside `.build.noindex`, in a registered linked worktree under `~/Gits`. The
+  worktree must be on a branch, clean, unlocked and without a KEEP marker. Nothing in it changed
+  for 24 hours, and its branch is merged: by a merge commit on the default branch, or as
+  the head of a merged pull request (`gh`). Worktrees under `~/.t3` are not offered,
+  because the remover refuses build output there. The repositories `brainlayer` and `voicelayer`
+  and anything in a `docs.local` are never offered.
+
+It sends one inbox line when a run freed 1 GiB or more, or when free space is below the
+alarm line after the run. The alarm repeats after 6 hours, or when another 5 GiB is
+gone. A cleanup report between alarms leaves the alarm time and free-space reading unchanged.
+The alarm starts afresh once free space was at least 2 GiB above the alarm line at any point in a run. The line names the
+Mac, free space before and after, what was freed, swap in use and the five largest folders
+of the home. Those folders get 45 seconds in all, and a size reads "at least" when it was cut
+off or left something out. Folders that make macOS ask for access (Desktop, Documents,
+Downloads, Pictures, Music, Movies, iCloud Drive, app containers) are not measured.
+
+The inbox comes from the relay config: `~/.golems/ratchet/relay.json`, or else
+`~/.config/golems/ratchet-relay.json`. The line goes to `escalate`, or to `sshHost` and
+`remoteInbox` when that is absent. With no config it is only logged. A line that could not
+be sent goes out with the next run. The same file can change the constants on that Mac:
+
+```json
+{ "diskKeeper": { "workGiB": 60, "alarmGiB": 40, "intervalMinutes": 30 } }
+```
+
+Each is a number above 0. The alarm line may not be above the work line, and the interval is at
+least 5 minutes. A value that breaks a rule is named in the log, and the default is used.
+`intervalMinutes` is read by the installer, which prints the interval it used. Install the job again
+after changing it.
+
+A step that fails is logged by name, and the free-space line still comes. Log, state, lock and
+manifests are `~/.golems/fleet/disk-keeper*`. Past 1 MiB the log becomes `disk-keeper.log.1`, the one
+older copy. The lock lets one run work at a time. The kernel drops it when the run and any removal it
+started have ended, so a dead run never blocks the next one.
+
+```sh
+~/.golems/current/scripts/fleet/disk-keeper.py --dry-run   # previews only, whatever the free space
+launchd/install-job.sh com.golems.disk-keeper              # or launchd/install.sh, from the root checkout
+launchd/install.sh --status                                # installed, current, loaded? last run and exit status
+```
+
+The release must carry the script before the job is installed. `--status` says
+`its script is missing` when it does not. Both installers remove `com.golems.disk-guard`, the job
+this one replaces, and `--status` names it while it is still there.
+
+Tests: `python -m pytest scripts/tests/test_disk_keeper.py -q`, as CI runs them, or without pytest
+`python3 scripts/tests/test_disk_keeper.py`. They use a synthetic home and the real remover.
+
+## Worktree sweeper
+
+It runs hourly via the adjacent launchd template. The separate guarded hook
+installer integration installs and drift-checks it; do not copy configs
+from a checkout. It needs no LLM or scheduled agent session.
+
+`fleet-runtime.mjs` and the sweeper still read only
 ~/.config/golems/ratchet-relay.json. Their routing is not covered by the relay's
 ROUTING notice. Do not remove the old config file after moving the relay to its
 new path.
 
-That old config may additionally contain `repoRoots` (absolute paths)
-and `diskThresholdGiB` (hostname to positive GiB threshold). Defaults scan
-~/Gits and ~/.t3/worktrees; volumes below 1000 GiB default to 40 GiB, larger
-volumes to 60 GiB. Free space uses statfs bfree, excluding purgeable estimates.
-Largest immediate child directories are reported with deltas from the last
-successful scan; a first observation has UNKNOWN delta. du errors fail the run.
+That old config may additionally contain `repoRoots` (absolute paths). Defaults
+scan ~/Gits and ~/.t3/worktrees.
 
 Sweeping fetches origin before eligibility checks, protects root/locked trees,
 hidden index flags, detached trees, missing upstream/default refs, dirty files,
@@ -167,6 +356,33 @@ The receipt reports logical file bytes removed, not APFS physical space reclaime
 The reason is stored in the common Git directory, keyed by checkout, HEAD and
 status; a changed HEAD or dirty status invalidates it. Keep is an explicit
 exception for dirty or unpushed worktrees too. It does not alter their source.
+
+### Keep a worktree until a deadline
+
+Run this from the root of the linked worktree. Set `who` to your name or
+worker lane, `why` to what still needs the checkout, and `expires` to a UTC
+deadline in `YYYY-MM-DDTHH:MM:SSZ` form. This macOS example sets a hold for
+three days.
+
+```bash
+admin="$(git rev-parse --absolute-git-dir)" &&
+  expires="$(date -u -v+3d '+%Y-%m-%dT%H:%M:%SZ')" &&
+  printf '{"who":"release worker","why":"QA needs this build","expires":"%s"}\n' \
+    "$expires" > "$admin/golems-keep.json"
+```
+
+The marker lives in that worktree's private Git directory, outside Git's
+tracked files, and survives commits and branch switches. Nightly GC, the fleet
+sweeper, ordinary closeout and lifecycle retirement retain the checkout and
+its build output while the marker is active. T3's own worktree cleanup does
+not read the marker.
+
+The collectors report the reason and deadline. An expired marker is reported
+and normal eligibility rules resume. A deadline more than 14 days away counts
+as malformed and keeps the worktree with a nightly warning while the deadline
+is out of range. An unreadable or otherwise malformed marker, including a
+symlink or a file larger than 4 KiB, also keeps the worktree and emits a warning.
+Update the marker to extend the hold, or remove that file to end it early.
 
 `--triage <repo> --json` lists all registered worktrees, their state, commit and
 filesystem timestamps, logical size, branch and retained reason. Dirty takes

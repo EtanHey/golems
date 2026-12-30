@@ -54,9 +54,10 @@ for (const [name, phrases] of Object.entries(PHRASES)) {
       }
     } else {
       expect(section).toContain("../large-plan/SKILL.md#kickoff-contract");
+      // large-plan states the rule itself (Claude and Codex seat lines), without this quote.
+      expect(section).toContain(ORC_2350);
+      expect(section).toContain("(Etan 2026-10-18, via orc collab)");
     }
-    expect(section).toContain(ORC_2350);
-    expect(section).toContain("(Etan 2026-10-18, via orc collab)");
   });
 
   test(`${name} ships trigger evals with both polarities`, () => {
@@ -85,14 +86,6 @@ test("cross-skill negatives: each skill rejects a sibling's ordinary phrase", ()
   expect(negatives("large-plan").some((q) => q.includes("open a pr"))).toBe(true);
   expect(negatives("pr-loop").some((q) => q.includes("plan"))).toBe(true);
   expect(negatives("agent-routing").some((q) => q.includes("merge"))).toBe(true);
-});
-
-test("kickoff-prompt checklist names the three Skill invocations", () => {
-  const text = read(skill("cmux-agents", "workflows/prompt-audit.md"));
-  expect(text).toContain("Lead kickoff (any harness)");
-  for (const s of ["`/large-plan`", "`/agent-routing`", "`/pr-loop`"]) {
-    expect(text.split("Lead kickoff (any harness)")[1].split("\n")[0]).toContain(s);
-  }
 });
 
 // PR15 (orc 2026-10-19): live headless Claude sessions loaded agent-routing and

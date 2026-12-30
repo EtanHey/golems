@@ -17,8 +17,8 @@ def test_exact_repro_command_substitution_before_add_is_allowed(
     assert (decision, exit_code) == ("allow", 0)
 
 
-def test_cmuxlayer_loop_literal_worktree_prefix_is_allowed(monkeypatch, tmp_path):
-    repo = tmp_path / "cmuxlayer"
+def test_shell_loop_literal_worktree_prefix_is_allowed(monkeypatch, tmp_path):
+    repo = tmp_path / "example"
     (repo / ".git").mkdir(parents=True)
     monkeypatch.setattr(HOOK, "_temp_prefixes", lambda: set())
     command = """cd __REPO_ROOT__
@@ -27,14 +27,14 @@ for p in "4:p4-readreality:fix/stability-p4-readreality" "6:p6-ping:fix/stabilit
   git worktree add .worktrees/$wt -b $br origin/main 2>&1 | tail -1
   cat > docs.local/tasks/sv2-p$n-brief.md <<EOF
 # stability-v2 Phase $n lane
-You are cmuxlayerCodex, worker for cmuxlayerClaude (db7f3bb9), in
+You are exampleCodex, worker for exampleClaude (db7f3bb9), in
 __REPO_ROOT__/.worktrees/$wt.
 Read IN ORDER: docs.local/plan/stability-v2/README.md (phase map — your phase is P$n),
 docs.local/plans/final-understanding-v2.md (contracts), docs.local/plan/stability-v2/collab.md.
 Round-1 output is MERGED and deployed (delivery states, WatchSpec, SpawnSpec) — build ON those.
 Rules: TDD failing-first; PREDICTION before suites, diff after; stop at PUSH + OPEN PR; no reviewer
 spawns; sign per convention. COMPLETION: append the collab Log line AND inbox-ping
-cmuxlayerClaude-9c55eb04 with the PR URL. If your ping reports an unarmed inbox, ALSO write the PR
+exampleClaude-9c55eb04 with the PR URL. If your ping reports an unarmed inbox, ALSO write the PR
 URL as the last line of docs.local/plan/stability-v2/phase-$n/findings.md — belt and suspenders.
 EOF
 done

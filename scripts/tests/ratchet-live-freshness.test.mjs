@@ -1,12 +1,13 @@
+import { nodePath } from './lib/node-home.mjs';
 import { test, expect } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync, readFileSync, copyFileSync, existsSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { parse } from 'yaml';
 import { checkLiveFreshness, recoveryCommand, postMergeCommand, batchDeclaration, bindMergedPull } from '../ratchet/live-freshness.mjs';
 import { evaluate } from '../ratchet/table.mjs';
 mkdirSync(resolve('docs.local/l3-tests'), { recursive: true });
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+const cleanEnv = { PATH: nodePath, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 const sha = 'a'.repeat(40);
 const pass = { user: { login: 'EtanHey' }, body: `<!-- ratchet-table: golems-ratchet-live -->\n<!-- ratchet-verdict: ${JSON.stringify({ head: sha, ok: true, real_pass: 2, real_total: 2, bootstrap: false })} -->` };
 const pulls = [{ number: 42, merged_at: '2026-10-07T00:00:00Z', merge_commit_sha: sha, base: { ref: 'master' } }];
@@ -39,9 +40,26 @@ test('live receipts require boolean success and numeric row counts', () => {
   expect(check([receipt({ real_pass: 1, real_total: 1 })], { expectedReal: 1 }).ok).toBe(true);
 });
 
+test('manual recovery asks for the lease PR unless its number was supplied', () => {
+  expect(recoveryCommand(42)).toContain('--lease-pr <your open PR> --lease-repo');
+  expect(recoveryCommand(42, 77)).toContain('--lease-pr 77 --lease-repo');
+});
+
 test('failure supplies the one-command recovery', () => {
   expect(postMergeCommand(42)).toBe('scripts/ratchet/post-merge-live.sh --merged-pr 42 --lease-pr <your open PR>');
 });
+test('ordinary grace never replaces an existing live receipt', () => {
+  const head = 'b'.repeat(40);
+  const prior = { guardedHead: head, pulls: [{ ...pulls[0], merge_commit_sha: head }],
+    comments: [{ ...pass, body: pass.body.replace(sha, head) }] };
+  const options = { now: Date.parse(pulls[0].merged_at) + 10 * 60000, prior };
+  expect(check([{ ...pass, body: 'discussion' }], options).grace).toBe(true);
+  for (const body of [pass.body.replace('"ok":true', '"ok":false'), pass.body.replace(sha, head),
+    pass.body.split('\n')[0], pass.body.replace('"real_total":2', '"real_total":1')]) {
+    expect(check([{ ...pass, body }], options).ok).toBe(false);
+  }
+});
+
 test('grace accepts only a valid immediate predecessor within 120 minutes', () => {
   const priorHead = 'b'.repeat(40);
   const prior = { guardedHead: priorHead, pulls: [{ ...pulls[0], merge_commit_sha: priorHead }],
@@ -86,13 +104,19 @@ console.log(JSON.stringify([map[a[3]]]));
 `, { mode: 0o755 });
   const script = resolve(import.meta.dir, '../ratchet/live-freshness.mjs');
   const receipt = head => [{ user: { login: 'EtanHey' }, body: `<!-- ratchet-table: golems-ratchet-live -->\n<!-- ratchet-verdict: ${JSON.stringify({ head, ok: true, real_pass: 1, real_total: 1, bootstrap: false })} -->` }];
-  // ageMin: minutes since G merged. receiptOnG: G's PR carries its own passing receipt. P's PR always does.
+  // ageMin: minutes since G merged. P's PR carries a passing receipt.
   const run = ({ scope, ageMin, receiptOnG = false }) => {
     const pull = (number, merge, at) => [{ number, merged_at: new Date(at).toISOString(), base: { ref: 'master' }, merge_commit_sha: merge }];
     const at = Date.now() - ageMin * 60000;
     const gh = { [`repos/EtanHey/golems/commits/${guarded}/pulls`]: pull(42, guarded, at), [`repos/EtanHey/golems/issues/42/comments`]: receiptOnG ? receipt(guarded) : [],
       [`repos/EtanHey/golems/commits/${prior}/pulls`]: pull(41, prior, at - 60000), [`repos/EtanHey/golems/issues/41/comments`]: receipt(prior) };
     const prEnv = scope ? { RATCHET_PR_BASE: guarded, RATCHET_PR_HEAD: scope === 'guarded' ? guardedHead : unguardedHead } : {};
+    if (receiptOnG === 'failed') {
+      const [current] = gh['repos/EtanHey/golems/issues/42/comments'];
+      current.body = current.body.replace('"ok":true', '"ok":false');
+      // The current failure must be reported even when prior history is unavailable.
+      delete gh['repos/EtanHey/golems/issues/41/comments'];
+    }
     const r = spawnSync('node', [script], { cwd, encoding: 'utf8', env: { ...cleanEnv, PATH: `${bin}:${cleanEnv.PATH}`, FIXTURE_GH: JSON.stringify(gh), ...prEnv } });
     return { status: r.status, out: r.stdout + r.stderr };
   };
@@ -128,6 +152,9 @@ test('without PR scope (master push, hourly schedule) grace is unchanged: PASS i
   try {
     const master = f.run({ scope: null, ageMin: 5 });
     expect(master.status).toBe(0); expect(master.out).toContain('PASS (grace)');
+    const failed = f.run({ scope: null, ageMin: 10, receiptOnG: 'failed' });
+    expect(failed.status).toBe(1);
+    expect(failed.out).toContain('verdict FAIL');
     expect(f.run({ scope: null, ageMin: 180 }).status).toBe(1);
     expect(f.run({ scope: null, ageMin: 180, receiptOnG: true }).status).toBe(0);
   } finally { f.done(); }
@@ -142,39 +169,96 @@ test('incomplete PR scope fails closed', () => {
   } finally { f.done(); }
 });
 
-test('BASE workflow authenticates its consumer, preserves BASE identity and PR scope, and fails on absent/stale receipts', () => {
+test('BASE workflow measures only numeric rows, in its own tree and without a token', () => {
   const workflow = parse(readFileSync(resolve(import.meta.dir, '../../.github/workflows/ratchet.yml'), 'utf8'));
-  const step = workflow.jobs.ratchet.steps.find(s => s.name === 'Measure the base');
+  const job = workflow.jobs['ratchet-base'];
+  const step = job.steps.find(s => s.name === 'Measure the base');
   const cwd = mkdtempSync(resolve('docs.local/l3-tests/base-env-'));
   const baselineDir = join(cwd, 'base');
   const bin = join(cwd, 'bin');
-  const base = 'b'.repeat(40), head = 'c'.repeat(40), guarded = 'd'.repeat(40);
+  const base = 'b'.repeat(40);
+  const freshness = JSON.parse(readFileSync(resolve(import.meta.dir, '../ratchet/rows.json'), 'utf8')).rows.find(r => r.id === 'live-tier-freshness');
+  const row = { metric: 'fixture', kind: 'unit', runner: 'ci', direction: 'max', ceiling: 9 };
   const rows = { schema: 1, rows: [
-    { id: 'base-environment', metric: 'base cwd and event scope', kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true,
-      command: 'test -n "$GH_TOKEN" && test "$PWD" = "$RUNNER_TEMP/base" && test "$BASE_SHA" = "$FIXTURE_BASE" && test "$RATCHET_PR_BASE" = "$FIXTURE_BASE" && test "$RATCHET_PR_HEAD" = "$FIXTURE_HEAD" && test "$RATCHET_LEASE_PR" = 77' },
-    JSON.parse(readFileSync(resolve(import.meta.dir, '../ratchet/rows.json'), 'utf8')).rows.find(r => r.id === 'live-tier-freshness'),
+    { ...row, id: 'base-environment', command: 'test -z "${GH_TOKEN:-}" && test "$PWD" = "$RUNNER_TEMP/base" && test "$BASE_SHA" = "$FIXTURE_BASE" && echo 7' },
+    { ...row, id: 'floor', direction: 'min', ceiling: 1, command: 'echo 2' },
+    { ...row, id: 'speed', kind: 'perf', metric: 'latency_p50_ms', repeats: 1, command: 'echo 5' },
+    { ...row, id: 'broken', command: 'exit 1' },
+    { ...row, id: 'pass-row', direction: 'pass', ceiling: true, command: 'touch "$RUNNER_TEMP/pass-row-ran"' },
+    { ...row, id: 'other-machine', runner: 'mac', command: 'echo 3' },
+    freshness,
   ] };
   try {
     mkdirSync(bin); mkdirSync(join(baselineDir, 'scripts/ratchet'), { recursive: true });
-    for (const file of ['run-rows.mjs', 'live-freshness.mjs', 'table.mjs', 'check-comment.mjs', 'guarded-paths.sh', 'guarded-set.mjs']) {
+    for (const file of ['run-rows.mjs', 'python-env.mjs', 'table.mjs']) {
       copyFileSync(resolve(import.meta.dir, '../ratchet', file), join(baselineDir, 'scripts/ratchet', file));
     }
-    mkdirSync(join(baselineDir, 'scripts/hooks'), { recursive: true });
-    copyFileSync(resolve(import.meta.dir, '../hooks/hook-paths.mjs'), join(baselineDir, 'scripts/hooks/hook-paths.mjs'));
-    writeFileSync(join(cwd, 'fixture-rows.json'), JSON.stringify(rows));
-    // Only external setup/GitHub data are stubbed; execute the workflow shell, producer,
+    // Only Git and the package install are stubbed. Any other Git call fails.
+    writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
+const a = process.argv.slice(2), e = process.env;
+if (a[0] === 'ls-tree' && a[1] === e.FIXTURE_BASE && a[3] === 'scripts/ratchet/rows.json') console.log('rows.json');
+else if (a[0] === 'show' && a[1] === e.FIXTURE_BASE + ':scripts/ratchet/rows.json') {
+  process.stdout.write(require('fs').readFileSync(e.RUNNER_TEMP + '/fixture-rows.json'));
+} else if (!(a[0] === 'worktree' && a[1] === 'add' && a[2] === '--detach' && a[3] === e.RUNNER_TEMP + '/base' && a[4] === e.FIXTURE_BASE)) process.exit(2);
+`, { mode: 0o755 });
+    writeFileSync(join(bin, 'bun'), '#!/bin/sh\n[ "$1" = install ] && [ "$PWD" = "$RUNNER_TEMP/base" ]\n', { mode: 0o755 });
+    expect(step.env).toEqual({ BASE_SHA: '${{ github.event.pull_request.base.sha }}' });
+    const run = text => {
+      rmSync(join(cwd, 'baseline.json'), { force: true });
+      writeFileSync(join(cwd, 'fixture-rows.json'), text);
+      return spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', timeout: 20000, env: { HOME: cwd,
+        PATH: `${bin}:${nodePath}`, RUNNER_TEMP: cwd, BASE_SHA: base, FIXTURE_BASE: base } });
+    };
+    const shell = run(JSON.stringify(rows));
+    expect(shell.stderr).toContain('ratchet row base-environment: exit 0');
+    expect(shell.status).toBe(0);
+    const results = JSON.parse(readFileSync(join(cwd, 'baseline.json'), 'utf8'));
+    expect(results.head_sha).toBe(base); expect(results.runner).toBe('ci');
+    expect(results.results).toEqual({ 'base-environment': { value: 7 }, floor: { value: 2 }, speed: { samples: [5], value: 5 } });
+    expect(existsSync(join(cwd, 'pass-row-ran'))).toBe(false);
+    // A base with no numeric rows still owes a (valid, empty) file. An unreadable one stops the job.
+    expect(run(JSON.stringify({ schema: 1, rows: [rows.rows[4]] })).status).toBe(0);
+    expect(JSON.parse(readFileSync(join(cwd, 'baseline.json'), 'utf8')).results).toEqual({});
+    expect(run('{').status).not.toBe(0);
+    expect(existsSync(join(cwd, 'baseline.json'))).toBe(false);
+    // The receipt check and its token stay in the required job alone.
+    expect(job.if).toBe("github.event_name == 'pull_request'");
+    expect(job.permissions).toEqual({ contents: 'read' });
+    expect(JSON.stringify(job)).not.toContain('github.token');
+    expect(workflow.env?.GH_TOKEN).toBeUndefined();
+    expect(workflow.jobs.ratchet.env?.GH_TOKEN).toBeUndefined();
+    expect(workflow.permissions).toEqual({ contents: 'read' });
+    expect(workflow.on.pull_request_target).toBeUndefined();
+  } finally { rmSync(cwd, { recursive: true, force: true }); }
+}, 30_000);
+
+test('the required job authenticates its receipt check, keeps head identity and PR scope, and fails on absent/stale receipts', () => {
+  const workflow = parse(readFileSync(resolve(import.meta.dir, '../../.github/workflows/ratchet.yml'), 'utf8'));
+  const job = workflow.jobs.ratchet;
+  const step = job.steps.find(s => s.name === 'Measure live rows');
+  const cwd = mkdtempSync(resolve('docs.local/l3-tests/live-env-'));
+  const bin = join(cwd, 'bin');
+  const base = 'b'.repeat(40), head = 'c'.repeat(40), guarded = 'd'.repeat(40);
+  const rows = { schema: 1, rows: [
+    { id: 'ruleset-strict', metric: 'live step event scope', kind: 'unit', runner: 'ci', direction: 'pass', ceiling: true,
+      command: 'test -n "$GH_TOKEN" && test "$HEAD_SHA" = "$FIXTURE_HEAD" && test "$RATCHET_PR_BASE" = "$FIXTURE_BASE" && test "$RATCHET_PR_HEAD" = "$FIXTURE_HEAD" && test "$RATCHET_LEASE_PR" = 77' },
+    JSON.parse(readFileSync(resolve(import.meta.dir, '../ratchet/rows.json'), 'utf8')).rows.find(r => r.id === 'live-tier-freshness'),
+  ] };
+  try {
+    mkdirSync(bin); mkdirSync(join(cwd, 'scripts/ratchet'), { recursive: true }); mkdirSync(join(cwd, 'scripts/hooks'));
+    for (const file of ['run-rows.mjs', 'python-env.mjs', 'live-freshness.mjs', 'table.mjs', 'check-comment.mjs', 'guarded-paths.sh', 'guarded-set.mjs']) {
+      copyFileSync(resolve(import.meta.dir, '../ratchet', file), join(cwd, 'scripts/ratchet', file));
+    }
+    copyFileSync(resolve(import.meta.dir, '../hooks/hook-paths.mjs'), join(cwd, 'scripts/hooks/hook-paths.mjs'));
+    writeFileSync(join(cwd, 'scripts/ratchet/rows.json'), JSON.stringify(rows));
+    // Only Git/GitHub data are stubbed; execute the workflow shell, producer,
     // guarded-path consumer and freshness CLI. Unknown or HEAD-targeted Git calls fail.
     writeFileSync(join(bin, 'git'), `#!/usr/bin/env node
 const a = process.argv.slice(2), e = process.env;
 const fail = () => process.exit(2);
-if (a[0] === 'cat-file' && a[2] === e.FIXTURE_BASE + ':scripts/ratchet/rows.json') process.exit(0);
 // guarded-set.mjs: known refs verify; the fixture has no hook manifest, so the static guarded set applies.
 if (a[0] === 'rev-parse' && a[1] === '--verify' && [e.FIXTURE_BASE, e.FIXTURE_HEAD, 'origin/master'].map(r => r + '^{commit}').includes(a[3])) process.exit(0);
 if (a[0] === 'ls-tree' && a[a.length - 1] === 'scripts/hooks/manifest.json') process.exit(0); // no manifest: static set
-if (a[0] === 'show' && a[1] === e.FIXTURE_BASE + ':scripts/ratchet/rows.json') {
-  process.stdout.write(require('fs').readFileSync(e.RUNNER_TEMP + '/fixture-rows.json')); process.exit(0);
-}
-if (a[0] === 'worktree' && a[1] === 'add' && a[2] === '--detach' && a[3] === e.RUNNER_TEMP + '/base' && a[4] === e.FIXTURE_BASE) process.exit(0);
 if (a[0] === 'log' && a.includes('origin/master')) { console.log(e.FIXTURE_GUARDED); process.exit(0); }
 if (a[0] === 'show' && a.includes('--format=%B')) { console.log('ordinary merge'); process.exit(0); }
 if (a[0] === 'show' && a[1] === 'origin/master:scripts/ratchet/rows.json') {
@@ -183,7 +267,6 @@ if (a[0] === 'show' && a[1] === 'origin/master:scripts/ratchet/rows.json') {
 if (a[0] === 'rev-list' && a[2] === 'origin/master' && a[3] === '^' + e.FIXTURE_GUARDED + '^') { console.log(e.FIXTURE_GUARDED); process.exit(0); }
 fail();
 `, { mode: 0o755 });
-    writeFileSync(join(bin, 'bun'), '#!/bin/sh\n[ "$1" = install ] && [ "$PWD" = "$RUNNER_TEMP/base" ]\n', { mode: 0o755 });
     writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
 const a = process.argv.slice(2), e = process.env;
 if (!e.GH_TOKEN || a[0] !== 'api' || a[1] !== '--paginate' || a[2] !== '--slurp') process.exit(1);
@@ -196,22 +279,23 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
 } else process.exit(2);
 `, { mode: 0o755 });
     const values = { '${{ github.token }}': 'fixture-presence-only', '${{ github.event.pull_request.base.sha }}': base,
-      '${{ github.event.pull_request.head.sha }}': head, '${{ github.event.pull_request.number }}': '77' };
+      '${{ github.event.pull_request.head.sha }}': head,
+      '${{ github.event.pull_request.head.sha || github.sha }}': head, '${{ github.event.pull_request.number }}': '77' };
     const stepEnv = Object.fromEntries(Object.entries(step.env).map(([key, expression]) => {
       expect(Object.hasOwn(values, expression)).toBe(true);
       return [key, values[expression]];
     }));
     // Exclude inherited real credentials/scope: this test never invokes gh auth or live APIs.
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(GIT_|GITHUB_|GH_|RATCHET_|FIXTURE_)/.test(key)));
+    const env = { PATH: nodePath, HOME: cwd };
     const run = (receipt, extra = {}) => {
-      rmSync(join(cwd, 'baseline.json'), { force: true });
+      rmSync(join(cwd, 'live.json'), { force: true });
       const shell = spawnSync('bash', ['-c', step.run], { cwd, encoding: 'utf8', timeout: 20000, env: { ...env, ...stepEnv,
         PATH: `${bin}:${env.PATH}`, RUNNER_TEMP: cwd, FIXTURE_BASE: base, FIXTURE_HEAD: head,
         FIXTURE_GUARDED: guarded, FIXTURE_RECEIPT: receipt, ...extra } });
       expect(shell.status).toBe(0);
-      const results = JSON.parse(readFileSync(join(cwd, 'baseline.json'), 'utf8'));
-      expect(results.head_sha).toBe(base); expect(results.runner).toBe('ci');
-      expect(results.results['base-environment'].value).toBe(extra.GH_TOKEN === '' ? false : true);
+      const results = JSON.parse(readFileSync(join(cwd, 'live.json'), 'utf8'));
+      expect(results.head_sha).toBe(head); expect(results.runner).toBe('ci');
+      expect(results.results['ruleset-strict'].value).toBe(extra.GH_TOKEN === '' ? false : true);
       return { results, output: shell.stdout + shell.stderr };
     };
     expect(run('fresh').results.results['live-tier-freshness'].value).toBe(true);
@@ -220,17 +304,11 @@ if (a[3] === 'repos/EtanHey/golems/commits/' + e.FIXTURE_GUARDED + '/pulls') {
       const { results, output } = run(receipt);
       expect(results.results['live-tier-freshness'].value).toBe(false);
       expect(output).toContain('missing or stale live receipt');
-      expect(evaluate({ rows, baseRows: rows, results, head: base, runner: 'ci' }).ok).toBe(false);
+      expect(evaluate({ rows, baseRows: rows, results, head, runner: 'ci' }).ok).toBe(false);
     }
     // PR scope reaches the receipt check without asking whether the PR is guarded (no exemption).
     expect(run('fresh').output).not.toContain('non-guarded PR exempt');
-    // Token stays in this step, using the existing permissions and event.
-    expect(step.if).toBe("github.event_name == 'pull_request'");
     expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
-    expect(workflow.env?.GH_TOKEN).toBeUndefined();
-    expect(workflow.jobs.ratchet.env?.GH_TOKEN).toBeUndefined();
-    expect(workflow.permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
-    expect(workflow.on.pull_request_target).toBeUndefined();
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 }, 30_000);
 

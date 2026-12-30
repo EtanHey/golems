@@ -1,5 +1,6 @@
 # Fixture-only destructive GC harness. Never inherit TMPDIR inside a repository.
 setup() {
+  cwd_holder_pid=
   REPO_ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd -P)"
   export GC_ENV_SCRUB="$REPO_ROOT/scripts/lib/worktree-git-env.sh"
   source "$GC_ENV_SCRUB"
@@ -17,13 +18,16 @@ setup() {
   export CODEX_HOME="$HOME/.codex"
   unset GOLEMS_WORKTREE_GC_PIN_ROOT GOLEMS_WORKTREE_GC_REEXEC
   mkdir -p "$HOME"
+  export NOTICE_INBOX="$TEST_ROOT/notice-inbox" WORKTREE_GC_NOTICE_DIR="$TEST_ROOT/notices"
+  mkdir -p "$HOME/.config/golems"
+  : > "$NOTICE_INBOX"
+  printf '{"inbox":"%s","leads":{"sample":"@sample"},"default":"@fallback"}\n' "$NOTICE_INBOX" > "$HOME/.config/golems/worktree-gc-notify.json"
   export WORKTREE_GC_REPORT_DIR="$TEST_ROOT/report" WORKTREE_GC_T3_DB="$TEST_ROOT/t3.sqlite"
   sqlite3 "$WORKTREE_GC_T3_DB" '
     CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY,payload_json TEXT,deleted_at TEXT);
     CREATE TABLE orchestration_v2_projection_runs(thread_id TEXT,status TEXT);
     CREATE TABLE orchestration_v2_projection_provider_sessions(thread_id TEXT,status TEXT);'
-  export WORKTREE_GC_CMUX_REGISTRY="$TEST_ROOT/registry.jsonl" GOLEMS_HEAVY_LOCK="$TEST_ROOT/lock"
-  : > "$WORKTREE_GC_CMUX_REGISTRY"
+  export GOLEMS_HEAVY_LOCK="$TEST_ROOT/lock"
   export GOLEMS_WORKTREE_GC_LOCK="$TEST_ROOT/gc.lock"
   export GC_FIXTURE_ROOT="$TEST_ROOT" GC_SOURCE="$REPO_ROOT/scripts/worktree-gc.sh"
   export GC_FIXTURE_AGE="$BATS_TEST_DIRNAME/lib/worktree-gc-age-fixtures.py"
@@ -70,13 +74,41 @@ NIGHTLY
   chmod +x "$WORKTREE_GC_NIGHTLY"
 }
 
+hold_fixture_cwd() {
+  local ready="$TEST_ROOT/cwd-ready" deadline=$((SECONDS + 20))
+  (cd "$1" && : > "$ready" && exec sleep 60) &
+  cwd_holder_pid=$!
+  until [[ -f "$ready" ]]; do
+    if (( SECONDS >= deadline )) || ! kill -0 "$cwd_holder_pid" 2>/dev/null; then
+      echo "Child did not enter $1" >&2
+      return 1
+    fi
+    sleep 0.05
+  done
+}
+
+release_fixture_cwd() {
+  if [[ -n "${cwd_holder_pid:-}" ]]; then
+    kill "$cwd_holder_pid" 2>/dev/null || true
+    wait "$cwd_holder_pid" 2>/dev/null || true
+    cwd_holder_pid=
+  fi
+}
+
 teardown() {
+  release_fixture_cwd
   python3 - "$fixture_parent" "$TEST_ROOT" <<'CLEANUP'
 import pathlib, shutil, sys
 parent, root = map(pathlib.Path, sys.argv[1:])
 assert root.parent == parent and root.name.startswith("test.") and not root.is_symlink()
 shutil.rmtree(root)
 CLEANUP
+}
+
+# Exercise the first nightly pass before probing the actual removal locks.
+announce_before_probe() {
+  WORKTREE_GC_NOTICE_NOW=1700000000 "$WORKTREE_GC_NIGHTLY" --idle-hours 0 "$@" || return 1
+  export WORKTREE_GC_NOTICE_NOW=1700086400
 }
 
 make_fixture_repo() {

@@ -21,7 +21,8 @@ Smart email triage for Gmail. Scores and routes emails in memory.
 
 ### 2. Environment Setup
 
-Add to `.env`:
+Add to `~/.config/golems/gmail.env`, outside the repo, and load it for the one command:
+`( set -a; . ~/.config/golems/gmail.env; set +a; <cmd> )`.
 ```bash
 # Gmail OAuth (from Google Cloud Console)
 GMAIL_CLIENT_ID=your-client-id
@@ -40,7 +41,7 @@ GMAIL_REFRESH_TOKEN=your-refresh-token
    ```bash
    bun run scripts/gmail-auth.ts
    ```
-6. Copy the refresh token to `.env`
+6. Copy the refresh token to `~/.config/golems/gmail.env`
 
 ### 5. Test Run
 
@@ -104,9 +105,9 @@ tail -100 /tmp/golemszikaron-email-golem.log
 | Score | Category | Action | Examples |
 |-------|----------|--------|----------|
 | 10 | `interview`, `urgent` | Route in memory | Interview invite, payment failed |
-| 7-9 | `job` | Route in memory | Application status, recruiter message |
+| 7-9 | `job`, `tech-update` | Route in memory | Application status, recruiter message, GitHub security notice (9) |
 | 5-6 | `subscription` | Classify in memory | Netflix receipt, renewal notice |
-| 3-4 | `other` | Log only | Job digests, rejections |
+| 3-4 | `other`, `tech-update` | Log only | Job digests, rejections, routine GitHub notifications (4) |
 | 1-2 | `newsletter`, `promo` | Ignore | Marketing, spam |
 
 ---
@@ -122,7 +123,7 @@ MCP tools provide Gmail search and reply drafts. No notification delivery is con
 ### Gmail Auth Errors
 
 **"Missing Gmail credentials"**
-- Check `.env` has all three: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`
+- Check `~/.config/golems/gmail.env` is loaded and has all three: `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`
 
 **"invalid_grant"**
 - Refresh token expired. Re-run `bun run scripts/gmail-auth.ts`

@@ -35,7 +35,7 @@ op item create --category=api-credential \
 ### 3. Set Environment Variables
 
 ```bash
-# .env or shell profile
+# shell profile, or a file outside the repo such as ~/.config/golems/green-invoice.env
 GREEN_INVOICE_ID=your-api-key-id
 GREEN_INVOICE_SECRET=your-api-key-secret
 

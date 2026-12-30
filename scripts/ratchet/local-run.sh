@@ -25,6 +25,13 @@ set -euo pipefail
 
 die() { echo "local-run: $*" >&2; exit 2; }
 
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# The whole table runs in one slot of the heavy line: the push's own, or one taken here.
+if [ -f "$HERE/../hooks/in-line.sh" ]; then
+  source "$HERE/../hooks/in-line.sh"
+  take_line mac-table "$HERE/local-run.sh" "$@"
+fi
+
 BATCH_TIP="" PR="" PUSH_HEAD="" INSTALL="" PRIVATE_MANIFEST="" PR_BODY_FILE="" POST=1 KEEP=0
 declare -a PRIVATE_FILES=() WITH=()
 while [ $# -gt 0 ]; do
@@ -44,7 +51,6 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$PR" ] || die "--pr <number> is required (the lease probe is scoped to a real open PR)"
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MAIN="$(cd "$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir)/.." && pwd)"
 REPO_SLUG="EtanHey/golems"
 REAL_HOME="$HOME"
@@ -58,22 +64,34 @@ case "$NODE" in /*) ;; *) die "no absolute node on PATH" ;; esac
 export PATH="$(dirname "$NODE"):$PATH"
 NODE_VERSION="$("$NODE" --version)" || die "cannot read node version: $NODE"
 
-read -r HEAD BRANCH STATE BASE < <(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state,baseRefOid -q '"\(.headRefOid) \(.headRefName) \(.state) \(.baseRefOid)"')
-[ "$STATE" = "OPEN" ] || die "PR #$PR is $STATE; the lease probe needs an open PR"
+for attempt in 0 1 2 3 4 5 6; do
+  read -r HEAD BRANCH STATE BASE < <(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state,baseRefOid -q '"\(.headRefOid) \(.headRefName) \(.state) \(.baseRefOid)"')
+  [ "$STATE" = "OPEN" ] || die "PR #$PR is $STATE; the lease probe needs an open PR"
+  [ -z "$PUSH_HEAD$INSTALL$BATCH_TIP" ] || break
+  remote="$(git ls-remote --exit-code "https://github.com/$REPO_SLUG.git" "refs/heads/$BRANCH")" \
+    || die "cannot read remote branch $BRANCH"
+  remote_head="${remote%%$'\t'*}"
+  [ "$HEAD" != "$remote_head" ] || break
+  [ "$attempt" -lt 6 ] || die "PR #$PR head $HEAD still differs from $BRANCH at $remote_head"
+  sleep 10
+done
 count() { echo "$#"; }
 if [ -n "$PUSH_HEAD" ]; then
   [[ "$PUSH_HEAD" =~ ^[0-9a-f]{40}$ ]] || die "--head must be a full commit SHA"
   [ -z "$INSTALL$PRIVATE_MANIFEST" ] && [ "$(count "${WITH[@]+"${WITH[@]}"}")" = 0 ] && [ "$(count "${PRIVATE_FILES[@]+"${PRIVATE_FILES[@]}"}")" = 0 ] \
     || die "--head cannot be combined with replay options"
-  [ "$(git -C "$HERE" rev-parse "refs/heads/$BRANCH")" = "$PUSH_HEAD" ] \
-    || die "--head is not the local PR branch tip ($BRANCH)"
 fi
 INSTALL="${INSTALL:-${PUSH_HEAD:-$HEAD}}"
 
 # Post only a canonical PR-head run whose row scripts ARE the PR head's (lib.sh).
 source "$HERE/lib.sh"
 HERE_HEAD="$(git -C "$HERE" rev-parse HEAD)"
-HERE_DIRTY="$(git -C "$HERE" status --porcelain | grep -c . || true)"
+checkout_status="$(git -C "$HERE" status --porcelain)" || die "cannot check row checkout"
+HERE_DIRTY=0
+if [ -n "$checkout_status" ]; then HERE_DIRTY=1; fi
+if [ -n "$PUSH_HEAD" ]; then
+  [ "$HERE_HEAD" = "$PUSH_HEAD" ] && [ "$HERE_DIRTY" = 0 ] || die "--head requires a clean checkout at the pending commit"
+fi
 if [ -n "$BATCH_TIP" ]; then
   [[ "$BATCH_TIP" =~ ^[0-9a-f]{40}$ ]] && [ "$INSTALL" = "$BATCH_TIP" ] || die "--batch-tip must equal --install tip SHA"
   [ -z "$PUSH_HEAD$PRIVATE_MANIFEST" ] && [ "$(count "${WITH[@]+"${WITH[@]}"}")" = 0 ] && [ "$(count "${PRIVATE_FILES[@]+"${PRIVATE_FILES[@]}"}")" = 0 ] || die "batch tip cannot use replay overrides"
@@ -177,12 +195,23 @@ PY
 
 export GOLEMS_HEAVY_LOCK="$REAL_HOME/.local/state/golems/heavy-suite.lock"
 export GH_TOKEN="${GH_TOKEN:-$(gh auth token)}"
+# The scratch HOME below hides the receipt of our slot. A heavy-run from before the line does not name its place.
+export GOLEMS_HEAVY_HOME="${GOLEMS_HEAVY_HOME:-$REAL_HOME}"
+# A replayed commit from before the line has a private gate that refuses any held slot: it queues by its own old rules.
+held="${GOLEMS_HEAVY_SUITE_HELD:-}"
+grep -qs verified_nested_admission "$CLONE/scripts/hooks/private-regression-gate.py" || held=""
 set +e
-(cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" "$NODE" scripts/hooks/install-hooks.mjs \
+(cd "$CLONE" && HOME="$SH" CODEX_HOME="$SH/.codex" GOLEMS_HEAVY_SUITE_HELD="$held" "$NODE" scripts/hooks/install-hooks.mjs \
   --host mbp --repo "$CLONE" --update "$INSTALLED" --apply) > "$RUN/install.log" 2>&1
 echo "$?" > "$RUN/install.rc"
 set -e
 echo "local-run: install exit $(cat "$RUN/install.rc") (log: $RUN/install.log)"
+# The second form is what a gate from before the line says; its installer then exits 1.
+if expired="$(grep -E '^private regression gate: (WAIT EXPIRED|REFUSED: .*((load gate|slot wait|FIFO registration) timed out|max wait reached))' "$RUN/install.log")" \
+  || [ "$(cat "$RUN/install.rc")" = 75 ]; then
+  echo "local-run: WAIT EXPIRED: NOT MEASURED, no row ran and no table was made. The private suites waited for the suite lock of this machine; run this again later. ${expired:-See $RUN/install.log}" >&2
+  exit 75
+fi
 cp -R "$CLONE/docs.local/hooks-private-gate-runs" "$RUN/" 2>/dev/null || true
 
 # The checkout the lease payloads name: on the PR branch, push URL github.com, HEAD = PR head.
@@ -199,17 +228,28 @@ RECEIPT="$(cat "$HERE/rows.json" "$RUN/results.json" "$RUN/install.log" | shasum
 args=(--rows "$HERE/rows.json" --results "$RUN/results.json" --head "$INSTALL" --runner mac --producer "$HERE_HEAD" --receipt "$RECEIPT"
       --marker golems-ratchet-mac --title "Ratchet table (Mac candidate rows: real binaries, scratch HOME)"
       --out "$RUN/table.md")
-# Rule 5 against the PR's base row file, which table.mjs reads itself at --base-ref.
+# The row file comes from HERE_HEAD, even when replaying an older install.
 git -C "$MAIN" fetch -q origin "$BASE" 2>/dev/null || true
-args+=(--base-ref "$BASE")
+START="$(git -C "$HERE" merge-base "$BASE" "$HERE_HEAD")" || die "cannot find the common ancestor of $BASE and $HERE_HEAD"
+args+=(--base-ref "$START")
+if [ "$START" != "$BASE" ]; then
+  (cd "$HERE" && "$NODE" --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { baseRowsAt } from "./table.mjs";
+    const [start, base] = process.argv.slice(1);
+    const current = JSON.parse(readFileSync("rows.json", "utf8")).rows;
+    const known = new Set([...current, ...(baseRowsAt("rows.json", start)?.rows ?? [])].map(row => row.id));
+    const missing = (baseRowsAt("rows.json", base)?.rows ?? []).map(row => row.id).filter(id => !known.has(id));
+    if (missing.length) console.log("local-run: behind master, missing new rows: " + missing.join(", "));
+  ' "$START" "$BASE")
+fi
 [ -n "$PR_BODY_FILE" ] && args+=(--pr-body-file "$PR_BODY_FILE")
 if [ "$POST" = 1 ] && [ -n "$PUSH_HEAD" ]; then
   current="$(gh pr view "$PR" --repo "$REPO_SLUG" --json headRefOid,headRefName,state -q '"\(.headRefOid) \(.headRefName) \(.state)"')"
   [ "$current" = "$HEAD $BRANCH OPEN" ] || die "PR changed during the pending-head run; refusing to post"
-  [ "$(git -C "$HERE" rev-parse HEAD)" = "$PUSH_HEAD" ] && [ -z "$(git -C "$HERE" status --porcelain)" ] \
+  checkout_status="$(git -C "$HERE" status --porcelain)" || die "cannot recheck row checkout"
+  [ "$(git -C "$HERE" rev-parse HEAD)" = "$PUSH_HEAD" ] && [ -z "$checkout_status" ] \
     || die "candidate checkout changed during the pending-head run; refusing to post"
-  [ "$(git -C "$HERE" rev-parse "refs/heads/$BRANCH")" = "$PUSH_HEAD" ] \
-    || die "local PR branch changed during the pending-head run; refusing to post"
 fi
 [ "$POST" = 1 ] && args+=(--repo "$REPO_SLUG" --pr "$PR" --author "$(gh api user -q .login)")
 if [ -n "$BATCH_TIP" ]; then
@@ -220,7 +260,21 @@ status=0
 [ -z "$BATCH_TIP" ] || echo "<!-- ratchet-table-end: golems-ratchet-mac -->"
 if [ "$POST" = 1 ] && [ -z "$PUSH_HEAD" ]; then
   # A comment does not re-trigger pull_request; re-run this head's ratchet check so it reads it.
-  run_id="$(gh run list --repo "$REPO_SLUG" --workflow ratchet.yml --commit "$HEAD" --json databaseId -q '.[0].databaseId' || true)"
-  if [ -n "$run_id" ]; then gh run rerun "$run_id" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"; fi
+  # Several PRs can share a head. Only a run associated with this PR alone can read its table.
+  if run_id="$(gh api "repos/$REPO_SLUG/actions/workflows/ratchet.yml/runs?event=pull_request&head_sha=$HEAD&per_page=100" |
+      jq -r --arg head "$HEAD" --arg pr "$PR" '
+        first(.workflow_runs[] | select(.event == "pull_request" and .head_sha == $head)
+          | select([.pull_requests[]?.number] == [($pr | tonumber)]) | .id | numbers)')" &&
+      [[ "$run_id" =~ ^[0-9]+$ ]]; then
+    job_id="$(gh run view "$run_id" --repo "$REPO_SLUG" --json jobs | jq -er '
+      def job($name): [.jobs[] | select(.name == $name)] | select(length == 1) | .[0];
+      select(job("ratchet-head").conclusion == "success" and job("ratchet-base").conclusion == "success")
+      | job("ratchet").databaseId | numbers' || true)"
+    rerun=("$run_id")
+    if [[ "$job_id" =~ ^[0-9]+$ ]]; then rerun=(--job "$job_id"); fi
+    gh run rerun "${rerun[@]}" --repo "$REPO_SLUG" || echo "local-run: re-run the ratchet check for $HEAD by hand"
+  else
+    echo "local-run: cannot identify a ratchet run for PR #$PR alone at $HEAD, skipping automatic rerun" >&2
+  fi
 fi
 exit "$status"

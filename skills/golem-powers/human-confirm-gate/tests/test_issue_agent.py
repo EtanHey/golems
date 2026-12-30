@@ -33,8 +33,7 @@ def load():
     return module
 
 
-class AgentSocket(unittest.TestCase):
-    tearDown = test_gate.Gate.tearDown
+class AgentSocket(test_gate.GateFixture):
     run_hook = test_gate.Gate.run_hook
 
     def setUp(self):

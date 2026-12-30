@@ -330,7 +330,6 @@
         "Exit code == 0",
         "stdout contains 'PHASE 1 — DISPATCH JUDGES'",
         "stdout lists claudeJudge spawn-brief path",
-        "stdout does NOT contain 'cmux MCP error' (dry-run skips actual spawn)",
         "Output dir /tmp/agada-eval-driver-dryrun/phase-0b-corpus/corpus.jsonl exists after extract phase ran",
         "No phase-2-crossref/ output (dry-run halts before crossref since judges didn't run)"
       ]
@@ -339,12 +338,12 @@
       "id": "regression-run-1-reference-session",
       "category": "quality",
       "name": "Re-running /agada-bench on Run 1's coach session reproduces ≥95% of the original gold",
-      "description": "Full pipeline run on a private reference session. Requires actual 3-judge dispatch via cmux MCP — this case is run manually by the operator, not by automated eval harness. Listed here for completeness.",
+      "description": "Full pipeline run on a private reference session. Requires actual 3-judge dispatch — this case is run manually by the operator, not by automated eval harness. Listed here for completeness.",
       "manual": true,
       "input": {
         "operator_steps": [
           "bash scripts/run-agada.sh --session ~/.claude/projects/-Users-example-Gits-private-project/example-session.jsonl --domain techgym-rerun --output /tmp/agada-rerun-techgym/ --judges claude,codex,gemini,cursor --pending-rt-cascade operator-adjudicate",
-          "Spawn the 4 judges via cmux MCP per the printed dispatch plan.",
+          "Start the 4 judges as T3 children per the printed dispatch plan.",
           "Wait for all 4 <judge>.jsonl files to fill.",
           "Press Enter in the run-agada.sh prompt to continue with liveness + crossref + gold-lock."
         ]

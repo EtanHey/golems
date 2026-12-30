@@ -1,0 +1,11 @@
+{
+  "about": "Fixture allow list for scripts/tests/skill-recipes.test.mjs.",
+  "entries": [
+    {
+      "file": "SKILL.md",
+      "command": "./report.sh > /tmp/report.txt",
+      "guard": "tmp-block",
+      "reason": "deliberate bad example (fixture)"
+    }
+  ]
+}

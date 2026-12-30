@@ -1,0 +1,37 @@
+{
+  "specimen": "observed-pending-warns-on-later-null-check-in-rollup",
+  "expect": "ADVISORY",
+  "reason_contains": "unexpected shape",
+  "gh": {
+    "prs": {
+      "1": {
+        "state": "OPEN",
+        "headRefName": "feat/test",
+        "headRefOid": "123456789",
+        "statusCheckRollup": [
+          {
+            "__typename": "CheckRun",
+            "name": "test",
+            "status": "IN_PROGRESS"
+          }
+        ],
+        "head_age_minutes": 1
+      },
+      "2": {
+        "raw": {
+          "statusCheckRollup": [
+            null
+          ]
+        }
+      }
+    }
+  },
+  "payload": {
+    "hook_event_name": "PreToolUse",
+    "tool_name": "mcp__t3_code__delegate_task",
+    "tool_input": {
+      "role": "review",
+      "task": "Review #1 and #2."
+    }
+  }
+}

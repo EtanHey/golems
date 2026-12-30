@@ -97,7 +97,7 @@ Fleet standing contracts are ambient (CLAUDE.md) — this skill states only weav
 | `$ORCHESTRATOR_ROOT/weave-records/registry/RULES.md` | The durable rule registry (PRIVATE records repo — retros + registry contain operator comms): stable `R-###` IDs, lifecycle states, born/encodings/breaks per family (§7); **v1.6, 49 family rows** [retro 2026-08-24-monthly.md] |
 | `$ORCHESTRATOR_ROOT/weave-records/retros/<date>.md` | Per-run retros (PRIVATE records repo); `retros/README.md` here is the tombstone pointer |
 | `registry/validate-registry.sh` | Re-runnable registry assertions — run `bash registry/validate-registry.sh $ORCHESTRATOR_ROOT/weave-records/registry/RULES.md` after every registry edit |
-| `scripts/convergence-gate.sh` | The 4-condition gate + RAM check; arms "weave", bypassed by "weave now"; `--fleet auto\|cmux\|t3\|both` picks the worker-idleness check |
+| `scripts/convergence-gate.sh` | The 4-condition gate + RAM check; arms "weave", bypassed by "weave now" |
 | `scripts/t3-fleet-state.py` | Judges a `weave-t3-fleet/v1` snapshot (T3 threads + delegated tasks) for the gate's T3 fleet check; fails closed (run-lifecycle §1.1) |
 | `scripts/weave-run.py` | Reproducible orchestrator: `discover` → `prepare` → `batches` → `aggregate` |
 | `scripts/prepare-mine-context.py` | Compact per-session context (digest + grep excerpts with `jsonl_line=N`) for one miner; Claude + Codex formats |
@@ -126,5 +126,5 @@ Fleet standing contracts are ambient (CLAUDE.md) — this skill states only weav
 - `/skill-creator` — the mining engine (`mine-session`, `session-miner` sub-agent, the parser).
 - `/large-plan` — weave intent briefs feed domain lead-authored large-plans; track intents come from findings.
 - `/never-fabricate` — every finding cites verbatim evidence; no invented ledger rows.
-- `/pr-loop` — converting a `SKILL-EDIT`/`PR-FIX` finding to `MERGED-PR` goes through it.
+- `/pr-loop` — landing a `SKILL-EDIT`/`PR-FIX` finding goes through it. Keep the label: a skill edit relabelled `MERGED-PR` still needs a guard.
 - `/orc` — convergence detection + dispatch of miners; surfaces the ledger to Etan.

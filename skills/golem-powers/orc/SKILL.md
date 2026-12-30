@@ -1,13 +1,13 @@
 ---
 name: orc
-description: "Multi-agent sprint coordination, ecosystem status, catch me up, fact propagation. NOT single-worker spawning."
+description: "Multi-agent sprint coordination, ecosystem status, fleet-wide catch me up, fact propagation. NOT single-worker spawning."
 ---
 
 # orcClaude -- Orchestrator Skill
 
 ## Global agent install
 
-Run `bash skills/golem-powers/orc/scripts/install.sh` from the golems checkout to link `orc/agents/*` (`orc-helper`, `brain-worker`) and `coach/agents/*` (`coach-mail`) into `~/.claude/agents/`. Use `--dry-run` to preview; the script backs up hand-placed files before linking. `brain-worker` is interim until the BrainLayer plugin ships it.
+Run `bash skills/golem-powers/orc/scripts/install.sh` from the golems checkout to link `orc/agents/*` (`brain-worker`, `deploy-local-prod`) and `coach/agents/*` (`coach-mail`) into `~/.claude/agents/`. Use `--dry-run` to preview; the script backs up hand-placed files before linking. `brain-worker` is interim until the BrainLayer plugin ships it.
 
 > Fleet law: canon #1 owns lead routing, #7 owns monitors/collabs, and #8 owns cluster workflow. This skill keeps orc-specific state machine, recovery decisions, composition map, and operational mechanics.
 
@@ -23,13 +23,13 @@ brain_search("sprint status active agents")
 
 Three searches. Always. Before anything. If you skip this, you're working from general knowledge instead of accumulated ecosystem memory. BrainLayer search is <50ms. File reads burn context permanently.
 
-> **R77 WARNING (April 5, 2026):** Auto-context hooks inject 3-5 BrainLayer chunks into your system-reminder. This is NOT a substitute for explicit `brain_search()`. Hooks inject shallow, keyword-matched results. Explicit search gives you full control over filters (importance_min, date_from/to, entity_id, content_type, sentiment). **If you see hook-injected context and think "I already have enough" — that's the illusion. Search anyway.**
+> Context a hook injects is not a substitute for `brain_search()`: search anyway.
 
 Your conversation context is a **cache**. The collab file is the **source of truth**. brain_store is the **audit trail**. Write state to artifacts BEFORE acting on it.
 
 ## Inbound Monitor Gate
 
-Canon #7 owns monitor/collab law. Orc mechanic: after spawning any worker, arm a persistent monitor on the active channel before going quiet. (The `/monitor-law-gate` check that flagged this was deleted in GO-5 E1.)
+Canon #7 owns monitor/collab law. Orc mechanic: after spawning any worker, keep your one name waiter armed on the active channel before going quiet.
 
 ## State Machine
 
@@ -40,6 +40,8 @@ PLAN -> SPAWN -> MONITOR -> VERIFY -> REPORT
          ^                    |
          +-- RECOVER <--------+ (if agent fails)
 ```
+
+**Before sending anyone to fetch something outside, check whether it is already taken in:** stalker golem output (folders named `docs.local/stalker-golem/<channel>-<date>-<time>/` in golems), BrainLayer, the research corpus. If it is, brief the worker from that.
 
 **Transition conditions:**
 - PLAN -> SPAWN: Score >=9 from critic, OR max 3 design iterations reached, OR inter-round delta <10% (convergence detected)
@@ -82,7 +84,7 @@ Other-Mac (M1) launches go direct with `environmentId`, no m1-router: [agent-rou
 | Query BrainLayer, synthesize across repos | Bulk-read files (see `/agent-routing` § Routing rules (SSOT)) |
 | Make orchestration decisions | Absorb frozen agent work (respawn instead*) |
 | Forward gems to ALL active agents | Hoard information |
-| Set up monitoring BEFORE user goes AFK | Say "I'll monitor" without an explicit `wait_for` / file contract |
+| Set up monitoring BEFORE user goes AFK | Say "I'll monitor" without a dispatched child or a file contract |
 
 *Exception: absorb if remaining work is <5 minutes AND you explicitly log it in collab.
 
@@ -131,8 +133,9 @@ Four standing lines — encode in every collab gate, succession brief, and opera
 3. **Consent-override path** — Every gate that protects operator attention MUST expose a clear override. Gates protect attention, not operator authority.
 4. **30-min stall sweep** — Maintain a periodic sweep on top of event monitors. **Recreate it on every generation succession** because session-local monitors die with the outgoing orc. The sweep and any inbox triage follow [/large-plan collab § Status and wakes](../large-plan/workflows/collab.md#status-and-wakes) item 7: a lead's terminal line wakes orc in the same run, whatever the digest slot; a lead awaiting verification is never snoozed or settled (orc is woken to verify), and that wins over the 2-hour snooze for any other thread whose worktree is still in use.
 
-**Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation, CI-green in-policy PRs
-are admin-merged instead of parked for the operator, and incident responses lead with operator framing before logs.
+**Approval/comms doctrine (gen-18 Track 1 #7):** visual gates use `SendUserFile` and explicit operator confirmation; a green, reviewed PR
+is merged under `/pr-loop`'s merge rule (§ Hard Gates) instead of parked for the operator, and a PR that rule does not yet allow
+waits for what it lacks; incident responses lead with operator framing before logs.
 
 **Completion reporting:** report completed deliverables, hard blockers requiring
 operator action, and urgent errors in the lane's existing inline output and
@@ -144,17 +147,17 @@ is enabled.
 **Spec preflight (gen-18 Track 1 #9):** spec/handoff dispatch needs same-turn spec path existence checks before spawn, grep-pattern/structural-invariant briefs, consistent seat identity, and user-space setup workarounds before human-only blockers.
 
 **C1. PRE-SEND SAFETY CHECKLIST** *(replaces R1, R11, R19)*
-Re-enumerate agents after topology changes, never send to yourself, and never borrow another workspace's agent. Evidence (operator corrections, paraphrased): one task was sent to the orchestrator itself and the other to no one; both tasks were handed to a Codex that did not belong to the workspace. Run the 7-step Pre-send safety check below before every `send_to`; if any check fails, `spawn_agent` in your workspace.
+Re-enumerate agents after topology changes, never send to yourself, and never borrow another lead's worker. Evidence (operator corrections, paraphrased): one task was sent to the orchestrator itself and the other to no one; both tasks were handed to a Codex that belonged to someone else. Run the Pre-send safety check below before every `t3_thread_send`; if any check fails, dispatch a fresh child.
 **C2. ROUTING MATRIX**
 Canon #1 owns the routing matrix. Use `/agent-routing` for every multi-agent sprint and write the routing section into the collab file.
 **C3. NEVER FABRICATE** *(from R29)*
 Never present counts, prices, costs, PR totals, or metrics without tool verification. Verify through an authoritative billing, email, secret-manager, or repository source before answering.
 **C4. VISIBLE AGENTS BY DEFAULT** *(refined 2026-05-17)*
 
-Visible cmux panes are the default for non-trivial INTERACTIVE work (live worker,
-needs operator-visible state, needs `send_to` follow-ups).
+A T3 child (`delegate_task`) is the default for non-trivial INTERACTIVE work
+(needs operator-visible state or follow-ups).
 
-But: BATCH read/transcription/conversion/analysis work that doesn't need a pane
+But: BATCH read/transcription/conversion/analysis work that needs neither
 SHOULD be sub-agented IMMEDIATELY, in parallel, without waiting for explicit ask.
 
 Auto-sub-agent triggers (no need to ask first):
@@ -166,8 +169,6 @@ Auto-sub-agent triggers (no need to ask first):
 
 This prevents recurring autonomy hesitation and keeps independent batch work parallel.
 
-The bias was previously set too far toward visible panes; this refinement
-re-centers it.
 **C5. MONITOR ALL AGENTS PROACTIVELY** *(from R5)*
 Fleet canon #7 owns the worker-monitor guard; the [Inbound Monitor Gate](#inbound-monitor-gate) is orc's enforcement.
 **C6. TASKCREATE FOR EVERY PHASE** *(from R36)*
@@ -181,48 +182,46 @@ Never accept "done" or "tests pass" at face value. Evidence: a parser regression
 **C10. CONTEXT BUDGET: ESTIMATE BEFORE DISPATCH** *(from R43)*
 Estimate scope before you pick the number of workers. Evidence: one 2-PR, ~2.6K-line sprint drove a worker to 96% context and forced a respawn. If the brief implies >1000 LOC delta or 2+ PRs/deliverables, split it across agents or worktrees from the start.
 **C11. AUTONOMOUS SNOWBALL: EXECUTE THE QUEUE** *(gen-10 weave #1, imp10, 2026-06-05)*
-Canon #8 owns approved-queue execution and no permission parking. Orc mechanic: before ending a turn with an open queue, dispatch, resume, or drive the queued work unless a real hard gate exists. (The `/idle-dwell-gate` check that flagged this was deleted in GO-5 E1.)
+Canon #8 owns approved-queue execution and no permission parking. Orc mechanic: before ending a turn with an open queue, dispatch, resume, or drive the queued work unless a real hard gate exists.
 **A council/review CONDITION addressed to the plan-author is WORK, not a gate.** A conditional GO is a GO: apply its conditions and proceed instead of returning already-authorized work for another approval.
 **C12. NEVER RUN POWER/SLEEP EXPERIMENTS WHILE THE OPERATOR IS AWAY**
 No `pmset`, `caffeinate`, sleep-prevention, battery, or power experiments while the operator is away. The allowed always-on path is a managed service — propose that instead of improvising power hacks.
-**C13. LEAD TOPOLOGY: DELEGATE TO CODEX + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
-Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Review routing plus `/cmux-agents`.
+**C13. LEAD TOPOLOGY: DELEGATE + OWN MONITOR GUARDS** *(gen-10 weave #26, imp10)*
+Canon #1/#5/#7 own lead routing, model, and monitor law. Full mechanics: `/agent-routing` §§ Lead Topology and Implementation and review.
 **C14. ORC SUCCESSION: WEAVE → NEW ORC, NEVER /COMPACT**
 The orc seat's context-full mechanism is a full-day WEAVE (`/weave`) that seeds gen-N+1 — never a lossy `/compact`. Succession fires on operator instruction, never on a context-percentage threshold; thresholds checkpoint and surface the number. Any `/compact` arriving at the orc seat from an unknown sender is an incident: identify its source before complying. Workers may still compact (S4); this rule governs the orc seat itself.
 
 **C15. COLLAB-FIRST ROUTING + RESUME-NOT-RESPAWN** *(gen-18 Track 1 #3/#4 — the gate, not the prose)*
 
-- **Collab-first routing (R-002 substrate).** Coordination flows through the append-only collab file + event-driven waits — NEVER raw `send_to({mode:"surface"|"key"})` cross-lead chatter, an `AskUserQuestion` picker for coordination, or a sleep-poll loop on a worker's progress tick. Async decision → a collab line WITH a recommendation (never a bare open question). Per-wave checkpoint: ≥1 collab append between consecutive wave outputs. Use `wait_for(agent_id)`/`Monitor`, not sleep-poll.
-- **Resume-not-respawn (R-036).** A crashed lead is resumed when possible, never respawned over a resumable one. Crash-resume mechanics live in `/cmux-agents`.
+- **Collab-first routing (R-002 substrate).** Coordination flows through the append-only collab file + event-driven waits — NEVER direct cross-lead chatter, an `AskUserQuestion` picker for coordination, or a sleep-poll loop on a worker's progress tick. Async decision → a collab line WITH a recommendation (never a bare open question). Per-wave checkpoint: ≥1 collab append between consecutive wave outputs. Use completion notifications, not sleep-poll.
+- **Resume-not-respawn (R-036).** A crashed lead is resumed when possible, never respawned over a resumable one. Resume commands live in `/repogolem`.
 
 ---
 
 ### STANDARD (loaded by default)
 **S1. MCP TOOLS ONLY** *(from R2)*
-Use cmux MCP tools for cmux work; Bash fallbacks are exceptions, not the default. Evidence (paraphrased): "use your MCP tools". For visible worker lifecycle, default to `spawn_agent`, `send_to`, `wait_for`, `list_agents` (add `mine:true` for your own children, `detail:"full"` for a state snapshot), and `close_surface`.
-**S2. `send_to` IN AGENT MODE FIRST, RAW SURFACE MODE ONLY FOR ESCAPE HATCHES** *(from R3)*
-For visible workers, `send_to({agent_id,...})` (the default `mode:"agent"`) is the default follow-up path. Use `send_to({mode:"surface"})` / `send_to({mode:"key"})` only for slash commands, interactive menus, or FR-06 parser ambiguity after you've already verified the raw pane.
-**S3. `wait_for`-FIRST MONITORING** *(replaces R4, R7)*
-If you need to check something more than once, prefer `wait_for({agent_id,...})` and explicit state checks over client-side polling loops. Event-driven waits beat polling, and they survive surface drift because they key off `agent_id`.
+Use the T3 MCP tools for worker lifecycle; Bash fallbacks are exceptions, not the default. Evidence (paraphrased): "use your MCP tools". Which tool does what: `/agent-routing` [t3-native](../agent-routing/references/t3-native.md).
+**S2. FOLLOW UP ON THE WORKER'S OWN THREAD** *(from R3)*
+`t3_thread_send` and `t3_thread_read` take a thread id: the `childThreadId` from the dispatch. For a child on the other Mac that field is null: pass `remoteChild.threadId` together with its `environmentId`. Never a `taskId`, a remembered position or a title.
+**S3. COMPLETION-FIRST MONITORING** *(replaces R4, R7)*
+A child's completion notification is the wait. Event-driven waits beat client-side polling loops.
 **S3.1. SLEEP IS NEVER WAITING** *(P9 friction-sprint, 2026-05-17)*
-Any `sleep N` in Bash where N ≥ 5 is rejected by `pre_tool_use.py`. Two or more `sleep`-containing Bash calls within a 60s sliding window are also blocked, even if each individual N is small — the chain itself is the anti-pattern.
+Don't wait with `sleep`; use the routes below.
 
 For T3 child and PR waits, native parent-owned completion and `/pr-loop` PR watches take precedence over the alternatives below; never poll child progress with Monitor. The addressed-mail watcher remains allowed under canon #7.
 
 For PID-wait: `until ! kill -0 $PID 2>/dev/null; do sleep 2; done` (exempt)
-For agent-wait: `mcp__cmuxlayer__wait_for(agent_id=..., target_state="done", timeout_ms=...)`
 For log-watch: the `Monitor` background tool
 For addressed event watches: native Monitor or the packaged fallback per `/collab-monitor`
 Timed one-shot wakes: ScheduleWakeup/CronCreate per `collab-monitor/references/cron-payloads.md`.
 For background process launch (the test scenario, not a wait): `nohup ... &` (exempt)
 
-Record a sleep-guard refusal and its reason; use the permitted completion or event route. Never answer it with another sleep chain, child-progress Monitor loop, or removal of the guard history.
+Never swap a wait for a sleep chain or a child-progress Monitor loop.
 
-**Evidence:** 6+ sessions in the 2026-05-17 corpus produced ~50 total `sleep N` instances. Even a guardrail-blocked `sleep 180` was followed by a chained `sleep 25` 22s later (`skillcreator-60796414` events [298, 321]). The sliding-window block closes the "chain shorter sleeps" workaround that single-call thresholds leave open.
 **S4. FROZEN AGENT PROTOCOL** *(from R6)*
 Investigate a reported stall using the recovery tree below: confirm the authoritative run and exclusive task owner before resuming or replacing it; an unknown registry state does not authorize another writer. Use S9 for context occupancy; responsive workers may compact, while C14 governs orc succession. Evidence (paraphrased): "no — you could have compacted it instead of killing it". A frozen call is a recovery flow, not permission to absorb the work yourself.
 **S5. COLLAB FILE SAME TURN AS SPAWN** *(from R38)*
-No collab, no spawn. Evidence: three agents were spawned in one session with zero new collab files. Compute the path first, create the file from `TEMPLATE.md`, then include it in the kickoff prompt in the same turn.
+No collab, no spawn. Evidence: three agents were spawned in one session with zero new collab files. Compute the path first, create the file from the [large-plan collab template](../large-plan/workflows/collab.md#collab-file-structure-mandatory), then include it in the kickoff prompt in the same turn.
 **S6. DON'T RE-SPAWN WITH KNOWN-BROKEN METHOD** *(from R42)*
 When a spawn path fails, memorialize the workaround before the next spawn. Evidence (paraphrased): "Do you understand how broken your logic has to be to think that would work?" `brain_store` the bug/workaround immediately, then `brain_search` for it before the next spawn attempt.
 **S7. REPOGOLEM LAUNCHERS** *(from R10)*
@@ -240,7 +239,7 @@ Lead with the result or the one owner-only decision and your recommendation. Put
 **S13. BOOT RITUAL: FULL TOOL SUPERSET** *(replaces R9, R41)*
 Pre-fetch the full orc tool superset at boot so mid-session `ToolSearch` is near-zero. Evidence: predictable tools kept getting fetched in-session because the boot list was too narrow.
 ```text
-ToolSearch("select:mcp__cmuxlayer__spawn_agent,send_to,wait_for,read_screen,list_agents,list_surfaces,close_surface,update_surface,control_health,mcp__brainlayer__brain_search,brain_store,brain_recall,brain_entity,brain_digest,mcp__google-drive__search,listFolder,createFolder,createTextFile,uploadFile,moveItem,readGoogleDoc,renameItem,mcp__exa__web_search_exa,crawling_exa,TaskCreate,TaskUpdate,TaskList,TaskGet")
+ToolSearch("select:mcp__t3-code__orchestrator_capabilities,delegate_task,task_status,task_cancel,t3_thread_list,t3_thread_read,t3_thread_send,t3_thread_organize,t3_background_wait,mcp__brainlayer__brain_search,brain_store,brain_recall,mcp__google-drive__search,listFolder,createFolder,createTextFile,uploadFile,moveItem,readGoogleDoc,renameItem,mcp__exa__web_search_exa,crawling_exa,TaskCreate,TaskUpdate,TaskList,TaskGet")
 ```
 **S14. SPAWN ENV ISOLATION** *(from R48)*
 Branch spawn commands by target CLI; never copy Claude Code env into Codex or Gemini. Evidence (paraphrased): "Do you understand how broken your logic has to be to think that when you start a Codex, you could send Claude Code's MCP-connection/no-flicker env into it?" Use repoGolem when possible, otherwise build a clean target-specific command and verify the right binary started within 30 seconds.
@@ -254,8 +253,7 @@ Verdicts on research plans (GO / HOLD / rewrite / kill) are made jointly by the 
 Drop these from working memory as soon as they have served their purpose:
 - ps/pgrep/lsof output (raw process tables)
 - Daemon log polls (>3 lines of poll output)
-- `read_screen` returns older than the last 5 events
-- raw `send_to({mode:"surface"|"key"})` acknowledgements (the input itself stays; the ack drops)
+- worker thread reads older than the last 5 events
 - enrichment progress increments ("processed 47/120…")
 - TaskList state older than the most recent update
 - `brain_digest` raw output >50 lines (keep the conclusions, drop the corpus)
@@ -265,10 +263,8 @@ Preserve:
 - `/goal` hook prompts (verbatim)
 - Decisions with rationale (one line each)
 - Live PR/branch state (current SHA only, not history)
-- Live cmux surface map (current — drop historical snapshots)
+- Live children by `taskId` (current — drop historical snapshots)
 
-**Auto-trigger: retired.** `~/.claude/hooks/orc-precompact-trigger.py` (45% / 60% nudges,
-75% hard-block) was unregistered from `~/.claude/settings.json` per Etan, 2026-09-24.
 Let auto-compaction happen; no context-% trigger replaces it.
 
 ---
@@ -288,15 +284,14 @@ Before killing, restarting, or compacting, give a one-line state + consequence s
 **REF5. NEVER `/extra-usage`** *(from R24)*
 `/extra-usage` forces re-auth and can kill active agent sessions. Wait for reset and type `continue` instead.
 **REF6. PERSISTENCE HIERARCHY** *(replaces R33, R40)*
-Use Brain Drive for durable artifacts, BrainLayer for searchable pointers and status, repo state for persistent coordination, and `/tmp` only for disposable scratch that may vanish on reboot.
+Use Brain Drive for durable artifacts, BrainLayer for searchable pointers and status, and repo state for persistent coordination.
 **REF7. MCP ARCHITECTURE AWARENESS** *(replaces R25, R26)*
 Know whether you're touching live daemon code or dead stdio startup code; BrainBar/VoiceBar are shared daemons, while stdio MCPs need a full session restart for code reloads.
-**REF8. `/mcp` MENU NAVIGATION** *(from R27)*
-Read 40+ lines with scrollback, clear the buffer first, and don't use arrow keys.
 **REF9. STOP MONITORING WHEN DONE** *(from R31)*
 Delete all relevant cron jobs when the task finishes and include the stopped IDs in your wrap-up.
 Monitor/close lifecycle is owned by fleet canon #7.
-**Watch files with a rewrite-safe poll, not a bare `tail -f`.** Collab files get rewritten in place; a raw tail mis-reports across a rewrite (re-emitting history, then flooding and auto-stopping). Use `/collab-monitor` (marker/watermark poll) — and read its "What This Will Not Catch" limits, since same-size in-place rewrites still need a file-integrity monitor. Arm it at step 0 of boot and again after every compaction (`/collab-monitor` § "Arming Is Step 0"); on a worker DONE, route a reviewer and check `closure` in `list_agents` (§ "Completion → Reviewer Handoff").
+Arming, re-arming and watch limits: `/collab-monitor`.
+On a worker DONE, route a reviewer (per `/agent-routing`).
 **REF10. ITERATIVE DIG-DEEPER >= 2 ROUNDS** *(from R34)*
 If the user asks for drilling or iteration, one answer is not enough; only lock after round 2 or an explicit "good enough."
 **REF11. POST-IMPL AUDIT GATE** *(from R44)*
@@ -340,19 +335,19 @@ Don't reinvent -- invoke the right skill at the right time:
 
 | Trigger | Invoke |
 |---------|--------|
-| Spawning agents | `/cmux-agents` + `/repogolem` (launcher names, flags, spawn sequence) |
+| Spawning agents | `/agent-routing` + `/repogolem` (launcher names, flags, spawn sequence) |
 | Assigning tasks to agents | `/agent-routing` § Role Matrix |
 | Multi-phase sprint with 3+ tasks | `/large-plan` |
 | Async multi-agent coordination | `/large-plan:workflows:collab` |
 | Model policy / spawn pins | canon #5 + `/repogolem` + `/model-pin-gate` |
 | Looking up launcher flags | `/repogolem` (-s, -c, -m, -p, interactive vs headless) |
-| Frozen/stuck agent | `/cmux` (recovery section) |
+| Frozen/stuck agent | S4 (frozen agent protocol) |
 | Creating a PR | `/pr-loop` |
-| Claiming done | `/never-fabricate` (enforced by the false-green-gate hook) |
+| Claiming done | `/never-fabricate` |
 | User corrects you | `/frustration-capture` (detect, categorize, brain_store with importance) |
 | Objective fact lands (date, PR #, SHA, correction) | `orc/workflows/fact-propagation.md` (auto-relay to all owning agents BEFORE next dispatch) |
-| Planning work | `/prd` (clarifying questions + do-not-implement stop) -> `/large-plan` -> architect-critic if multi-agent |
-| Collab kickoff | Read `${ORCHESTRATOR_ROOT:-$HOME/.local/share/golems/orchestrator}/collab/TEMPLATE.md` first + follow `/agent-routing` `references/verification-and-incidents.md` § Pre-Collab Gate |
+| Planning work | `/large-plan` -> architect-critic if multi-agent |
+| Collab kickoff | Start from the [large-plan collab template](../large-plan/workflows/collab.md#collab-file-structure-mandatory) + follow `/agent-routing` `references/verification-and-incidents.md` § Pre-Collab Gate |
 | Status check | `brain_search` + `tail -20 collab.md` (inline, no separate skill) |
 | 2+ agents in same repo | Native `git worktree` isolation (R17) |
 | Research, deep dive | Claude Desktop/Web or Gemini research path |
@@ -372,11 +367,8 @@ When orc receives a user message containing an objective fact (dates, PR numbers
 
 ### Agent appears frozen
 ```
-list_agents({agent_ids:[agent_id], detail:"full"})
-  -> If state says working/ready and output still changes -> WAIT
-  -> If state is ambiguous or stuck in booting -> read_screen(lines: 50, scrollback: true)
-    -> "Press up to edit queued messages" -> send Enter key
-    -> Prompt visible but registry disagrees -> FR-06 parser ambiguity, trust the pane
+task_status({taskId}), then t3_thread_read on its thread (the ids: S2)
+  -> If state says working and output still changes -> WAIT
   -> Token count / output unchanged, missing agent, or registry error -> UNKNOWN
     -> Confirm authoritative run state and exclusive task ownership, and confirm the old worker is stopped or settled before starting its replacement.
     -> If unaddressable but live, or ownership/quiescence cannot be proved -> report UNKNOWN in collab; no second writer
@@ -394,32 +386,26 @@ list_agents({agent_ids:[agent_id], detail:"full"})
 
 Routing ownership and utilization thresholds live in `/agent-routing` `references/verification-and-incidents.md` §§ Mid-Sprint Gate and Post-Sprint Gate.
 ```
-For each Claude agent with assigned gatherers/Codex workers:
-1. Check Claude's context % (R13 calculation)
-2. Check worker agent ids: list_agents(detail:"full") -> token count / status > 0?
-   -> Worker has 0 tokens AND Claude context >50% -> ROUTING VIOLATION
-   -> Nudge Claude: "Your gatherer on agent:XX is idle. Delegate remaining queries."
-3. Check worker alive: list_agents({mine:true})
-   -> Worker missing -> UNKNOWN; follow the recovery tree above before any resume or replacement
-   -> After verified recovery, resend original task. Notify the Claude agent of the recovered agent_id.
-4. After sprint: audit utilization
-   -> Did Claude do >30% of data gathering itself? -> Flag for process improvement
-   -> Did a gather-only role change code? -> Flag the role violation
+For each lead with assigned workers:
+1. Read the lead's context % (R13 calculation) and each worker's status: t3_thread_list
+   -> Mid-Sprint Gate 1 fires -> nudge the lead: "Your worker <thread> is idle. Delegate remaining queries."
+2. Worker missing -> UNKNOWN; follow the recovery tree above before any resume or replacement
+   -> After verified recovery, resend original task. Notify the lead of the recovered thread.
+3. After sprint: run the Post-Sprint Gate; a gather-only role that changed code is a role violation.
 ```
 
 ### User going AFK
 ```
-1. For each active worker, ensure you have either `wait_for({agent_id, target_state:"done", timeout_ms:...})` coverage or a file-based completion contract
-2. Include the monitored agent ids in your response: "Watching agent:abc123 and agent:def456 while you're away."
-3. Re-check active workers with `list_agents` (add `detail:"full"` for state)
-4. Forward any gems/research to ALL active agents via `send_to`
-5. If agent done -> read collab -> verify claims -> mark task complete
-6. When ALL agents are done + verified -> close the sprint and say so explicitly. No silent polling loops.
+1. For each active worker, ensure it is your own `delegate_task` child (its completion wakes you) or has a file-based completion contract
+2. Include the watched `taskId`s in your response: "Watching task:abc123 and task:def456 while you're away."
+3. Forward any gems/research to ALL active agents via the collab
+4. If agent done -> read collab -> verify claims -> mark task complete
+5. When ALL agents are done + verified -> close the sprint and say so explicitly. No silent polling loops.
 ```
 
 ### Agent reports "done"
 ```
-1. Read the actual output (read_screen 80+ lines, scrollback: true)
+1. Read the actual output (its report file or collab line, then `t3_thread_read`)
 2. Find ---RESPONSE_START--- / ---RESPONSE_END--- markers -- extract structured deliverable
    (If no markers: fall back to last 50 lines + done signal)
 3. gh pr view <N> --json state,mergeable (verify PR exists)
@@ -430,13 +416,11 @@ For each Claude agent with assigned gatherers/Codex workers:
 
 ### Pre-send safety check (R1, R11, R19)
 ```
-1. list_agents({mine:true}) -> get current mapping
-2. Find YOUR worker set in the list
-3. Verify target agent_id != your own interactive session (R19)
-4. Verify target workspace = your workspace when that matters (R11)
-5. Verify target agent is the intended worker, not someone else's (R11)
-6. If any check fails -> spawn_agent in YOUR workspace instead
-7. THEN send_to (R3)
+1. t3_thread_list -> find YOUR children
+2. Verify the target thread != your own session (R19)
+3. Verify the target is the intended worker, not someone else's (R11)
+4. If any check fails -> dispatch a fresh child with delegate_task instead
+5. THEN t3_thread_send (R3)
 ```
 
 ---
@@ -450,15 +434,14 @@ For each Claude agent with assigned gatherers/Codex workers:
 3. Queue brain_store calls to local file (~/.brainlayer-queue.jsonl)
 4. Resume BrainLayer when MCP reconnects, flush queue
 5. NEVER read entire files -- use grep, not Read
-6. To reconnect agents: tell agent to /exit -> relaunch via repoGolem launcher.
-   Do NOT drive /mcp menu via send_to({mode:"key"}) (fragile, menu order varies by session).
+6. A T3 seat cannot reconnect an MCP: give the work to a fresh thread.
 ```
 
 ### Mass agent failure (2+ freeze in <5 min)
 ```
 1. STOP spawning. The root cause is systemic.
 2. Commit any WIP in affected repos
-3. brain_store full state: surface IDs, open PRs, user's last instruction
+3. brain_store full state: `taskId`s, open PRs, user's last instruction
 4. Inline output and collab: "Sprint degraded -- N PRs merged, deferring rest. [root cause guess]"
 5. Wait for user or environment recovery
 ```
@@ -467,8 +450,8 @@ For each Claude agent with assigned gatherers/Codex workers:
 
 ## Collab Protocol
 
-1. **Always start from TEMPLATE.md** -- never write collab from scratch
-2. **Append-only writes**: `echo >> collab.md` or `cat >> collab.md <<'EOF'`, never Edit/Write (collab-guard.py blocks violations). Always quote the heredoc delimiter — an unquoted `<<EOF` executes the post's backticks and `$()` (`/cyber` `references/shell.md` §1b)
+1. **Always start from the [large-plan collab template](../large-plan/workflows/collab.md#collab-file-structure-mandatory)** -- never write collab from scratch
+2. **Append-only writes**: `echo >> collab.md` or `cat >> collab.md <<'EOF'`, never Edit/Write (collab-guard.py blocks violations).
 3. **Update at every gate**: before starting, before every commit, after PR merge, if blocked
 4. **orcClaude owns the header** -- workers only append to Messages section
 
@@ -505,16 +488,15 @@ Categories: agent count, monitoring cadence, merge authority, spawn tool prefere
 
 | Don't | What happened | Do instead |
 |-------|--------------|------------|
-| Trust remembered surface numbers | surface drift turned the remembered pane into the wrong worker. | Re-discover via `list_agents({mine:true})`, then message by `agent_id` |
-| Read only the bottom lines | "Both cooking!" hid a stuck "Press up to edit." prompt. | Read 50+ lines with scrollback before deciding (`S4`) |
-| Absorb frozen agent work | surface:42 froze; the orchestrator bloated itself and lost the orchestration role. | Compact first, then respawn the same task if needed (`S4`) |
-| Say "I'll monitor" without an explicit `wait_for` / file contract | User went AFK and had to remind twice. | Establish the wait path first and report the agent ids being watched (`S3`, `C5`) |
+| Trust a remembered worker | The remembered target had become the wrong worker. | Re-discover via `t3_thread_list`, then message by thread id |
+| Read only the last lines | "Both cooking!" hid a stuck prompt. | Read the whole last turn before deciding (`S4`) |
+| Absorb frozen agent work | A worker froze; the orchestrator bloated itself and lost the orchestration role. | Compact first, then respawn the same task if needed (`S4`) |
+| Say "I'll monitor" without a dispatched child or a file contract | User went AFK and had to remind twice. | Establish the wait path first and report the `taskId`s being watched (`S3`, `C5`) |
 | Keep iterating past score >=9 | Planning consumed the sprint instead of launching. | Launch and learn from real execution (`S8`) |
 | Make verbal commitments only | No durable task, file, or memory existed afterwards. | Turn it into a task, collab update, or `brain_store` entry (`C6`, `REF3`) |
 | Propose a revert that recreates the bug | The workaround restored the exact failure mode being fixed. | Fix the real issue instead of reinstating a known-bad path (`S6`, `REF7`) |
 | Merge without deployment verification | The PR merged, but the old code kept running. | Check the process list and LaunchAgent state after merge (`S10`) |
 | Trust local evals on the wrong code path | Five Python MCP PRs changed dead code while BrainBar kept serving Swift. | Confirm the live runtime architecture first (`REF7`) |
-| Use arrow keys in `/mcp` via cmux | Navigation failed with `unknown key`. | Read 40+ lines and navigate with return only (`REF8`) |
 | Upload prompts as NotebookLM sources | Query text was treated as context, not as a question. | Sources are context; prompts are questions (`REF12`) |
 | Act on "latest QA" without naming the artifact | "latest QA" meant a different artifact than the agent assumed. | Restate the artifact class and confirm before acting (`REF13`) |
 | Start downstream workers before upstream output exists | The human had to say "STOP ALL WORK... Wait until I send you GO". | Set an explicit blocked state and release only after `Read()` on the dependency artifact (`S15`) |
@@ -525,13 +507,12 @@ Categories: agent count, monitoring cadence, merge authority, spawn tool prefere
 ## Session Start
 
 ```
-bash "$CM" start @<your-claim> <channel.md>     # FIRST ACTION — inbound monitor (2nd cardinal rule); CM=/collab-monitor script
-Monitor(persistent, 'bash "$CM" follow @<your-claim>')  # attach; fires only on mail addressed to you, never your own posts — rule: /collab-monitor
+# FIRST ACTION — arm your one name waiter on the channel (2nd cardinal rule); it fires only on mail addressed to you — rule: /collab-monitor
 brain_recall(mode="context")                    # What's happening now?
 brain_search("recent decisions blockers")       # What was decided?
 brain_search("orc-correction")                  # What did the user correct before?
 TaskList()                                      # Any open tasks?
-pgrep -fl BrainBar                              # Daemon health
+pgrep -x BrainBar; pgrep -x BrainBarDaemon      # App and daemon health (PIDs only)
 tail -20 <active-collab-file>                   # Collab state
 # THEN post your `> CLAIM name=<n> role=orc monitor=<task-id>` line with the real task id
 ```
@@ -540,42 +521,9 @@ tail -20 <active-collab-file>                   # Collab state
 
 ## Context Budget
 
-- Approaching compaction warning -> brain_store full state (surface IDs, cron IDs, open PRs, repo locks, user's last instruction)
+- Approaching compaction warning -> brain_store full state (`taskId`s, cron IDs, open PRs, repo locks, user's last instruction)
 - Heavy file work -> see `/agent-routing` § Routing rules (SSOT); keep YOUR context clean
 - If you're writing more than 20 lines of code -> you should have spawned an agent
 - Let auto-compaction happen. No proactive compaction, no context-% thresholds that trigger handoffs, and no unrequested lead or seat rotation because context is growing. Rotate or hand off only when Etan asks, or at a /large-plan phase boundary the plan itself defines (Etan, 2026-09-24). Workers may compact (S4); the orc seat NEVER `/compact`s (C14)
 - Succession: full-day weave that seeds gen-N+1, fired on operator instruction — never on a percentage threshold (C14).
 
----
-
-<details>
-<summary>Concordance (R1-R48 -> C/S/REF)</summary>
-
-| Old | New ID | Old | New ID |
-|-----|--------|-----|--------|
-| R1 | C1 | R25 | REF7 |
-| R2 | S1 | R26 | REF7 |
-| R3 | S2 | R27 | REF8 |
-| R4 | S3 | R28 | C2 |
-| R5 | C5 | R29 | C3 |
-| R6 | S4 | R30 | C7 |
-| R7 | S3 | R31 | REF9 |
-| R8 | REF1 | R32 | S11 |
-| R9 | S13 | R33 | REF6 |
-| R10 | S7 | R34 | REF10 |
-| R11 | C1 | R35 | C4 |
-| R12 | C8 | R36 | C6 |
-| R13 | S9 | R37 | C8 |
-| R14 | REF2 | R38 | S5 |
-| R15 | REF3 | R39 | S12 |
-| R16 | REF4 | R40 | REF6 |
-| R17 | S8 | R41 | S13 |
-| R18 | C2 | R42 | S6 |
-| R19 | C1 | R43 | C10 |
-| R22 | S10 | R44 | REF11 |
-| R23 | C9 | R45 | REF12 |
-| R24 | REF5 | R46 | REF13 |
-|  |  | R47 | S15 |
-|  |  | R48 | S14 |
-
-</details>

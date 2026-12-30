@@ -21,13 +21,13 @@ test('every owned template gets a valid executable name and otherwise identical 
   const home = join(scratch, "Home & O'Neil"); mkdirSync(home);
   try {
     for (const [label, name] of Object.entries(jobNames)) {
-      const template = ['com.golems.disk-guard', 'com.golems.worktree-sweeper', 'com.golems.ratchet-inbox-relay'].includes(label)
+      const template = ['com.golems.worktree-sweeper', 'com.golems.ratchet-inbox-relay'].includes(label)
         ? join(root, 'scripts/fleet', label + '.plist.template')
         : join(root, 'launchd', label + (label.endsWith('oauth-guard') ? '.plist.in' : '.plist'));
       let text = readFileSync(template, 'utf8').replaceAll('@HOME@', home.replaceAll('&', '&amp;').replaceAll("'", '&apos;'))
         .replaceAll('__HOME__', home.replaceAll('&', '&amp;').replaceAll("'", '&apos;'))
         .replaceAll('@GOLEMS_ROOT@', root).replaceAll('@NODE_BIN@', process.execPath)
-        .replace(/@[A-Z_]+@/g, '/fixture/path');
+        .replaceAll('@DISK_KEEPER_SECONDS@', '1800').replace(/@[A-Z_]+@/g, '/fixture/path');
       const named = nameProgram(text, home);
       const original = /(<key>ProgramArguments<\/key>\s*<array>\s*<string>)([^<]+)(<\/string>)/;
       expect(named.replace(original, '$1PROGRAM$3')).toBe(text.replace(original, '$1PROGRAM$3'));
@@ -57,12 +57,12 @@ test('wrapper forwards exact arguments and exit code through a quoted executable
 test('symlink and mode drift refuse without replacement', () => {
   const home = mkdtempSync(join(root, 'docs.local/w171/custody-'));
   try {
-    const wrapper = installWrapper(home, 'Golems Disk Guard', '/bin/sh');
+    const wrapper = installWrapper(home, 'Golems Disk Keeper', '/bin/sh');
     chmodSync(wrapper, 0o644);
-    expect(() => installWrapper(home, 'Golems Disk Guard', '/bin/sh')).toThrow('differs');
+    expect(() => installWrapper(home, 'Golems Disk Keeper', '/bin/sh')).toThrow('differs');
     rmSync(wrapper); symlinkSync('/bin/sh', wrapper);
-    expect(() => installWrapper(home, 'Golems Disk Guard', '/bin/sh')).toThrow();
+    expect(() => installWrapper(home, 'Golems Disk Keeper', '/bin/sh')).toThrow();
     rmSync(wrapper); rmdirSync(join(home, '.local/lib/golems')); symlinkSync(home, join(home, '.local/lib/golems'));
-    expect(() => installWrapper(home, 'Golems Disk Guard', '/bin/sh')).toThrow('unsafe');
+    expect(() => installWrapper(home, 'Golems Disk Keeper', '/bin/sh')).toThrow('unsafe');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

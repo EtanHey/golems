@@ -1,6 +1,6 @@
 ---
 name: eli5
-description: "Explain a new topic fast to a smart adult. Triggers: /eli5 [topic], eli5 this, break this down for me, I know nothing about X catch me up."
+description: "Explain a new topic fast to a smart adult. Triggers: /eli5 [topic], eli5 this, break this down for me, I know nothing about X."
 ---
 
 # eli5 — explain it to a smart adult who's new to this

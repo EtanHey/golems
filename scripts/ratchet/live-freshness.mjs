@@ -4,6 +4,7 @@
 // exemption and no implicit grace (explicit declared batches are bounded below), so no PR merges while the latest guarded master merge lacks its receipt (golems #1348/#1357,
 // docs/architecture/merge-gate.md). Grace stays only for master pushes and the hourly alert.
 import { spawnSync } from 'node:child_process';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { checkVerdict } from './check-comment.mjs';
 import { parseRows, findSticky, readVerdict, expectedReporting } from './table.mjs';
@@ -54,12 +55,15 @@ export function loadBatchMembers(pr, guardedAt, api) {
   }
   return members;
 }
+function liveSticky(comments) {
+  return findSticky(comments, 'golems-ratchet-live', ['EtanHey']);
+}
 export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads = [guardedHead], expectedReportOnly = [], now = Date.now(), prior, prScope = false, candidateBody = '', batchMembers = [], expectedMacReal = 0, expectedMacReportOnly = [], usedBatchIds = [], candidateGuarded = true }) {
   const pr = pulls.find(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === guardedHead);
   if (!pr) return { ok: false, reason: 'latest guarded commit has no merged master PR' };
   if (!Number.isSafeInteger(expectedReal) || expectedReal < 1) return { ok: false, reason: 'master has no real live rows' };
   const validate = (receiptComments, heads) => {
-    const receipt = readVerdict(findSticky(receiptComments, 'golems-ratchet-live', ['EtanHey'])?.body ?? '', 'golems-ratchet-live');
+    const receipt = readVerdict(liveSticky(receiptComments)?.body ?? '', 'golems-ratchet-live');
     if (!receipt || !heads.includes(receipt.head)) return { ok: false, reason: 'missing or stale live receipt for latest guarded master merge' };
     return checkVerdict({ comments: receiptComments, marker: 'golems-ratchet-live', head: receipt.head,
       expectedReal, expectedReportOnly, now, authors: ['EtanHey'], baseHasRows: true });
@@ -117,7 +121,7 @@ export function checkLiveFreshness({ guardedHead, pulls, comments, expectedReal,
   if (result.ok) return result;
   if (prScope) return { ...result, reason: `${result.reason}; PR scope: no grace, nothing merges until PR #${pr.number}'s receipt passes: ${postMergeCommand(pr.number)}` };
   const age = (now - Date.parse(pr.merged_at)) / 60000;
-  if (prior && age >= 0 && age <= GRACE_MINUTES
+  if (prior && !liveSticky(comments) && age >= 0 && age <= GRACE_MINUTES
     && prior.pulls.some(p => p.merged_at && p.base?.ref === 'master' && p.merge_commit_sha === prior.guardedHead)) {
     const previous = validate(prior.comments, prior.allowedHeads ?? [prior.guardedHead]);
     if (previous.ok) return { ok: true, grace: true, reason: `${guardedHead.slice(0, 8)} merged ${Math.floor(age)} min ago, no receipt yet; accepted ${prior.guardedHead.slice(0, 8)} receipt; one command: ${postMergeCommand(pr.number)}; or manually: ${recoveryCommand(pr.number)}` };
@@ -130,7 +134,7 @@ function run(binary, args) {
   return result.stdout.trim();
 }
 export function recoveryCommand(mergedPR, leasePR) {
-  const lease = /^\d+$/.test(String(leasePR ?? '')) ? leasePR : '"$(gh pr view --repo EtanHey/golems --json number -q .number)"';
+  const lease = /^\d+$/.test(String(leasePR ?? '')) ? leasePR : '<your open PR>';
   return `RATCHET_SKILL_CONFIG="$HOME/.golems/ratchet/installed-skills.json" "$HOME/Gits/golems/scripts/ratchet/live-rows.sh" --merged-pr ${mergedPR} --lease-pr ${lease} --lease-repo "$PWD"`;
 }
 export function postMergeCommand(mergedPR) {
@@ -172,7 +176,7 @@ export function main() {
     let result = checkLiveFreshness({ guardedHead, pulls, comments, expectedReal, allowedHeads,
       expectedReportOnly: expectedReporting(rows, 'live'), prScope, batchMembers, candidateBody, usedBatchIds, candidateGuarded, expectedMacReal, expectedMacReportOnly: expectedReporting(rows, 'mac') });
     const age = (Date.now() - Date.parse(pr?.merged_at)) / 60000;
-    if (!batchMembers.length && !prScope && !result.ok && age >= 0 && age <= GRACE_MINUTES) {
+    if (!batchMembers.length && !prScope && !result.ok && !liveSticky(comments) && age >= 0 && age <= GRACE_MINUTES) {
       const previousHead = guardedAt(`${guardedHead}^1`);
       if (previousHead) {
         const previousPulls = api(`commits/${previousHead}/pulls`);
@@ -193,4 +197,4 @@ export function main() {
     return 1;
   }
 }
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main();
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main();

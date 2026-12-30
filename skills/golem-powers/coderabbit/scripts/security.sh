@@ -33,7 +33,9 @@ echo ""
 echo "### Security Findings"
 echo ""
 
-RESULTS=$(cr review --plain 2>&1 | grep -iE 'security|inject|xss|csrf|auth|secret|password|token|credential|vulnerab' || true)
+source "$SCRIPT_DIR/review-output.sh"
+REVIEW=$(finished_review --plain)
+RESULTS=$(grep -iE 'security|inject|xss|csrf|auth|secret|password|token|credential|vulnerab' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then
     echo "✅ **No security issues found**"

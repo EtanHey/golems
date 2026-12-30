@@ -1,12 +1,12 @@
 ---
 name: cursor-workflows
-description: "Route eligible Grok Build work via T3 sub-agents. Triggers: Grok Build, Cursor dispatch."
+description: "Grok Build via T3: how to start its read-only child. Triggers: Grok Build, Cursor dispatch."
 ---
 
 # Cursor workflows
 
-Use the [Grok Build route](../agent-routing/SKILL.md#grok-build) during its authorized window. It covers recon and gathering, bounded mechanical edits, and other-vendor review of non-core PRs. Check eligibility in `/agent-routing` before dispatch.
+Grok Build is review-only: never recon, gathering or edits. Which PRs it takes, and when a second review follows, is in [`/agent-routing` § Grok Build](../agent-routing/SKILL.md#grok-build).
 
-Resolve `cursor.grok` from `standards/model-roles.json` and match the exact model and options in the target Mac's `orchestrator_capabilities` catalog. Use T3 `delegate_task` with provider instance `cursor` and `target.options: {fastMode:false, reasoning_effort:"high"}`. Use worktree isolation for edits and a read-only brief for gathers and reviews. If the role is unavailable, report it to the lead.
+Resolve `cursor.grok` from `standards/model-roles.json` and match the exact model and options in the target Mac's `orchestrator_capabilities` catalog. Use T3 `delegate_task` with provider instance `cursor` and `target.options: {fastMode:false, reasoning_effort:"high"}`, and give the child a read-only brief: its findings come back in its report. If the role, its model or its options are unavailable, report the block to the lead.
 
 Other Cursor models, the Cursor CLI, the Cursor diff pass and Bugbot remain out of the fleet routing.

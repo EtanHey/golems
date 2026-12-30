@@ -1,335 +1,158 @@
-/**
- * Tests for Content Pipeline (A3)
- *
- * Tests the full content creation pipeline:
- * created → researching → drafting → verifying → review → posted
- */
+import { describe, expect, it, spyOn } from "bun:test";
+import * as llm from "@golems/shared/lib/llm";
+import { executePlan, routeIdea, type RoutingResult } from "../pipeline";
 
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
-import { existsSync, rmSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
-import { join } from "path";
-import { tmpdir } from "os";
-
-// Each setup owns a fresh directory, including across concurrent test processes.
-let TEST_BASE: string;
-let TEST_TASKS_DIR: string;
-let TEST_DRAFTS_DIR: string;
-let TEST_RESEARCH_DIR: string;
-
-// Helper to create test directories
-function setupTestDirs() {
-  TEST_BASE = mkdtempSync(join(tmpdir(), "content-pipeline-test-"));
-  TEST_TASKS_DIR = join(TEST_BASE, "tasks");
-  TEST_DRAFTS_DIR = join(TEST_BASE, "drafts");
-  TEST_RESEARCH_DIR = join(TEST_BASE, "research/gits");
-  mkdirSync(TEST_TASKS_DIR, { recursive: true });
-  mkdirSync(TEST_DRAFTS_DIR, { recursive: true });
-  mkdirSync(TEST_RESEARCH_DIR, { recursive: true });
-  return TEST_BASE;
-}
-
-function cleanupTestDirs(base = TEST_BASE) {
-  if (existsSync(base)) {
-    rmSync(base, { recursive: true, force: true });
-  }
-}
-
-describe("Content Pipeline - Fixture Isolation", () => {
-  it("should preserve overlapping fixtures when another owner sets up and cleans up", async () => {
-    const bases: string[] = [];
-    try {
-      const [first, second] = await Promise.all(
-        ["first", "second"].map(async (owner) => {
-          const base = setupTestDirs();
-          bases.push(base);
-          const marker = join(base, `${owner}.json`);
-          writeFileSync(marker, owner);
-          // Both setups finish before either owner reads its fixture.
-          await Promise.resolve();
-          expect(readFileSync(marker, "utf-8")).toBe(owner);
-          return { base, marker };
-        }),
-      );
-
-      expect(first.base).not.toBe(second.base);
-      cleanupTestDirs(first.base);
-      expect(existsSync(first.base)).toBe(false);
-      expect(readFileSync(second.marker, "utf-8")).toBe("second");
-    } finally {
-      for (const base of bases) cleanupTestDirs(base);
-    }
-  });
-});
-
-// Synthetic content task
-interface ContentTask {
-  id: string;
-  topic: string;
-  repo: string;
-  status: "created" | "researching" | "drafting" | "verifying" | "review" | "posted" | "failed";
-  createdAt: string;
-  updatedAt: string;
-  researchPath?: string;
-  draftPath?: string;
-  verificationAttempts: number;
-  lastVerification?: {
-    confidence: number;
-    corrections: string[];
+it("routes a composition and sends its props and output directory to the renderer", async () => {
+  const plan: RoutingResult = {
+    success: true, steps: [{
+      pipelineId: "remotion", reason: "video", input: "demo", outputFormat: "mp4",
+      params: { compositionId: "ProductHero", inputProps: { title: "Demo" } },
+    }],
+    confidence: 0.9, reasoning: "demo", isMultiPipeline: false,
   };
-  error?: string;
-}
-
-// Local content task helpers for testing
-function createContentTask(topic: string, repo: string = "test-repo"): ContentTask {
-  const id = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-  const task: ContentTask = {
-    id,
-    topic,
-    repo,
-    status: "created",
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    verificationAttempts: 0,
-  };
-  writeFileSync(join(TEST_TASKS_DIR, `${id}.json`), JSON.stringify(task, null, 2));
-  return task;
-}
-
-function loadContentTask(taskId: string): ContentTask | null {
-  const path = join(TEST_TASKS_DIR, `${taskId}.json`);
-  if (!existsSync(path)) return null;
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(plan);
+  const send = spyOn(globalThis, "fetch").mockImplementation((async (_, init) =>
+    Response.json({ status: "done", outputPath: JSON.parse(String(init?.body)).outputPath })) as typeof fetch);
   try {
-    return JSON.parse(readFileSync(path, "utf-8"));
-  } catch {
-    return null;
+    const routed = await routeIdea({ idea: "demo" });
+    const result = await executePlan(routed, { serviceUrl: "http://localhost:4000", outputDir: "clips" });
+    expect(result.success).toBe(true);
+    const { outputPath } = result.outputs[0];
+    expect(outputPath).toMatch(/^clips\/remotion-[\da-f-]+\.mp4$/);
+    expect(result.outputs[0].mimeType).toBe("video/mp4");
+    const [url, options] = send.mock.calls[0];
+    expect(url).toBe("http://localhost:4000/api/remotion/render");
+    expect(options?.method).toBe("POST");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      ...plan.steps[0].params, outputPath, format: "mp4",
+    });
+  } finally {
+    send.mockRestore();
+    router.mockRestore();
   }
-}
-
-function saveContentTask(task: ContentTask): void {
-  task.updatedAt = new Date().toISOString();
-  writeFileSync(join(TEST_TASKS_DIR, `${task.id}.json`), JSON.stringify(task, null, 2));
-}
-
-describe("Content Pipeline - Task Creation", () => {
-  beforeEach(setupTestDirs);
-  afterEach(cleanupTestDirs);
-
-  it("should create task with correct structure", () => {
-    const task = createContentTask("test topic", "test-repo");
-
-    expect(task.id).toMatch(/^task-\d+-[a-z0-9]+$/);
-    expect(task.topic).toBe("test topic");
-    expect(task.repo).toBe("test-repo");
-    expect(task.status).toBe("created");
-    expect(task.verificationAttempts).toBe(0);
-    expect(task.createdAt).toBeDefined();
-  });
-
-  it("should save task to disk", () => {
-    const task = createContentTask("disk test", "test-repo");
-    const path = join(TEST_TASKS_DIR, `${task.id}.json`);
-
-    expect(existsSync(path)).toBe(true);
-
-    const loaded = JSON.parse(readFileSync(path, "utf-8"));
-    expect(loaded.topic).toBe("disk test");
-  });
-
-  it("should load task from disk", () => {
-    const task = createContentTask("load test", "test-repo");
-    const loaded = loadContentTask(task.id);
-
-    expect(loaded).not.toBeNull();
-    expect(loaded?.topic).toBe("load test");
-    expect(loaded?.id).toBe(task.id);
-  });
-
-  it("should return null for non-existent task", () => {
-    const loaded = loadContentTask("non-existent-id");
-    expect(loaded).toBeNull();
-  });
 });
 
-describe("Content Pipeline - State Machine", () => {
-  beforeEach(setupTestDirs);
-  afterEach(cleanupTestDirs);
+it("falls back to a single step for unavailable or unknown routes", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  try {
+    for (const [idea, pipelineId] of [
+      ["weekly report", "dataviz"], ["unclassified", "dataviz"],
+      ["illustration", "comfyui"], ["animate a background", "remotion"],
+    ]) {
+      const result = await routeIdea({ idea, preferredFormat: "gif" });
+      expect(result.isMultiPipeline).toBe(false);
+      expect(result.steps).toHaveLength(1);
+      expect(result.steps[0]).toMatchObject({ pipelineId, input: idea, outputFormat: "gif" });
+    }
+    const plan = await routeIdea({ idea: "report" });
+    plan.steps[0].pipelineId = "unknown";
+    router.mockResolvedValueOnce(plan);
+    const fallback = await routeIdea({ idea: "illustration" });
+    expect(fallback.steps[0].pipelineId).toBe("comfyui");
+  } finally {
+    router.mockRestore();
+  }
+});
 
-  it("should transition from created to researching", () => {
-    const task = createContentTask("state test", "test-repo");
-    expect(task.status).toBe("created");
+it("preserves service diagnostics and skips invalid plans without sending requests", async () => {
+  const router = spyOn(llm, "runLLMJSON").mockResolvedValue(null);
+  const send = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ error: "Renderer offline" }, { status: 503 }));
+  try {
+    const plan = await routeIdea({ idea: "illustration" });
+    const result = await executePlan(plan);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain("503: Renderer offline");
+    expect(result.outputs).toEqual([]);
+    expect((await executePlan({ ...plan, steps: [] })).success).toBe(false);
+    plan.steps[0].pipelineId = "unknown";
+    expect((await executePlan(plan)).error).toContain("Pipeline not found");
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    send.mockRestore();
+    router.mockRestore();
+  }
+});
 
-    task.status = "researching";
-    saveContentTask(task);
+describe("executePlan", () => {
+  function chartResponse(body: BodyInit | null | undefined) {
+    const { type = "brain", format } = JSON.parse(String(body));
+    if (type !== "brain") {
+      return Response.json({ error: `Unknown type: ${type}` }, { status: 400 });
+    }
+    return Response.json({
+      success: true, type, format, imageBase64: "iVBORw0KGgo=", mimeType: "image/png",
+    });
+  }
 
-    const loaded = loadContentTask(task.id);
-    expect(loaded?.status).toBe("researching");
-  });
+  const plan: RoutingResult = {
+    success: true, reasoning: "Render a chart and video", confidence: 1, isMultiPipeline: true,
+    steps: [
+      { pipelineId: "dataviz", input: "chart", reason: "plot", outputFormat: "png", params: { type: "brain" } },
+      { pipelineId: "remotion", input: "video", reason: "animate", outputFormat: "mp4", params: { compositionId: "CodeShowcase" } },
+    ],
+  };
+  const context = { serviceUrl: "https://render.invalid", project: "sample" };
 
-  it("should track verification attempts", () => {
-    const task = createContentTask("verify test", "test-repo");
-    expect(task.verificationAttempts).toBe(0);
-
-    task.verificationAttempts = 1;
-    task.lastVerification = { confidence: 65, corrections: ["Fix claim 1"] };
-    saveContentTask(task);
-
-    const loaded = loadContentTask(task.id);
-    expect(loaded?.verificationAttempts).toBe(1);
-    expect(loaded?.lastVerification?.confidence).toBe(65);
-    expect(loaded?.lastVerification?.corrections).toEqual(["Fix claim 1"]);
-  });
-
-  it("should transition through full lifecycle", () => {
-    const task = createContentTask("lifecycle test", "test-repo");
-    const states: ContentTask["status"][] = [
-      "created",
-      "researching",
-      "drafting",
-      "verifying",
-      "review",
-      "posted",
-    ];
-
-    for (const status of states) {
-      task.status = status;
-      saveContentTask(task);
-      const loaded = loadContentTask(task.id);
-      expect(loaded?.status).toBe(status);
+  it("posts the steps in order and returns each render in that order", async () => {
+    const request = spyOn(globalThis, "fetch")
+      .mockImplementation((async (url, init) => String(url).endsWith("/api/dataviz/render")
+        ? chartResponse(init?.body)
+        : Response.json({ status: "done", imageBase64: "Y2xpcA==", mimeType: "video/mp4" })) as typeof fetch);
+    try {
+      const rejected = await executePlan({
+        ...plan, steps: [{ ...plan.steps[0], params: { type: "bar" } }, plan.steps[1]],
+      }, context);
+      expect(rejected.success).toBe(false);
+      expect(rejected.error).toContain("400: Unknown type: bar");
+      expect(rejected.outputs).toEqual([]);
+      expect(request).toHaveBeenCalledTimes(1);
+      request.mockClear();
+      const result = await executePlan(plan, context);
+      expect(result.success, "ordered chart rejected by service").toBe(true);
+      expect(request.mock.calls.map(([url, options]) => [
+        url, options?.method, JSON.parse(options?.body as string),
+      ])).toEqual([
+        ["https://render.invalid/api/dataviz/render", "POST", { type: "brain", format: "linkedin", project: "sample" }],
+        ["https://render.invalid/api/remotion/render", "POST", { compositionId: "CodeShowcase", inputProps: {}, format: "mp4" }],
+      ]);
+      expect(result.outputs).toHaveLength(2);
+      expect(result.outputs[0]).toMatchObject({ pipelineId: "dataviz", outputBase64: "iVBORw0KGgo=", mimeType: "image/png" });
+      expect(result.outputs[0].outputPath).toBeUndefined();
+      expect(result.outputs[1]).toMatchObject({ pipelineId: "remotion", outputBase64: "Y2xpcA==", mimeType: "video/mp4" });
+    } finally {
+      request.mockRestore();
     }
   });
 
-  it("should handle failed state", () => {
-    const task = createContentTask("fail test", "test-repo");
-    task.status = "failed";
-    task.error = "Research timeout";
-    saveContentTask(task);
-
-    const loaded = loadContentTask(task.id);
-    expect(loaded?.status).toBe("failed");
-    expect(loaded?.error).toBe("Research timeout");
-  });
-});
-
-describe("Content Pipeline - Draft Structure", () => {
-  beforeEach(setupTestDirs);
-  afterEach(cleanupTestDirs);
-
-  it("should create draft with claims section", () => {
-    const draft = {
-      title: "Test Post",
-      content: "This is test content about the topic.",
-      claims: [
-        "Claim 1 about specific code",
-        "Claim 2 about file paths",
-      ],
-    };
-
-    const draftPath = join(TEST_DRAFTS_DIR, "test-draft.json");
-    writeFileSync(draftPath, JSON.stringify(draft, null, 2));
-
-    const loaded = JSON.parse(readFileSync(draftPath, "utf-8"));
-    expect(loaded.title).toBe("Test Post");
-    expect(loaded.claims).toHaveLength(2);
-    expect(loaded.claims[0]).toContain("Claim 1");
-  });
-
-  it("should link draft to task", () => {
-    const task = createContentTask("draft link test", "test-repo");
-    const draftPath = join(TEST_DRAFTS_DIR, `${task.id}.json`);
-
-    const draft = { title: "Linked Draft", content: "Content", claims: [] };
-    writeFileSync(draftPath, JSON.stringify(draft, null, 2));
-
-    task.draftPath = draftPath;
-    task.status = "verifying";
-    saveContentTask(task);
-
-    const loaded = loadContentTask(task.id);
-    expect(loaded?.draftPath).toBe(draftPath);
-    expect(existsSync(loaded?.draftPath || "")).toBe(true);
-  });
-});
-
-describe("Content Pipeline - Verification Logic", () => {
-  beforeEach(setupTestDirs);
-  afterEach(cleanupTestDirs);
-
-  const CONFIDENCE_THRESHOLD = 75;
-  const MAX_VERIFICATION_ATTEMPTS = 2;
-
-  it("should pass verification above threshold", () => {
-    const confidence = 85;
-    const shouldPass = confidence >= CONFIDENCE_THRESHOLD;
-    expect(shouldPass).toBe(true);
-  });
-
-  it("should fail verification below threshold", () => {
-    const confidence = 60;
-    const shouldPass = confidence >= CONFIDENCE_THRESHOLD;
-    expect(shouldPass).toBe(false);
-  });
-
-  it("should allow retry when under max attempts", () => {
-    const task = createContentTask("retry test", "test-repo");
-    task.verificationAttempts = 1;
-
-    const canRetry = task.verificationAttempts < MAX_VERIFICATION_ATTEMPTS;
-    expect(canRetry).toBe(true);
-  });
-
-  it("should block retry at max attempts", () => {
-    const task = createContentTask("max retry test", "test-repo");
-    task.verificationAttempts = 2;
-
-    const canRetry = task.verificationAttempts < MAX_VERIFICATION_ATTEMPTS;
-    expect(canRetry).toBe(false);
-  });
-
-  it("should send to review even after failed verification at max attempts", () => {
-    const task = createContentTask("force review test", "test-repo");
-    task.verificationAttempts = 2;
-    task.lastVerification = { confidence: 50, corrections: ["Major issue"] };
-
-    // At max attempts, should go to review regardless
-    if (task.verificationAttempts >= MAX_VERIFICATION_ATTEMPTS) {
-      task.status = "review";
+  it("keeps file paths and quality feedback from the image generator", async () => {
+    const request = spyOn(globalThis, "fetch").mockResolvedValueOnce(Response.json({
+      imagePath: "sky.png", imageBase64: "c2t5", qualityPassed: true,
+    }));
+    try {
+      const result = await executePlan({
+        ...plan, isMultiPipeline: false,
+        steps: [{ pipelineId: "comfyui", input: "sky", reason: "illustration", outputFormat: "png", params: {} }],
+      }, context);
+      expect(result.success).toBe(true);
+      expect(result.outputs[0]).toMatchObject({ outputPath: "sky.png", mimeType: "image/png", qualityScore: 1 });
+    } finally {
+      request.mockRestore();
     }
-    saveContentTask(task);
-
-    const loaded = loadContentTask(task.id);
-    expect(loaded?.status).toBe("review");
-    expect(loaded?.lastVerification?.confidence).toBe(50);
-  });
-});
-
-describe("Content Pipeline - Concurrent Handling", () => {
-  beforeEach(setupTestDirs);
-  afterEach(cleanupTestDirs);
-
-  it("should create multiple tasks with unique IDs", () => {
-    const task1 = createContentTask("topic 1", "repo-1");
-    const task2 = createContentTask("topic 2", "repo-2");
-    const task3 = createContentTask("topic 3", "repo-3");
-
-    expect(task1.id).not.toBe(task2.id);
-    expect(task2.id).not.toBe(task3.id);
-    expect(task1.id).not.toBe(task3.id);
   });
 
-  it("should independently track task states", () => {
-    const task1 = createContentTask("concurrent 1", "test-repo");
-    const task2 = createContentTask("concurrent 2", "test-repo");
-
-    task1.status = "researching";
-    saveContentTask(task1);
-
-    task2.status = "verifying";
-    saveContentTask(task2);
-
-    const loaded1 = loadContentTask(task1.id);
-    const loaded2 = loadContentTask(task2.id);
-
-    expect(loaded1?.status).toBe("researching");
-    expect(loaded2?.status).toBe("verifying");
+  it("stops at the failed render and keeps only completed outputs", async () => {
+    const request = spyOn(globalThis, "fetch")
+      .mockImplementationOnce((async (_, init) => chartResponse(init?.body)) as typeof fetch)
+      .mockResolvedValueOnce(Response.json({ status: "failed", error: "bad frame" }));
+    try {
+      const result = await executePlan({ ...plan, steps: [...plan.steps, plan.steps[0]] }, context);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(result.success).toBe(false);
+      expect(result.error).toBe("Step remotion failed: bad frame");
+      expect(result.outputs.map(output => output.outputBase64)).toEqual(["iVBORw0KGgo="]);
+    } finally {
+      request.mockRestore();
+    }
   });
 });

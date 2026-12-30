@@ -8,7 +8,7 @@
 
 import { runLLMJSON } from "@golems/shared/lib/llm";
 import { getRegistry, getRegistryForPrompt } from "./registry";
-import type { PipelineCapability, OutputFormat } from "./registry";
+import type { OutputFormat } from "./registry";
 import { z } from "zod";
 
 const routingResultSchema = z.object({
@@ -41,7 +41,7 @@ export interface PipelineStep {
   pipelineId: string;
   /** Why this pipeline was chosen */
   reason: string;
-  /** Input to this step (for multi-pipeline, may reference previous step output) */
+  /** Input to this step (for multi-pipeline, use "$previous" for the last output) */
   input: string;
   /** Expected output format */
   outputFormat: OutputFormat;
@@ -73,11 +73,11 @@ Rules:
 1. Choose the pipeline that best matches the idea's intent and output needs.
 2. For multi-pipeline combinations, order steps so each step's output feeds the next.
 3. Set confidence based on how well the idea matches the pipeline's "bestFor" list.
-4. If the idea involves data from golems (jobs, finance, brain, activity), prefer "dataviz".
+4. Use "dataviz" only for BrainLayer statistics with params.type "brain". Decline unsupported data sources.
 5. If the idea involves AI-generated imagery, prefer "comfyui".
 6. If the idea involves animation, code demos, or video, prefer "remotion".
-7. For simple text-on-image or branded cards, prefer "dataviz" with stat cards.
-8. For multi-pipeline: e.g., generate background with comfyui → animate with remotion.
+7. Use a single step for simple requests.
+8. For a dependent remotion step, set input to "$previous" and place "$previous" as the entire value of the target property in params.inputProps. For example, a ProductHero title-card scene can use background: {"type":"image","value":"$previous"} after comfyui. Leave independent steps literal.
 
 Respond with JSON only (no markdown, no explanation outside JSON):
 {
@@ -88,7 +88,7 @@ Respond with JSON only (no markdown, no explanation outside JSON):
       "reason": "why this pipeline",
       "input": "what goes into this step",
       "outputFormat": "png|mp4|gif|svg",
-      "params": { "style": "social", "compositionId": "WeeklyJobs", ... }
+      "params": { "style": "social", "compositionId": "BrainGrowth", ... }
     }
   ],
   "reasoning": "overall explanation of the routing decision",
@@ -126,15 +126,20 @@ export async function routeIdea(
     "content-pipeline-router",
   );
 
+  if (result && !result.success) return result;
   if (!result || !result.steps || result.steps.length === 0) {
-    return fallbackRoute(request, registry.pipelines);
+    return fallbackRoute(request);
   }
 
   // Validate pipeline IDs exist in registry
   for (const step of result.steps) {
     const pipeline = registry.get(step.pipelineId);
+    if (step.pipelineId === "dataviz") {
+      const declined = unsupportedSource(request.idea, step.params.type);
+      if (declined) return declined;
+    }
     if (!pipeline) {
-      return fallbackRoute(request, registry.pipelines);
+      return fallbackRoute(request);
     }
   }
 
@@ -144,29 +149,31 @@ export async function routeIdea(
   };
 }
 
+function unsupportedSource(idea: string, type?: unknown): RoutingResult | undefined {
+  const brain = /\bbrain(?:layer)?\b/i.test(idea);
+  const subject = brain
+    ? idea.replace(/\bfor (?:the |our )?(?:jobs?|finance) (?:team|department)\b/gi, "")
+    : idea;
+  const retired = /\b(jobs?|finance)\b/i.exec(subject)?.[0]
+    ?? (brain ? undefined : /\bactivity\b/i.exec(idea)?.[0]);
+  const source = type != null && type !== "brain" ? type : retired;
+  if (source === undefined) return;
+  return {
+    success: false,
+    steps: [],
+    reasoning: `Unsupported data source: ${source}. Only brain is available.`,
+    confidence: 0,
+    isMultiPipeline: false,
+  };
+}
+
 /** Keyword-based fallback when AI routing fails. */
 function fallbackRoute(
   request: RoutingRequest,
-  pipelines: PipelineCapability[],
 ): RoutingResult {
   const idea = request.idea.toLowerCase();
 
   // Keyword matching
-  const dataKeywords = [
-    "chart",
-    "graph",
-    "data",
-    "stats",
-    "metrics",
-    "infographic",
-    "report",
-    "jobs",
-    "finance",
-    "brain",
-    "activity",
-    "weekly",
-    "monthly",
-  ];
   const videoKeywords = [
     "animate",
     "animation",
@@ -183,22 +190,25 @@ function fallbackRoute(
     "meme",
     "merch",
     "design",
-    "art",
     "background",
   ];
 
   let pipelineId = "dataviz";
   let outputFormat: OutputFormat = "png";
+  const dataRequest = /\b(?:brain(?:layer)?|jobs?|finance|activity)\b/.test(idea)
+    && /\b(?:charts?|reports?|infographics?|graphs?|statistics|stats|counts?)\b/.test(idea);
 
   if (videoKeywords.some((kw) => idea.includes(kw))) {
     pipelineId = "remotion";
     outputFormat = "mp4";
-  } else if (imageKeywords.some((kw) => idea.includes(kw))) {
+  } else if (!dataRequest && (imageKeywords.some((kw) => idea.includes(kw)) || /\bart\b/.test(idea))) {
     pipelineId = "comfyui";
     outputFormat = "png";
-  } else if (dataKeywords.some((kw) => idea.includes(kw))) {
-    pipelineId = "dataviz";
-    outputFormat = "png";
+  }
+
+  if (pipelineId === "dataviz") {
+    const declined = unsupportedSource(request.idea);
+    if (declined) return declined;
   }
 
   if (request.preferredFormat) {
@@ -213,7 +223,7 @@ function fallbackRoute(
         reason: "Fallback keyword-based routing (AI routing unavailable)",
         input: request.idea,
         outputFormat,
-        params: {},
+        params: pipelineId === "dataviz" ? { type: "brain" } : {},
       },
     ],
     reasoning: `Keyword match selected ${pipelineId} pipeline.`,

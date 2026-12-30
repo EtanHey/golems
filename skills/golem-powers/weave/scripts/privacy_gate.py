@@ -24,6 +24,36 @@ import sys
 AUDIENCES = ("lead", "reader", "judge", "council", "owner-page", "export", "local-test")
 GREP = Path("/usr/bin/grep")
 TIMEOUT = 60
+# The smallest T3 token is about 286 characters; 120 leaves schema headroom
+# while the upload route and dotted shape keep ordinary attachment paths safe.
+# Borders and newlines separate whitespace runs, giving each byte one way
+# to match even when up to eight consecutive wraps occur at a join.
+BORDER = rb'(?:\||\xe2\x94\x82|\\{1,7}u2502)'
+EDGE = rb'[ \t]{0,200}(?:' + BORDER + rb'[ \t]{0,200}){0,2}'
+NEWLINE = rb'(?:\r?\n|(?:\\{1,7}r)?\\{1,7}n)'
+MARK = rb'(?:<redacted:[A-Za-z0-9_-]+>)?'
+FOLD = MARK + rb'(?:' + EDGE + rb'(?:' + NEWLINE + EDGE + rb'){1,8})?' + MARK
+
+SEP = rb'(?:\\{0,7}/|\\{1,7}u002f|%2f)'
+
+
+def route_word(word):
+    return FOLD.join(bytes([char]) for char in word)
+
+
+ROUTE = FOLD.join([SEP, route_word(b'api'), SEP, route_word(b'attachments'),
+                   SEP, route_word(b'upload'), SEP])
+CHAR = rb'(?:' + FOLD + rb'[A-Za-z0-9_-])'
+ATTACHMENT = re.compile(ROUTE + FOLD + rb'(?P<token>[A-Za-z0-9_-]' + CHAR
+                        + rb'{39,4000}' + FOLD + rb'\.' + CHAR
+                        + rb'{20,43}[A-Za-z0-9_-]*)', re.I)
+
+
+def attachment_spans(data):
+    """Yield the entire folded token, including short wrapped signature tails."""
+    for match in ATTACHMENT.finditer(data):
+        if len(re.sub(FOLD, b"", match["token"])) >= 120:
+            yield match.span("token")
 
 
 def clean_reports(count):
@@ -147,6 +177,7 @@ def scan(args):
         groups[stage] = {"aiza": matches, "files": len(paths)}
 
         stage = "widened"
+        require(not any(any(attachment_spans(data)) for data in files))
         # A bare identifier also covers the same identifier with a vendor prefix.
         patterns = (
             "[[:xdigit:]]{8}(-[[:xdigit:]]{4}){3}-[[:xdigit:]]{12}",

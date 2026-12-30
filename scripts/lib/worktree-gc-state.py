@@ -5,11 +5,50 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
+import stat
 import subprocess
 import sys
 import sqlite3
 import time
 from urllib.parse import quote
+
+
+def keep_marker(admin, now):
+    """Return the marker's CLI exit code and one-line diagnostic."""
+    marker = Path(admin) / "golems-keep.json"
+    try:
+        fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0, ""
+    except OSError:
+        return 3, "WARNING: malformed KEEP marker (cannot open regular file)"
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError()
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            raise ValueError()
+        data = json.loads(raw.decode("utf-8"))
+        if not isinstance(data, dict) or set(data) != {"who", "why", "expires"}:
+            raise ValueError()
+        if not all(isinstance(value, str) and value.strip() and value.isprintable()
+                   for value in data.values()):
+            raise ValueError()
+        expires = data["expires"]
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", expires):
+            raise ValueError()
+        deadline = datetime.datetime.fromisoformat(expires[:-1] + "+00:00")
+        current = datetime.datetime.fromtimestamp(now, datetime.timezone.utc)
+        if deadline - current > datetime.timedelta(days=14):
+            raise ValueError()
+    except (OSError, ValueError, RecursionError):
+        return 3, "WARNING: malformed KEEP marker (expected who, why and UTC expiry within 14 days)"
+    detail = f'{data["who"]}: {data["why"]} (expires {expires})'
+    if deadline <= current:
+        return 0, "expired KEEP marker: " + detail
+    return 3, "KEEP marker: " + detail
 
 
 PENDING = (
@@ -47,8 +86,7 @@ def snapshot_database(destination):
     os.replace(stage, destination)
 
 
-def t3_threads(path):
-    db = os.environ.get("WORKTREE_GC_T3_SNAPSHOT") or os.environ.get("WORKTREE_GC_T3_DB", os.path.expanduser("~/.t3/userdata/statev2.sqlite"))
+def thread_rows(db):
     active = "('running','starting','queued','waiting','preparing')"
     query = f"""
       WITH bound AS (SELECT thread_id,payload_json,deleted_at FROM orchestration_v2_projection_threads
@@ -65,7 +103,6 @@ def t3_threads(path):
     result = subprocess.run(["sqlite3", "file:" + quote(os.path.abspath(db), safe="/") + "?mode=ro",
                              ".timeout 3000", query], check=True, capture_output=True, text=True, timeout=10)
     rows = [json.loads(row) for row in result.stdout.splitlines()]
-    bound = []
     for row in rows:
         candidate = row['payload']['worktreePath']
         if not isinstance(candidate, str) or not candidate or not os.path.isabs(candidate) or '\0' in candidate:
@@ -76,9 +113,27 @@ def t3_threads(path):
         except (OSError, ValueError):
             print('worktree-path-invalid: skipped row ' + str(row['id']), file=sys.stderr)
             continue
-        if real == os.path.realpath(path):
-            bound.append(row)
-    return bound
+        yield real, row
+
+
+def index_threads(db):
+    # The disk row reads the same immutable projection for every worktree.
+    # Resolve bindings once, retaining every matching thread, including aliases.
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE plan_threads(path TEXT, row_json TEXT)")
+        conn.executemany("INSERT INTO plan_threads VALUES (?,?)",
+                         ((path, json.dumps(row)) for path, row in thread_rows(db)))
+        conn.execute("CREATE INDEX plan_paths ON plan_threads(path)")
+
+
+def t3_threads(path):
+    db = os.environ.get("WORKTREE_GC_T3_SNAPSHOT") or os.environ.get("WORKTREE_GC_T3_DB", os.path.expanduser("~/.t3/userdata/statev2.sqlite"))
+    real = os.path.realpath(path)
+    if os.environ.get("WORKTREE_GC_PLAN_INDEX") == "1":
+        with closing(sqlite3.connect("file:" + quote(os.path.abspath(db), safe="/") + "?mode=ro", uri=True)) as conn:
+            return [json.loads(row) for row, in conn.execute(
+                "SELECT row_json FROM plan_threads WHERE path=?", (real,))]
+    return [row for candidate, row in thread_rows(db) if candidate == real]
 
 
 def t3_roots():
@@ -213,8 +268,15 @@ def finish_report(journal, directory, run_status, publish):
 if __name__ == "__main__":
     try:
         command, *args = sys.argv[1:]
-        if command == "snapshot":
+        if command == "keep-marker":
+            code, detail = keep_marker(args[0], float(args[1]) if len(args) > 1 else time.time())
+            if detail:
+                print(detail)
+            sys.exit(code)
+        elif command == "snapshot":
             snapshot_database(args[0])
+        elif command == "plan-index":
+            index_threads(args[0])
         elif command == "symlinks":
             Path(args[0]).write_text(json.dumps(list(symlink_targets())))
         elif command == "roots":

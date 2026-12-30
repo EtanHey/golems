@@ -59,6 +59,14 @@ describe("DeviceFrame", () => {
 });
 
 describe("scene device-frame integration", () => {
+  function mediaSources(markup: string, selector: string) {
+    const sources: (string | null)[] = [];
+    new HTMLRewriter().on(selector, {
+      element(element) { sources.push(element.getAttribute("src")); },
+    }).transform(markup);
+    return sources;
+  }
+
   it("wraps screenshot content with the selected frame", () => {
     const markup = renderToStaticMarkup(
       <ScreenshotScene
@@ -71,6 +79,7 @@ describe("scene device-frame integration", () => {
 
     expect(markup).toContain('data-device-frame="android"');
     expect(markup).toContain('data-device-chrome="android-camera"');
+    expect(mediaSources(markup, '[data-device-frame="android"] img')).toEqual(["screenshot.png"]);
   });
 
   it("wraps screen recordings with the selected frame", () => {
@@ -85,5 +94,6 @@ describe("scene device-frame integration", () => {
 
     expect(markup).toContain('data-device-frame="macbook"');
     expect(markup).toContain('data-device-chrome="macbook-base"');
+    expect(mediaSources(markup, '[data-device-frame="macbook"] video')).toEqual(["recording.mp4"]);
   });
 });

@@ -7,7 +7,7 @@
 ## The six rules
 
 1. **Every row is a real failure we hit**, replayed against the REAL binary or service
-   (a cmux NIGHTLY socket, not a fake screen; the real daemon/DB fixture; the real socket/app; a
+   (the real daemon/DB fixture; the real socket/app; a
    hook as the real installer installed it, not the hook's source). Each row is shown to FAIL on
    the bug commit and PASS on the fix commit, and records both SHAs (`bug_sha`, `fix_sha`).
    "Installed" in a per-PR row means installed into a scratch HOME, never the live machine (see
@@ -17,7 +17,10 @@
 3. **Required check.** The ratchet job is in the branch ruleset's required checks. A missing
    result, socket or binary is FAIL, never SKIP. So is a run that selects no rows.
 4. **PR-comment table** on every PR: baseline | this PR | Δ | ceiling | status, as ONE sticky
-   comment refreshed in place, so implementer and reviewer self-correct.
+   comment refreshed in place, so implementer and reviewer self-correct. The baseline cell of a
+   pass/fail row may be `—`: its base value never decides a verdict, so a producer may skip it.
+   To see whether a red pass/fail row is already red on master, look at the hourly `ratchet` run
+   there. Numeric rows keep a measured baseline.
 5. **Ratchet direction only.** Any PR may add a row or tighten a ceiling. These need a lead ruling
    in the PR body, one line per row, `ratchet-loosen: <row-id> <ruling>`:
    - loosening a ceiling;
@@ -102,6 +105,10 @@ install to measure a candidate. Two tiers:
 ```
 
 - **Values:** a value is a number, a boolean, or `{ value, detail }`.
+- **Could not start:** `{ "cannot_run": "<tool>", "detail": "<why; fix>" }` means the row was never
+  started because a tool it needs is missing. The table shows `CANNOT RUN HERE` with the tool
+  named. It is never a PASS: the verdict is FAIL and a schedule counts it as a failing row. A row
+  that ran and failed stays FAIL, and a `cannot_run` that is not a short tool name is MISSING.
 - **Bound to a SHA:** a results file bound to any SHA other than `--head` is stale, and every
   row is then MISSING. So is a file that is absent or unreadable.
 - **Published verbatim:** `detail` is published as written, so keep secrets out of it. Cells are
@@ -136,20 +143,97 @@ node scripts/ratchet/table.mjs --rows <rows.json> --results <results.json> --hea
   - FAILs a `bootstrap: true` verdict whenever the base branch has a row file.
 - **Exit codes:**
   - `0`: every selected row PASS, and nothing loosened without a ruling.
-  - `1`: any row FAIL or MISSING, no row selected, or an unruled loosening.
+  - `1`: any row FAIL, MISSING or CANNOT RUN HERE, no row selected, or an unruled loosening.
   - `2`: bad input (row file, arguments, base ref, a non-string SHA, PR body).
 - **Other repos:** call the script pinned to a golems SHA (fetch
   `scripts/ratchet/table.mjs` at that SHA, or vendor that exact file with the SHA in a comment).
   It has no dependencies beyond node.
 
+## Rerunning the required check
+
+On a PR, `ratchet-head` and `ratchet-base` measure in parallel with read-only tokens.
+`ratchet-base` first measures the base's numeric rows with the base's own checkout, producer
+and rows, and uploads them. Only then does it measure the head rows listed in
+`RATCHET_BASE_JOB_ROWS` (`.github/workflows/ratchet.yml`). `ratchet-head` measures every other
+head row, so a new row needs no edit there. Rename or remove a listed row in the list too.
+The required job `ratchet` reads the latest receipts and ruleset (`live-tier-freshness` and
+`ruleset-strict`), checks the commit IDs and that each file holds only its own rows, then posts
+the table and checks the Mac receipt.
+Only this job can write comments. A failed, skipped or cancelled measurement fails
+the decision unless the whole run was cancelled. Outside PRs the base job is skipped
+by design and `ratchet-head` measures all its rows. Only a verified absence of the row file at the PR base allows bootstrap.
+
+After posting a receipt, open the workflow run, choose the **ratchet** job and re-run
+that job alone if both measurements succeeded. Or use the numeric job ID from the
+job URL with `gh run rerun --job JOB_ID`. To find it, run
+`gh run view RUN_ID --json jobs --jq '.jobs[] | [.name, .conclusion, .databaseId]'`.
+The Mac producer makes this choice automatically. Re-run all jobs if a measurement
+failed or an artifact expired.
+
+[GitHub retains outputs of jobs excluded from a rerun](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Each measurement uploads under a name containing its own attempt number and returns
+the [immutable artifact ID](https://github.com/actions/upload-artifact/tree/v7.0.2#using-outputs).
+The final job [downloads by ID](https://github.com/actions/download-artifact/tree/v8.0.2#download-artifacts-by-id)
+into separate directories. A partial rerun therefore reuses the successful measurements.
+A full rerun produces new IDs. Missing IDs or files fail the check.
+
 ## Companion scripts (golems)
 
-The opt-in `.githooks/pre-push` runs the package suite, CI ratchet rows, then `scripts/ci/prepush-touched.sh` under one heavy-suite lease, forwarding the captured ref updates to the touched-suite runner on stdin; any failure blocks. It releases that lease before starting Mac rows. The Mac installer's existing private gate acquires the same queue itself; its refusal of nested leases remains enforced. It reads every pushed ref and uses `guarded-paths.sh origin/master <sha>` to select guarded pushes; their CI rows use the existing runner and table evaluator against `origin/master` and block on FAIL/MISSING or unruled loosening, with the row and reproduction command printed. `live-tier-freshness` is printed but informational locally (it measures master). On the M4 receipt host, a guarded branch with an open PR also runs `local-run.sh --pr <N> --head <sha>` before pushing: this measures the clean local branch tip, retains the current remote head for the real lease probe, refuses posting if that PR head or candidate checkout changes during measurement, and posts the pending head's Mac table before CI starts. Other hosts, missing tools and branches without an open PR print the M4 receipt command and continue; the first PR still needs a manual Mac receipt. `GOLEMS_PREPUSH_RATCHET=0` skips only Mac rows, prints a warning, and records the bypass in the existing `~/.claude/logs/tmp-block-ledger.jsonl` hook ledger (`TMP_BLOCK_LEDGER` override); an unwritable ledger blocks the bypass. CI rows have no new bypass.
+The opt-in `.githooks/pre-push` checks packages (below), runs CI ratchet rows, then `scripts/ci/prepush-touched.sh` under one heavy-suite lease, forwarding the captured ref updates to the touched-suite runner on stdin; any failure blocks. It releases that lease before starting Mac rows. The Mac installer's existing private gate acquires the same queue itself; its refusal of nested leases remains enforced. On a Mac with the heavy-run line the whole hook, Mac rows included, runs in one line slot (`scripts/hooks/heavy-suite.md`, "Inside the line"); a wait for it that runs out exits 75 and blocks the push as not run. It reads every pushed ref and uses `guarded-paths.sh origin/master <sha>` to select guarded pushes; their CI rows use the existing runner and table evaluator against `origin/master` and block on FAIL/MISSING or unruled loosening, with the row and reproduction command printed. `live-tier-freshness` is printed but informational locally (it measures master). On the M4 receipt host, a guarded branch with an open PR also runs `local-run.sh --pr <N> --head <sha>` before pushing: this measures the clean local branch tip, retains the current remote head for the real lease probe, refuses posting if that PR head or candidate checkout changes during measurement, and posts the pending head's Mac table before CI starts. Other hosts, missing tools and branches without an open PR print the M4 receipt command and continue; the first PR still needs a manual Mac receipt. `GOLEMS_PREPUSH_RATCHET=0` skips only Mac rows, prints a warning, and records the bypass in the existing `~/.claude/logs/tmp-block-ledger.jsonl` hook ledger (`TMP_BLOCK_LEDGER` override); an unwritable ledger blocks the bypass. CI rows have no new bypass.
+
+**Packages check** (`scripts/ci/prepush-packages.mjs`): before any queue wait, the hook stops a guarded push from a checkout where none of the root's direct dependencies is installed, and prints `run: bun install --frozen-lockfile`. It never installs. A partial install only warns. An unguarded push without packages goes through: its touched suites are left to GitHub, and the hook says so at the start.
+
+GitHub runs the full suites once the PR is ready. Run `bun run test` to check all packages by hand. The touched runner selects changed Bun package tests and tests in the same package with a matching source path (including `__tests__`), relative import or literal file path. Workspace imports follow exact and wildcard package exports across packages and one re-export from a bare entry point. Unresolved exports keep the importing test in scope for that package. Unmatched package sources print a warning. Changed package Python tests and those naming a changed file in the same package run with pytest. In addition to workflow suites, it selects up to ten more tracked test files naming changed scripts per push, in Git path order. It prints the count and leaves excess matches to GitHub. Changed tests and package source matches do not consume that allowance. The usual scheduling budget still applies.
 
 - `scripts/ratchet/run-rows.mjs --rows <file> --head <sha> --out <results.json> [--runner <name>]
-  [--cwd <dir>]`: the generic producer. It runs each selected row's `command` (bash). A `pass` row
+  [--cwd <dir>] [--only id,id | --exclude id,id]`: the generic producer. Unknown IDs for
+  the selected runner are errors. It runs each selected row's `command` (bash). A `pass` row
   is true only on exit 0. A numeric row must exit 0 and print its number on the last stdout line,
   or it is left out (MISSING).
+- **Python rows** (`scripts/ratchet/python-env.mjs`): a row whose command names `python3`,
+  `python` or `PYTHON_BIN` never runs on whichever `python3` comes first on PATH. The producer
+  resolves one interpreter per run. An explicit `PYTHON_BIN` comes first; CI sets it to the
+  setup-python interpreter. Otherwise it uses a uv-managed environment built from
+  `scripts/ratchet/python/.python-version` and `requirements.txt` (the one place pytest and
+  pyflakes are pinned) and kept in `~/.local/state/golems/ratchet-python/`. Every row of that run
+  gets the interpreter first on PATH and in `PYTHON_BIN`, as in CI, because a row can reach
+  `python3` indirectly. Row commands are unchanged. A row that reaches `python3` only through the
+  files it runs is listed in `INDIRECT_PYTHON_ROWS` (in `python-env.mjs`) and is a Python row too.
+  `scripts/ratchet/python-reach.mjs` follows each row's command through local imports and script
+  paths, transitively and through symlinks, and the test fails when a row reaches Python unlisted.
+  Two reviewed inventories sit beside it, and the test fails when an entry stops being reached:
+  `NOT_EXECUTED_EDGES` (a path that names a fixture's own copy, not this repo's file), and
+  `HOST_INTERPRETER_INSPECTION`. The status wrappers `hooks-status` and `live-hooks-status` are on
+  the second, not the first: `install-hooks.mjs --status` and `hook-interpreters.mjs` run host
+  interpreter candidates only to inspect them (their version, and with `-I` and the stdlib only, the
+  Codex config and the Firecrawl plan). That host interpreter is what those rows measure, and no
+  pinned package is needed; Python workloads run only under `--apply`, which no row passes.
+- **The managed environment's lock and layout.** `<name>.current` is a symlink to one tree under
+  `trees/`. A published tree is never changed or deleted: a repair builds a new tree and switches
+  the link with one rename, so a run reading the old tree is never cut off. Building, publishing and
+  revalidating happen under `<name>.current.lock`, a directory that appears atomically with its
+  owner record (pid, process start time, random token). Age never revokes it. It is taken over only
+  when its owner is provably gone (no such pid, or the pid now belongs to a process with another
+  start time), by renaming it to `.dead-<owner token>`. Those tombstones are never removed, so of
+  two runs that saw the same dead owner only one can take over. A run releases the lock only while
+  its record is still the run's own. Only the lock's disappearance is retried; any other error
+  reading it surfaces as CANNOT RUN HERE `python`, and a failed cleanup never skips the release. The interpreter must import every pin; when
+  none does (no uv, a failed build, a `PYTHON_BIN` without pytest), each Python row reads
+  `CANNOT RUN HERE <tool>` with the fix, and pre-push refuses the push. There is no fallback to a
+  bare `python3`.
+- **Python pins: trust boundary and hash policy.** The ratchet job runs on `pull_request`, never
+  `pull_request_target`. It already executes code the PR controls: every row command and every
+  test it runs. So the PR also controls what CI installs, and the setup-python inputs
+  (`.python-version`, `requirements.txt`) are part of that trust boundary, not outside it. The
+  measuring jobs have read-only tokens. Only the final job can write PR and issue comments. Hashes are **not**
+  used: `requirements.txt` pins the two direct packages to exact versions, and their transitive
+  dependencies resolve from PyPI at install time, unpinned and unhashed. Hash-pinning would not
+  move the boundary, because a PR that can edit the pins can edit the hashes and the commands
+  beside them. What it would buy is protection from a replaced upload on PyPI; that risk is
+  accepted for a measurement job with no deploy or secret beyond its token. Two known limits:
+  a transitive release can change a CI result with no diff in this repo, and, because `PYTHON_BIN`
+  is set for the whole job, a PR that changes the pins has its base measured on the interpreter
+  installed from the PR's pins.
 - `scripts/ratchet/check-comment.mjs --repo --pr --marker --head --rows --runner --author <login>`
   exits 0 only when that producer's comment carries a fixed-line verdict for exactly `--head`
   with every real row of `--runner` PASS. The comment must be by an allowed author.
@@ -371,11 +455,13 @@ assets via BatchMode SSH/SCP, `install.sh --from-file --sums --preserve-releases
 repoint dry-run/apply. Preserve M1-only entries and Codex `Keeping existing path` messages;
 release/vendor links may be replaced. Managed checkout links may repoint to the installed
 same-name skill, but must remain present. Compare config.toml hashes even after install failure.
-The only accepted change is one exact managed Codex env-scrub insertion. With Python 3.11 or newer,
+The guard accepts an exact top-level model replacement with the verified release's
+`codex.implement` value (`default-model`), alone or before the existing env-scrub
+insertion and Firecrawl migration. Every other byte must match. With Python 3.11 or newer,
 the guard verifies that the insertion adds only `shell_environment_policy.ignore_default_excludes = false`
 to the parsed TOML and preserves every other byte. The guard refuses the insertion without
 `tomllib` (Python before 3.11). The hash report records `config_change` as
-`none` or `env-scrub-insertion` when the guard passes.
+`none` or the applied changes joined by `+` when the guard passes.
 No /Applications, BrainLayer, audio,
 restarts or signals. Failures stop before parity. Local run logs/assets: `m1-sync.log`,
 `m1-sync/`; remote stage retains before.json/install.log. `after_m1_sync` reserves RC-I5's future

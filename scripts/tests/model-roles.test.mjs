@@ -19,6 +19,15 @@ function fixture(text, file = 'skills/example/SKILL.md') {
   writeFileSync(join(dir, file), text);
   return dir;
 }
+test('allowlist pairs must be unique even with different reasons', () => {
+  const { exclusions } = JSON.parse(readFileSync(join(root, 'scripts/ci/model-role-allowlist.json')));
+  assert.equal(new Set(exclusions.map(e => JSON.stringify([e.file, e.marker]))).size, exclusions.length);
+  const dir = fixture('sample');
+  const entry = { file: 'example.md', marker: 'sample', reason: 'history' };
+  assert.throws(() => lint(dir, config(), [entry, { ...entry, reason: 'other' }]), /duplicate allowlist/);
+  assert.doesNotThrow(() => lint(dir, config(), [entry, { ...entry, file: 'other.md' }]));
+});
+
 test('schema accepts canonical config and rejects invalid contracts', () => {
   assert.deepEqual(validate(config(), schema()), []);
   for (const mutate of [c => delete c.schema, c => delete c.roles,
@@ -54,12 +63,13 @@ test('schema requires Gemini launcher tiers and retains generic allOf and not va
   assert.ok(validate({}, { allOf: [{ required: ['ok'] }] }).length);
   assert.ok(validate({ forbidden: true }, { not: { required: ['forbidden'] } }).length);
 });
-// AIDEV-NOTE: owner rulings 2026-12-01 and 2026-12-16: Antigravity (Neon or any Gemini) has exactly four uses.
-// gemini.judgment (Neon) carries all four in use_only; the gemini.gather.* roles (Flash, Hydrogen) carry the first
-// three, because the public websites design review is Neon's alone. Every role names the forbidden routes in
-// never_for (Neon's says code review); the schema refuses a gemini role without them.
+// AIDEV-NOTE: owner rulings 2026-12-01, 2026-12-16, 21 Dec 2026 and 23 Dec 2026: Antigravity (Neon or any Gemini)
+// has exactly six uses. gemini.judgment (Neon) carries all six in use_only; the gemini.gather.* roles (Flash,
+// Hydrogen) carry the first three, because the public websites design review, the hold-only third voice and the
+// throwaway speed-up proof are Neon's alone. Every role names the forbidden routes in never_for (Neon's says code
+// review); the schema refuses a gemini role without them.
 const ANTIGRAVITY_USES = ['orchestrator-shadow-seats', 'narration-scripts', 'tokenlayer-dashboard-ui-design'];
-const NEON_USES = [...ANTIGRAVITY_USES, 'public-websites-design-review'];
+const NEON_USES = [...ANTIGRAVITY_USES, 'public-websites-design-review', 'pr-hold-third-voice', 'throwaway-speedup-proof'];
 const usesFor = name => (name === 'gemini.judgment' ? NEON_USES : ANTIGRAVITY_USES);
 test('every Gemini role is restricted to its Antigravity uses and never_for names review, build, council, lead, gather and recon', () => {
   const gemini = Object.entries(config().roles).filter(([name]) => name.startsWith('gemini.'));
@@ -77,16 +87,38 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
     assert.ok(validate(bad, schema()).some(e => e.includes(field)), `schema requires ${field}`);
   }
   const bad = config(); bad.roles['gemini.judgment'].use_only = ['review'];
-  assert.ok(validate(bad, schema()).some(e => e.includes('use_only')), 'schema refuses a use outside the four');
-  // The design review is Neon's: a Flash or Hydrogen role that lists it is refused.
+  assert.ok(validate(bad, schema()).some(e => e.includes('use_only')), 'schema refuses a use outside the five');
+  // The design review and the hold are Neon's: a Flash or Hydrogen role that lists either is refused.
   for (const name of ['gemini.gather.text', 'gemini.gather.visual']) {
     const c = config(); c.roles[name].use_only = NEON_USES;
     assert.ok(validate(c, schema()).some(e => e.includes('use_only')), `${name}: design review must be refused`);
+    const h = config(); h.roles[name].use_only = [...ANTIGRAVITY_USES.slice(1), 'pr-hold-third-voice'];
+    assert.ok(validate(h, schema()).some(e => e.includes('use_only')), `${name}: the hold must be refused`);
+    const p = config(); p.roles[name].use_only = [...ANTIGRAVITY_USES.slice(1), 'throwaway-speedup-proof'];
+    assert.ok(validate(p, schema()).some(e => e.includes('use_only')), `${name}: the throwaway proof must be refused`);
     const d = config(); d.roles[name].never_for = config().roles['gemini.judgment'].never_for;
     assert.ok(validate(d, schema()).some(e => e.includes('never_for')), `${name}: Neon's never_for must be refused`);
   }
   const old = config(); old.roles['gemini.judgment'].use_only = ANTIGRAVITY_USES;
   assert.ok(validate(old, schema()).some(e => e.includes('use_only')), 'Neon without the design review is refused');
+  // Owner ruling 21 Dec 2026: Neon without the hold-only third voice (master's four uses) is refused too.
+  const four = config(); four.roles['gemini.judgment'].use_only = NEON_USES.slice(0, 4);
+  assert.ok(validate(four, schema()).some(e => e.includes('use_only')), 'Neon without the hold is refused');
+  // Owner ruling, 23 Dec 2026: Neon without the throwaway speed-up proof (master's five uses) is refused too.
+  const five = config(); five.roles['gemini.judgment'].use_only = NEON_USES.slice(0, 5);
+  assert.ok(validate(five, schema()).some(e => e.includes('use_only')), 'Neon without the throwaway proof is refused');
+  const proof = config().roles['gemini.judgment'];
+  assert.match(proof.never_for, /build \(the throwaway speed-up proof is the one exception: never pushed, never a PR, never merged or copied over\)/);
+  assert.match(proof.use_for, /branch never pushed or opened as a PR; claude\.build or the Codex builder then builds the real thing/);
+  for (const rule of ['dispatched only by the lead who owns the measured problem, one at a time per lead, after a baseline measurement exists', 'no installs of any kind', 'never another Gemini', 'antigravity-brief-gate lets only this use name a build command', 'still refuses an install command', 'reruns the measurement once',
+    // Codex r1 on #1720: Neon is the only Gemini candidate for a proof, the normal builders stay eligible; invented
+    // data only and no secret from any source.
+    'For throwaway-speedup-proof, the Neon models listed here are the only Gemini candidates; the normal builders (Codex, Claude and the Antigravity Claude pool) stay eligible picks and fallbacks for it.',
+    'invented data only with no copy or export of real records', 'no secret from any source (file, environment, key store or CLI)']) assert.ok(proof.t3_delegate.check.includes(rule), rule);
+  assert.doesNotMatch(proof.t3_delegate.check, /fallback for public-websites-design-review, pr-hold-third-voice or throwaway-speedup-proof/);
+  const hold = config().roles['gemini.judgment'];
+  assert.match(hold.never_for, /hold-only third voice are read-only and extra, never counted as one/);
+  for (const rule of ['its concern holds the merge until the lead answers it', 'it never counts as a review', 'em dashes stripped']) assert.ok(hold.t3_delegate.check.includes(rule), rule);
   // Codex r1 on #1454 (P3): the schema enforces the exact set, not only the vocabulary.
   for (const [label, mutate] of [
     ['duplicate narration-only entries', r => { r.use_only = ['narration-scripts', 'narration-scripts', 'narration-scripts']; }],
@@ -104,25 +136,36 @@ test('every Gemini role is restricted to its Antigravity uses and never_for name
   const free = config(); free.roles['claude.judgment'].never_for = 'nothing';
   assert.deepEqual(validate(free, schema()), []);
 });
+const GROK_USES = ['codex-non-core-pr-review', 'codex-core-pr-first-review', 'claude-non-core-pr-review-codex-out'];
 test('Grok Build resolves through the Cursor provider with high reasoning and fast mode off', () => {
   const configured = config();
   const role = configured.roles['cursor.grok'];
   assert.ok(role, 'cursor.grok must be configured');
   assert.equal(role.model, 'grok-4.7');
-  assert.deepEqual(role.use_only, ['non-core-pr-review']);
+  // Owner ruling, 30 Dec 2026: first reviewer of all Codex-built work, renewed with no end date.
+  // Same day, second ruling: while Codex is out, also Claude-built work off core paths.
+  assert.deepEqual(role.use_only, GROK_USES);
+  assert.match(role.never_for, /review of Claude-built work on a core path, any review of Claude-built work while Codex answers/);
+  assert.match(role.gate, /the lead first checks that Codex is out/);
+  assert.equal(role.expires_at, undefined);
   assert.equal(role.t3_delegate.provider, 'cursor');
   assert.deepEqual(role.t3_delegate.options, { fastMode: false, reasoning_effort: 'high' });
   for (const [field, mutate] of [
     ['model', r => { r.model = 'default'; }],
-    ['expires_at', r => { delete r.expires_at; }],
+    ['expires_at', r => { r.expires_at = ''; }],
     ['provider', r => { r.t3_delegate.provider = 'codex'; }],
     ['fastMode', r => { r.t3_delegate.options.fastMode = true; }],
     ['fastMode', r => { delete r.t3_delegate.options.fastMode; }],
     ['reasoning_effort', r => { r.t3_delegate.options.reasoning_effort = 'low'; }],
     ['use_only', r => { r.use_only = ['core-pr-review']; }],
-    ['use_only', r => { r.use_only = ['non-core-pr-review', 'non-core-pr-review']; }],
+    ['use_only', r => { r.use_only = [GROK_USES[0], GROK_USES[1], GROK_USES[1]]; }],
+    ['use_only', r => { r.use_only = GROK_USES.slice(0, 2); }],
+    ['use_only', r => { r.use_only = [...GROK_USES.slice(0, 2), 'claude-core-pr-review']; }],
     ['use_only', r => { r.use_only = ['gather-recon']; }],
-    ['use_only', r => { r.use_only = ['non-core-pr-review', 'mechanical-edits']; }],
+    ['use_only', r => { r.use_only = ['non-core-pr-review']; }],
+    ['use_only', r => { r.use_only = [GROK_USES[0]]; }],
+    ['never_for', r => { delete r.never_for; }],
+    ['use_only', r => { r.use_only = [...GROK_USES.slice(0, 2), 'mechanical-edits']; }],
   ]) {
     const bad = structuredClone(configured);
     mutate(bad.roles['cursor.grok']);
@@ -130,39 +173,45 @@ test('Grok Build resolves through the Cursor provider with high reasoning and fa
   }
 });
 
-test('Grok expiry matches 21:00 in Asia/Jerusalem on 4 December', () => {
-  const expiry = new Date(config().roles['cursor.grok'].expires_at);
-  const formatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Jerusalem',
-    year: 'numeric', month: '2-digit', day: '2-digit',
-    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
-  });
-  const parts = Object.fromEntries(formatter.formatToParts(expiry).map(({ type, value }) => [type, value]));
-  assert.equal(`${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`, '2026-12-04 21:00');
+test('Grok Build has no end date: it resolves long after the old cutoff', t => {
+  t.mock.method(Date, 'now', () => Date.parse('2036-01-01T00:00:00.000Z'));
+  assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
+  const cli = spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), 'cursor.grok', '--field', 'model'], { encoding: 'utf8' });
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.equal(cli.stdout, 'grok-4.7\n');
 });
 
-test('Grok is resolvable until the weekly reset and expires at the exact cutoff', t => {
-  const cutoff = '2026-12-04T19:00:00.000Z';
+test('a role that carries an end date resolves until that moment and is refused from it on', t => {
+  // An invented role: no configured role carries expires_at today, and the refusal must still work.
+  const cutoff = '2027-03-01T19:00:00.000Z';
+  const dir = fixture('sample');
+  const withRole = config();
+  withRole.roles['invented.temporary'] = { model: 'invented-1', use_for: 'proving the end date', expires_at: cutoff };
+  writeFileSync(join(dir, 'standards/model-roles.json'), JSON.stringify(withRole));
+  writeFileSync(join(dir, 'standards/model-roles.schema.json'), JSON.stringify(schema()));
   const clockMock = t.mock.method(Date, 'now', () => Date.parse(cutoff) - 1);
-  assert.equal(resolveModelRole('cursor.grok', root), 'grok-4.7');
+  assert.equal(resolveModelRole('invented.temporary', dir), 'invented-1');
   clockMock.mock.mockImplementation(() => Date.parse(cutoff));
-  assert.throws(() => resolveModelRole('cursor.grok', root), /expired/);
+  assert.throws(() => resolveModelRole('invented.temporary', dir), /expired/);
+  assert.equal(resolveModelRole('cursor.grok', dir), 'grok-4.7');
   const runAt = at => {
     const clock = `data:text/javascript,${encodeURIComponent(`Date.now = () => ${Date.parse(at)};`)}`;
-    return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'cursor.grok'], { encoding: 'utf8' });
+    return spawnSync(process.execPath, ['--import', clock, join(root, 'scripts/model-roles.mjs'), 'invented.temporary'],
+      { encoding: 'utf8', env: { ...process.env, GOLEMS_MODEL_ROLES_ROOT: dir } });
   };
-  const before = runAt('2026-12-04T18:59:59.999Z');
+  const before = runAt('2027-03-01T18:59:59.999Z');
   assert.equal(before.status, 0, before.stderr);
-  assert.equal(before.stdout.trim(), 'grok-4.7');
-  const atReset = runAt(cutoff);
-  assert.equal(atReset.status, 2, atReset.stdout);
-  assert.match(atReset.stderr, /expired/);
+  assert.equal(before.stdout.trim(), 'invented-1');
+  const atCutoff = runAt(cutoff);
+  assert.equal(atCutoff.status, 2, atCutoff.stdout);
+  assert.match(atCutoff.stderr, /expired/);
 });
 test('resolver known, unknown, candidate and optional fields', () => {
   const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });
   const known = run('claude.judgment'); assert.equal(known.status, 0); assert.equal(known.stdout, 'claude-opus-5-5\n');
   assert.equal(run('unknown').status, 2);
   const candidate = run('codex.subagent.mechanical'); assert.equal(candidate.status, 2); assert.equal(candidate.stdout, ''); assert.match(candidate.stderr, /unbenched model role/);
+  assert.equal(run('claude.weave.reader', '--field', 'model').stdout, 'claude-opus-5-6\n');
   assert.equal(run('claude.subagent.cheap', '--field', 'alias').stdout, 'sonnet\n');
   const rejected = run('codex.implement', '--field', 'effort');
   assert.equal(rejected.status, 2);
@@ -170,6 +219,22 @@ test('resolver known, unknown, candidate and optional fields', () => {
   assert.match(rejected.stderr, /usage:.*model\|alias\|launcher_tier/);
   assert.equal(run('gemini.gather.visual', '--field', 'launcher_tier').stdout, 'flash-high\n');
   assert.equal(run('claude.judgment', '--field', 'missing').status, 2);
+});
+test('the Claude builder and the Claude reviewer are separate roles with their own options', () => {
+  // Owner ruling, 27 Dec 2026: Opus 5.6 at medium builds; Opus 5.5 reviews Codex-built work until a paired review test.
+  const run = (...args) => spawnSync(process.execPath, [join(root, 'scripts/model-roles.mjs'), ...args], { encoding: 'utf8' });
+  const build = run('claude.build', '--field', 'model');
+  assert.equal(build.status, 0, build.stderr);
+  assert.equal(build.stdout, 'claude-opus-5-6\n');
+  const { 'claude.build': builder, 'claude.judgment': judge } = config().roles;
+  // T3 refuses the builder when fastMode is passed, so its options are exactly the effort.
+  assert.deepEqual(builder.t3_delegate.options, { effort: 'medium' });
+  assert.deepEqual(judge.t3_delegate.options, { fastMode: false });
+  assert.match(builder.never_for, /review of Codex-built work, deletion or test-edit decisions/);
+  // The short name opus can mean another Opus, so the builder has no alias to resolve.
+  const alias = run('claude.build', '--field', 'alias');
+  assert.equal(alias.status, 2);
+  assert.equal(alias.stdout, '');
 });
 test('Claude mechanical checks and waits resolve their own role, apart from the cheap tier', () => {
   // Etan 2026-10-19 21:07, via orc: mechanical checks and waits go to the mechanical tier.

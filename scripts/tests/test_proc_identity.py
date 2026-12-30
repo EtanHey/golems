@@ -11,8 +11,9 @@ import time
 import pytest
 
 
+# Its own name: this copy must not become the one that test files collected before it already patch.
 SPEC = importlib.util.spec_from_file_location(
-    "proc_identity", Path(__file__).resolve().parents[1] / "hooks/proc_identity.py"
+    "proc_identity_under_test", Path(__file__).resolve().parents[1] / "hooks/proc_identity.py"
 )
 proc = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = proc
@@ -267,6 +268,33 @@ def test_kernel_identity_fallback_rejects_unverified_reads(monkeypatch, case):
         proc._darwin_birth(os.getpid())
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin native error handling")
+@pytest.mark.parametrize("failing", ["size", "fill"])
+def test_pid_list_failure_never_reports_an_old_errno(monkeypatch, failing):
+    def listing(buffer, _):
+        if buffer is None and failing == "fill":
+            proc.ctypes.set_errno(1)  # Left behind by a call that worked.
+            return 1
+        return 0  # Fails without saying why.
+    monkeypatch.setattr(proc._libproc, "proc_listallpids", listing)
+    proc.ctypes.set_errno(1)
+    with pytest.raises(proc.ProcIdentityUnavailable) as caught:
+        proc.list_pids()
+    assert caught.value.__cause__.errno == 0
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Darwin native error handling")
+def test_short_info_failure_never_reports_an_old_errno(monkeypatch):
+    def birth(_):
+        proc.ctypes.set_errno(1)  # The EPERM that sent identity() to this fallback.
+        return 100, 1
+    monkeypatch.setattr(proc, "_darwin_birth", birth)
+    monkeypatch.setattr(proc._libproc, "proc_pidinfo", lambda *_: 0)
+    with pytest.raises(OSError) as caught:
+        proc._darwin_unprivileged_identity(os.getpid())
+    assert caught.value.errno == 0
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Darwin list buffer growth")
 def test_pid_list_retries_growth_and_preserves_1500_entries(monkeypatch):
     def growing_list(buffer, size):
@@ -418,8 +446,10 @@ def test_near_argmax_native_response_is_complete(spawn, reserve):
     root.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root, prefix='proc-identity-') as directory:
         target = Path(directory)
-        for _ in range(8):
-            target /= 'path-padding-' + 'x' * 100
+        # Leave room for the interpreter's path discovery even in a nested checkout.
+        limit = os.pathconf(directory, 'PC_PATH_MAX') - 64
+        while (padding := limit - len(os.fsencode(target / 'python'))) > 1:
+            target /= 'x' * min(113, padding - 1)
             target.mkdir()
         executable = Path(sys.prefix) / 'Resources/Python.app/Contents/MacOS/Python'
         if not executable.exists():

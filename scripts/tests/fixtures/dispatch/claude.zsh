@@ -7,12 +7,21 @@ _golem_launch_claude() {
 
   _golem_parse_unified_flags "$@" || return $?
   # AIDEV-NOTE: --worker deliberately does NOT set GOLEM_ROLE here, unlike the
-  # Codex/Cursor/Gemini launchers. cmuxlayer passes --worker to every worker,
-  # Claude included, and GOLEM_ROLE=worker drops Claude to medium effort below;
+  # Codex/Cursor/Gemini launchers. Setting GOLEM_ROLE=worker drops Claude to medium effort below;
   # Opus workers must keep their effort. A caller-set GOLEM_ROLE=worker still
   # means medium.
   _golem_refuse_claude_sonnet_full_pane || return $?
   local claude_args=("${_extra_args[@]}")
+  local print_task=""
+  if $_flag_headless; then
+    # With raw options, leave their possible values in place, as in Gemini.
+    if [[ -n "${(M)claude_args:#-*}" ]]; then
+      print_task="$_flag_headless_prompt"
+    else
+      print_task="$_flag_print_task"
+      claude_args=()
+    fi
+  fi
   local inherit_mcp_config=""
 
   if [[ -n "$_flag_worktree" ]]; then
@@ -103,8 +112,8 @@ _golem_launch_claude() {
   $_flag_skip && claude_args=("--dangerously-skip-permissions" "${claude_args[@]}")
   $_flag_continue && claude_args=("--continue" "${claude_args[@]}")
   if $_flag_headless; then
-    claude_args=("--print" "${claude_args[@]}")
-    [[ -n "$_flag_headless_prompt" ]] && claude_args+=("$_flag_headless_prompt")
+    # A trailing task can be consumed as another --mcp-config or --allowedTools value.
+    claude_args=("--print" ${print_task:+"$print_task"} "${claude_args[@]}")
   fi
 
   # Load contexts from registry

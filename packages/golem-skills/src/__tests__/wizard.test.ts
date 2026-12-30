@@ -1,4 +1,4 @@
-import { testBun } from "@golems/shared/test-bun";
+import { run } from "./run-cli";
 import { describe, test, expect, beforeEach, afterEach, setDefaultTimeout } from "bun:test";
 import { mkdtemp, rm, writeFile, readFile, mkdir } from "node:fs/promises";
 import { existsSync, readdirSync } from "node:fs";
@@ -7,19 +7,6 @@ import { join } from "node:path";
 
 // These tests spawn node/bun; a cold CI runner can exceed bun's 5s default.
 setDefaultTimeout(15_000);
-
-const CLI = join(import.meta.dir, "..", "index.ts");
-
-async function run(...args: string[]) {
-  const proc = Bun.spawn([...testBun, CLI, ...args], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const stdout = await new Response(proc.stdout).text();
-  const stderr = await new Response(proc.stderr).text();
-  const exitCode = await proc.exited;
-  return { stdout, stderr, exitCode };
-}
 
 describe("wizard CLI routing", () => {
   test("wizard command is recognized and runs", async () => {

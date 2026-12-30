@@ -8,35 +8,27 @@ A multi-way deep-mining fan-out next to the live Opus fleet = OOM + token
 contention. The weave fires ONLY at convergence. **All four must be true:**
 
 1. **0 open PRs** across golems + brainlayer + voicelayer.
-2. **All workers idle and settled** — cmux panes idle, and/or every T3 worker
-   thread settled.
-3. **No in-flight Codex** — no busy cmux Codex pane, and/or no T3 delegate
-   still working (Codex delegates are T3 threads too).
+2. **All workers idle and settled** — every T3 worker thread settled.
+3. **No in-flight Codex** — no T3 delegate still working (Codex delegates are
+   T3 threads too).
 4. **Etan has SEEN + APPROVED the demo.**
 
 Plus a **RAM gate** (same lesson as content-demo's `ram-gate.sh` — quiesce first).
 
-Conditions 2–3 depend on how the fleet runs. `--fleet` (or `WEAVE_FLEET`) picks
-the check:
-
-| `--fleet` | Section [2/3] checks |
-|---|---|
-| `t3` | The T3 snapshot only (§1.1). No cmux check, no cmux failure. |
-| `cmux` | `cmux list-status` + the `pgrep codex` warning only (§1.2). |
-| `both` | Both; each must pass. |
-| `auto` (default) | `t3` when `--t3-state` is given or the gate runs inside T3 (`T3CODE_CLI_PATH` set); `cmux` when the cmux CLI is on PATH; both when both (inside T3 with `cmux` on PATH that means both, so pass `--fleet t3` for a T3-only fleet). **Nothing detectable = BLOCKED, never a pass.** |
+Conditions 2–3 are judged from the T3 snapshot (§1.1). Without `--fleet t3`, the gate
+looks for `--t3-state` or a T3 session (`T3CODE_CLI_PATH` set). **Nothing detectable =
+BLOCKED, never a pass.**
 
 ```bash
 P="$FLEET_PROJECT_IDS"   # space-separated T3 projectIds the fleet runs in
 bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P"            # #4 still needs the ack
 bash scripts/convergence-gate.sh --fleet t3 --t3-state "$SNAP" --t3-projects "$P" --ack-demo # operator asserts demo approval → can PASS
-bash scripts/convergence-gate.sh --fleet cmux --ack-demo                                     # cmux fleet
 ```
 
 Condition #4 is **not script-checkable** — the gate stays BLOCKED until the
 operator passes `--ack-demo` (or `WEAVE_DEMO_ACK=1`). Human/orchestrator in the
 loop; never auto-fire. `"weave now"` is the only path that skips the gate. The
-open-PR gate, the RAM gate and the demo gate run the same way in every fleet mode.
+open-PR gate, the RAM gate and the demo gate always run.
 
 > **Convergence signal (2026-07-10):** the gate may key on the orchestrator's
 > **SENTINEL** (an explicit quiescence marker orc emits) rather than a raw
@@ -187,14 +179,6 @@ never produces a PASS: the judge never assumes 0 for a thread it would let
 through (the `interrupted` user conversation above). When a row does carry a
 count above 0, decline the approval in the T3 app, then settle.
 
-### 1.2 cmux fleet — pane idleness
-
-With `--fleet cmux` (or `auto` with the cmux CLI on PATH), section [2/3] reads
-`cmux list-status`: any surface `working`/`busy`/`running`/`active` blocks, and a
-failed or empty `list-status` blocks (fail-safe). Without the cmux CLI the cmux
-check blocks. A `pgrep codex` match is a warning only: confirm by hand that no
-in-flight worker is behind it.
-
 ### 1.4 verify-before-alarming — read the bytes before you publish a finding
 
 Applied to the weave's OWN output: **over-correction is the worst possible
@@ -254,6 +238,13 @@ script even with a quoted delimiter. Heredocs for `python`, `python3`, `node`,
 `heredoc_interpreter_stdin`. Arithmetic, ambiguous substitutions, here-strings,
 multiple heredocs on a line and missing delimiters still hold under
 `unsupported_shell_syntax`.
+
+Every `python`, `python3` or `python3.N` launch with `-c` holds as
+`unknown_shell_wrapper`, whatever its script: at any path, with options or
+redirects before `-c`, with the script attached (`-c'…'`), after `env` or
+assignments and behind `uv run`. The selector never reads inside the script.
+Not covered yet: a redirect before the command name, a line continuation
+inside `-c` and `+=` assignments.
 
 ```bash
 # WD = the SCRATCH run dir. digests/ + findings/ + mine-context/ are BULKY and
@@ -456,11 +447,11 @@ three proven scripts use a top-level `while` + one flat `parallel()` per cycle.
 > A failed miner silently becomes a childless leaf and its subtree vanishes, so
 > guard `res == null` explicitly. [g2:29; g3:44-52 → tree-wf-review-design.md:76-87]
 
-### 2c. Substrate ladder — gather off-Claude, quota-probe BEFORE launch (2026-07-10, quantified)
+### 2c. Substrate ladder — quota-probe BEFORE launch (2026-07-10, quantified)
 
 > **DESIGN SPEC — harness implementation pending (ships with the substrate-law + phase-recursion + final-boss bundle).**
 
-Gather runs **entirely off-Claude**; Claude does judgment only. The ladder is
+Gather and judgment routes: `/agent-routing` § Gathering and § Role Matrix. The ladder is
 **exhaustible and ordered** — probe quota before you launch, because an AUTO cap
 is a calendar fact, not an incident:
 
@@ -477,21 +468,18 @@ is a calendar fact, not an incident:
 fail over to the cheap tier **gracefully**, and surface quota state in the run UI.
 Pin `--model auto` explicitly (never inherit). [g1:96 → meta:44; g3:61-64]
 
-### 2d. Agent-type × effort routing (Codex-5.6 effort ladder)
+### 2d. Agent-type × effort routing
 
 > **DESIGN SPEC — harness implementation pending (ships with the substrate-law + phase-recursion + final-boss bundle).**
 
-Pin **per-node-role AND per-effort**, not just per-model:
+Pin **per-node-role AND per-effort**, not just per-model. Models, effort and Codex concurrency: `/agent-routing` § Codex seats (rule D) and § Lead Topology #5. Two rows of this spec have no home there yet:
 
 | Task shape | Route | Effort |
 |---|---|---|
-| Mechanical / bulk transcript extraction | Codex-5.6 (separate rate bucket) | **medium** (44min / 0-fail proven) |
-| Judgment / extraction-quality / ambiguity | Codex-5.6 bumped, or Claude | **high** |
 | Plan-mode | Claude | **xhigh** |
 | Completion-AUDIT of Codex output | Claude only | — never trust Codex self-reported "done" (100%-claimed / 5%-real specimen) |
 
-Codex fan-out is a **separate rate bucket** from canon #5's Claude
-concurrency rule. [g3:66-75 → skills-audit-notes.md:180-181]
+[g3:66-75 → skills-audit-notes.md:180-181]
 
 ### Mine-context line cites — `jsonl_line=N` NOT digest §N
 
@@ -524,10 +512,10 @@ Briefs that point workers at skill files MUST use the real path: skills live at
 `$HOME/.golems/skills/golem-powers/` (registered via `~/.claude/skills/` symlinks);
 `$HOME/Gits/golem-powers` does not exist — a brief pointing there strands the worker.
 
-**Pointer-brief law (2026-07-02 fleet standing contract):** pane sends are
+**Pointer-brief law (2026-07-02 fleet standing contract):** worker messages are
 **one line** ("Read and follow `<file>`") — the payload lives in the brief/collab
 file on disk with report path + DONE marker + green criteria. Boot prompts >1
-paragraph get CHUNKED on idle panes and wedge them. The discharge harness stays
+paragraph go in that file. The discharge harness stays
 **engine-agnostic** (briefs on disk + one-line pointers) so Codex workers swap in
 minutes. [g1:99-100 → 2026-06-06-evening.md:47-48,53-55; g2:22,31]
 
@@ -579,9 +567,9 @@ The corpus freezes at `discover`; live sessions keep appending during mining. **
 - **Lineage, not no-spawn.** Etan (verbatim): "I dont hate that it spawned a codex sol for something, I just wish skillcreator lead would have known its its grandchild." Headless workers inherit the control-plane MCP and CAN spawn. Every worker brief requires `artifacts/children.json` (`{agent_id, surface, cli, model, title, purpose, state_at_exit}`) and names children in its report. The §3 miner skeleton now carries the `children.json` line; `weave-run.py status` must emit and check it too (the Cursor CLI runner was retired) — owed (golems FOLLOW-UP, cause_layer: code), as is a `children` field in the codex-workflows manifest — registry R-046.
 - **Local concurrency is an operator-facing cost.** ~40 local codex workers + BrainLayer daemons pushed load avg to 47.85 and stalled Etan's typing; ~27 workers with daemons stopped was ruled fine. Probe `uptime` before each wave; cap local workers ≈25; run queues with an atomic claim (`mkdir lock-<id>`), never a sequential loop that has to be killed to re-shape.
 - **Worker `gh` fails inside the codex-workflows sandbox on first call.** Six miners recovered on an escalated retry; five shipped "unavailable" and lost signal. Brief: escalate on the first `api.github.com` error. Lead: pull merged-PR lists itself (`gh pr list -R <owner/repo> --state merged --search "merged:>=<window>" --limit 500 --json number,title,mergedAt` — `gh` defaults to 30 items; set `--limit` above the window's count or paginate, and assert `count < limit`) as the free evidence upgrade.
-- **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a `send_to` delivery receipt (live 9-tool surface; the pre-cut send tools count the same) in a lead session targeting that pane, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
+- **V1 verifier carve-outs (measured: 0 of 104 Luna FAILs survived Opus appeal across 7 rounds).** The same carve-out applies to the §3 denominator predicate (see the denominators bullet below). Six systematic verifier errors, now mandatory in the V1 brief: (1) long `tool_result`/multi-paragraph records are not "empty" — read the full line, `grep -n -F` the quote before calling it absent; (2) `promptSource:"queued"` and `sdk`+`entrypoint=sdk-cli` are operator speech; `sdk`+`sdk-ts` is a lead relay; `typed` is direct user capture by default (consistent with `/never-fabricate` §direct-capture) and is downgraded to relay ONLY on evidence — a delivery receipt (`t3_thread_send`, or an older terminal send) in a lead session targeting that seat, or third-person self-attribution in the turn ("Etan has ruled…" — measured specimen cmuxlayer__d05bc84f#1). A shared provenance predicate used by weave and never-fabricate is owed (FOLLOW-UP, golems) so the two consumers cannot diverge; (3) `voice_ask` and `AskUserQuestion` tool_results ARE Etan speaking/typing — never reject them as tool_result; (4) verify `checked_lines` covers the cited `jsonl_line`; (5) ellipsis/backtick/markdown differences are not verbatim failures; (6) a "correction attributed to Etan" in a session where no operator turn mentions the topic is a FABRICATED-ATTRIBUTION finding → CORRECTED + importance cut. The appeal round is not optional; its rescue rate is V1's health metric.
 - **V1 citation checks.** For carve-out (1), use `python3 scripts/weave-run.py show-line --workdir "$WD" --label "$label" --line N`. For a literal search use `--find="$quote"` in place of `--line N`. This follows all primaries for `range_manifest` items. Exit 1 means no match. Exit 2 leaves the citation unverified.
-- **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. **Denominator predicate carve-out owed:** `prepare-mine-context.py:is_claude_operator_turn` still rejects every content list containing a `tool_result`; `voice_ask` and `AskUserQuestion` results are operator speech and must count in `user_messages` — until that lands, Claude rates are slightly inflated on voice-heavy sessions; disclose it.
+- **Denominator VALUES come from the harness; miners copy, never count.** One owner per step, consistent with §3 and §4i (verification-and-discharge.md): `prepare-mine-context.py` COMPUTES `user_messages` + the resolved model into the context header (both formats — Codex support owed); each miner COPIES the header into `<label>.denominator.json` (§3 contract unchanged); `weave-run.py aggregate` COMPILES the sidecars into `correction-denominators.json` (automation owed; until then the lead runs the fold script). Miners wrote generic model names ("claude"); Codex contexts carry no `user_messages`. Resolve model per session from the raw JSONL `"model":` field (majority, above 80% or `mixed:`), normalize to a fixed set. **Never drop a correction because its model has no denominator** — keep it in the corpus, the ledger, and the per-model correction COUNT; mark that model's per-100 rate `unavailable` (the fail-closed contract in §4i (verification-and-discharge.md) and `scripts/corrections-rate.py` stands: a missing denominator is a hard error for the RATE, not a reason to shrink the numerator). Until `prepare-mine-context.py` emits `user_messages` for Codex, Codex has counts but no rate; say so. Of all tool results, only the operator’s reply to `voice_ask` or `AskUserQuestion` counts.
 - **codex-workflows defects to route (cause_layer: code):** `harvest` aborts the whole run when a declared optional artifact is absent (copy from worktrees instead); `failed_launch` can occur with no log or diagnostic; `parallel` has no concurrency cap.
 - **tmp-block reads `k > 7` inside a heredoc as a redirect** — write helper scripts with the Write tool when comparisons are involved.
 - **Shape honesty:** the 08-24 run used capped queues + Opus singletons, not the canonical one-expanding-Workflow (§4g (verification-and-discharge.md)). Verification quality held (0 refuted) but the round agenda was hand-driven. Run R2/R4 as a Workflow when the operator says "use a workflow"; otherwise script this fallback end-to-end (fold → collect → adjudicate → aggregate) rather than hand-driving it.
@@ -647,10 +635,10 @@ and sums `user_messages` by model into the `--denominators` JSON object used by 
 copied exactly from the `**user_messages:** N` header that `prepare-mine-context.py` computes while
 scanning the full source JSONL; miners never count excerpts, run `grep -c`, or invent the number.
 For a Claude transcript the counted predicate is concrete: top-level `type:"user"`, excluding
-`isSidechain` and `isMeta` rows, any content list carrying a `tool_result`, empty content,
+`isSidechain` and `isMeta` rows, empty content,
 system-reminder injections, slash/local-command expansions (`<command-name>`, `<command-message>`,
 `<local-command...>`), and relay rows whose flattened content begins `<queue-operation>`,
-`<last-prompt>`, or `<task-notification>`. What remains is operator speech. Zero-correction sessions
+`<last-prompt>`, or `<task-notification>`. Of all tool results, only the operator’s reply to `voice_ask` or `AskUserQuestion` counts. Zero-correction sessions
 still belong in the denominator.
 
 Disposition → conversion class (what `weave-ledger.py` enforces): **converged** =
@@ -662,7 +650,9 @@ application without that receipt, including `PR-FILED` and `SKILL-EDIT`, or pend
 denominator) = `KEEP`. (`PR-FILED` = PR opened but not yet merged;
 `FOLLOW-UP-FILED` is accepted as an alias of `FOLLOW-UP`.) Skipped checks never
 certify application; the offline aggregator validates recorded fields, live
-`rescore` verifies state, and receipt reuse is reported separately.
+`rescore` verifies state, and receipt reuse is reported separately. An applied
+`SKILL-EDIT` or `SKILL-NEW` also needs a `guard` or a dated `no_guard` inside its
+receipt, or it stays open (verification-and-discharge.md §4).
 
 ### Re-score verified rows
 
@@ -682,7 +672,8 @@ Installed receipts require recorded `state: installed`, `verified: true`, and an
 executed passing check. Their proof must be an existing file inside the base
 finding's input-file directory; relative paths resolve there. Absolute paths
 and symlinks escaping it are refused. Existence cannot upgrade a failed receipt.
-`--offline` trusts recorded fields without network or filesystem proof checks.
+`--offline` trusts recorded fields without network or filesystem proof checks, so
+it cannot see that a PR changed only `.md` files, and says so.
 
 Each non-KEEP row is **landed**, **rejected with an explicit reason**, or **open
 with its owner** (landings owner, then track, then unassigned). Drop reasons use
@@ -757,7 +748,7 @@ Emit followups and new_questions arrays, and boolean verified on load-bearing cl
 Copy the exact
 user_messages value from that context file's header into
 the item's denominator path with session/model/user_messages even when the findings file
-is empty. Never recount or estimate it. If you spawn ANY child agent (cmux spawn_agent, t3layer,
+is empty. Never recount or estimate it. If you spawn ANY child agent (T3 delegate_task,
 sub-agent), write the item's children path — a list of
 {agent_id, surface, cli, model, title, purpose, state_at_exit} — and name each child in your reply;
 write an empty list if you spawned none. Files only — no brain_store.
@@ -793,3 +784,40 @@ tree-wf-review-priorart.md:37-38; tree-wf-review-design.md:54-57,84-87]
 ## Masked views over the size bound
 
 `scripts/redact_view.py` publishes one gated `view.json` per held unit. Pass `--split` when the masked bodies exceed 300000 bytes: the unit is cut into contiguous parts that each stay within that bound, at a turn-starting owner event when the whole turn fits and otherwise at an event boundary that keeps a call with its result. One event that alone exceeds the bound is held with reason `size` and the bound stated, and no part directory is left. Every part is residual-scanned, packed, verified and gated like a whole view; any failure holds the unit and renames nothing into place. The parts land in `part-k-of-N` directories beside a `parts.json` manifest of each part's event range, byte count and digest. The proof then carries the part count and those byte counts. Omitting `--split` leaves the previous single-view hold unchanged.
+
+## Compact reader input
+
+Use `scripts/reader_pack.py pack CHUNK OUT_DIR` when a reader needs condensed
+`sheet:line|JSON` rows with repeated source metadata factored out. It creates
+`body.txt` and `row-map.json` (0600) in a new directory (0700). Session headers
+identify sheet and raw path (plus unit id when those paths are shared); numbered headers carry date (only when changed), time to the second, kind,
+tool and the truncation flag, followed by raw text. Exact original timestamps
+are retained in the row map. Empty cut rows are omitted and counted unless
+their header carries the session date; row numbers remain stable. The default removes text from the closed transport
+tool list and repeated lines of at least 20 stripped characters; stdout reports
+all cut counts. Only U+27E6-marked row headers and the session block from `⟦sessions⟧`
+to its first blank line are structure. In body text,
+`⟦`/`⟧` display as `[[`/`]]`, and non-LF line breaks normalize to LF; stdout
+counts changed original characters (CRLF counts as one). Expansion compares the
+same display normalization on quotes and originals, then emits the exact original
+quote span for downstream checks. `--lossless` refuses text needing those changes;
+it preserves text, kind and truncation, and timestamps to the second in the body.
+An empty tool and a null tool share the same body representation; the map retains
+exact timestamps in both modes. A quote spanning a dedup cut can be rejected.
+A quote that drops or changes an invisible character is refused and counted.
+Quotes may be short substrings; no minimum length or word-boundary rule is added.
+Treat both outputs as private session material.
+
+Readers emit JSONL findings with `question_id`, `claim`, `quote`, `rows: [first,
+last]`, and `confidence`, or `{"question_id":"NONE"}`. Run
+`scripts/reader_pack.py expand FINDINGS OUT_DIR/row-map.json CHUNK` to restore
+source citations on stdout. The map must match the original chunk. Ranges span
+at most five consecutive packed rows **and consecutive sheet lines**, within one
+sheet, raw path and unit; sheet gaps are rejected rather than implying evidence
+from omitted rows. Quotes must occur in one cited original row after whitespace
+normalization. stderr counts accepted findings and each rejection reason; any
+rejection exits 1. Invalid chunk/map/output exits 2 without printing row text.
+Unknown fields, duplicate sheet locations, and structural/control characters in
+source identifiers fail closed. `raw_line` denotes the first cited row and
+`raw_line_end` the last; intervening raw records need not be consecutive. This is a manual input
+adapter; it does not change dispatch or existing readers automatically.

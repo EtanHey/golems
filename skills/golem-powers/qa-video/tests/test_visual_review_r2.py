@@ -108,29 +108,68 @@ def test_retry_oserror_is_fresh_failed_attempt(tmp_path, monkeypatch):
     assert 'secret-value' not in item['cause'] and '/outside' not in item['cause']
 
 
-def test_setup_obeys_total_deadline(tmp_path, monkeypatch):
+def test_setup_stops_at_batch_deadline_before_probe_cap(tmp_path):
     fake = tmp_path/'agy'
-    fake.write_text('#!' + sys.executable + '\nimport time\ntime.sleep(.6)\n')
+    fake.write_text('#!' + sys.executable + '\nimport time\ntime.sleep(30)\n')
     fake.chmod(0o755)
-    monkeypatch.setenv('PATH', str(tmp_path)+os.pathsep+os.environ['PATH'])
     image = tmp_path/'sheet.png'
     image.write_bytes(PNG)
-    start = time.monotonic()
-    result = subprocess.run([sys.executable, str(SCRIPT), '--helper', str(SCRIPT.with_name('visual-gather.py')), '--budget-seconds', '.15', '--workdir', str(tmp_path), '--question', 'facts', str(image)], capture_output=True, text=True, timeout=2)
-    assert time.monotonic() - start < .55
+    # Allow 10s for startup and the .15s budget. Ignoring it takes the full 20s probe cap.
+    result = subprocess.run([sys.executable, str(SCRIPT), '--helper', str(SCRIPT.with_name('visual-gather.py')),
+                             '--budget-seconds', '.15', '--workdir', str(tmp_path), '--question', 'facts', str(image)],
+                            capture_output=True, text=True, timeout=10,
+                            env={'PATH': str(tmp_path) + os.pathsep + os.environ['PATH']})
     summary = json.loads(result.stdout)
     assert summary['status'] == 'BUDGET_EXCEEDED'
     assert summary['sheets'][0]['state'] == 'NOT_READ'
     assert summary['sheets'][0]['attempts'] == 0
 
 
+@pytest.mark.parametrize('spent', [.05, .15])
+def test_setup_probe_uses_remaining_budget(tmp_path, monkeypatch, spent):
+    args = run_args(tmp_path)
+    args.helper = SCRIPT.with_name('visual-gather.py')
+    args.model = None
+    args.budget_seconds = .15
+    image = tmp_path/'sheet.png'
+    image.write_bytes(PNG)
+    now = 0.
+    probes = []
+
+    def tier():
+        nonlocal now
+        now = spent
+        return 'fixture'
+
+    def probe(command, *, timeout, **kwargs):
+        nonlocal now
+        probes.append(timeout)
+        now += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(batch, 'time', clock)
+    monkeypatch.setattr(batch.visual, 'time', clock)
+    monkeypatch.setattr(batch.visual.policy, 'image_dimensions', lambda source: ('png', 1, 1))
+    monkeypatch.setattr(batch.visual, 'visual_tier', tier)
+    monkeypatch.setattr(batch.visual.subprocess, 'check_output', probe)
+    monkeypatch.setattr(batch, 'read_sheet', lambda *a, **kw: pytest.fail('unexpected reader'))
+    assert batch.run(args, [str(image)]) == 2
+    expected = [.1] if spent < args.budget_seconds else []
+    assert probes == pytest.approx(expected), 'wrong setup probe budget'
+    summary = json.loads((tmp_path/'visual/summary.json').read_text())
+    assert summary['status'] == 'BUDGET_EXCEEDED'
+    assert summary['sheets'][0]['attempts'] == 0
+
+
 @pytest.mark.parametrize('stream', ['stdout', 'stderr'])
 def test_stream_limit_stops_live_writer(tmp_path, stream):
     helper = tmp_path/'writer.py'
-    helper.write_text("import sys, time\nsys." + stream + ".write('x' * (2 * 1024 * 1024))\nsys." + stream + ".flush()\ntime.sleep(3)\n")
+    helper.write_text("import sys, time\nsys." + stream + ".write('x' * (2 * 1024 * 1024))\nsys." + stream + ".flush()\ntime.sleep(20)\n")
     start = time.monotonic()
-    item = batch.read_sheet(helper, 'facts', 2, 'sheet.png')
-    assert time.monotonic() - start < 1
+    item = batch.read_sheet(helper, 'facts', 30, 'sheet.png')
+    # Allow 10s for cleanup. Waiting for the writer to exit takes at least 20s.
+    assert time.monotonic() - start < 10
     assert not item['ok'] and item['cause'] == 'output byte limit exceeded'
 
 

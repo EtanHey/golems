@@ -48,4 +48,6 @@ The provider's attached image bytes match the admitted PNG SHA256:
 Historical proof only: the first-review fix replaces this shared-checkout receipt
 path with a fresh T3/provider-session check and isolated reader checkout. This
 older smoke does not prove those new gates. See the PR's current-head proof for
-the isolated rerun and its fresh-source receipt.
+the isolated rerun and its fresh-source receipt. Receipts now come from T3 state
+only (references/t3-image-reader.md step 6); the session-file and hub checks this
+record describes are gone.

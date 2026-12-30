@@ -106,7 +106,7 @@ def advance_lines():
 
 def test_every_round_advance_is_gated_by_receipts_and_prune_first():
     lines = list(advance_lines())
-    assert len(lines) >= 4, lines  # SKILL.md x3 (two step-5s + lifecycle), execute-phase, claude adapter
+    assert {where.split(":")[0] for where, *_ in lines} >= {"SKILL.md", "workflows/execute-phase.md"}, lines
     for where, line, advance_at in lines:
         head = line[:advance_at]
         assert "CLEANUP RECEIPT" in head, where

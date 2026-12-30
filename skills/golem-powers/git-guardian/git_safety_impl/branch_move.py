@@ -4,7 +4,7 @@
 `git update-ref refs/heads/<b>` repoint a branch, and so do the
 `update|create|delete` lines `git update-ref --stdin` reads. When <b> is checked out (in
 this worktree or a linked one), its commits drop out of the branch just as a
-`reset --hard` drops them, so the guard refuses them with the same message.
+`reset --hard` drops them.
 Moving a branch that no worktree has checked out keeps today's behaviour.
 When the command does not show update-ref's stdin (a `<` file, an unseen
 producer), the guard cannot tell which branches it moves and refuses.
@@ -15,26 +15,31 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from pathlib import Path
 
 from .paths import _expand_tilde
+from .shell import LISTING_ID
+from .commands import forced_removal_reason
 from .branch_aliases import (AliasUnknown, git_alias, shell_alias_bodies,
                              alias_input_is_unseen, inspect_shell_alias, shell_alias_context_uncertain,
                              literal_listing_patterns)
 from .update_ref_stdin import ANY_REF, NO_DEREF, visible_targets, with_raw_command
 
-# Reads as reset --hard in the hook's operation names; never says "local branch".
-REASON = "Dangerous command: moving a checked-out branch is the same as git reset --hard"
+MOVE_PREFIX = "Dangerous command: branch move: "
+REASON = MOVE_PREFIX + "a Git alias may move a checked-out branch. Write out the Git command directly."
+UNCLEAR_REMOVAL = ("Dangerous command: git worktree remove needs a single literal target. "
+                   "Please write the one path out in full, one removal per call.")
+LISTING_REASON = "Dangerous command: unresolved git branch listing"
+READ_TIMEOUT = "Dangerous command: the guard could not read Git’s "
+ALIAS_REASON = "Dangerous command: the guard cannot inspect "
 SYMREF_REASON = "Dangerous command: git symbolic-ref can repoint HEAD or alias a checked-out branch"
 # The hook adds its own sentence for this case; keep the "update-ref --stdin input" needle.
-STDIN_UNSEEN_REASON = (REASON + "; the update-ref --stdin input is not in the command, "
-                       "so the guard cannot tell which branches it moves")
+STDIN_UNSEEN_REASON = MOVE_PREFIX + "git update-ref --stdin input is not in the command"
 _STDIN = "\0stdin"
 
 _GLOBAL_WITH_VALUE = {"-c", "--namespace", "--exec-path", "--config-env", "--super-prefix"}
-_BRANCH_WITH_VALUE = {
-    "-u", "--set-upstream-to", "--contains", "--no-contains", "--merged",
-    "--no-merged", "--points-at", "--sort", "--format",
-}
+_REVISION_QUERIES = {"--contains", "--no-contains", "--merged", "--no-merged", "--points-at"}
+_BRANCH_WITH_VALUE = _REVISION_QUERIES | {"-u", "--set-upstream-to", "--sort", "--format"}
 
 
 def _short_flags(word: str) -> str:
@@ -66,7 +71,7 @@ def _branch_targets(arguments: list[str]) -> list[str]:
     return [f"refs/heads/{positionals[0]}"] if force and positionals else []
 
 
-def _listing_requested(arguments):
+def _listing_requested(arguments, *, require_list=True):
     listing, index = False, 0
     query_values = _BRANCH_WITH_VALUE - {'-u', '--set-upstream-to'}
     query_flags = {'--all', '--remotes', '--verbose', '--no-verbose', '--quiet',
@@ -80,11 +85,13 @@ def _listing_requested(arguments):
             break
         option = word.split('=', 1)[0]
         if option in query_values:
-            index += '=' not in word
+            # Optional query values must never swallow a following option.
+            if '=' not in word and index < len(arguments) and not arguments[index].startswith('-'):
+                index += 1
         elif word == '--list':
             listing = True
         elif word == '--no-list':
-            listing = False
+            return False
         elif word.startswith('--'):
             if option not in query_flags:
                 return False  # unknown/abbreviated options retain the conservative guard
@@ -93,7 +100,16 @@ def _listing_requested(arguments):
                 return False
             if 'l' in word[1:]:
                 listing = True
-    return listing
+    return listing or not require_list
+
+
+def listing_operand(arguments):
+    """Only a final revision operand of a read-only branch query can use a loop ID."""
+    if (len(arguments) >= 2 and arguments[-2] in _REVISION_QUERIES
+            and all(re.fullmatch(r'-[a-zA-Z]+', flag) for flag in arguments[:-2])
+            and _listing_requested(arguments, require_list=False)):
+        return arguments[-1]
+    return None
 
 
 def _created_branch(arguments: list[str], short: str, long: str | None = None) -> list[str]:
@@ -182,6 +198,8 @@ def _resolved_ref(directory: str, ref: str) -> str | None:
             return ref
         if result.returncode == 0:
             return os.fsdecode(result.stdout).strip() or None
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         pass
     return None
@@ -206,8 +224,69 @@ def _checked_out(directory: str):
         head = read("symbolic-ref", "-q", "HEAD")
         current = os.fsdecode(head.stdout).strip() if head.returncode == 0 else None
         return branches, current
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         return None
+
+
+def _removal_reason(directory, arguments, variables):
+    """Use the shell scanner's cwd and Git's registered roots, including suffix names."""
+    failure = "Dangerous command: cannot list worktrees safely for this repository."
+    if not directory:
+        return failure
+    try:
+        result = subprocess.run(
+            ["/usr/bin/git", "-c", "core.fsmonitor=false", "-C", directory,
+             "worktree", "list", "--porcelain", "-z"],
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            capture_output=True, timeout=1)
+        if result.returncode or not result.stdout.endswith(b"\0\0"):
+            return failure
+        roots = {}
+        for index, record in enumerate(result.stdout[:-2].split(b"\0\0")):
+            name = record.partition(b"\0")[0]
+            if not name.startswith(b"worktree /"):
+                return failure
+            path = Path(os.fsdecode(name[9:]))
+            if index == 0:
+                main = path  # Git cannot remove the main checkout or bare root.
+            try:
+                physical = path.resolve(strict=True)
+            except FileNotFoundError:
+                continue  # A missing locked checkout is not marked prunable.
+            roots[path] = physical
+
+        def identity(path):
+            info = path.stat()
+            return info.st_dev, info.st_ino
+
+        linked = {name: p for name, p in roots.items() if name != main}
+        operands = arguments[1:] if arguments[:1] == ["--"] else arguments
+        target = operands[0] if len(operands) == 1 else ""
+        target, complete = _expand_tilde(target, variables)
+        unclear = not target or not complete or any(c in target for c in "$`*?[]{}")
+        if not unclear:
+            candidate = Path(directory) / target
+            # Git accepts a unique trailing path, but ./ pins the checkout
+            # relative to this directory. Path.parts loses that prefix.
+            suffix = Path(target).parts
+            wanted = identity(candidate) if candidate.exists() else None
+            parents = [p for name, p in linked.items()
+                       if identity(p) == wanted or (not target.startswith("./") and name.parts[-len(suffix):] == suffix)]
+        else:
+            parents = linked.values()
+        identities = {identity(p) for p in parents}
+        nested = [str(name) for name, p in roots.items()
+                  if any(identity(ancestor) in identities for ancestor in p.parents)]
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return failure
+    if nested:
+        if unclear:
+            return UNCLEAR_REMOVAL
+        return ("Dangerous command: nested worktrees: " + ", ".join(nested)
+                + ". Preserve each one's work, remove each separately, then remove the parent.")
+    return None
 
 
 def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: str,
@@ -217,12 +296,12 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     alias_bodies = shell_alias_bodies(words[position])
     if alias_bodies and any(key.startswith('GIT_') and value != variables.get(key)
                             for key, value in git_environment.items()):
-        return REASON  # command-local Git environment is not argv expansion state
+        return ALIAS_REASON + "the shell alias with these Git settings."
     for body in alias_bodies:
         try:
             blocked, reason = inspect_shell_alias(api, body, cwd, variables, depth)
         except AliasUnknown:
-            return REASON
+            return ALIAS_REASON + "the shell alias."
         if blocked:
             return reason
     family = api["git_family"](words[position])
@@ -261,14 +340,31 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
             expanded = git_alias(family, arguments, directory, configs, config_unknown=(
                 any(word.startswith('--config-env') for word in words[position + 1:])
                 or any(key.startswith('GIT_CONFIG') and value for key, value in git_environment.items())))
-        except AliasUnknown:
-            return REASON
+        except subprocess.TimeoutExpired:
+            name = f"git {family}" if re.fullmatch(r"[\w.-]{1,64}", family, re.ASCII) else "this Git command"
+            return READ_TIMEOUT + f"settings in time, so it cannot tell what {name} does."
+        except AliasUnknown as error:
+            detail = str(error) or "the command name or its settings could not be resolved"
+            return ALIAS_REASON + f"the Git alias because {detail}."
         if expanded:
             family, arguments = expanded[0], expanded[1:]
+    if family == "worktree" and arguments[:1] == ["remove"]:
+        if any(git_environment.get(key) for key in ("GIT_DIR", "GIT_WORK_TREE")):
+            directory = None
+        return forced_removal_reason(arguments[1:]) or _removal_reason(directory, arguments[1:], variables)
     # Keep symbolic-ref distinct all the way to the hook's user-facing refusal.
     # Retain the unborn-HEAD refusal: this read-only snapshot cannot establish
     # that HEAD stays unborn after earlier commands in the submitted shell run.
-    reason = SYMREF_REASON if family == "symbolic-ref" else REASON
+    reason = (SYMREF_REASON if family == "symbolic-ref" else
+              MOVE_PREFIX + f"git {family} may move a checked-out branch. "
+              "Run the lookup first, then write out the commit ID or branch name in a second call.")
+    operand = listing_operand(arguments) if family == "branch" else None
+    if operand:
+        binding = LISTING_ID.get()
+        if binding and operand == binding[0]:
+            arguments = [*arguments[:-1], binding[1]]
+        elif "$" in operand:
+            reason = LISTING_REASON
     literal_targets = _targets(family, arguments)
     if (family == "branch" and _listing_requested(arguments) and not literal_targets
             and not any("$" in word or "`" in word for word in arguments)
@@ -279,10 +375,20 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
     # before literal target extraction has a chance to recognize the mutation.
     if family in {"branch", "checkout", "switch", "update-ref", "symbolic-ref"}:
         resolved = []
+        literal_format = (family == "branch" and _listing_requested(arguments, require_list=False)
+                          and not any(re.search(r"[$`]", arg) for arg in arguments))
         for index, word in enumerate(arguments):
             if word == "--":
                 resolved.extend(arguments[index:])
                 break
+            if (literal_format
+                    and (word.startswith("--format=") or
+                         (index and arguments[index - 1] == "--format"
+                          and not re.search(r"[{}\\]", word)
+                          and literal_listing_patterns(api)))):
+                # Separate formats must not expand into extra option words.
+                resolved.append(word)
+                continue
             if any(char in word for char in "$`*?[]{}\\"):
                 word, complete = api["_expand_known_vars"](word, variables)
                 if not complete or not word or any(char.isspace() or char in "$`*?[]{}\\" for char in word):
@@ -312,7 +418,10 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
         return reason
     if not directory or not os.path.isdir(directory):
         return reason  # cannot tell which branch is checked out there
-    state = _checked_out(directory)
+    try:
+        state = _checked_out(directory)
+    except subprocess.TimeoutExpired:
+        return READ_TIMEOUT + "checked-out branches in time."
     if state is None:
         return reason
     branches, current = state
@@ -330,11 +439,16 @@ def checked_out_branch_move_reason(api, words: list[str], position: int, cwd: st
         if not literal_target and any(char in target for char in "$`*?[]{}\\"):
             return reason
         if not no_deref:
-            target = _resolved_ref(directory, target)
+            try:
+                target = _resolved_ref(directory, target)
+            except subprocess.TimeoutExpired:
+                return READ_TIMEOUT + "symbolic reference in time."
             if target is None:
                 return reason
-        if target == "HEAD" and current is not None:
-            return reason
-        if target in branches:
-            return reason
+        if target in branches or (target == "HEAD" and current is not None):
+            if family == "symbolic-ref":
+                return reason
+            name = (current if target == "HEAD" else target).removeprefix("refs/heads/")
+            return (MOVE_PREFIX + f"git {family} would move branch {name}, which is checked out. "
+                    "Use a new branch name or switch away from that branch first.")
     return None

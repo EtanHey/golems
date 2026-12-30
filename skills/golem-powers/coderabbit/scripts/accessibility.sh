@@ -33,7 +33,9 @@ echo ""
 echo "### Accessibility Findings"
 echo ""
 
-RESULTS=$(cr review --prompt-only 2>&1 | grep -iE 'accessibility|a11y|aria|alt|label|focus|keyboard|screen.?reader|contrast|role' || true)
+source "$SCRIPT_DIR/review-output.sh"
+REVIEW=$(finished_review --prompt-only)
+RESULTS=$(grep -iE 'accessibility|a11y|aria|alt|label|focus|keyboard|screen.?reader|contrast|role' <<< "$REVIEW" || [[ $? == 1 ]])
 
 if [[ -z "$RESULTS" ]]; then
     echo "✅ **No accessibility issues found**"

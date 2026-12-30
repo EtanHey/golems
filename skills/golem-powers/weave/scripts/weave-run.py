@@ -44,6 +44,7 @@ import json
 import math
 import os
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -506,6 +507,8 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
 
 
 def discover_domain(args):
+    if args.exclude_self is not None:
+        raise ValueError("--exclude-self is unsupported for domain discovery. Remove it or use time-window discovery.")
     try:
         receipt, units, edges, excluded = _domain_inventory(
             args.domain_manifest, args.t3_metadata, args.domain_config, partition=args.partition,
@@ -596,6 +599,8 @@ def discover(args) -> int:
             except OSError:
                 continue
             if st.st_mtime < cutoff or st.st_size == 0:
+                continue
+            if exclude_self and exclude_self in jsonl.stem:
                 continue
             sessions.append({
                 "label": codex_label(jsonl),
@@ -734,7 +739,7 @@ def prepare(args) -> int:
 def batches(args) -> int:
     wd = Path(args.workdir)
     sessions = load_manifest(wd)
-    need = [s for s in sessions if not _has_findings(wd, s["label"])]
+    need = [s for s in sessions if _complete_findings(wd, s["label"]) is None]
     size = args.size
     if not 8 <= size <= 12:
         raise ValueError("batch size must be 8..12")
@@ -759,9 +764,20 @@ def batches(args) -> int:
     return 0
 
 
-def _has_findings(wd: Path, label: str) -> bool:
+def _complete_findings(wd: Path, label: str) -> int | None:
+    """An empty file is complete. Only missing or malformed output needs a retry."""
     fp = findings_path(wd, label)
-    return fp.exists() and fp.stat().st_size > 5
+    count = 0
+    try:
+        with fp.open(encoding="utf-8") as lines:
+            for line in lines:
+                if line.strip():
+                    if not isinstance(json.loads(line), dict):
+                        return None
+                    count += 1
+    except (FileNotFoundError, ValueError):
+        return None
+    return count
 
 
 def status(args) -> int:
@@ -769,9 +785,8 @@ def status(args) -> int:
     sessions = load_manifest(wd)
     done, need = [], []
     for s in sessions:
-        fp = findings_path(wd, s["label"])
-        if fp.exists():
-            n = sum(1 for ln in fp.open() if ln.strip())
+        n = _complete_findings(wd, s["label"])
+        if n is not None:
             done.append((s["label"], n, s["centerpiece"]))
         else:
             need.append((s["label"], s["centerpiece"]))
@@ -785,13 +800,12 @@ def status(args) -> int:
 
 def aggregate(args) -> int:
     wd = Path(args.workdir)
-    cmd = [sys.executable, str(LEDGER), "--findings-dir", str(wd / "findings"),
-           "--out-dir", str(wd), "--title", args.title]
-    if args.tokens:
-        cmd += ["--tokens", str(args.tokens)]
-    if args.strict:
-        cmd += ["--strict"]
-    return subprocess.run(cmd).returncode
+    if not (wd / "findings").is_dir():
+        print("ERROR: findings directory missing", file=sys.stderr)
+        return 1
+    allowed = {findings_path(wd, s["label"]).name for s in load_manifest(wd)}
+    build = runpy.run_path(str(LEDGER))["build"]
+    return build(str(wd / "findings"), str(wd), args.title, args.tokens, args.strict, allowed)
 
 
 def main() -> int:

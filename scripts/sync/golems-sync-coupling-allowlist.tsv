@@ -4,8 +4,6 @@ agada-bench/evals/fixtures/tiny-session.jsonl	/Users/example	Test or evaluation 
 agent-routing/evals/evals.json	~/Gits/brainlayer	Test or evaluation evidence intentionally preserves this machine-path specimen.
 agent-routing/evals/results/live-2026-08-02-effort-routing-with-skill.json	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 architectural-conformance-audit/evals/smoke-real-env.log	~/Gits/brainlayer	Test or evaluation evidence intentionally preserves this machine-path specimen.
-cmux-agents/evals/evals.json	~/Gits/...	Test or evaluation evidence intentionally preserves this machine-path specimen.
-cmux-agents/evals/evals.json	~/Gits/golems	Test or evaluation evidence intentionally preserves this machine-path specimen.
 codex-workflows/evals/evals.json	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 codex-workflows/evals/run-false-green.sh	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 codex-workflows/tests/_test_codex_workflows_parts/cases01.py	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
@@ -18,6 +16,7 @@ false-green-gate/install-snippet.json	/Users/example	Test or evaluation evidence
 fleet-wrap-gate/install-snippet.json	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 git-guardian/hooks/pre_tool_use.py	~/Gits/golems	Runtime recovery guidance intentionally names the canonical hook installer checkout.
 git-guardian/tests/_test_git_safety_parts/cases01.py	/opt/homebrew/bin/git	Test or evaluation evidence intentionally preserves this machine-path specimen.
+git-guardian/tests/test_git_read_timeout.py	/opt/homebrew/bin/git	The test asks the Homebrew Git, when it is there, for its own list of built-in commands.
 git-guardian/tests/test_repo_parent_rm.py	~/Gits/project	Synthetic policy-decision fixture intentionally preserves a home-relative repository specimen; no shell command is executed.
 golem-install/evals/evals.json	~/Gits/golems	Test or evaluation evidence intentionally preserves this machine-path specimen.
 html-dashboard/templates/template.html	~/Gits/brainlayer	Display template contains a non-executed sample path.
@@ -42,6 +41,7 @@ pr-loop/evals/fixtures/identity-provenance-conflict.txt	/Users/example	Test or e
 qa-verdict-gate/install-snippet.json	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 repogolem/evals/evals.json	~/Gits/brainlayer	Test or evaluation evidence intentionally preserves this machine-path specimen.
 repogolem/evals/evals.json	~/Gits/myapp	Test or evaluation evidence intentionally preserves this machine-path specimen.
+secret-read-guard/tests/test_private_dirs_round3.py	/opt/homebrew/bin/bun	The test preserves the refused VoiceBar 2.4.20 install command verbatim, interpreter path included.
 tmp-block/hooks/tests/_test_tmp_block_parts/cases01.py	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 tmp-block/hooks/tests/_test_tmp_block_parts/cases04.py	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.
 tmp-block/hooks/tests/_test_tmp_block_parts/cases05.py	/Users/example	Test or evaluation evidence intentionally preserves this machine-path specimen.

@@ -93,14 +93,17 @@ cmd=(git commit -m "$message")
 # WRONG — producer gets SIGPIPE under pipefail
 some_generator | awk '/pattern/{print; exit}'
 
-# RIGHT — buffer then consume
-tmp=$(mktemp)
-trap 'rm -f "$tmp"' EXIT
-some_generator > "$tmp"
-awk '/pattern/{print; exit}' "$tmp"
+# RIGHT — buffer in a variable, then consume (no pipe, no temp file)
+out=$(some_generator)
+awk '/pattern/{print; exit}' <<<"$out"
 ```
 
-See `/cmux-agents` mechanical truths #3–#4 for environment context.
+### 5c. macOS and launchd
+- [ ] Never write a tailnet IP into a plist or a URL: bind `127.0.0.1` or resolve it at start
+- [ ] `codex exec` kills its detached children (`&`, `nohup`); `launchctl submit` survives, so remove the job afterwards
+- [ ] launchd starts a job in `/`: a Bun entry point that needs the repository's environment makes `import "../lib/load-env"` its first import
+- [ ] A launchd or profile script that hits nvm's lazy `node` loader can recurse (`FUNCNEST`): run it with Bun
+- [ ] In a zsh script call `/usr/bin/log`: the zsh builtin `log` exits 0 with no output, which reads as "no entries"
 
 ### 6. ShellCheck (MEDIUM)
 - [ ] Run `shellcheck script.sh` before committing

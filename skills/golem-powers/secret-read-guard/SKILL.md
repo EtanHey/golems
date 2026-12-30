@@ -15,7 +15,8 @@ file, and nothing stopped it.
 `tool_input` is scanned, recursively through object keys, values and arrays,
 for every Claude tool: Write/Edit/MultiEdit content, Bash/Monitor commands,
 Read/Grep arguments and `mcp__*` arguments included. Other tools get this
-value scan only; the path checks below stay on Bash/Monitor/Read/Grep.
+value scan only; the path checks below stay on Bash/Monitor/Read/Grep
+(plus Glob, for the session-folder rule).
 Codex's Bash policy adapter runs the same shared scanner on the command.
 
 The single format list is `_shared/secret_values.py`: AWS access key IDs
@@ -97,6 +98,11 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   runs, so a link made in it is invisible to a later read: every name this
   command links (or copies a listed file to) is an alias, and reading it later
   in the same command is refused.
+  One exception lets you run `mv -n /repo/a.env ~/.config/tool/` alone. Use literal paths
+  to singly linked, listed files in a repo. The existing destination must be your own
+  700 folder outside Git on the same volume, with no symlinks or name collisions.
+  The check sees only ordinary repositories, so if you keep your home folder in a bare
+  repository, check the destination yourself first.
 - **A file it can't name.** A printing command whose file is only known at
   run time (`f=$(grep -l ...); cat "$f"`, xargs input, `while read f`) is
   refused: fail-closed. The refusal says to run the lookup first and name the
@@ -210,6 +216,209 @@ A Bash, Monitor, Read or Grep call that would put a secret on screen:
   (`open('.env')`) or runs the helper. Code that needs a key belongs in a
   script file; `( set -a; . x.env; set +a; python3 tool.py )` keeps working.
 
+## No secret is written inside a repo folder
+
+Owner ruling, 23 Dec 2026: a secret lives outside every repo folder, under
+`~/.config/<tool>/`, never in one, git-ignored or not. `hooks/secret_write.py`
+refuses a write whose target lies in a Git working tree (linked worktrees and
+ignored folders included) when the target is a listed secret name (except
+`.mcp.json`, judged by content, and any name ending in `.example`, `.sample`
+or `.template`, such as `.env.dev.example`, whose content is still judged), or
+the new text holds a real-looking credential: a provider format, a
+Stripe/GitLab/Supabase/Google key, a private key, a URL password, or a
+credential-named key with a mixed letters-and-digits value. Covered: Write,
+Edit/MultiEdit (new text), NotebookEdit, Codex `apply_patch` (added lines),
+and shell redirects, heredocs, `tee`, `cp`/`mv`/`ln`/`install`, `sed -i`.
+The refusal never repeats the path or file name; for a patch it gives the
+file's position ("file 2 of 3 in this patch").
+A Codex patch reaches the guard through tmp-block's existing Codex
+registration, checked inside the adapter once per patch (no extra process),
+and it also gets the provider-value scan from "What it refuses" over its whole
+input, context and removed lines included, wherever it writes.
+
+The credential-named rule (only that rule) skips a value that is a number
+(floats and exponents too), a hostname (all lower or all upper case, digit-only
+labels and a root dot allowed, the last label letters only), or a scheme name
+after `Authorization` (`AWS4-HMAC-SHA256`), and a key whose credential word is
+followed by `_id`, `_name`, `_domain`, `_url`, `_uri`, `_type`, `_hint`,
+`_count`, `_address`, `_contract`, `_cache` or a `_per_` (`clientId`,
+`CookieName`, `tokenAddress`, `authCacheKey` too). `token` counts only as a
+whole word of the key name, so `tokenizer` does not. A value with a JWT shape
+(three parts, an `eyJ` header), after `Bearer` too, is left to the JWT rule. A
+provider format, a private key or a URL password is refused under every key
+name.
+
+Not credentials: `$VAR`, `<your-key>`, `process.env.X`, empty names, hex
+hashes, commit ids and `0x` hex addresses, and invented keys: the placeholder form above, a body
+holding one of the words example, fake, dummy, placeholder, redacted, your,
+here, changeme, replace, sample, mock, invalid, xxxx or test (any case), a
+`...` cut, few distinct characters (a short unit repeated), a run of six
+ascending characters, or a key assembled at run time. Read rules run first;
+deleting or emptying a secret file already there stays allowed. Measure with
+`python3 scripts/measure-repo-writes.py [repo]` (paths and rules only).
+
+## Session folders are off limits
+
+`~/.claude/projects`, `~/.codex/sessions` and `~/.codex/archived_sessions`
+hold every session's transcript, so they get a stricter rule than the file
+list: **any** access below them is refused, file names included. On 19 Dec a
+worker ran `ls`, `find` and a `python3 -c` read under
+`~/.claude/projects/<slug>/` and nothing refused them. The folders are data,
+`private_dirs` in `secret-files.json`.
+
+- **Bash/Monitor (Claude) and Bash (Codex):** every word of every command is
+  resolved the usual way (`~`, `$HOME`, globs, `cd` targets, links by real
+  path, case- and normalization-insensitive) and refused when it lands in a
+  session folder: `ls`, `find`, `stat`, `cat`, `head`, `tail`, `jq`, `wc`,
+  `rg`/`grep`, `cp`, `dd if=`/`of=`, redirects (with or without a command:
+  `> f`, `$(< f)`), a script's arguments and unknown commands.
+  Printers are judged by their file operands only, so
+  `rg '~/.claude/projects' .` (a pattern) stays allowed; patternless modes
+  (`rg --files`, `grep -f FILE`, `jq --from-file`) take their first word as a
+  file. `echo`/`printf` are judged only by their globs
+  (`echo ~/.claude/projects/*` lists the folder; the literal path is just
+  text). A glob is judged on its pattern first (its literal root, and whether
+  its parts can match into an existing session folder), so a folder with more
+  files than the expansion cap still refuses.
+- **Walks from above:** from a folder above a session folder, these walk into
+  it and are refused: a recursive search (`rg x ~/.claude`, `grep -r`,
+  `rg --files`; a pattern file is no search root, so `rg -f PATTERNS` run in
+  `~/.claude` searches `~/.claude` and is refused), an archive (`tar`,
+  `zip -r`, `7z a`, `pax -w`), a recursive copy (`cp -r`, `rsync -a`,
+  `scp -r`, `ditto`), a move or link of the parent (`mv`, `ln`) and a
+  recursive listing (`ls -R`, `tree`, `du -a`). A source resolved under
+  `tar -C` is refused when it is a session folder, lies in one or holds one
+  (`tar -C ~/.claude -cf x projects`); `tar -C ~/.claude -cf x skills` is
+  allowed. A copy's destination is not a source: `cp -r tool.py ~/` is
+  allowed. `ls ~/.claude` is allowed.
+- **find and fd print names**, so a `find` whose start folder (or the current
+  folder, when none is given) holds an existing session folder is refused,
+  `find ~ -name '*.jsonl'` and `find ~/.claude -name '*.md'` included, unless:
+  - its `-maxdepth` keeps it above every session folder (`find ~/.claude
+    -maxdepth 1` may print the folder's own name, as `ls ~/.claude` does); or
+  - its expression prunes each one before anything else runs:
+    `find ~/.claude -path '*/.claude/projects' -prune -o -name '*.md' -print`,
+    `-name projects -prune -o ...`, or a `\( ... -o ... \) -prune` group.
+    Names match as spelled (find compares strings), a pattern with `~` or `$`
+    does not count (its quoting is unknown), and `-depth`/`-delete` turn
+    prunes off. A prune word that itself resolves into a session folder
+    (`cd ~/.claude && find . -path ./projects -prune ...`) is still refused
+    as a word.
+
+  `fd` gets the same rule with `--max-depth`; its excludes and its hidden-file
+  default are not modelled, so they never allow. `find ~/.claude/skills ...`
+  and a `find` in a repo stay allowed.
+- **Interpreter code** (`python`, `node`, `ruby`, `perl`, `bun`, `deno`,
+  inline `-c`/`-e` code and heredocs) is refused when it names a path there,
+  joins one from parts (on one line or across lines:
+  `os.path.join(home, '.claude',\n 'projects')`,
+  `Path.home() / '.codex' / 'sessions'`), or names a string that resolves
+  there from the shell's folder (`cd ~/.claude && python3 -c
+  "os.listdir('projects')"`). In Python, a `/` that divides numbers is not a
+  path: `print((a+b)/2**10)` is allowed. The guard parses the code to tell
+  (`hooks/python_division.py`). Code that does not parse, builds a path with
+  `/`, defines a class or names a listed file or `.claude`/`.codex` is judged
+  as text, as is a division where a string or a pathlib value takes part.
+  Code is parsed only in one plain shape (`hooks/plain_python.py`): Python is
+  the first command, with nothing before it but `cd <dir> &&`, and runs
+  `-c '...'` in single quotes, a heredoc with a quoted delimiter (`<<'PY'`),
+  or a script file. A wrapper, a variable, double quotes, `<<<`, parentheses,
+  or a word such as `alias`, `eval` or `set` in the command keeps the text
+  check.
+- **A named script** (`python3 script.py`, `node x.js`, `bun run x.js`,
+  `deno run x.ts`): the guard reads the script once, read-only, at most
+  256 KB, and applies the same code check to its text. It follows no imports.
+  The entry point is found before the interpreter's options and the script's
+  own arguments: `python3 -E script.py`, `python3 script.py -p demo` and
+  `python3 -m script` (a local `script.py` or `script/__main__.py`) all get
+  the check, and Python flags such as `-E` are never taken for inline code.
+  A script that is unreadable or over 256 KB is judged by its arguments only,
+  so a big script, or one that imports a module that reads the folders, is
+  not refused by this rule.
+- **Read, Grep and Glob tools:** Read of a file there; Grep in any output
+  mode (names and counts say which sessions mention what) on or above a
+  session folder; Glob whose pattern can reach inside one (`**`, or parts
+  that match `projects/*/*.jsonl`).
+
+Exceptions:
+
+1. **The session's own transcript**, the exact `transcript_path` in the hook
+   payload (and its real path), in a command or in inline code. Any other
+   spelling that normalizes to it (`SLUG/../SLUG/OWN.jsonl`) is treated the
+   same in Read, `cat` and inline code. The harness
+   tells a compacted session to read it. Its folder, every other session's
+   file, and code naming both the own transcript and another file stay
+   refused; a glob that matches the own transcript lists its folder and is
+   refused too.
+2. **The session's own saved command output**: a plain file directly in
+   `<transcript_path without .jsonl>/tool-results/`, where the harness saves a
+   long output and tells the agent to read it. Only for a `transcript_path`
+   laid out as `~/.claude/projects/<project>/<session>.jsonl`
+   (`tool_results_dirs`), so Codex gains nothing. Read, shell readers and
+   inline code alike; both the path as written and its real path must lie
+   in that folder. The folder itself, globs, listings, deeper paths, other
+   files of the session folder and other sessions' output stay refused.
+
+Both exceptions cover reading that exact file, never a path made from it. The
+guard refuses the forms of building one that it can read from the text.
+
+In the shell, a substitution that does more than read the file
+(`$(dirname F)`, `$(echo F | sed ...)`) and a changing expansion of a variable
+holding it (`${f%/*}`, `${f/a/b}`, `${f:0:9}`) are judged as paths nobody can
+read from the text: refused as an argument or redirect of any command but
+`echo`, `printf` and `print` (each without `-v`) and the declarers `export`,
+`local`, `declare`, `typeset` and `readonly`. A variable follows its latest
+value in straight-line order (`f=F; cat "$f"; f=x; ... ${f%.*}`); where the
+flow joins (`if`, a loop, `&&`, `||`, a subshell, a function) every value it
+can have counts. In a command that names an allowed file, a changing
+expansion of a positional, special, subscripted or indirect name, or of a
+variable set only at run time, counts as built; so does a variable that
+`read`, `mapfile` or `readarray` take from a process substitution that does
+more than read the file, and `find` with `-exec`, `-execdir`, `-ok` or
+`-okdir` on the file. A substitution only reads the file when the shell
+parser finds readers (`cat`, `head`, `tail`, `wc`, `grep`, `rg`, `jq`, `sed`,
+`awk`, ...) joined by `|` alone, with the file as the last word of one of them
+or as its `<` input, and output sent nowhere but `/dev/null`: `$f`, `${f}`,
+`$(cat F)`, `$(tail -5 F | grep x)`, `$(< F)`, `$(wc -l < F)` and
+`$(jq '.a | length' F)` stay allowed. A reader that can print the file's own
+name does not count: `wc` with the file as an operand, `grep -l`/`-L`/`-H`/
+`-r`, `rg -l`/`--json`/`--files`, `head -v`, `strings -f`, `xxd -i`, a `sed`
+program with `F`, a `jq` program with `input_filename`, and `grep`, `rg`,
+`head` or `tail` given more files than this one. An `awk` program counts
+only with no `system`, `getline`, pipe, output redirect, `FILENAME`, `ARGV`
+or `PROCINFO`; an `awk` command that uses `FILENAME` with `system`,
+`getline`, a pipe or a redirect on the file is refused anywhere.
+
+In inline code the path counts only as the whole first argument of an
+opening call (`open`, `readFileSync`, `createReadStream`,
+`Path(F).read_text()`, ...) that is not followed by its own `.name` or
+`.path`, or through a name assigned that literal (or `Path(` of it) once as a
+statement and then used only in such calls, in `.read_text()`,
+`.read_bytes()` or `.open()`, or printed (`print(p)`, `console.log(p)`). Any
+other use (a parent, a join, a replace, a slice, a `+`, a format) is refused.
+Python and JavaScript are read with a tokenizer, so a string or a comment
+holding a name's letters is no use of it, unless the code can run text or
+reach a name by its text (`exec`, `eval`, `globals`, ...). Code the tokenizer
+can't read with certainty (a JavaScript regex or division), and other
+languages, count every spelling of the name. Code that binds a read name
+itself (`open = ...`, `def open`, `as open`, a parameter named `open`) gets
+no allowance. An allowed name holding a space is one name when it is a
+whole quoted literal.
+
+3. **A `brain-worker` sub-agent** (`private_dir_agents`): the payload must
+   carry a non-empty `agent_id` (a sub-agent) and an `agent_type` of exactly
+   `brain-worker` (no plugin or case variants). Claude Code 2.1.353 puts
+   `agent_type` and `agent_id` in a sub-agent's PreToolUse payload and neither
+   in the main thread's (verified with a real `claude -p` session that
+   spawned a brain-worker). A main session started with
+   `--agent brain-worker` carries `agent_type` without `agent_id`, so it is
+   refused. The exemption covers session folders only; every secret rule
+   still applies. Codex payloads carry no agent type, so Codex has no
+   exemption.
+
+A refusal names the folder, logs `rule: "private-dir"` and points at
+BrainLayer or a brain-worker for past sessions.
+
 ## The masked reader
 
 ```bash
@@ -262,10 +471,21 @@ the reader's path.
 `ls`, `stat`, `test -f`, `wc -c`, `shasum`, `chmod`, `grep -c`, `jq 'keys'`,
 `. file.env` / `source` with a script or binary after it (the sanctioned way
 to use a key), `env NAME=value cmd`,
-`cp x.env x.env.bak-<date>`, reading `.env.example`, `jq '.mcpServers | keys'
+`cp x.env x.env.bak-<date>` outside a repo, reading `.env.example`, `jq '.mcpServers | keys'
 .mcp.json`, `pgrep -x`/`-f`/`-l` (without `-f` and `-l` together, and without
 `-a`), `ps -axo pid,ppid,stat,etime,comm`, and every command that names no
 listed file.
+
+## Several whole skill files in one call
+
+This rule saves tokens and guards no secret. It lives here because this gate already reads
+shell commands on Claude and Codex. One Bash call that would print two or more whole files named
+`SKILL.md`, together over 30,000 bytes, is refused (ledger rule `skill-bulk-read`): above that
+size a tool result arrives cut to a short preview. Read one file per call, and only the section
+the brief names. Whole means `cat`, `bat`, `nl`, `head`/`tail` with a count that covers the file,
+or `sed -n 'p'` / `sed -n '1,Np'` that reaches its end. A range, `grep`, `wc`, `ls`, `git diff`, a
+redirect to a file, a pipe, a `$(...)`, a group or loop with piped or redirected output, and a
+missing file all pass. When the reading is unsure, the call passes. Code: `hooks/skill_bulk.py`.
 
 ## Known limits
 
@@ -316,6 +536,17 @@ Specific gaps known today:
 - Editing a listed file needs a path that never prints it: Claude's Edit tool
   needs a Read first (refused), and inline code that opens the file is
   refused. Use a script file or the tool that owns the file.
+- Session folders: a path only known at run time (`ls "$(cat where)"`,
+  xargs input) is not refused by the session-folder rule, and a path built
+  in code from variables (`os.path.join(base, sub)`) is out of reach, and so
+  is a link below a find or walk root that leads into a session folder
+  (`find -L .`). A named script is read up to 256 KB, imports not followed;
+  for node, bun, deno, ruby and perl the entry point comes from a table of
+  their common options, so an option it misses can hide the script (then
+  judged by its arguments only). Inline
+  code that merely mentions `.claude/projects` as text is refused, and so is
+  any other command word naming the folder exactly (`git commit -m
+  ~/.claude/projects`); a sentence around it keeps it text.
 - These limits are why the keyout lane also takes secrets out of readable
   files. This guard narrows the accident; it is not a sandbox.
 

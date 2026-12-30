@@ -51,7 +51,6 @@ class ArmingContract(unittest.TestCase):
         self.assertIn("new head pin", content)
         self.assertIn("re-arming if waiting continues", content)
         self.assertIn("stderr diagnosis", content)
-        self.assertIn("Do not route its output through a cmuxlayer file watch", content)
 
     def test_codex_adapter_starts_pr_watch_in_background_and_ends_its_turn(self):
         codex = " ".join(text("adapters/codex.md").split())
@@ -79,7 +78,7 @@ class ArmingContract(unittest.TestCase):
         content = " ".join(text("references/review-loop.md").split())
         for phrase in ["Required contexts must be present and green", "default 180s settle window",
                        "on exit 20", "Cancel the old Monitor with TaskStop",
-                       "after compaction", "read the exact-head review", "`pr-watch` on PATH", "or `scripts/pr-watch` from a golems checkout"]:
+                       "after compaction", "read the review that covers this head", "`pr-watch` on PATH", "or `scripts/pr-watch` from a golems checkout"]:
             self.assertIn(phrase, content)
         self.assertRegex(content, r"exit 11.*new head.*re-arm with that SHA")
 
@@ -93,7 +92,7 @@ class ArmingContract(unittest.TestCase):
 
     def test_shared_guidance_gives_an_action_for_every_exit(self):
         content = " ".join(text("references/review-loop.md").split())
-        for action in ["0 READY: proceed to the exact-head review and authorized merge path",
+        for action in ["0 READY: check that the review covers this head, then take the authorized merge path",
                        "10 FAILED: fix the failure", "12 MERGED: stop",
                        "20 DEADLINE: act on the wait's exits (update, rerun or report BLOCKED), re-arming only after acting",
                        "30 GH_ERROR: back off and report stderr"]:
@@ -166,12 +165,12 @@ class WaitingPolicy(unittest.TestCase):
             with self.subTest(surface=relative):
                 self.assertNotIn("Timed one-shot wakes", flat(relative))
 
-    def test_cmux_fallback_is_labelled_not_deleted(self):
+    def test_review_handoffs_outside_t3_are_labelled(self):
         content = flat("references/review-loop.md")
-        self.assertIn("#### cmux adapter", content)
-        cmux = content.split("#### cmux adapter", 1)[1].split("###", 1)[0]
-        self.assertIn("/collab-monitor", cmux)
-        self.assertIn("Codex seats never arm it", cmux)
+        self.assertIn("#### Review handoffs outside T3", content)
+        outside = content.split("#### Review handoffs outside T3", 1)[1].split("###", 1)[0]
+        self.assertIn("/collab-monitor", outside)
+        self.assertIn("Codex seats never arm it", outside)
 
     def test_every_adapter_points_at_the_policy(self):
         for relative in ADAPTERS:
@@ -234,7 +233,7 @@ class WaitingPolicy(unittest.TestCase):
     def test_behavioral_cases_cover_the_waiting_policy(self):
         cases = {case["id"]: case for case in json.loads(text("evals/evals.json"))["evals"]}
         for case_id, name in [(40, "t3-seat-links-and-watches-pr"), (41, "rate-limited-bot-not-awaited"),
-                              (42, "codex-no-collab-monitor-after-push"), (43, "cmux-seat-one-watcher-process")]:
+                              (42, "codex-no-collab-monitor-after-push"), (43, "non-t3-seat-one-watcher-process")]:
             with self.subTest(case=name):
                 case = cases.get(case_id)
                 self.assertIsNotNone(case)

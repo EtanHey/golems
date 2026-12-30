@@ -9,9 +9,10 @@
 ls ~/.claude/skills/
 
 # MCPs loaded — three sources (walk up directory tree)
-cat .mcp.json 2>/dev/null
-cat ../.mcp.json 2>/dev/null
-python3 -c "import json; d=json.load(open('$HOME/.claude/settings.json')); print(json.dumps(d.get('mcpServers',{}), indent=2))" 2>/dev/null
+# Server names only: these files can hold keys, so never print them whole
+jq -r '.mcpServers | keys[]' .mcp.json 2>/dev/null
+jq -r '.mcpServers | keys[]' ../.mcp.json 2>/dev/null
+python3 -c "import json; d=json.load(open('$HOME/.claude/settings.json')); print('\n'.join(d.get('mcpServers',{})))" 2>/dev/null
 
 # Hooks loaded
 python3 -c "import json; d=json.load(open('$HOME/.claude/settings.json')); print(json.dumps(d.get('hooks',{}), indent=2))" 2>/dev/null

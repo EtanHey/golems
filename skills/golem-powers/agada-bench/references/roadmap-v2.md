@@ -45,7 +45,7 @@ Until any of these fire, **don't build v2.** v1.1's empirical record (FM12 = 0/1
 2. Use the resolved full id to fetch verbatim chunk_full_content (via direct SQLite or `brain_recall` content fetch).
 3. Populate `adjacent_chunks` via the same DB lookup.
 
-**Cost estimate**: ≤ 1 sprint. Gated by MCP tool availability — the resolver script needs MCP access to brain_recall (cmux can do this; CLI can't easily).
+**Cost estimate**: ≤ 1 sprint. Gated by MCP tool availability — the resolver script needs MCP access to brain_recall (a CLI can't easily).
 
 **Trigger**: when judges report "chunk content seems truncated" or when comparing gold to live BL recall reveals prefix mismatch.
 

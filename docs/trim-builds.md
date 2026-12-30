@@ -7,20 +7,32 @@ The main checkout is refused. No whole worktree is removed.
 
 ## Worktree in use: refuse everything
 
-Before any candidate, and again under the receipt lock before each removal, the
-whole worktree is refused (nothing trimmed, one `REFUSED<TAB><worktree><TAB><reason>`
-line on stderr, one receipt row) when any of these holds. The exit status is 4
-when the refusal comes from T3 bindings (checks 2 and 3, or T3 state that cannot
-be read) and 1 otherwise; `settle-worktree` files nothing after a 4.
+Before any candidate, and again under the receipt lock before each removal, any
+of these conditions stops further trimming. Worktree refusals print one
+`REFUSED<TAB><worktree><TAB><reason>` line on stderr and write one receipt row
+on a non-dry run.
+Exit 4 covers a KEEP hold, T3 bindings during trimming, and unreadable T3 state
+during trimming. Other refusals exit 1. `settle-worktree` stops before filing
+after exit 4 or any failed `--settle-check`.
 
 1. **A process works inside it.** `lsof -nP -d cwd -F pn` lists every process's
    current directory; any at or below the worktree (any depth, case-insensitive)
    refuses. This catches a detached push or test suite that holds no descriptor
    under `node_modules` at that moment, which the per-candidate `lsof +D` misses
    (the Fri 11 Dec 2026 loss on the M1). The caller's own process chain (this
-   process and its ancestors, from `ps -A -o pid=,ppid=`) is excluded: T3 runs a
+   process and its ancestors, from `ps`) is excluded. T3 runs a
    settle command in a subshell of a terminal shell whose cwd is the worktree being
-   settled. lsof warnings, errors or timeouts refuse. Only processes visible to the
+   settled. When `T3CODE_WORKTREE_PATH` names this tree and the command has a
+   controlling terminal, allow helpers on that terminal ten seconds to finish
+   on the initial check and one second per recheck under the receipt lock.
+   A PID missing from `ps` may have started before `lsof` ran. Retry it within
+   the same limit, refusing if it remains. Repeat both scans with up to
+   150 ms between them. Trimming requires a clear scan. A controlling terminal
+   belongs to one session, so this includes background jobs in other process
+   groups, regardless of start time. A known process on a different terminal
+   or without one refuses immediately, as does any other cwd user on a manual run. Refusals
+   pair each PID with its short name (`ps ucomm`, never arguments), or
+   `unknown` if unavailable. lsof warnings, errors or timeouts refuse. Only processes visible to the
    current user are seen (no sudo). A worktree path that is not printable ASCII is
    refused, since lsof escapes such names.
 2. **Another unsettled T3 thread is bound to it.** T3 gives a settle script
@@ -58,6 +70,15 @@ be read) and 1 otherwise; `settle-worktree` files nothing after a 4.
      machine with no T3 state skips this check and still runs check 1.
    - Race: a thread bound or a process started after the final check is not seen.
      This is not filesystem fencing.
+4. **A KEEP marker holds it.** An active, malformed or unreadable
+   [KEEP marker](worktree-gc.md#keep-a-worktree-until-a-deadline), or a failed or
+   timed-out marker checker, stops trimming and filing. An expired marker is
+   reported and normal checks resume. Dry runs report the hold without writing
+   a receipt. A KEEP hold still exits 4 if its receipt cannot be written.
+   T3 itself ignores `golems-keep.json`. To keep a T3 worktree until you release
+   it, run `git worktree lock --reason "why" <path>` from the main checkout.
+   Release it with `git worktree unlock <path>`. The lock protects the worktree
+   from removal. Keep the marker while you also need to preserve build output.
 
 A settling thread whose own provider process is still alive with its cwd in the
 worktree also refuses; that run trims nothing and T3 does not retry it.
@@ -68,9 +89,9 @@ T3 skips the settle script only when the settling thread's PARENT has the
 identical `worktreePath` string; it does no realpath check and looks at no other
 thread (T3 nightly 6068, `apps/server/src/orchestration-v2/ThreadSettlementService.ts:775-818`,
 `runSettleScript`). So `settle-worktree` first runs `trim-builds --settle-check
-<worktree>`, which trims nothing, and refuses BOTH steps (no trim, no
-`worktree-close`) when any non-deleted T3 thread other than the settling one is
-bound to the worktree: settled, archived and unsettled threads all count.
+<worktree>`, which trims nothing, and refuses both steps while a KEEP marker
+holds or any non-deleted T3 thread other than the settling one is bound to the
+worktree. Settled, archived and unsettled threads all count.
 
 T3 passes no thread id, so the settling thread is identified from T3 state the
 way T3 chose it: a settled, non-deleted thread whose written `worktreePath` equals
@@ -141,26 +162,26 @@ With no owner, the threads named are those not on a settled chain to the
 settler's own top (falling back to every other group member), so the refusal
 names the thread that breaks the chain.
 
-A refusal prints `REFUSED<TAB><worktree><TAB><reason>` with the other thread ids,
+A refusal prints `REFUSED<TAB><worktree><TAB><reason>`,
 appends one receipt row (`trigger` as below, outcome `REFUSED worktree: <reason>`),
 and makes `settle-worktree` exit nonzero without running `worktree-close`. A
-passing check writes no row. The trim run then repeats checks 2 and 3 under the
+passing check writes no row. The trim run then repeats checks 2–4 under the
 receipt lock before each removal.
 
-**A thread that binds later still stops filing.** If the trim refuses over T3
-bindings (exit 4: a thread bound after the first check), `settle-worktree` stops
-before `worktree-close`. Right before filing it runs `--settle-check` again, so a
-thread bound after the trim also stops it. A trim failure for any other reason (a
+**A late binding or KEEP hold still stops filing.** If the trim exits 4,
+`settle-worktree` stops before `worktree-close`. Right before filing it runs
+`--settle-check` again, so a thread binding or KEEP hold after the trim also
+stops it. A trim failure for any other reason (a
 busy candidate, a process working in the worktree) still files, as before. A
-thread bound between that last check and `worktree-close` is not seen; filing only
-copies.
+thread bound or marker written between that last check and `worktree-close` is
+not seen. Filing only copies.
 
 Each check reads T3 state once: `trigger` and the first check share one read, and
 only the repeat under the receipt lock reads again, so a locked database (10 s
 timeout per read) delays a refusal by one timeout per check.
 
-**Afterwards the worktree is kept as it was.** Nothing is trimmed or filed. It is
-retried at the next settle of a thread bound to it, or picked up by the nightly
+**A refusal skips filing.** A late refusal keeps the remaining build output.
+The worktree is retried at the next settle of a thread bound to it, or picked up by the nightly
 collector (`worktree-gc.sh --apply`, [Worktree cleanup safety](worktree-gc.md#nightly-collector)),
 which applies its own T3 binding guards.
 
@@ -182,7 +203,7 @@ guard, not a check that the entire checkout is clean, pushed or merged.
 Removal uses `shutil.rmtree(path, onexc=stop)` on Python 3.12+ and its
 `onerror` equivalent on older Python (including CI Python 3.11), stopping at the
 first error. Deletion is permanent; partial removal can occur. No Trash command runs.
-Every non-dry run appends rows to
+Non-dry trim runs and refused settle checks append rows to
 `<target repository main checkout>/docs.local/trim-builds/receipts.tsv`:
 `path<TAB>bytes<TAB>mtime<TAB>trigger<TAB>outcome`.
 
@@ -223,16 +244,18 @@ Run only after producers have stopped. This is not filesystem fencing.
 
 ## Register in T3 (lead applies after merge)
 
-In the golems project on official T3 Code nightly, replace the earlier build-only
-settle entry in the project's root `t3.json` `scripts` array. Keep the other
-entries. The terminal starts in the worktree, so the command first leaves it:
+The current golems settle command runs only `trim-builds` and files nothing.
+After the updated script lands, replace that entire command with the
+`settle-worktree` command below. In the project's root `t3.json`, update the
+settle entry in `scripts` and keep the other entries. The command first leaves
+the worktree where T3 started the terminal.
 
 ```json
 {
   "scripts": [
     {
       "name": "File merged worktree and trim build output",
-      "command": "cd \"$T3CODE_PROJECT_ROOT\" && exec \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" \"${T3CODE_WORKTREE_PATH:?worktree required}\"",
+      "command": "cd \"$T3CODE_PROJECT_ROOT\" && \"$T3CODE_PROJECT_ROOT/scripts/settle-worktree\" --hold-on-filing-error \"${T3CODE_WORKTREE_PATH:?worktree required}\" || [ $? -ne 4 ]",
       "runOnSettle": true,
       "stopOnSettle": false
     }
@@ -240,7 +263,20 @@ entries. The terminal starts in the worktree, so the command first leaves it:
 }
 ```
 
-The command first refuses both steps while another T3 thread is bound
+T3 leaves a failed settle terminal open and keeps every worktree with an
+open terminal. The flag maps a filing failure to exit 4,
+so the suffix keeps the terminal open just as it does for KEEP, including
+binding or state holds during trimming. Without the flag, direct callers get
+the original filing error (usually 1 or 2). Filing status 3 means unmerged
+work, which the wrapper keeps and handles internally.
+
+An ordinary trim failure still allows filing. The suffix lets T3 close the
+terminal after that failure if filing succeeds or the work is unmerged.
+An ordinary precheck failure, a checkout error, a failed `cd` or a missing
+script lets T3 close the terminal **without filing**.
+Check stderr and the receipt for refusals even when T3 sees success.
+
+The command first refuses both steps while a KEEP marker holds or another T3 thread is bound
 ([above](#settle-refuses-when-another-thread-is-bound)), then runs the build trimmer, then checks the settled
 binding and merged HEAD and files a verified archive synchronously. T3's
 original terminal protects the checkout from storage cleanup until the command
@@ -249,7 +285,10 @@ A proven unmerged tree skips filing after the trim. An undetermined filing
 reports its hold even if trimming succeeded. If the hold occurred before archive
 creation, retry through T3 settlement after it clears. Once the dated branch
 directory exists, a same-day retry refuses that destination, even if filing was
-incomplete. Preserve the archive for inspection. T3's official cleanup owns
+incomplete. Keep the failed settle terminal open to protect unfiled notes.
+Preserve the existing archive and retry on a later day, or save the newer
+notes by hand outside the worktree before closing the terminal.
+T3's official cleanup owns
 worktree removal and may retain a tree with local changes. See [Worktree cleanup safety](worktree-gc.md#close-one-owned-worktree).
 Do not register multiple settle scripts: T3 selects the **first** one with
 `runOnSettle: true`; combine with an existing settle command if necessary.

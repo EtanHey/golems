@@ -6,7 +6,8 @@ coverage. The parent must authorize retirement and exclude uncontrolled writers
 under the workspace lifecycle contract before calling. T3 roots use settle and
 T3's cleanup instead. Failures keep their lease/archive recovery evidence.
 Close resumes from close-state.json and verifies existing archive bytes rather
-than overwriting them. Only direct-git leases in the main repo's .worktrees fit.
+than overwriting them. PENDING is a nonterminal result: retry close with the
+same lease and archive root. Only direct-git leases in the main repo's .worktrees fit.
 Retirement requires W2b's begin-close/close-token/abort-close lease interface.
 """
 import argparse
@@ -160,6 +161,24 @@ def verify_removed(record, repo, path, evidence):
             raise ValueError("REMOVED absence proofs incomplete: " + "; ".join(errors))
 
 
+def restore_receipt(record, state, receipt):
+    """Publish the child's exact stdout, without replacing conflicting evidence."""
+    payload = state["pending_receipt"]
+    evidence = json.loads(payload)
+    if (not isinstance(evidence, dict) or evidence.get("disposition") != "REMOVED"
+            or evidence.get("receipt_out") != str(receipt)
+            or evidence.get("archive_manifest_sha256") != state["manifest_sha256"]
+            or evidence.get("resource_generation") != record.get("resource_generation")):
+        raise ValueError("pending retirement receipt differs from close-state")
+    if receipt.exists():
+        if receipt.read_text() != payload:
+            raise ValueError("existing receipt conflicts with pending retirement")
+    else:
+        retire.write_receipt(receipt, payload)
+    # The on-disk backup stays until verification and the next state write.
+    del state["pending_receipt"]
+
+
 def lease_command(*args):
     result = subprocess.run([sys.executable, str(Path(lease.__file__)), *args],
                             capture_output=True, text=True)
@@ -212,7 +231,10 @@ def close_lane(args):
             return summary, 1
         require_w2b()
         token = record.get("close_token")
-        if record["state"] not in ("closing", "closed"):
+        if record["state"] in ("closing", "closed"):
+            # A previous call may already have retired the source.
+            summary["disposition"] = "PENDING"
+        else:
             expected = close_identity(record)
             token = lease_command("begin-close", "--lease-id", args.lease_id)["close_token"]
             record = lease.read_json(target)
@@ -234,27 +256,36 @@ def close_lane(args):
                 if (state.get("close_token") not in (None, token)
                         and state["stage"] != "retained"):
                     raise ValueError("close-state token differs from closing lease")
+                if (state["stage"] == "retained" and state.get("close_token") != token
+                        and receipt.exists() and lease.read_json(receipt).get("disposition") == "RETAINED"):
+                    # Preserve the refusal without replaying it as this attempt's result.
+                    receipt.rename(destination / f"retained-{uuid.uuid4().hex}.json")
                 state["close_token"] = token
+                if "pending_receipt" in state:
+                    restore_receipt(record, state, receipt)
             if not receipt.exists():
                 lease.require_open(record)
                 if "resource_generation" in record:
                     generation.verify(path, record["resource_generation"])
                     summary["generation_check"] = "verified"
+                identity = list(retire.directory_identity(path))
+                if state is not None and state.get("source_identity") != identity:
+                    raise ValueError("worktree identity changed since close began")
+                # The original directory is still here. A refusal gives the lease back.
+                summary["disposition"] = "RETAINED"
                 entries, status = retire.local_files(path)
                 if any(line and not line.startswith("!! ") for line in status.split("\0")):
-                    raise ValueError("uncommitted tracked changes or untracked files; worktree retained")
+                    raise ValueError("Save uncommitted tracked changes and untracked files outside the "
+                                     "worktree or commit them before retrying close.")
                 patterns = retire.regenerable_patterns()
                 retire.inspect_ignored(dict(path=str(path)), path, [name for kind, name in entries
                     if kind == "!!" and not retire.is_regenerable(name, patterns)])
-                identity = list(retire.directory_identity(path))
                 if state is None:
                     destination.mkdir(parents=True, mode=0o700, exist_ok=False)
                     state = dict(close_identity(record), stage="preparing", source_identity=identity,
                                  close_token=token)
                     write_close_state(destination, state)
                     archive_files(path, entries, destination, record)
-                elif state.get("source_identity") != identity:
-                    raise ValueError("worktree identity changed since close began")
                 verify_close_archive(record, path, destination, state, source_present=True)
                 state["stage"] = "archived"
                 write_close_state(destination, state)
@@ -265,8 +296,20 @@ def close_lane(args):
                     "--archive-manifest", str(manifest), "--receipt-out", str(receipt), *generation_args],
                     capture_output=True, text=True)
                 retire_code = result.returncode
-                if result.returncode == 0 and not receipt.exists():
-                    raise ValueError("retire succeeded without a durable receipt; recovery required")
+                # Exit 2 means the child refused before removal.
+                if retire_code != 2:
+                    summary["disposition"] = "PENDING"
+                if not receipt.exists():
+                    # A publication failure changes the child exit code, not
+                    # the remover result. Save that result before returning.
+                    reported = json.loads(result.stdout)
+                    if reported["disposition"] == "REMOVED":
+                        state["pending_receipt"] = result.stdout
+                        write_close_state(destination, state)
+                        raise ValueError("retirement receipt saved in close-state.json")
+                    raise ValueError(reported["reason"])
+            # Re-read and verify the durable result before ending exclusion.
+            summary["disposition"] = "PENDING"
             if state is None:
                 raise ValueError("retirement receipt has no matching close-state")
             evidence = lease.read_json(receipt)
@@ -281,6 +324,13 @@ def close_lane(args):
             state.update(stage="retired", summary=summary)
             write_close_state(destination, state)
         except (OSError, ValueError) as error:
+            if getattr(error, "only_branch", False):
+                # The bound folder is still here on another branch. Give the lease back.
+                summary["disposition"] = "RETAINED"
+            if summary["disposition"] in ("PENDING", "REMOVED"):
+                summary.update(receipt=str(receipt), reason=f"close recovery required: {error}. "
+                               "Retry close with the same lease and archive root.")
+                return summary, 1
             summary.update(disposition="RETAINED", reason=str(error))
             if isinstance(error, generation.Mismatch):
                 summary["generation_check"] = "mismatch"

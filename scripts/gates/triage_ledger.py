@@ -407,6 +407,16 @@ def carry(sources, carry_to, ssh_bin, ledger, now, repeat, budget):
         if source in ledger['carry_failed']:
             del ledger['carry_failed'][source]
             changed = True
+        # Rotation can leave an empty file between the two observations needed for delivery.
+        pending = ledger['pending_tail'].get(source)
+        if pending and not text.strip():
+            last = parse_time(pending.get('reported_at'))
+            if last is None or now - last >= repeat:
+                reasons.append('unresolved tail %s from %s, check the archive and restore the complete post'
+                               % (short(pending['id']), label))
+                pending['reported_at'] = now.isoformat()
+                changed = True
+            continue
         complete, tail_changed = complete_blocks(text, source, ledger, now)
         changed = changed or tail_changed
         appended = []
@@ -451,7 +461,7 @@ def later(reply, item):
     return reply['path'] == item['path'] and reply['offset'] > item['offset']
 
 
-def update_items(ledger, occurrences, now):
+def update_items(ledger, occurrences, now, *, answer_ids=None):
     """Record new items and replies with their first-seen evidence, mark proven answers.
 
     Returns (new_ids, changed). A stored answer is never re-derived.
@@ -488,7 +498,9 @@ def update_items(ledger, occurrences, now):
             replies_to.setdefault(poster, []).append((reply['seen']['pass'], reply['seen']['offset'], reply_id))
     for poster_replies in replies_to.values():
         poster_replies.sort()
-    for item in ledger['items'].values():
+    for item_id, item in ledger['items'].items():
+        if answer_ids is not None and item_id not in answer_ids:
+            continue
         if item['answered'] is not None:
             continue
         for _pass, _offset, reply_id in replies_to.get(item['poster'], ()):
@@ -550,9 +562,12 @@ def ack(ledger, prefix, now):
 def baseline(ledger, occurrences, now):
     """Record every addressed line in the watched files and mark each pending one answered by
     'baseline'. A one-time adoption step, run by hand; returns (newly marked, already answered)."""
-    update_items(ledger, occurrences, now)
+    selected = {occ['id'] for occ in occurrences
+                if addressed_to_orc((occ['poster'], occ['addressees']))}
+    update_items(ledger, occurrences, now, answer_ids=selected)
     marked = already = 0
-    for item in ledger['items'].values():
+    for item_id in selected:
+        item = ledger['items'][item_id]
         if item['answered'] is None:
             item['answered'] = {'by': 'baseline', 'at': now.isoformat()}
             marked += 1

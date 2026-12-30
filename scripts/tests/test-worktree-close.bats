@@ -250,13 +250,10 @@ PYFIX
   prepare_settle
   commit_fixture_file "$t3tree" unmerged.txt
   # A detached push or suite: cwd in the worktree, no descriptor under node_modules.
-  (cd "$t3tree" && exec sleep 60) &
-  sleeper=$!
+  hold_fixture_cwd "$t3tree"
   run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
-  kill "$sleeper"
-  wait "$sleeper" || true
   [ "$status" -ne 0 ]
-  [[ "$output" == *"REFUSED"*"in use: process working directory inside worktree (pid $sleeper)"* ]] || return 1
+  [[ "$output" == *"REFUSED"*"in use: process working directory inside worktree (pid $cwd_holder_pid)"* ]] || return 1
   [ -f "$t3tree/node_modules/output" ]
   grep -F "REFUSED worktree: in use" "$repo/docs.local/trim-builds/receipts.tsv"
 }
@@ -300,6 +297,41 @@ add_t3_thread() {
 
 run_settle() {
   run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/settle-worktree"
+}
+
+@test "KEEP marker holds trim and settlement before filing, until it expires" {
+  prepare_settle
+  marker="$(git -C "$t3tree" rev-parse --absolute-git-dir)/golems-keep.json"
+  expires="$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+  for kind in active malformed unreadable expired; do
+    case "$kind" in
+      active) printf '{"who":"fixture","why":"QA build","expires":"%s"}\n' "$expires" > "$marker"; reason='KEEP marker: fixture: QA build' ;;
+      malformed) printf '{}\n' > "$marker"; reason='malformed KEEP marker (expected' ;;
+      unreadable) ln -s missing.json "$marker"; reason='malformed KEEP marker (cannot open' ;;
+      expired) printf '{"who":"fixture","why":"QA build","expires":"2000-01-01T00:00:00Z"}\n' > "$marker"; reason='expired KEEP marker: fixture: QA build' ;;
+    esac
+    for command in trim-builds settle-worktree; do
+      mkdir -p "$t3tree/node_modules"
+      printf 'rebuild\n' > "$t3tree/node_modules/output"
+      run bash -c 'cd "$T3CODE_PROJECT_ROOT" && exec "$1" "$T3CODE_WORKTREE_PATH"' _ "$REPO_ROOT/scripts/$command"
+      if [[ "$kind" == expired ]]; then
+        [ "$status" -eq 0 ]
+        [ ! -e "$t3tree/node_modules" ]
+      else
+        [ "$status" -eq 4 ]
+        [ -f "$t3tree/node_modules/output" ]
+        [ ! -e "$destination" ]
+      fi
+      [[ "$output" == *"$reason"* ]] || false
+    done
+    if [[ "$kind" == active ]]; then
+      run "$REPO_ROOT/scripts/trim-builds" --dry-run "$t3tree"
+      [ "$status" -eq 4 ]
+      [[ "$output" == *"would keep worktree: $reason"* && -f "$t3tree/node_modules/output" ]] || false
+    fi
+    rm "$marker"
+  done
+  [ -f "$destination/files/docs.local/note" ]
 }
 
 # Refused before both steps: nothing trimmed, nothing filed, one receipt row.
@@ -385,12 +417,12 @@ SH
 @test "settle files nothing when a thread binds after the check and the trim refuses" {
   prepare_settle
   # Inserted at the trim's first lsof; its fresh T3 read under the receipt lock
-  # (before any removal) sees it, so the refusal names the candidate.
+  # (before any removal) sees it, so the refusal names the whole worktree.
   late_binding_lsof 1
   run_settle
   [ -e "$TEST_ROOT/inserted" ]
   [ "$status" -eq 4 ]
-  [[ "$output" == *"REFUSED	$t3tree/node_modules	another T3 thread is bound to worktree (late-sibling)"* ]] || return 1
+  [[ "$output" == *"REFUSED	$t3tree	another T3 thread is bound to worktree (late-sibling)"* ]] || return 1
   [[ "$output" == *"settle-worktree: kept $t3tree; nothing filed"* ]] || return 1
   [[ "$output" != *"worktree-close:"* ]] || return 1
   [ -f "$t3tree/node_modules/output" ]

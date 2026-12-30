@@ -45,10 +45,11 @@ only after the inner reviewer approves and local checks pass, then apply the
 target repository’s bot policy. Before handoff, read the current head, base,
 open/closed state, draft flag, mergeability, required checks, routed review,
 findings, auto-merge and queue state. Refresh proof/review for meaningful
-changes; evidence from an earlier head cannot establish readiness.
+changes; evidence from an earlier head cannot establish readiness, except a routed
+review that still [covers the final head](../SKILL.md#hard-gates).
 
-- **READY UNMERGED:** open and ready, final-head proof/checks/routed review clean,
-  findings handled, base and mergeability acceptable under the target policy,
+- **READY UNMERGED:** open and ready, final-head proof/checks clean, a clean routed
+  review covering that head, findings handled, base and mergeability acceptable under the target policy,
   auto-merge disabled and queue absent.
 - **WAITING FOR MAINTAINER APPROVAL:** the same evidence is clean, and the only
   remaining requirement is a verified upstream human approval. Name that

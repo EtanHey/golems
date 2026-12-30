@@ -14,7 +14,7 @@
 | PR | `gh pr create ...` | If `gh` is installed + authenticated |
 | Trigger review bots | `gh pr comment <N> --body "@codex review"` | Shell path, not a native reviewer tool |
 | Read comments | `gh api --paginate repos/{owner}/{repo}/issues/{N}/comments`; `gh api --paginate repos/{owner}/{repo}/pulls/{N}/comments`; `gh api --paginate repos/{owner}/{repo}/pulls/{N}/reviews` | Fetch once on a wake that shows a change — never in a poll loop |
-| Merge | `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>` then `gh pr merge <N> --merge --match-head-commit <green head>` | See worktree note below |
+| Merge | `~/.golems/current/scripts/merge-preflight <owner/repo> <N> --head <green head>` then, in a separate call, `gh pr merge <N> --merge --match-head-commit <green head>` | The Codex hook cannot run preflight in its time; it merges into the default branch only on that run's green receipt for this head, at most 15 minutes old. See worktree note below |
 
 ## Critical Gaps
 
@@ -55,7 +55,7 @@ gh pr comment <N> --body "@coderabbitai review"
 gh pr comment <N> --body "@codex review"
 ```
 
-No Cursor in the fleet. Never dispatch Cursor or request Bugbot.
+Never dispatch Cursor or request Bugbot. The lead routes any Grok Build review (`/agent-routing` § Grok Build).
 
 ## CI + Review Waiting (Codex — NO sleep-poll loops)
 
@@ -110,7 +110,7 @@ Rules:
   continues, and 30 GH_ERROR needs the stderr diagnosis. Re-arming is the same
   background start with a new log. pr-watch never merges;
   an empty rollup is never READY. Keep required contexts and the 180s default
-  settle window. Do not route its output through a cmuxlayer file watch.
+  settle window.
 - On each wake (T3 watch, delegate completion, a pr-watch log's exit line), read only the slim state fields plus the
   comment/review COUNTS (`--jq '... length'` — only the numbers enter
   context). Counts are the trigger that catches bot reviewers (CodeRabbit,
@@ -120,8 +120,8 @@ Rules:
   field changes or a count increases — never inside a poll cycle.
 
 Review handoffs reach this seat as T3 wakes: a `delegate_task` completion, or the parent-owned
-`watch_pull_request` wake. Never arm `/collab-monitor` or its packaged fallback for a review handoff,
-in T3 or in cmux. The rule, verbatim (Etan 2026-10-18, via orc collab): "No polling turns. No
+`watch_pull_request` wake. Never arm `/collab-monitor` or its packaged fallback for a review handoff.
+The rule, verbatim (Etan 2026-10-18, via orc collab): "No polling turns. No
 collab-monitor wakes in Codex, and no "watch #410" loops. Use T3 completion notifications or a single
 bounded check." Outside T3 only, mechanical PR watching goes to one bounded `codex.subagent.mechanical` child (policy
 item 3). No `ScheduleWakeup`/cron wakes for CI or reviews, and never wait on a rate-limited bot: bots

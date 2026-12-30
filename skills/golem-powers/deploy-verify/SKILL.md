@@ -12,7 +12,7 @@ disable-model-invocation: true
 
 - After any infra PR merges
 - When a worker, collab entry, or review comment says "deployed", "restarted", or "now running"
-- Before closing a pane, removing a worktree, or telling the user a runtime fix shipped
+- Before settling a worker, removing a worktree, or telling the user a runtime fix shipped
 - For LaunchAgents, daemons, CLI tools, MCP servers, and app bundles whose merged code must be reflected in a live artifact
 
 Infra PRs include:
@@ -67,8 +67,13 @@ Required evidence:
 - the running command path does not point at a stale worktree or dev artifact
 
 Acceptable checks:
-- `pgrep -alf <process-pattern>`
-- `ps -p <pid> -o pid=,ppid=,etime=,command=`
+- `pgrep -f <process-pattern>` (PIDs only: a whole command line can carry a key passed as an argument)
+- `ps -p <pid> -o pid=,ppid=,etime=,lstart=,comm=` (for an interpreter such as python, bun or node, `comm` is the interpreter, not the script)
+- `lsof -a -p <pid> -d cwd -Fn`: the process's working folder. It shows which copy of the code runs only when that folder is a code folder: a stale copy shows as an `n` line under a worktree (`.worktrees/<name>`, `.t3/worktrees/…`) or a dev checkout instead of the installed path. A working folder of `/`, the home folder or another shared folder proves nothing; for a launchd job, read the job's plist instead:
+  1. `launchctl list | grep '<label>'` gives the PID, the last exit status and the label, nothing more.
+  2. Read only the program and the script path from the plist on disk, one exact field each: `plutil -extract ProgramArguments.0 raw <plist>` (the program) and `plutil -extract ProgramArguments.1 raw <plist>` (the script it runs; use `Program` when the plist sets it). Compare each with the installed path.
+  3. The plist on disk can differ from the job launchd has loaded, so the build stamp or the live probe decides.
+  Never print the full arguments or the job's environment: no `launchctl print`, no `ps … command`.
 - path checks against known stale-process patterns from the canonical deploy registry
 
 Failure examples:
@@ -217,7 +222,7 @@ A running PID or loaded LaunchAgent is not enough without build-stamp evidence.
 
 ### 5. Clean Up Only After Verification
 
-Do not close the pane, remove the worktree, or report success until all required steps pass.
+Do not settle the worker, remove the worktree, or report success until all required steps pass.
 
 ## Anti-Patterns
 
@@ -227,7 +232,7 @@ Do not close the pane, remove the worktree, or report success until all required
 | "worker said restarted" | Worker self-report is not proof | Collect process, launchctl, stamp, and probe evidence |
 | "PID exists, looks good" | Liveness does not prove the right build or behavior | Check stamp and probe |
 | "build stamp matches, so done" | Provenance does not prove serving behavior | Run the live probe |
-| "probe works, close pane" | Probe without canonical provenance can hide drift | Run `/post-merge-deploy-check` and record the receipt |
+| "probe works, done" | Probe without canonical provenance can hide drift | Run `/post-merge-deploy-check` and record the receipt |
 
 ## Receipts
 
@@ -235,8 +240,13 @@ Recommended commands include:
 
 ```bash
 : "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
-pgrep -alf '<pattern>'
-launchctl print gui/$(id -u)/<service-label>
+pgrep -f '<pattern>'                                # PIDs only
+ps -p <pid> -o pid=,ppid=,lstart=,comm=             # start time and binary name, no arguments
+lsof -a -p <pid> -d cwd -Fn                         # working folder: proves the copy only when it is a code folder
+launchctl list | grep '<service-label>'             # PID, last exit status and label only
+plutil -extract ProgramArguments.0 raw <plist>      # working folder is / or shared: the program, one field only
+plutil -extract ProgramArguments.1 raw <plist>      # the script path; compare both with the installed path
+# The plist on disk can differ from the loaded job: the build stamp or live probe below decides.
 python3 "$ORCHESTRATOR_REPO/scripts/post-merge-deploy-check.py" <repo> <pr-number>
 <canonical-binary> --version
 <real socket, MCP, or endpoint probe>

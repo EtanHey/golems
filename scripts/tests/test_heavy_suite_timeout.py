@@ -7,6 +7,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -72,7 +73,7 @@ def test_setuid_group_child_is_cleaned_without_false_ok(tree, cancel):
     code = ("import subprocess; from pathlib import Path; "
             "p=subprocess.Popen(['/usr/bin/top','-l','6','-s','1','-n','1'], "
             "stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL); "
-            f"Path({str(ready)!r}).write_text(str(p.pid)); p.wait()")
+            f"new=Path({str(ready)!r}+'.new'); new.write_text(str(p.pid)); new.rename({str(ready)!r}); p.wait()")
     wrapper = subprocess.Popen([sys.executable, str(SCRIPT), '--timeout-seconds',
         '8' if cancel else '1', '--kill-grace-seconds', '.1', '--', sys.executable, '-c', code],
         env={**env(home), 'LIFECYCLE_FIXTURE_ID': marker}, stderr=subprocess.PIPE, text=True)
@@ -169,14 +170,17 @@ def test_invalid_controls_never_launch(tmp_path, flag, value, mode):
 
 
 @pytest.mark.parametrize('status', [0, 7, 75, 124])
-def test_completed_status_beats_late_bookkeeping(monkeypatch, tmp_path, status):
+def test_completed_status_beats_late_bookkeeping(monkeypatch, tmp_path, capsys, status):
     m = load_module(); monkeypatch.setenv('HOME', str(tmp_path))
     old = m.save_run
     def slow(path, record):
         old(path, record)
         if record.get('leader_pid'): time.sleep(.15)
     monkeypatch.setattr(m, 'save_run', slow)
-    assert m.main(['--timeout-seconds', '.1', '--', sys.executable, '-c', f'raise SystemExit({status})']) == status
+    # A command's own 75 is a failure: from here 75 means that it never started.
+    expected = 1 if status == 75 else status
+    assert m.main(['--timeout-seconds', '.1', '--', sys.executable, '-c', f'raise SystemExit({status})']) == expected
+    assert ('the command itself exited 75; reported as 1' in capsys.readouterr().err) == (status == 75)
 
 
 @pytest.mark.parametrize('signum', [signal.SIGINT, signal.SIGTERM])
@@ -283,6 +287,47 @@ def test_unrelated_later_marker_is_reported_without_signalling(tree, expires):
                 if fd is None: os.kill(snapshot.pid, signal.SIGKILL)
                 else: signal.pidfd_send_signal(fd, signal.SIGKILL)
         if stranger is not None: stranger.wait(timeout=5)
+
+
+def test_cleanup_notice_names_gone_marker_without_lineage(monkeypatch, capfd):
+    m = load_module()
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items()
+                                       if k in ('HOME', 'PATH') or k.startswith('GOLEMS_HEAVY_')})
+    cleanup = m.cleanup_tree
+    pid = 2000000000
+    def with_marker(tree, child, *args):
+        assert cleanup(tree, child, *args) == (True, [])
+        # After the leader is reaped, only the first empty membership scan
+        # sees the marker. Its disappearance cannot establish lineage.
+        first = proc.ChildrenSnapshot()
+        first[pid] = (1, pid, (1, 0), os.geteuid(), os.getuid())
+        snapshots = iter([first, proc.ChildrenSnapshot()])
+        with monkeypatch.context() as patch:
+            patch.setattr(proc, 'children_snapshot', lambda: next(snapshots))
+            patch.setattr(proc, 'owned', lambda *_: True)
+            patch.setattr(proc, 'same_process', lambda _: True)
+            patch.setattr(proc, 'identity', lambda _: None)
+            patch.setattr(m, 'runtime_wait', lambda _: None)
+            return cleanup(tree, child, *args)
+    monkeypatch.setattr(m, 'cleanup_tree', with_marker)
+    assert m.main(['--', sys.executable, '-c', 'pass']) == 70
+    line, = (s for s in capfd.readouterr().err.splitlines() if 'CLEANUP FAILED;' in s)
+    assert line.endswith(f'incomplete=unattributed marker process (not signalled):{pid}')
+
+
+def test_cleanup_notice_limits_reasons(monkeypatch, capfd):
+    m = load_module()
+    monkeypatch.setattr(os, 'environ', {k: v for k, v in os.environ.items()
+                                       if k in ('HOME', 'PATH') or k.startswith('GOLEMS_HEAVY_')})
+    cleanup = m.cleanup_tree
+    def failed(tree, *args):
+        assert cleanup(tree, *args) == (True, [])
+        tree.incomplete.update(f'identity-unavailable:{pid}' for pid in range(6))
+        return False, []
+    monkeypatch.setattr(m, 'cleanup_tree', failed)
+    assert m.main(['--', sys.executable, '-c', 'pass']) == 70
+    line, = (s for s in capfd.readouterr().err.splitlines() if 'CLEANUP FAILED;' in s)
+    assert line.endswith('incomplete=' + ','.join(f'identity-unavailable:{pid}' for pid in range(5)) + ',...')
 
 
 def test_finished_command_retains_live_group_leader_until_cleanup(monkeypatch):
@@ -394,3 +439,151 @@ def test_rereads_are_capped_per_scan(monkeypatch):
     tree.scan(markers=False, cleanup=True)
     assert len(calls) == m.SuiteTree.REREAD_LIMIT * 2
     assert len(tree.incomplete) == 1400
+
+
+def _spy_cleanup(monkeypatch, m, before):
+    # Both cleanups: the plain one and the memory watchdog's. `before(child)` runs as cleanup starts.
+    import heavy_watchdog
+    children = []
+    for owner, name in ((m, 'cleanup_tree'), (heavy_watchdog, 'cleanup_group')):
+        def spy(tree, child, *args, native=getattr(owner, name)):
+            children.append(child); before(child)
+            return native(tree, child, *args)
+        monkeypatch.setattr(owner, name, spy)
+    return children
+
+
+def _receipts(home):
+    return {path.name.partition('.')[2]: json.loads(path.read_text())
+            for path in (home / '.local/state/golems/runs').glob('*.json')}
+
+
+@pytest.mark.parametrize('limit_gb', [None, 8])
+@pytest.mark.parametrize('failures', [1, 2])
+def test_unanswered_leader_look_is_retried_and_the_job_finishes(monkeypatch, tmp_path, limit_gb, failures):
+    m = load_module(); native, looks = m.proc.same_process, []
+    def look(snapshot):
+        looks.append(snapshot)
+        if len(looks) <= failures: raise m.proc.ProcIdentityUnavailable('injected')
+        return native(snapshot)
+    monkeypatch.setattr(m.proc, 'same_process', look)
+    done = tmp_path / 'done'
+    command = [sys.executable, '-c', f'open({str(done)!r}, "w").close()']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 0
+    assert done.exists() and len(looks) > failures
+    receipt = _receipts(tmp_path)['cleanup.json']
+    assert (receipt['reason'], receipt['cleanup'], receipt['incomplete']) == ('child-exit', 'ok', [])
+
+
+@pytest.mark.parametrize('limit_gb', [None, 8])
+def test_leader_look_unanswered_to_the_limit_still_stops_the_job(monkeypatch, tmp_path, capfd, limit_gb):
+    m = load_module(); native, looks, at_cleanup = m.proc.same_process, [], []
+    def look(snapshot):
+        looks.append(snapshot)
+        if not at_cleanup: raise m.proc.ProcIdentityUnavailable('injected')
+        return native(snapshot)
+    monkeypatch.setattr(m.proc, 'same_process', look)
+    children = _spy_cleanup(monkeypatch, m, lambda child: at_cleanup.append(len(looks)))
+    command = [sys.executable, '-c', 'import time; time.sleep(60)']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 70
+    assert at_cleanup == [3], 'one look and two retries, then the job stops'
+    assert children[0].returncode is not None
+    receipt = _receipts(tmp_path)['json']
+    assert (receipt['reason'], receipt['cleanup']) == ('supervision-unavailable', 'failed')
+    assert receipt['incomplete'] == ['supervision-unavailable'] and receipt['survivors'] == []
+    assert 'CLEANUP FAILED; supervision unavailable' in capfd.readouterr().err
+
+
+@pytest.mark.parametrize('limit_gb', [None, 8])
+def test_cancel_during_a_failing_leader_look_is_recorded_as_the_cancel(monkeypatch, tmp_path, capfd, limit_gb):
+    m = load_module(); native, native_wait, looks, waits, at_cleanup = m.proc.same_process, m.runtime_wait, [], [], []
+    def look(snapshot):
+        looks.append(snapshot)
+        if not at_cleanup: raise m.proc.ProcIdentityUnavailable('injected')
+        return native(snapshot)
+    def wait(seconds):
+        waits.append(len(looks))
+        if len(waits) == 1: os.kill(os.getpid(), signal.SIGTERM)
+        native_wait(seconds)
+    monkeypatch.setattr(m.proc, 'same_process', look)
+    monkeypatch.setattr(m, 'runtime_wait', wait)
+    children = _spy_cleanup(monkeypatch, m, lambda child: at_cleanup.append(len(looks)))
+    command = [sys.executable, '-c', 'import time; time.sleep(60)']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 128 + signal.SIGTERM
+    assert waits[0] == 1 and at_cleanup == [3], 'the cancel came in the first retry wait, and every look failed'
+    assert len(children) == 1 and children[0].returncode is not None
+    receipt = _receipts(tmp_path)['json']
+    assert receipt['reason'] == 'cancelled'
+    assert (receipt['cleanup'], receipt['incomplete']) == ('failed', ['supervision-unavailable'])
+    assert 'CLEANUP FAILED; supervision unavailable' in capfd.readouterr().err
+
+
+def test_signal_between_the_gate_check_and_the_write_is_held_then_cancels(monkeypatch, tmp_path):
+    m = load_module(); native_write, native_scan, steps = os.write, m.SuiteTree.scan, []
+    def blocked(): return signal.pthread_sigmask(signal.SIG_BLOCK, ())
+    def write(fd, data):
+        if data != b'1': return native_write(fd, data)
+        signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        steps.append(('write', signal.SIGTERM in signal.sigpending()))
+        return native_write(fd, data)
+    def scan(*args, **kwargs):
+        if len(steps) == 1: steps.append(('scan', signal.SIGTERM in signal.sigpending(), blocked() == during))
+        return native_scan(*args, **kwargs)
+    monkeypatch.setattr(m.os, 'write', write)
+    monkeypatch.setattr(m.SuiteTree, 'scan', scan)
+    command = [sys.executable, '-c', 'import time; time.sleep(60)']
+    # A signal the caller itself blocked is the caller's: it neither keeps the gate shut nor gets used up.
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP})
+    during = blocked()
+    try:
+        # To this thread, whose mask holds it: another thread (a parallel test worker has some) would take it and die.
+        signal.pthread_kill(threading.get_ident(), signal.SIGHUP)
+        result = m.run_command(command, timeout=5, grace=1)
+        assert signal.SIGHUP in signal.sigpending()
+    finally:
+        if signal.SIGHUP in signal.sigpending(): signal.sigwait({signal.SIGHUP})
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+    assert steps == [('write', True), ('scan', False, True)], 'held during the write, handled right after it'
+    assert result == 128 + signal.SIGTERM
+    receipt = _receipts(tmp_path)['cleanup.json']
+    assert (receipt['reason'], receipt['cleanup']) == ('cancelled', 'ok')
+
+
+@pytest.mark.parametrize('moment', ['child made', 'before the hold', 'held'])
+@pytest.mark.parametrize('limit_gb', [None, 8])
+def test_cancel_between_child_start_and_gate_never_runs_the_command(monkeypatch, tmp_path, capfd, limit_gb, moment):
+    m = load_module(); native_popen, native_write, gate = subprocess.Popen, os.write, []
+    trace = tmp_path / 'trace'
+    native_mask, holds = signal.pthread_sigmask, []
+    def set_mask(how, signals):
+        first = how == signal.SIG_BLOCK and not holds
+        if first: holds.append(signals)
+        if first and moment == 'before the hold': os.kill(os.getpid(), signal.SIGTERM)
+        previous = native_mask(how, signals)
+        if first and moment == 'held': signal.pthread_kill(threading.get_ident(), signal.SIGTERM)
+        return previous
+    monkeypatch.setattr(m.signal, 'pthread_sigmask', set_mask)
+    def popen(*args, **kwargs):
+        suite_child = kwargs.get('start_new_session')
+        # The watchdog's child ignores TERM once it has started. Start it that way, so the cleanup result does not
+        # depend on whether TERM comes before or after its handlers are set.
+        if suite_child and limit_gb: kwargs['preexec_fn'] = lambda: signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        child = native_popen(*args, **kwargs)
+        if suite_child and moment == 'child made': os.kill(os.getpid(), signal.SIGTERM)
+        return child
+    def write(fd, data):
+        if data == b'1': gate.append(fd)
+        return native_write(fd, data)
+    monkeypatch.setattr(m.subprocess, 'Popen', popen)
+    monkeypatch.setattr(m.os, 'write', write)
+    # With the gate open the command does run: let it, so its trace never depends on who is faster.
+    children = _spy_cleanup(monkeypatch, m, lambda child: gate and wait_for(trace))
+    command = [sys.executable, '-c', f'open({str(trace)!r}, "w").close()']
+    assert m.run_command(command, timeout=20, grace=1, limit_gb=limit_gb) == 128 + signal.SIGTERM
+    assert not trace.exists() and not gate
+    assert 'SUITE START' not in capfd.readouterr().err
+    assert len(children) == 1 and children[0].returncode is not None
+    receipts = _receipts(tmp_path)
+    assert set(receipts) == {'cleanup.json'}, 'a clean cancel leaves only its cleanup receipt'
+    receipt = receipts['cleanup.json']
+    assert (receipt['reason'], receipt['cleanup'], receipt['survivors']) == ('cancelled', 'ok', [])

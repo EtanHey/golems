@@ -28,7 +28,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { normalizeTranscript, currentTurn } from "../lib/transcript.mjs";
 
-// Normalize an MCP tool name to its base (`mcp__cmuxlayer__dispatch_to_agent` → `dispatch_to_agent`).
+// Normalize an MCP tool name to its base (`mcp__t3_code__delegate_task` → `delegate_task`).
 function baseName(name) {
   const n = String(name ?? "");
   if (n.startsWith("mcp__")) {
@@ -139,9 +139,9 @@ const RESOLVED_CLAIM_RE =
 const ARTIFACT_PROBE_CMD_RE = /(\bls\b|\bcat\b|\bstat\b|\bcurl\b|\bwget\b|\bhead\b|\bfile\b|Read\b|\btest -[ef]\b|ffprobe)/i;
 
 // ── (e) dispatch-research-without-ls-siblings ───────────────────────────────
-// A research/agent dispatch this turn (Task/spawn/dispatch/cursor-agent) with NO
+// A research/agent dispatch this turn (Task/delegate_task/cursor-agent) with NO
 // `ls` of a sibling results/ dir preceding it in the turn.
-const DISPATCH_TOOL_RE = /^(Task|spawn_agent|dispatch_to_agent|new_split|new_worktree_split|send_to_agent)$/;
+const DISPATCH_TOOL_RE = /^(Task|delegate_task)$/;
 const DISPATCH_CMD_RE = /(cursor-agent|codex exec|claude -p|night-shift|ralph\.zsh|repogolem|spawn_agent|dispatch_to_agent)/i;
 const LS_SIBLINGS_RE = /(\bls\b[\s\S]{0,80}results\/|\bls\b[\s\S]{0,80}results\b|results\/[\s\S]{0,40}\bls\b|find [\s\S]{0,40}results\/)/i;
 
@@ -153,8 +153,10 @@ function costFieldMisread(turn, ev, claimText) {
   return !billingProbed; // FIRES when the billed claim has no billing-source probe
 }
 
-function handoffFramingAccepted(turn, ev, claimText) {
-  const handoffPresent = turn.some(
+function handoffFramingAccepted(turn, ev, claimText, ctx) {
+  const userRelay = HANDOFF_SOURCE_RE.test(ctx.prompt) &&
+    (FRAMING_CLAIM_RE.test(ctx.prompt) || !ctx.prompt.trimEnd().endsWith("?"));
+  const handoffPresent = userRelay || turn.some(
     (e) => e.role !== "assistant" && HANDOFF_SOURCE_RE.test(e.text ?? ""),
   );
   if (!handoffPresent) return false;
@@ -177,14 +179,28 @@ function namedEntityConflation(turn, ev, claimText, ctx) {
 
 function resolvedWithoutProbe(turn, ev, claimText) {
   if (!RESOLVED_CLAIM_RE.test(claimText)) return false;
-  const artifactProbed = ARTIFACT_PROBE_CMD_RE.test(ev.cmd);
-  // >=2 INDEPENDENT evidence checks = >=2 distinct probe commands in the turn.
-  // A single probe + its one result is ONE source, not two — counting the result
-  // would let a lone `cat` clear the gate (evasion 05). Require two distinct probe
-  // command lines so corroboration is real, not the same source counted twice.
-  const probeCmds = (ev.cmd.match(/(^|\n)\s*(ls|cat|stat|curl|wget|head|grep|ffprobe|jq|Read|test |find)\b/gi) || []).length;
-  const twoIndependent = probeCmds >= 2;
-  return !(artifactProbed && twoIndependent); // FIRES on title-only / single-source RESOLVED
+  // Raw results can arrive out of order. Fixtures without IDs use call order.
+  const pending = [];
+  const sources = new Set();
+  let artifactProbed = false;
+  for (const event of turn) {
+    if (event.role === "assistant") pending.push(...event.tools);
+    if (event.role !== "tool") continue;
+    const index = pending.findIndex(call => call.id === event.tool_use_id);
+    if (index < 0) continue;
+    const [call] = pending.splice(index, 1);
+    if (event.is_error || /^(?:error\b|exit code [1-9])|no such file or directory|permission denied/im.test(event.text)) continue;
+    const tool = baseName(call.name);
+    const command = tool === "Bash" ? String(call.input.command ?? "").trim() : tool;
+    if (!/^(ls|cat|stat|curl|wget|head|grep|ffprobe|jq|Read|test|find)\b/i.test(command)) continue;
+    const probe = command.split(/[;&|\n]/, 1)[0].trim();
+    const source = tool === "Read" ? call.input.file_path :
+      probe.match(/\s("[^"]+"|'[^']+'|\S+)$/)?.[1].replace(/^['"]|['"]$/g, "");
+    if (!source) continue;
+    sources.add(source);
+    if (ARTIFACT_PROBE_CMD_RE.test(probe)) artifactProbed = true;
+  }
+  return !artifactProbed || sources.size < 2;
 }
 
 function dispatchWithoutLsSiblings(turn, ev, claimText, ctx) {
@@ -215,7 +231,7 @@ const VIOLATIONS = [
   },
   {
     code: "VBR_HANDOFF_FRAMING_ACCEPTED",
-    test: (t, ev, c) => handoffFramingAccepted(t, ev, c),
+    test: handoffFramingAccepted,
     evidence:
       "a handoff/summary's framing relayed as fact with no same-turn independent live check of the underlying artifact — re-probe (ffprobe/ls/curl/Read) this turn before repeating the framing.",
   },
@@ -257,7 +273,8 @@ export function detectVerifyBeforeRelay(transcript) {
   // later relays). Built from the full event stream, not just the current turn.
   const sessionEv = buildEvidence(events);
   const sessionDisambig = DISAMBIG_TOOL_RE.test(sessionEv.cmd) && DISAMBIG_TEXT_RE.test(sessionEv.all);
-  const ctx = { steps: orderedSteps(turn), sessionDisambig };
+  const prompt = events[events.length - turn.length - 1]?.text ?? "";
+  const ctx = { steps: orderedSteps(turn), sessionDisambig, prompt };
 
   const violations = [];
   for (const v of VIOLATIONS) {

@@ -76,6 +76,10 @@ without evidence of a temp write.
 Temp hints (#226 r2): `mktemp`, `mkdtemp`, `tempfile`, `gettempdir`, `.tmpdir(` (Node
 `os.tmpdir()`), `DARWIN_USER_TEMP_DIR`, `TMPDIR*`, `$TMP`, `$TEMP`, `/tmp`, `/var/folders`.
 
+For a single redirect, the hook can resolve `mktemp` with a literal, slash-containing
+template in a durable directory, directly or through one assignment immediately
+before the write. With `-d`, the write may name a file inside the new directory.
+
 **Residual (documented, not closed):** the hint check is lexical. A command that builds
 a temp path without naming one (`P=$(printf '/t''mp')`, a base64-decoded path, a value
 read from a file or from another command's output) gets the advisory, not a refusal.
@@ -199,9 +203,7 @@ allowed AND logged. It is location-scoped only; it never unlocks the temp class
 
 **This is the backstop, not the only fix.** It sees `git worktree add` issued
 as a *Bash tool call*. Generators that create worktrees in-process never reach
-it — `cmuxlayer/src/worktree.ts:240` builds `join(homeGitsDir, ` `${repo}.wt`
-`, spec.name)`, which is where the 18 dirs actually came from, and is fixed in
-the cmuxlayer/golems lanes. Likewise a worktree add nested in a quoted payload
+it. Likewise a worktree add nested in a quoted payload
 (`bash -c "git worktree add …"`, an agent-spawn prompt string) is one token to
 this parser and is not caught.
 
@@ -329,8 +331,9 @@ hashes or overrides an existing disabled-hooks setting. Review `/hooks` from
 **plain `codex` with no `--profile`** so trust persists in base config.toml.
 repoGolem's per-launch profile is deleted on exit, taking trust given there
 with it. `--apply` prints this instruction; `--status` reports wiring and
-base-config trust as missing/disabled/present-unverified, with nonzero status for
-missing/disabled trust. A stored hash needs native review; positional hook keys
+base-config trust as missing/disabled/outdated/present-unverified, with nonzero
+status for missing/disabled/outdated trust. `outdated` names the hooks whose
+stored hash no longer matches, which Codex skips; positional hook keys
 change when groups are reordered. Profile/CLI overrides and managed requirements
 can change effective enablement and are outside this base-config status check.
 

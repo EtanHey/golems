@@ -21,6 +21,8 @@ log = []
 
 
 def invoke(state, *args, ok=True):
+    if args[0] in ('run', 'start'):
+        args = (args[0], '--owner-pid', str(os.getpid()), *args[1:])
     env = dict(os.environ, MONITOR_STATE_DIR=str(state), POLL_SECONDS='0.1')
     p = subprocess.run(['/bin/bash', str(ENTRY), *args], env=env,
                        capture_output=True, text=True, timeout=30)
@@ -146,7 +148,7 @@ def follow_smoke():
     state, board = setup('follow')
     invoke(state, 'start', '@episode-lead', str(board))
     env = dict(os.environ, MONITOR_STATE_DIR=str(state))
-    consumer = subprocess.Popen(['/bin/bash', str(ENTRY), 'follow', '@episode-lead'],
+    consumer = subprocess.Popen(['/bin/bash', str(ENTRY), 'follow', '--owner-pid', str(os.getpid()), '@episode-lead'],
                                 env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     received = b''
     selector = selectors.DefaultSelector()

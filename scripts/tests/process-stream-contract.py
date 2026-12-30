@@ -5,6 +5,7 @@
 other field still matches the base oracle and its existing projections.
 """
 import json
+from node_home import real_node
 import os
 from pathlib import Path
 import re
@@ -200,7 +201,7 @@ def capture(root, case):
             override = os.environ.get(f"PROCESS_STREAM_CONTRACT_{name.upper()}")
             if override: (bin_dir / name).symlink_to(Path(override).resolve())
         env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(home),
-               "STALKER_MODEL_NODE": shutil.which("node"),
+               "STALKER_MODEL_NODE": real_node(),
                "STALKER_CONTRACT_SCRIPT": str(bin_dir / "stalker-brainlayer.sh"), "CONTRACT_DATA": str(data), "LC_ALL": "C", "TZ": "UTC",
                "STALKER_DASHBOARD_ENABLED": "1", "STALKER_TRANSCRIBE_ATTEMPTS": "1", "STALKER_RETRY_SLEEP_BASE": "0",
                "STALKER_SCORE_PARALLEL": "2" if case == "parallel-order" else "1",
@@ -271,6 +272,14 @@ def main():
                                   .replace("<AGY_MODEL>", roles["gemini.gather.text"]["model"]))
             # Completion now ingests and verifies the current digest in both modes.
             for step in expected:
+                files = step["files"]
+                if "gems-manifest.json" in files:
+                    manifest = json.loads(files["gems-manifest.json"])
+                    speech = re.findall(r"(?m)^\*\*Transcript:\*\* (.+)$", files["gems.md"])
+                    assert len(speech) == len(manifest["gems"])
+                    for gem, line in zip(manifest["gems"], speech):
+                        gem["transcript"] = line
+                    files["gems-manifest.json"] = json.dumps(manifest, indent=2, ensure_ascii=False)
                 commands = step["commands"]
                 for i in range(len(commands)-1, -1, -1):
                     if commands[i]["command"] == "node" and commands[i]["argv"][0].endswith("stalker-complete-run.mjs"):

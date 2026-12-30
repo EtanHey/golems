@@ -38,6 +38,57 @@ teardown() {
   done
 }
 
+@test "filtered reviews report interrupted checks" {
+  printf '%s\n' '#!/bin/bash' 'echo "$MESSAGE" >&2' 'exit "$CODE"' > "$TEST_ROOT/cr"
+  printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
+  chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
+  for kind in accessibility security pr-ready; do
+    script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/$kind.sh"
+    for code in 0 1; do
+      for message in "Rate limit exceeded" "Please sign in" "Login required"; do
+        run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="$message" CODE="$code" bash "$script"
+        [ "$status" -ne 0 ]
+        [[ "$output" == *"$message"* ]] || return 1
+        [[ "$output" != *"✅"* ]] || return 1
+      done
+    done
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Server unavailable" CODE=1 bash "$script"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Server unavailable"* ]] || return 1
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" MESSAGE="Review complete" CODE=0 bash "$script"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"✅"* ]] || return 1
+  done
+}
+
+@test "review diagnostics respect streams and reuse the filtered review" {
+  printf '%s\n' '#!/bin/bash' 'echo fixture' > "$TEST_ROOT/git"
+  printf '%s\n' '#!/bin/bash' 'echo "$*" >> "$LOG"' \
+    'if [[ "$*" == *--plain* && -n "$FULL" ]]; then echo "$FULL" >&2; exit 1; fi' \
+    'if [[ "$*" == *--prompt-only* ]]; then printf "%b\\n" "$BODY"; fi' > "$TEST_ROOT/cr"
+  chmod +x "$TEST_ROOT/cr" "$TEST_ROOT/git"
+  script="$REPO_ROOT/skills/golem-powers/coderabbit/scripts/pr-ready.sh"
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" FULL="Full review stopped" bash "$script"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Full review stopped"* ]] || return 1
+  [[ "$output" != *"✅"* ]] || return 1
+  for body in "Rate limit exceeded" "Please sign in" "Login required"; do
+    run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY="$body" bash "$script"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Review incomplete"* ]] || return 1
+    [[ "$output" != *"✅"* ]] || return 1
+  done
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/log" BODY="requests are not authenticated" bash "$script"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Security issues found"* ]] || return 1
+  run env -i PATH="$TEST_ROOT:/usr/bin:/bin" LOG="$TEST_ROOT/count" BODY='Rate limit exceeded\nauth\ntoken\naria\nmore\ndone' bash "$script"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Security issues found"* ]] || return 1
+  [[ "$output" == *"Potential secrets found"* ]] || return 1
+  [[ "$output" == *"Accessibility issues found"* ]] || return 1
+  [ "$(wc -l < "$TEST_ROOT/count")" -eq 2 ]
+}
+
 @test "PR loop prevents worker self-merge" {
   grep -F 'A worker must hand the reviewed PR to its lead unmerged.' "$PR_LOOP"
 
@@ -57,11 +108,12 @@ teardown() {
 
 @test "PR merge receipts distinguish the commit message from the PR body" {
   grep -F -- '--body` on `gh pr merge` sets the MERGE COMMIT message, **not** the PR description.' "$PR_LOOP"
-  grep -F 'git log is where you look when you already know something is wrong; the PR page is where you look to find out.' "$PR_LOOP"
+  grep -F 'git log is where you look when you already know something is wrong; the PR page is where you look to find out.' \
+    "$REPO_ROOT/skills/golem-powers/pr-loop/references/merge-and-verification.md"
 }
 
 @test "unique recurring and launchd guidance is preserved on demand" {
-  grep -F 'import "../lib/load-env"' "$REPO_ROOT/skills/golem-powers/cmux-agents/references/platform-notes.md"
+  grep -F 'import "../lib/load-env"' "$REPO_ROOT/skills/golem-powers/cyber/references/shell.md"
   grep -F 'use a clean temporary worktree or sandbox' "$REPO_ROOT/skills/golem-powers/whats-new/SKILL.md"
   grep -F 'temporarily remove two or three candidate rule files there' "$REPO_ROOT/skills/golem-powers/whats-new/SKILL.md"
 }
@@ -127,7 +179,7 @@ teardown() {
 }
 
 @test "review rounds match canon 9 without a forced second clean review" {
-  grep -F 'One clean review at headRefOid with required checks green may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.' "$PR_LOOP"
+  grep -F 'One clean review covering `headRefOid`, with required checks green at that exact head, may merge; round 2 only for BLOCKING findings; no round 3 (canon #9): after round 2 the lead verifies the final fixes, or the unfinished behaviour is parked.' "$PR_LOOP"
   run grep -Ei 'minimum (2|two)|Max 3|go to round 3|round 3 requires|lead exception written' "$REPO_ROOT/skills/golem-powers/pr-loop/references/review-loop.md" "$REPO_ROOT/skills/golem-powers/pr-loop/references/dispatch-and-handoffs.md"
   [ "$status" -eq 1 ]
 }
@@ -152,7 +204,7 @@ teardown() {
   [ "$status" -eq 1 ]
 }
 
-@test "Loop-record is a readiness gate and template records same-vendor reason" {
+@test "Loop-record is a readiness gate and the docs give the same-vendor allowance lines" {
   [ ! -e "$REPO_ROOT/skills/golem-powers/pr-loop/adapters/cursor.md" ]
   grep -F 'Missing Loop-record = not ready.' "$PR_LOOP"
   for adapter in claude.md capabilities.yaml codex.md; do
@@ -160,7 +212,8 @@ teardown() {
   done
   CREATION="$REPO_ROOT/skills/golem-powers/pr-loop/references/pr-creation.md"
   grep -F 'Loop-record: implementer=<vendor/model/effort> reviewer=<vendor/model|none> rounds=<inner>/<remote> defects=<n> role=<lead|worker>' "$CREATION"
-  grep -F 'A same-vendor review states its reason.' "$CREATION"
+  grep -F 'Vendor-refusal: pr=<N> vendor=<vendor> category=<word>' "$CREATION"
+  grep -F 'Same-vendor-allowance: pr=<N> allowed-by=<owner|orc> evidence=<link to that comment> reason=<text>' "$CREATION"
 }
 
 @test "cron example never dispatches merge solely on MERGEABLE" {

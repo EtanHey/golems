@@ -16,13 +16,18 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 // Stdlib modules hooks import at top level or lazily (runpy, parsers, helpers).
 const SHADOWED = ["json", "re", "ast", "fnmatch", "hashlib", "shlex", "subprocess", "datetime", "pathlib", "glob",
-  "signal", "tempfile", "uuid", "traceback", "dataclasses", "argparse", "socket", "contextlib", "io", "typing",
+  "signal", "sqlite3", "tempfile", "uuid", "traceback", "dataclasses", "argparse", "socket", "contextlib", "io", "typing",
   "functools", "collections", "pkgutil", "warnings", "stat", "time", "base64", "urllib", "importlib", "textwrap"];
 
 // Deny inputs where the hook has one; otherwise an ordinary event (the planted code must still never run).
 const PAYLOADS = {
   "m1-window-gate": { tool_name: "Bash", tool_input: { command: "bun test" }, deny: true },
   "heredoc-guard": { tool_name: "Bash", tool_input: { command: "echo ok" } },
+  "antigravity-brief-gate": { tool_name: "mcp__t3-code__delegate_task", deny: true,
+    tool_input: { task: "npm install", target: { providerInstanceId: "antigravity" } } },
+  "thread-settle-gate": { tool_name: "mcp__t3-code__t3_thread_organize", tool_input: { action: "settle" } },
+  "thread-group-gate": { tool_name: "mcp__t3-code__t3_thread_group", deny: true,
+    tool_input: { action: "group", group: { id: "domain-id", name: "Infrastructure" } } },
   "secret-read-guard": { tool_name: "Bash", tool_input: { command: "printenv" }, deny: true },
   "human-confirm-gate": { tool_name: "Bash", tool_input: { command: "git push -f origin main" }, deny: true },
   "block-dangerous-commands": { tool_name: "Bash", tool_input: { command: "open -a \"Google Chrome\"" }, deny: true },
@@ -36,8 +41,17 @@ const PAYLOADS = {
   "frustration-capture": { hook_event_name: "UserPromptSubmit", prompt: "no, that's wrong, I told you already" },
   "research-link-reminder": { hook_event_name: "UserPromptSubmit", prompt: "https://docs.google.com/document/d/FIXTURE_DOC_ID_0001/edit" },
   "daemon-gate-precheck": { tool_name: "Bash", tool_input: { command: "ls" } },
+  // A merge whose PR is not literal: refused before any GitHub call, after the shared reader loads.
+  "merge-gate": { tool_name: "Bash", tool_input: { command: "gh pr merge $PR --merge" }, deny: true },
   // No T3 thread id in this env: the hook stays silent (exit 0), planted modules or not.
   "worker-permission": { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "ls" } },
+};
+
+// Sibling skill files a hook loads by path, beyond its own source and _shared.
+const EXTRA_SOURCES = {
+  "antigravity-brief-gate": ["skills/golem-powers/secret-read-guard/hooks", "skills/golem-powers/secret-read-guard/secret-files.json",
+    "skills/golem-powers/agent-routing/references/antigravity-hard-rules.md"],
+  "merge-gate": ["skills/golem-powers/human-confirm-gate/hooks"],
 };
 
 const entries = new Map();
@@ -73,6 +87,7 @@ function setup(id, e) {
   const source = e.source;
   const isFile = source.endsWith(".py");
   copy(isFile ? path.dirname(source) : source);
+  for (const rel of EXTRA_SOURCES[id] ?? []) copy(rel);
   copy("scripts/hooks/fail-open.py");
   // Some manifest sources copy the hooks directory, including fleet-jobs.
   // Keep its cross-directory support in the same synthetic checkout.
@@ -93,7 +108,8 @@ function setup(id, e) {
     writeFileSync(path.join(lock, "owner.json"), JSON.stringify({ stem: "a".repeat(40) + "-20300101T010203000000", uid: process.getuid() }));
   }
   return { tree, entry, args, flags, home, closed, launcher: path.join(tree, "scripts/hooks/fail-open.py"),
-    dirs: [...new Set([...pyDirs(path.join(tree, isFile ? path.dirname(source) : source)), ...pyDirs(path.join(tree, "skills/golem-powers/_shared"))])] };
+    dirs: [...new Set([...pyDirs(path.join(tree, isFile ? path.dirname(source) : source)), ...pyDirs(path.join(tree, "skills/golem-powers/_shared")),
+      ...(EXTRA_SOURCES[id] ?? []).filter((rel) => statSync(path.join(tree, rel)).isDirectory()).flatMap((rel) => pyDirs(path.join(tree, rel)))])] };
 }
 
 function invoke(fx, payload, marker, direct = false) {

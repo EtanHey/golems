@@ -28,7 +28,7 @@ _ralph_setup_secrets() {
   done
 }
 _repogolem_build_title() {
-  local emoji label="$2" task="${3:-${CMUX_AGENT_TASK_NAME:-}}"
+  local emoji label="$2" task="${3:-}"
   emoji=$(jq -r --arg p "$1" '.projects[$p].emoji // ""' "$RALPH_REGISTRY_FILE") || return $?
   [[ -n "$emoji" ]] && label="$emoji $label"
   [[ -n "$task" ]] && label="$label: $task"

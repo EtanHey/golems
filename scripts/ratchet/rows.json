@@ -2,7 +2,109 @@
   "schema": 1,
   "rows": [
     {
+      "id": "guards-detached-feature-push",
+      "metric": "Source hook permits one named feature destination from detached HEAD and refuses bare, empty and protected targets",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "95f8d0c6e7ce0f5907660ea47b17894209d4bf00",
+      "fix_sha": "b26eb2e5184fb09eb402584a40a97cbcba3b4d8e",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider scripts/tests/test_block_dangerous_commands.py",
+      "timeout_s": 60
+    },
+    {
+      "id": "explicit-top-level-settle",
+      "metric": "Claude alone requires an explicit settle target for known top-level callers and allow delegates and unknown state",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "7afebc458ba609f5c609ccfcdef6624f4f20aa03",
+      "command": "bun test ./scripts/tests/thread-settle.test.mjs"
+    },
+    {
+      "id": "mac-display-power",
+      "overlap": true,
+      "metric": "Claude and Codex shell hooks refuse display locks and power changes while allowing diagnostics and plain text",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "53e02e6c576c368ea203bd7b1b433cdcc69c0046",
+      "command": "python3 -B skills/golem-powers/m1-window-gate/tests/test_display_power.py"
+    },
+    {
+      "id": "guards-daily-refusal-accounting",
+      "metric": "Daily CLI replays exactly 92 refusals by rule, preserves right and wrong decisions and detects an undercount",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "22cea5ec113ffc63519c12e5df13ad40bdf86ea9",
+      "fix_sha": "1428b3d6ff8425b67fc66c5fb948cee510509071",
+      "command": "node scripts/guards/check-daily.mjs"
+    },
+    {
+      "id": "guards-decision-scorer-synthetic",
+      "metric": "Checks the scorer on synthetic records for at least 100 decisions per Mac, at most 1% wrong and zero wrong allows. Runs no guard and does not measure the observed rate.",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "command": "node scripts/guards/check-decision-rate.mjs"
+    },
+    {
+      "id": "heavy-run-dead-slot-recovery",
+      "metric": "real heavy-run alarms once for a killed holder and verifies safe manual release across a forced slot takeover race",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "113ab5130c5c40f2057678a62245cb925e5fbaca",
+      "fix_sha": "9a6dfa0ab20db056ba087760c0cd1c24827538cd",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_dead_slot_alarm_and_release LaneTests.test_dead_release_rechecks_claim_after_new_holder LaneTests.test_alarm_retries_until_settings_file_is_available"
+    },
+    {
+      "id": "heavy-run-slow-memory-reading",
+      "metric": "real heavy-run with a ps that never answers: a healthy job keeps its own exit code; readings failing for good stop it after the window with the exception logged; a runaway is still stopped while readings flap",
+      "kind": "real",
+      "runner": "mac",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "e2192458a81b04d7225ef845e6c0a11ab0a990d4",
+      "fix_sha": "482f909c7cc246680c0010e36670a463d85d9924",
+      "command": "python3 -B scripts/tests/test_heavy_run_slots.py LaneTests.test_slow_ps_does_not_stop_healthy_job && python3 -B scripts/tests/test_heavy_watchdog.py WatchdogTests.test_readings_failing_for_good_stop_after_window WatchdogTests.test_runaway_stopped_while_readings_flap",
+      "timeout_s": 120
+    },
+    {
+      "id": "publication-boundary-vocabulary",
+      "metric": "added-line guard allows session prose and refuses structured records and private path shapes",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "d55a60ac983ba3617cbe89aec161ebef55257dad",
+      "fix_sha": "2647fdcfd5a28e733d875c7520d216b047e22848",
+      "command": "out=$(node --test --test-reporter=tap --test-name-pattern='publication boundary vocabulary' scripts/tests/boundary-prepush.test.mjs) && printf '%s\\n' \"$out\" | grep -qx '# pass 16'"
+    },
+    {
+      "id": "git-guardian-sql-search",
+      "metric": "Source hook accepts literal Git and ripgrep search patterns and refuses destructive SQL outside patterns",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "69e4443b0142c401ebe9cfbdf9f86c156c18aa55",
+      "fix_sha": "c6e08bc7f5f66d2f1389261108dc55867cba3f70",
+      "command": "python3 -B -m pytest -q --tb=no -p no:cacheprovider skills/golem-powers/git-guardian/hooks/tests/test_pre_tool_use.py -k sql_search",
+      "timeout_s": 60
+    },
+    {
       "id": "git-guardian-secret-write-targets",
+      "overlap": true,
       "metric": "real hook separates report data from secret write targets and names forced worktree removal",
       "kind": "unit",
       "runner": "ci",
@@ -255,6 +357,33 @@
       "command": "python3 scripts/ratchet/measure-code.py --lines skills/golem-powers/tmp-block/hooks/tmp-block-pretooluse.py"
     },
     {
+      "id": "size-skill-agent-routing",
+      "metric": "skills/golem-powers/agent-routing/SKILL.md bytes; over: shorten it or move text to references/",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 48918,
+      "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/agent-routing/SKILL.md"
+    },
+    {
+      "id": "size-skill-large-plan",
+      "metric": "skills/golem-powers/large-plan/SKILL.md bytes; over: shorten it or move text to references/",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 21048,
+      "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/large-plan/SKILL.md"
+    },
+    {
+      "id": "size-skill-pr-loop",
+      "metric": "skills/golem-powers/pr-loop/SKILL.md bytes; over: shorten it or move text to references/",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "max",
+      "ceiling": 22114,
+      "command": "python3 scripts/ratchet/measure-code.py --bytes skills/golem-powers/pr-loop/SKILL.md"
+    },
+    {
       "id": "live-tier-freshness",
       "metric": "latest guarded master merge has an exact-head all-PASS lead live-tier receipt",
       "kind": "unit",
@@ -342,6 +471,42 @@
       "timeout_s": 60
     },
     {
+      "id": "secret-read-literal-data",
+      "metric": "Real source hook accepts literal report writes and clear docs searches while refusing the execution and secret-file controls",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "0c0200a4cddab13c513b32dad9338ad1d156dc1e",
+      "fix_sha": "90cb5e68a1bc9234450dbe2dc91d7da42155a973",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py",
+      "timeout_s": 60
+    },
+    {
+      "id": "secret-write-in-repo",
+      "metric": "Real Claude hook and Codex adapter refuse every covered secret write inside a Git working tree and allow placeholders, references, hashes, invented keys and writes outside repos",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "d70e36dedc49c759405348d0802711cdecb2905c",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_secret_repo_writes.py",
+      "timeout_s": 120
+    },
+    {
+      "id": "secret-read-temp-home",
+      "metric": "Source hook allows an unused temporary home path and refuses directory listings, reads and unknown uses",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "32cda78e974174a27bbfeeeae29368f64aeda8a9",
+      "fix_sha": "032c7f4de5a3039fec142864b2045133a08c3d88",
+      "command": "python3 -B -m pytest -q -p no:cacheprovider skills/golem-powers/secret-read-guard/tests/test_data_writes.py -k \"test_temporary_home_path or test_executed_reads_stay_refused\"",
+      "timeout_s": 60
+    },
+    {
       "id": "owner-catalog-skill-links",
       "metric": "Synthetic owner catalog links: real parity CLI fails before linking and passes after; incomplete receipts refuse LIVE",
       "kind": "real",
@@ -366,6 +531,7 @@
     },
     {
       "id": "qa-video-tile-noun",
+      "overlap": true,
       "metric": "real visual-batch CLI recovers bare tile nouns, rejects malformed tile punctuation, and preserves executed base verdicts on T-shaped cases",
       "kind": "real",
       "runner": "ci",
@@ -395,6 +561,18 @@
       "bug_sha": "b634e9b462f5467af138bde36fb143c9581ffe0c",
       "fix_sha": "fdbbf21d88b3dbba30646482e856003945e524ca",
       "command": "python3 -m pytest -q skills/golem-powers/qa-video/tests/test_retina_admission.py"
+    },
+    {
+      "id": "weave-tokens-per-distinct-find",
+      "metric": "Offline CLI counts reader retries and checker tokens per distinct held find across overlapping spans",
+      "kind": "real",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "25597937d293ec3ee97ac640074d220c13fc3158",
+      "fix_sha": "a2539175cf28a4492b3b22ee7d3e2b5d42c61da0",
+      "command": "python3 -B skills/golem-powers/weave/scripts/__tests__/test_run_cost.py",
+      "timeout_s": 30
     },
     {
       "id": "weave-indexed-followups",
@@ -434,6 +612,7 @@
     },
     {
       "id": "weave-claude-producer",
+      "overlap": true,
       "metric": "Weave Claude CLI binds native parents, screens complete units and withholds ambiguous or oversized views",
       "kind": "real",
       "runner": "ci",
@@ -462,11 +641,23 @@
       "kind": "real",
       "runner": "ci",
       "direction": "max",
-      "ceiling": 495,
+      "ceiling": 494,
       "bug_sha": "1f4af5a347268b0d0e7c233083dbef96a244524b",
       "fix_sha": "948c5f1f68209f96c41e517a196c358b0bcac481",
       "command": "python3 -B scripts/ratchet/test-subprocess-env.py",
       "timeout_s": 300
+    },
+    {
+      "id": "merge-gate-unchecked-merge",
+      "metric": "every PreToolUse hook the manifest registers, run through the real launcher with a stubbed gh and preflight, refuses an unpinned or not-ready merge into an EtanHey default branch and passes a ready pinned one",
+      "kind": "unit",
+      "runner": "ci",
+      "direction": "pass",
+      "ceiling": true,
+      "bug_sha": "4add6dca752a5818740c76b421f2fae29254d4ca",
+      "fix_sha": "ae5c4ee3f73824196d40501a2c1578b27ab2f10f",
+      "command": "python3 -B scripts/tests/test_merge_gate.py RegisteredChain -v",
+      "timeout_s": 120
     }
   ]
 }

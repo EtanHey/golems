@@ -509,7 +509,11 @@ def match_prefixes(mirrors, messages, shapes):
             continue
         # The same text can have several distinct shapes. Keep rejected copies
         # in input order for the mismatch report.
-        copies = shapes[key][messages[key]:]
+        # Reserve exact matches for copies that cannot take a prefix first.
+        copies = shapes[key]
+        order = sorted(range(len(copies)), key=lambda i: copies[i] == (1, False))
+        reserved = set(order[:messages[key]])
+        copies = [copy for i, copy in enumerate(copies) if i not in reserved]
         eligible = [i for i, (parts, elements) in enumerate(copies) if parts == 1 and not elements]
         count = 0
         for body in candidates.get(turn, ()):

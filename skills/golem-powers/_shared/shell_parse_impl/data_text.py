@@ -7,9 +7,9 @@ import re
 import shlex
 
 
-from .substitutions import _dollar_substitution
+from .substitutions import _backtick_substitution, _dollar_substitution
 from .heredocs import _heredoc_delimiter_span, _mask_heredoc_body_lines
-from .structure import structural_source_with_status
+from .structure import _scan_structure
 
 
 # ── git-guardian: file-write heredoc stripping (moved from git_safety.py) ──────
@@ -18,7 +18,7 @@ from .structure import structural_source_with_status
 # unquoted ones. Both live here so they can converge in one place (GO-5 PR-4).
 
 
-_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*")
+_HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)")
 
 
 def _heredoc_word(raw: str) -> tuple[str, bool]:
@@ -155,6 +155,16 @@ _HEREDOC_INTERPRETERS = {"python", "python3", "node", "bun", "deno", "ruby", "pe
 # Anything else keeps its quoted text: `psql -c '…'`, `bash -c '…'`, `eval`.
 _DATA_COMMANDS = {"echo", "printf", "gh"}
 _GIT_DATA_SUBCOMMANDS = {"commit", "tag", "notes"}
+
+# Match literal message readers. Keeping the option grammar closed ensures
+# that a file flag used as another option's value cannot qualify the header.
+_GIT_STDIN_MESSAGE_HEADER = re.compile(
+    r"[ \t]*git[ \t]+(?:(?P<commit>commit)|tag|notes[ \t]+add)"
+    r"(?:[ \t]+(?:-q|--quiet|--no-verify))*"
+    r"[ \t]+(?:(?:-F|--file)[ \t]+-|--file=-)"
+    # Only commit accepts the explicit separator before its literal path here.
+    r"(?:[ \t]+(?(commit)(?:--[ \t]+)?)[A-Za-z0-9_][\w./-]*)?[ \t]*"
+)
 
 
 def _interpreter_heredoc_header(header: str, *, piped: bool = False) -> bool:
@@ -385,6 +395,21 @@ def _data_argument_quote_end(text: str, start: int) -> int:
     return len(text)
 
 
+def _substitution_end(prefix, command, offset):
+    # Start on the next *header* line, after any intervening heredoc bodies.
+    # Grow the window geometrically so many short substitutions don't copy
+    # the remaining command, and long ones don't rescan every prefix.
+    parse = _dollar_substitution if prefix.startswith("$(") else _backtick_substitution
+    size = max(64, len(prefix))
+    while True:
+        found = parse(prefix + command[offset:offset + size], 0)
+        if found is not None:
+            return offset + found[1] - len(prefix)
+        if offset + size >= len(command):
+            return len(command)
+        size *= 2
+
+
 def shell_text_without_heredoc_bodies(
     command: str, *, _preserve_heredoc_delimiters: bool = False
 ) -> str:
@@ -398,15 +423,20 @@ def shell_text_without_heredoc_bodies(
     commands. Scanning that prose blocks the act of reporting the bug. Quoted
     heredocs execute nothing; unquoted heredocs expose only `$()`/backticks.
     """
+    if "<<" not in command:
+        return _mask_data_argument_quotes(command)
     # A compound can pipe its output after the heredoc's closing delimiter.
     # Admit new prefixes only without outer pipes/substitutions; prose inside
     # heredoc bodies must not participate in this conservative context check.
     context = _mask_heredoc_body_lines(command)
     allow_prefixes = not re.search(r"[|`]|[<>$]\(", context)
     output = []
-    header_source = ''
+    quote, comment, unfinished = None, False, ""
+    offset = skip_until = 0
     pending: list[tuple[str, bool, bool, bool]] = []
     for source_line in command.splitlines(keepends=True):
+        start_offset = offset
+        offset += len(source_line)
         line = source_line.rstrip("\r\n")
         ending = source_line[len(line):]
         if pending:
@@ -438,11 +468,28 @@ def shell_text_without_heredoc_bodies(
         # Carry shell quote state across header lines, but never feed heredoc
         # prose back into that state. A closing multiline data quote can
         # otherwise mask the real heredoc operator on the same line.
-        offset = len(header_source)
-        header_source += source_line
-        header_scan = structural_source_with_status(header_source)[0][offset:offset + len(line)]
+        if unfinished:
+            skip_until = _substitution_end(unfinished, command, start_offset)
+            unfinished = ""
+        skipped = max(0, skip_until - start_offset)
+        if skipped >= len(source_line):
+            output.append(source_line)
+            continue
+        # A comment can start immediately after ')' but not a backtick.
+        prefix = "_" if skipped and source_line[skipped - 1] != ")" else ""
+        scan, quote, comment, unfinished = _scan_structure(prefix + source_line[skipped:], quote, comment)
+        header_scan = (" " * skipped + scan[len(prefix):])[:len(line)]
         for match in _HEREDOC_RE.finditer(header_scan):
-            parsed = _heredoc_delimiter_span(line, match.end())
+            # The structural scan also blanks a delimiter's quoting backslash.
+            # Skip whitespace on the original source to retain that quoting.
+            start = match.end()
+            while start < len(line) and line[start] in " \t":
+                start += 1
+            # A backslash that ends the line is a line continuation to the
+            # shell, not a quoted delimiter: read none, as master's `\s*` did.
+            if start == len(line) - 1 and line[start] == "\\":
+                continue
+            parsed = _heredoc_delimiter_span(line, start)
             if parsed:
                 delimiter, quoted, word_end = parsed
                 segment_start = max(
@@ -455,8 +502,12 @@ def shell_text_without_heredoc_bodies(
                 file_write = _literal_file_heredoc_header(
                     header, piped=piped, allow_prefixes=allow_prefixes
                 ) or _interpreter_heredoc_header(header, piped=piped)
+                git_message = (
+                    quoted and not piped
+                    and _GIT_STDIN_MESSAGE_HEADER.fullmatch(header) is not None
+                )
                 pending.append(
-                    (delimiter, quoted, bool(match.group(1)), file_write)
+                    (delimiter, quoted, bool(match.group(1)), file_write or git_message)
                 )
         output.append(source_line)
     return _mask_data_argument_quotes("".join(output))

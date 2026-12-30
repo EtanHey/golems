@@ -6,12 +6,13 @@ execute: scripts/default.sh
 
 # /qa-video — Video-Based QA + Gems Pipeline
 
-**One judge, gatherers under it.** The seat that receives a QA request dispatches ONE `claude.judgment` judge
+**One judge, gatherers under it.** The seat that receives a QA request dispatches ONE judge (role and call: § Execution routing)
 as a delegate child (T3 `delegate_task`; a Claude terminal seat `Agent`), never a top-level thread.
 The judge dispatches visible T3 gatherer children with image attachments: scripts extract, crop
 and measure; gatherers read frames and return JSON findings with opaque IDs and decoded `pts_s`.
 The judge connects those findings over time, decides findings, and spot-checks at most 2 frames per reported finding.
-Judge: start with `bash scripts/default.sh plan <video> <workdir>`. Reading sheets, measuring pixels
+Judges run `bash scripts/default.sh plan <video> <workdir> <mode>` with the declared `qa`, `debrief` or `review` mode.
+For gems, follow `workflows/gems.md`. Reading sheets, measuring pixels
 by eye or hand-writing a measuring script is off-route: stop and gather.
 Never write "read the frames yourself" in a brief, and never obey one (§ Execution routing).
 If your brief makes you the judge, dispatch no other judge; you are "the QA seat" below.
@@ -28,8 +29,9 @@ No headless model CLI is allowed in ANY qa-video mode (qa, debrief, review, gems
 Every NEW sheet, frame or crop read uses a visible T3 `delegate_task` child pinned to
 `claude.subagent.cheap` through `standards/model-roles.json`, then
 `t3_thread_send_attachments` hands over image bytes. Readers need no tools for the read.
-Use subscription authentication through the traced hub; verify `proxy_usage.auth_type=oauth`
-for the child requests. A CLI session label alone does not prove billing. Never load an API key.
+Use subscription authentication through the traced hub. Receipts cannot bind a child's
+requests to hub rows (T3 does not expose the provider session ID), so per-child billing
+stays UNKNOWN. A CLI session label alone does not prove billing. Never load an API key.
 See [T3 image reader](references/t3-image-reader.md) for the hand-off and per-window receipts.
 Legacy experiments are outside every qa-video mode; no shell inference fallback.
 
@@ -65,9 +67,9 @@ with the error receipt path. Preserve the transcript and unfinished notes as evi
 The partial-report rules below apply only when some frames were successfully read. A launch,
 auth startup, transcript, empty response or NOT DETERMINED-only response is not a visual read.
 **Pointer-only judge reads do NOT count as valid visual reads.** The minimum gate requires
-successful gathering of admitted sheets/stills, re-derived from fresh T3 state and live
-provider image blocks. Saved Read transcripts, summaries and prose attestations never
-replace that evidence. Pointer frames remain mandatory additional evidence.
+successful gathering of admitted sheets/stills, re-derived from T3 reads the receipt
+script makes itself. Saved Read transcripts, saved exports, summaries and prose
+attestations never replace that evidence. Pointer frames remain mandatory additional evidence.
 
 `default.sh plan` starts a new run ID in `visual/run.json`, invalidating prior receipts even when
 pixels are identical. If dense/index.tsv exists it computes and prints the whole-run estimate;
@@ -76,17 +78,20 @@ otherwise admission is PENDING. After extraction, before ANY delegate reader, ru
 targeted debrief still paths. This writes `visual/cost-admission.json` as ADMITTED or COST_HOLD.
 `default.sh gather` returns NEEDS_READERS; it launches no model. Validate the same admission before every window attachment upload with
 `reader-policy.py validate <admission> <all window paths>`. Admission accumulates images and
-cannot shrink within a run. Keep each window's child link, attachment IDs, hashes, model,
-text findings and exported T3 activity in `visual/t3/`. To save activity, call MCP
-`t3_thread_read` with `view: "activity", afterPosition: -1, runLimit: 50,
-limit: 100, maxCharsPerItem: 20000`; follow every
-`nextPosition` while `hasMore`, then write the ordered `structuredContent` pages
-as one JSON array to `visual/t3/<window>/activity.json` with your file-write tool.
-There is no CLI activity-export command. Pass that array file directly to
-`t3-read-receipt.py`; the [reader reference](references/t3-image-reader.md) gives
-exact call parameters and completeness rules. Record its receipt with
-`t3-read-receipt.py` as described in the reader reference. Finalize independently re-derives the receipt from fresh T3 state and the parent-selected live provider session; pass --provider-session for each child. A receipt file alone never counts. It requires a successful
-current-run native read; a readiness message or upload acceptance is not a read.
+cannot shrink within a run. Before each dispatch, mint the window with
+`reader-policy.py window <workdir> <window> <images...>`; its window ID and opaque image
+IDs are the only ones to use, and each reader runs with `isolation: "worktree"`. Keep each
+window's send result and text findings in `visual/t3/<window>/`. Record each receipt with
+`t3-read-receipt.py <workdir> <window> <send.json> <findings.json>`: it reads the child
+with `t3 thread show` and, read-only, T3's state database (activity, runs and the
+attachment message's attachments, for that one child, never message text) plus the stored
+attachment bytes, and saves its thread read. Any T3 read failure stops `T3_UNAVAILABLE`, a
+changed T3 schema stops `T3_SCHEMA_CHANGED` and a read outside the column allowlist stops
+`T3_READ_REFUSED`, with no fallback (the
+[reader reference](references/t3-image-reader.md) step 6 says what counts and what it
+cannot show). Finalize
+re-derives every receipt and counts only verified windows. A receipt file alone never
+counts; a readiness message or upload acceptance is not a read.
 
 ## Visual-first exhaustive override (gems / debrief / review)
 
@@ -132,7 +137,7 @@ Read the user's request and route to the right workflow:
 |-----------|----------|
 | "let's do QA", "test this", "QA round" | [workflows/record.md](workflows/record.md) — Pre-QA checklist + recording setup |
 | "I recorded QA", QA path to .mov file | [workflows/process.md](workflows/process.md) — Stalker pipeline processing |
-| "send fixes to Codex", "hand off findings" | [workflows/handoff.md](workflows/handoff.md) — Agent handoff: T3 by default (findings doc, collab line, end task); cmux only on terminal seats |
+| "send fixes to Codex", "hand off findings" | [workflows/handoff.md](workflows/handoff.md) — Agent handoff: findings doc, collab line, end task |
 | "next round", "retest", "QA round N" | [workflows/iterate.md](workflows/iterate.md) — Multi-round QA cycle |
 | "set up click capture", "qa-record" | [references/click-capture.md](references/click-capture.md) — CGEventTap + qa-record.sh |
 | "debrief", "review this video" | [workflows/process.md](workflows/process.md) — transcript-first debrief/review |
@@ -145,8 +150,8 @@ Read the user's request and route to the right workflow:
 **Execution routing — ONE route per request:**
 
 **One judge, dispatched as a child, where the recording lives.** The requesting seat (a lead, or
-whoever received the request) does no media work: it briefs one `claude.judgment` judge and waits. In T3:
-`delegate_task({title: "qa-video judge: <run>", role: "test", target: {providerInstanceId: "claudeAgent", model: "<node scripts/model-roles.mjs claude.judgment --field model>", options: {fastMode: false}, environmentId: "<the Mac holding the recording, when not this one>"}, task: "Read and follow <WORKDIR>/briefs/qa-judge.md"})`
+whoever received the request) does no media work: it briefs one judge and waits. In T3:
+`delegate_task({title: "qa-video judge: <run>", role: "test", target: {providerInstanceId: "claudeAgent", model: "<node scripts/model-roles.mjs claude.judgment --field model>", options: {effort: "<phase effort>", fastMode: false}, environmentId: "<the Mac holding the recording, when not this one>"}, task: "Read and follow <WORKDIR>/briefs/qa-judge.md"})`
 (per [agent-routing/references/cross-machine.md](../agent-routing/references/cross-machine.md) § 1).
 On a Claude terminal seat: `Agent` with that model and the same brief. Never `t3_thread_launch` or
 `create_threads` for a QA pass. The brief gives the absolute skill path, source, mode, workdir, deadline
@@ -178,10 +183,10 @@ tools it follows the no-dispatch runner contract below.
 
 | Request | Execution owner | Image reader |
 |---|---|---|
-| QA a recording (default) | One `claude.judgment` judge, a delegate child of the requesting seat: extraction scripts in its own shell, then the gather below | Visible T3 delegate_task children pinned to claude.subagent.cheap with t3_thread_send_attachments; else NEEDS_READERS. The judge judges their text and spot-checks ≤2 frames per reported finding |
+| QA a recording (default) | The judge above, a delegate child of the requesting seat: extraction scripts in its own shell, then the gather below | Visible T3 delegate_task children pinned as in Gathering below, with t3_thread_send_attachments; else NEEDS_READERS. The judge judges their text and spot-checks ≤2 frames per reported finding |
 | Debrief/review (default) | The same judge child (`debrief.py` in its own shell), mode=debrief/review | The same gatherers over the ≤24 initial cue-bracketing stills; spot-check per kept visual claim |
 | Extract gems (default) | `Agent(video-gems)` with source and artifact directory | Visible T3 children read every new still via attachments; no dispatch means NEEDS_READERS |
-| Etan explicitly asks for a visible Gemini worker | Lead opens a cmux Gemini worker with `agy --agent video-qa` and an explicit absolute `docs.local` workdir | That worker views sheets and runs the same iterative loop |
+| Etan explicitly asks for a visible Gemini worker | Lead opens a Gemini worker with `agy --agent video-qa` and an explicit absolute `docs.local` workdir | That worker views sheets and runs the same iterative loop |
 
 **Gathering — visible children only:** A named model/exclusion wins; pin it and stop if unavailable.
 Otherwise resolve `claude.subagent.cheap` from standards/model-roles.json and match the live
@@ -202,9 +207,10 @@ at deadline permit only PARTIAL with coverage gaps. Late evidence is a dated add
 **The judge judges.** Gatherer text with frame refs is the evidence the judge judges, not a verdict
 (gatherers never form a verdict): the judge joins it with `frames.tsv` and the transcript, connects
 it over time (what changed across a cue, whether an element's state carries across windows) and
-decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 full-size
-frames — the cited before and after — one image per call, and logs each with
-`scripts/inspected.sh <workdir> <frame> 'spot: before' F4`. Why 2: a spot-check can catch a wrong frame reference
+decides each finding. **Spot-check:** for each finding it reports, the judge Reads at most 2 images —
+the cited before and after — one image per call: each a full-size frame or a `crop.sh` crop of one.
+A crop counts as one of the two; finalize accepts it for that finding. Log each with
+`scripts/inspected.sh <workdir> <frame or crop> 'spot: before' F4`. Why 2: a spot-check can catch a wrong frame reference
 or a misread; Flash-high's 44/44 visual bench (0 fabrications) supports trying this bounded policy, not a
 guarantee of reader accuracy. **Mandatory pointer exception:** the judge opens every must-read
 full-size cue-time frame itself (±0.5s optional), logs `inspected.sh ... 'judge: pointer ...' <srt_index>`,
@@ -250,7 +256,7 @@ artifacts only in the assigned `docs.local` directory or engine report path;
 pass that absolute workdir explicitly. For QA, the parent persists the final note and
 cited evidence under the project `docs/` directory before BrainLayer storage.
 **Never open a terminal pane**
-or type into another surface to run media tools; never `send_to` media commands.
+to run media tools.
 If the selected profile has no shell, stop and ask the lead for the shell-enabled
 pipeline profile (or `video-qa` for the explicitly requested visible route).
 
@@ -318,10 +324,10 @@ If a provenance tool or column is missing, keep reading the frames directly, say
   `scripts/inspected.sh <workdir> <frame> <why> [finding-id]`. The report's
   coverage line is the pasted output of `scripts/coverage-count.sh <workdir>`: `inspected` counts
   spot-checks; historical pre-sort artifacts are counted separately and cannot earn gathering evidence;
-  For `gathered=N/M (batches b1..bK)`, the judge sums each batch's `read_count` from
-  the JSON receipts written by `scripts/t3-read-receipt.py` in `helper-receipts/`
-  for N and sums the admitted image counts for those windows for M. A window
-  without a valid receipt contributes zero reads.
+  For `gathered=N/M (batches b1..bK)`, N is `verified_reads` from
+  `visual/verified-reads.json`, which finalize writes after re-deriving every receipt,
+  and M sums the admitted image counts for those windows. A window the ledger marks
+  unread contributes zero reads.
 - **One image per read.** Spot-checks and gatherer briefs read frames and sheets
   one image per tool call, sequentially; never parallel or batched image reads in one turn.
   On `[media removed …]` (including `[media removed: request limit]`) or a
@@ -368,7 +374,7 @@ If a provenance tool or column is missing, keep reading the frames directly, say
    `QA_COVERAGE_DOWNGRADE=1` records a ledger downgrade and forces COVERAGE FAIL.
    - **Build `cues.tsv`** (`start_s<TAB>end_s<TAB>label`) from:
      - (a) every transcript segment whose text matches action language: click, clicking, press, tap, hover, drag, drop, scroll, open, close, select, toggle, switch, type, "when I", "now I", "this", "here", "look", "watch"
-     - (b) `scripts/scene-cues.sh <video>` output — visual changes catch silent clicks and UI changes the narrator never mentions
+     - (b) `scripts/scene-cues.sh <video>` output — cuts plus sustained motion such as a swipe or scroll; an empty list is inconclusive, not proof nothing happened
      - (c) click logs, if `qa_click_logger` data exists for the session
    - **Run `scripts/dense-windows.sh <video> cues.tsv <outdir> [fps] [pre] [post]`** at 10 fps by default (1–120 accepted; it prints a WARN and repeats frames above `scripts/source-fps.sh`; use up to the source fps for animations). It merges overlapping `[start-1.0s, end+2.0s]` windows, tiles frames into 5x4 contact sheets, and writes `index.tsv` (`sheet_file<TAB>window_start_s<TAB>fps<TAB>tiles<TAB>label`) plus a headerless `frames.tsv` row per extracted frame (`sheet_file`, `tile`, `t_s`, `frame`, `pts_s`, `source`, `sheet`, `sha256`, `repeat_of`, `crop_of`; crop.sh rows use `source=crop` and fill `crop_of` with the parent frame; see [references/provenance.md](references/provenance.md)). Full-size JPEGs (`-q:v 3`) stay beside the sheets as `window_N-f_*.jpg`; `DENSE_FRAME_FORMAT=png` explicitly selects `window_N-f_*.png`. These ledger paths are durable inspection targets: cleanup deletes only unregistered files, never a ledger or keep-list reference. Before dense work, check `df -g` (macOS) or `df -k`; below 100 GB free, **2** parallel dense-window jobs are enforced by a slot lock (`DENSE_SLOTS=0` disables; `DENSE_LOCK_DIR` defaults to `$HOME/.cache/golems/dense-slots` across sessions; `DENSE_SLOT_FREE_GB` sets the threshold; `DENSE_SLOT_WAIT_S` bounds waiting, default 3600 s, with stale empty slots/reclaim guards recovered after 60 s). Times are the decoded pts, so `window_start_s` can be later than the padded cue start; take every timestamp from `frames.tsv`.
    - **Every contact sheet is read, in time order, by the gatherer batch that owns its window.** For each window the gatherer states what the cursor targets, the before/after UI state, what carried over from the previous window or changed since it, and any visual defect, citing tile, frame and `pts_s`. Work within the remaining wall-clock AND image-context budget: the judge's context holds text, plus at most 2 spot-check frames per reported finding; append findings to the text ledger as you go, and stop with honest partial coverage before the deadline. Sheets no gatherer read stay unread, never confirmed.
@@ -381,18 +387,16 @@ If a provenance tool or column is missing, keep reading the frames directly, say
 5. **Findings live in the PROJECT repo** — `docs/qa-session-YYYY-MM-DD-HHMM/` in the project being tested, not in the orchestrator. Each round gets a suffix: `qa-findings-round2.md`.
 
 6. **Persist and iterate** — After each run, brain_store findings with `["qa", "<project>", "round-N"]`;
-   track fixed vs persistent issues across rounds. Gems target insights, opinions, numbers and advice.
+   track fixed vs persistent issues across rounds. Gems target insights, opinions, numbers and advice, plus the required
+   setups and payoffs, new products and coming items ([gems.md](workflows/gems.md) step 7).
 
 7. **BrainLayer is the destination for gems** — Files are intermediate artifacts. Use `brain_digest` for full transcripts/notes, then `brain_store` the structured gems. If BrainLayer is unavailable, write the full output to `docs.local/qa-video/[date]-[title].md` and flag that persistence failed.
 
-8. **One pipeline route** — a named model/subagent owns the entire pass under
-    Subagent routing; otherwise debrief and review follow the default QA route. QA: one `claude.judgment` judge child,
-    on the machine holding the recording, owns extraction, hotspots and refinement in its own Bash, then fans the
-    frame windows out to gatherers (visible T3 children + attachments → TOOLING FAILURE)
-    and judges their text, spot-checking ≤2 frames per reported finding;
-    no single runner. Gems uses `video-gems`. A cmux `video-qa` worker is allowed only on Etan's explicit visible-Gemini-worker
-    request. This rule and the routing table are the same contract. Persistence
-    and archival follow the evidence pass.
+8. **One pipeline route** — the § Execution routing table is this rule: a named model/subagent owns the entire pass under
+    Subagent routing; otherwise debrief and review follow the default QA route. The judge child, on the machine holding
+    the recording, owns extraction, hotspots and refinement in its own Bash; with no visible T3 gatherer children it reports
+    TOOLING FAILURE; no single runner. Gems uses `video-gems`. A `video-qa` worker is allowed only on Etan's explicit
+    visible-Gemini-worker request. Persistence and archival follow the evidence pass.
 
 ---
 
@@ -441,8 +445,8 @@ bash "$SCRIPTS/run-step.sh" "$WORKDIR" extract -- bash "$SCRIPTS/extract.sh" "$V
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" coverage -- bash "$SCRIPTS/coverage.sh" "$VIDEO" "$WORKDIR"
 # Wait for coverage.exit=0. Read SRT; write chosen transcript hotspots to cues.tsv, then add scene cues.
 bash "$SCRIPTS/run-step.sh" "$WORKDIR" scene -- bash "$SCRIPTS/scene-cues.sh" "$VIDEO"
-# After logs/scene.exit exists and is 0, append the scene TSV output:
-cat "$WORKDIR/logs/scene.log" >> "$WORKDIR/cues.tsv"
+# After logs/scene.exit exists and is 0, append the scene TSV output, naming the run folder literally:
+cat <workdir>/logs/scene.log >> <workdir>/cues.tsv
 python3 "$SCRIPTS/must-read.py" plan "$WORKDIR"
 python3 "$SCRIPTS/narration-evidence.py" plan "$WORKDIR"
 python3 "$SCRIPTS/must-read.py" extract "$VIDEO" "$WORKDIR"

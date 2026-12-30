@@ -96,7 +96,7 @@ def test_goal_contract_routes_worker_questions_to_the_lead_and_settles():
     assert "workers never ask Etan routing questions" in text
     assert "settle idle workers" in text
     assert "t3_pending_request_respond" in text
-    for token in ("task_cancel", "unwatch_pull_request", "close the pane", "Idle"):
+    for token in ("task_cancel", "unwatch_pull_request", "Idle"):
         assert token in text, token
     assert ATTRIBUTION in text
 
@@ -137,7 +137,7 @@ def test_no_private_tailnet_url_in_public_skills():
 
 def test_cleanup_receipt_documents_an_executable_parent_path_for_direct_git():
     text = read(CONTRACT)
-    for token in ("direct-git worktrees", "cmux worker", "parent from outside", "PREFLIGHT_RECEIPT",
+    for token in ("direct-git worktrees", "parent from outside", "PREFLIGHT_RECEIPT",
                   "git worktree remove rc 0", "path absent (lstat)", "REMOVE_RC=$?",
                   "git worktree list --porcelain"):
         assert token in text, token
@@ -418,7 +418,7 @@ def test_t3_managed_retirement_uses_official_adapter():
 def test_interim_parent_block_is_only_for_direct_git_worktrees():
     text = section(read(CONTRACT), "## Parent retirement path")
     assert "For a T3 child" not in text
-    assert "`<repo>/.worktrees/` and other direct-git worktrees, such as cmux workers" in text
+    assert "For repo `<repo>/.worktrees/` and other direct-git worktrees, run this only in the parent" in text
 
 
 def test_allowlisted_caches_do_not_release_docs_local_hold():

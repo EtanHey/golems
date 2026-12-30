@@ -10,8 +10,7 @@ from unittest.mock import patch
 import test_gate
 
 
-class Enclave(unittest.TestCase):
-    tearDown = test_gate.Gate.tearDown
+class Enclave(test_gate.GateFixture):
     run_hook = test_gate.Gate.run_hook
     commit_pins = test_gate.Gate.commit_pins
     def setUp(self):

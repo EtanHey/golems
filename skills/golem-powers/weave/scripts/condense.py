@@ -36,7 +36,10 @@ or zsh -c/-lc. Analyze bare and double-quoted $(...) recursively. Hold a
 computed executable or wrapper argument with its substitution class. A quoted
 heredoc delimiter protects literal data. With an unquoted delimiter, analyze
 substitutions too. Shells reading stdin run the body as a script. Other known
-interpreters, ssh and unexplained wrappers hold for adjudication. Undated
+interpreters, ssh and unexplained wrappers hold for adjudication.
+Every python, python3 or python3.N -c launch holds as unknown_shell_wrapper,
+whatever its script: at any path, after options or redirects before -c, with
+an attached -cSCRIPT and behind uv run. Nothing reads inside the script. Undated
 evidence and incomplete live tails are reported per unit. A valid inventory
 can be incomplete. Inspect coverage and exclusions before claiming coverage.
 Keep all outputs private. Discovery needs the adjacent coverage.json receipt.
@@ -884,10 +887,13 @@ def condense(path, meta, limit, text_limit, state, rows, owners, errors, redacti
         base.update(ts=(string(record.get("timestamp")) if record else None),
                     raw_path=str(path), raw_line=number)
         if error:
+            if error == "source_shrank":
+                raise ValueError(error)
             row = dict(base, kind="error", tool=None, size_bytes=raw_bytes, text=error, outcome=error)
             emit(rows, row)
             emit(errors, row)
             counts["errors"] += 1
+            counts["second_pass_parse_errors"] += 1
             continue
         for kind, tool, body, details, _ in events(record, meta["harness"], state):
             reason = None
@@ -1189,9 +1195,9 @@ def expand_heredoc(body, depth, scripts):
 
 
 def simple_commands(command, depth):
-    """Yield argv, pipe flag, substitutions and optional stdin for each command."""
+    """Yield argv, pipe flag, substitutions, stdin and optional shell text."""
     if isinstance(command, list) and all(isinstance(arg, str) for arg in command):
-        yield command, False, [], None
+        yield command, False, [], None, None
         return
     if not isinstance(command, str):
         raise ValueError("unsupported command")
@@ -1215,12 +1221,52 @@ def simple_commands(command, depth):
             stdin = expand_heredoc(body, depth, scripts) if expand else body
             parts.append(" ")
         else:
-            argv = shlex.split("".join(parts))
+            text = "".join(parts)
+            argv = shlex.split(text)
             if argv or scripts or stdin is not None:
-                yield argv, piped, scripts, stdin
+                yield argv, piped, scripts, stdin, text
                 piped = op == "|"
             parts, scripts, stdin = [], [], None
-    yield shlex.split("".join(parts) + command[start:]), piped, scripts, stdin
+    text = "".join(parts) + command[start:]
+    yield shlex.split(text), piped, scripts, stdin, text
+
+
+PYTHON_NAME = re.compile(r"python(?:3(?:\.[0-9]{1,2})?)?", re.ASCII)
+# Flag-only interpreter options, which take no argument. Any other option
+# before -c (-W, -X, -i, a long option) holds too; -m runs a module instead.
+PY_FLAGS = frozenset("BEIPSsuq")
+# A redirect word left in argv by shlex: fd, operator and the target if attached.
+PY_REDIRECT = re.compile(r"(\d*|&)(<>|>>|>\||>&|>|<&|<)(.*)", re.S)
+
+
+def python_c_launch(argv):
+    """Whether argv runs python, python3 or python3.N (any path) with -c, also
+    behind uv run. Such a line always holds: nothing reads its script."""
+    if os.path.basename(argv[0]) == "uv" and argv[1:2] == ["run"]:
+        return any(python_c_launch(argv[j:]) for j in range(2, len(argv))
+                   if PYTHON_NAME.fullmatch(os.path.basename(argv[j])))
+    if not PYTHON_NAME.fullmatch(os.path.basename(argv[0])):
+        return False
+    if not any(re.match(r"-[A-Za-z]*c", arg) for arg in argv[1:]):
+        return False
+    k = 1
+    while k < len(argv):
+        arg = argv[k]
+        if redirect := PY_REDIRECT.fullmatch(arg):
+            # Redirects can sit before -c; skip a separate target too.
+            k += 1 if redirect[3] else 2
+            continue
+        if arg in ("-", "--") or not arg.startswith("-"):
+            return False
+        if arg.startswith("--"):
+            return True
+        for ch in arg[1:]:
+            if ch == "m":
+                return False
+            if ch == "c" or ch not in PY_FLAGS:
+                return True
+        k += 1
+    return False
 
 
 def shell_operations(command, prefixes, depth=0, *, causes=None):
@@ -1231,7 +1277,7 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
 
     if depth > 5:
         raise ValueError("wrapper depth")
-    for argv, piped, scripts, stdin in simple_commands(command, depth):
+    for argv, piped, scripts, stdin, text in simple_commands(command, depth):
         for inner in scripts:
             yield from shell_operations(inner, prefixes, depth + 1, causes=causes)
         i = 0
@@ -1249,7 +1295,8 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
         # A runner can consume the heredoc even via a substituted argument.
         if stdin is not None and executable in COMMAND_RUNNERS:
             raise UnsupportedShellSyntax("heredoc")
-        words = argv if executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS else argv[:1]
+        wrapper = executable in WRAPPER_NAMES or executable in COMMAND_RUNNERS or PYTHON_NAME.fullmatch(executable)
+        words = argv if wrapper else argv[:1]
         for word in words:
             if marker := SUBSTITUTION_MARKER.search(word):
                 raise UnsupportedShellSyntax(marker[1])
@@ -1298,7 +1345,17 @@ def shell_operations(command, prefixes, depth=0, *, causes=None):
             bare = any(SUBSTITUTION_WORD.format("command_substitution") in word for word in words)
             words = [None if SUBSTITUTION_MARKER.search(word) else word for word in words]
             unknown_shell = (executable not in NON_SCRIPT_C and len(argv) >= 3
-                             and argv[1] in ("-c", "-lc") and " " in argv[2])
+                             and argv[1] in ("-c", "-lc") and " " in argv[2]) or python_c_launch(argv)
+            # Preserve the original checks. Only shell text can have an unquoted
+            # output redirect attached to the interpreter's name.
+            if text and ">" in text:
+                lexer = shlex.shlex(text, posix=True, punctuation_chars=">")
+                lexer.whitespace_split = True
+                lexer.commenters = ""
+                redirected = list(lexer)[i:]
+                if redirected and python_c_launch(redirected):
+                    unknown_shell = True
+                    executable = os.path.basename(redirected[0])
             if unknown_shell and causes is not None:
                 causes.setdefault("unknown_shell_wrapper", executable if executable in WRAPPER_NAMES | WRAPPER_COUNT_CLASSES else "other")
             if (not unknown_shell or causes is not None) and prefixes and (bare or any(
@@ -1945,7 +2002,8 @@ def run(args):
                 handle.write("\n")
         for name in names:
             (stage / name).replace(out / name)
-        complete = counts.get("processed", 0) == total and not counts["file_errors"] and not counts["parse_errors"]
+        complete = (counts.get("processed", 0) == total and not counts["file_errors"]
+                    and not counts["parse_errors"] and not counts["second_pass_parse_errors"])
         receipt = dict(schema_version=1, mode=args.mode, mac=args.mac, complete=complete,
                        finished_at=datetime.now(timezone.utc).isoformat(), **dict(counts),
                        redactions=redacted)

@@ -6,7 +6,7 @@ import os
 import re
 import shlex
 
-from . import shell_scope
+from . import git, shell_scope
 
 # ── pkill/killall argument-order folding ────────────────────────────────────────
 # BSD getopt stops at the first non-option operand, so `pkill -f 'x' -P 1` folds `-P`
@@ -189,6 +189,13 @@ def _push_deletes_remote_refs(arguments: list[str]) -> bool:
                and len(reference.removeprefix("+")) > 1 for reference in references)
 
 
+def forced_removal_reason(arguments):
+    options = arguments[:arguments.index('--')] if '--' in arguments else arguments
+    if any(arg == "--force" or re.fullmatch(r'-f+', arg) for arg in options):
+        return "Dangerous command: git worktree remove --force can destroy uncommitted work"
+    return None
+
+
 def _dangerous_non_rm_in_words(
     api: dict, words: list[str], position: int = 0, *, _depth: int = 0,
     _find_cache: dict[tuple[int, int, int], str | None] | None = None,
@@ -326,6 +333,8 @@ def _dangerous_non_rm_in_words(
     subcommand, arguments = parsed
     if subcommand == "branch" and api['_pkg'].branch_cleanup.forced_local_delete(arguments):
         return "Dangerous command: local branch deletion requires verified cleanup or confirmation"
+    if git.skips_verification(subcommand, arguments, api=api):
+        return "Dangerous command: Git verification hooks must run. Remove the verification skip flag."
     if subcommand == "push" and _push_deletes_remote_refs(arguments):
         return ("Dangerous command: remote reference deletion requires explicit confirmation. "
                 "To delete a fleet branch: run scripts/fleet/archive-and-delete-branch.sh, then the command it prints.")
@@ -335,11 +344,8 @@ def _dangerous_non_rm_in_words(
         and "f" in argument[1:]
         for argument in arguments
     )
-    worktree_options = arguments[1:arguments.index('--')] if '--' in arguments else arguments[1:]
-    if (subcommand == "worktree" and arguments[:1] == ["remove"]
-            and any(arg == "--force" or re.fullmatch(r'-f+', arg)
-                    for arg in worktree_options)):
-        return "Dangerous command: git worktree remove --force can destroy uncommitted work"
+    if subcommand == "worktree" and arguments[:1] == ["remove"]:
+        return forced_removal_reason(arguments[1:])
     if subcommand == "push" and ("--force" in arguments or short_force):
         return "Dangerous command: git push --force"
     if subcommand == "reset" and "--hard" in arguments:

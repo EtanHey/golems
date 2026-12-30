@@ -26,6 +26,8 @@ export type RenderJob = {
   status: RenderJobStatus;
   progress: number;
   outputPath?: string;
+  imageBase64?: string;
+  mimeType?: string;
   error?: string;
   startedAt: number;
   completedAt?: number;
@@ -36,8 +38,8 @@ export type RenderOptions = {
   compositionId: string;
   /** Input props for the composition */
   inputProps?: Record<string, unknown>;
-  /** Output file path */
-  outputPath: string;
+  /** Omit to receive the encoded media in the result. */
+  outputPath?: string;
   /** Output format */
   format?: RenderFormat;
   /** Video codec (for mp4/webm) */
@@ -53,7 +55,7 @@ export type RenderOptions = {
 export type StillOptions = {
   compositionId: string;
   inputProps?: Record<string, unknown>;
-  outputPath: string;
+  outputPath?: string;
   /** Frame number to capture */
   frame?: number;
   /** Image format */
@@ -83,64 +85,85 @@ export function listJobs(): RenderJob[] {
 
 // --- Bundle Cache ---
 
-let bundleLocation: string | null = null;
+let bundlePromise: Promise<string> | undefined;
 
-async function ensureBundle(): Promise<string> {
-  if (bundleLocation) return bundleLocation;
-
-  bundleLocation = await bundle({
-    entryPoint: REMOTION_ENTRY,
-    // Disable webpack caching in dev for fresh builds
-    webpackOverride: (config) => config,
+function ensureBundle(): Promise<string> {
+  if (bundlePromise) return bundlePromise;
+  const pending = bundle({ entryPoint: REMOTION_ENTRY });
+  bundlePromise = pending;
+  pending.catch(() => {
+    // A clear during bundling may have started another build.
+    if (bundlePromise === pending) bundlePromise = undefined;
   });
-
-  return bundleLocation;
+  return pending;
 }
 
 /** Clear the cached bundle (forces rebuild on next render) */
 export function clearBundleCache(): void {
-  bundleLocation = null;
+  bundlePromise = undefined;
 }
 
 // --- Render Functions ---
 
-/**
- * Render a video/GIF from a composition.
- */
-export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
-  const jobId = createJobId();
+async function runRender(
+  opts: RenderOptions | StillOptions,
+  mimeType: string,
+  render: (
+    serveUrl: string,
+    composition: Awaited<ReturnType<typeof selectComposition>>,
+    job: RenderJob,
+  ) => Promise<Buffer | null>,
+): Promise<RenderJob> {
   const job: RenderJob = {
-    id: jobId,
+    id: createJobId(),
     compositionId: opts.compositionId,
     status: "queued",
     progress: 0,
     startedAt: Date.now(),
   };
-  jobs.set(jobId, job);
+  jobs.set(job.id, job);
 
+  let imageBase64: string | undefined;
   try {
-    // Bundle
     job.status = "bundling";
     const bundled = await ensureBundle();
-
-    // Select composition
     const composition = await selectComposition({
       serveUrl: bundled,
       id: opts.compositionId,
       inputProps: opts.inputProps ?? {},
     });
 
-    // Determine codec
+    job.status = "rendering";
+    const buffer = await render(bundled, composition, job);
+    if (!opts.outputPath) {
+      if (!buffer?.length) throw new Error("Renderer returned no media. Retry with an output path.");
+      imageBase64 = buffer.toString("base64");
+    }
+    job.status = "done";
+    job.progress = 100;
+    job.outputPath = opts.outputPath;
+    job.mimeType = mimeType;
+  } catch (err) {
+    job.status = "failed";
+    job.error = err instanceof Error ? err.message : String(err);
+  }
+  job.completedAt = Date.now();
+  // Keep large inline payloads out of the job history.
+  return imageBase64 ? { ...job, imageBase64 } : job;
+}
+
+/** Render a video/GIF from a composition. */
+export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
+  const mime = opts.format === "gif" ? "image/gif" : opts.format === "webm" ? "video/webm" : "video/mp4";
+  return runRender(opts, mime, async (serveUrl, composition, job) => {
     const codec = opts.format === "gif" ? "gif"
       : opts.format === "webm" ? (opts.codec ?? "vp8")
       : (opts.codec ?? "h264");
 
-    // Render
-    job.status = "rendering";
-    await renderMedia({
+    const result = await renderMedia({
       composition,
-      serveUrl: bundled,
-      codec: codec as any,
+      serveUrl,
+      codec,
       outputLocation: opts.outputPath,
       inputProps: opts.inputProps ?? {},
       everyNthFrame: opts.everyNthFrame ?? (opts.format === "gif" ? 2 : 1),
@@ -149,65 +172,23 @@ export async function renderVideo(opts: RenderOptions): Promise<RenderJob> {
         opts.onProgress?.(job.progress);
       },
     });
-
-    job.status = "done";
-    job.progress = 100;
-    job.outputPath = opts.outputPath;
-    job.completedAt = Date.now();
-  } catch (err) {
-    job.status = "failed";
-    job.error = err instanceof Error ? err.message : String(err);
-    job.completedAt = Date.now();
-  }
-
-  return job;
+    return result?.buffer ?? null;
+  });
 }
 
-/**
- * Render a single frame (thumbnail/still).
- */
+/** Render a single frame (thumbnail/still). */
 export async function renderThumbnail(opts: StillOptions): Promise<RenderJob> {
-  const jobId = createJobId();
-  const job: RenderJob = {
-    id: jobId,
-    compositionId: opts.compositionId,
-    status: "queued",
-    progress: 0,
-    startedAt: Date.now(),
-  };
-  jobs.set(jobId, job);
-
-  try {
-    job.status = "bundling";
-    const bundled = await ensureBundle();
-
-    const composition = await selectComposition({
-      serveUrl: bundled,
-      id: opts.compositionId,
-      inputProps: opts.inputProps ?? {},
-    });
-
-    job.status = "rendering";
-    await renderStill({
+  return runRender(opts, `image/${opts.format ?? "png"}`, async (serveUrl, composition) => {
+    const result = await renderStill({
       composition,
-      serveUrl: bundled,
+      serveUrl,
       output: opts.outputPath,
       frame: opts.frame ?? 60,
       inputProps: opts.inputProps ?? {},
       imageFormat: opts.format ?? "png",
     });
-
-    job.status = "done";
-    job.progress = 100;
-    job.outputPath = opts.outputPath;
-    job.completedAt = Date.now();
-  } catch (err) {
-    job.status = "failed";
-    job.error = err instanceof Error ? err.message : String(err);
-    job.completedAt = Date.now();
-  }
-
-  return job;
+    return result?.buffer ?? null;
+  });
 }
 
 /**

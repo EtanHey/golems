@@ -4,6 +4,9 @@
 # Usage: migrate-env.sh <.env path> [--dry-run] [--vault <name>] [--project <name>]
 
 set -e
+# Read the file as bytes: in a UTF-8 locale one invalid byte hides its key, and
+# some bash versions then also lose the next line.
+export LC_ALL=C
 
 # Color codes
 RED='\033[0;31m'
@@ -12,31 +15,32 @@ YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
-# Service prefix mapping
-declare -A SERVICE_MAP=(
-    ["ANTHROPIC"]="anthropic"
-    ["OPENAI"]="openai"
-    ["SUPABASE"]="supabase"
-    ["DATABASE"]="db"
-    ["DB"]="db"
-    ["POSTGRES"]="db"
-    ["MYSQL"]="db"
-    ["MONGO"]="db"
-    ["MONGODB"]="db"
-    ["REDIS"]="redis"
-    ["STRIPE"]="stripe"
-    ["AWS"]="aws"
-    ["VERCEL"]="vercel"
-    ["GITHUB"]="github"
-    ["LINEAR"]="linear"
-    ["FIGMA"]="figma"
-    ["TWILIO"]="twilio"
-    ["SENDGRID"]="sendgrid"
-    ["SLACK"]="slack"
-    ["FIREBASE"]="firebase"
-    ["GOOGLE"]="google"
-    ["AZURE"]="azure"
-    ["CLOUDFLARE"]="cloudflare"
+# Service prefix mapping, PREFIX:service. A plain list, because macOS ships bash 3.2, which has no
+# associative arrays.
+SERVICE_MAP=(
+    "ANTHROPIC:anthropic"
+    "OPENAI:openai"
+    "SUPABASE:supabase"
+    "DATABASE:db"
+    "DB:db"
+    "POSTGRES:db"
+    "MYSQL:db"
+    "MONGO:db"
+    "MONGODB:db"
+    "REDIS:redis"
+    "STRIPE:stripe"
+    "AWS:aws"
+    "VERCEL:vercel"
+    "GITHUB:github"
+    "LINEAR:linear"
+    "FIGMA:figma"
+    "TWILIO:twilio"
+    "SENDGRID:sendgrid"
+    "SLACK:slack"
+    "FIREBASE:firebase"
+    "GOOGLE:google"
+    "AZURE:azure"
+    "CLOUDFLARE:cloudflare"
 )
 
 # Global variables (not project-specific)
@@ -51,6 +55,11 @@ DRY_RUN=false
 VAULT="Private"
 PROJECT=""
 
+usage_error() {
+    echo "Usage: migrate-env.sh <.env path> [--dry-run] [--vault <name>] [--project <name>]" >&2
+    exit 2
+}
+
 while [[ $# -gt 0 ]]; do
     case $1 in
         --dry-run)
@@ -58,10 +67,12 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         --vault)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage_error
             VAULT="$2"
             shift 2
             ;;
         --project)
+            [[ -n "${2:-}" && "$2" != -* ]] || usage_error
             PROJECT="$2"
             shift 2
             ;;
@@ -78,10 +89,10 @@ while [[ $# -gt 0 ]]; do
             echo "  migrate-env.sh ~/myapp/.env --vault Work --project myapp"
             exit 0
             ;;
+        -*) usage_error ;;
         *)
-            if [[ -z "$ENV_FILE" ]]; then
-                ENV_FILE="$1"
-            fi
+            [[ -z "$ENV_FILE" && -n "$1" ]] || usage_error
+            ENV_FILE="$1"
             shift
             ;;
     esac
@@ -129,21 +140,13 @@ fi
 # Detect service from key
 detect_service() {
     local key="$1"
-    local prefix
+    # Everything before the first underscore
+    local prefix="${key%%_*}"
+    local entry
 
-    # Extract prefix (everything before first underscore)
-    prefix="${key%%_*}"
-
-    # Check service map
-    if [[ -n "${SERVICE_MAP[$prefix]}" ]]; then
-        echo "${SERVICE_MAP[$prefix]}"
-        return
-    fi
-
-    # Check for multi-word prefixes
-    for svc_prefix in "${!SERVICE_MAP[@]}"; do
-        if [[ "$key" == "${svc_prefix}_"* ]]; then
-            echo "${SERVICE_MAP[$svc_prefix]}"
+    for entry in "${SERVICE_MAP[@]}"; do
+        if [[ "${entry%%:*}" == "$prefix" ]]; then
+            echo "${entry#*:}"
             return
         fi
     done
@@ -156,9 +159,12 @@ normalize_key() {
     local key="$1"
     local service="$2"
 
+    local entry prefix
+
     # Find the matching prefix
-    for prefix in "${!SERVICE_MAP[@]}"; do
-        if [[ "${SERVICE_MAP[$prefix]}" == "$service" && "$key" == "${prefix}_"* ]]; then
+    for entry in "${SERVICE_MAP[@]}"; do
+        prefix="${entry%%:*}"
+        if [[ "${entry#*:}" == "$service" && "$key" == "${prefix}_"* ]]; then
             echo "${key#${prefix}_}"
             return
         fi
@@ -197,38 +203,21 @@ total=0
 migrated=0
 skipped=0
 updated=0
+failed=0
 
-# Template file
-TEMPLATE_FILE="${ENV_FILE}.template"
-if $DRY_RUN; then
-    echo -e "${YELLOW}Template preview:${NC}"
-else
-    > "$TEMPLATE_FILE"  # Clear/create template file
-fi
-
-# Process .env file
-while IFS= read -r line || [[ -n "$line" ]]; do
-    # Skip empty lines and comments
-    if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
-        if ! $DRY_RUN && [[ -n "$line" ]]; then
-            echo "$line" >> "$TEMPLATE_FILE"
-        fi
-        continue
-    fi
-
-    # Parse KEY=VALUE
+# Parse once and validate all destinations before changing the template or any
+# item. Index by input line so skipped rows cannot shift values between items.
+lines=()
+keys=()
+values=()
+titles=()
+services=()
+while IFS= read -r -u 3 line || [[ -n "$line" ]]; do
+    row=${#lines[@]}
+    lines+=("$line")
     if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
         key="${BASH_REMATCH[1]}"
-        value="${BASH_REMATCH[2]}"
-
-        # Remove quotes if present
-        value="${value#\"}"
-        value="${value%\"}"
-        value="${value#\'}"
-        value="${value%\'}"
-
-        ((total++))
-
+        values[row]="${BASH_REMATCH[2]}"
         # Determine scope and path
         if is_global_var "$key"; then
             scope="_global"
@@ -241,6 +230,50 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         fi
 
         item_title="${scope}/${service}/${normalized_key}"
+        for i in "${!titles[@]}"; do
+            if [[ "${titles[i]}" == "$item_title" ]]; then
+                echo "Conflicting item for ${keys[i]} and $key: $item_title" >&2
+                exit 1
+            fi
+        done
+        keys[row]="$key"
+        titles[row]="$item_title"
+        services[row]="$service"
+    fi
+done 3< "$ENV_FILE"
+
+# Template file
+TEMPLATE_FILE="${ENV_FILE}.template"
+if $DRY_RUN; then
+    echo -e "${YELLOW}Template preview:${NC}"
+else
+    > "$TEMPLATE_FILE"  # Clear/create template file
+fi
+
+# Process .env file
+for row in "${!lines[@]}"; do
+    line="${lines[row]}"
+    # Skip empty lines and comments
+    if [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]]; then
+        if ! $DRY_RUN && [[ -n "$line" ]]; then
+            echo "$line" >> "$TEMPLATE_FILE"
+        fi
+        continue
+    fi
+
+    if [[ -n "${keys[row]}" ]]; then
+        key="${keys[row]}"
+        value="${values[row]}"
+
+        # Strip only a matching outer pair.
+        case "$value" in
+            \"*\"|\'*\') value="${value:1:${#value}-2}" ;;
+        esac
+
+        total=$((total + 1))  # not ((total++)): from 0 that returns 1, and set -e exits
+
+        item_title="${titles[row]}"
+        service="${services[row]}"
         op_ref="op://${VAULT}/${item_title}/password"
 
         if $DRY_RUN; then
@@ -253,27 +286,29 @@ while IFS= read -r line || [[ -n "$line" ]]; do
             # Check if item exists
             if op item get "$item_title" --vault "$VAULT" &>/dev/null 2>&1; then
                 echo -e "${YELLOW}EXISTS:${NC} $item_title"
-                read -p "  Overwrite? (y/N): " confirm
+                read -r -p "  Overwrite? (y/N): " confirm || confirm=""
                 if [[ "$confirm" =~ ^[Yy]$ ]]; then
                     if op item edit "$item_title" --vault "$VAULT" "password=$value" &>/dev/null; then
                         echo -e "  ${GREEN}Updated${NC}"
-                        ((updated++))
+                        updated=$((updated + 1))
                     else
                         echo -e "  ${RED}Failed to update${NC}"
-                        ((skipped++))
+                        failed=$((failed + 1))
+                        continue
                     fi
                 else
                     echo -e "  ${YELLOW}Skipped${NC}"
-                    ((skipped++))
+                    skipped=$((skipped + 1))
                 fi
             else
                 # Create new item
                 if op item create --category "Password" --title "$item_title" --vault "$VAULT" "password=$value" &>/dev/null; then
                     echo -e "${GREEN}CREATED:${NC} $item_title"
-                    ((migrated++))
+                    migrated=$((migrated + 1))
                 else
                     echo -e "${RED}FAILED:${NC} $item_title"
-                    ((skipped++))
+                    failed=$((failed + 1))
+                    continue
                 fi
             fi
 
@@ -281,7 +316,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
             echo "${key}=${op_ref}" >> "$TEMPLATE_FILE"
         fi
     fi
-done < "$ENV_FILE"
+done
 
 echo ""
 echo "───────────────────────────────────────────────────────"
@@ -293,6 +328,10 @@ if $DRY_RUN; then
     echo ""
     echo "Run without --dry-run to migrate."
 else
+    if (( failed )); then
+        echo "Migration incomplete. Failed writes: $failed. Check the partial template before use." >&2
+        exit 1
+    fi
     echo -e "${GREEN}MIGRATION COMPLETE${NC}"
     echo -e "  Created:  ${GREEN}$migrated${NC}"
     echo -e "  Updated:  ${YELLOW}$updated${NC}"
@@ -302,6 +341,5 @@ else
     echo -e "Template created: ${GREEN}$TEMPLATE_FILE${NC}"
     echo ""
     echo "Usage:"
-    echo "  op inject -i $TEMPLATE_FILE -o .env"
-    echo "  op run --env-file=$TEMPLATE_FILE -- npm run dev"
+    printf '  op run --env-file %q -- npm run dev\n' "$TEMPLATE_FILE"
 fi

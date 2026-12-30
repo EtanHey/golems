@@ -32,7 +32,7 @@ function atomic(path: string, text: string, mode = 0o600) {
   renameSync(temporary, path);
 }
 function seatBlock(text: string) {
-  return text.match(/^seatRegistry:\s*\n(?:[ \t].*\n|\s*\n|#.*\n)*/m)?.[0].trimEnd();
+  return text.match(/^seatRegistry:\s*\n(?:[ \t#].*(?:\n|$)|\s*\n)*/m)?.[0].trimEnd();
 }
 function managedBlock(config: string) {
   return `${start}\nexport REPOGOLEM_CONFIG=${quote(config)}\n[[ -f "$HOME/.config/repogolem/generated/launchers.zsh" ]] && source "$HOME/.config/repogolem/generated/launchers.zsh"\n${end}\n`;
@@ -85,6 +85,12 @@ function policySeatText(text: string): string {
 }
 function verifySeats(state: any, seats: string, current?: { target: string; text: string }): { kind: 'machine-view' } | { kind: 'regular-file'; text: string } | undefined {
   const stat = present(seats), pending = state.phase === 'installing';
+  if (state.rollbackShellDigest && !stat) return;
+  if (state.rollbackShellDigest && stat?.isFile() && state.hadSeats) {
+    safePath(dirname(dirname(seats)), seats);
+    if (digest(readFileSync(seats, 'utf8')) === state.originalSeatDigest) return;
+    throw new Error('restored seat file changed; rollback refused');
+  }
   const target = state.seatTarget ?? state.config;
   function verifyTarget() {
     if (state.machineDigest) {
@@ -134,19 +140,21 @@ export function runInstall(argv: string[]): number {
   const statePath = join(root, 'install-state.json'), shell = join(home, '.zshrc'), seats = join(home, '.golems/config.yaml');
   for (const path of [root, shell, statePath, dirname(seats)]) safePath(home, path);
   const previous = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
+  if (previous?.rollbackShellDigest && !rollback) throw new Error('finish the interrupted rollback before installing');
   const agentDir = join(home, '.claude/agents');
   for (const [name,target] of Object.entries(previous?.agentLinks ?? {})) {
     if (!/^[A-Za-z][A-Za-z0-9_-]*\.md$/.test(name)) throw new Error('invalid installed agent journal');
     safePath(home,agentDir);
     const path = join(agentDir,name), stat = present(path);
-    if (!stat && previous.phase === 'installing') continue;
+    if (!stat && (previous.phase === 'installing' || previous.rollbackShellDigest)) continue;
     if (!stat?.isSymbolicLink() || stat.uid !== process.getuid?.() || readlinkSync(path) !== target) throw new Error('installed agent link changed; reconciliation required');
   }
   const before = existsSync(shell) ? readFileSync(shell, 'utf8') : '';
   if (previous && rollback) verifySeats(previous, seats);
   if (rollback) {
     if (!previous) throw new Error('no installer backup to roll back');
-    const clean = removeManaged(before, previous);
+    const shellRestored = previous.rollbackShellDigest === digest(before);
+    const clean = shellRestored ? before : removeManaged(before, previous);
     if (dry) {
       console.log('would remove managed block and restore seat backup, preserving shell edits');
       for (const entry of previous.seatReconciliations ?? []) console.log(`reconciliation backup retained: ${entry.backup}`);
@@ -158,7 +166,14 @@ export function runInstall(argv: string[]): number {
     const saved = previous.hadSeats ? readFileSync(join(root, 'seats.before'), 'utf8') : '';
     if (previous.originalSeatDigest && digest(saved) !== previous.originalSeatDigest) throw new Error('seat backup changed; rollback refused');
     const restored = before === clean ? before : restoreLegacy(clean, original);
-    if (!previous.hadShell && !restored.trim()) rmSync(shell, { force: true });
+    // Record the exact shell result before the first change, including unrelated edits.
+    const removeShell = !previous.hadShell && !restored.trim();
+    if (!shellRestored) {
+      previous.rollbackShellDigest = digest(removeShell ? '' : restored);
+      previous.originalSeatDigest ??= digest(saved);
+      atomic(statePath, JSON.stringify(previous) + '\n');
+    }
+    if (removeShell) rmSync(shell, { force: true });
     else atomic(shell, restored, previous.shellMode ?? 0o600);
     if (present(seats)?.isSymbolicLink()) rmSync(seats);
     if (previous.hadSeats) {
@@ -200,7 +215,10 @@ export function runInstall(argv: string[]): number {
   if (!previous && (clean.includes(start) || clean.includes(end))) throw new Error('unmanaged installer block; nothing written');
   const after = clean.split('\n').filter(line => !legacy.test(line)).join('\n').replace(/\n*$/, '\n') + managedBlock(config);
   if (!previous) {
-    if (seatTarget !== config && existsSync(seatTarget)) throw new Error('unmanaged machine seat view exists; nothing written');
+    if (seatTarget !== config && existsSync(seatTarget) &&
+        (!lstatSync(seatTarget).isFile() || !readFileSync(seatTarget).equals(Buffer.from(seatText)))) {
+      throw new Error('unmanaged machine seat view exists; nothing written');
+    }
     safePath(home, seats);
   }
   const oldText = previous ? (previous.hadSeats ? readFileSync(join(root, 'seats.before'), 'utf8') : '') : existsSync(seats) ? readFileSync(seats, 'utf8') : '';

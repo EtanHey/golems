@@ -78,7 +78,8 @@ _BUNDLE_CHECK = re.compile(
 )
 _NON_FENCED_COMMAND = re.compile(
     r"^\s*(?:(?:[-*]|\d+[.)])\s+)?(?:(?:\$|%)\s+)?"
-    r"(?P<cmd>(?:/usr/bin/sudo|sudo|doas|chown|brew|npm)\b.*)$"
+    r"(?P<cmd>(?:/usr/bin/sudo|sudo|doas|chown|brew|npm|(?:export\s+)?NPM_CONFIG_PREFIX|"
+    r"(?:mkdir|echo)(?=.*(?:npm\s+config\s+set\s+prefix|NPM_CONFIG_PREFIX)))\b.*)$"
 )
 _APP_BUNDLE = re.compile(r"([A-Za-z0-9][A-Za-z0-9 _.-]*)\.app\b", re.IGNORECASE)
 _IDENTIFIER_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_-]{3,}")
@@ -138,12 +139,16 @@ def parse_phases(markdown: str) -> list[dict]:
     command-shaped non-fenced lines. `###`+ subsections are folded into their parent h2
     section's body/code."""
     lines = markdown.splitlines()
-    headers = [i for i, ln in enumerate(lines) if _SECTION_HEADER.match(ln)]
+    headers = [i for i, ln in _headings(lines) if _SECTION_HEADER.match(ln)]
+    if lines and (not headers or headers[0] > 0):
+        headers.insert(0, -1)
     phases = []
     for idx, start in enumerate(headers):
         end = headers[idx + 1] if idx + 1 < len(headers) else len(lines)
-        title = _SECTION_HEADER.match(lines[start]).group(1).strip()
+        title = _SECTION_HEADER.match(lines[start]).group(1).strip() if start >= 0 else ""
         body_lines = lines[start + 1:end]
+        if start == -1:
+            title = next((ln[2:].strip() for _, ln in _headings(body_lines) if ln.startswith("# ")), "")
         body = "\n".join(body_lines)
         in_fence = False
         code_lines = []
@@ -157,7 +162,7 @@ def parse_phases(markdown: str) -> list[dict]:
         phases.append({
             "title": title,
             "role": classify_phase(title, body),
-            "start_line": start + 1,
+            "start_line": max(1, start + 1),
             "code_lines": code_lines,
         })
     return phases
@@ -389,11 +394,21 @@ def _identifier_spelling_violations(markdown: str) -> list[dict]:
     return violations
 
 
+def _headings(lines):
+    in_fence = False
+    for idx, line in enumerate(lines):
+        if _FENCE.match(line):
+            in_fence = not in_fence
+        elif not in_fence and line.lstrip().startswith("#"):
+            yield idx, line
+
+
 def _prereq_section_text(markdown: str) -> str:
     lines = markdown.splitlines()
     start = None
     start_level = None
-    for idx, line in enumerate(lines):
+    headings = _headings(lines)
+    for idx, line in headings:
         match = _ANY_HEADER.match(line)
         if match and _PREREQ_HEADER.search(match.group(1)):
             start = idx
@@ -403,10 +418,8 @@ def _prereq_section_text(markdown: str) -> str:
         return ""
 
     end = len(lines)
-    for idx in range(start + 1, len(lines)):
-        stripped = lines[idx].lstrip()
-        if not stripped.startswith("#"):
-            continue
+    for idx, line in headings:
+        stripped = line.lstrip()
         level = len(stripped) - len(stripped.lstrip("#"))
         if 1 <= level <= start_level:
             end = idx
@@ -452,18 +465,26 @@ def lint_runbook(markdown: str) -> list[dict]:
     """Return a list of violations: {rule, phase, line, evidence}."""
     violations = []
     phases = parse_phases(markdown)
-    user_npm_prefix = bool(_USER_NPM_PREFIX.search(markdown))
 
     # Rule 1: privileged commands inside any non-admin phase. Neutral/unlabeled sections
     # are treated as not privileged; a runbook must explicitly label machine-wide work as
     # admin-owned instead of relying on a silent neutral title.
+    prefix_accounts = set()
     for phase in phases:
         if phase["role"] == "admin":
             continue
+        # "Phase B - worker (Standard user): tools" names the account before the colon.
+        label_text = phase["title"].partition(":")[0].strip().casefold()
+        label_text = re.sub(r"^phase\s+\w+\s*[-–—]\s*", "", label_text)
+        account = label_text if _STANDARD_CUES.search(label_text) else None
+        user_npm_prefix = account in prefix_accounts
         for lineno, text in phase["code_lines"]:
+            prefix = _USER_NPM_PREFIX.search(text)
+            install = re.search(r"\bnpm\s+install\s+-g\b", text)
+            before_install = prefix and install and prefix.start() < install.start()
             for label in _privileged_hits(text):
                 # `npm install -g` is user-space-safe when a per-user npm prefix is set.
-                if label == "npm install -g" and user_npm_prefix:
+                if label == "npm install -g" and (user_npm_prefix or before_install):
                     continue
                 violations.append({
                     "rule": "privileged-in-standard-phase",
@@ -471,13 +492,19 @@ def lint_runbook(markdown: str) -> list[dict]:
                     "line": lineno,
                     "evidence": f"{label}: {text.strip()}",
                 })
+            # A command-local environment assignment expires with that command.
+            if prefix and (not install or not before_install or
+                           re.search(r"&&|[;|]", text[prefix.end():install.start()])):
+                user_npm_prefix = True
+                if account:
+                    prefix_accounts.add(account)
 
     lines = markdown.splitlines()
     code_lines = code_command_lines(markdown)
 
     # Rule 2: a cask install (in a code block) with no Prerequisites section earlier.
     first_prereq = next(
-        (i for i, ln in enumerate(lines) if _ANY_HEADER.match(ln) and _PREREQ_HEADER.search(ln)),
+        (i for i, ln in _headings(lines) if _ANY_HEADER.match(ln) and _PREREQ_HEADER.search(ln)),
         None,
     )
     for lineno, text in code_lines:

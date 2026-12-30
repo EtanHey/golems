@@ -94,6 +94,23 @@ EOF
     printf '%s\n' "$dir"
 }
 
+@test "rescored titles are delivered once per change and legacy receipts still count" {
+    dir="$(make_processed_run example-2026-06-18)"
+    deliver() {
+        env -i PATH="$PATH" HOME="$TMPDIR_" STALKER_BRAIN_STORE_CMD="$FAKE_BIN/brain-store" \
+            BRAIN_STORE_CAPTURE="$TMPDIR_/sent" "$CONTRACT" ingest-run "$dir"
+    }
+    deliver
+    printf '### [00:01] Revised\n' > "$dir/gems.md"
+    deliver
+    deliver
+    jq -se 'length == 5 and (last.content | contains("Top gems: Revised"))' "$TMPDIR_/sent"
+    printf '%s\n' '{"record":"curated-gems","status":"stored"}' >> "$dir/.brainlayer-store-state.jsonl"
+    printf '### [00:01] Legacy\n' > "$dir/gems.md"
+    deliver
+    jq -se 'length == 5' "$TMPDIR_/sent"
+}
+
 @test "stalker contract stores structured BrainLayer records with traceability metadata" {
     run_dir="$(make_processed_run examplechannel-2026-06-18-005309)"
 
@@ -414,6 +431,62 @@ EOF
     run "$CONTRACT" ingest-run "$run_dir" --dry-run
     [ "$status" -eq 0 ]
     printf '%s\n' "$output" | jq -s -e 'any(.[]; (.content | contains("Grounded learning.")) and any(.tags[]; startswith("record:human-digest:")))'
+}
+
+@test "concurrent starters hold the run lock through digest acknowledgement" {
+    dir="$(make_processed_run example-2026-06-18)"
+    printf 'Sample digest\n' > "$dir/digest.md"
+    printf '%s\n' '#!/usr/bin/env python3' 'import fcntl, json, os, sys' \
+        'payload = json.load(sys.stdin)' \
+        'if any(t.startswith("record:human-digest:") for t in payload["tags"]):' \
+        '    fd = os.open(os.environ["RUN_DIR"], os.O_RDONLY)' \
+        '    try: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)' \
+        '    except BlockingIOError: result = "held"' \
+        '    else: result = "unlocked"' \
+        '    with open(os.environ["CAPTURE"], "a") as out: print(result, file=out)' \
+        'print("fixture-id")' > "$FAKE_BIN/check-lock"
+    chmod +x "$FAKE_BIN/check-lock"
+    start_delivery() {
+        env -i PATH="$PATH" HOME="$TMPDIR_" RUN_DIR="$dir" CAPTURE="$TMPDIR_/seen" \
+            STALKER_BRAIN_STORE_CMD="$FAKE_BIN/check-lock" "$CONTRACT" ingest-run "$dir"
+    }
+    start_delivery &
+    first=$!
+    start_delivery
+    wait "$first"
+    [ "$(cat "$TMPDIR_/seen")" = held ]
+    jq -se '[.[] | select(.record | startswith("human-digest:"))] | length == 1' "$dir/.brainlayer-store-state.jsonl"
+}
+
+@test "a store descendant cannot keep the delivery lock after ingest exits" {
+    dir="$(make_processed_run example-2026-06-18)"
+    printf '%s\n' '#!/bin/bash' 'cat >/dev/null' 'if [ ! -f "$PID_FILE" ]; then' \
+        '  sleep 60 </dev/null >/dev/null 2>&1 &' '  echo $! > "$PID_FILE"' \
+        'fi' 'echo fixture-id' > "$FAKE_BIN/leave-child"
+    chmod +x "$FAKE_BIN/leave-child"
+    env -i PATH="$PATH" HOME="$TMPDIR_" PID_FILE="$TMPDIR_/pid" \
+        STALKER_BRAIN_STORE_CMD="$FAKE_BIN/leave-child" "$CONTRACT" ingest-run "$dir"
+    child="$(cat "$TMPDIR_/pid")"
+    kill -0 "$child"
+    run python3 -c 'import os, fcntl, sys
+fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$dir"
+    kill "$child"
+    [ "$status" -eq 0 ]
+}
+
+@test "a busy delivery lock stops the starter with one timeout message" {
+    dir="$(make_processed_run example-2026-06-18)"
+    run python3 -c 'import fcntl, os, subprocess, sys
+directory, script, store = sys.argv[1:]
+fd = os.open(directory, os.O_RDONLY)
+fcntl.flock(fd, fcntl.LOCK_EX)
+result = subprocess.run([script, "ingest-run", directory], timeout=12,
+    env={"PATH": os.environ["PATH"], "HOME": directory, "STALKER_BRAIN_STORE_CMD": store,
+         "STALKER_DELIVERY_LOCK_SECONDS": "0.1", "BRAIN_STORE_CAPTURE": directory + "/unexpected"})
+sys.exit(result.returncode)' "$dir" "$CONTRACT" "$FAKE_BIN/brain-store"
+    [ "$status" -ne 0 ]
+    [ "$output" = "Delivery lock still busy after 0.1 seconds" ]
+    [ ! -e "$dir/unexpected" ]
 }
 
 @test "custom store success without a returned id remains queued" {

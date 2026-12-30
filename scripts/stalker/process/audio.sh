@@ -98,11 +98,12 @@ TRANSCRIPT="$OUT_DIR/transcript.md"
 if stalker_stage_done "$OUT_DIR" "1e-transcript" && [ -f "$TRANSCRIPT" ]; then
     log "Pass 1e: Stage complete, skipping transcription"
     SEG_NUM=$(grep -c "^## \[" "$TRANSCRIPT" || echo 0)
-    FAILED_SEGMENTS=$(grep -c "transcription unavailable" "$TRANSCRIPT" || true)
-elif [ ! -f "$TRANSCRIPT" ]; then
+else
+    # An unmarked legacy transcript may end halfway through a segment.
+    local pending="$TRANSCRIPT.partial"
     log "Pass 1e: Segmenting and transcribing..."
-    echo "# Stream Transcript: ${STREAMER} (${DATE})" > "$TRANSCRIPT"
-    echo "" >> "$TRANSCRIPT"
+    echo "# Stream Transcript: ${STREAMER} (${DATE})" > "$pending"
+    echo "" >> "$pending"
 
     PREV_END=0
     SEG_NUM=0
@@ -120,26 +121,35 @@ elif [ ! -f "$TRANSCRIPT" ]; then
         END=$(echo "$SILENCE_END" | cut -d. -f1)
         SEGMENT_DURATION=$((END - PREV_END))
 
-        [ "$SEGMENT_DURATION" -lt "$SEGMENT_MIN_DURATION" ] && continue
+        # A short recording has no preceding segment to absorb its speech.
+        if (( SEGMENT_DURATION < SEGMENT_MIN_DURATION )) &&
+           ! (( PREV_END == 0 && END == DURATION && DURATION > 0 )); then
+            continue
+        fi
+        # Leave a short tail attached to this segment at the end marker.
+        if (( END < DURATION && DURATION - END < SEGMENT_MIN_DURATION )); then
+            continue
+        fi
 
         SEG_NUM=$((SEG_NUM + 1))
         SEG_FILE="$OUT_DIR/segment-$(printf '%03d' $SEG_NUM).wav"
 
         bash "$STREAM_HELPERS_DIR/stream/background.sh" ffmpeg -nostdin -i "$AUDIO" -ss "$PREV_END" -to "$END" -y "$SEG_FILE" 2>/dev/null
 
-        if ! TRANSCRIPTION=$(transcribe_segment_with_fallback "$SEG_FILE" "$WHISPER_MODEL" "$SEG_NUM" "$OUT_DIR"); then
+        local recovery="$AUDIO (${PREV_END}-${END}s)"
+        if ! TRANSCRIPTION=$(transcribe_segment_with_fallback "$SEG_FILE" "$WHISPER_MODEL" "$SEG_NUM" "$OUT_DIR" "$recovery"); then
             FAILED_SEGMENTS=$((FAILED_SEGMENTS + 1))
-            TRANSCRIPTION="[transcription unavailable; see $OUT_DIR/transcription-failures.log; audio retained at $SEG_FILE]"
+            TRANSCRIPTION="[transcription unavailable; see $OUT_DIR/transcription-failures.log; audio at $recovery]"
         fi
 
         MINS=$((PREV_END / 60))
         SECS=$((PREV_END % 60))
         TIMESTAMP=$(printf "%02d:%02d" $MINS $SECS)
 
-        echo "## [$TIMESTAMP] Segment $SEG_NUM (${SEGMENT_DURATION}s)" >> "$TRANSCRIPT"
-        echo "" >> "$TRANSCRIPT"
-        echo "$TRANSCRIPTION" >> "$TRANSCRIPT"
-        echo "" >> "$TRANSCRIPT"
+        echo "## [$TIMESTAMP] Segment $SEG_NUM (${SEGMENT_DURATION}s)" >> "$pending"
+        echo "" >> "$pending"
+        echo "$TRANSCRIPTION" >> "$pending"
+        echo "" >> "$pending"
 
         log "  Segment $SEG_NUM [$TIMESTAMP] (${SEGMENT_DURATION}s): $(echo "$TRANSCRIPTION" | head -1 | cut -c1-60)..."
 
@@ -147,12 +157,8 @@ elif [ ! -f "$TRANSCRIPT" ]; then
     done < "$SILENCES_WORK"
     rm -f "$SILENCES_WORK"
 
+    mv "$pending" "$TRANSCRIPT"
     log "  Transcription complete: $SEG_NUM segments ($FAILED_SEGMENTS failed)"
-    mark_stalker_stage_done "$OUT_DIR" "1e-transcript"
-else
-    log "Pass 1e: Transcript exists, skipping"
-    SEG_NUM=$(grep -c "^## \[" "$TRANSCRIPT" || echo 0)
-    FAILED_SEGMENTS=$(grep -c "transcription unavailable" "$TRANSCRIPT" || true)
     mark_stalker_stage_done "$OUT_DIR" "1e-transcript"
 fi
 }

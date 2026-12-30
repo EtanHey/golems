@@ -30,6 +30,12 @@ The archive preserves these repo-relative paths:
   dependencies, taken from the commit's root package metadata
 - `scripts/release/install.sh` and `release-gate.json`: bootstrap/update and
   the wizard's artifact classification
+- `scripts/guarded-remove` with the lists it reads next to itself,
+  `scripts/lib/trim-build-output-names.txt`, `scripts/lib/retired-checkouts.txt`,
+  `scripts/lib/ruled-folders.txt` and `scripts/lib/kept-models.txt`,
+  so agents run `~/.golems/current/scripts/guarded-remove` (`docs/guarded-remove.md`)
+- `scripts/fleet/disk-keeper.py`, which launchd starts from the installed release
+  (`scripts/fleet/README.md` § Disk keeper)
 
 Tests, evals, fixtures, docs.local, private directories, environment/secret files,
 keys, caches and node_modules are excluded. Public code such as
@@ -127,7 +133,36 @@ sync to that same commit already left one, a later `--sync-m1` to it stops with
 
 Pass `--preserve-releases` to keep every previously installed release directory
 when activating an update. The default keeps the current release and two prior
-versions, plus any release still pinned by the client hook receipt.
+versions, plus releases pinned by the client hook receipt or by a client pin.
+
+To pin an installed release, put one regular `*.pin` file per client and release
+in `release-pins/` under the install prefix. Each file has one tab-separated
+line with the release directory name (without `v`), the client ID (letters,
+digits, dot, underscore and hyphen, starting with a letter or digit), and a
+reason in printable ASCII with at least one non-space character. The installer
+drops non-printable and non-ASCII bytes from the reason. For example:
+
+```sh
+prefix="$HOME/.golems" # Use the same prefix as the installer.
+mkdir -p "$prefix/release-pins"
+printf '%s\t%s\t%s\n' '2026.10.11-abcdef0' 'audio-dashboard' 'Stable scripts_dir' \
+  > "$prefix/release-pins/audio-dashboard.pin"
+```
+
+Register the pin before starting an update and remove it once the client no
+longer needs the release. A missing pins directory means there are no pins.
+A valid pin naming an uninstalled release only produces a warning. If the
+directory or a pin is unreadable, invalid or a symlink, installation continues
+but all old releases stay. The installer records the full history and cancels
+any pending cleanup. After the pins are repaired, repeating the current version
+keeps that history. The next version change makes a fresh cleanup plan.
+Valid pins appear with their reasons on `keep` rows in the prune
+plan. On a retry, the installer honors those rows and checks current pins before
+replaying a pending deletion. If a pin lookup fails, replay stops before deleting
+any release and keeps the plan for the next attempt.
+If the current release predates pin support, use the bootstrap command above
+for the first pin-aware update. `golems-cli update` runs the installer bundled
+in the current release.
 
 The installer needs POSIX sh, standard macOS/Linux utilities (including awk,
 xargs and mktemp), curl, tar and shasum. A fresh bootstrap needs no Git, Node,
@@ -158,8 +193,10 @@ not lexical SHA order. A release referenced by the client hook receipt is also
 retained in the history until a later update no longer needs it. Untracked
 release directories are left alone.
 Cleanup commits a `release-prune-plan` before deleting directories and replays
-it on the next invocation, including a same-version retry. History is replaced
-only after all planned deletions succeed; already-absent directories are safe
+it on the next invocation, including a same-version retry, if pins are readable.
+Otherwise the installer restores surviving generations from the plan to history
+before removing the plan. Pruned versions leave
+history only after all planned deletions succeed. Already-absent directories are safe
 to replay. The installed generation at entry and the generation executing the
 installer are also retained.
 

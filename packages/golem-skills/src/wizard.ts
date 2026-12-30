@@ -1,4 +1,4 @@
-import { writeFile, mkdir, readdir, stat } from "node:fs/promises";
+import { writeFile, mkdir, stat, lstat } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
@@ -9,12 +9,8 @@ import {
   DEFAULT_CONFIG_PATH,
   type GolemConfig,
 } from "./config";
-import {
-  installSkill,
-  installAllSkills,
-  DEFAULT_COMMANDS_DIR,
-} from "./install";
-import { listRemoteSkills } from "./list";
+import { installSkill, installAllSkills } from "./install";
+import { listInstalledSkills, listRemoteSkills } from "./list";
 import { SKILL_MCP_MAP, getConfiguredMcps, recommendMcps } from "./mcp-map";
 
 // --- Execution mode detection (Task 4) ---
@@ -43,7 +39,7 @@ const FALLBACK_SKILL_CATEGORIES: Record<string, string[]> = {
     "never-fabricate",
   ],
   Research: ["gemini-research", "github-research", "whats-new"],
-  Operations: ["coach", "ecosystem-health", "cmux-agents", "orc"],
+  Operations: ["coach", "ecosystem-health", "orc"],
   Infrastructure: ["1password", "deploy-verify"],
   Content: ["html-dashboard", "qa-video"],
 };
@@ -87,15 +83,7 @@ export async function getSkillCategories(
 }
 
 async function runMcpRecommendationStep(): Promise<void> {
-  let installedSkills: string[];
-  try {
-    const entries = await readdir(DEFAULT_COMMANDS_DIR, {
-      withFileTypes: true,
-    });
-    installedSkills = entries.filter((e) => e.isDirectory()).map((e) => e.name);
-  } catch {
-    installedSkills = [];
-  }
+  const installedSkills = await listInstalledSkills();
 
   if (installedSkills.length === 0) return;
 
@@ -182,27 +170,6 @@ async function isDirectory(path: string): Promise<boolean> {
   }
 }
 
-async function countInstalledSkills(): Promise<number> {
-  try {
-    const entries = await readdir(DEFAULT_COMMANDS_DIR);
-    return entries.length;
-  } catch {
-    return 0;
-  }
-}
-
-// SKILL_CATEGORIES kept as alias for backward compat (tests reference it)
-const SKILL_CATEGORIES: Record<string, string[]> = FALLBACK_SKILL_CATEGORIES;
-
-async function listInstalledSkillNames(): Promise<Set<string>> {
-  try {
-    const entries = await readdir(DEFAULT_COMMANDS_DIR);
-    return new Set(entries);
-  } catch {
-    return new Set();
-  }
-}
-
 async function installSkillsInteractive(): Promise<void> {
   const installChoice = await ask(
     "Install skills?\n  (a)ll — install all skills\n  (r)ecommended — install popular skills\n  (b)rowse — browse by category\n  (s)kip — install later\nChoice [s]: ",
@@ -254,7 +221,7 @@ async function installSkillsInteractive(): Promise<void> {
     installChoice.toLowerCase() === "b" ||
     installChoice.toLowerCase() === "browse"
   ) {
-    const installed = await listInstalledSkillNames();
+    const installed = new Set(await listInstalledSkills());
     const categories = await getSkillCategories();
     console.log("\nAvailable skills by category:\n");
     for (const [category, skills] of Object.entries(categories)) {
@@ -313,6 +280,15 @@ export async function runWizard(): Promise<void> {
 
   // Step 1: Check existing config
   const existingConfig = await loadConfig();
+  if (!existingConfig || Array.isArray(existingConfig)) {
+    const present = await lstat(DEFAULT_CONFIG_PATH).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (present) {
+      throw new Error(`${DEFAULT_CONFIG_PATH} must be a readable JSON object. Fix the file and rerun setup.`);
+    }
+  }
   if (existingConfig) {
     console.log("Existing configuration found at ~/.golems/config.json:\n");
     console.log(JSON.stringify(existingConfig, null, 2));
@@ -456,7 +432,9 @@ export async function runWizard(): Promise<void> {
 
   const configDir = join(homedir(), ".golems");
   await mkdir(configDir, { recursive: true });
-  await writeFile(DEFAULT_CONFIG_PATH, JSON.stringify(config, null, 2) + "\n");
+  await writeFile(DEFAULT_CONFIG_PATH, JSON.stringify(config, null, 2) + "\n", {
+    flag: existingConfig ? "w" : "wx",
+  });
 
   console.log("Config written to ~/.golems/config.json:\n");
   console.log(JSON.stringify(config, null, 2));
@@ -478,7 +456,7 @@ export async function runWizard(): Promise<void> {
   }
 
   // Summary
-  const skillCount = await countInstalledSkills();
+  const skillCount = (await listInstalledSkills()).length;
   const enabledList = Object.entries(features)
     .map(([k, v]) => `${k}: ${v ? "ON" : "OFF"}`)
     .join(", ");

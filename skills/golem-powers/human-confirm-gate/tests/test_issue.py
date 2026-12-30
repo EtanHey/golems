@@ -11,9 +11,8 @@ from test_gate import ROOT
 HELPER = ROOT.parents[2] / 'scripts/golems-confirm'
 
 
-class Issue(unittest.TestCase):
+class Issue(test_gate.GateFixture):
     setUp = test_gate.Gate.setUp
-    tearDown = test_gate.Gate.tearDown
     run_hook = test_gate.Gate.run_hook
     def test_orphan_and_agent_markers_refuse(self):
         loader = importlib.machinery.SourceFileLoader('confirm_issue', str(HELPER))
@@ -64,7 +63,7 @@ class Issue(unittest.TestCase):
             args = list(argv); args.remove('-U'); args[args.index('-f') + 1] = str(self.key)
             return real_run(args, **kwargs)
         args = [str(self.repo), 'topic', 'lease', '--sha', self.sha, '--session', 'worker', '--key', str(self.key.with_suffix('.pub'))]
-        with patch.dict('os.environ', {'CMUX_AGENT_ID': 'worker'}), patch('sys.stdin.isatty', return_value=True), \
+        with patch.dict('os.environ', {'AI_AGENT': 'worker'}), patch('sys.stdin.isatty', return_value=True), \
              patch.object(module, 'sign', side_effect=fixture_sign), self.assertRaisesRegex(ValueError, 'owner terminal'):
             module.issue(args, home=self.home)
         self.assertEqual(list(self.store.glob('*.json')), [])
@@ -73,7 +72,7 @@ class Issue(unittest.TestCase):
         loader = importlib.machinery.SourceFileLoader('confirm_issue', str(HELPER))
         spec = importlib.util.spec_from_loader(loader.name, loader)
         module = importlib.util.module_from_spec(spec); loader.exec_module(module)
-        with patch.dict('os.environ', {'CMUX_AGENT_ID': 'worker'}), patch('sys.stdin.isatty', return_value=True), self.assertRaises(ValueError):
+        with patch.dict('os.environ', {'AI_AGENT': 'worker'}), patch('sys.stdin.isatty', return_value=True), self.assertRaises(ValueError):
             module.owner_terminal()
         with patch.object(module, 'owner_terminal'), patch.object(module, 'sign', side_effect=AssertionError('must refuse scope before signing')), \
              self.assertRaisesRegex(ValueError, 'does not match requested ref/action scope'):

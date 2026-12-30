@@ -29,6 +29,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import unicodedata
@@ -134,8 +135,12 @@ def verified_archive(receipt, path, manifest, *, source_present=True):
     excluded = [Path(receipt["path"]), path]
     excluded.extend(Path(receipt[key]) for key in ("quarantine_path", "quarantine_container")
                     if receipt[key] is not None)
+    # Git removes this directory too. Compare identity for case-insensitive volumes.
+    admin = receipt.get("worktree_git_dir")
     def surviving(candidate, label="archive evidence"):
-        if any(candidate.resolve().is_relative_to(root) for root in excluded):
+        resolved = candidate.resolve()
+        if (any(resolved.is_relative_to(root) for root in excluded) or
+                (admin and any(parent.samefile(admin) for parent in (resolved, *resolved.parents)))):
             raise ValueError(label + " is inside retiring path: " + str(candidate))
     def protect_receipt(candidate):
         if receipt["receipt_out"] and Path(receipt["receipt_out"]).resolve() == candidate.resolve():
@@ -576,6 +581,13 @@ def retire(args):
     custody_verified = False
     quarantine = container = administrative = None
     try:
+        # A refusal can write a receipt before the first inventory runs.
+        if manifest and args.receipt_out:
+            destination = Path(args.receipt_out)
+            if (destination.resolve() == Path(manifest).resolve() or
+                    (destination.exists() and Path(manifest).exists() and destination.samefile(manifest))):
+                receipt["receipt_destination_refused"] = True
+                raise ValueError("receipt destination would overwrite archive evidence: " + str(manifest))
         common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
         if common.returncode:
             raise ValueError("repo identity unavailable: " + common.stderr)
@@ -608,12 +620,26 @@ def retire(args):
         administrative = Path(git_dir.stdout.rstrip("\n")).resolve()
         if administrative.parent != repo / "worktrees":
             raise ValueError("worktree administrative identity outside repo")
+        receipt["worktree_git_dir"] = str(administrative)
         before = inventory(receipt, path)
         scan_handles(receipt, path, "before_move")
         if inventory(receipt, path) != before:
             raise ValueError("worktree inventory changed since first read")
         if generation_recorded:
             generation.verify(path, expected_generation)
+        checker = Path(__file__).resolve().parents[1] / "lib" / "worktree-gc-state.py"
+        try:
+            marker = subprocess.run([sys.executable, "-I", "-B", str(checker),
+                                     "keep-marker", str(administrative)],
+                                    capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError("WARNING: KEEP marker status unavailable") from error
+        detail = marker.stdout.strip()
+        if marker.returncode != 0:
+            raise ValueError(detail if marker.returncode == 3 and detail
+                             else "WARNING: KEEP marker status unavailable")
+        if detail:
+            receipt["expired_keep"] = detail
         container = Path(tempfile.mkdtemp(prefix=".retiring-", dir=path.parent))
         receipt["quarantine_container"] = str(container)
         identity = directory_identity(container)
@@ -742,7 +768,6 @@ def main():
                 raise ValueError("receipt destination refused by preservation checks")
             write_receipt(args.receipt_out, payload)
         except (OSError, ValueError) as error:
-            receipt["disposition"] = "RETAINED"
             receipt["reason"] += "; receipt write failed: " + str(error)
             payload = json.dumps(receipt, ensure_ascii=True) + "\n"
             code = code or 1

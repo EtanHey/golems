@@ -63,16 +63,19 @@ describe("TellerGolem Categorizer", () => {
       const llmResult: CategorizedExpense = {
         category: "software",
         confidence: 0.95,
-        reasoning: "Netflix is a software/streaming subscription",
-        vendor: "Netflix",
+        reasoning: "Streaming subscription",
+        vendor: "Cloudberry Reel",
       };
       mockRunOllamaJSON.mockResolvedValueOnce(llmResult);
 
-      const result = await categorizeExpense(makeEmail());
+      const result = await categorizeExpense(makeEmail({
+        from: "Reel Billing <billing@example.invalid>",
+        snippet: "Your streaming subscription renewed.",
+      }));
 
       expect(result.category).toBe("software");
       expect(result.confidence).toBe(0.95);
-      expect(result.vendor).toBe("Netflix");
+      expect(result.vendor).toBe("Cloudberry Reel");
     });
 
     it("fills vendor from email sender when LLM omits it", async () => {

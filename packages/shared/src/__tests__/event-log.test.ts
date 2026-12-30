@@ -173,7 +173,7 @@ describe("Event Log - getRecentEvents()", () => {
     expect(recentEvents[1].id).toBe("recent-2");
   });
 
-  it("should use default 24 hours if not specified", async () => {
+  it("includes only events inside the default 24 hours when hours are omitted", async () => {
     const dir = dirname(TEST_EVENT_LOG_PATH);
     mkdirSync(dir, { recursive: true });
 
@@ -181,7 +181,14 @@ describe("Event Log - getRecentEvents()", () => {
     const events = [
       {
         id: "within-24h",
-        timestamp: new Date(now - 20 * 60 * 60 * 1000).toISOString(),
+        timestamp: new Date(now - 23 * 60 * 60 * 1000).toISOString(),
+        actor: "claudegolem",
+        type: "job_match",
+        data: {},
+      },
+      {
+        id: "outside-24h",
+        timestamp: new Date(now - 25 * 60 * 60 * 1000).toISOString(),
         actor: "claudegolem",
         type: "job_match",
         data: {},
@@ -193,6 +200,7 @@ describe("Event Log - getRecentEvents()", () => {
     // Call without hours parameter
     const recentEvents = await getRecentEvents(undefined, TEST_EVENT_LOG_PATH);
     expect(recentEvents.length).toBe(1);
+    expect(recentEvents.map((event) => event.id)).toEqual(["within-24h"]);
   });
 });
 

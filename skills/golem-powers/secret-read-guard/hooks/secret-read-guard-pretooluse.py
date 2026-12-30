@@ -15,6 +15,7 @@ sys.path[:] = [p for p in sys.path if p and os.path.realpath(p) != _HERE] + [_HE
 
 import fnmatch
 import json
+import re
 import stat
 import selectors
 import shutil
@@ -68,6 +69,17 @@ def deny(reason, text=None, rule="secret-read", include_reader_hint=True):
     return 2
 
 
+def allow_unless_secret_write(payload, raw):
+    """The last check before an allow: a secret written inside a repo folder
+    (secret_write.py). Read rules run first, so their refusals are unchanged."""
+    import secret_write
+    reason = secret_write.reason_for(payload)
+    if reason:
+        return deny(reason, raw, secret_write.RULE, include_reader_hint=False)
+    print("{}")
+    return 0
+
+
 def judge_bash(command, cwd, secrets, home):
     sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
     import shell_parse
@@ -79,29 +91,73 @@ def judge_bash(command, cwd, secrets, home):
         # already refuses over-limit commands, so this costs nothing new.
         return secret_shell.REASON_SIZE
     with shell_parse.policy_evaluation_deadline():
-        return secret_shell.judge(ctx, command, [cwd])
+        return secret_shell.judge(ctx, command, [cwd]) or secret_shell.skill_bulk.reason(ctx)
+
+
+PRIVATE_MARK = "agent session folder"
+PRIVATE_RULE = "private-dir"
+
+
+def _private_reasons():
+    from secret_shell import REASON_PRIVATE, REASON_PRIVATE_SEARCH
+    return REASON_PRIVATE, REASON_PRIVATE_SEARCH
 
 
 def judge_read(path, cwd, secrets):
     absolute = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    folder = secrets.private_dir(absolute)
+    if folder:
+        return _private_reasons()[0].format(folder=folder, what=f"Read {absolute}")
     if secrets.is_secret(absolute, assume_exists=True):
-        return f"it would print a file that holds a secret ({absolute})"
+        from secret_write import shown_text
+        return f"it would print a file that holds a secret ({shown_text(absolute)})"
     return None
 
 
+def judge_glob(tool_input, cwd, secrets):
+    """Glob lists file names: refused inside a session folder, and from a folder
+    above one when the pattern can reach into it (`**`, or parts that match)."""
+    path = tool_input.get("path") or cwd
+    pattern = tool_input.get("pattern") or ""
+    if not isinstance(path, str) or not isinstance(pattern, str):
+        raise ValueError("Glob path and pattern must be strings")
+    base = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    full = os.path.normpath(os.path.join(base, os.path.expanduser(pattern)))
+    fixed = re.split(r"[*?\[{]", full, maxsplit=1)[0]
+    root = fixed if fixed.endswith("/") or fixed == full else os.path.dirname(fixed)
+    root = os.path.normpath(root or "/")
+    private, private_search = _private_reasons()
+    folder = secrets.private_dir(root)
+    if folder:
+        return private.format(folder=folder, what=f"Glob {full}")
+    # Glob lists files, so it reaches inside only with a part beyond the folder.
+    # Every session folder below the root is tried (~/.codex holds two).
+    below = secrets.glob_private(full, itself=False, shell=False)
+    return private_search.format(path=root, folder=below) if below else None
+
+
 def judge_grep(tool_input, cwd, secrets, home):
+    path = tool_input.get("path") or cwd
+    if not isinstance(path, str):
+        raise ValueError("Grep path must be a string")
+    absolute = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
+    # Any mode: even file names and counts say which sessions mention what.
+    private, private_search = _private_reasons()
+    folder = secrets.private_dir(absolute)
+    if folder:
+        return private.format(folder=folder, what=f"Grep {absolute}")
+    below = secrets.private_below(absolute)
+    if below and os.path.isdir(absolute):
+        return private_search.format(path=absolute, folder=below)
     if (tool_input.get("output_mode") or "files_with_matches") != "content":
         return None  # file names and counts only
     sys.path.append(str(Path(_HERE).parents[1] / "_shared"))
     import shell_parse
     import secret_shell
+    from secret_write import shown_text
     ctx = secret_shell.Context(shell_parse, secrets, home)
-    path = tool_input.get("path") or cwd
-    if not isinstance(path, str):
-        raise ValueError("Grep path must be a string")
-    absolute = os.path.normpath(os.path.join(cwd, os.path.expanduser(path)))
     if secrets.is_secret(absolute, assume_exists=True):
-        return f"it would print lines of a file that holds a secret ({absolute})"
+        return f"it would print lines of a file that holds a secret ({shown_text(absolute)})"
     if secret_shell._search_hits_root(ctx, absolute):
         return secret_shell.REASON_SEARCH.format(path=absolute)
     pattern = tool_input.get("glob")
@@ -118,7 +174,7 @@ def judge_grep(tool_input, cwd, secrets, home):
                  "settings.json", "settings.local.json", *secrets.names, *secrets.json_env_names]
         if (secrets.name_mentioned(base)
                 or any(fnmatch.fnmatchcase(canon(name), base) for name in names)):
-            return f"it would print lines of files matching {pattern}, which hold secrets"
+            return f"it would print lines of files matching {shown_text(pattern)}, which hold secrets"
     return None
 
 
@@ -129,6 +185,7 @@ _GREP_BYTES = 2 * 1024 * 1024
 
 
 def directory_grep_reason(tool_input, absolute, cwd, secrets):
+    from secret_write import shown_text
     vcs = (".git", ".svn", ".hg", ".bzr", ".jj", ".sl")
     argv = ["rg", "--no-config", "--files", "--null", "--hidden", "--no-follow"]
     for name in vcs:
@@ -191,7 +248,7 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
                             if entry.name not in vcs:
                                 directories.append(entry.path)
                         elif entry.is_file(follow_symlinks=False) and secrets.is_secret(entry.path, assume_exists=True):
-                            return f"Grep fallback would search a listed secret file ({entry.path})"
+                            return f"Grep fallback would search a listed secret file ({shown_text(entry.path)})"
             if time.monotonic() >= deadline:
                 return "Grep fallback enumeration timed out, so it fails closed"
             return None
@@ -227,7 +284,7 @@ def directory_grep_reason(tool_input, absolute, cwd, secrets):
                         return "Grep file enumeration exceeded its file limit, so it fails closed"
                     path = os.path.join(cwd, os.fsdecode(entry))
                     if secrets.is_secret(path, assume_exists=True):
-                        return f"Grep would search a listed secret file ({path})"
+                        return f"Grep would search a listed secret file ({shown_text(path)})"
         if pending:
             return "Grep file enumeration returned incomplete output, so it fails closed"
         remaining = deadline - time.monotonic()
@@ -277,9 +334,9 @@ def main():
         value_reason = input_value_reason(tool_input)
         if value_reason:
             return deny(value_reason, raw, "secret-value", include_reader_hint=False)
-        if tool not in ("Bash", "Monitor", "Read", "Grep"):
-            print("{}")
-            return 0
+        if tool not in ("Bash", "Monitor", "Read", "Grep", "Glob"):
+            stage = "secret write"
+            return allow_unless_secret_write(payload, raw)
         cwd = payload.get("cwd") or tool_input.get("cwd") or os.getcwd()
         if not isinstance(cwd, str) or not os.path.isabs(cwd):
             raise ValueError("cwd must be an absolute path")
@@ -287,7 +344,20 @@ def main():
         stage = "secret list"
         import secret_paths
         secrets = secret_paths.load(home)
+        # Session folders: the payload names the one transcript this session may
+        # read. A sub-agent's payload carries agent_id and agent_type (Claude Code
+        # 2.1.353); a main session started with --agent carries agent_type alone,
+        # so the exemption needs both.
+        secrets.allow_private(payload.get("transcript_path"))
+        secrets.private_exempt = secrets.exempt_agent(payload.get("agent_type"), payload.get("agent_id"))
         stage = tool
+        if tool == "Glob":
+            text = json.dumps(tool_input, sort_keys=True)
+            reason = judge_glob(tool_input, cwd, secrets)
+            if reason:
+                return deny(reason, text, PRIVATE_RULE, include_reader_hint=False)
+            print("{}")
+            return 0
         if tool in ("Bash", "Monitor"):
             text = tool_input.get("command")
             if not isinstance(text, str):
@@ -302,13 +372,18 @@ def main():
             text = json.dumps(tool_input, sort_keys=True)
             reason = judge_grep(tool_input, cwd, secrets, home)
         if reason:
+            if type(reason).__name__ == "BulkRead":
+                return deny(reason, text, "skill-bulk-read", include_reader_hint=False)
+            if PRIVATE_MARK in reason:
+                return deny(reason, text, PRIVATE_RULE, include_reader_hint=False)
             return deny(reason, text)
-        print("{}")
-        return 0
+        stage = "secret write"
+        return allow_unless_secret_write(payload, raw)
     except BaseException as exc:  # noqa: BLE001 - fail closed, including the policy deadline
         if isinstance(exc, (KeyboardInterrupt, SystemExit)):
             raise
-        cause = str(exc)[:80] if type(exc) in (ValueError, InspectionLimit) else type(exc).__name__
+        # Exception text can carry input, so only the fixed InspectionLimit texts are repeated.
+        cause = str(exc) if type(exc) is InspectionLimit else type(exc).__name__
         advice = ("Split the content or use a smaller tool call" if tool in ("Write", "Edit", "MultiEdit")
                   else "Split the command or name files literally")
         return deny(f"secret-read-guard could not check this call ({stage}: {cause}), so it fails closed. "

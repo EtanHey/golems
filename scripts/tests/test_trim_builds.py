@@ -1,6 +1,10 @@
 """Scratch-only CLI tests; never invoke trimming on a real checkout."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
+import shlex
+import shutil
+import signal
 import sqlite3
 import sys
 from pathlib import Path
@@ -35,7 +39,8 @@ class TrimBuildsTests(unittest.TestCase):
         self.t3_home = self.base / 't3-home'
 
     def git(self, root, *args):
-        return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+        return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True,
+                              env={'PATH': os.environ['PATH'], 'HOME': str(self.base)})
 
     def lsof(self, body):
         stub = self.bin / 'lsof'
@@ -69,9 +74,89 @@ class TrimBuildsTests(unittest.TestCase):
     def rows(self):
         return [row.split('\t') for row in (self.main / 'docs.local/trim-builds/receipts.tsv').read_text().splitlines()]
 
+    def active_marker(self):
+        admin = Path(os.fsdecode(self.git(self.tree, 'rev-parse', '--absolute-git-dir').stdout).strip())
+        marker = admin / 'golems-keep.json'
+        deadline = datetime.now(timezone.utc) + timedelta(days=1)
+        payload = json.dumps(dict(who='fixture worker', why='QA needs the build',
+                                  expires=deadline.strftime('%Y-%m-%dT%H:%M:%SZ')))
+        return marker, payload
+
+    def test_keep_marker_helper_error_holds_worktree(self):
+        import runpy
+        from unittest.mock import patch
+        check = runpy.run_path(str(SCRIPT))['keep_status']
+        failures = (
+            subprocess.CompletedProcess([], 7, '', 'fixture helper failed\n'),
+            subprocess.TimeoutExpired('fixture helper', 5),
+            FileNotFoundError('fixture helper cannot start'),
+        )
+        for failure in failures:
+            with self.subTest(failure=failure), patch('subprocess.check_output', return_value=b'/fixture/admin\n'):
+                side_effect = failure if isinstance(failure, Exception) else [failure]
+                with patch('subprocess.run', side_effect=side_effect):
+                    held, detail = check(self.tree)
+                self.assertTrue(held)
+                self.assertIn('KEEP marker status unavailable', detail)
+                self.assertIn('fixture helper', detail)
+
+    def assert_keep_refused(self, result, reason):
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertEqual(result.stderr.splitlines(), [
+            f'REFUSED\t{self.tree}\t{reason}. T3 ignores golems-keep.json. '
+            'To keep a T3 worktree until unlocked, run git worktree lock --reason "why" <path>.'])
+
+    def test_keep_marker_initial_check_and_settle_check_record_hold(self):
+        output = self.output()
+        marker, payload = self.active_marker()
+        marker.write_text(payload)
+        reason = f"KEEP marker: fixture worker: QA needs the build (expires {json.loads(payload)['expires']})"
+        dry = self.run_trim('--dry-run')
+        self.assert_keep_refused(dry, f'would keep worktree: {reason}')
+        self.assertFalse((self.main / 'docs.local').exists())
+        for count, args in enumerate(((), ('--settle-check',)), start=1):
+            with self.subTest(args=args):
+                self.assert_keep_refused(self.run_trim(*args), reason)
+                self.assertEqual(len(self.rows()), count)
+                path, size, mtime, who, outcome = self.rows()[-1]
+                self.assertEqual([path, size, mtime, outcome],
+                                 [str(self.tree), '', '', f'REFUSED worktree: {reason}'])
+                self.assertIn('manual ppid=', who)
+                self.assertTrue(output.is_dir())
+
+    def test_keep_marker_refuses_even_when_receipt_cannot_be_written(self):
+        output = self.output()
+        marker, payload = self.active_marker()
+        marker.write_text(payload)
+        (self.main / 'docs.local').write_text('fixture blocks receipt directory')
+        result = self.run_trim()
+        self.assertEqual(result.returncode, 4, result.stderr)
+        self.assertIn('receipt not written:', result.stderr)
+        self.assertTrue(output.is_dir())
+
+    def test_keep_marker_appearing_during_final_open_file_check_stops_trim(self):
+        output = self.output()
+        marker, payload = self.active_marker()
+        first = shlex.quote(str(self.base / 'first-open-file-check'))
+        self.lsof(f'''if [ "$2" = '+D' ]; then
+    if [ -f {first} ]; then
+        printf '%s\\n' {shlex.quote(payload)} > {shlex.quote(str(marker))}
+    else
+        touch {first}
+    fi
+fi
+exit 1''')
+        result = self.run_trim()
+        self.assertTrue(marker.is_file(), result.stderr)
+        reason = f"KEEP marker: fixture worker: QA needs the build (expires {json.loads(payload)['expires']})"
+        self.assert_keep_refused(result, reason)
+        self.assertEqual(len(self.rows()), 1)
+        self.assertEqual(self.rows()[0][:3], [str(self.tree), '', ''])
+        self.assertEqual(self.rows()[0][-1], f'REFUSED worktree: {reason}')
+        self.assertTrue(output.is_dir())
+
     def run_trim(self, *args, root=None, real_lsof=False, settle=False, wrapper=None, driver=None):
-        env = {key: value for key, value in os.environ.items()
-               if not key.startswith('T3CODE_') and key != 'WORKTREE_GC_T3_DB'}
+        env = {'PATH': os.environ['PATH'], 'HOME': str(self.base)}
         env['T3CODE_HOME'] = str(self.t3_home)
         if settle:
             env['T3CODE_WORKTREE_PATH'] = str(root or self.tree)
@@ -158,6 +243,199 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         result = self.run_trim(real_lsof=True, wrapper=self.tree)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(path.exists())
+
+    def timed_helper(self, arrival, duration):
+        """Advance only the cwd wait clock. The first real lock starts phase 1."""
+        self.t3_threads(('fixture', str(self.tree), 'settled', 'now', None))
+        driver = self.base / 'timed-helper.py'
+        driver.write_text(f'''import fcntl, os, runpy, sys, types
+sys.argv = sys.argv[1:]
+main = runpy.run_path(sys.argv[0])['main']
+phase = 0
+elapsed = 0
+def lock(fd, flags):
+    global phase
+    fcntl.flock(fd, flags)
+    phase += 1
+def advance(seconds):
+    global elapsed
+    elapsed += seconds
+def snapshot():
+    return {{os.getpid()}}, {{os.getpid(): 'tty1', 42: 'tty1'}}, {{42: 'helper'}}
+def users(root, mine):
+    return [42] if phase == {arrival} and elapsed < {duration} else []
+main.__globals__.update(
+    fcntl=types.SimpleNamespace(flock=lock, LOCK_EX=fcntl.LOCK_EX),
+    time=types.SimpleNamespace(monotonic=lambda: elapsed, sleep=advance),
+    process_snapshot=snapshot, cwd_users=users)
+result = main()
+print(elapsed, file=sys.stderr)
+sys.exit(result)
+''')
+        result = self.run_trim(settle=True, driver=driver)
+        lines = result.stderr.splitlines()
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result, lines[:-1], float(lines[-1])
+
+    def test_locked_helper_refuses_remaining_outputs(self):
+        paths = [self.output(name) for name in ('node_modules', 'pkg/dist')]
+        # Gone at the next lock. Continuing would incorrectly trim the second output.
+        result, errors, elapsed = self.timed_helper(arrival=1, duration=2)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(all((path / 'output').is_file() for path in paths),
+                        'locked refusal lost an output')
+        self.assertEqual(elapsed, 1)
+        reason = 'in use: process working directory inside worktree (pid 42) helper'
+        self.assertEqual(errors, [f'REFUSED\t{self.tree}\t{reason}'])
+        row, = self.rows()
+        self.assertEqual(row[:3], [str(self.tree), '', ''])
+        self.assertEqual(row[-1], f'REFUSED worktree: {reason}')
+
+    def test_two_second_helper_clears_at_entry(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=0, duration=2)
+        self.assertEqual(result.returncode, 0, 'entry helper should clear')
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(elapsed, 2)
+        self.assertLess(elapsed, 2.16)
+        self.assertFalse(path.exists())
+
+    def test_entry_helper_waits_ten_seconds(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=0, duration=12)
+        self.assertEqual(elapsed, 10, 'entry wait budget')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('(pid 42) helper', errors[0])
+        self.assertTrue(path.exists())
+
+    def test_two_second_helper_times_out_under_lock(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=1, duration=2)
+        self.assertEqual(elapsed, 1, 'locked wait budget')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('(pid 42) helper', errors[0])
+        self.assertTrue(path.exists())
+
+    def terminal_trim(self, kind):
+        path = self.output()
+        self.t3_threads(('fixture', str(self.tree), 'settled', 'now', None))
+        env = {'PATH': str(self.bin) + os.pathsep + os.environ['PATH'],
+               'HOME': str(self.base), 'T3CODE_HOME': str(self.t3_home)}
+        if kind != 'manual':
+            env['T3CODE_WORKTREE_PATH'] = str(self.tree)
+        if kind == 'mismatch':
+            env['T3CODE_WORKTREE_PATH'] = str(self.main)
+
+        # A fresh session acquires the slave as controlling terminal. Keep
+        # stdout and stderr on pipes so the test can inspect the real CLI.
+        def terminal():
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            return slave
+
+        attach = [sys.executable, '-c', '''
+import fcntl, os, sys, termios
+fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+os.execvp(sys.argv[1], sys.argv[1:])
+''']
+        helper = self.base / 'helper'
+        if kind == 'other':
+            child = subprocess.Popen([*attach, 'sleep', '60'], stdin=terminal(), cwd=self.tree,
+                                     start_new_session=True, env=env)
+            self.addCleanup(child.wait)
+            self.addCleanup(child.kill)
+            helper.write_text(str(child.pid))
+        elif kind == 'orphan':
+            result = subprocess.run(['/bin/sh', '-c', 'sleep 60 >/dev/null 2>&1 & echo $!'],
+                                    start_new_session=True, stdin=subprocess.DEVNULL, cwd=self.tree,
+                                    check=True, capture_output=True, text=True, env=env)
+            helper.write_text(result.stdout.strip())
+            self.addCleanup(os.kill, int(result.stdout), signal.SIGTERM)
+
+        # End the short helper only after real lsof has observed its cwd.
+        # Count scans to distinguish immediate refusals from retrying everyone.
+        scans = self.base / 'scans'
+        if kind.startswith('late-'):
+            # Model a helper born after ps but before lsof. Only the first
+            # snapshot omits its PID. Subsequent snapshots are unmodified.
+            ps = self.bin / 'ps'
+            real_ps = shlex.quote(shutil.which('ps'))
+            ps.write_text(f'''#!/bin/sh
+if [ -f {shlex.quote(str(scans))} ]; then exec {real_ps} "$@"; fi
+{real_ps} "$@" | awk -v omit="$(cat {shlex.quote(str(helper))})" '$1 != omit'
+''')
+            ps.chmod(0o755)
+        short = kind in ('short', 'late-short')
+        self.lsof(f'''
+{shlex.quote(shutil.which("lsof"))} "$@"
+rc=$?
+if [ "$3" = cwd ]; then
+    if [ "{short}" = True ] && [ ! -f {shlex.quote(str(scans))} ]; then
+        kill "$(cat {shlex.quote(str(helper))})" || exit 2
+    fi
+    echo scan >> {shlex.quote(str(scans))}
+fi
+exit "$rc"''')
+        shell = '''
+if [ ! -f "$1" ]; then
+    sleep 60 &
+    sibling=$!
+    echo "$sibling" > "$1"
+fi
+shift
+( cd "$1" && shift && exec "$@" )
+rc=$?
+if [ -n "$sibling" ]; then
+    kill "$sibling" 2>/dev/null || :
+    wait "$sibling" 2>/dev/null || :
+fi
+exit "$rc"'''
+        launcher = [] if kind == 'headless' else attach
+        result = subprocess.run([*launcher, '/bin/sh', '-c', shell, 'sh', str(helper), str(self.main),
+                                 sys.executable, str(SCRIPT), str(self.tree)],
+                                stdin=terminal() if launcher else subprocess.DEVNULL,
+                                start_new_session=True, cwd=self.tree, env=env, timeout=45,
+                                capture_output=True, text=True)
+        if short:
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(path.exists())
+            self.assertGreaterEqual(len(scans.read_text().splitlines()), 3)
+        else:
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertTrue(path.exists())
+            named = f'(pid {helper.read_text().strip()}) sleep'
+            self.assertIn(named, result.stderr)
+            self.assertEqual(self.rows()[-1][0], str(self.tree))
+            self.assertIn(named, self.rows()[-1][-1])
+            self.assertEqual(len(scans.read_text().splitlines()) > 1, kind in ('stays', 'late-stays'))
+
+    def test_terminal_late_helper_finishes(self):
+        self.terminal_trim('late-short')
+
+    def test_terminal_late_helper_stays(self):
+        self.terminal_trim('late-stays')
+
+    def test_terminal_helper_finishes(self):
+        self.terminal_trim('short')
+
+    def test_terminal_helper_stays(self):
+        self.terminal_trim('stays')
+
+    def test_terminal_other_shell(self):
+        self.terminal_trim('other')
+
+    def test_terminal_orphan(self):
+        self.terminal_trim('orphan')
+
+    def test_terminal_manual(self):
+        self.terminal_trim('manual')
+
+    def test_terminal_mismatched_tree(self):
+        self.terminal_trim('mismatch')
+
+    def test_terminal_missing_on_both_sides(self):
+        self.terminal_trim('headless')
 
     def test_lsof_cwd_errors_refuse(self):
         path = self.output()

@@ -33,7 +33,7 @@ class SyncTest(unittest.TestCase):
                                          'words': 'TEST FIXTURE ONLY: authorize skill sync', 'date': '2026-10-27'}))
         self.auth.chmod(0o600)
         self.auth.parent.chmod(0o700)
-        self.env = dict(os.environ, HOME=str(self.base), REMOTE_HOME=str(self.remote),
+        self.env = dict(HOME=str(self.base), REMOTE_HOME=str(self.remote),
                         ASSETS=str(self.assets), EVENTS=str(self.base / 'events'),
                         PATH=str(self.bin) + os.pathsep + os.environ['PATH'])
         # Pin local and remote helper execution to the test interpreter, including 3.9.
@@ -67,7 +67,7 @@ for p in sys.argv[7:-1]: shutil.copy(p, dest / Path(p).name)
     def record(self, sha):
         (self.remote / '.golems/release.json').write_text(json.dumps({'commit': sha}))
 
-    def payload(self):
+    def payload(self, installed_head=HEAD):
         installer = '''#!/bin/sh
 printf 'install\\n' >> "$EVENTS"
 [ -z "${BAD_CONFIG:-}" ] || echo changed >> "$HOME/.codex/config.toml"
@@ -79,10 +79,15 @@ for link in "$HOME/.codex/skills/"checkout*; do
   [ ! -L "$link" ] || ln -sfn "$HOME/.golems/current/skills/golem-powers/$(basename "$link")" "$link"
 done
 [ -z "${DELETE_CHECKOUT:-}" ] || rm "$HOME/.codex/skills/checkout"
-printf '{"commit":"%s"}' "''' + HEAD + '''" > "$HOME/.golems/release.json"
+[ -z "${DROP_ENTRY:-}" ] || rm "$HOME/.agents/skills/$DROP_ENTRY"
+[ -z "${CHANGE_ENTRY:-}" ] || ln -sfn elsewhere "$HOME/.agents/skills/$CHANGE_ENTRY"
+printf '{"commit":"%s"}' "''' + installed_head + '''" > "$HOME/.golems/release.json"
 exit "${INSTALL_FAIL:-0}"
 '''
         files = {'scripts/release/install.sh': installer.encode(), 'skills/catalog.json': b'{"roots":{"claude":[],"agents":[]}}'}
+        files['standards/model-roles.json'] = (ROOT / 'standards/model-roles.json').read_bytes()
+        files['standards/retired-layers.json'] = json.dumps({'schema': 1, 'layers': [
+            {'skills': ['old-skill'], 'agents': ['old-agent']}]}).encode()
         manifest = json.dumps({'commit': HEAD, 'version': VERSION, 'files': [
             {'path': p, 'sha256': hashlib.sha256(b).hexdigest(), 'mode': '0644'} for p, b in files.items()]}).encode()
         files['MANIFEST.json'] = manifest
@@ -125,6 +130,36 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
             self.assertNotIn('ssh', self.events())
             self.assertNotIn('copy', self.events())
             self.assertIn('parity', self.events())
+
+    def test_firecrawl_outage_finishes_repoint_without_success(self):
+        result = self.invoke(INSTALL_FAIL='78')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('install\ndry-run\napply\n', self.events())
+        self.assertIn('installed, but Firecrawl is down', result.stderr)
+        self.assertFalse(list(self.remote.glob('.golems/m1-sync/*/success.json')))
+
+    def test_firecrawl_departure_checks_release_before_failing(self):
+        for commit, message in (
+            (HEAD, 'installed, but Firecrawl departure unfinished; no replacement confirmed'),
+            ('c' * 40, 'M1 release.json does not report target'),
+        ):
+            with self.subTest(commit=commit):
+                case = SyncTest()
+                case.setUp()
+                self.addCleanup(case.doCleanups)
+                case.payload(installed_head=commit)
+                result = case.invoke(INSTALL_FAIL='79')
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('install\ndry-run\napply\n', case.events())
+                self.assertIn(message, result.stderr)
+                self.assertFalse(list(case.remote.glob('.golems/m1-sync/*/success.json')))
+
+    def test_firecrawl_other_install_error_stops_before_repoint(self):
+        result = self.invoke(INSTALL_FAIL='77')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('install\n', self.events())
+        self.assertNotIn('dry-run', self.events())
+        self.assertNotIn('Firecrawl is down', result.stderr)
 
     def test_flag_runs_full_sync_before_parity(self):
         r = self.invoke_live('--sync-m1')
@@ -274,6 +309,23 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
         after = opening + b' ignore_default_excludes = false, ' + rest
         self.assert_env_scrub_insertion(self.apply_config(opening + rest, after))
 
+    def test_default_model_sync(self):
+        target = json.loads((ROOT / 'standards/model-roles.json').read_bytes())['roles']['codex.implement']['model'].encode()
+        before = b'model = "old" # keep\n[profiles.other]\nmodel = "old"\n'
+        after = before.replace(b'old', target, 1) + b'\n[shell_environment_policy]\nignore_default_excludes = false\n'
+        result = self.apply_config(before, after)
+        try:
+            import_module('tomllib')
+        except ImportError:
+            self.assert_config_refused(result)
+        else:
+            self.assert_config_change(result, 'default-model+env-scrub-insertion')
+
+    def test_default_model_extra_byte(self):
+        target = json.loads((ROOT / 'standards/model-roles.json').read_bytes())['roles']['codex.implement']['model'].encode()
+        before = b'model = "old"\nshell_environment_policy.ignore_default_excludes = false\n'
+        self.assert_config_refused(self.apply_config(before, before.replace(b'old', target) + b' '))
+
     def test_refuses_other_config_changes(self):
         header = b'[shell_environment_policy]\n'
         setting = b'ignore_default_excludes = false\n'
@@ -355,6 +407,42 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
                 self.assertIn('needs attention', r.stderr)
                 self.assertNotIn('Traceback', r.stderr)
                 self.assertEqual(self.events(), events + 'ssh\n')
+
+    def test_retired_link_removal_uses_verified_release_names(self):
+        root = self.remote / '.agents/skills'
+        root.mkdir(parents=True)
+        for name, target in [('old-skill', 'Gits/golems/skills/golem-powers/old-skill'),
+                             ('old-agent', 'other/old-agent')]:
+            with self.subTest(name=name):
+                self.record('b' * 40)
+                (root / name).symlink_to(self.remote / target)
+                result = self.invoke(DROP_ENTRY=name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((root / name).is_symlink())
+
+    def test_retired_name_does_not_exempt_a_foreign_file(self):
+        entry = self.remote / '.agents/skills/old-skill'
+        entry.parent.mkdir(parents=True)
+        entry.write_text('mine')
+        result = self.invoke(DROP_ENTRY=entry.name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('M1-only skill changed', result.stderr)
+
+    def test_unlisted_link_removal_is_refused(self):
+        entry = self.remote / '.agents/skills/old-skill-extra'
+        entry.parent.mkdir(parents=True)
+        entry.symlink_to('personal')
+        result = self.invoke(DROP_ENTRY=entry.name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('M1-only skill changed', result.stderr)
+
+    def test_changed_dangling_link_is_not_a_removal(self):
+        entry = self.remote / '.agents/skills/old-skill'
+        entry.parent.mkdir(parents=True)
+        entry.symlink_to('personal')
+        result = self.invoke(CHANGE_ENTRY=entry.name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('M1-only skill changed', result.stderr)
 
     def test_checkout_links_can_be_replaced(self):
         for checkout, name in (('Gits/golems', 'checkout'), ('Gits/golems/.worktrees/worker', 'checkout-worker')):

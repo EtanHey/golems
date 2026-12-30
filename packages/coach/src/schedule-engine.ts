@@ -161,6 +161,7 @@ export function getTimeContext(
 ): TimeContext {
   const currentTime = now ?? new Date();
   const israelHour = getIsraelHour(currentTime);
+  const stopH = parseTimeToHours(protocol.sleep.hardCodingStop);
   const wakeH = parseTimeToHours(protocol.sleep.targetWake);
   const bedH = parseTimeToHours(protocol.sleep.targetBed);
 
@@ -217,8 +218,9 @@ export function getTimeContext(
     workoutWindow: hoursSinceWake >= 0 && hoursSinceWake <= 3,
     peakFocus: hoursSinceWake >= 2 && hoursSinceWake < 4,
     shouldWindDown:
-      israelHour >= parseTimeToHours(protocol.sleep.hardCodingStop) &&
-      israelHour < wakeH,
+      stopH > wakeH
+        ? israelHour >= stopH || israelHour < wakeH
+        : israelHour >= stopH && israelHour < wakeH,
 
     anomaly: detectAnomaly(israelHour, hoursSinceWake, hoursUntilBed),
   };
@@ -257,14 +259,6 @@ export interface DailyPlan {
   summary: string;
 }
 
-function formatTime(date: Date): string {
-  return date.toLocaleTimeString("en-GB", {
-    hour: "2-digit",
-    minute: "2-digit",
-    timeZone: TIMEZONE,
-  });
-}
-
 /** Get greeting based on Israel timezone (not UTC) */
 export function getGreeting(now?: Date): string {
   const hour = getIsraelHour(now ?? new Date());
@@ -277,18 +271,18 @@ export function getGreeting(now?: Date): string {
  * Generate a daily plan from calendar events and ecosystem status.
  */
 export function generateDailyPlan(
-  events: CalendarEvent[],
+  events: CalendarEvent[] | null,
   statuses: EcosystemStatus,
 ): DailyPlan {
   const today = new Date();
   const date = getIsraelDateStr(today);
 
   // Convert non-allDay events to time blocks
-  const blocks: TimeBlock[] = events
+  const blocks: TimeBlock[] = (events ?? [])
     .filter((e) => !e.allDay)
     .map((e) => ({
-      start: formatTime(e.start),
-      end: formatTime(e.end),
+      start: getIsraelTimeStr(e.start),
+      end: getIsraelTimeStr(e.end),
       type: "meeting" as const,
       title: e.summary,
       source: "calendar" as const,
@@ -306,7 +300,10 @@ export function generateDailyPlan(
   const urgentCount = work.filter((w) => w.priority === "high").length;
 
   let summary: string;
-  if (meetingCount === 0 && urgentCount === 0) {
+  if (events === null) {
+    summary = "Calendar could not be read";
+    if (urgentCount) summary += ` — ${urgentCount} urgent item${urgentCount > 1 ? "s" : ""}`;
+  } else if (meetingCount === 0 && urgentCount === 0) {
     summary = `Clear day — ${work.length > 0 ? `${work.length} items to review` : "nothing pending"}`;
   } else {
     const parts: string[] = [];

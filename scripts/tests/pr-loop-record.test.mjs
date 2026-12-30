@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 const record = 'Loop-record: implementer=openai/gpt-6.1-sol/medium reviewer=anthropic/claude-opus-4.8 rounds=1/0 defects=0 role=worker';
 function check(body, login = 'EtanHey') {
   return spawnSync(process.execPath, ['scripts/ci/pr-loop-record.mjs'], {
-    encoding: 'utf8', env: { ...process.env, PR_BODY: body, PR_AUTHOR: login },
+    encoding: 'utf8', env: { PR_BODY: body, PR_AUTHOR: login },
   });
 }
 
@@ -42,14 +42,41 @@ for (const suffix of ['[1m]', ':latest', '@auto']) test(`model suffix ${suffix} 
 });
 test('CRLF body is accepted', () => assert.equal(check(`${record}\r\n`).status, 0));
 
+// The record is read from the visible text only, by every reader (this CLI and review-head).
+for (const [name, body] of [
+  ['only in a code fence', `\`\`\`\n${record}\n\`\`\``],
+  ['only in a tilde fence', `~~~text\n${record}\n~~~`],
+  ['only in an HTML comment', `<!--\n${record}\n-->`],
+]) test(`record ${name} is missing`, () => {
+  const result = check(`## Summary\n${body}\n`);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /missing Loop-record/);
+});
+test('one real record plus one in a fence is valid', async () => {
+  const body = `${record}\n\nExample:\n\`\`\`\n${record.replace('rounds=1/0', 'rounds=2/0')}\n\`\`\`\n`;
+  assert.equal(check(body).status, 0);
+  const { reviewHead } = await import('../ci/review-head.mjs');
+  const hidden = reviewHead({ body: `\`\`\`\n${record}\n\`\`\``, comments: [] }, () => true);
+  assert.equal(hidden, 'Add one valid Loop-record line to the PR body.');
+});
+
 test('workflow validates edited bodies through env and preserves default PR events', async () => {
   const { readFileSync } = await import('node:fs');
   const workflow = readFileSync('.github/workflows/ratchet.yml', 'utf8');
-  assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened, edited, labeled, unlabeled\]/);
+  assert.match(workflow, /pull_request:\n    types: \[opened, synchronize, reopened, ready_for_review, edited, labeled, unlabeled\]/);
   assert.match(workflow, /^  ratchet:/m);
-  const job = workflow.slice(workflow.indexOf('  loop-record:'), workflow.indexOf('  ratchet:'));
+  const job = workflow.slice(workflow.indexOf('  loop-record:'), workflow.indexOf('  ratchet-head:'));
   assert.match(job, /if: github.event_name == 'pull_request'/);
   assert.match(job, /permissions:\n      contents: read/);
+  assert.match(job, /pull-requests: read/);
+  assert.match(job, /if: github.event.pull_request.draft == false/);
+  assert.match(job, /gh api --paginate --slurp/);
+  assert.ok(job.includes('source_sha="$BASE_SHA"'));
+  assert.ok(job.includes('checker=$(git ls-tree "$BASE_SHA" -- scripts/ci/review-head.mjs)'));
+  assert.ok(job.includes('if [[ -z "$checker" ]]; then source_sha="$HEAD_SHA"; fi'));
+  for (const file of ['review-head.mjs', 'pr-loop-record.mjs'])
+    assert.ok(job.includes(`git show "$source_sha:scripts/ci/${file}" > "$gate/${file}"`));
+  assert.ok(job.includes('node "$gate/review-head.mjs"'));
   assert.match(job, /PR_BODY: \$\{\{ github.event.pull_request.body \}\}/);
   assert.match(job, /PR_AUTHOR: \$\{\{ github.event.pull_request.user.login \}\}/);
   assert.match(job, /run: node scripts\/ci\/pr-loop-record.mjs/);

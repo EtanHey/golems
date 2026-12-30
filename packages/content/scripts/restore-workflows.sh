@@ -3,7 +3,7 @@
 #
 # Usage: bash scripts/restore-workflows.sh [n8n-url]
 #
-# Imports all JSON workflow files back into n8n.
+# Use the last backup list. Older folders select the newest export per ID.
 
 set -euo pipefail
 
@@ -12,18 +12,4 @@ WORKFLOWS_DIR="$(dirname "$0")/../workflows"
 
 echo "Restoring workflows to $N8N_URL..."
 
-COUNT=0
-for file in "$WORKFLOWS_DIR"/*.json; do
-  [ -f "$file" ] || continue
-
-  NAME=$(python3 -c "import json; print(json.load(open('$file')).get('name', 'unknown'))")
-  echo "  Importing: $NAME"
-
-  curl -s -X POST "$N8N_URL/api/v1/workflows" \
-    -H "Content-Type: application/json" \
-    -d "@$file" > /dev/null 2>&1
-
-  COUNT=$((COUNT + 1))
-done
-
-echo "Restored $COUNT workflows"
+python3 "$(dirname "$0")/workflow_snapshot.py" restore "$N8N_URL/api/v1/workflows" "$WORKFLOWS_DIR"

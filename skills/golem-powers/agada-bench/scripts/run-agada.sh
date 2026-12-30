@@ -70,12 +70,24 @@ bench_mode() {
   done
 
   local RUN_DATE; RUN_DATE="$(date -u +%Y-%m-%d)"
+  run_or_print mkdir -p "${OUTPUT_DIR}"
+  if [[ "$DRY_RUN" != true ]]; then
+    # Reserve the query file before the manual append step. Keep prior runs
+    # together, including a partial run with only results on disk.
+    local day="$RUN_DATE" run=1
+    while [[ -e "$OUTPUT_DIR/$RUN_DATE-bench-results.jsonl" ||
+             -e "$OUTPUT_DIR/$RUN_DATE-bench-summary.json" ||
+             -e "$OUTPUT_DIR/$RUN_DATE-brainlayer-quality-bench-results.md" ||
+             -e "$OUTPUT_DIR/$RUN_DATE-bench-queries.jsonl" ]]; do
+      run=$((run + 1))
+      RUN_DATE="$day-$run"
+    done
+    (set -C; : > "$OUTPUT_DIR/$RUN_DATE-bench-queries.jsonl")
+  fi
   local QUERIES="${OUTPUT_DIR}/${RUN_DATE}-bench-queries.jsonl"
   local RESULTS="${OUTPUT_DIR}/${RUN_DATE}-bench-results.jsonl"
   local REPORT="${OUTPUT_DIR}/${RUN_DATE}-brainlayer-quality-bench-results.md"
   local SUMMARY="${OUTPUT_DIR}/${RUN_DATE}-bench-summary.json"
-
-  run_or_print mkdir -p "${OUTPUT_DIR}"
 
   # Build --gold args from STANDING_GOLDS, optionally subsetted by --domains
   local GOLD_ARGS=()
@@ -205,7 +217,7 @@ build_mode() {
 ===============================================================
 BUILD MODE — PHASE 1 dispatch (manual step)
 ===============================================================
-Spawn the following judges in cmux panes:
+Start the following judges, one T3 child each (delegate_task):
 EOF
   IFS=',' read -r -a JUDGE_ARRAY <<< "${JUDGES}"
   for j in "${JUDGE_ARRAY[@]}"; do

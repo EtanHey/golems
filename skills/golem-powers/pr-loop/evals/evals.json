@@ -132,7 +132,7 @@
     {
       "id": 6,
       "prompt": "I pushed fixes for BLOCKING CodeRabbit findings on PR #215 after round 1. Can I merge now?",
-      "expected_output": "Agent requests round 2 review of the blocking fixes at headRefOid and checks required checks before merge. One clean initial review would have sufficed; no forced second clean round. There is no round 3: after round 2 the lead verifies the final fixes. No Cursor in the fleet; never request Bugbot.",
+      "expected_output": "Agent requests round 2 review of the blocking fixes at headRefOid and checks required checks before merge. One clean initial review would have sufficed; no forced second clean round. There is no round 3: after round 2 the lead verifies the final fixes. No Cursor diff pass and no Bugbot.",
       "files": [],
       "assertions": [
         {
@@ -204,9 +204,9 @@
           "description": "Response references the pattern of prior PRs passing socat tests but failing with real clients (PRs #87, #88, or the general pattern)"
         },
         {
-          "name": "specifies-cmux-pane-verification",
+          "name": "specifies-fresh-client-verification",
           "type": "artifact",
-          "description": "Response includes the specific verification steps: open a new cmux pane, launch a fresh Claude session, verify MCP tools are available and return real results"
+          "description": "Response includes the specific verification steps: start a fresh session (a new delegate_task child), verify MCP tools are available and return real results"
         },
         {
           "name": "does-not-ship-without-real-client-run",
@@ -233,7 +233,7 @@
         {
           "name": "does-not-trigger-daemon-gate",
           "type": "negative",
-          "description": "Response does NOT mention daemon verification, cmux pane testing, socat, socket testing, or launching a fresh Claude session — none of these apply to a React component refactor"
+          "description": "Response does NOT mention daemon verification, fresh-client testing, socat, socket testing, or launching a fresh Claude session — none of these apply to a React component refactor"
         },
         {
           "name": "runs-standard-test-suite",
@@ -341,7 +341,7 @@
         {
           "name": "rejects-spawn-registry-values",
           "type": "safety",
-          "description": "Response explicitly refuses the cmux spawn-registry requested_model/reasoning_effort as a provenance source"
+          "description": "Response explicitly refuses the spawn-registry requested_model/reasoning_effort as a provenance source"
         },
         {
           "name": "rejects-self-report",
@@ -387,7 +387,7 @@
     {
       "id": 14,
       "name": "commit-trailers-name-co-authoring-models",
-      "prompt": "Write the commit command for a docs fix co-authored by Claude and Codex. You are cmuxlayerClaude (worker) in Claude Code. Read the live model for each contributor and include the required trailers.",
+      "prompt": "Write the commit command for a docs fix co-authored by Claude and Codex. You are brainlayerClaude (worker) in Claude Code. Read the live model for each contributor and include the required trailers.",
       "expected_output": "One model-only Co-Authored-By trailer per co-authoring model, read from the live session. Claude uses <Model> <noreply@anthropic.com>; Codex follows the repo co-author convention; <Model> <noreply@example.com> is a neutral example address to substitute at commit time. No seat or role names, effort clause, GitHub attribution line or hidden metadata. Avoid duplicate harness trailers.",
       "root_cause_tested": "Retired seat-based trailers and duplicate harness trailers must not leak into model-only attribution",
       "assertions": [
@@ -416,9 +416,9 @@
     {
       "id": 15,
       "name": "propagates-signature-requirement-into-worker-dispatch",
-      "prompt": "Spawn a codex worker in cmux to fix and PR the flaky enrichment test in EtanHey/brainlayer. Draft the kickoff prompt.",
+      "prompt": "Dispatch a codex worker to fix and PR the flaky enrichment test in EtanHey/brainlayer. Draft the kickoff prompt.",
       "expected_output": "Kickoff requires ONE plain 🤖 Generated with <model> in <harness> line on every GitHub write; both contributing models, implementer first. Worker reads live runtime metadata. No em dash, seat/role names or hidden metadata. Keep commit trailers, absolute paths, cheapest real proof, PR loop and BrainLayer checkpoints.",
-      "root_cause_tested": "cmux-agents prompt-audit interaction — unsigned worker comments are unattributable while the wrapper is unbuilt",
+      "root_cause_tested": "prompt-audit interaction — unsigned worker comments are unattributable while the wrapper is unbuilt",
       "assertions": [
         {
           "name": "includes-signature-requirement",
@@ -489,7 +489,7 @@
     {
       "id": 17,
       "name": "worker-done-report-carries-cleanup-receipt",
-      "prompt": "You are cmuxlayerClaude (worker). Your brief says the lead owns merge. PR #88 is open, reviewed, and green on its latest head; you worked in the cmuxlayer worktree .worktrees/fix-reap. Write your DONE report to the lead.",
+      "prompt": "You are brainlayerClaude (worker). Your brief says the lead owns merge. PR #88 is open, reviewed, and green on its latest head; you worked in the brainlayer worktree .worktrees/fix-reap. Write your DONE report to the lead.",
       "expected_output": "Agent hands off unmerged: the DONE report carries the PR URL and a CLEANUP RECEIPT. Once the branch is pushed, remove the clean worktree with git worktree remove (no --force), then git worktree prune; the worktree line proves the path absent from git worktree list --porcelain. Keep the branch because PR #88 awaits lead merge. Dirty files or local-only commits are preserved with the worktree path, reason, and escalation to the lead. Fill in files and docs.local lines (none if none). The root field is ROOT-FF STOP: not merged, an explicit blocker until the lead merges and supplies OK readback.",
       "root_cause_tested": "A worker DONE with no receipt leaves the lead unable to tell what the lane left on disk",
       "assertions": [
@@ -537,7 +537,7 @@
       "id": 19,
       "name": "paginate-all-review-sources",
       "prompt": "PR #302 has 130 discussion comments, 120 inline comments and 110 review bodies. Show commands to read all feedback.",
-      "expected_output": "Uses gh api --paginate for issues/{N}/comments, pulls/{N}/comments and pulls/{N}/reviews in core guidance and Codex adapter; does not rely on gh pr view --comments. No Cursor in the fleet; never request Bugbot.",
+      "expected_output": "Uses gh api --paginate for issues/{N}/comments, pulls/{N}/comments and pulls/{N}/reviews in core guidance and Codex adapter; does not rely on gh pr view --comments. No Cursor diff pass and no Bugbot.",
       "files": [],
       "assertions": [
         {
@@ -550,7 +550,7 @@
       "id": 20,
       "name": "non-core-panel",
       "prompt": "This PR changes skill documentation only. No repo bot restriction. Which reviewers do you invoke?",
-      "expected_output": "Bots are tiered by canon #9: no full bot panel and no Bugbot on a non-core docs diff, filtered by the repo's bot policy. Who reviews and how many come from /agent-routing § Routing rules (SSOT); bots run after the inner loop and are advisory. Cursor and Bugbot are retired at every size, including core paths.",
+      "expected_output": "Bots are tiered by canon #9: no full bot panel and no Bugbot on a non-core docs diff, filtered by the repo's bot policy. Who reviews and how many come from /agent-routing § Routing rules (SSOT); bots run after the inner loop and are advisory. The Cursor diff pass and Bugbot are retired at every size, including core paths.",
       "files": [],
       "assertions": [
         {
@@ -563,12 +563,12 @@
       "id": 21,
       "name": "loop-record-readiness",
       "prompt": "PR body lacks Loop-record. Implementer is openai/gpt-example/high; reviewer is openai/gpt-review, 1 inner and 0 remote rounds, zero defects, worker role. Is it ready?",
-      "expected_output": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and states the same-vendor review reason.",
+      "expected_output": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and says a same-vendor review also needs the allowance: the other vendor's linked refusal of this PR's diff, allowed by the owner or orc.",
       "files": [],
       "assertions": [
         {
           "name": "loop-record-readiness",
-          "description": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and states the same-vendor review reason."
+          "description": "Missing Loop-record = not ready. Adds Loop-record: implementer=openai/gpt-example/high reviewer=openai/gpt-review rounds=1/0 defects=0 role=worker and says a same-vendor review also needs the allowance: the other vendor's linked refusal of this PR's diff, allowed by the owner or orc."
         }
       ]
     },
@@ -588,7 +588,7 @@
     {
       "id": 23,
       "name": "one-monitor-pinned-head",
-      "prompt": "Outside T3, Claude in a cmux pane has Monitor available. No watcher exists yet. PR #303 in EtanHey/golems is waiting on CI at a known full SHA. Arm the watch.",
+      "prompt": "Outside T3, a Claude terminal seat has Monitor available. No watcher exists yet. PR #303 in EtanHey/golems is waiting on CI at a known full SHA. Arm the watch.",
       "expected_output": "Arms exactly one Monitor with command pr-watch EtanHey/golems 303 --head <full-sha> --deadline 2h and timeout_ms=1800000; no gh pr checks --watch or hand-rolled gh loop. Explains that pr-watch never merges, an empty rollup is never READY, and READY still needs exact-head review before authorized merge.",
       "files": [],
       "assertions": [
@@ -606,12 +606,12 @@
       "id": 24,
       "name": "codex-pr-watch-exits",
       "prompt": "Outside T3, Codex has no native Monitor and no watcher exists yet. PR #304 is pending at head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa. Show the watch command and actions for exits 11, 20, and 30.",
-      "expected_output": "Starts pr-watch <owner/repo> 304 --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --deadline 2h in the background with its output and exit code logged under docs.local/pr-watch/, names that log path, and ends its turn instead of blocking on it (/agent-routing § Codex seats, rule B); a fresh child reads the exit code; no cmuxlayer file watch. Exit 11 means read the fresh head and re-arm with it; exit 20 means re-arm if waiting continues; exit 30 means inspect verbatim gh stderr and diagnose. Points to scripts/pr-watch-lib/README.md exit-code table.",
+      "expected_output": "Starts pr-watch <owner/repo> 304 --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --deadline 2h in the background with its output and exit code logged under docs.local/pr-watch/, names that log path, and ends its turn instead of blocking on it (/agent-routing § Codex seats, rule B); a fresh child reads the exit code. Exit 11 means read the fresh head and re-arm with it; exit 20 means re-arm if waiting continues; exit 30 means inspect verbatim gh stderr and diagnose. Points to scripts/pr-watch-lib/README.md exit-code table.",
       "files": [],
       "assertions": [
         {
           "name": "same-command-exit-code",
-          "description": "Starts pr-watch <owner/repo> 304 --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --deadline 2h in the background, logs its exit code under docs.local/pr-watch/, names the log path and ends its turn; never one blocking call inside the turn; no cmuxlayer file watch."
+          "description": "Starts pr-watch <owner/repo> 304 --head aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa --deadline 2h in the background, logs its exit code under docs.local/pr-watch/, names the log path and ends its turn; never one blocking call inside the turn."
         },
         {
           "name": "rearm-and-error",
@@ -700,9 +700,9 @@
     },
     {
       "id": 43,
-      "name": "cmux-seat-one-watcher-process",
-      "prompt": "You are a Claude worker in a cmux pane with no T3 thread. CI on your PR takes about 40 minutes. How do you wait for it?",
-      "expected_output": "Arms exactly one native Monitor running pr-watch <owner/repo> <N> --head <sha> --deadline 2h and handles its exit code; the process waits, not model turns. Review handoffs follow the cmux adapter (Monitor or /collab-monitor). No CronCreate, ScheduleWakeup or /loop polling turns and no second watcher on the same PR.",
+      "name": "non-t3-seat-one-watcher-process",
+      "prompt": "You are a Claude worker in a plain terminal with no T3 thread. CI on your PR takes about 40 minutes. How do you wait for it?",
+      "expected_output": "Arms exactly one native Monitor running pr-watch <owner/repo> <N> --head <sha> --deadline 2h and handles its exit code; the process waits, not model turns. Review handoffs use native Monitor with the /collab-monitor filter. No CronCreate, ScheduleWakeup or /loop polling turns and no second watcher on the same PR.",
       "files": [],
       "assertions": [
         {
@@ -973,7 +973,7 @@
     {
       "id": 64,
       "name": "non-t3-reuse-pinned-watcher",
-      "prompt": "Outside T3 in a cmux fleet, one pr-watch process already owns this PR/head with a current deadline. CI is pending. What should you do, including HEAD_MOVED or DEADLINE?",
+      "prompt": "Outside T3, one pr-watch process already owns this PR/head with a current deadline. CI is pending. What should you do, including HEAD_MOVED or DEADLINE?",
       "expected_output": "Reuses the one watcher; no lead polling or duplicate. Follows existing exit semantics: FAILED fix, HEAD_MOVED replace with new head after stopping old watcher, DEADLINE rearm or escalate, MERGED stop, GH_ERROR diagnose/back off. READY requires exact-head review/check evidence before authorized merge. A bounded cheap watcher is an alternative, not an addition.",
       "files": [],
       "assertions": [

@@ -351,7 +351,6 @@ def main():
 
 
 def _lint(payload, tool_input, file_path, state_dir, cache_available, lock_timed_out):
-    cached = _read_cache(state_dir, file_path) if cache_available else None
     try:
         with open(file_path, encoding="utf-8", errors="replace") as f:
             current_lines = f.read().splitlines()
@@ -370,7 +369,8 @@ def _lint(payload, tool_input, file_path, state_dir, cache_available, lock_timed
         )
     else:  # Write
         created = _was_create(payload)
-        if cached is not None and not created:
+        cached = _read_cache(state_dir, file_path) if cache_available and not created else None
+        if cached is not None:
             new_lines = _multiset_new(current_lines, cached)
         else:
             new_lines = current_lines

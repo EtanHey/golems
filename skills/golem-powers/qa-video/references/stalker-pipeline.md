@@ -3,7 +3,7 @@
 > Originally built for the monitored channel's Twitch streams, adapted for QA screen recordings.
 
 For current QA/gems execution, follow [process.md](../workflows/process.md):
-declare the mode first; use own-shell receipts; gatherers read the sheets/frames (visible T3 delegate_task children with image attachments; no shell fallback) and one `claude.judgment` judge judges their text. Dense windows are mandatory for qa; gems/debrief uses ≤12 transcript-first targets. The sparse hotspot examples below are legacy reference only;
+declare the mode first; use own-shell receipts; gatherers read the sheets/frames (visible T3 delegate_task children with image attachments; no shell fallback) and one judge (SKILL.md § Execution routing) judges their text. Dense windows are mandatory for qa; gems/debrief uses ≤12 transcript-first targets. The sparse hotspot examples below are legacy reference only;
 they do not replace mandatory QA dense sampling or re-densification.
 
 ## Complete Command Reference

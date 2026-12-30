@@ -19,7 +19,7 @@ import {
   DEFAULT_CONFIG_PATH,
 } from "./config";
 import { runWizard } from "./wizard";
-import { runUpdate, printUpdateHelp } from "./update";
+import { refreshSkills, runUpdate, printUpdateHelp } from "./update";
 import { runSetupCheck } from "./setup";
 
 const VERSION = "0.1.0";
@@ -70,16 +70,19 @@ Options:
                    (--commands-dir is a deprecated alias)`);
 }
 
-function parseArgs(argv: string[]) {
+export function parseArgs(argv: string[]) {
   const args = argv.slice(2); // skip bun + script
-  const positional = args.filter((a) => !a.startsWith("-"));
+  const directoryFlags = ["--skills-dir", "--commands-dir"];
+  const positional = args.filter(
+    (arg, i) => !arg.startsWith("-") && !directoryFlags.includes(args[i - 1]),
+  );
   const flags = new Set(args.filter((a) => a.startsWith("-")));
   const namespace = positional[0];
   const subcommand = positional[1];
 
   let commandsDir = DEFAULT_COMMANDS_DIR;
   // --commands-dir is the deprecated alias; both point at ~/.claude/skills/
-  for (const flag of ["--skills-dir", "--commands-dir"]) {
+  for (const flag of directoryFlags) {
     const dirIdx = args.indexOf(flag);
     if (dirIdx !== -1 && args[dirIdx + 1]) {
       commandsDir = args[dirIdx + 1];
@@ -134,15 +137,16 @@ async function cmdSkillsInstall(opts: ReturnType<typeof parseArgs>) {
       commandsDir: opts.commandsDir,
       force: opts.force,
     });
-    for (const result of results.filter((r) => r.error)) {
+    for (const result of results.filter((r) => r.error !== undefined)) {
       console.error(`  ${result.name}: failed (${result.error})`);
     }
     const installed = results.filter((r) => r.installed).length;
     const skipped = results.filter((r) => r.skipped).length;
-    const failed = results.filter((r) => r.error).length;
+    const failed = results.filter((r) => r.error !== undefined).length;
     console.log(
       `Done. ${installed} installed, ${skipped} skipped, ${failed} failed.`,
     );
+    if (failed > 0) process.exitCode = 1;
     return;
   }
 
@@ -208,30 +212,8 @@ async function cmdSkillsUpdate(opts: ReturnType<typeof parseArgs>) {
     console.log("No skills installed.");
     return;
   }
-  const updateable = entries.filter((entry) => entry.source === "github");
-  const results = await installAllSkills(
-    updateable.map((entry) => entry.name),
-    {
-      commandsDir: opts.commandsDir,
-      force: true,
-    },
-  );
-  for (const result of results) {
-    const status = result.error
-      ? `failed (${result.error})`
-      : result.installed
-        ? "updated"
-        : "skipped";
-    console.log(`  ${result.name}: ${status}`);
-  }
-  for (const entry of entries.filter((entry) => entry.source === "local")) {
-    console.log(`  ${entry.name}: skipped-local`);
-  }
-  const updated = results.filter((result) => result.installed).length;
-  const failed = results.filter((result) => result.error).length;
-  const skippedLocal = entries.length - updateable.length;
-  console.log(`Updated ${updated} skills; skipped ${skippedLocal} local.`);
-  if (failed > 0) console.log(`Failed ${failed} skills.`);
+  const { skillsFailed } = await refreshSkills(entries, opts.commandsDir);
+  if (skillsFailed > 0) process.exitCode = 1;
 }
 
 async function cmdSkillsUninstall(opts: ReturnType<typeof parseArgs>) {
@@ -311,6 +293,11 @@ async function handleSkills(opts: ReturnType<typeof parseArgs>) {
   }
 }
 
+async function cmdUpdate(opts: ReturnType<typeof parseArgs>) {
+  const result = await runUpdate(opts);
+  if (result.skillsFailed > 0) process.exitCode = 1;
+}
+
 async function main() {
   const opts = parseArgs(process.argv);
 
@@ -337,7 +324,8 @@ async function main() {
     process.exit(1);
   }
 
-  switch (opts.namespace) {
+  const command = opts.namespace === "wizard" && opts.update ? "update" : opts.namespace;
+  switch (command) {
     case "skills":
       await handleSkills(opts);
       break;
@@ -345,12 +333,7 @@ async function main() {
       if (opts.help) {
         printUpdateHelp();
       } else {
-        await runUpdate({
-          yes: opts.yes,
-          dryRun: opts.dryRun,
-          verbose: opts.verbose,
-          commandsDir: opts.commandsDir,
-        });
+        await cmdUpdate(opts);
       }
       break;
     case "mcp":
@@ -378,15 +361,7 @@ async function main() {
       }
       break;
     case "wizard":
-      if (opts.update) {
-        // `wizard --update` is an alias for `update`
-        await runUpdate({
-          yes: opts.yes,
-          dryRun: opts.dryRun,
-          verbose: opts.verbose,
-          commandsDir: opts.commandsDir,
-        });
-      } else if (opts.help) {
+      if (opts.help) {
         console.log(
           "golems-cli wizard — Interactive setup wizard\n\n" +
             "Detects installed AI CLIs, configures workspace, and installs skills.\n\n" +
@@ -404,7 +379,9 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`Error: ${err.message}`);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(`Error: ${err.message}`);
+    process.exit(1);
+  });
+}

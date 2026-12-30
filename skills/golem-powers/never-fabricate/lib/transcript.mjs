@@ -37,6 +37,14 @@ function isToolResultMessage(content) {
   );
 }
 
+function toolCall(t) {
+  return { name: t.name ?? "", input: t.input ?? {}, id: t.id };
+}
+
+function resultFields(result) {
+  return { tool_use_id: result.tool_use_id, is_error: result.is_error };
+}
+
 function eventsFromJsonlLine(line) {
   if (line == null || typeof line !== "object") return [];
   const message = line.message ?? line;
@@ -49,7 +57,7 @@ function eventsFromJsonlLine(line) {
   if (!Array.isArray(content)) return [];
 
   if (role === "user" && isToolResultMessage(content)) {
-    return content.map((b) => ({ role: "tool", text: blockText(b), tools: [] }));
+    return content.map((b) => ({ role: "tool", text: blockText(b), tools: [], ...resultFields(b) }));
   }
 
   const text = content
@@ -58,7 +66,7 @@ function eventsFromJsonlLine(line) {
     .join("\n");
   const tools = content
     .filter((b) => b && b.type === "tool_use")
-    .map((b) => ({ name: b.name ?? "", input: b.input ?? {} }));
+    .map(toolCall);
 
   if (!text && tools.length === 0) return [];
   return [{ role: role === "assistant" ? "assistant" : "user", text, tools }];
@@ -75,7 +83,8 @@ export function normalizeTranscript(transcript) {
       return transcript.events.map((e) => ({
         role: e.role ?? "assistant",
         text: typeof e.text === "string" ? e.text : "",
-        tools: Array.isArray(e.tools) ? e.tools.map((t) => ({ name: t.name ?? "", input: t.input ?? {} })) : [],
+        tools: Array.isArray(e.tools) ? e.tools.map(toolCall) : [],
+        ...resultFields(e),
       }));
     }
     if (typeof transcript.result === "string") {
@@ -90,7 +99,8 @@ export function normalizeTranscript(transcript) {
       return [{
         role: item.role,
         text: typeof item.text === "string" ? item.text : "",
-        tools: Array.isArray(item.tools) ? item.tools.map((t) => ({ name: t.name ?? "", input: t.input ?? {} })) : [],
+        tools: Array.isArray(item.tools) ? item.tools.map(toolCall) : [],
+        ...resultFields(item),
       }];
     }
     return eventsFromJsonlLine(item);

@@ -1,4 +1,5 @@
 """Terminal receipts against real Git fixtures and bounded failure shims."""
+from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
 import os
@@ -57,6 +58,25 @@ def run(tree, *extra):
     assert receipt["branch_retained"] is True
     assert receipt["observed_at"].endswith("Z")
     return result, receipt
+
+
+@pytest.mark.parametrize("writable", [False, True])
+def test_receipt_write_failure_preserves_removed_disposition(tree, writable):
+    destination = tree[2]
+    if not writable:
+        destination.touch()
+        destination = destination / "receipt"
+    result = subprocess.run(command(tree, "--receipt-out", destination),
+                            env=dict(PATH=os.environ["PATH"], HOME=str(tree[2].parent),
+                                     GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"),
+                            capture_output=True, text=True)
+    receipt = json.loads(result.stdout)
+    assert receipt["remove_rc"] == 0 and not tree[1].exists()
+    assert receipt["disposition"] == "REMOVED"
+    if writable:
+        assert result.returncode == 0 and json.loads(destination.read_text()) == receipt
+    else:
+        assert result.returncode == 1 and "receipt write failed" in receipt["reason"]
 
 
 def shim(tree, monkeypatch, mode):
@@ -142,6 +162,53 @@ def test_happy_path_keeps_branch(tree):
     assert receipt["branch"] == "retire-me" and receipt["head"] == head
     assert receipt["repo_common_dir"] == str(repo / ".git") and receipt["path"] == str(target)
     assert git(repo, "rev-parse", "refs/heads/retire-me") == head
+
+
+@pytest.mark.parametrize("marker_kind", ["active", "malformed", "unreadable", "expired"])
+def test_keep_marker_controls_retirement(tree, marker_kind):
+    _, target, _ = tree
+    marker = Path(git(target, "rev-parse", "--absolute-git-dir")) / "golems-keep.json"
+    deadline = datetime.now(timezone.utc) + timedelta(days=-1 if marker_kind == "expired" else 1)
+    data = dict(who="fixture worker", why="release handoff", expires=deadline.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    if marker_kind == "unreadable":
+        marker.symlink_to(marker.with_name("missing.json"))
+    else:
+        marker.write_text("{}" if marker_kind == "malformed" else json.dumps(data))
+
+    result, receipt = run(tree)
+
+    if marker_kind == "expired":
+        assert result.returncode == 0 and receipt["disposition"] == "REMOVED"
+        assert "expired KEEP marker: fixture worker: release handoff" in receipt["expired_keep"]
+    else:
+        assert result.returncode != 0 and receipt["disposition"] == "RETAINED"
+        assert ("KEEP marker: fixture worker: release handoff" if marker_kind == "active"
+                else "WARNING: malformed KEEP marker") in receipt["reason"]
+        assert receipt["quarantine_path"] is None and receipt["move_rc"] is None
+        assert receipt["registered_after"] is True and target.is_dir()
+
+
+@pytest.mark.parametrize("failure", [
+    subprocess.CompletedProcess([], 7, "", "fixture helper failed"),
+    subprocess.TimeoutExpired("keep-marker", 5),
+    FileNotFoundError("fixture helper cannot start"),
+], ids=["exit", "timeout", "cannot-start"])
+def test_keep_marker_helper_failure_retains_worktree(tree, monkeypatch, failure):
+    module = load_retire()
+    original = subprocess.run
+    def run_helper(args, *positional, **kwargs):
+        if "keep-marker" not in args:
+            return original(args, *positional, **kwargs)
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    monkeypatch.setattr(module.subprocess, "run", run_helper)
+    receipt, code = module.retire(retire_args(tree))
+    assert code != 0 and receipt["disposition"] == "RETAINED"
+    assert "WARNING: KEEP marker status unavailable" in receipt["reason"]
+    assert receipt["quarantine_path"] is None and receipt["move_rc"] is None
+    assert receipt["registered_after"] is True and tree[1].is_dir()
 
 
 def test_dirty_tracked_content_is_retained_by_git(tree):

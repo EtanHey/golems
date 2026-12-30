@@ -1,6 +1,20 @@
 #!/usr/bin/env bats
 load lib/worktree-gc-fixtures
 
+@test "cwd fixture waits for the child to enter and releases it" {
+  cd() {
+    sleep 0.2
+    builtin cd "$@" && pwd -P > "$TEST_ROOT/entered"
+  }
+  hold_fixture_cwd "$HOME"
+  unset -f cd
+  [ "$(cat "$TEST_ROOT/entered")" = "$(cd "$HOME" && pwd -P)" ]
+  pid=$cwd_holder_pid
+  kill -0 "$pid"
+  release_fixture_cwd
+  if kill -0 "$pid" 2>/dev/null; then return 1; fi
+}
+
 @test "R2 containment: subdirectory repo arguments never evaluate the enclosing repo" {
   repo="$(make_fixture_repo containment)"
   worktree="$(add_branch_worktree "$repo" sentinel)"
@@ -132,6 +146,44 @@ print(out,err); sys.exit(p.returncode)' "$WORKTREE_GC" --apply --idle-hours 0 --
   [[ "$(cat "$archive/RECEIPT.tsv")" == *'tab\tline\nback\\slash'* ]] || false
 }
 
+@test "apply checks for a process entering during archival" {
+  repo="$(make_fixture_repo arriving)"
+  worktree="$(add_branch_worktree "$repo" target)"
+  printf 'notes/\n' >> "$repo/.git/info/exclude"
+  mkdir "$worktree/notes" "$TEST_ROOT/bin"
+  printf keep > "$worktree/notes/data"
+  # Start outside the cleaner so this shell does not inherit its ignored TERM.
+  mkfifo "$TEST_ROOT/enter" "$TEST_ROOT/ready"
+  (
+    read -r _ < "$TEST_ROOT/enter"
+    cd "$worktree/notes" || exit 1
+    echo ready > "$TEST_ROOT/ready"
+    exec sleep 60
+  ) &
+  cwd_holder_pid=$!
+  printf '%s\n' '#!/bin/bash' \
+    'if [[ "$1" == */worktree-archive.py && "$2" == archive ]]; then' \
+    '  echo enter > "$TEST_ROOT/enter"' \
+    '  read -r _ < "$TEST_ROOT/ready" || exit 1' \
+    'fi' 'exec "$PYTHON" "$@"' > "$TEST_ROOT/bin/python3"
+  chmod +x "$TEST_ROOT/bin/python3"
+  python3 "$GC_FIXTURE_AGE" "$TEST_ROOT"
+  run env -i PATH="$TEST_ROOT/bin:$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    PYTHON="$(command -v python3)" TEST_ROOT="$TEST_ROOT" \
+    WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    "$GC_SOURCE" --apply --idle-hours 0 --repo "$repo"
+  release_fixture_cwd
+  [ "$status" -eq 0 ]
+  [ -f "$repo/docs.local/worktree-archive/target-worktree/notes/data" ]
+  [[ "$output" == *KEEP-live* ]] || false
+  [ -d "$worktree" ]
+  run env -i PATH="$PATH" HOME="$HOME" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+    WORKTREE_GC_LOG_DIR="$TEST_ROOT/log" WORKTREE_GC_T3_DB="$WORKTREE_GC_T3_DB" \
+    "$GC_SOURCE" --apply --idle-hours 0 --repo "$repo"
+  [ "$status" -eq 0 ]
+  [ ! -d "$worktree" ]
+}
+
 @test "R2 log-before-remove: failed durable log prevents removal" {
   repo="$(make_fixture_repo log-first)"
   worktree="$(add_branch_worktree "$repo" target)"
@@ -154,14 +206,13 @@ print(out,err); sys.exit(p.returncode)' "$WORKTREE_GC" --apply --idle-hours 0 --
   repo="$(make_fixture_repo plan)"
   worktree="$(add_branch_worktree "$repo" target)"
   live="$(add_branch_worktree "$repo" live)"
-  (cd "$live" && exec sleep 60) &
-  holder=$!
+  hold_fixture_cwd "$live"
   run "$WORKTREE_GC" --prune-plan --idle-hours 0 --repo "$repo"
-  kill "$holder" 2>/dev/null || true
+  release_fixture_cwd
   [ "$status" -eq 0 ]
   [[ "$output" == *" · $worktree · "*" · REMOVE · "* ]] || false
   [[ "$output" == *" · $live · "*"KEEP-live"* ]] || false
-  [ -d "$worktree" ] && [ -d "$live" ]
+  [ -d "$worktree" ] && [ -d "$live" ] || return 1
   run "$WORKTREE_GC" --prune-plan --repo "$repo"
   [ "$status" -eq 0 ]
   [[ "$output" == *"KEEP-active"* && "$output" != *" · REMOVE · "* ]] || false

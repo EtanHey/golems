@@ -45,6 +45,15 @@
     "reason": "Plain one-line hook message (wording only; decision and exit unchanged)"
   },
   {
+    "authority": "golems#1863",
+    "candidate_sha256": {
+      "darwin": "646e86899cab63389b19314e894792f12193a67a05c2b22aac13d5e0b06a55f1",
+      "linux": "646e86899cab63389b19314e894792f12193a67a05c2b22aac13d5e0b06a55f1"
+    },
+    "case": "git-guardian-015",
+    "reason": "A commit that skips the verification hooks is refused, like a push that does.; message text now names the check and the next step"
+  },
+  {
     "authority": "golems#1048",
     "candidate_sha256": {
       "darwin": "f9f86e381ea6c105c24cc4c8c508f5bb42056365ef8b75937d5be8aa9693447d",
@@ -594,6 +603,15 @@
     "reason": "Prompted or worker Codex launch without explicit effort is intentionally refused before setup"
   },
   {
+    "authority": "golems#1853",
+    "candidate_sha256": {
+      "darwin": "161dfc806dc0844262cbfda53a7e7b2b0975cc7e14f7e9d98ea353691bd8529d",
+      "linux": "161dfc806dc0844262cbfda53a7e7b2b0975cc7e14f7e9d98ea353691bd8529d"
+    },
+    "case": "launcher-023",
+    "reason": "Place the worker task once just after --print so options that take multiple values cannot consume it."
+  },
+  {
     "authority": "golems#1390",
     "candidate_sha256": {
       "darwin": "7bea9cc08b8db39f310d87fa24a36b5dc8d076cd655bd88579202d8b1f54e02a",
@@ -711,6 +729,24 @@
     "reason": "Protected root removal now reports the direct repository-root reason before the legacy generic removal reason."
   },
   {
+    "authority": "golems#1743",
+    "candidate_sha256": {
+      "darwin": "4ce912a61587992645ed23eef336b4164bde1f5f7eda475baf09193a5fd766fc",
+      "linux": "4ce912a61587992645ed23eef336b4164bde1f5f7eda475baf09193a5fd766fc"
+    },
+    "case": "parser-028",
+    "reason": "Continued lines are joined as Bash does: the backslash-newline is dropped inside double quotes, so the case pattern is ab, not a, newline, b. Token text only; exit unchanged."
+  },
+  {
+    "authority": "golems#1743",
+    "candidate_sha256": {
+      "darwin": "9bd2db2cc25799e63622246104c2a3742ee3979d456150d2a340c1eb1e106335",
+      "linux": "9bd2db2cc25799e63622246104c2a3742ee3979d456150d2a340c1eb1e106335"
+    },
+    "case": "parser-041",
+    "reason": "Continued lines are joined as Bash does: the backslash-newline is dropped outside quotes, so the word after echo is fi without a leading newline. Token text only; exit unchanged."
+  },
+  {
     "authority": "golems#412",
     "candidate_sha256": {
       "darwin": "1c01bea200487a9465101bc51b813aa8178d6cadcf38c2a0b4d19deacf92cbd4",
@@ -763,6 +799,15 @@
     },
     "case": "parser-topup-backtick-escaped",
     "reason": "Quoted data masking retains the executable outer backtick substitution while removing its literal argument text from policy input."
+  },
+  {
+    "authority": "golems#1743",
+    "candidate_sha256": {
+      "darwin": "3ba07717e5500aedf3c4dbac05a3e30404d736e05188129f9c65d825fe380516",
+      "linux": "3ba07717e5500aedf3c4dbac05a3e30404d736e05188129f9c65d825fe380516"
+    },
+    "case": "parser-topup-line-continuation",
+    "reason": "Continued lines are joined as Bash does: the backslash-newline is dropped outside quotes, so a trailing continuation no longer adds a newline word after f. The function call is still found; exit unchanged."
   },
   {
     "authority": "golems#412",
@@ -1357,6 +1402,15 @@
     },
     "case": "r2-launch-gemini-worker-s",
     "reason": "Gemini worker launches without an installed shell-worker profile now refuse before workspace setup or AGY invocation, as required by the role-aware fail-closed profile contract."
+  },
+  {
+    "authority": "golems#1853",
+    "candidate_sha256": {
+      "darwin": "d5d98bfe748324c6ea3842c91aac244448458fffde7142cb9acea0a0d95adf93",
+      "linux": "d5d98bfe748324c6ea3842c91aac244448458fffde7142cb9acea0a0d95adf93"
+    },
+    "case": "r2-launch-persona-claude-lead",
+    "reason": "Place the lead task once just after --print so multi-value options cannot consume it. Keep the agent selection and all other options in order."
   },
   {
     "authority": "golems#475",

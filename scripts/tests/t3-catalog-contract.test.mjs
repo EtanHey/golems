@@ -4,19 +4,29 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-// AIDEV-NOTE: Routing data must match what T3 actually offers on each Mac. The snapshot is the
-// checked-in, dated catalog (ids and option names only). It tests JSON and template output, never prose.
+// AIDEV-NOTE: Routing data must match what T3 actually offers on each Mac. The snapshots are the
+// checked-in, dated catalogs (ids and option names only). It tests JSON and template output, never prose.
+// Claude roles read the 2026-12-22 snapshot (both Macs list claude-opus-5-6 and claude-sonnet-5-6 with
+// effort and ultracode only, no fastMode). Antigravity roles still read the 2026-11-19 snapshot on purpose:
+// on 2026-12-22 gemini-3.8-flash, the first model of both gemini.gather.* roles, is in neither Mac's
+// antigravity catalog, so those roles list a model that is gone. Fixing the Gemini roles is a separate row.
 const root = new URL('../../', import.meta.url).pathname;
 const roles = JSON.parse(readFileSync(join(root, 'standards/model-roles.json'), 'utf8')).roles;
 const snapshot = JSON.parse(readFileSync(join(root, 'standards/evidence/t3-catalogs-2026-11-19.json'), 'utf8'));
+const claudeSnapshot = JSON.parse(readFileSync(join(root, 'standards/evidence/t3-catalogs-2026-12-22.json'), 'utf8'));
 const macs = Object.entries(snapshot.macs);
-const claudeCatalogs = macs.filter(([, mac]) => mac.claudeAgent).map(([name, mac]) => [name, mac.claudeAgent]);
+const claudeCatalogs = Object.entries(claudeSnapshot.macs).filter(([, mac]) => mac.claudeAgent).map(([name, mac]) => [name, mac.claudeAgent]);
 const optionNames = new Set(macs.flatMap(([, mac]) => Object.values(mac.antigravity ?? {}).flat()));
 
-test('snapshot covers both Macs and at least one Claude catalog', () => {
+test('snapshots cover both Macs, and the Claude snapshot has both Macs\' Claude catalogs', () => {
   assert.deepEqual(macs.map(([name]) => name).sort(), ['M1', 'M4']);
   for (const [, mac] of macs) assert.ok(Object.keys(mac.antigravity ?? {}).length);
-  assert.ok(claudeCatalogs.length);
+  assert.deepEqual(claudeCatalogs.map(([name]) => name).sort(), ['M1', 'M4']);
+});
+
+test('the 2026-12-22 snapshot records that gemini-3.8-flash left both antigravity catalogs', () => {
+  for (const [, mac] of Object.entries(claudeSnapshot.macs)) assert.ok(!Object.hasOwn(mac.antigravity, 'gemini-3.8-flash'));
+  assert.match(claudeSnapshot.scope, /gemini-3\.8-flash/);
 });
 
 test('every gather role resolves an Antigravity model on every Mac, with no hard-coded option name', () => {
@@ -40,8 +50,8 @@ test('every gather role resolves an Antigravity model on every Mac, with no hard
   }
 });
 
-// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the four Antigravity uses (owner rulings 2026-12-01
-// and 2026-12-16).
+// AIDEV-NOTE: the gemini.judgment role (Neon) now serves only the six Antigravity uses (owner rulings 2026-12-01,
+// 2026-12-16, 21 Dec 2026 and 23 Dec 2026).
 // Same catalog rules as the other Gemini roles, plus the hard-rules pointer: an Antigravity thread runs without
 // guard hooks, so the check must send briefs to them.
 test('the Neon role resolves on every Mac, reads its option name from the catalog and names the hard rules', () => {
@@ -95,6 +105,28 @@ test('qa-video plan template passes only options each Claude model offers', () =
       assert.ok(model, line);
       const options = Object.fromEntries([...(line.match(/options: \{([^}]*)\}/)?.[1] ?? '').matchAll(/(\w+):\s*([^,\s]+)/g)].map(m => [m[1], m[2]]));
       assertClaudeOptions('qa-video default.sh plan', model, options);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('both printed video delegates satisfy the spawn pin check', async () => {
+  const { checkSpawnPins } = await import('../../skills/golem-powers/model-pin-gate/src/spawn-pins.mjs');
+  const parent = join(root, 'docs.local/video-pins');
+  mkdirSync(parent, { recursive: true });
+  const dir = mkdtempSync(join(parent, 'plan-'));
+  try {
+    const plan = spawnSync('bash', [join(root, 'skills/golem-powers/qa-video/scripts/default.sh'),
+      'plan', 'unused.mp4', dir, 'review'], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir } });
+    assert.equal(plan.status, 0, plan.stderr);
+    const calls = plan.stdout.split('\n').filter(line => line.includes('delegate_task({'));
+    assert.equal(calls.length, 2);
+    for (const call of calls) {
+      const printed = call.split('target: ')[1].split(', task:')[0];
+      const target = JSON.parse(printed.replace(/(\w+): /g, '"$1": '));
+      assert.equal(checkSpawnPins({ tool_name: 'mcp__t3_code__delegate_task', tool_input: { target } }), null);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });

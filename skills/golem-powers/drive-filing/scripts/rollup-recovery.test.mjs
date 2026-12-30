@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, writeFileSync, readdirSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { realNode } from "../../../../scripts/tests/lib/node-home.mjs";
 import { fixture, ROLLUP, NOW, uploadPaths, listFiles, rollup } from "./rollup-test-parts/common.mjs";
 const read = (path) => JSON.parse(readFileSync(path, "utf8"));
 const intents = (repo) => {
@@ -13,13 +14,53 @@ const intents = (repo) => {
 const apply = (repo, ...nodeArgs) => spawnSync("node", [
   ...nodeArgs, ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply", "--json",
 ], { encoding: "utf8" });
-// Exit the real CLI after rename, before its journal write.
-function interrupt(repo, after) {
-  writeFileSync(join(repo, "interrupt.mjs"), `
+test("a late monthly destination preserves both files", () => {
+  const repo = fixture({ "2026-01-01-a.md": "original" });
+  const source = join(repo, "docs.local/2026-01-01-a.md");
+  const target = join(repo, "docs.local/2026-01/2026-01-01-a.md");
+  const hook = join(repo, "writer.mjs");
+  writeFileSync(hook, `
     import fs from 'node:fs';
     import { syncBuiltinESMExports } from 'node:module';
     const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      rename(from, to);
+      if (to.includes("rollup-progress-") && JSON.parse(fs.readFileSync(to)).moves[0].state === "moving") {
+        fs.writeFileSync(${JSON.stringify(target)}, "other", { flag: "wx" });
+      }
+    };
+    syncBuiltinESMExports();
+  `);
+  const result = spawnSync(realNode, ["--import", hook, ROLLUP, "--repo", repo, "--keep-months", "2", "--now", NOW, "--apply"],
+    { encoding: "utf8", env: { PATH: process.env.PATH, HOME: repo } });
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toMatch(/EEXIST|destination exists/);
+  expect(readFileSync(target, "utf8")).toBe("other");
+  expect(readFileSync(source, "utf8")).toBe("original");
+});
+
+// Exit the real CLI after a move, before its journal write.
+function interrupt(repo, after) {
+  writeFileSync(join(repo, "interrupt.mjs"), `
+    import fs from 'node:fs';
+    import childProcess from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
     let moves = 0;
+    // An exclusive directory move now finishes inside the native helper.
+    // Interrupt after the real rename and before the CLI sees it return.
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = (exe, args, opts) => {
+      const result = spawn(exe, args, opts);
+      if (args.at(-3) === 'rename-exclusive' && result.status === 0
+          && !args.at(-1).startsWith('_drive-filing/') && ++moves === ${after}) process.exit(86);
+      return result;
+    };
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = (from) => {
+      unlink(from);
+      if (++moves === ${after}) process.exit(86);
+    };
     fs.renameSync = (from, to) => {
       rename(from, to);
       if (String(from).includes('/docs.local/') && !String(from).includes('/_drive-filing/') && ++moves === ${after}) process.exit(86);
@@ -125,23 +166,40 @@ test("human output names its saved handoff before the final summary", () => {
   expect(result.lines.at(-2)).toMatch(/^handoff: .*rollup-handoff-.*\.json$/);
   expect(result.lines.at(-1)).toMatch(/^drive-filing rollup:/);
 });
-test("an interruption after handoff creation still reconciles progress on rerun", () => {
+test("an interruption after handoff creation still reconciles progress with new notes next month", () => {
   const repo = fixture({ "2026-01-01-a.md": "a" });
   const preload = join(repo, "handoff-interrupt.mjs");
   writeFileSync(preload, `
     import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    import childProcess from 'node:child_process';
+    const spawn = childProcess.spawnSync;
+    childProcess.spawnSync = (exe, args, opts) => {
+      const result = spawn(exe, args, opts);
+      if (args.at(-3) === 'rename-exclusive' && result.status === 0
+          && args.at(-1).includes('/rollup-handoff-')) process.exit(86);
+      return result;
+    };
     const write = fs.writeFileSync;
     fs.writeFileSync = (path, ...args) => {
       write(path, ...args);
-      if (String(path).includes('/rollup-handoff-')) process.exit(86);
+      if (String(path).includes('/rollup-handoff-') && String(path).endsWith('.json')) process.exit(86);
     };
     syncBuiltinESMExports();
   `);
   expect(apply(repo, "--import", preload).status).toBe(86);
   const intent = read(intents(repo)[0]);
   expect(read(intent.progressFile).complete).toBe(false);
-  expect(apply(repo).status).toBe(0);
+  const published = readFileSync(intent.handoffFile, "utf8");
+  const newer = "2026-06-10-new.md";
+  writeFileSync(join(repo, "docs.local", newer), "new");
+  const retry = apply(repo);
+  const next = spawnSync(realNode, [ROLLUP, "--repo", repo, "--keep-months", "2", "--now", "2026-07-15", "--apply", "--json"],
+    { encoding: "utf8" });
+  expect([retry.status, next.status], retry.stderr + next.stderr).toEqual([0, 0]);
+  expect(readFileSync(join(repo, "docs.local/2026-06", newer), "utf8")).toBe("new");
+  expect(readFileSync(join(repo, "docs.local/2026-01/2026-01-01-a.md"), "utf8")).toBe("a");
   expect(read(intent.progressFile).complete).toBe(true);
+  expect(readFileSync(intent.handoffFile, "utf8")).toBe(published);
   const before = listFiles(repo);
   expect(apply(repo).status).toBe(0);
   expect(listFiles(repo)).toEqual(before);
@@ -160,4 +218,16 @@ test("a destination appearing during recovery is preserved along with the source
   expect(read(intent.progressFile).moves[1].locations).toEqual([pending.from, pending.to]);
   expect(readFileSync(join(repo, "docs.local/2026-02-01-c.md"), "utf8")).toBe("c");
   expect(existsSync(intent.handoffFile)).toBe(false);
+});
+test("a clash that was already there is reported while the other notes still move", () => {
+  const repo = fixture({ "2026-01-01-a.md": "new", "2026-01/2026-01-01-a.md": "old", "2026-01-02-b.md": "b" });
+  for (const _ of [1, 2]) {
+    const result = apply(repo);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).conflicts)
+      .toEqual([{ from: "docs.local/2026-01-01-a.md", to: "docs.local/2026-01/2026-01-01-a.md" }]);
+    expect(readFileSync(join(repo, "docs.local/2026-01-01-a.md"), "utf8")).toBe("new");
+    expect(readFileSync(join(repo, "docs.local/2026-01/2026-01-01-a.md"), "utf8")).toBe("old");
+    expect(readFileSync(join(repo, "docs.local/2026-01/2026-01-02-b.md"), "utf8")).toBe("b");
+  }
 });

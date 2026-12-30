@@ -11,7 +11,7 @@ const REPO_ROOT = join(PKG_DIR, "..", "..");
 const CLI = join(PKG_DIR, "src", "index.ts");
 
 async function run(...args: string[]) {
-  const proc = Bun.spawn([...testBun, CLI, ...args], { stdout: "pipe", stderr: "pipe" });
+  const proc = Bun.spawn([...testBun, CLI, ...args], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH } });
   const stdout = await new Response(proc.stdout).text();
   const stderr = await new Response(proc.stderr).text();
   return { stdout, stderr, exitCode: await proc.exited };
@@ -51,8 +51,11 @@ describe("one public CLI: npm golems-cli, bins golems + golems-cli", () => {
     const git = Bun.spawnSync(
       ["git", "grep", "-nE", "[`\"']golems [a-z][a-z-]*|Run: golems [a-z]|^golems [a-z][a-z-]*",
         "--", "packages/*.ts", "packages/*.md", "README.md", "CONTRIBUTING.md", ":!*.test.ts"],
-      { cwd: REPO_ROOT },
+      { cwd: REPO_ROOT, env: { PATH: process.env.PATH } },
     );
+    if (git.signalCode || (git.exitCode !== 0 && git.exitCode !== 1)) {
+      throw new Error(`git grep failed (${git.signalCode || git.exitCode}): ${git.stderr}`);
+    }
     const unknown = git.stdout
       .toString()
       .split("\n")

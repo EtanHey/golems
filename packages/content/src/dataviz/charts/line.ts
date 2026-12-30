@@ -2,6 +2,7 @@
  * SVG line/area chart generator — time series with gradient fill.
  */
 
+import { escapeXml } from "../templates/svg-utils";
 import { DEFAULT_DIMENSIONS, DEFAULT_THEME, type ChartDimensions, type ChartTheme, type TimeSeriesPoint } from "./types";
 
 export interface LineChartOptions {
@@ -13,10 +14,6 @@ export interface LineChartOptions {
   showDots?: boolean;
   lineColor?: string;
   yAxisLabel?: string;
-}
-
-function escapeXml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
 export function renderLineChart(opts: LineChartOptions): string {
@@ -39,8 +36,10 @@ export function renderLineChart(opts: LineChartOptions): string {
 
   const values = opts.data.map((d) => d.value);
   const minVal = Math.min(...values);
-  const maxVal = Math.max(...values);
-  const range = maxVal - minVal || 1;
+  const peak = Math.max(...values);
+  // A flat series starts at its value, with one unit per grid interval.
+  const maxVal = peak === minVal ? minVal + 4 : peak;
+  const range = maxVal - minVal;
 
   // Map data to coordinates
   const points = opts.data.map((d, i) => ({

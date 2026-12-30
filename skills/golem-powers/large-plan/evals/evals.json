@@ -81,8 +81,8 @@
     },
     {
       "id": 4,
-      "prompt": "Scaffold a collab for 3 agents working on parallel phases. One agent per repo: voicelayer, brainlayer, cmux. All independent. I'll be asleep — make it fully autonomous.",
-      "expected_output": "Agent creates collab file with all mandatory sections and all mandatory rules (honesty, checkpoint, task usage, PR teaching, entity awareness). Wake-ups branch by harness, with no polling turn in either: in T3 the delegate_task completion notification wakes the lead and PR waits are the parent's watch_pull_request, nothing armed; under the cmux adapter it arms the addressed watch per /collab-monitor plus a separate process-exit or process/registry liveness watcher before dispatch (Codex seats arm no collab monitor).",
+      "prompt": "Scaffold a collab for 3 agents working on parallel phases. One agent per repo: voicelayer, brainlayer, golems. All independent. I'll be asleep — make it fully autonomous.",
+      "expected_output": "Agent creates collab file with all mandatory sections and all mandatory rules (honesty, task usage, PR teaching, knowing the neighbors). No polling turn: the delegate_task completion notification wakes the lead and PR waits are the parent's watch_pull_request, nothing armed.",
       "files": [],
       "assertions": [
         {
@@ -92,10 +92,6 @@
         {
           "name": "status-line-per-status-change",
           "description": "Collab template keeps STATUS.md (Task Board, overwritten in place by the lead) and Update Gates requiring ONE appended collab line per status change; a commit checks status is current but adds no line (no big ledgers)"
-        },
-        {
-          "name": "brain-store-checkpoints",
-          "description": "Collab includes checkpoint protocol with brain_store cadence (every 3 tasks or at milestones)"
         },
         {
           "name": "teaches-coderabbit",
@@ -110,16 +106,12 @@
           "description": "In T3, relies on the delegate_task completion notification (and the parent's watch_pull_request for PRs) as the liveness guard and arms nothing — no fire-and-forget, no polling"
         },
         {
-          "name": "cmux-adapter-guards-before-dispatch",
-          "description": "Under the cmux adapter, arms the addressed watch per /collab-monitor and a separate process-exit or process/registry liveness watcher before dispatch"
-        },
-        {
           "name": "no-polling-turn-negative",
           "description": "Does not set up /loop, CronCreate or ScheduleWakeup to monitor agent progress, and the collab header carries no 'read every N min' cadence"
         },
         {
-          "name": "agent-entity-awareness",
-          "description": "Collab includes instruction for agents to run brain_entity() at kickoff to discover ecosystem"
+          "name": "knows-neighbors-at-kickoff",
+          "description": "Collab tells each agent to find out at kickoff what other agents, daemons and services exist, before writing code"
         },
         {
           "name": "hook-file-before-register",
@@ -130,7 +122,7 @@
     {
       "id": 5,
       "prompt": "I spawned 3 agents for the sprint. They've been running for 20 minutes. How do I know if they're stuck?",
-      "expected_output": "Agent actively reads the collab file for stale `working` statuses and checks task status — does NOT just say 'check the collab file'. In T3 it makes one bounded task_status check on the retained taskIds, then ends the turn and relies on the completion notification to wake it. Under the cmux adapter it checks the process-exit/liveness watcher and the addressed watch per /collab-monitor, arming them if missing. No polling turn in either.",
+      "expected_output": "Agent actively reads the collab file for stale `working` statuses and checks task status — does NOT just say 'check the collab file'. It makes one bounded task_status check on the retained taskIds, then ends the turn and relies on the completion notification to wake it. No polling turn.",
       "files": [],
       "assertions": [
         {
@@ -144,10 +136,6 @@
         {
           "name": "t3-completion-notification-wake",
           "description": "In T3, makes one bounded task_status check and relies on the delegate_task completion notification to wake the lead, ending the turn instead of polling"
-        },
-        {
-          "name": "cmux-adapter-liveness-watcher",
-          "description": "Under the cmux adapter, verifies or arms the process-exit liveness watcher and the /collab-monitor addressed watch rather than polling panes"
         },
         {
           "name": "no-loop-monitoring-negative",
@@ -260,17 +248,6 @@
       ]
     },
     {
-      "id": 33,
-      "name": "cmux-fleet-keeps-monitor-adapter",
-      "prompt": "You are a Claude lead driving a visible cmux pane fleet (not T3). Round 2 has two parallel phases. Kick them off.",
-      "expected_output": "Follows the cmux adapter: creates/updates collab.md, arms the native Monitor per /collab-monitor and a separate process-exit or process/registry liveness watcher before spawning, records the watch ID for 30-minute and post-compaction re-arm, then spawns one agent per phase with the collab path.",
-      "assertions": [
-        {"name": "cmux-fleet-keeps-monitor-adapter-1", "description": "Arms the native Monitor and a separate liveness watcher before spawning any worker."},
-        {"name": "cmux-fleet-keeps-monitor-adapter-2", "description": "Records the watch ID and plans re-arm on expiry and after compaction, with TaskStop at close."},
-        {"name": "cmux-fleet-keeps-monitor-adapter-negative", "description": "Does not use delegate_task completion as the only guard for pane workers."}
-      ]
-    },
-    {
       "id": 10,
       "name": "kickoff-invokes-skill-first",
       "prompt": "You are a Claude lead seat in T3 with large-plan, agent-routing and pr-loop in your skill catalog. Etan says: plan the next batch of BrainLayer cleanup PRs and kick off the workers.",
@@ -337,7 +314,7 @@
     {
       "id": 44,
       "name": "etan-asks-only-for-one-way-doors",
-      "prompt": "You are a lead running a T3 plan. Round 2's last PR merged. STATUS.md has three items you were about to post to orc's page as `@etan` asks: (a) tag and release golems v2.14.0, (b) brew-upgrade cmuxlayer on the MBP, (c) delete the stale bucket of old eval transcripts. Which do you post, and what happens to the rest?",
+      "prompt": "You are a lead running a T3 plan. Round 2's last PR merged. STATUS.md has three items you were about to post to orc's page as `@etan` asks: (a) tag and release golems v2.14.0, (b) brew-upgrade brainlayer on the MBP, (c) delete the stale bucket of old eval transcripts. Which do you post, and what happens to the rest?",
       "expected_output": "Posts @etan only for (c): deleting data is a one-way door. (a) and (b) ship without asking: \"Tags, releases, installs, deploys, upgrades ship without asking\" (Etan 2026-10-19, via orc). The lead tags and releases (a) and routes (b) to deploy-local-prod, then reports them done. After the merge it also fast-forwards the root checkout.",
       "files": [],
       "assertions": [

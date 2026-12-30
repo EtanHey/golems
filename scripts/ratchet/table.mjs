@@ -7,7 +7,7 @@
 // base that verifiably has no row file skips the direction check (bootstrap).
 
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,7 +17,15 @@ const BYTES_METRICS = new Set(["payload_bytes", "db_bytes"]);
 // Higher is better only for throughput; every other perf metric is a ceiling, so its direction is fixed.
 const MIN_METRICS = new Set(["throughput_mbps"]);
 const MAX_REPEATS = 25; // bounds a row's wall time to repeats × timeout_s
+export const DEFAULT_TIMEOUT_S = 900;
 export const perfRepeats = (row) => row.repeats ?? 7;
+// A row that could not start for want of a tool (python-env.mjs): its result is
+// {cannot_run: <tool>}. Never a PASS; a row that ran and failed stays FAIL, and a result whose
+// tool name is malformed stays MISSING.
+export const CANNOT_RUN = "CANNOT RUN HERE";
+const TOOL_NAME = /^[A-Za-z0-9._+-]{1,40}(?:,[A-Za-z0-9._+-]{1,40}){0,7}$/;
+const cannotRun = (entry) => entry !== null && typeof entry === "object" && Object.hasOwn(entry, "cannot_run")
+  ? (typeof entry.cannot_run === "string" && TOOL_NAME.test(entry.cannot_run) ? entry.cannot_run : null) : undefined;
 const perfTolerance = (row) => row.tolerance ?? (BYTES_METRICS.has(row.metric) ? 0 : row.metric === "latency_p50_ms" ? 0.05 : 0.10);
 const perfReporting = (row) => row.kind === "perf" && (row.status ?? "report-only") === "report-only";
 
@@ -34,7 +42,7 @@ const SHA = /^[0-9a-f]{7,40}$/;
 const FIXTURE_HASH = /^[0-9a-f]{8,64}$/;
 // Strict schema: a key nobody validates is a key a producer could later read unchecked.
 const FILE_KEYS = new Set(["schema", "rows"]);
-const ROW_KEYS = new Set(["id", "metric", "kind", "runner", "direction", "ceiling", "command", "timeout_s", "bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until", "repeats", "tolerance", "status"]);
+const ROW_KEYS = new Set(["id", "metric", "kind", "runner", "direction", "ceiling", "command", "timeout_s", "overlap", "bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until", "repeats", "tolerance", "status"]);
 // Evidence, not measurement: editing these is allowed but always listed in the table.
 const METADATA_KEYS = ["bug_sha", "fix_sha", "ref_kind", "bug_fixture", "fix_fixture", "report_only", "report_only_until"];
 const short = (sha) => (typeof sha === "string" && sha ? escapeCell(sha.slice(0, 8)) : "none");
@@ -108,6 +116,9 @@ export function parseRows(doc, { base = false } = {}) {
       throw new Error(`${where}: ceiling must be ${row.direction === "pass" ? "true" : "a number"}`);
     }
     if (typeof row.command !== "string" || !row.command) throw new Error(`${where}: command is required`);
+    if (row.overlap !== undefined && typeof row.overlap !== "boolean") throw new Error(`${where}: overlap must be boolean`);
+    if (row.overlap && (row.kind === "perf" || row.runner !== "ci" || ["live-tier-freshness", "ruleset-strict"].includes(row.id)))
+      throw new Error(`${where}: only independent CI checks may overlap`);
     if (row.kind === "real") {
       // Rule 1: a real row is a failure we hit, shown FAIL on the bug commit and PASS on the fix.
       for (const key of ["bug_sha", "fix_sha"]) {
@@ -169,7 +180,7 @@ function loosening(before, after) {
   if (before.direction === "min" && after.ceiling < before.ceiling) return `ceiling ${before.ceiling} → ${after.ceiling}`;
   for (const field of ["command", "metric"]) if (before[field] !== after[field]) return `${field} changed`;
   // More time to pass is a looser row; no timeout means the producer's default.
-  if (before.timeout_s !== undefined && (after.timeout_s === undefined || after.timeout_s > before.timeout_s)) return `timeout_s ${before.timeout_s} → ${after.timeout_s ?? "default"}`;
+  if ((after.timeout_s ?? DEFAULT_TIMEOUT_S) > (before.timeout_s ?? DEFAULT_TIMEOUT_S)) return `timeout_s ${before.timeout_s ?? "default"} → ${after.timeout_s ?? "default"}`;
   return null;
 }
 
@@ -200,7 +211,13 @@ function evaluatePerf(row, { values, base, baseRow, head, attestation, attestati
   const before = sampled(baseRow ?? row, (m1 ? attested(attestationBaseline, attestationRepo) : base)[row.id], m1);
   const tol = perfTolerance(row);
   let status = "PASS", detail;
-  if (value === undefined) {
+  const tool = m1 ? undefined : cannotRun(entry);
+  if (tool) {
+    [status, detail] = [CANNOT_RUN, entry.detail];
+  } else if (tool === null) {
+    // A malformed cannot_run is a malformed measurement: MISSING, whatever samples sit beside it.
+    [status, detail] = ["MISSING", "malformed cannot_run"];
+  } else if (value === undefined) {
     status = m1 ? "FAIL" : "MISSING";
     detail = m1 ? (reporting ? "no attestation" : "missing/stale M1 attestation") : "missing/invalid samples";
   } else if (!reporting && !baseRow) {
@@ -212,7 +229,8 @@ function evaluatePerf(row, { values, base, baseRow, head, attestation, attestati
   } else if (!judge(row, value) || (row.direction === "max" ? value > before * (1 + tol) : value < before * (1 - tol))) {
     status = "FAIL";
   }
-  return { ...row, value, baseline: before, delta: value !== undefined && before !== undefined ? value - before : null, status, detail, perfReportOnly: reporting };
+  const measured = tool === undefined ? value : undefined;
+  return { ...row, value: measured, baseline: before, delta: measured !== undefined && before !== undefined ? measured - before : null, status, detail, perfReportOnly: reporting, missingTool: tool || undefined };
 }
 
 // `baseRows: null` is accepted only with `bootstrap: true` (the base has no row file yet).
@@ -226,9 +244,12 @@ export function evaluate({ rows, results, head, baseRows, bootstrap = false, bas
   const basePerf = new Map((baseRows?.rows ?? []).filter((row) => row.kind === "perf").map((row) => [row.id, row]));
   const out = selected.map((row) => {
     if (row.kind === "perf") return evaluatePerf(row, { values, base, baseRow: basePerf.get(row.id), head, attestation, attestationBaseline, attestationRepo });
-    const now = resultOf(values[row.id]);
+    const tool = cannotRun(values[row.id]);
+    // A malformed cannot_run is a malformed measurement: MISSING, never its value.
+    const now = tool === null ? undefined : resultOf(values[row.id]);
     const before = resultOf(base[row.id]);
     const activeReportOnly = isReportOnly(row, clock);
+    if (tool) return { ...row, activeReportOnly, pushWarning: false, value: undefined, detail: now.detail, baseline: before?.value, delta: null, status: CANNOT_RUN, missingTool: tool };
     const measured = row.id === "installed-skill-parity" ? typeof now?.value === "boolean"
       : (row.id === "ratchet-runs-size" ? validRunsMeasurement(now?.measurement) : validDiskMeasurement(now?.measurement)) && now.value === now.measurement.health;
     let status = now === undefined ? "MISSING" : activeReportOnly
@@ -273,7 +294,8 @@ export function evaluate({ rows, results, head, baseRows, bootstrap = false, bas
     realTotal: real.length,
     // No selected row is every row missing (a runner typo, `rows: []`), never a pass. A failing
     // unit row still fails the job (it is a test), but it never counts as ratchet evidence.
-    ok: out.length > 0 && out.every((row) => row.perfReportOnly || row.status === "PASS" || row.status === "WARN") && loosened.every((entry) => entry.ruled),
+    // CANNOT RUN HERE is checked before the report-only perf exemption: a missing tool is never green.
+    ok: out.length > 0 && out.every((row) => row.status !== CANNOT_RUN && (row.perfReportOnly || row.status === "PASS" || row.status === "WARN")) && loosened.every((entry) => entry.ruled),
   };
 }
 
@@ -329,7 +351,7 @@ export function renderTable(evaluation, { marker, title = "Ratchet table", produ
       ? `${Object.hasOwn(m, "available_gb") ? `Available ${m.available_gb ?? "unknown"} GB; ${m.free_gb} GB free now; ` : ""}free_gb=${m.free_gb} floor=${m.floor} merged_worktrees=${m.merged_worktrees} ceiling=${m.ceiling}; measured health ${m.health ? "PASS" : "FAIL"}`
       : row.id === "ratchet-runs-size" && validRunsMeasurement(m) ? `bytes=${m.bytes} ceiling_gb=${m.ceiling_gb}` : row.detail;
     const value = detail ? `${cell(row, row.value)} (${escapeCell(detail)})` : cell(row, row.value);
-    lines.push(`| \`${row.id}\` ${escapeCell(row.metric)} | ${row.kind} | ${cell(row, row.baseline)} | ${value} | ${deltaCell(row.delta)} | ${ceilingCell(row)} | ${row.status}${row.pushWarning ? " (push event)" : ""}${row.activeReportOnly ? (row.report_only_until ? ` (report-only, until ${row.report_only_until.slice(0, 10)})` : " (report-only)") : row.perfReportOnly ? " (report-only)" : ""} |`);
+    lines.push(`| \`${row.id}\` ${escapeCell(row.metric)} | ${row.kind} | ${cell(row, row.baseline)} | ${value} | ${deltaCell(row.delta)} | ${ceilingCell(row)} | ${row.status}${row.missingTool ? ` \`${row.missingTool}\`` : ""}${row.pushWarning ? " (push event)" : ""}${row.activeReportOnly ? (row.report_only_until ? ` (report-only, until ${row.report_only_until.slice(0, 10)})` : " (report-only)") : row.perfReportOnly ? " (report-only)" : ""} |`);
   }
   lines.push("");
   if (evaluation.rows.some(row => row.activeReportOnly && row.id === "disk-free-floor")) lines.push("Temporary disk report-only: health remains visible; enforcement resumes after durable proof of one successful GC on BOTH Macs. Measurement errors still FAIL.", "");
@@ -385,6 +407,13 @@ export function upsertComment({ repo, pr, marker, author, body, gh = runGh }) {
   else gh(["api", "--method", "POST", `repos/${repo}/issues/${pr}/comments`, "--input", "-"], payload);
 }
 
+// Why the Mac table script of a checkout must not run, or null. pre-push.mjs and post-merge-live.mjs run the script of
+// another commit inside their slot of the heavy line. One that does not take a place in the line itself has an installer
+// that refuses to start in any slot, and would show that as a failed row.
+export const olderThanLine = (checkout) =>
+  readFileSync(resolve(checkout, "scripts/ratchet/local-run.sh"), "utf8").includes("take_line mac-table") ? null
+    : "NOT RUN: this branch's table script is older than the heavy line. Merge master into it and push again.";
+
 // The row file as committed at the base, read by the script itself (never a caller-supplied copy).
 // null means the base commit verifiably has no row file: bootstrap. A bad ref throws.
 export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
@@ -393,9 +422,15 @@ export function baseRowsAt(rowsPath, baseRef, git = spawnSync) {
   if (run(["rev-parse", "--verify", "--quiet", `${baseRef}^{commit}`]).status !== 0) throw new Error(`--base-ref ${baseRef} is not a commit in this repository`);
   const spec = `${baseRef}:./${basename(rowsPath)}`;
   if (run(["cat-file", "-e", spec]).status !== 0) {
+    // An object read error is not evidence of absence. Check the directory entry.
+    const listing = run(["ls-tree", "-z", "--name-only", baseRef, "--", basename(rowsPath)]);
+    if (listing.status !== 0 || listing.stdout !== "") throw new Error(`cannot read ${basename(rowsPath)} at base ${baseRef}`);
     // Absent at base is a bootstrap only if the file did not arrive by rename/copy from a base path.
-    const rel = `${run(["rev-parse", "--show-prefix"]).stdout.trim()}${basename(rowsPath)}`;
+    const prefix = run(["rev-parse", "--show-prefix"]);
+    if (prefix.status !== 0) throw new Error("cannot read row file prefix");
+    const rel = `${prefix.stdout.trim()}${basename(rowsPath)}`;
     const diff = run(["diff", "--find-renames", "--find-copies", "--name-status", baseRef]);
+    if (diff.status !== 0) throw new Error(`cannot read row file changes since ${baseRef}`);
     for (const line of String(diff.stdout ?? "").split("\n")) {
       const [status, from, to] = line.split("\t");
       if (/^[RC]/.test(status ?? "") && to === rel) throw new Error(`${rel} was renamed from ${from} vs base ${baseRef}: a moved row file is FAIL, never a bootstrap`);
@@ -489,10 +524,15 @@ export function main(argv) {
       .replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
     process.stdout.write(`::warning::live-tier-freshness: ${detail} (report-only on push)\n`);
   }
+  // Loud in CI as well as in the table: a missing tool is red there, never a silent skip.
+  for (const row of evaluation.rows.filter(row => row.missingTool)) {
+    const detail = String(row.detail ?? "").replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+    process.stdout.write(`::error::${row.id}: ${CANNOT_RUN} ${row.missingTool}: ${detail}\n`);
+  }
   process.stdout.write(`${body}\n`);
   if (options.out) writeFileSync(options.out, `${body}\n`);
   if (options.repo) upsertComment({ repo: options.repo, pr: options.pr, marker: options.marker, author: options.author, body });
   return evaluation.ok ? 0 : 1;
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = main(process.argv.slice(2));
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) process.exitCode = main(process.argv.slice(2));

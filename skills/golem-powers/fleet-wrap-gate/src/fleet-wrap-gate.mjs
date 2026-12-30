@@ -121,7 +121,7 @@ const ACTIVE_STATUS_RE =
 const INACTIVE_STATUS_RE =
   /^(cancelled|canceled|complete|completed|deleted|disabled|done|failed|finished|inactive|stopped|success)$/i;
 
-// Normalize an MCP tool name to its base (`mcp__cmuxlayer__CronCreate` → `CronCreate`).
+// Normalize an MCP tool name to its base (`mcp__scheduler__CronCreate` → `CronCreate`).
 function baseName(name) {
   const n = String(name ?? "");
   if (n.startsWith("mcp__")) {
@@ -239,9 +239,8 @@ function liveStateEntries(state, sessionId) {
       if (!record || typeof record !== "object" || !isActiveRecord(record)) continue;
       const ownerSession = record.session_id ?? record.sessionId ?? record.owner_session ?? record.ownerSession;
       if (
-        sessionId &&
-        (record.owned_by_current_session === false ||
-          (typeof ownerSession === "string" && ownerSession && ownerSession !== sessionId))
+        record.owned_by_current_session === false ||
+        (sessionId && typeof ownerSession === "string" && ownerSession && ownerSession !== sessionId)
       ) {
         continue;
       }
@@ -733,7 +732,17 @@ function detectCronState(transcript, turn, options) {
   const violations = [];
 
   if (durableState) {
-    const { liveCrons, liveLoops } = liveStateEntries(durableState, sessionId);
+    const { liveCrons, liveLoops, inboundMonitors } = liveStateEntries(durableState, sessionId);
+    const monitors = [...new Set(inboundMonitors.map(entry => entry.id))];
+    if (monitors.length > 1) {
+      const action = "Keep one inbound monitor and stop only verified extras owned by this session";
+      violations.push({
+        code: "FLEETWRAP_CRON_ALIVE",
+        ids: monitors,
+        action,
+        evidence: `Multiple active inbound monitors [${monitors.join(", ")}]. ${action}.`,
+      });
+    }
     if (liveLoops.length > 0) {
       const ids = liveLoops.map((entry) => entry.id);
       violations.push(loopViolation(

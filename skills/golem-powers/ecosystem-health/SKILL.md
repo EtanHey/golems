@@ -117,7 +117,7 @@ Check the Voice Bar app + MCP daemon are running:
 pgrep -x "Voice Bar" || pgrep -x "VoiceBar" || echo "RED: Voice Bar not running"
 
 # VoiceLayer MCP daemon — singleton on /tmp/voicelayer-mcp.sock
-pgrep -fl "mcp-server-daemon" || echo "YELLOW: VoiceLayer daemon not running"
+pgrep -f "mcp-server-daemon" || echo "YELLOW: VoiceLayer daemon not running"
 
 # Socket file exists and is a socket
 test -S /tmp/voicelayer.sock && echo "Voice Bar socket: OK" || echo "RED: No Voice Bar socket"
@@ -144,7 +144,7 @@ launchctl list | grep -q "com.brainlayer.watch" \
   || echo "RED: com.brainlayer.watch UNLOADED — fix: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.brainlayer.watch.plist"
 
 # 2. Process alive? (message is neutral — if step 1 said UNLOADED, that's the cause; fix there first)
-pgrep -fl "brainlayer watch" || echo "RED: no watcher process"
+pgrep -f "brainlayer watch" || echo "RED: no watcher process"
 
 # 3. Offsets freshness — the watcher writes ~/.local/share/brainlayer/offsets.json on progress.
 #    Stale offsets while Claude sessions are active = watcher wedged or dead.
@@ -171,7 +171,7 @@ The enrichment pipeline processes raw chunks into entities, relations, and embed
 
 ```bash
 # Check if enrichment is running
-pgrep -fl "brainlayer.*enrich" || pgrep -fl "enrichment" || echo "INFO: No enrichment running (may be idle)"
+pgrep -f "brainlayer.*enrich" || pgrep -f "enrichment" || echo "INFO: No enrichment running (may be idle)"
 
 # Check enrichment stats via BrainLayer
 # brain_recall with stats mode includes enrichment info
@@ -344,7 +344,7 @@ Pick 3-5 skills and verify their evals exist and pass:
 
 ```bash
 : "${ORCHESTRATOR_REPO:?ORCHESTRATOR_REPO must be set}"
-for skill in coach pr-loop commit research cmux-agents; do
+for skill in coach pr-loop commit research; do
   echo "=== $skill ==="
   ls "$ORCHESTRATOR_REPO/skill-evals/$skill/" 2>/dev/null || echo "NO EVALS"
 done

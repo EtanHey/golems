@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import time
 
 ALLOW = frozenset((Path(__file__).resolve().parent / 'lib/trim-build-output-names.txt')
                   .read_text().splitlines())
@@ -130,28 +131,33 @@ def inside(path, root):
     return path == root or path.startswith(root.rstrip('/') + '/')
 
 
-def own_chain():
+def process_snapshot():
     """This process and its ancestors: the caller, not a concurrent user.
 
     T3 runs a settle command in a subshell of a terminal shell whose cwd is the
     worktree being settled, so the caller's own chain must not count as busy.
     """
-    result = subprocess.run(['ps', '-A', '-o', 'pid=,ppid='], capture_output=True, text=True, timeout=30)
+    result = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,tty=,ucomm='],
+                            capture_output=True, text=True, errors='replace', timeout=30)
     if result.returncode != 0:
         raise ValueError('ps failed: cannot identify the calling process chain')
-    parent = {}
+    parent, terminals, names = {}, {}, {}
     for line in result.stdout.splitlines():
-        fields = line.split()
-        if len(fields) == 2 and all(field.isdigit() for field in fields):
-            parent[int(fields[0])] = int(fields[1])
+        fields = line.split(None, 3)
+        if len(fields) >= 3 and fields[0].isdigit() and fields[1].isdigit():
+            pid = int(fields[0])
+            parent[pid] = int(fields[1])
+            terminals[pid] = None if fields[2] in ('?', '??', '-') else fields[2]
+            if len(fields) == 4:
+                names[pid] = fields[3].strip()
     chain, pid = set(), os.getpid()
     while pid > 0 and pid not in chain:
         chain.add(pid)
         pid = parent.get(pid, 0)
-    return chain
+    return chain, terminals, names
 
 
-def cwd_users(root):
+def cwd_users(root, mine):
     """Pids outside our own chain whose current directory is inside root."""
     text = str(root)
     if not text.isascii() or not text.isprintable() or '\\' in text:
@@ -160,13 +166,39 @@ def cwd_users(root):
     # Same contract as unused(): warnings, errors and timeouts refuse.
     if result.stderr or result.returncode not in (0, 1) or (result.returncode == 1 and result.stdout):
         raise ValueError('lsof error: cannot list process working directories')
-    mine, users, pid = own_chain(), set(), None
+    users, pid = set(), None
     for line in result.stdout.splitlines():
         if line.startswith('p'):
             pid = int(line[1:]) if line[1:].isdigit() else None
         elif line.startswith('n') and pid is not None and pid not in mine and inside(line[1:], root):
             users.add(pid)
     return sorted(users)
+
+
+def check_cwd(root, wait_seconds):
+    # Capture the controlling terminal before lsof: a prompt helper can exit
+    # during the scan. A terminal belongs to one session, even across job
+    # groups. Start order says nothing about whether the helper is still busy.
+    deadline = None
+    while True:
+        mine, terminals, names = process_snapshot()
+        users = cwd_users(root, mine)
+        if not users:
+            return
+        tty = terminals.get(os.getpid())
+        # A PID absent from ps may have started before lsof. Retry it within
+        # the same deadline. A known process without a terminal has value None.
+        if not settle_path(root) or not tty or any(pid in terminals and terminals[pid] != tty for pid in users):
+            break
+        if deadline is None:
+            deadline = time.monotonic() + wait_seconds
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(0.15, remaining))
+    detail = ', '.join(f'(pid {pid}) {names.get(pid, "unknown")}' for pid in users[:10])
+    raise ValueError('in use: process working directory inside worktree '
+                     + detail + ('...' if len(users) > 10 else ''))
 
 
 def t3_state():
@@ -178,12 +210,19 @@ def settle_env():
 
 
 class BindingRefused(ValueError):
-    """The worktree is refused because of T3 thread bindings; exit status BOUND."""
+    """The worktree is refused because of T3 thread bindings."""
 
 
-# trim-builds exits 4 when it refused the worktree over T3 bindings, so
-# settle-worktree files nothing (a thread bound after its pre-check).
-BOUND = 4
+class WorktreeRefused(ValueError):
+    """Carry a failed locked worktree check out of the receipt lock."""
+
+
+class KeepRefused(ValueError):
+    """A KEEP hold discovered under the receipt lock."""
+
+
+# Worktree-wide holds stop settle-worktree before filing.
+KEPT = 4
 READ_ERRORS = (OSError, sqlite3.Error, T3.Unreadable)
 _read = {}
 
@@ -272,10 +311,7 @@ def in_use(root, fresh=False):
 
     One T3 read per call (fresh=True for the repeat under the receipt lock).
     """
-    users = cwd_users(root)
-    if users:
-        raise ValueError('in use: process working directory inside worktree (pid '
-                         + ','.join(map(str, users[:10])) + ('...' if len(users) > 10 else '') + ')')
+    check_cwd(root, wait_seconds=1 if fresh else 10)
     try:
         threads = t3_threads(root, fresh)
     except READ_ERRORS as error:
@@ -288,6 +324,24 @@ def in_use(root, fresh=False):
         raise BindingRefused('in use: unsettled T3 thread bound to worktree (' + ids(threads[0]) + ')')
     if settle_env() is not None:
         bound_elsewhere(root)
+
+
+def keep_status(root):
+    """Return (held, diagnostic) from the shared marker checker."""
+    checker = Path(__file__).resolve().parent / 'lib/worktree-gc-state.py'
+    try:
+        admin = os.fsdecode(git(root, 'rev-parse', '--absolute-git-dir')).rstrip('\n')
+        result = subprocess.run([sys.executable, '-I', '-B', str(checker), 'keep-marker', admin],
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return True, f'WARNING: KEEP marker status unavailable: {error}'
+    detail = result.stdout.strip()
+    if result.returncode == 0:
+        return False, detail
+    if result.returncode == 3 and detail:
+        return True, detail
+    detail = result.stderr.strip() or detail or f'helper exited {result.returncode}'
+    return True, f'WARNING: KEEP marker status unavailable: {detail}'
 
 
 def receipt_file(owner):
@@ -320,6 +374,25 @@ def record(owner, *fields):
         return False
 
 
+def refuse_keep(owner, root, who, detail, dry_run=False):
+    reason = tsv_field(' '.join(detail.splitlines()))
+    if dry_run:
+        reason = 'would keep worktree: ' + reason
+    print(f'REFUSED\t{root}\t{reason}. T3 ignores golems-keep.json. '
+          'To keep a T3 worktree until unlocked, run git worktree lock --reason "why" <path>.',
+          file=sys.stderr)
+    if not dry_run:
+        record(owner, root, '', '', who, f'REFUSED worktree: {reason}')
+    return KEPT
+
+
+def refuse_worktree(owner, root, who, error, dry_run=False):
+    print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
+    if not dry_run:
+        record(owner, root, '', '', who, f'REFUSED worktree: {error}')
+    return KEPT if isinstance(error, BindingRefused) else 1
+
+
 def remove(target):
     def stop(function, path, error):
         raise error
@@ -339,11 +412,16 @@ def main():
     parser.add_argument('worktree', type=Path)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--settle-check', action='store_true',
-                        help='only check T3 bindings for settle-worktree; trims nothing')
+                        help='only check KEEP marker and T3 bindings for settle-worktree; trims nothing')
     args = parser.parse_args()
     root = args.worktree.absolute()
     owner = identity(root)
+    held, marker_detail = keep_status(root)
     who = trigger(root)
+    if held:
+        return refuse_keep(owner, root, who, marker_detail, args.dry_run)
+    if marker_detail:
+        print(marker_detail, file=sys.stderr)
     if args.settle_check:
         try:
             bound_elsewhere(root)
@@ -355,10 +433,7 @@ def main():
     try:
         in_use(root)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        print(f'REFUSED\t{root}\t{error}', file=sys.stderr)
-        if not args.dry_run:
-            record(owner, root, '', '', who, f'REFUSED worktree: {error}')
-        return BOUND if isinstance(error, BindingRefused) else 1
+        return refuse_worktree(owner, root, who, error, args.dry_run)
     failed = False
     seen = 0
     if args.dry_run:
@@ -376,23 +451,35 @@ def main():
             # Open/lock the receipt BEFORE removal; do not delete if it cannot be written.
             with receipt_file(owner) as out:
                 fcntl.flock(out, fcntl.LOCK_EX)
-                if identity(root) != owner:
-                    raise ValueError('checkout identity changed')
-                in_use(root, fresh=True)
+                try:
+                    if identity(root) != owner:
+                        raise ValueError('checkout identity changed')
+                    in_use(root, fresh=True)
+                except (OSError, ValueError, subprocess.SubprocessError) as error:
+                    raise WorktreeRefused from error
                 size, mtime = validate(root, target)
                 unused(target)
                 if any(c in str(target) for c in '\t\r\n'):
                     raise ValueError('path cannot be represented as TSV')
+                held, latest_detail = keep_status(root)
+                if held:
+                    raise KeepRefused(latest_detail)
+                if latest_detail and latest_detail != marker_detail:
+                    print(latest_detail, file=sys.stderr)
+                marker_detail = latest_detail
                 remove(target)
                 write_row(out, target, size, mtime, who, 'TRIMMED')
             print(f'TRIMMED\t{target}\t{size}\t{mtime}')
+        except KeepRefused as error:
+            # The receipt lock has been released before record opens it.
+            return refuse_keep(owner, root, who, str(error))
+        except WorktreeRefused as error:
+            return refuse_worktree(owner, root, who, error.__cause__)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f'REFUSED\t{target}\t{error}', file=sys.stderr)
             if not args.dry_run and not any(c in str(target) for c in '\t\r\n'):
                 record(owner, target, '', '', who, f'REFUSED: {error}')
             failed = True
-            if isinstance(error, BindingRefused):
-                return BOUND
     if not seen and not args.dry_run and not record(owner, root, 0, '', who, 'NOTHING: no build output found'):
         failed = True
     return int(failed)
