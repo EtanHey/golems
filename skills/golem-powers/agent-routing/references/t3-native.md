@@ -1,8 +1,7 @@
 # T3-Native Dispatch
 
 > The child lifecycle for a lead running in a T3 thread. SKILL.md § Routing rules (SSOT) picks the
-> vendors; this file owns the T3 mechanics. Visible cmux fleets follow SKILL.md § Dispatch
-> Boundaries › cmux adapter instead.
+> vendors; this file owns the T3 mechanics.
 
 Why this exists: "Codex seats must not poll collabs; T3 delegate completions already wake you."
 (Etan 2026-10-18, via orc collab)
@@ -18,9 +17,9 @@ Why this exists: "Codex seats must not poll collabs; T3 delegate completions alr
   advertises in `target.options` on every dispatch (canon #5: "Every Agent/Workflow/Task
   spawn pins its model explicitly."). An inherited model is not a pin.
 - The role's model is missing from the catalog → report `BLOCKED` to the lead. Never substitute.
-- For eligible Grok Build work, match the `cursor.grok` role against provider instance
-  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. Check SKILL.md § Grok Build
-  before dispatch.
+- For a Grok Build review, match the `cursor.grok` role against provider instance
+  `cursor` and pass `fastMode:false` and `reasoning_effort:"high"` explicitly. SKILL.md § Grok Build
+  says which PRs it may take: check it before dispatch.
 
 ### Codex instances
 
@@ -161,12 +160,30 @@ Worktree bases and the single post-launch preparation read follow the canonical
   Source: T3 upstream `ac042a2c86e`, `OrchestratorMcpService.ts:2397-2428,2518-2545,4236-4251`
   (the reads that mark it), `:3566,4327-4391` (the ones that don't), `Orchestrator.ts:17491-17503`
   (no wake once read) and `stories/DelegatedTasks.story.ts:80-122` (a queued wake rewritten, then cancelled).
+- **Children stand at `starting` after a usage limit.** When a thread hits an account's usage limit, T3
+  holds that account's delegated starts, in the server's memory, until the reset time the message named.
+  A limit on one model holds only that model; OpenCode counts each upstream provider by itself. Held: a
+  turn an agent sends to a delegated child, whether the child is new or the lead writes to an old one.
+  Not held: top-level threads, and a message Etan types himself.
+  - No tool shows the hold. Its signs: children stay at `starting`, and `t3_thread_read` of the thread
+    that failed shows `usage_limit` with a reset time.
+  - After an early reset, or after the account was changed outside T3 (Claude too), call
+    `orchestrator_capabilities {refresh: true}` once per Mac (`environmentId` for the other one). The hold
+    ends when T3 sees the new sign-in, or a complete, newer usage report that has room again; then the
+    children begin by themselves, a few every half minute. A report that is still full keeps the hold or
+    moves its reset time. Never cancel and send them again (the work runs twice), and stop no process.
+  - Room is there and they still wait? After overload errors T3 pauses and then lets a few through at a
+    time. A start also waits for an earlier one in the same worktree, or for a free place while many starts
+    of that account are under way. A start the provider never accepts keeps its place, so do not wait on
+    it without end: find that thread and report it.
+  - Source: T3 `DelegateLaunches.ts` (`reconcileQuota`, `updateLogin`, `launchKey`, `dispatch`) and
+    `ProviderTurnStartService.ts` (`launches.acquire`); the hold was seen on both Macs on 30 Dec 2026.
 
 ## 4. On wake: verify, relay, settle
 
 - A lifecycle proof links launch, first wait, completion, interruption and recovery receipts for
   the current task path. Report the first failed transition and surviving owned descendants;
-  spawn success or historical cmux results cannot certify the current T3 lifecycle.
+  spawn success or historical results cannot certify the current T3 lifecycle.
 - Session/helper launch receipts bind the owning task and PID to native process birth identity,
   not an executable basename or PPID alone. Retain ownership-unknown processes for investigation.
   Harvest and settle through the owning harness before claiming helper release. For footprint

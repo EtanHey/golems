@@ -111,6 +111,8 @@ refused for another reason still refuses the rows it conflicts with.
 | `archive-work-copy` | One copy an archive job left behind: its stage, its verification download folder or a pack file. The receipts agree, Drive has the archive now, and every byte in the copy is in it. See [its section](#archive-work-copy). |
 | `moved-aside-app` | One signed VoiceBar copy that an update set aside. It equals a published release, or it was moved in more than 7 full days ago and holds only files its signature lists. See [its section](#moved-aside-app). |
 | `model-graph` | One Git-ignored `.dot` or `.json` file below `<checkout>/.build.noindex/` whose content is a state graph the TLA+ model checker TLC wrote. See [its section](#model-graph). |
+| `codeql-database` | One [idle CodeQL database](#codeql-database) below a checkout's ignored `.build.noindex/`, with a language marker and its matching database folder. |
+| `source-copy` | One [unpacked copy of known commits](#source-copy) below a checkout's ignored `.build.noindex/`. Every file is in a listed commit, is bytecode of such a file or has an identical saved copy. |
 | `worktree-scratch` | One untracked directory or regular file in a registered linked worktree, with no tracked children and with HEAD reachable from the local remote default ref. The common refusals, scratch limits and link checks apply. |
 
 Anything else is refused. The `app-bundle-with-release` rule reads the zip without extracting it. `ditto`
@@ -494,6 +496,8 @@ Preview and apply check pins, running programs, open files and prefix links, inc
 Links in user and system LaunchAgents and system LaunchDaemons are checked regardless of
 their suffix, and property lists are checked for references to the release.
 An executable inside the folder or a command line naming that release counts as running.
+For a target such as `1.6.8`, a plain path naming that number with one more part (`.1`)
+or with a revision (`_1`) refers to a different release. Links and ambiguous suffixes still stop removal.
 The formula name anywhere in a command line or a whole word matching an entry in the release's
 `bin` or `sbin` counts if the program started before the later of the two
 link updates, with five seconds added for clock precision. It may still use the old
@@ -506,6 +510,12 @@ and `.pyc` files directly in `__pycache__` have no age limit.
 Hard links, special files and Git metadata stop removal. Read-only files are fine.
 The owner needs write and search permission on the formula folder and every folder in the release.
 The remover never invokes Homebrew.
+
+The remover keeps the install receipt until it has cleared the payload and checked that
+only the receipt remains. If removal stops after a name was removed, the next preview of
+the same folder names the unfinished preview. Inspect what remains and preview again.
+Every check still applies, including the receipt check. If the final directory removal
+fails after the receipt goes, the empty folder needs manual inspection.
 
 ## Runtime copies
 
@@ -789,11 +799,15 @@ who wrote it and that it releases this clone.
 
 - **Two checkouts.** The clone and `Gits/<repo>` must be separate real folders with real
   `.git` directories and the same single GitHub origin. SSH and HTTPS spellings of the same
-  repository agree. The clone must stand outside every other checkout. The metadata and
+  repository agree, including differences in owner or repository capitalization.
+  The clone must stand outside every other checkout. The metadata and
   configuration checks for a [retired checkout](#retired-checkout) apply. A linked worktree,
   a submodule, an unfinished operation, a link inside Git metadata or even an empty
   `.git/objects/info/alternates` refuses it. For a symlink under `.git/hooks`, the refusal
   shows the hook path and the link text without opening its target.
+- **Separate removals for shared files.** If two eligible clone rows share a hard link,
+  preview refuses both. Removing either name would change the link count and change time
+  recorded for the other clone. Remove one clone at a time, with a fresh preview for each.
 - **No known borrower.** The tool walks the home’s `Gits` and `.t3/worktrees` trees for
   `objects` directories, including bare repositories. It checks the directory itself and
   each path in `objects/info/alternates` by folder identity, resolving relative names from
@@ -1077,6 +1091,111 @@ The deny lists do not apply to this kind. The update names a copy after the path
 Apply repeats all of this. Right before the removal, every entry must still have the change time it had before apply's
 proofs were read, so an edit that puts the old time stamp back is caught, and the process list is read once more.
 
+## `codeql-database`
+
+Name the database directory itself. For a run that saved its database in `db`,
+this row leaves the run's logs, results and source copy beside it intact.
+CodeQL also keeps `src.zip`, `log/` and `results/` inside the database, and
+those go with it. Copy out any results you still need first.
+
+```json
+[{
+  "kind": "codeql-database",
+  "path": "/Users/<you>/work/project/.build.noindex/analysis/run-1/db",
+  "reason": "Finished analysis, results saved beside the database",
+  "authority": "Owner approved removing this run's database"
+}]
+```
+
+- The nearest Git checkout must ignore its top-level `.build.noindex` and the
+  database below it. No enclosing checkout may track the target or anything
+  inside it in its index or current commit.
+- A regular `codeql-database.yml` at the database root must name a single
+  `primaryLanguage`. For example, `primaryLanguage: python` requires exactly
+  one `db-python` directory and no other `db-*` entries at that level.
+  The remover accepts up to 64 KiB of simple generated UTF-8 metadata.
+  If present, `finalised` or `finalized` must be `true`. Any `inProgress` key
+  means the database is unfinished. A file with neither key is accepted,
+  because older CodeQL versions write neither. Ambiguous metadata, links,
+  other owners and denied names stop the row. So does a value that starts with
+  `{`, `[`, `&` or `!`, except the empty `{}` and `[]`.
+- CodeQL names a relation file after its table, and some of those names contain
+  the word token. Only these are allowed, and only for a regular file directly in
+  `db-<language>/default/`: `tokeninfo`, `next_token`, `token_trees` and
+  `modtokens`, each also with lower-case words and underscores before it
+  (`ruby_tokeninfo`), then `.rel` or `.rel.meta`. The file is not read. Every
+  other name with token in it stops the row, and so does any name with secret,
+  credential or password in it. GitHub does not document this format. The
+  endings come from public reports:
+  [`.rel`](https://github.com/github/codeql/issues/12406) and
+  [`.rel.meta`](https://github.com/StarGazerM/codeql-ascent).
+- If a removal stops part way, preview the same row again and apply it. The
+  language folder and then the marker go last, so the rest can still be checked.
+  If only `codeql-database.yml` is left, look at it, then remove the folder by
+  hand. If only the empty folder is left, remove it by hand.
+- Wait for the analysis to finish and close any programs using the database.
+  Preview and apply check open files and running programs. They bind the metadata
+  and file identities to the preview and repeat the checks before removal.
+  If the evidence changes, inspect the folder and preview again.
+
+## `source-copy`
+
+A review often unpacks whole commits with `git archive` to compare them. Git can
+make every byte of such a copy again. Name the copy's own top folder and the
+commits its files come from.
+
+```json
+[{
+  "kind": "source-copy",
+  "path": "/Users/<you>/work/project/.build.noindex/review/run-1/mix",
+  "commits": ["0123456789abcdef0123456789abcdef01234567"],
+  "saved_to": "/Users/<you>/work/project/docs.local/review-edits",
+  "reason": "Finished review, only two files were edited by hand",
+  "authority": "Example owner decision, row 5"
+}]
+```
+
+- **The place.** The copy is below `.build.noindex` at the top of its nearest Git
+  checkout. That checkout ignores it, and no checkout around it tracks anything in
+  it. The current user owns every entry. A `.git` file or folder anywhere inside
+  refuses, so a clone or a worktree is never a source copy.
+- **`commits`.** One to five full 40-character commit ids of that checkout. A tag or
+  a remote-tracking branch must reach each one. This reads local refs and does not
+  fetch: it proves that Git can make the file again here, not that a server has it.
+  Git must also give back the bytes of every matched file, so a checkout with a
+  missing or damaged object refuses. A copy may mix files of several listed commits.
+- **The files.** Each regular file must have the same bytes as the file at the same
+  path in one of the commits. A symlink must have the same target text as the
+  tracked symlink there. It is never followed. Git's own object id over the raw
+  bytes decides, and no Git filter runs. File modes are not compared. A missing
+  file is fine, and an empty folder is too.
+- **Files in no commit.** Two sorts of regular file are allowed. One is bytecode in
+  the `__pycache__` beside a `.py` that a commit proves, with exactly the name CPython
+  or pytest gives it. For `token.py` that is `token.cpython-314.pyc`, the same with
+  `.opt-1` or `.opt-2` before `.pyc`, or `token.cpython-314-pytest-9.0.2.pyc`. The other
+  is a file with an identical copy at the same relative path under `saved_to`.
+  Anything else refuses the row, which names the first five paths and the count.
+  For a link in no commit, list its commit or move it out. Saving it does not help.
+- **`saved_to`** is optional. It is a folder outside every manifest target and every
+  temporary folder. The remover reads it and never writes there. Edits by hand are in
+  no commit, so their saved copies are all that is left of them. Each one is read again
+  right before its original goes, and the removal stops if it is gone or changed.
+- **Forks and attributes.** A resource fork, or any extended attribute other than
+  macOS's own quarantine, provenance, privacy and last-used marks, refuses the row,
+  because no commit holds it.
+- **Names.** The database, model, backup and secret [name lists](#refusals-the-whole-entry-nothing-removed)
+  do not apply to a file or folder that a commit proves. They do apply to the copy's
+  own name and to files in no commit, except the bytecode described above. If its `.py`
+  is missing or edited, the lists apply. Session history refuses even when a commit
+  has it.
+- **Links and use.** A file with a second hard link refuses. Preview and apply check
+  open files and running programs. Every entry must be unchanged from the preview
+  until its removal.
+- **After a stop.** Preview the same row again and apply it. Within a folder the
+  bytecode goes before the sources that prove it, so the rest can still be checked.
+
+Receipts add `commits` and `saved_to`, which say how to make the copy again.
+
 ## `model-graph`
 
 TLC, the TLA+ model checker, writes its whole state graph to disk when it runs with `-dump dot`. One file can reach
@@ -1169,8 +1288,11 @@ cannot inspect a process. Apply repeats the process checks after the last listin
 then reopens the same directory and rechecks the external files before removal.
 
 The remover never reads the contents of files in this directory. Only this kind permits
-database and secret names together without a content scan. The backup, model and
-session history name checks still apply. Preview reports the regular file count,
+database and secret names together without a content scan. A rehearsal may leave
+an empty regular file named exactly `.backup.lock`. Only `store-work-copy` allows
+this exception. The backup must still be newer than the lock. All other backup names
+remain blocked, and the model and session history checks still apply.
+Preview reports the regular file count,
 their total size by name and allocated bytes. Shared blocks and snapshots can reduce
 the space actually recovered.
 
@@ -1438,10 +1560,17 @@ refusals below still apply.
   a mount point, or a mount inside; a special file inside (FIFO, socket, device).
 - A process has a file open under the path (`lsof -nP +D` for directories, `lsof -nP --` for
   individual files). An lsof warning, error or timeout also refuses.
-- For released clones, store work copies, unreleased bundles, moved-aside apps and old kegs,
-  a command line naming the folder counts as running. A calling system shell started with
+- For released clones, store work copies, unreleased bundles, moved-aside apps, CodeQL databases, source copies and old kegs,
+  a command line naming the folder counts as running. Both spellings of a path count.
+  A calling system shell started with
   command text does not count. End the program or restart the computer and preview again.
   Removal is also refused if `ps` cannot print the folder name back exactly.
+  For a non-ASCII folder, ambiguous character rendering on a process row stops
+  the check. The message identifies the PID and omits the command text.
+  For apps, clones and store work copies, a target name embedded in another
+  absolute path can be an independent archive copy. The remover discounts
+  it only when the path exists, is unambiguous and leads outside the target.
+  Links, unresolved paths and arguments that also name the target still block removal.
 - Any name inside (and the entry's own name) matching a deny list, compared case-insensitively (an
   [`archive-work-copy`](#archive-work-copy) counts these names instead, because it proves every file by content, and
   [`moved-aside-app`](#moved-aside-app) goes by the signature or the release):
@@ -1667,14 +1796,34 @@ directory must be outside every repository: the tool runs `git rev-parse` there 
 `GIT_*` variable removed and the C locale, and only git's own answer that neither the folder nor
 any folder above it is a repository (exit 128) counts. Any other exit or output refuses, such as
 the one for a `.git` file that leads nowhere, and so does a work tree, a bare
-repository or Git metadata at or above the directory. One JSON row per entry per run
-(plus a `STARTED` row when applying an eligible `released-clone` or `store-work-copy`),
-previews and refusals included: time, host, caller (`T3CODE_THREAD_ID` when set, the user and
-parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why;
+repository or Git metadata at or above the directory.
+
+Preview writes one row per entry, including refusals. Apply writes `STARTED` before
+the final checks for each eligible **directory** it reaches, including a cache.
+An ordinary finish adds `REMOVED` or `FAILED`. A lone `STARTED` proves neither
+that a file was removed nor that the attempt finished. Inspect what remains before
+retrying. Single-file targets have no `STARTED` row. Skipped entries get `SKIPPED`,
+and a failure can leave later entries without any apply row.
+
+For example, a successful apply of a cache directory followed by one runtime file
+produces these rows in order.
+
+| Kind | Verdict |
+| --- | --- |
+| `cache` | `STARTED` |
+| `cache` | `REMOVED` |
+| `runtime-copy` | `REMOVED` |
+
+Each entry's JSON row records the time, host, caller (`T3CODE_THREAD_ID` when set, the user and
+parent pid), mode, preview id, path, kind, reason, authority, bytes, verdict and why.
 `unreleased-bundle` rows add `authority_file`, `authority_line`, `authority_line_number`,
 `authority_sha256` and `checks` (each of the five checks and its result).
+Once the final bundle checks start, the terminal row reports that round.
+Checks it never reached say `not evaluated`. The line number and digest stay
+empty unless that round found the exact authority line in the record.
 `drive-verified-raw` adds `drive_id`, `md5`, `ruling_file` and `ruling_sha256`;
 `archive-work-copy` adds `drive_id`, `receipt_dir`, `ruling_file` and `ruling_sha256`;
+`source-copy` adds `commits` and `saved_to`;
 `moved-aside-app` adds `route` (`release` or `age`) and `ds_store` (each unlisted `.DS_Store`). A
 refused manifest, preview or run, including an unexpected error, is logged as a row with no
 path and exits 2.

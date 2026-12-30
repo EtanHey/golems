@@ -417,12 +417,12 @@ SH
 @test "settle files nothing when a thread binds after the check and the trim refuses" {
   prepare_settle
   # Inserted at the trim's first lsof; its fresh T3 read under the receipt lock
-  # (before any removal) sees it, so the refusal names the candidate.
+  # (before any removal) sees it, so the refusal names the whole worktree.
   late_binding_lsof 1
   run_settle
   [ -e "$TEST_ROOT/inserted" ]
   [ "$status" -eq 4 ]
-  [[ "$output" == *"REFUSED	$t3tree/node_modules	another T3 thread is bound to worktree (late-sibling)"* ]] || return 1
+  [[ "$output" == *"REFUSED	$t3tree	another T3 thread is bound to worktree (late-sibling)"* ]] || return 1
   [[ "$output" == *"settle-worktree: kept $t3tree; nothing filed"* ]] || return 1
   [[ "$output" != *"worktree-close:"* ]] || return 1
   [ -f "$t3tree/node_modules/output" ]

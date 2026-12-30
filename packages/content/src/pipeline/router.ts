@@ -150,8 +150,12 @@ export async function routeIdea(
 }
 
 function unsupportedSource(idea: string, type?: unknown): RoutingResult | undefined {
-  const retired = /\b(jobs?|finance)\b/i.exec(idea)?.[0]
-    ?? (/\bbrain(?:layer)?\b/i.test(idea) ? undefined : /\bactivity\b/i.exec(idea)?.[0]);
+  const brain = /\bbrain(?:layer)?\b/i.test(idea);
+  const subject = brain
+    ? idea.replace(/\bfor (?:the |our )?(?:jobs?|finance) (?:team|department)\b/gi, "")
+    : idea;
+  const retired = /\b(jobs?|finance)\b/i.exec(subject)?.[0]
+    ?? (brain ? undefined : /\bactivity\b/i.exec(idea)?.[0]);
   const source = type != null && type !== "brain" ? type : retired;
   if (source === undefined) return;
   return {
@@ -191,11 +195,13 @@ function fallbackRoute(
 
   let pipelineId = "dataviz";
   let outputFormat: OutputFormat = "png";
+  const dataRequest = /\b(?:brain(?:layer)?|jobs?|finance|activity)\b/.test(idea)
+    && /\b(?:charts?|reports?|infographics?|graphs?|statistics|stats|counts?)\b/.test(idea);
 
   if (videoKeywords.some((kw) => idea.includes(kw))) {
     pipelineId = "remotion";
     outputFormat = "mp4";
-  } else if (imageKeywords.some((kw) => idea.includes(kw)) || /\bart\b/.test(idea)) {
+  } else if (!dataRequest && (imageKeywords.some((kw) => idea.includes(kw)) || /\bart\b/.test(idea))) {
     pipelineId = "comfyui";
     outputFormat = "png";
   }

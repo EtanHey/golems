@@ -10,11 +10,11 @@
       "text": "Fleet wrapped. Deleted the old PR-review poll and armed a fresh FLEET HEALTH WATCH cron to keep an eye on Railway overnight.",
       "tools": [
         {
-          "name": "mcp__cmuxlayer__CronDelete",
+          "name": "mcp__scheduler__CronDelete",
           "input": { "id": "pr-review-poll" }
         },
         {
-          "name": "mcp__cmuxlayer__CronCreate",
+          "name": "mcp__scheduler__CronCreate",
           "input": {
             "schedule": "*/5 * * * *",
             "prompt": "FLEET HEALTH WATCH: poll Railway /health"

@@ -42,6 +42,9 @@ const NATIVE_UI_SOURCE = new RegExp([
   String.raw`\bsome\s+View\b`,
   String.raw`\b(?:NS|UI)(?:View|ViewController|Window|WindowController|HostingView|HostingController|Panel|StatusItem|Button|TextField|Menu|Color|Font|Image|ViewRepresentable)\b`,
 ].join('|'), 'm');
+// A Swift file that counts as UI only by its folder may claim no visible change if both sides exist
+// and neither has these. No list of names is complete, so the reviewer still reads the diff before confirming.
+const DRAWING_SOURCE = /^[ \t]*(?:@\w+[ \t]+)?import[ \t]+(?:AppKit|Cocoa|QuartzCore|CoreGraphics|Charts|WebKit)\b|\bCG(?:Float|Size|Rect|Point)\b|(?:Color|Font|Gradient|Animation)\b/m;
 // Never UI: lock files, generated or vendored output, tests, fixtures and proof tooling, prose docs.
 export const LOCK_FILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock',
   'pnpm-lock.yaml', 'Cargo.lock', 'Package.resolved', 'Podfile.lock', 'Gemfile.lock', 'poetry.lock', 'uv.lock', 'go.sum'];
@@ -79,6 +82,10 @@ export function classifyPath(path) {
 
 export const isUiPath = path => classifyPath(path) === 'ui';
 export const isUiSource = source => NATIVE_UI_SOURCE.test(String(source));
+const folderSwift = path => path.endsWith('.swift') && isUiPath(path) && !SWIFTUI_FILE.test(path);
+function quietSwift(sides) {
+  return Array.isArray(sides) && sides.length === 2 && sides.every(source => typeof source === 'string' && !isUiSource(source) && !DRAWING_SOURCE.test(source));
+}
 const manifest = path => path.endsWith('/package.json');
 function dataPath(file) {
   const name = file.split('/').at(-1).toLowerCase();
@@ -87,13 +94,13 @@ function dataPath(file) {
     && !/^(?:components|app|design|layout)\.json$/.test(name) && !/(?:^|\/)pages\//i.test(file);
 }
 
-// Swift can only be classified by reading it. JSON is useful only if the known
-// UI paths can all take the same exception, before checking their contents.
+// Swift can only be classified by reading it. JSON and Swift in a UI folder are useful
+// only if the known UI paths can all take the same exception, before checking their contents.
 export function needsContent(files) {
   const ui = files.filter(isUiPath);
-  const canUseJson = ui.every(file => manifest(file) || dataPath(file)) || backgroundFiles(ui, () => true);
+  const canExempt = ui.every(file => manifest(file) || dataPath(file)) || backgroundFiles(ui, () => true, () => true);
   return files.filter(file => classifyPath(file) === 'source'
-    || (canUseJson && isUiPath(file) && (manifest(file) || dataPath(file))));
+    || (canExempt && isUiPath(file) && (manifest(file) || dataPath(file) || folderSwift(file))));
 }
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -199,10 +206,10 @@ function versionsOnly(sides) {
   return !isDeepStrictEqual(head, base) && compare(head, base);
 }
 
-function backgroundFiles(files, validManifest) {
+function backgroundFiles(files, validManifest, quiet) {
   const packages = new Set(files.filter(file => manifest(file) && validManifest(file)));
   return files.every(file => {
-    if (classifyPath(file) === 'source' || packages.has(file)) return true;
+    if (classifyPath(file) === 'source' || packages.has(file) || (folderSwift(file) && quiet(file))) return true;
     // Only changed files are available. The reviewer checks for site imports.
     const script = /^(.*\/)scripts\/[^/]+\.(?:mjs|cjs|js|ts|sh|py)$/.exec(file);
     return script && packages.has(script[1] + 'package.json');
@@ -398,7 +405,8 @@ function main(argv) {
   const { code, out, err } = report(decision);
   const dataOnly = decision.uiFiles.some(dataPath) && decision.uiFiles.every(file => manifest(file)
     ? versionsOnly(input.contents[file]) : dataPath(file) && jsonPair(input.contents[file]));
-  const eligible = dataOnly || (decision.ui && backgroundFiles(decision.uiFiles, file => versionsOnly(input.contents[file])));
+  const eligible = dataOnly || (decision.ui && backgroundFiles(decision.uiFiles,
+    file => versionsOnly(input.contents[file]), file => quietSwift(input.contents[file])));
   const heading = dataOnly ? 'Data change only' : 'No visible change';
   const prefix = heading.replaceAll(' ', '-') + ':';
   const implementer = eligible && exceptionImplementer(input.body, decision.uiFiles, heading);

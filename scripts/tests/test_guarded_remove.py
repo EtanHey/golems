@@ -41,6 +41,14 @@ def load_module(script=SCRIPT):
     return module
 
 
+def process_path_pairs(folder):
+    for root in ('var', 'tmp', 'etc'):
+        short = Path('/') / root / folder
+        long = Path('/private') / root / folder
+        yield short, long
+        yield long, short
+
+
 @unittest.skipIf(sys.version_info < (3, 11), 'guarded-remove needs Python 3.11+ (fd-bound removal)')
 class GuardedRemoveTests(unittest.TestCase):
     def setUp(self):
@@ -404,6 +412,32 @@ class GuardedRemoveTests(unittest.TestCase):
         self.assertEqual(self.verdicts(result), ['REFUSED', 'REFUSED'], result.stdout)
         self.assertIn('shared runtime', result.stdout)
 
+    def test_runtime_shared_hash_reuse(self):
+        first, shared = self.runtime_pair()
+        second = self.home / 'another' / first.relative_to(self.home / 'project')
+        second.parent.mkdir(parents=True)
+        second.write_bytes(first.read_bytes())
+        rows = [self.entry(path, 'runtime-copy') for path in (first, second)]
+        reads = []
+        real_hash = self.module.runtime_hash
+
+        def record(bound):
+            reads.append(bound.target)
+            return real_hash(bound)
+
+        with mock.patch.object(self.module, 'runtime_hash', record):
+            preview = self.run_tool(rows)
+            self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+            self.assertEqual(reads.count(shared), 1, 'preview must hash the shared runtime once')
+            self.assertCountEqual(reads, [first, second, shared])
+            reads.clear()
+            applied = self.run_tool(rows, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertEqual(reads.count(shared), 1, 'apply must hash the shared runtime once')
+        self.assertCountEqual(reads, [first, second, first, second, shared])
+        self.assertTrue(shared.is_file())
+        self.assertFalse(first.exists() or second.exists())
+
     def test_runtime_batch(self):
         target, shared = self.runtime_pair()
         rows = []
@@ -458,6 +492,303 @@ class GuardedRemoveTests(unittest.TestCase):
 
     def tearDown(self):
         self.assertFalse(self.marker.exists(), 'guarded-remove shelled out to rm/trash/mv')
+
+    def codeql_database(self, run='f0'):
+        self.repo = self.home / 'project'
+        self.fixture_git('init', '-q', self.repo)
+        self.ignore = self.repo / '.gitignore'
+        self.ignore.write_text('/.build.noindex/\n')
+        self.run_dir = self.repo / '.build.noindex/cq' / run
+        self.database = self.run_dir / 'db'
+        self.language = self.database / 'db-python'
+        self.language.mkdir(parents=True)
+        self.relation = self.language / 'relation'
+        self.relation.write_bytes(b'generated')
+        self.metadata = self.database / 'codeql-database.yml'
+        self.metadata.write_text('---\nprimaryLanguage: "python"\ncreationMetadata:\n  cliVersion: "1.2"\nfinalised: true\n')
+        return self.entry(self.database, 'codeql-database')
+
+    def test_codeql_only_requested_database(self):
+        entry = self.codeql_database()
+        peers = {'log/run.log': b'log', 'results.sarif': b'results', 'source/main.py': b'source',
+                 'db-previous/db-python/relation': b'other'}
+        for name, data in peers.items():
+            path = self.run_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        preview = self.run_tool([entry])
+        self.assertEqual(self.verdicts(preview), ['ELIGIBLE'], preview.stdout + preview.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(applied.returncode, 0, applied.stdout + applied.stderr)
+        self.assertFalse(self.database.exists())
+        self.assertEqual({str(p.relative_to(self.run_dir)): p.read_bytes()
+                          for p in self.run_dir.rglob('*') if p.is_file()}, peers)
+        self.assertEqual([r['verdict'] for r in self.receipts()], ['ELIGIBLE', 'STARTED', 'REMOVED'])
+
+    def test_codeql_language_evidence(self):
+        entry = self.codeql_database()
+        for text in ('', 'language: python', '  primaryLanguage: python', 'primaryLanguage: ../python',
+                     'primaryLanguage: python\nprimaryLanguage: python', 'primaryLanguage: [python, ruby]',
+                     'primaryLanguage: python\n---\nprimaryLanguage: ruby', 'primaryLanguage: python\nfinalised: false',
+                     'primaryLanguage: python\n"primaryLanguage": ruby', 'primaryLanguage: python\ninvalid',
+                     'primaryLanguage: python\n  finalised: false', 'primaryLanguage: python\nfinalized: false'):
+            with self.subTest(text=text):
+                self.metadata.write_text(text + '\n')
+                self.assert_refused(entry, 'codeql-database.yml')
+        self.metadata.write_text('primaryLanguage: ruby\n')
+        self.assert_refused(entry, 'db-ruby')
+        self.metadata.write_text('primaryLanguage: python\n')
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_codeql_exact_marker_and_directory(self):
+        entry = self.codeql_database()
+        self.assert_refused(dict(entry, path=str(self.run_dir)), 'codeql-database.yml')
+        source = self.metadata.rename(self.run_dir / 'metadata')
+        self.assert_refused(entry, 'codeql-database.yml')
+        self.metadata.symlink_to(source)
+        self.assert_refused(entry, 'codeql-database.yml')
+        self.metadata.unlink()
+        source.rename(self.metadata)
+        extra = self.database / 'db-ruby'
+        extra.mkdir()
+        self.assert_refused(entry, 'db-python')
+        extra.rmdir()
+        original = self.language.rename(self.run_dir / 'other')
+        (self.database / 'src.zip').touch()
+        self.assert_refused(entry, 'db-python')
+        (self.database / 'src.zip').unlink()
+        self.assert_refused(entry, 'only codeql-database.yml is left. Look at it, then remove the folder by hand')
+        self.language.symlink_to(original)
+        self.assert_refused(entry, 'db-python')
+        self.language.unlink()
+        self.language.touch()
+        self.assert_refused(entry, 'db-python')
+        self.assertEqual((original / 'relation').read_bytes(), b'generated')
+
+    def test_codeql_finish_after_stop(self):
+        """A stop at any name leaves a folder that a new preview finishes, or one that says what a person does."""
+        by_hand = {'codeql-database.yml': 'yml is left. Look at it, then remove the folder by hand',
+                   'db': 'only the empty folder is left. Remove it by hand'}
+        for name, call in (('relation', 'unlink'), ('src.zip', 'unlink'), ('db-python', 'rmdir'),
+                           ('codeql-database.yml', 'unlink'), ('db', 'rmdir')):
+            with self.subTest(stop=name):
+                entry = self.codeql_database('stop-' + name)
+                (self.language / 'first').touch()
+                (self.database / 'src.zip').write_bytes(b'source')
+                real = getattr(os, call)
+
+                def stop(path, **kwargs):
+                    if path == name:
+                        raise OSError('fixture stop')
+                    real(path, **kwargs)
+
+                stopped = self.apply_with([entry], patches=(mock.patch.object(os, call, stop),))
+                self.assertEqual(stopped.returncode, 1, stopped.stdout + stopped.stderr)
+                self.assertIn('fixture stop', stopped.stderr)
+                if name in by_hand:
+                    self.assert_refused(entry, by_hand[name])
+                    continue
+                again = self.apply_with([entry])
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertFalse(self.database.exists())
+
+    def test_codeql_relation_names(self):
+        entry = self.codeql_database()
+        default = self.language / 'default'
+        default.mkdir()
+        for name in ('tokeninfo', 'next_token', 'ruby_tokeninfo', 'token_trees', 'macro_call_token_trees', 'modtokens'):
+            for ending in ('.rel', '.rel.meta'):
+                (default / (name + ending)).write_bytes(b'relation')
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        for place, why in (('tokeninfo.rel', 'secret'), ('db-python/tokeninfo.rel', 'secret'),
+                           ('log/default/tokeninfo.rel', 'secret'), ('db-python/default/cache/tokeninfo.rel', 'secret'),
+                           ('db-python/default/tokeninfo.rel.txt', 'secret'), ('db-python/default/tokeninfo', 'secret'),
+                           ('db-python/default/password.rel', 'secret'), ('db-python/default/secret.rel', 'secret'),
+                           ('db-python/default/token.rel', 'secret'), ('db-python/default/api_token.rel', 'secret'),
+                           ('db-python/default/password_tokeninfo.rel', 'secret'),
+                           ('db-python/default/id_tokeninfo.rel', 'secret'),
+                           ('db-python/default/backup_tokeninfo.rel', 'backup')):
+            with self.subTest(place=place):
+                path = self.database / place
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+                self.assert_refused(entry, f'contains {why} ({place})')
+                path.unlink()
+        folder = default / 'jsx_tokeninfo.rel'
+        folder.mkdir()
+        self.assert_refused(entry, 'contains secret (db-python/default/jsx_tokeninfo.rel)')
+        folder.rmdir()
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+
+    def test_codeql_in_progress(self):
+        entry = self.codeql_database()
+        wait, unsupported = 'Wait for the analysis to finish', 'a single primaryLanguage and a finished database'
+        for text, needle in (('inProgress: true', wait), ('inProgress: false', wait),
+                             ('creationMetadata:\n  inProgress: true', wait),
+                             ('creationMetadata:\n  cli:\n    inProgress: true', wait),
+                             ('inProgress:\n  primaryLanguage: python\n  installedExtractors:\n    - /tools', wait),
+                             ('finalised: true\rinProgress: true\r', wait), ('"inProgress": true', unsupported),
+                             ('creationMetadata: {cliVersion: 1, inProgress: true}', unsupported),
+                             ('creationMetadata: [inProgress: true]', unsupported),
+                             ('creationMetadata: &a {inProgress: true}', unsupported),
+                             ('creationMetadata: !!map {inProgress: true}', unsupported)):
+            with self.subTest(text=text):
+                self.metadata.write_bytes(f'primaryLanguage: python\n{text}\n'.encode())
+                self.assert_refused(entry, needle)
+        for text in ('sourceLocationPrefix: /work/inProgress', 'sourceLocationPrefix: "/src/a,inProgress: b"',
+                     'creationMetadata: {}\nextractors: []'):
+            with self.subTest(text=text):
+                self.metadata.write_text(f'primaryLanguage: python\n{text}\nfinalised: true\n')
+                result = self.run_tool([entry])
+                self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+
+    def test_codeql_archive_folder(self):
+        self.codeql_database()
+        archived = self.home / 'other/docs.local/worktree-archive/project'
+        archived.parent.mkdir(parents=True)
+        self.repo.rename(archived)
+        self.assert_refused(self.entry(archived / '.build.noindex/cq/f0/db', 'codeql-database'), 'name a database below')
+
+    def test_codeql_marker_size(self):
+        entry = self.codeql_database()
+        text = 'primaryLanguage: python\n#'
+        self.metadata.write_text(text + 'x' * (65536 - len(text)))
+        result = self.run_tool([entry])
+        self.assertEqual(self.verdicts(result), ['ELIGIBLE'], result.stdout + result.stderr)
+        self.metadata.write_text(text + 'x' * (65537 - len(text)))
+        self.assert_refused(entry, 'size of codeql-database.yml')
+
+    def test_codeql_letter_case(self):
+        """macOS cannot hold two such names in one folder, so the listing is supplied."""
+        entry = self.codeql_database()
+        real = self.module.entry_kinds
+        for extra, kind, needle in (('CodeQL-Database.yml', stat.S_IFREG, 'one regular codeql-database.yml'),
+                                    ('DB-Ruby', stat.S_IFDIR, 'exactly one matching db-python')):
+            with self.subTest(extra=extra), mock.patch.object(
+                    self.module, 'entry_kinds', lambda fd: {**real(fd), extra: kind}):
+                self.assert_refused(entry, needle)
+
+    def test_codeql_place(self):
+        entry = self.codeql_database()
+        for parent in (self.home / 'other/.build.noindex', self.repo / 'sub/.build.noindex', self.repo / 'out'):
+            with self.subTest(parent=parent):
+                copy = shutil.copytree(self.database, parent / 'db')
+                self.assert_refused(dict(entry, path=str(copy)), '.build.noindex')
+        self.ignore.write_text('/.build.noindex/cq/\n')
+        self.assert_refused(entry, 'ignore .build.noindex')
+        self.ignore.write_text('')
+        self.assert_refused(entry, 'ignore .build.noindex')
+        self.ignore.write_text('/.build.noindex/\n')
+        self.fixture_git('init', '-q', self.run_dir)
+        self.assert_refused(entry, '.build.noindex')
+
+    def test_codeql_tracked_content(self):
+        entry = self.codeql_database()
+        self.fixture_git('-C', self.repo, 'add', '-f', self.relation)
+        self.assert_refused(entry, 'Git tracks')
+        self.fixture_git('-C', self.repo, '-c', 'user.name=Fixture', '-c', 'user.email=test@example.org',
+                         'commit', '-qm', 'fixture')
+        self.fixture_git('-C', self.repo, 'update-index', '--force-remove', self.relation)
+        self.assert_refused(entry, 'Git tracks')
+
+    def test_codeql_tree_checks(self):
+        entry = self.codeql_database()
+        lock = self.language / '.backup.lock'
+        lock.touch()
+        self.assert_refused(entry, 'contains backup')
+        lock.unlink()
+        link = self.language / 'extra'
+        link.symlink_to(self.ignore)
+        self.assert_refused(entry, 'link')
+        link.unlink()
+        os.link(self.relation, link)
+        self.assert_refused(entry, 'link')
+        link.unlink()
+        (self.language / '.git').mkdir()
+        self.assert_refused(entry, 'Git metadata')
+
+    def test_codeql_busy(self):
+        entry = self.codeql_database()
+        self.stub('lsof', 'exit 0')
+        self.assert_refused(entry, 'busy')
+        self.stub('lsof', 'exit 1')
+        self.processes.append((81, str(self.relation)))
+        self.assert_refused(entry, 'process 81')
+        self.processes.pop()
+        self.ps.communicate.return_value = (self.command_row(81, 1, f'tool {self.database}'), None)
+        self.assert_refused(entry, 'process 81')
+
+    def test_codeql_changed_after_preview(self):
+        entry = self.codeql_database()
+        for path in (self.metadata, self.relation):
+            with self.subTest(path=path.name):
+                preview = self.run_tool([entry])
+                self.assertEqual(preview.returncode, 0, preview.stdout)
+                before = path.stat()
+                path.write_bytes(path.read_bytes().replace(b'1.2', b'1.3').replace(b'generated', b'different'))
+                os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+                result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn('changed since preview', result.stderr)
+                self.assertTrue(self.relation.is_file() and self.metadata.is_file())
+
+    def test_codeql_final_git_check(self):
+        entry = self.codeql_database()
+
+        def track():
+            self.fixture_git('-C', self.repo, 'add', '-f', self.relation)
+
+        result = self.apply_with([entry], patches=(self.unused_hook(2, track),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('Git tracks', result.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+
+    def test_codeql_final_process_check(self):
+        entry = self.codeql_database()
+        quiet = self.ps.communicate.return_value
+        busy = (self.command_row(81, 1, f'tool {self.database}'), None)
+        self.ps.communicate.side_effect = [quiet, quiet, busy]
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('process 81', result.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+        self.ps.communicate.side_effect = None
+        self.assertEqual(self.run_tool([entry]).returncode, 0)
+        self.assertEqual(self.apply_with([entry]).returncode, 0)
+
+    def test_codeql_final_marker_check(self):
+        entry = self.codeql_database()
+        check = self.module.check_no_process
+        calls = []
+
+        def change(target, place):
+            check(target, place)
+            calls.append(target)
+            if len(calls) == 2:
+                self.metadata.write_text('primaryLanguage: ruby\n')
+
+        result = self.apply_with([entry], patches=(mock.patch.object(self.module, 'check_no_process', change),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('changed', result.stderr)
+        self.assertEqual(self.relation.read_bytes(), b'generated')
+        self.assertEqual(self.metadata.read_text(), 'primaryLanguage: ruby\n')
+
+    def test_codeql_marker_at_unlink(self):
+        entry = self.codeql_database()
+        remove = self.module.remove_bound
+
+        def change(bound, ids, **kwargs):
+            self.metadata.write_text('primaryLanguage: ruby\n')
+            return remove(bound, ids, **kwargs)
+
+        result = self.apply_with([entry], patches=(mock.patch.object(self.module, 'remove_bound', change),))
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn('tree changed during removal: codeql-database.yml', result.stderr)
+        self.assertEqual(self.metadata.read_text(), 'primaryLanguage: ruby\n')
+        self.assertEqual(self.relation.read_bytes(), b'generated')
 
     def raw_fixture(self):
         target = self.home / 'qa-inbox/session/clip.mov'
@@ -2228,6 +2559,72 @@ class GuardedRemoveTests(unittest.TestCase):
                 self.assert_refused(entry, f'contains {reason}: {name}')
                 path.unlink()
 
+    def rehearsal_lock(self):
+        entry = self.store_copy()
+        lock = self.copy / 'mini/standin/.backup.lock'
+        lock.parent.mkdir(parents=True)
+        lock.touch()
+        os.utime(lock, (100, 100))
+        return entry, lock
+
+    def test_store_copy_empty_rehearsal_lock(self):
+        entry, lock = self.rehearsal_lock()
+        result = self.run_tool([entry])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('2 files', result.stdout)
+        self.assertTrue(lock.is_file())
+        applied = self.run_tool([entry], '--apply', '--preview', self.preview_id(result))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertFalse(self.copy.exists())
+        self.assertTrue(self.live.is_file() and self.saved.is_file())
+
+    def test_store_copy_rehearsal_lock_limits(self):
+        entry, lock = self.rehearsal_lock()
+        lock.write_bytes(b'x')
+        os.utime(lock, (100, 100))
+        self.assert_refused(entry, 'contains backup: mini/standin/.backup.lock')
+        lock.write_bytes(b'')
+        for name in ('x.backup', '.Backup.lock', '.backup.lock.bak'):
+            with self.subTest(name=name):
+                lock = lock.rename(lock.with_name(name))
+                os.utime(lock, (100, 100))
+                self.assert_refused(entry, f'contains backup: mini/standin/{name}')
+        lock.unlink()
+        lock = lock.with_name('.backup.lock')
+        lock.symlink_to('../../nested/copy.db')
+        self.assert_refused(entry, 'contains backup: mini/standin/.backup.lock')
+        lock.unlink()
+        lock.mkdir()
+        self.assert_refused(entry, 'contains backup: mini/standin/.backup.lock')
+
+    def test_store_copy_rehearsal_lock_changed(self):
+        entry, lock = self.rehearsal_lock()
+        os.utime(lock, (201, 201))
+        self.assert_refused(entry, 'backup must be newer than mini/standin/.backup.lock')
+        os.utime(lock, (100, 100))
+        preview = self.run_tool([entry])
+        self.assertEqual(preview.returncode, 0, preview.stdout)
+        lock.write_bytes(b'x')
+        os.utime(lock, (100, 100))
+        result = self.run_tool([entry], '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('contains backup: mini/standin/.backup.lock', result.stderr)
+        self.assertTrue(self.db.is_file())
+
+    def test_store_copy_rehearsal_lock_other_kinds(self):
+        _, lock = self.rehearsal_lock()
+        for kind in self.module.KINDS:
+            if kind != 'store-work-copy':
+                with self.subTest(kind=kind):
+                    result = self.run_tool([self.entry(self.copy, kind, checkout=False)])
+                    self.assertEqual(self.verdicts(result), ['REFUSED'], result.stdout + result.stderr)
+        # Exercise the shared name check in otherwise eligible trees as well.
+        for kind, root in (('build-output', self.home / 'project/dist'), ('cache', self.home / '.cache/pip')):
+            path = root / lock.relative_to(self.copy)
+            path.parent.mkdir(parents=True)
+            path.touch()
+            self.assert_refused(self.entry(root, kind), 'contains backup (mini/standin/.backup.lock)')
+
     def test_store_copy_requires_regular_files(self):
         entry = self.store_copy()
         alias = self.home / 'alias'
@@ -2355,6 +2752,25 @@ class GuardedRemoveTests(unittest.TestCase):
     def test_program_bundle(self):
         self.check_program(self.candidate_entry(self.candidate()), 2)
 
+    def test_program_bundle_apply_diagnostics(self):
+        app = self.candidate()
+        entry = self.candidate_entry(app)
+        preview = self.preview_id(self.run_tool([entry]))
+        clean = self.ps.communicate.return_value
+        busy = (self.command_row(81, 1, f'python {app}/script private-marker'), None)
+        for stage, answers, code, verdict in (('first', [busy], 2, 'REFUSED'), ('final', [clean, busy], 1, 'FAILED')):
+            with self.subTest(stage=stage):
+                self.ps.communicate.side_effect = answers
+                result = self.run_tool([entry], '--apply', '--preview', preview)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertTrue(app.exists())
+                self.assertNotIn('private-marker', result.stdout + result.stderr + self.receipts_path().read_text())
+                self.assertIn('process 81 names the target', result.stderr)
+                row = [r for r in self.receipts() if r.get('path') == str(app)][-1]
+                self.assertEqual(row['verdict'], verdict)
+                self.assertIn('process 81 names the target', row['why'])
+                self.assertEqual(row['checks']['no_process'], 'fail: bundle: process 81 names the target')
+
     def test_program_real_child(self):
         target = self.home / 'sample'
         target.mkdir()
@@ -2441,6 +2857,18 @@ class GuardedRemoveTests(unittest.TestCase):
         with self.assertRaisesRegex(self.module.Refused, 'cannot read process list'):
             self.module.check_no_process(target)
 
+    def test_program_ambiguous_reports_only_pid_and_reason(self):
+        target = self.home / 'résumé'
+        own = self.command_row(self.ps.pid, 1, self.ps_name(target) + ' -axww -o fields')
+        other = self.command_row(81, 1, 'private-marker').replace(b'marker', b'marker\xff')
+        self.ps.communicate.return_value = (other + own, None)
+        self.assert_program_clear(target)
+        self.ps.communicate.return_value = (other.rstrip() + b' cafe\xccM^A\n' + own, None)
+        with self.assertRaises(self.module.Refused) as caught:
+            self.module.check_no_process(target)
+        self.assertEqual(str(caught.exception),
+                         'bundle: cannot read process list: process 81 has ambiguous character rendering')
+
     def assert_program_clear(self, target):
         try:
             self.module.check_no_process(target)
@@ -2456,6 +2884,62 @@ class GuardedRemoveTests(unittest.TestCase):
         for other in (f'{target}-2', f'{target}.old', self.home / 'CloneX1'):
             self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}'), None)
             self.assert_program_clear(target)
+
+    def test_program_independent_archived_path(self):
+        target = self.home / 'Old.app'
+        copy = self.base / 'Volumes/Archive' / target.relative_to('/')
+        for folder in (target, copy):
+            folder.mkdir(parents=True)
+            (folder / 'task.py').write_text('fixture')
+        self.ps.communicate.return_value = (self.command_row(81, 1, f'python {copy}/task.py'), None)
+        self.assert_program_clear(target)
+        (copy / 'task.py 2').symlink_to(target / 'task.py')
+        with self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+            self.module.check_no_process(target)
+
+    def test_program_both_spellings(self):
+        for target, other in process_path_pairs(self.base.name):
+            with self.subTest(target=target):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}-2/task'), None)
+                self.assert_program_clear(target)
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'python {other}/task'), None)
+                with self.assertRaisesRegex(self.module.Refused, 'process 81 names the target'):
+                    self.module.check_no_process(target)
+        self.ps.communicate.return_value = (self.command_row(81, 1, 'python /variant/example/task'), None)
+        self.assert_program_clear(Path('/private/variant/example'))
+
+    def test_executable_both_spellings(self):
+        with mock.patch.object(os.path, 'realpath', side_effect=os.fspath):
+            for target, other in process_path_pairs(self.base.name):
+                with self.subTest(target=target):
+                    self.processes = [(81, f'{other}-2/tool')]
+                    self.assert_program_clear(target)
+                    self.processes = [(81, f'{other}/tool')]
+                    with self.assertRaisesRegex(self.module.Refused, 'process 81 runs from inside'):
+                        self.module.check_no_process(target)
+
+    def test_program_ambiguous_prefix_still_refuses(self):
+        target = self.home / 'Old.app'
+        target.mkdir()
+        script = target / 'task.py'
+        script.write_text('fixture')
+        copy = self.base / 'Volumes/Archive' / target.relative_to('/')
+        copy.mkdir(parents=True)
+        (copy / 'task.py').write_text('fixture')
+        (copy / 'alias').symlink_to(script)
+        os.link(script, copy / 'shared')
+        link = self.base / 'Volumes/Link' / target.relative_to('/')
+        link.parent.mkdir(parents=True)
+        link.symlink_to(target)
+        (target / 'lib').mkdir()  # not the script: its second hard link alone would refuse
+        volume = f'/System/Volumes/Data{os.path.realpath(target)}/lib'  # the same folder, a spelling realpath keeps
+        for arg in ((volume,) if os.path.exists(volume) else ()) + (
+                    f'{copy}/task.py {script}', f'{copy}/missing', f'{link}/task.py',
+                    f'{copy}/alias', f'{copy}/shared', f'-I{target}', f'--root={target}',
+                    f'{copy}/task.py:{script}', f'relative{target}', f'/{script}'):
+            with self.subTest(arg=arg), self.assertRaisesRegex(self.module.Refused, 'process 81 names'):
+                self.ps.communicate.return_value = (self.command_row(81, 1, f'python {arg}'), None)
+                self.module.check_no_process(target)
 
     def test_program_separators(self):
         target = self.home / 'clone'
@@ -4503,6 +4987,50 @@ print(json.dumps(dict(data=dict(repository=dict(nameWithOwner="Fixture/sample", 
         self.repo_git('-C', str(self.peer), 'remote', 'set-url', 'origin', 'https://github.com/Fixture/other.git')
         self.assert_refused(entry, 'different origin')
 
+    def test_clone_peer_origin_case(self):
+        entry = self.released_clone()
+        self.repo_git('-C', str(self.peer), 'remote', 'set-url', 'origin', 'git@github.com:fixture/Sample.git')
+        result = self.apply_with([entry])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.receipts()[-1]['origin'], self.origin)
+        self.assertTrue(self.peer.is_dir())
+        self.assertFalse(self.repo.exists())
+
+    def clone_pair(self):
+        first = self.released_clone()
+        sibling = self.repo.with_name('another')
+        self.repo_git('clone', '--no-local', '--template=', str(self.remote), str(sibling))
+        self.repo_git('-C', str(sibling), 'remote', 'set-url', 'origin', self.origin)
+        second = dict(first, path=str(sibling), authority='Fixture decision: "Release the other clone."')
+        left, right = [folder / 'node_modules/pkg/index.js' for folder in (self.repo, sibling)]
+        for path in (left, right):
+            path.parent.mkdir(parents=True)
+        left.write_text('export {}')
+        return [first, second], left, right
+
+    def test_clone_shared_install_conflict(self):
+        entries, left, right = self.clone_pair()
+        os.link(left, right)
+        preview = self.run_tool(entries)
+        applied = self.run_tool(entries, '--apply', '--preview', self.preview_id(preview))
+        self.assertEqual(self.verdicts(preview), ['REFUSED', 'REFUSED'],
+                         preview.stdout + applied.stdout + applied.stderr)
+        self.assertEqual(preview.stdout.count('manifest conflict'), 2)
+        self.assertIn('hard link', preview.stdout)
+        self.assertEqual(applied.returncode, 1, applied.stderr)
+        self.assertEqual(applied.stdout.count('SKIPPED'), 2, applied.stdout + applied.stderr)
+        self.assertTrue(left.samefile(right))
+        self.assertFalse(any(row['verdict'] == 'STARTED' for row in self.receipts()))
+
+    def test_clone_independent_installs(self):
+        entries, left, right = self.clone_pair()
+        right.write_bytes(left.read_bytes())
+        os.link(left, left.with_name('alias.js'))
+        result = self.apply_with(entries)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(left.exists() or right.exists())
+        self.assertTrue(self.peer.is_dir())
+
     def test_clone_peer_missing(self):
         entry = self.released_clone()
         self.peer.rename(self.base / 'other')
@@ -6179,6 +6707,20 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         applied = self.run_tool([self.entry(target, 'cache')], '--apply', '--preview', self.preview_id(result))
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertFalse(target.exists())
+
+    def test_documented_apply_receipts(self):
+        cache = self.home / '.cache/pip'
+        cache.mkdir(parents=True)
+        (cache / 'wheel').write_bytes(b'fixture')
+        runtime, _ = self.runtime_pair()
+        result = self.apply_with([self.entry(cache, 'cache'), self.entry(runtime, 'runtime-copy')])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual = [(r['kind'], r['verdict']) for r in self.receipts() if r['mode'] == 'apply']
+        self.assertEqual(actual, [('cache', 'STARTED'), ('cache', 'REMOVED'), ('runtime-copy', 'REMOVED')])
+        guide = (Path(__file__).resolve().parents[2] / 'docs/guarded-remove.md').read_text()
+        section = guide.split('## Receipts\n', 1)[1].split('\n## ', 1)[0]
+        example = re.findall(r'^\|\s*`(cache|runtime-copy)`\s*\|\s*`([A-Z]+)`\s*\|', section, re.M)
+        self.assertEqual(example, actual, 'documented apply rows differ from the receipt log')
 
     def pnpm_store(self):
         """A pnpm store with v3, v10 and a v11 shaped like pnpm 11 writes it: content files, the
@@ -8377,8 +8919,8 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         (target / 'sub/a.js').write_text('previewed')
         real = self.module.remove_contents
 
-        def contents_then_swap(fd, prefix, ids, *rest):
-            real(fd, prefix, ids, *rest)
+        def contents_then_swap(fd, prefix, ids, *rest, **named):
+            real(fd, prefix, ids, *rest, **named)
             if prefix == 'sub/':
                 (target / 'sub').rename(self.base / 'emptied-sub')
                 (target / 'sub').mkdir()
@@ -8833,6 +9375,9 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
         self.assertEqual(applied.returncode, 2, applied.stdout + applied.stderr)
         self.assertIn('changed since preview', applied.stderr)
         self.assertTrue(app.exists())
+        self.assertIn('authority record changed', applied.stderr)
+        row = [r for r in self.receipts() if r.get('path') == str(app)][-1]
+        self.assertIn('authority record changed', row['checks']['authority'])
         # And the line removed after preview: refused the same way.
         self.record(lines=('- row 7: keep everything',))
         applied = self.run_tool([entry], '--apply', '--preview', preview)
@@ -8860,6 +9405,19 @@ GIT_ALLOW_PROTOCOL=file exec "{shutil.which('git')}" "$@"
                 self.assertTrue((app / 'Contents/Info.plist').exists())
                 self.assertEqual(self.receipts()[-1]['verdict'], 'FAILED')
                 self.assertIn(needle, self.receipts()[-1]['why'])
+                row = self.receipts()[-1]
+                if label == 'now the launched app':
+                    self.assertIn(needle, row['checks']['not_installed'])
+                    self.assertEqual(row['checks']['no_process'], 'not evaluated')
+                    self.assertIsNone(row['authority_sha256'])
+                if label.startswith('record edited'):
+                    self.assertIn(needle, row['checks']['authority'])
+                    if label.endswith('line kept'):
+                        changed = Path(entry['authority_file']).read_bytes()
+                        self.assertEqual(row['authority_sha256'], hashlib.sha256(changed).hexdigest())
+                    else:
+                        self.assertIsNone(row['authority_sha256'])
+                        self.assertIsNone(row['authority_line_number'])
 
     def test_unreleased_bundle_identity_refusals(self):
         cases = [

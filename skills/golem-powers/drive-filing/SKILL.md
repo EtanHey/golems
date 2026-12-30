@@ -264,6 +264,8 @@ with its size, and the summary adds `regenerable-skipped=N bytes=B`. A credentia
 (the dir is held). A month rolls up once it is over; months more than N back form
 the upload plan, one unit per folder, targeting `Brain Drive/06_ARCHIVE/docs-local/<repo>/<area>/<YYYY-MM>`
 (the one named exception to the `YYYY-MM-DD` date level: a rollup unit is a month).
+`--apply` requires `python3`.
+If `--apply` stops with `Rollup recovery conflict for <path>`, the error lists every saved version of that note and two rollup records. Move them all into one folder outside `docs.local`, copy the version you want back to `<path>` and run `--apply` again. Keep that folder until you have checked the result.
 `--apply` moves items into their month folders (never overwriting; a clash is reported as `conflict:`)
 and first saves immutable `docs.local/_drive-filing/rollup-plan-<date>-<uuid>.json` intent.
 A separate `rollup-progress-<date>-<uuid>.json` records source/destination locations (both during a move).

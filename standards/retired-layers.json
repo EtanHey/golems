@@ -4,7 +4,31 @@
     {
       "name": "cmux",
       "skills": ["cmux", "cmux-agents"],
-      "agents": [],
+      "agents": ["orc-helper"],
+      "toolWords": [
+        "cmux",
+        "cmuxlayer doctor",
+        "mcp__cmux",
+        "mcp__cmuxlayer",
+        "close_surface",
+        "control_health",
+        "list_agents",
+        "list_surfaces",
+        "new_split",
+        "read_screen",
+        "send_input",
+        "send_to",
+        "spawn_agent",
+        "update_surface",
+        "wait_for"
+      ],
+      "toolWordsAllowed": {
+        "skills/golem-powers/skill-creator/agents/session-miner.md": "search terms for old sessions",
+        "skills/golem-powers/skill-creator/workflows/mine-session.md": "search terms for old sessions",
+        "skills/golem-powers/claude-desktop-research/SKILL.md": "name of a research project",
+        "skills/golem-powers/claude-desktop-research/workflows/migrate.md": "name of a research project",
+        "skills/golem-powers/gemini-research/references/notebooklm-workflows.md": "name of a research project"
+      },
       "programs": [
         "cmux",
         "cmux-dev",

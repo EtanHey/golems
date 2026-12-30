@@ -68,7 +68,7 @@ open -na "Helium" --args \
 # 4. Quit the temp browser instance when done (required, not optional)
 ```
 
-**When your verification is done, close the browser you opened for it** (Etan, 2026-11-01: no background reaper; the skill closes it). This covers the temp verification browser only: delivering the finished dashboard to Etan in step 6 is the one window that stays open, on purpose. Close your own tabs and quit any browser you started: agent browser → `page.close()` then `agent-browser release <lease>`; a headless or Playwright browser → `browser.close()`; T3 preview → `t3_preview_close`; a cmux browser pane → `close_surface`; a temporary browser profile → quit that instance. Never leave a window open on Etan's screen.
+**When your verification is done, close the browser you opened for it** (Etan, 2026-11-01: no background reaper; the skill closes it). This covers the temp verification browser only: delivering the finished dashboard to Etan in step 6 is the one window that stays open, on purpose. Close your own tabs and quit any browser you started: agent browser → `page.close()` then `agent-browser release <lease>`; a headless or Playwright browser → `browser.close()`; T3 preview → `t3_preview_close`; a temporary browser profile → quit that instance. Never leave a window open on Etan's screen.
 
 Attach the screenshot + `/never-fabricate` verification receipt before merge.
 
@@ -86,7 +86,7 @@ The Lakebed/allowedEmails standard still applies to the legacy Lakebed handoff.
   that gmail is Etan's general account and the harness injects it as "the user's email" — publishing
   with that default is exactly what propagated fleet-wide and would have locked him out
 - **NEVER** share tokens, unlisted links, or republished share-URL dashboards as the deliverable
-- After publish verified: **delete local dev servers** (no orphaned `0.0.0.0` binds)
+- After publish verified: **delete local dev servers** (no orphaned server still listening on every network interface)
 
 Evidence: `71a8e3f5 [4103]` — *"Not republished dashboards with share tokens. I want it to be under my account."*;
 `10d0e9da [775]` — *"maintainer@example.com account mtfkr"*; cursor-nightaudit#5 — the prior standard text named no

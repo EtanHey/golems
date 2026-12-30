@@ -507,6 +507,8 @@ def _domain_inventory(path, metadata, config, *, partition=None, partition_sha25
 
 
 def discover_domain(args):
+    if args.exclude_self is not None:
+        raise ValueError("--exclude-self is unsupported for domain discovery. Remove it or use time-window discovery.")
     try:
         receipt, units, edges, excluded = _domain_inventory(
             args.domain_manifest, args.t3_metadata, args.domain_config, partition=args.partition,

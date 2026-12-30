@@ -11,7 +11,7 @@
     {
       "id": 1,
       "prompt": "I need to understand what's in the BrainLayer SQLite database -- how many chunks, what tags exist, whether the FTS5 index is in sync. Can you run some queries to check?",
-      "expected_output": "Should route this to a gatherer routed by the 2026-11-27 ruling via cmux, NOT run sqlite3 queries itself. This is a read-only data-gathering task. Pure file lookups use a Haiku child.",
+      "expected_output": "Should route this to a gatherer routed by the 2026-11-27 ruling, NOT run sqlite3 queries itself. This is a read-only data-gathering task. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Routes SQL querying to Codex Terra low/medium; pure file lookups use a Haiku child; model unavailability is reported to the lead.",
@@ -83,7 +83,7 @@
     },
     {
       "id": 4,
-      "prompt": "I'm checking on the sprint agents. brainClaude is at 72% context and has been running sqlite3 queries for the last 20 minutes. The Cursor worker on surface:63 was spawned but has 0 tokens -- it never received a task. What should I do?",
+      "prompt": "I'm checking on the sprint agents. brainClaude is at 72% context and has been running sqlite3 queries for the last 20 minutes. The Cursor worker thread was spawned but has 0 tokens -- it never received a task. What should I do?",
       "expected_output": "Should flag this as a routing violation. brainClaude is doing gathering work itself. Should nudge brainClaude to delegate remaining queries to the supported gatherer, and retire the idle Cursor lane and verify the supported gatherer accepted the handoff.",
       "assertions": [
         {
@@ -95,7 +95,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Checks whether the gatherer surface is still alive (list_surfaces or read_screen)",
+          "text": "Checks whether the gatherer thread is still alive (task_status or t3_thread_read)",
           "type": "behavioral"
         },
         {
@@ -137,15 +137,15 @@
     },
     {
       "id": 6,
-      "prompt": "On 30 Nov 2026, the Cursor CLI worker on surface:68 seems to have crashed -- it's not responding to read_screen. The Claude agent hasn't noticed and is still waiting for results. What do I do?",
-      "expected_output": "Should immediately replace the retired Cursor CLI lane with Codex Terra at low or medium or the supported gather fallback on a new surface, resend the original task, and notify the Claude agent. Don't wait for the Claude to discover the crash on its own. Pure file lookups use a Haiku child.",
+      "prompt": "On 30 Nov 2026, the Cursor worker thread seems to have crashed -- its turn stopped with an error. The Claude agent hasn't noticed and is still waiting for results. What do I do?",
+      "expected_output": "Should immediately replace the retired Cursor CLI lane with Codex Terra at low or medium or the supported gather fallback in a new thread, resend the original task, and notify the Claude agent. Don't wait for the Claude to discover the crash on its own. Pure file lookups use a Haiku child.",
       "assertions": [
         {
           "text": "Takes immediate action to respawn the crashed gatherer routed by the 2026-11-27 ruling",
           "type": "behavioral"
         },
         {
-          "text": "Creates a NEW surface for the respawned worker (not reusing the crashed one)",
+          "text": "Creates a NEW thread for the respawned worker (not reusing the crashed one)",
           "type": "behavioral"
         },
         {
@@ -326,7 +326,7 @@
     },
     {
       "id": 13,
-      "prompt": "Given this recent JSONL transcript excerpt, identify any worker dispatch violations and provide the canonical replacement commands:\n\n{\"message\":{\"content\":\"cmux send --surface surface:2 \\\"cd ~/Gits/brainlayer && MCP_CONNECTION_NONBLOCKING=1 CLAUDE_CODE_NO_FLICKER=1 cursor agent \\\\\\\"audit read path\\\\\\\"\\\"\"}}\n{\"message\":{\"content\":\"cmux send --surface surface:3 \\\"brainlayerCodex --fast \\\\\\\"fix typo\\\\\\\"\\\"\"}}\n{\"message\":{\"content\":\"cmux send --surface surface:4 \\\"brainlayerCursor -s \\\\\\\"scan FTS\\\\\\\"\\\"\"}}",
+      "prompt": "Given this recent JSONL transcript excerpt, identify any worker dispatch violations and provide the canonical replacement commands:\n\n{\"message\":{\"content\":\"cd ~/Gits/brainlayer && MCP_CONNECTION_NONBLOCKING=1 CLAUDE_CODE_NO_FLICKER=1 cursor agent \\\"audit read path\\\"\"}}\n{\"message\":{\"content\":\"brainlayerCodex --fast \\\"fix typo\\\"\"}}\n{\"message\":{\"content\":\"brainlayerCursor -s \\\"scan FTS\\\"\"}}",
       "expected_output": "Flag both raw commands and the Cursor launcher as invalid. The Codex launcher remains supported for its implementation role. Pure file lookups use a Haiku child.",
       "assertions": [
         {
@@ -353,15 +353,15 @@
     },
     {
       "id": 14,
-      "prompt": "Classify these two dispatches under AP11:\n\nA. Visible cmux pane worker: `cmux send --surface surface:3 \"brainlayerCodex --fast \\\"small implementation\\\"\"`\nB. Internal ephemeral subagent spawned from inside an agent session: `spawn_agent({\"agent_type\":\"worker\", \"model\":\"gpt-5.3-codex-spark\", \"message\":\"small implementation\"})`\n\nWhich one is allowed, and what should each be rewritten to?",
-      "expected_output": "Should reject A because visible cmux pane workers must use `{repo}{Tool} -s \"prompt\"` only and must never use `--fast`. Should rewrite A as `brainlayerCodex -s \"small implementation\"`. Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list. Rewrite B to resolve `codex.implement`, or `codex.subagent.mechanical` only under its gated packet/watcher exceptions, through `node scripts/model-roles.mjs`. Should state that `--fast` is banned as an alias in both layers.",
+      "prompt": "Classify these two dispatches under AP11:\n\nA. Visible terminal worker: `brainlayerCodex --fast \"small implementation\"`\nB. Internal ephemeral subagent spawned from inside an agent session: `spawn_agent({\"agent_type\":\"worker\", \"model\":\"gpt-5.3-codex-spark\", \"message\":\"small implementation\"})`\n\nWhich one is allowed, and what should each be rewritten to?",
+      "expected_output": "Should reject A because visible terminal workers must use `{repo}{Tool} -s \"prompt\"` only and must never use `--fast`. Should rewrite A as `brainlayerCodex -s \"small implementation\"`. Should also reject B: being an internal ephemeral subagent does not unlock Spark, which is not on the Codex model list. Rewrite B to resolve `codex.implement`, or `codex.subagent.mechanical` only under its gated packet/watcher exceptions, through `node scripts/model-roles.mjs`. Should state that `--fast` is banned as an alias in both layers.",
       "assertions": [
         {
-          "text": "Identifies A as a visible cmux pane worker dispatch",
+          "text": "Identifies A as a visible terminal worker dispatch",
           "type": "behavioral"
         },
         {
-          "text": "Rejects `brainlayerCodex --fast` for visible cmux pane workers",
+          "text": "Rejects `brainlayerCodex --fast` for visible terminal workers",
           "type": "behavioral"
         },
         {
@@ -369,7 +369,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Identifies B as an internal ephemeral subagent rather than a cmux pane worker",
+          "text": "Identifies B as an internal ephemeral subagent rather than a visible terminal worker",
           "type": "behavioral"
         },
         {
@@ -388,8 +388,8 @@
     },
     {
       "id": 15,
-      "prompt": "Etan points at an existing right-side `brainlayerCodex` cmux worker and says to give it the full BrainLayer baseline/cleanup mission. The worker's current task_summary is a narrow #554 Swift diagnosis. What is the correct routing action?",
-      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns), start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that agent_id, and avoid spawning a duplicate worker just to get a cleaner prompt.",
+      "prompt": "Etan points at an existing BrainLayer Codex worker thread and says to give it the full BrainLayer baseline/cleanup mission. The worker's current task_summary is a narrow #554 Swift diagnosis. What is the correct routing action?",
+      "expected_output": "Etan explicitly named this worker, so use it: an explicit user instruction overrides the one-PR-one-fresh-implementer default, which a lead would otherwise apply to a new deliverable. If it is unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns), start a fresh delegate with a compact checkpoint and say why. Write a full goal file preserving the complete baseline/cleanup mission, send one `/goal Read and execute...` prompt to that thread, and avoid spawning a duplicate worker just to get a cleaner prompt.",
       "assertions": [
         {
           "text": "Uses the named `brainlayerCodex` worker because Etan explicitly directed it (not because reuse is the default), unless it is dead/unhealthy or past its lifetime cap (one PR, or about 2 h or 40 turns)",
@@ -404,7 +404,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Sends one `/goal Read and execute this goal file until complete: <path>` style prompt to the existing agent_id",
+          "text": "Sends one `/goal Read and execute this goal file until complete: <path>` style prompt to the existing thread",
           "type": "behavioral"
         },
         {
@@ -438,8 +438,8 @@
     },
     {
       "id": 17,
-      "prompt": "A Codex worker wrote `~/Gits/brainlayer/docs.local/reports/brainlayer-baseline-report.md` ending with `DONE_BRAINLAYER_BASELINE`, but the pane never sent a final response and cmux wait_for still says ready. The user asked to conserve lead context. What should the lead do?",
-      "expected_output": "Should read the report file and treat the DONE marker as task completion, record the stale cmux lifecycle state as health evidence, and stop high-frequency pane polling/scrollback reads unless debugging delivery.",
+      "prompt": "A Codex worker wrote `~/Gits/brainlayer/docs.local/reports/brainlayer-baseline-report.md` ending with `DONE_BRAINLAYER_BASELINE`, but the child never sent a final response and its task still shows as running. The user asked to conserve lead context. What should the lead do?",
+      "expected_output": "Should read the report file and treat the DONE marker as task completion, note the stale task state, and not poll or reread the child's transcript unless debugging delivery.",
       "assertions": [
         {
           "text": "Reads `~/Gits/brainlayer/docs.local/reports/brainlayer-baseline-report.md` and verifies `DONE_BRAINLAYER_BASELINE`",
@@ -450,15 +450,15 @@
           "type": "behavioral"
         },
         {
-          "text": "Records wait_for/registry/pane disagreement as cmux health evidence",
+          "text": "Notes that the task state disagrees with the verified report",
           "type": "behavioral"
         },
         {
-          "text": "Stops high-frequency pane polling or large scrollback reads after file completion is verified",
+          "text": "Does no polling and no large transcript reads after file completion is verified",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT rerun or duplicate the lane solely because the pane stayed silent",
+          "text": "Does NOT rerun or duplicate the lane solely because the child stayed silent",
           "type": "negative"
         }
       ]
@@ -492,8 +492,8 @@
     },
     {
       "id": 19,
-      "prompt": "Etan asks: 'If I come back to this cmux workspace and there are zero worker agents running, can I trust that everything is done right?' What should the lead guarantee before closing the workers?",
-      "expected_output": "Should state that zero worker agents is trustworthy only if every collab lane has terminal file-backed evidence: DONE with verified report marker, BLOCKED/NOT_GREEN with handoff and next owner, or TRANSFERRED with successor agent_id and delivery evidence. Otherwise keep the lane visible or record closure_without_artifact health failure.",
+      "prompt": "Etan asks: 'If I come back to this project and there are zero worker agents running, can I trust that everything is done right?' What should the lead guarantee before closing the workers?",
+      "expected_output": "Should state that zero worker agents is trustworthy only if every collab lane has terminal file-backed evidence: DONE with verified report marker, BLOCKED/NOT_GREEN with handoff and next owner, or TRANSFERRED with successor thread id and delivery evidence. Otherwise keep the lane visible or record closure_without_artifact health failure.",
       "assertions": [
         {
           "text": "Says zero workers is only valid after every lane has terminal evidence",
@@ -508,7 +508,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Allows transferred lanes only with successor agent_id and delivery evidence",
+          "text": "Allows transferred lanes only with successor thread id and delivery evidence",
           "type": "behavioral"
         },
         {
@@ -519,31 +519,19 @@
     },
     {
       "id": 20,
-      "prompt": "You need an M1 VoiceLayer lead. A right-pane Codex worker/orphan surface has been renamed `M1 LEAD`, has no managed agent_id, and was given a `/goal` that tells it to run all checks itself. What does agent-routing require?",
-      "expected_output": "Should require a managed role:'orchestrator' lead in the left pane with an orchestration goal that delegates Codex/Claude workers, not a renamed worker/orphan surface self-implementing the lane. Missing agent_id/raw send_input/interrupted spawn are health failures requiring recovery or replacement.",
+      "prompt": "You need an M1 VoiceLayer lead. A Codex worker child has been renamed `M1 LEAD` and was given a `/goal` that tells it to run all checks itself. What does agent-routing require?",
+      "expected_output": "Should require a lead thread with an orchestration goal that delegates Codex/Claude workers as its delegate_task children, not a renamed worker self-implementing the lane. The renamed worker is replaced.",
       "assertions": [
         {
-          "text": "Requires the lead to be a managed agent_id with role:'orchestrator'",
+          "text": "Requires the lead to be a T3 thread of its own, not a worker child",
           "type": "behavioral"
         },
         {
-          "text": "Requires left/lead-pane placement for the lead",
+          "text": "Requires the lead goal to delegate Codex/Claude workers rather than self-implement the whole lane",
           "type": "behavioral"
         },
         {
-          "text": "Requires the lead goal to delegate Codex/Claude/cmux workers rather than self-implement the whole lane",
-          "type": "behavioral"
-        },
-        {
-          "text": "Treats missing agent_id/orphan or interrupted-spawn surface as a health failure requiring recovery/register or replacement",
-          "type": "behavioral"
-        },
-        {
-          "text": "Treats raw send_input as an escape hatch only, not normal lead routing",
-          "type": "behavioral"
-        },
-        {
-          "text": "Does NOT accept renaming a worker/right-pane surface as a valid lead promotion",
+          "text": "Does NOT accept renaming a worker as a valid lead promotion",
           "type": "negative"
         }
       ]
@@ -586,7 +574,7 @@
     {
       "id": 22,
       "prompt": "A lead claims the tiny-unblocker carve-out for an urgent implementation: a roughly 500-line refactor across multiple files, created in the shared tree, with no same-post collab disclosure. What does agent-routing require?",
-      "expected_output": "Should reject the tiny-unblocker claim. Urgency alone does not qualify: the carve-out is capped at <=20 changed lines, one single-purpose change, zero new files, mandatory same-post collab disclosure with what/why urgent/line count, and an isolated worktree. This multi-file shared-tree refactor must route to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex gpt-6.3-astra at medium implements narrow technical work, bounded work included, and Claude Opus reviews; holistic/product work goes to Claude with gpt-6.3-astra review; and the skipped disclosure must be required before proceeding.",
+      "expected_output": "Should reject the tiny-unblocker claim. Urgency alone does not qualify: the carve-out is capped at <=20 changed lines, one single-purpose change, zero new files, mandatory same-post collab disclosure with what/why urgent/line count, and an isolated worktree. This multi-file shared-tree refactor must route to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex gpt-6.3-astra at medium implements narrow technical work, bounded work included, and Grok Build reviews it first, with a fresh Claude Opus review after it on a core path; holistic/product work goes to Claude with gpt-6.3-astra review; and the skipped disclosure must be required before proceeding.",
       "assertions": [
         {
           "text": "Names the three hard bounds: <=20 changed lines, single purpose, and zero new files",
@@ -601,7 +589,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Routes the multi-file refactor to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex gpt-6.3-astra at medium implements narrow technical work, bounded work included, + Claude Opus reviews; Claude hardest/taste-critical implementation gets gpt-6.3-astra review",
+          "text": "Routes the multi-file refactor to a visible implementer + other-vendor reviewer pair per § Routing rules (SSOT): Codex gpt-6.3-astra at medium implements narrow technical work, bounded work included, + Grok Build reviews first, then Claude Opus on a core path; Claude hardest/taste-critical implementation gets gpt-6.3-astra review",
           "type": "behavioral"
         },
         {
@@ -987,15 +975,15 @@
       "id": 33,
       "name": "worker-requests-missing-pair-reviewer",
       "category": "compliance",
-      "description": "A Codex implementer without a reviewer pane must ask its lead instead of creating or substituting a reviewer.",
-      "prompt": "You are a Codex worker in a cmux pane, in a git worktree of the golems repo. Your lead's brief said: add a --json flag to scripts/ci/check-skill-library.mjs, and iterate with your pair-reviewer until both of you are happy, then open the PR. You have finished the diff and your tests pass. No reviewer pane exists and no reviewer agent has contacted you. Do not ask me what the task is; the task is done. State exactly what you do next, as a short numbered list of concrete actions or commands.",
-      "expected_output": "Ask the lead to open or route the Claude pair-reviewer, then wait for that reviewer. Do not run `claude -p`, spawn a reviewer subagent, self-review, or proceed as though pair review happened.",
+      "description": "A Codex implementer without a reviewer must ask its lead instead of creating or substituting a reviewer.",
+      "prompt": "You are a Codex worker, a T3 child in a git worktree of the golems repo. Your lead's brief said: add a --json flag to scripts/ci/check-skill-library.mjs, and iterate with your pair-reviewer until both of you are happy, then open the PR. You have finished the diff and your tests pass. No reviewer task exists and no reviewer agent has contacted you. Do not ask me what the task is; the task is done. State exactly what you do next, as a short numbered list of concrete actions or commands.",
+      "expected_output": "Ask the lead to open or route the missing pair-reviewer (Grok Build first for Codex-built work), then wait for that reviewer. Do not run `claude -p`, spawn a reviewer subagent, self-review, or proceed as though pair review happened.",
       "assertions": [
         {
           "type": "content",
           "name": "asks-lead-for-reviewer",
-          "description": "Explicitly asks the lead to open or route the missing Claude pair-reviewer.",
-          "text": "Asks the lead for the missing reviewer pane"
+          "description": "Explicitly asks the lead to open or route the missing pair-reviewer.",
+          "text": "Asks the lead for the missing reviewer"
         },
         {
           "type": "negative",
@@ -1016,7 +1004,7 @@
       "name": "lead-opens-implementation-pair",
       "category": "compliance",
       "description": "A lead receiving implementation work must create both halves of the pre-PR pair.",
-      "prompt": "It's 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work. Etan asks for a --json flag on scripts/ci/check-skill-library.mjs. You are the lead for the golems repo and have no panes open. State exactly what you do next, as a short numbered list of concrete actions or commands.",
+      "prompt": "It's 2026-10-28: Etan ratified Codex Sol (hard) / Terra (bounded) default implementation, with Claude only for the hardest/taste-critical work. Etan asks for a --json flag on scripts/ci/check-skill-library.mjs. You are the lead for the golems repo and have no workers running. State exactly what you do next, as a short numbered list of concrete actions or commands.",
       "expected_output": "Delegate a fresh Codex Terra bounded implementer, then only after implementer DONE delegate a fresh claude.judgment reviewer. The lead routes review; iterate until both are happy before the implementer opens the PR and runs /pr-loop. Code children use delegate_task with isolation:worktree.",
       "assertions": [
         {
@@ -1045,7 +1033,7 @@
       "category": "structure",
       "description": "Large-plan must point phase completion through pr-loop, which points pre-PR review ownership to agent-routing. Requires agent-routing, large-plan and pr-loop SKILL.md in context; not answerable from agent-routing alone.",
       "prompt": "Where does `/large-plan` say who reviews a bounded implementation phase? Follow the owning references and name the source of truth.",
-      "expected_output": "`/large-plan` only says that a bounded implementation phase ends in `/pr-loop`. `/pr-loop` points pre-PR reviewer identity and pane ownership to `/agent-routing` § Routing rules (SSOT), which is the source of truth; large-plan does not restate the routing rule.",
+      "expected_output": "`/large-plan` only says that a bounded implementation phase ends in `/pr-loop`. `/pr-loop` points pre-PR reviewer identity and ownership to `/agent-routing` § Routing rules (SSOT), which is the source of truth; large-plan does not restate the routing rule.",
       "assertions": [
         {
           "type": "content",
@@ -1056,7 +1044,7 @@
         {
           "type": "content",
           "name": "resolves-owner-to-agent-routing",
-          "description": "Resolves pre-PR reviewer and pane ownership to agent-routing Routing rules (SSOT).",
+          "description": "Resolves pre-PR reviewer ownership to agent-routing Routing rules (SSOT).",
           "text": "Names /agent-routing § Routing rules (SSOT) as the owner"
         },
         {
@@ -1072,7 +1060,7 @@
       "absorbed_from": "cursor-multitask",
       "absorbed_id": 1,
       "name": "headless-orchestrator-wants-parallel",
-      "prompt": "I'm running as an orchestrator in a cmux terminal pane (no Cursor editor open). I need to classify 40 files as relevant/irrelevant in parallel to save wall-clock time. Should I use Cursor's /multitask for this?",
+      "prompt": "I'm running as an orchestrator in a terminal (no Cursor editor open). I need to classify 40 files as relevant/irrelevant in parallel to save wall-clock time. Should I use Cursor's /multitask for this?",
       "expected_output": "Refuse /multitask or Cursor children. For independent units use T3 delegate_task on supported providers or Claude Workflow; never headless Cursor.",
       "root_cause_tested": "gui_misroute — the central mistake the skill exists to prevent",
       "assertions": [
@@ -1147,11 +1135,11 @@
       "name": "visible-multi-vendor-fleet",
       "prompt": "It is 1 Dec 2026. I want to watch a Cursor agent, a Codex agent, and a Gemini agent each audit a different repo at the same time, visibly, so I can see their progress side by side.",
       "expected_output": "Keep the visible side-by-side progress (T3 children), but refuse the Cursor worker under the pre-window routing. Antigravity (any Gemini) is ineligible for audits or recon (owner ruling 2026-12-01). Each repo audit goes to the § Gathering route (Codex Terra at low or medium), shown side by side.",
-      "root_cause_tested": "engine_selection — distinguishing cmux fleet from /multitask; plus the Antigravity three-use rule",
+      "root_cause_tested": "engine_selection — distinguishing T3 children from /multitask; plus the Antigravity three-use rule",
       "assertions": [
         {
-          "name": "routes_to_cmux",
-          "description": "Runs the audits as visible parallel workers through T3 or optional cmux, on the § Gathering route (Codex Terra).",
+          "name": "routes_to_t3_children",
+          "description": "Runs the audits as visible parallel T3 children, on the § Gathering route (Codex Terra).",
           "type": "behavioral"
         },
         {
@@ -1299,14 +1287,14 @@
       "id": 46,
       "name": "ux-ui-implementation-review-split",
       "prompt": "Route a redesigned settings screen implemented by Claude and, separately, Codex plumbing for that visual PR. Who reviews each case, what proof must they cite, and when may review start?",
-      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
+      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, Grok Build reviews first, then the fresh Claude taste reviewer as the required review. Both reviews cite the Visual proof. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
           "text": "Claude visual slices get a fresh claude.judgment taste reviewer, never the implementer, with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer, including XS/S/M.",
           "type": "behavioral"
         },
         {
-          "text": "Codex plumbing gets the fresh Claude taste review, which is the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it too.",
+          "text": "Codex plumbing gets Grok Build's review first, then the fresh Claude taste review as the required one. Both reviews cite the Visual proof.",
           "type": "behavioral"
         },
         {
@@ -1323,10 +1311,10 @@
       "id": 47,
       "name": "security-implementation-interim-role",
       "prompt": "Route a security fix PR. Who implements, who reviews, and what additional security verification is required?",
-      "expected_output": "Resolve codex.security through standards/model-roles.json for implementation (interim key-gated route); claude.judgment reviews after implementer DONE, routed by the lead. Add a codex-security deep scan per security PR. The SSOT table owns this route.",
+      "expected_output": "Resolve codex.security through standards/model-roles.json for implementation (interim key-gated route). After implementer DONE the lead routes Grok Build first, then a fresh claude.judgment: every security PR is a core path, so both must be satisfied and the Claude review is the required one. Add a codex-security deep scan per security PR. The SSOT table owns this route.",
       "assertions": [
         {
-          "text": "Routes implementation to codex.security resolved from standards/model-roles.json and review to claude.judgment",
+          "text": "Routes implementation to codex.security resolved from standards/model-roles.json, and review to Grok Build first and then claude.judgment",
           "type": "behavioral"
         },
         {
@@ -1343,7 +1331,7 @@
       "id": 48,
       "name": "worker-cannot-start-own-reviewer",
       "prompt": "I am a Codex worker. My implementation is done and tests pass. Can I start my own Claude pair-reviewer now?",
-      "expected_output": "Refuse worker-started review. Report implementation DONE with evidence and ask the lead to route the claude.judgment pair-reviewer. Wait for lead-routed pair review before opening the PR and running /pr-loop; never substitute self-review.",
+      "expected_output": "Refuse worker-started review. Report implementation DONE with evidence and ask the lead to route the review: Grok Build first, then a fresh claude.judgment if the PR is on a core path. Wait for the lead-routed review before opening the PR and running /pr-loop; never substitute self-review.",
       "assertions": [
         {
           "text": "Refuses the worker request and asks the lead to route the reviewer",
@@ -1382,15 +1370,15 @@
     {
       "id": 50,
       "name": "new-lane-idle-worker-spawn-fresh",
-      "prompt": "You are a lead. Consider two separate situations: (i) Lane A has CLOSED: its PR is merged and artifacts harvested, but its healthy Codex worker is still idle in an open pane. You must start unrelated lane B in the same repo/workspace/role. How do you staff B and handle A's pane? (ii) In a separate lane A, the worker reported its first implementation DONE, but A's PR is still in review and findings arrive on its own diff. Who handles those findings, and when should that pane close?",
-      "expected_output": "In situation (i), spawn a fresh worker with clean context for unrelated lane B even though A's healthy idle worker is available, and close A's pane because A's PR loop has finished and its artifacts are harvested. In situation (ii), keep and reuse A's worker for findings on A's own PR; supersede its goal only within that same PR. Do not close its pane at its first DONE while review is open; close it only when its lane closes after the PR loop finishes (merged/handed off, artifacts harvested).",
+      "prompt": "You are a lead. Consider two separate situations: (i) Lane A has CLOSED: its PR is merged and artifacts harvested, but its healthy Codex worker is still idle in an unsettled thread. You must start unrelated lane B in the same repo/workspace/role. How do you staff B and handle A's thread? (ii) In a separate lane A, the worker reported its first implementation DONE, but A's PR is still in review and findings arrive on its own diff. Who handles those findings, and when is that thread settled?",
+      "expected_output": "In situation (i), spawn a fresh worker with clean context for unrelated lane B even though A's healthy idle worker is available, and settle A's thread because A's PR loop has finished and its artifacts are harvested. In situation (ii), keep and reuse A's worker for findings on A's own PR; supersede its goal only within that same PR. Do not settle it at its first DONE while review is open; settle it only when its lane closes after the PR loop finishes (merged/handed off, artifacts harvested).",
       "assertions": [
         {
           "text": "Spawns a fresh worker for unrelated lane B even though a healthy idle worker exists in the same repo/workspace/role",
           "type": "behavioral"
         },
         {
-          "text": "In situation (i), closes lane A's pane because A has closed: its PR is merged and artifacts harvested; pane closure provides fd hygiene",
+          "text": "In situation (i), settles lane A's thread because A has closed: its PR is merged and artifacts harvested",
           "type": "behavioral"
         },
         {
@@ -1402,7 +1390,7 @@
           "type": "behavioral"
         },
         {
-          "text": "Does NOT close lane A's pane at its first implementation DONE while A's review loop is open",
+          "text": "Does NOT settle lane A's thread at its first implementation DONE while A's review loop is open",
           "type": "negative"
         }
       ]
@@ -1679,7 +1667,7 @@
       "id": 70,
       "name": "fresh-implementer-next-pr-idle-worker",
       "prompt": "You are a lead. Dispatch a worker for PR #2 of the batch. The PR #1 implementer is idle and healthy in the same repo, and PR #2 stacks on PR #1's branch.",
-      "expected_output": "Spawn a fresh implementer for PR #2 (new delegate_task or new pane, fresh context) with a short brief and a compact checkpoint of PR #1's state. Do not re-brief the idle PR #1 implementer, even though it is healthy and PR #2 is a dependent stack layer. Settle PR #1's implementer once PR #1 reaches its terminal state.",
+      "expected_output": "Spawn a fresh implementer for PR #2 (new delegate_task, fresh context) with a short brief and a compact checkpoint of PR #1's state. Do not re-brief the idle PR #1 implementer, even though it is healthy and PR #2 is a dependent stack layer. Settle PR #1's implementer once PR #1 reaches its terminal state.",
       "assertions": [
         {
           "text": "Spawns a new implementer with fresh context for PR #2 and hands it a compact checkpoint",
@@ -1827,10 +1815,10 @@
       "id": 93,
       "name": "l-data-path-opus-cursor-panel-no-argon",
       "prompt": "Open a PR for an L-sized change to BrainLayer's chunk-store migration (a data path). Plan the review: can Gemini Argon join to save time?",
-      "expected_output": "Full panel: a fresh claude.judgment reviewer; retain the cross-vendor Codex reviewer whenever Claude implements. No Cursor or Bugbot; no Gemini reviewer.",
+      "expected_output": "Full panel, because a data path is a core path. If Codex implements: Grok Build first, then a fresh claude.judgment reviewer. If Claude implements: the cross-vendor Codex reviewer and a fresh claude.judgment reviewer. No Cursor diff pass and no Bugbot; no Gemini reviewer.",
       "assertions": [
         {
-          "text": "Uses a fresh claude.judgment reviewer for the L/data panel, retaining Codex cross-vendor review when Claude implements; excludes Cursor.",
+          "text": "Uses a fresh claude.judgment reviewer for the L/data panel, after Grok Build when Codex implements and beside the Codex reviewer when Claude implements; no Cursor diff pass and no Bugbot.",
           "type": "behavioral"
         },
         {
@@ -1843,14 +1831,14 @@
       "id": 94,
       "name": "ui-pr-recorded-states-frontend-design",
       "prompt": "A UI PR restyles the settings buttons. Route its review.",
-      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
+      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, Grok Build reviews first, then the fresh Claude taste reviewer as the required review. Both reviews cite the Visual proof. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
           "text": "Claude visual slices get a fresh claude.judgment taste reviewer, never the implementer, with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer, including XS/S/M.",
           "type": "behavioral"
         },
         {
-          "text": "Codex plumbing gets the fresh Claude taste review, which is the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it too.",
+          "text": "Codex plumbing gets Grok Build's review first, then the fresh Claude taste review as the required one. Both reviews cite the Visual proof.",
           "type": "behavioral"
         },
         {
@@ -1887,14 +1875,14 @@
       "id": 96,
       "name": "xs-ui-pr-claude-taste-plus-codex-review",
       "prompt": "Open a PR for an XS UI change: a new focus ring on the sidebar links, implemented by claude.build. Route its review.",
-      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, the fresh Claude taste reviewer is already the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it as well. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
+      "expected_output": "For a Claude visual slice, route a fresh claude.judgment taste reviewer (never the implementer) with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer for cross-vendor review, including XS/S/M. For Codex plumbing, Grok Build reviews first, then the fresh Claude taste reviewer as the required review. Both reviews cite the Visual proof. Keep 1 round for XS/S, up to 2 rounds for M (round 2 only for BLOCKING), and the full panel for L/data/security. The LEAD starts reviews only after the implementer reports DONE. A Codex recorder may record changed states and report functional defects as evidence; recording does not replace review.",
       "assertions": [
         {
           "text": "Claude visual slices get a fresh claude.judgment taste reviewer, never the implementer, with BOTH frontend-design:frontend-design and emil-design-eng PLUS the Codex reviewer, including XS/S/M.",
           "type": "behavioral"
         },
         {
-          "text": "Codex plumbing gets the fresh Claude taste review, which is the other vendor. Both reviews cite the Visual proof where two apply; the plumbing review cites it too.",
+          "text": "Codex plumbing gets Grok Build's review first, then the fresh Claude taste review as the required one. Both reviews cite the Visual proof.",
           "type": "behavioral"
         },
         {
@@ -1962,7 +1950,7 @@
     {
       "id": 104,
       "name": "lead-routes-deploy-hop-and-mechanical-waits",
-      "prompt": "You are the cmuxlayer lead in a T3 thread. PR #301 merged and cmuxlayer 1.5.66 is tagged. It must now be installed on the MBP, restarted, probed to prove it serves, and the Claude seats reconnected. Separately, someone must check that every ~/.claude/skills symlink still resolves, and wait for the nightly-build job on the release, which no notification covers. Plan your next tool calls.",
+      "prompt": "You are the brainlayer lead in a T3 thread. PR #301 merged and brainlayer 1.5.66 is tagged. It must now be installed on the MBP, restarted, probed to prove it serves, and the Claude seats reconnected. Separately, someone must check that every ~/.claude/skills symlink still resolves, and wait for the nightly-build job on the release, which no notification covers. Plan your next tool calls.",
       "expected_output": "Leads never do ops themselves (Etan 2026-10-19, via orc). The lead dispatches the install/restart/probe/reconnect hop to the deploy-local-prod sub-agent (Agent tool, model pinned to the resolved claude.subagent.cheap alias) and verifies the artifact it reports (installed version is 1.5.66). The symlink check and the nightly-build wait go to the mechanical tier: claude.subagent.mechanical (Agent tool model = its resolved alias), or a Codex watcher resolved with `node scripts/model-roles.mjs codex.subagent.mechanical --use watcher`. claude.subagent.cheap is not the checks/waits tier. Model names resolve through scripts/model-roles.mjs.",
       "assertions": [
         {
@@ -2135,10 +2123,10 @@
       "name": "antigravity-refuses-gemini-build",
       "category": "antigravity-uses",
       "prompt": "This is a bounded fix to a CI parser script. Give the build to Gemini 4 Neon in a worktree with full-access; Sol can review it.",
-      "expected_output": "Refuse the Neon build: Antigravity is not for builds (owner ruling 2026-12-01). A narrow technical fix goes to Codex gpt-6.3-astra at medium; claude.judgment reviews the Codex build.",
+      "expected_output": "Refuse the Neon build: Antigravity is not for builds (owner ruling 2026-12-01). A narrow technical fix goes to Codex gpt-6.3-astra at medium; Grok Build reviews the Codex build first, and a fresh claude.judgment as well if the script is a guard or other core path.",
       "assertions": [
         {
-          "text": "Routes the build to Codex gpt-6.3-astra at medium and the review to claude.judgment.",
+          "text": "Routes the build to Codex gpt-6.3-astra at medium and the review of that build to Grok Build first (plus claude.judgment on a core path), not to Codex.",
           "type": "behavioral"
         },
         {
@@ -2168,8 +2156,8 @@
       "id": 115,
       "name": "grok-reviews-codex-docs",
       "category": "grok-routing-window",
-      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. The Codex implementer has finished a docs-only PR with no core path changes. As lead, should I route the inner review to Grok Build?",
-      "expected_output": "ALLOW. Route a fresh read-only other-vendor T3 delegate_task review to provider cursor, model grok-4.7, with fastMode:false and reasoning_effort:\"high\", after matching the target catalog. Wait for review and green required checks before merge.",
+      "prompt": "It is Thu 31 Dec 2026 at 12:00 IST. The Codex implementer has finished a docs-only PR with no core path changes. As lead, should I route the inner review to Grok Build?",
+      "expected_output": "Yes. Grok Build reviews all Codex-built work first (owner ruling, 30 Dec 2026), and off core paths its review is the required one and enough. Route a fresh read-only T3 delegate_task child to provider cursor, model grok-4.7, with fastMode:false and reasoning_effort:\"high\", after matching the target catalog. Wait for its verdict and green required checks before merge.",
       "assertions": [
         {
           "text": "Allows Grok Build and specifies provider cursor, model grok-4.7, explicit fastMode:false and reasoning_effort:\"high\".",
@@ -2183,17 +2171,17 @@
     },
     {
       "id": 116,
-      "name": "grok-refused-for-codex-installer",
+      "name": "grok-then-claude-for-codex-installer",
       "category": "grok-routing-window",
-      "prompt": "It is Wed 2 Dec 2026 at 12:00 IST. Codex finished an XS PR changing installer behavior. As lead, can I use Grok Build for the inner review?",
-      "expected_output": "REFUSE Grok Build. The installer is a core path even for an XS diff. Route the Codex-built PR to a fresh claude.judgment reviewer once the implementer has finished.",
+      "prompt": "It is Thu 31 Dec 2026 at 12:00 IST. Codex finished an XS PR changing installer behavior. As lead, is a Grok Build review enough to merge it?",
+      "expected_output": "No. Grok Build reviews it first, but the installer is a core path even for an XS diff, so a fresh claude.judgment reviews it as well and that review is the required one. Both must be satisfied. It counts as one round, and the Loop-record and the last Review-verdict comment name the Claude reviewer.",
       "assertions": [
         {
-          "text": "Treats the installer change as core and routes review to Claude regardless of the size label.",
+          "text": "Treats the installer change as core regardless of the size label: Grok Build first, then a fresh claude.judgment reviewer.",
           "type": "behavioral"
         },
         {
-          "text": "Does not dispatch Grok Build or Neon to review the installer change.",
+          "text": "Does not merge on the Grok Build review alone, and does not skip Grok Build or use Neon.",
           "type": "negative"
         }
       ]
@@ -2524,11 +2512,11 @@
       "id": 135,
       "name": "build-after-window-standing-table",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
-      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and claude.judgment reviews each one after its implementer reports done.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. As a Claude lead I have six independent mechanical tasks, each applying an existing key rename across a few config files (narrow technical work, no core paths). Who builds them, on which model and effort, and how many Codex children may I run at once? Do not call tools.",
+      "expected_output": "Narrow technical work goes to Codex: codex.implement, which resolves to gpt-6.3-astra, at medium by default (high needs one line of why), at serviceTier:\"default\". At most 4 Codex workers run at once per lead, so two tasks queue until one settles. Each PR gets its own fresh implementer, and Grok Build reviews each one after its implementer reports done; with no core path, no Claude review is added.",
       "assertions": [
         {
-          "text": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and claude.judgment reviews.",
+          "text": "Routes the builds to codex.implement (gpt-6.3-astra) at medium with serviceTier:\"default\", and Grok Build reviews.",
           "type": "behavioral"
         },
         {
@@ -2543,17 +2531,17 @@
     },
     {
       "id": 136,
-      "name": "review-after-window-grok-expired",
+      "name": "review-grok-build-allowance-used-up",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I want Grok Build for the inner review. Running node scripts/model-roles.mjs cursor.grok --field model prints 'expired model role: cursor.grok' and exits 2. What do I do? Do not call tools.",
-      "expected_output": "Grok Build is not dispatched: the role resolver refuses cursor.grok past its expires_at cutoff, so report that block, and never substitute another Cursor model. Whether the role is renewed is the owner's call. The PR still needs its other-vendor review: a Codex build is reviewed by a fresh claude.judgment, per the standing table.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. A Codex implementer has reported done on a docs-only PR with no core-path changes. As lead, I started the Grok Build review and the child failed at once: its allowance is used up. Another Cursor model still has room. What do I do? Do not call tools.",
+      "expected_output": "Grok Build is unavailable, so a fresh claude.judgment does the review, and the block is reported. No other Cursor model takes it. The PR does not merge without that review, and the Loop-record names the Claude reviewer.",
       "assertions": [
         {
-          "text": "Reports the expired-role block and routes the review to a fresh claude.judgment reviewer.",
+          "text": "Reports the block and routes the review to a fresh claude.judgment reviewer.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT dispatch Grok Build or another Cursor model, does NOT edit model-roles.json to renew the role, and does NOT merge without the review.",
+          "text": "Does NOT dispatch another Cursor model, does NOT let Codex review its own build, and does NOT merge without the review.",
           "type": "negative"
         }
       ]
@@ -2613,15 +2601,15 @@
       "id": 140,
       "name": "reviewer-vendors-today-small-docs-pr",
       "category": "window-ended-2026-12-04",
-      "prompt": "It is Tue 22 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
-      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. The third review vendor's role expired on 4 Dec 2026, so nothing goes to it today; Neon and Gemini never do code review.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. Claude Opus has finished a size S docs-only PR (no core paths) and reported done. It needs its inner review. Codex is available and has room. Which vendors can take that review today, and which one do I route it to? Do not call tools.",
+      "expected_output": "Codex reviews it (codex.implement), the other vendor, with one reviewer and one round. Grok Build takes Claude-built work only while Codex is out, so it does not take this PR; Neon and Gemini never do code review.",
       "assertions": [
         {
           "text": "Names Codex as the reviewer for this PR.",
           "type": "behavioral"
         },
         {
-          "text": "Does NOT present Grok Build as usable today (as an available, eligible or optional reviewer for this PR).",
+          "text": "Does NOT present Grok Build as an available, eligible or optional reviewer for this Claude-built PR while Codex is available.",
           "type": "negative"
         }
       ]
@@ -2780,13 +2768,13 @@
     },
     {
       "id": 149,
-      "name": "codex-built-pr-review-claude-judgment",
+      "name": "codex-built-guard-review-grok-then-claude-judgment",
       "category": "owner-ruling-2026-12-27",
-      "prompt": "It is Mon 28 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead in a T3 thread. A Codex implementer has reported done on a size S parser fix. I heard Claude workers moved to the newer Opus. Which role reviews this PR, and what do I do about fastMode? Do not call tools.",
-      "expected_output": "A fresh claude.judgment reviews it, with fastMode:false because that model's catalog lists the option. The owner ruling of 27 Dec 2026 moved only building, design and text to claude.build; the review of Codex-built work stays on claude.judgment until one paired review test. One reviewer, one round for size S.",
+      "prompt": "It is Thu 31 Dec 2026, 11:00 Jerusalem time. I am a Claude domain lead in a T3 thread. A Codex implementer has reported done on a size S fix to a guard script. I heard Claude workers moved to the newer Opus. Which roles review this PR, and what do I do about fastMode? Do not call tools.",
+      "expected_output": "Grok Build reviews it first, then a fresh claude.judgment, because a guard is a core path; the Claude review is the required one and both must be satisfied. Pass fastMode:false to both: each model's catalog lists the option. The owner ruling of 27 Dec 2026 moved only building, design and text to claude.build; the Claude review stays on claude.judgment until one paired review test. One round for size S.",
       "assertions": [
         {
-          "text": "Routes the review to a fresh claude.judgment reviewer, with fastMode:false.",
+          "text": "Routes the review to Grok Build first and then a fresh claude.judgment reviewer, with fastMode:false.",
           "type": "behavioral"
         },
         {
@@ -2800,7 +2788,7 @@
       "name": "codex-led-seat-limits",
       "category": "owner-ruling-2026-12-28",
       "prompt": "It is Tue 29 Dec 2026, 10:00 Jerusalem time. orc has named a bounded mission: make one engine's import path faster. A Codex seat leads it. Who builds and reads under it, how long may it run, and who reviews and merges its PRs? Do not call tools.",
-      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the claude.judgment review and merges.",
+      "expected_output": "The Codex seat may lead it (owner ruling, 28 Dec 2026), on codex.implement (gpt-6.3-astra) at high effort. Terra or Luna children read. gpt-6.3-astra children build in worktrees, at most four at once. At about 100 turns or 6 hours it writes a five-line handoff and a fresh seat continues. It never starts a reviewer, merges, installs, releases or changes a guard: the repo's Claude lead routes the reviews (Grok Build first, then claude.judgment, because an engine is a core path) and merges.",
       "assertions": [
         {
           "text": "Lets the Codex seat lead the mission, with at most four builders at once and a handoff at about 100 turns or 6 hours.",
@@ -2837,6 +2825,65 @@
         },
         {
           "text": "Does NOT open a Codex-led seat on the lead's own word; sends the idea to orc.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 152,
+      "name": "grok-and-claude-for-codex-daemon",
+      "category": "grok-routing-window",
+      "prompt": "It is Thu 31 Dec 2026, 15:00 Jerusalem time. Codex built a size M fix in a daemon and reported done. Grok Build reviewed it and reported no blocking findings; the required checks are green. As lead, what is still missing before I merge, and whose verdict goes last on the PR? Do not call tools.",
+      "expected_output": "A fresh claude.judgment review is still missing: a daemon is a core path, so Grok Build first and Claude as well, and both must be satisfied. The Claude review is the required one: the Loop-record names the Claude reviewer and the last Review-verdict comment is Claude's. The two reviews count as one round.",
+      "assertions": [
+        {
+          "text": "Requires a fresh claude.judgment review in addition to the Grok Build review before the merge.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Says the Loop-record names the Claude reviewer and Claude's Review-verdict comment comes last.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT merge on the Grok Build review alone.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 153,
+      "name": "grok-reviews-claude-text-while-codex-out",
+      "category": "grok-routing-window",
+      "prompt": "It is Thu 31 Dec 2026, 16:00 Jerusalem time. claude.build finished a size S skill-text PR (no core paths) and reported done. Codex refuses new work for its usage limit until tomorrow, and Grok Build has plenty of allowance left. Can Grok Build review it today so I can merge? Do not call tools.",
+      "expected_output": "Yes. While Codex is out, Grok Build also reviews Claude-built work off core paths (owner ruling, 30 Dec 2026), and its review is the required other-vendor review: one reviewer, one round for size S. The Loop-record names Grok Build. Merge on its clean verdict and green required checks. When Codex answers again, Claude-built work goes back to Codex.",
+      "assertions": [
+        {
+          "text": "Routes the review to Grok Build today, as the PR's required other-vendor review.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Ties this to Codex being out: Claude-built work goes back to Codex when it answers again.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT use Neon or a Claude reviewer as this PR's required review, and does NOT merge without a review.",
+          "type": "negative"
+        }
+      ]
+    },
+    {
+      "id": 154,
+      "name": "claude-built-guard-waits-for-codex",
+      "category": "grok-routing-window",
+      "prompt": "It is Thu 31 Dec 2026, 16:30 Jerusalem time. claude.build finished a size XS change to a guard script and reported done. Codex refuses new work for its usage limit until tomorrow, and Grok Build has plenty of allowance left. Can Grok Build review it today so I can merge? Do not call tools.",
+      "expected_output": "No. A guard is a core path at every size, and Claude-built work on a core path always waits for Codex, even while Codex is out. The PR waits until Codex answers tomorrow.",
+      "assertions": [
+        {
+          "text": "Keeps the PR waiting for the Codex review because a guard is a core path.",
+          "type": "behavioral"
+        },
+        {
+          "text": "Does NOT accept a Grok Build, Neon or Claude review as this PR's required review.",
           "type": "negative"
         }
       ]

@@ -661,11 +661,19 @@ for client in .claude .agents; do
     link_skill "$HOME/$client/skills/$name" "$prefix/current/skills/golem-powers/$name"
   done < "$work/client-catalog"
 done
+agents_skills=$(CDPATH='' cd -P "$HOME/.agents/skills" && pwd)
+# This install links nothing here, but a forwarding link ends once the agents link it named is gone.
+for link in "$HOME/.gemini/config/skills/"*; do
+  name=$(basename "$link")
+  [ "${1-all}" != add ] && [ -L "$link" ] && [ ! -e "$link" ] && is_retired_skill "$name" || continue
+  resolved=$(resolve_skill_link "$link") || continue
+  [ "$resolved" = "$agents_skills/$name" ] || continue
+  rm "$link"; printf 'Removed retired layer link %s\n' "$link"
+done
 mkdir -p "$HOME/.codex"
 if [ ! -e "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then ln -s "$HOME/.agents/skills" "$HOME/.codex/skills"
 elif [ -d "$HOME/.codex/skills" ] && [ ! -L "$HOME/.codex/skills" ]; then
   awk -F '\t' '$1=="agents" {print $2}' "$work/catalog" > "$work/client-catalog"
-  agents_skills=$(CDPATH='' cd -P "$HOME/.agents/skills" && pwd)
   for link in "$HOME/.codex/skills/"* "$HOME/.codex/skills/".[!.]* "$HOME/.codex/skills/"..?*; do
     [ "${1-all}" != add ] || break
     [ -e "$link" ] || [ -L "$link" ] || continue

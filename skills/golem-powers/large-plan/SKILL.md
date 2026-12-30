@@ -62,10 +62,6 @@ Done = all four are true before the `delegate_task` / `t3_thread_launch` / `Agen
 6. **Settle** each lane at its terminal state (PR merged or handed off, artifact verified) (a child with no PR, such as a reviewer or recon: as soon as its report is verified), not only when the plan closes. In order: no new sends; [schedule cleanup under t3-native § 4](../agent-routing/references/t3-native.md#4-on-wake-verify-relay-settle); `task_cancel` its `taskId` to stop queued runs; `unwatch_pull_request` its PR; `t3_thread_organize {action: "settle", threadId: <childThreadId>}`. Never omit threadId: an omitted threadId settles the calling lead thread. Then overwrite STATUS.md; append a collab line only if the worker's own line for that change never landed. Idle with no artifact pending = settle now. Provider release timing and the worktree caveat: `/agent-routing` § Goal Contract.
 7. **Scheduled-task threads** end every run snoozed to their next run time (`t3_thread_organize` snooze with their own `threadId`), unless Etan snoozed the thread himself. A plan that creates a `schedule_task` puts that step last in its prompt. Before you schedule, and again inside the prompt before any `delegate_task`, check the provider's room and name a fallback: `/agent-routing` § T3-native dispatch #10-#11. A scheduled prompt points to one versioned procedure and lists temporary parameter overrides. At fire time reconcile its revision and standing steps; an omitted step still applies. Record the explicit decision behind a changed delivery, wake, cutoff or snooze instead of keeping competing step lists.
 
-### cmux adapter: parallel rounds
-
-Outside T3: [adapters/cmux.md](adapters/cmux.md).
-
 ## At every turn end (lead)
 
 Do this before ending a turn, and before any extended wait.

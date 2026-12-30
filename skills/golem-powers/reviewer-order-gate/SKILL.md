@@ -11,12 +11,11 @@ disable-model-invocation: true
 
 ## What It Enforces
 
-A **PreToolUse** hook on `mcp__cmux(layer)?__spawn_agent` (`role: "reviewer"`)
-and T3 `delegate_task` (`role: "review"`, `task`-only brief) on `t3_code`, `t3-code`,
+A **PreToolUse** hook on T3 `delegate_task` (`role: "review"`, `task`-only brief) on `t3_code`, `t3-code`,
 `t3_code_direct`, `t3-code-direct` and `t3code`. Roles match exactly. T3 reviews
 citing no PR and other roles pass untouched.
 
-The boot brief is the inline `prompt`, or the file at `boot_prompt_path`, plus any
+The brief is the inline `task` plus any
 file the brief points at with `Read and follow <path>` (one level deep).
 The spawn is **allowed** when the brief cites either:
 
@@ -26,19 +25,14 @@ The spawn is **allowed** when the brief cites either:
 | (b) a GitHub PR: URL, `owner/repo#N`, or bare `#N` | the PR is OPEN and every check on its head has completed (`gh pr view --json statusCheckRollup`) |
 | (b) on a cloud-session branch (`claude/…`) | as above, and the head commit is ≥10 min old. Cloud sessions write no DONE marker, so for them done = head stable ≥10 min + checks finished |
 
-**On cmux, every PR the brief cites must be finished** (golemsLead ruling, #296 R1). One
-cited PR with running or queued checks, no checks reported yet, or a fresh cloud
-head denies the spawn, even when another cited PR or a DONE report would allow it.
-This includes merged and closed PRs: pending checks deny whatever the PR's state.
-A merged or closed PR with finished checks, or a PR not found, neither allows nor
-blocks. An observed pending PR still denies when another cited PR's `gh` lookup
-fails, times out, or returns a malformed check rollup; the gate fails open only when no cited PR was seen blocking.
+A fresh cloud head with completed checks blocks even with other evidence.
+A failed lookup otherwise warns and allows.
 
 Completed means finished, not green: a failed check still counts as completed.
 A bare `#N` resolves against the spawn's `cwd` (then the hook's cwd); T3 uses the lead's cwd.
 On T3, bare refs resolving not-found or non-OPEN warn and allow; use a full URL to bind the repo.
 T3 accepts last-line `TASK_DONE`, `DONE` and `DONE:` reports (including collab DONE lines), plus `DONE_<ID>`.
-Pending or absent hosted checks warn and allow with DONE evidence; without it they still deny.
+Pending or absent hosted checks warn and allow with a DONE report or another finished PR. Otherwise they deny when all lookups succeed.
 
 Reports are read from their last 256 KiB; a tail that starts mid-line drops that
 partial line, so a marker is only trusted on a whole line. Briefs are read whole,
@@ -86,12 +80,8 @@ That is the behavioural RED: every DENY and ADVISORY fixture fails.
 
 ## Known Gaps
 
-- **`send_to` is not gated.** Queueing a new PR to an already-running reviewer
-  with `send_to` bypasses this gate; the lead's discipline covers that case. The
-  structural fix is a cmuxlayer `spawn_agent({..., after_done: <agent_id>})`
-  primitive, worth building only if this gate fires often.
-- **Evidence is not bound to the review target.** Every cited PR must be
-  finished, so a running target PR always denies. But a brief that cites only an
-  unrelated finished PR, and never names the real target, still passes.
+- Follow-up messages to existing reviewers are outside this gate.
+- **Evidence is not bound to the review target.** An unrelated finished PR can
+  allow review with a warning while the target still has pending checks.
 - **Head age is the commit date.** For cloud branches, "stable ≥10 min" uses the
   head commit's `committedDate` as a stand-in for push time.

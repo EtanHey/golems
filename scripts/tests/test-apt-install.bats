@@ -11,6 +11,11 @@ setup() {
   cat > "$BATS_TEST_TMPDIR/bin/apt-get" <<'STUB'
 #!/usr/bin/env bash
 echo "$*" >> "$APT_TEST_LOG"
+archives="$APT_TEST_LOG.archives"
+for arg in "$@"; do
+  case "$arg" in Dir::Cache::Archives=*) archives=${arg#*=} ;; esac
+done
+package="$archives/fixture.deb"
 case "$*" in
   *update)
     count=$(grep -c 'update$' "$APT_TEST_LOG")
@@ -32,12 +37,18 @@ case "$*" in
     [[ $APT_TEST_MODE != fail ]] || exit 42
     ;;
   *--download-only*)
-    if [[ ! -f $APT_TEST_LOG.deb ]]; then
-      echo fetched >> "$APT_TEST_LOG.deb"
-      if [[ $APT_TEST_MODE == slow ]]; then exec sleep 300; fi
+    if [[ ! -s $package ]]; then
+      echo fetch >> "$APT_TEST_LOG.downloads"
+      if [[ $APT_TEST_MODE == slow && $(grep -cx fetch "$APT_TEST_LOG.downloads") == 1 ]]; then
+        exec sleep 300
+      fi
+      mkdir -p "$archives" || exit 45
+      echo synthetic > "$package" || exit 45
+      echo complete >> "$APT_TEST_LOG.downloads"
     fi
     ;;
   *install*)
+    [[ -s $package ]] || exit 46
     [[ $APT_TEST_MODE != install-fail ]] || exit 43
     if [[ $APT_TEST_MODE == retry && ! -e $APT_TEST_LOG.failed ]]; then
       touch "$APT_TEST_LOG.failed"
@@ -126,6 +137,8 @@ STUB
   grep -q 'URIs: http://archive.ubuntu.com/ubuntu' "$APT_SOURCES_DIR/sources.list.d/ubuntu.sources"
   [ "$(grep -c 'Keep-Downloaded-Packages=true.*--download-only install -y --no-install-recommends ffmpeg bats sqlite3$' "$APT_TEST_LOG")" -eq 2 ]
   [ "$(grep -c -- '--no-download install' "$APT_TEST_LOG")" -eq 1 ]
+  [ "$(grep -cx fetch "$APT_TEST_LOG.downloads")" -eq 2 ]
+  [ "$(grep -cx complete "$APT_TEST_LOG.downloads")" -eq 1 ]
   [ "$(cat "$APT_TEST_LOG.installed")" = 'ffmpeg bats sqlite3' ]
 }
 
@@ -138,7 +151,9 @@ STUB
   [ "$(grep -cF "Dir::Cache::Archives=$CI_APT_ARCHIVES_DIR" "$APT_TEST_LOG")" -eq 6 ]
   [ "$(grep -c -- '--download-only install' "$APT_TEST_LOG")" -eq 2 ]
   [ "$(grep -c -- '--no-download install' "$APT_TEST_LOG")" -eq 2 ]
-  [ "$(cat "$APT_TEST_LOG.deb")" = fetched ]
+  [ "$(grep -cx fetch "$APT_TEST_LOG.downloads")" -eq 1 ]
+  [ "$(grep -cx complete "$APT_TEST_LOG.downloads")" -eq 1 ]
+  [ -s "$CI_APT_ARCHIVES_DIR/fixture.deb" ]
   [ "$(cat "$APT_TEST_LOG.installed")" = 'bats ffmpeg' ]
 }
 

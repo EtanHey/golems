@@ -32,9 +32,7 @@
 // Tests use the synthetic fixtures in scripts/tests/fixtures/repogolem-config/
 // and config.example.yaml, whose boundary tests forbid real paths/hosts/vaults.
 // AIDEV-NOTE: the seat file is copied as text, never re-serialized.
-// cmuxlayer reads `seatRegistry:` with a line parser (seat-identity.ts
-// parseSeatRegistryConfig) that stops at the next column-0 line, so the seat
-// block must stay byte-identical and the appended keys must start at column 0.
+// The seatRegistry block must stay byte-identical and the appended keys must start at column 0.
 import { createHash } from "node:crypto";
 import {
   chmodSync,

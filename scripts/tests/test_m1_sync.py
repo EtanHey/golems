@@ -79,11 +79,15 @@ for link in "$HOME/.codex/skills/"checkout*; do
   [ ! -L "$link" ] || ln -sfn "$HOME/.golems/current/skills/golem-powers/$(basename "$link")" "$link"
 done
 [ -z "${DELETE_CHECKOUT:-}" ] || rm "$HOME/.codex/skills/checkout"
+[ -z "${DROP_ENTRY:-}" ] || rm "$HOME/.agents/skills/$DROP_ENTRY"
+[ -z "${CHANGE_ENTRY:-}" ] || ln -sfn elsewhere "$HOME/.agents/skills/$CHANGE_ENTRY"
 printf '{"commit":"%s"}' "''' + installed_head + '''" > "$HOME/.golems/release.json"
 exit "${INSTALL_FAIL:-0}"
 '''
         files = {'scripts/release/install.sh': installer.encode(), 'skills/catalog.json': b'{"roots":{"claude":[],"agents":[]}}'}
         files['standards/model-roles.json'] = (ROOT / 'standards/model-roles.json').read_bytes()
+        files['standards/retired-layers.json'] = json.dumps({'schema': 1, 'layers': [
+            {'skills': ['old-skill'], 'agents': ['old-agent']}]}).encode()
         manifest = json.dumps({'commit': HEAD, 'version': VERSION, 'files': [
             {'path': p, 'sha256': hashlib.sha256(b).hexdigest(), 'mode': '0644'} for p, b in files.items()]}).encode()
         files['MANIFEST.json'] = manifest
@@ -403,6 +407,42 @@ with open(os.environ['EVENTS'], 'a') as f: f.write('apply\\n' if '--apply' in sy
                 self.assertIn('needs attention', r.stderr)
                 self.assertNotIn('Traceback', r.stderr)
                 self.assertEqual(self.events(), events + 'ssh\n')
+
+    def test_retired_link_removal_uses_verified_release_names(self):
+        root = self.remote / '.agents/skills'
+        root.mkdir(parents=True)
+        for name, target in [('old-skill', 'Gits/golems/skills/golem-powers/old-skill'),
+                             ('old-agent', 'other/old-agent')]:
+            with self.subTest(name=name):
+                self.record('b' * 40)
+                (root / name).symlink_to(self.remote / target)
+                result = self.invoke(DROP_ENTRY=name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse((root / name).is_symlink())
+
+    def test_retired_name_does_not_exempt_a_foreign_file(self):
+        entry = self.remote / '.agents/skills/old-skill'
+        entry.parent.mkdir(parents=True)
+        entry.write_text('mine')
+        result = self.invoke(DROP_ENTRY=entry.name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('M1-only skill changed', result.stderr)
+
+    def test_unlisted_link_removal_is_refused(self):
+        entry = self.remote / '.agents/skills/old-skill-extra'
+        entry.parent.mkdir(parents=True)
+        entry.symlink_to('personal')
+        result = self.invoke(DROP_ENTRY=entry.name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('M1-only skill changed', result.stderr)
+
+    def test_changed_dangling_link_is_not_a_removal(self):
+        entry = self.remote / '.agents/skills/old-skill'
+        entry.parent.mkdir(parents=True)
+        entry.symlink_to('personal')
+        result = self.invoke(CHANGE_ENTRY=entry.name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('M1-only skill changed', result.stderr)
 
     def test_checkout_links_can_be_replaced(self):
         for checkout, name in (('Gits/golems', 'checkout'), ('Gits/golems/.worktrees/worker', 'checkout-worker')):

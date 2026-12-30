@@ -208,6 +208,22 @@ def managed_link(entry, home):
     return 'checkout' if checkout.endswith('/golems') or re.fullmatch(r'.*/golems/\.worktrees/[^/]+', checkout) else None
 
 
+def retired_names(release):
+    path = 'standards/retired-layers.json'
+    if path not in release.getnames():
+        return set()
+    layers = json.load(release.extractfile(path))['layers']
+    require(isinstance(layers, list), 'invalid retired layers')
+    names = set()
+    for layer in layers:
+        for key in ('skills', 'agents'):
+            entries = layer[key]
+            require(isinstance(entries, list) and all(isinstance(n, str) for n in entries),
+                    'invalid retired ' + key)
+            names.update(entries)
+    return names
+
+
 def remote(mode, head, version, stage):
     home = Path.home()
     if mode == 'receipt':
@@ -269,10 +285,12 @@ def remote(mode, head, version, stage):
     state = json.loads((work / 'before.json').read_text())
     before_config = read_bytes_or_missing(config)
     target = None
+    retired = set()
     try:
         archive = work / f'golems-{version}.tar.gz'
         verify(work, head, version)
         with tarfile.open(archive) as release:
+            retired = retired_names(release)
             if 'standards/model-roles.json' in release.getnames():
                 target = json.load(release.extractfile('standards/model-roles.json'))['roles']['codex.implement']['model']
             (work / 'install.sh').write_bytes(release.extractfile('scripts/release/install.sh').read())
@@ -308,6 +326,11 @@ def remote(mode, head, version, stage):
         require('config_change' in report, 'config.toml changed')
         for path, value in state['preserved'].items():
             entry = Path(path)
+            if entry.name in retired and isinstance(value, list) and value[0] in ('link', 'checkout-link'):
+                try:
+                    entry.lstat()  # A dangling replacement is still a link.
+                except FileNotFoundError:
+                    continue
             if isinstance(value, list) and value[0] == 'checkout-link':
                 expected = home / '.golems/current/skills/golem-powers' / entry.name
                 unchanged = entry.is_symlink() and (os.readlink(entry) == value[1] or entry.resolve() == expected.resolve())

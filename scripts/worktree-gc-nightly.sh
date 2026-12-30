@@ -193,10 +193,9 @@ GC_SCRIPT="$(realpath "$PIN/scripts/worktree-gc.sh" 2>/dev/null)" || refuse_pin 
 log_pin_lag
 echo "worktree-gc-nightly: verified pin SHA $PIN_SHA ($PIN)" >&2
 if [[ "$receipt_kind" == nightly ]]; then
-  # Keep preview logs out of the verified pin and require registry coverage in both modes.
+  # Keep preview logs out of the verified pin.
   export WORKTREE_GC_LOG_DIR="${WORKTREE_GC_LOG_DIR-$main/docs.local}"
   export WORKTREE_GC_REPORT_DIR="${WORKTREE_GC_REPORT_DIR-$main/docs.local/worktree-gc}"
-  export WORKTREE_GC_CMUX_REGISTRY="${WORKTREE_GC_CMUX_REGISTRY-$HOME/.cmuxlayer/session-registry.jsonl}"
 fi
 # Preview only the verified plan, before marketplace cleanup or re-exec of
 # an older pinned wrapper that could still schedule the apply pass.

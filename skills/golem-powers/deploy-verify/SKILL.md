@@ -12,7 +12,7 @@ disable-model-invocation: true
 
 - After any infra PR merges
 - When a worker, collab entry, or review comment says "deployed", "restarted", or "now running"
-- Before closing a pane, removing a worktree, or telling the user a runtime fix shipped
+- Before settling a worker, removing a worktree, or telling the user a runtime fix shipped
 - For LaunchAgents, daemons, CLI tools, MCP servers, and app bundles whose merged code must be reflected in a live artifact
 
 Infra PRs include:
@@ -222,7 +222,7 @@ A running PID or loaded LaunchAgent is not enough without build-stamp evidence.
 
 ### 5. Clean Up Only After Verification
 
-Do not close the pane, remove the worktree, or report success until all required steps pass.
+Do not settle the worker, remove the worktree, or report success until all required steps pass.
 
 ## Anti-Patterns
 
@@ -232,7 +232,7 @@ Do not close the pane, remove the worktree, or report success until all required
 | "worker said restarted" | Worker self-report is not proof | Collect process, launchctl, stamp, and probe evidence |
 | "PID exists, looks good" | Liveness does not prove the right build or behavior | Check stamp and probe |
 | "build stamp matches, so done" | Provenance does not prove serving behavior | Run the live probe |
-| "probe works, close pane" | Probe without canonical provenance can hide drift | Run `/post-merge-deploy-check` and record the receipt |
+| "probe works, done" | Probe without canonical provenance can hide drift | Run `/post-merge-deploy-check` and record the receipt |
 
 ## Receipts
 

@@ -2,13 +2,15 @@
 // What is still here of a layer in standards/retired-layers.json? Read-only: it removes and starts nothing.
 //   retired-layers.mjs [--home <folder>]   this Mac; exit 1 if anything is left. With --home, the system
 //                                          folders (/opt/homebrew, /Applications, ...) are read below it too.
-//   retired-layers.mjs --tree <checkout>   exit 1 if a retired skill is back in the folder or the catalog.
-import { lstatSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+//   retired-layers.mjs --tree <checkout>   exit 1 if a retired skill is back in the folder or the catalog, or a
+//                                          skill document or agent definition names one of the layer's toolWords
+//                                          outside the places in toolWordsAllowed.
+import { lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const INSTALLER_ROOTS = ['.claude/skills', '.agents/skills', '.codex/skills'];
-const SKILL_ROOTS = [...INSTALLER_ROOTS, '.cursor/skills', '.gemini/skills', '.golems/skills', '.golems/skills/golem-powers'];
+const SKILL_ROOTS = [...INSTALLER_ROOTS, '.cursor/skills', '.gemini/skills', '.gemini/config/skills', '.golems/skills', '.golems/skills/golem-powers'];
 const AGENT_ROOTS = ['.claude/agents', '.agents/agents', '.codex/agents', '.cursor/agents', '.gemini/agents'];
 const HOME_PROGRAMS = ['bin', '.local/bin', '.bun/bin', '.golems/bin'];
 const SYSTEM_PROGRAMS = ['opt/homebrew/bin', 'usr/local/bin'];
@@ -30,15 +32,15 @@ function onMac(layers, home, system) {
     seen.add(real);
     left.push(`${what} ${path}: ${advice(path, found)}`);
   };
-  const skillAdvice = root => (path, found) => !found.isSymbolicLink()
+  const linkAdvice = root => (path, found) => !found.isSymbolicLink()
     ? 'not a link; look inside, then delete it if it is an old copy and not your own'
     : `link to ${readlinkSync(path)}; ${INSTALLER_ROOTS.includes(root)
       ? 'the golems install removes it if that is a golems checkout or release, else delete the link if you do not want it'
       : 'delete the link if you do not want it'}`;
   for (const layer of layers) {
-    for (const root of SKILL_ROOTS) for (const name of layer.skills) look('skill', join(home, root), name, skillAdvice(root));
+    for (const root of SKILL_ROOTS) for (const name of layer.skills) look('skill', join(home, root), name, linkAdvice(root));
     for (const root of AGENT_ROOTS) for (const name of layer.agents) for (const type of ['.md', '.toml']) {
-      look('agent definition', join(home, root), name + type, () => 'delete the file');
+      look('agent definition', join(home, root), name + type, linkAdvice(root));
     }
     for (const root of [...HOME_PROGRAMS.map(dir => join(home, dir)), ...SYSTEM_PROGRAMS.map(dir => join(system, dir))]) {
       for (const name of layer.programs) look('program', root, name, (path, found) =>
@@ -58,13 +60,34 @@ function onMac(layers, home, system) {
   return left;
 }
 
+const under = (tree, dir) => entry(join(tree, dir)) ? readdirSync(join(tree, dir), { recursive: true }).map(name => `${dir}/${name}`) : [];
+
+// Evals, tests and fixtures are not read by an agent at work.
+const documents = tree => [
+  ...under(tree, 'skills/golem-powers').filter(path => !/\/(evals|tests|fixtures|node_modules)\//.test(path)),
+  ...['.claude/agents', 'templates/gemini/agents'].flatMap(dir => under(tree, dir)),
+].filter(path => path.endsWith('.md')).sort();
+
+function toolWords(layer, tree) {
+  if (!layer.toolWords?.length) return [];
+  // A skill's name counts as a slash command, not inside a path.
+  const commands = layer.skills.map(name => `(?<![\\w./~>-])/${name}(?![\\w/-])`);
+  const word = new RegExp([...commands, `(?<![\\w-])(?:${layer.toolWords.join('|')})(?![a-z0-9-]|_(?!_))`].join('|'), 'i');
+  const allowed = Object.keys(layer.toolWordsAllowed ?? {});
+  return documents(tree).filter(path => !allowed.some(place => place.endsWith('/') ? path.startsWith(place) : path === place))
+    .flatMap(path => readFileSync(join(tree, path), 'utf8').split('\n').flatMap((line, index) => {
+      const found = line.match(word);
+      return found ? [`tool word ${path}:${index + 1}: ${found[0]} belongs to ${layer.name}, which is retired; say the rule without it`] : [];
+    }));
+}
+
 function inTree(layers, tree) {
   const { roots } = JSON.parse(readFileSync(join(tree, 'skills/catalog.json'), 'utf8'));
-  return layers.flatMap(layer => layer.skills.flatMap(name => [
+  return layers.flatMap(layer => [...layer.skills.flatMap(name => [
     ...(entry(join(tree, 'skills/golem-powers', name)) ? [`skill skills/golem-powers/${name}: ${layer.name} is retired; remove the folder`] : []),
     ...Object.keys(roots).filter(root => roots[root].includes(name))
       .map(root => `catalog skills/catalog.json roots.${root}: ${layer.name} is retired; remove "${name}"`),
-  ]));
+  ]), ...toolWords(layer, tree)]);
 }
 
 const [flag, folder, ...rest] = process.argv.slice(2);

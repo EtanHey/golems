@@ -8,10 +8,10 @@ import pytest
 SKILLS = Path(__file__).resolve().parents[2] / "skills/golem-powers"
 SITES = [
     ("agent-routing/SKILL.md", "4. **Settle:**", "5. **Review rounds:**"),
-    ("agent-routing/SKILL.md", "**Settle at the terminal state:**", "cmux adapter: harvest"),
+    ("agent-routing/SKILL.md", "**Settle at the terminal state:**", "The implementer removes its own"),
     ("agent-routing/references/t3-native.md", "## 4. On wake:", "## 5. Review rounds"),
-    ("large-plan/SKILL.md", "6. **Settle**", "### cmux adapter:"),
-    ("large-plan/adapters/capabilities.yaml", "  monitor_cleanup:", "    claude_code:"),
+    ("large-plan/SKILL.md", "6. **Settle**", "7. **Scheduled-task threads**"),
+    ("large-plan/adapters/capabilities.yaml", "  monitor_cleanup:", "  plan_mode:"),
     ("large-plan/workflows/collab.md", "**No watch cleanup**", "\n"),
     ("agent-routing/evals/evals.json", "result-available-merged-settle-unwatch", None),
     ("large-plan/evals/evals.json", "t3-lane-terminal-settle-now", None),
