@@ -43,6 +43,34 @@ def test_first_pointer_reference_and_later_sweep(work):
     p.inspect(w, other, 'judge: wrong-time crop')
     assert call('reference', w, 'item-1', other).returncode == 3
 
+def test_overflow_uses_subtitle_owner_at_shared_boundary(work):
+    w, p, _, first_crop = work
+    starts = (2, 6, 10, 14, 18, 22, 30, 35)
+    (w/'transcript.srt').write_text('\n\n'.join(
+        f'{i}\n00:00:{t:02},000 --> 00:00:{t+1:02},000\n' +
+        ('Right here.' if i == 8 else 'Look at this.')
+        for i, t in enumerate(starts, 1)))
+    (w/'narrated-items.json').write_text(json.dumps([
+        dict(id='first', start_s=0, end_s=30), dict(id='second', start_s=30, end_s=36)]))
+    frame, crop = w/'second.png', w/'second-crop.png'
+    frame.write_bytes(b'second frame')
+    crop.write_bytes(b'second crop')
+    p.record(w, [(frame, 35, 'must-read', '', '', ''), (crop, 35, 'crop', '', '', str(frame))])
+    p.inspect(w, frame, 'judge: second full frame')
+    p.inspect(w, crop, 'judge: second reference')
+    with (w/'must-read-frames.tsv').open('a') as stream:
+        stream.write(f'8\t0.0\t35.000\t35.000\t{frame}\n')
+    assert call('plan', w).returncode == 0
+    for item, ref in [('first', first_crop), ('second', crop)]:
+        result = call('reference', w, item, ref)
+        assert result.returncode == 0, result.stderr
+    report = w/'report.md'
+    for ref, expected in [(crop, 0), (first_crop, 3)]:
+        report.write_text(f'GATHERED\t7\t{ref}\tgathered, not judge-read\n## Findings\n')
+        result = call('check', w, report)
+        assert result.returncode == expected, f'wrong overflow owner: {result.stderr}'
+
+
 def test_indicator_lag_requires_one_second(work):
     w, p, frame, _ = work
     early = w/'early.png'; late = w/'late.png'
