@@ -579,22 +579,72 @@ test('routing announcement appends locally and dry run leaves state and inbox un
   } finally { console.log = original; rmSync(root, { recursive: true }); }
 });
 
-test('real CLI uses the selected config and persists notices before an unchanged rerun', async () => {
-  const { spawnSync } = await import('node:child_process');
-  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } = await import('node:fs');
+// A home for the real CLI, with a legacy config and stand-ins for git and gh.
+function cliHome() {
+  const { mkdtempSync, mkdirSync, writeFileSync } = fs;
   const root = mkdtempSync(join(tmpdir(), 'relay-cli-')); const bin = join(root, 'bin');
-  const oldInbox = join(root, 'old-orc.md'); const newInbox = join(root, 'new-orc.md');
+  const oldInbox = join(root, 'old-orc.md');
   const config = { owner: { ...owner, inbox: join(root, 'owner.md') }, escalate: { name: 'orc', host: 'local', inbox: oldInbox },
     sshHost: 'unused.example', remoteInbox: '/srv/legacy.md', localOutbox: join(root, 'outbox.md') };
+  mkdirSync(bin); mkdirSync(join(root, '.config/golems'), { recursive: true }); mkdirSync(join(root, '.golems/ratchet'), { recursive: true });
+  writeFileSync(join(root, '.config/golems/ratchet-relay.json'), JSON.stringify(config));
+  const head = 'a'.repeat(40);
+  const rows = { schema: 1, rows: [{ id: 'live', bug_sha: head, fix_sha: head, kind: 'real', runner: 'live', direction: 'pass', ceiling: true, command: 'true', metric: 'test' }] };
+  writeFileSync(join(bin, 'git'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0] !== 'fetch') console.log(a[0] === 'show' ? ${JSON.stringify(JSON.stringify(rows))} : ${JSON.stringify(head)});\n`, { mode: 0o700 });
+  const issue = { user: { login: 'github-actions[bot]' }, body: `<!-- golems-ratchet-schedule -->\n${JSON.stringify({ schema: 1, ...incident, active: false })}` };
+  const pull = { number: 1200, merged_at: '2026-11-01T00:00:00Z', merge_commit_sha: head, base: { ref: 'master' } };
+  writeFileSync(join(bin, 'gh'), `#!${process.execPath}\nconst p=process.argv.at(-1); console.log(JSON.stringify([p.includes('?state=all') ? [${JSON.stringify(issue)}] : p.endsWith('/pulls') ? [${JSON.stringify(pull)}] : []]));\n`, { mode: 0o700 });
+  return { root, bin, oldInbox, config };
+}
+
+test('the worker setup check runs after a scheduled relay and changes nothing about it', () => {
+  const relay = new URL('./ratchet-inbox-relay.mjs', import.meta.url).href;
+  const run = (argv, body, { limit = 30000, broken = false, own = false } = {}) => {
+    const { root, bin, oldInbox } = cliHome();
+    const check = join(root, 'check.mjs'), seen = join(root, 'seen.json'), state = join(root, '.golems/ratchet/inbox-relay-state.json');
+    const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    try {
+      if (broken) fs.writeFileSync(join(root, '.golems/ratchet/relay.json'), '{');
+      // The check records its arguments and what the relay had finished by then.
+      if (body !== undefined) fs.writeFileSync(check, `import fs from 'node:fs';
+        const read = file => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+        fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ argv: process.argv.slice(2), posts: read(${JSON.stringify(oldInbox)}),
+          state: read(${JSON.stringify(state)}), locked: fs.existsSync(${JSON.stringify(state + '.lock')}) }));
+        ${body}`);
+      const result = spawnSync(process.execPath, ['--input-type=module', '-e',
+        `import { main } from ${JSON.stringify(relay)}; process.exitCode = main(${JSON.stringify(argv)}, ${JSON.stringify({ check: own ? undefined : check, limit })});`],
+      { env: { HOME: root, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8', timeout: 50000 });
+      return { status: result.status, stderr: result.stderr, stdout: result.stdout, posts: read(oldInbox), state: read(state), seen: JSON.parse(read(seen)) };
+    } finally { fs.rmSync(root, { recursive: true }); }
+  };
+  for (const argv of [[], ['--dry-run'], ['--dry-run', '--scheduled']]) assert.equal(run(argv, '').seen, null, argv.join(' '));
+
+  const cases = {
+    good: run(['--scheduled'], 'console.log("one line");'),
+    failing: run(['--scheduled'], 'console.log("one line"); process.exit(2);'),
+    hanging: run(['--scheduled'], 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);', { limit: 2000 }),
+    missing: run(['--scheduled']),
+  };
+  for (const [name, { status, posts, state, seen }] of Object.entries(cases)) {
+    assert.equal(status, 0, name);
+    assert.equal((posts.match(/### /g) ?? []).length, 1, name); assert.match(posts, /ROUTING:/);
+    assert.deepEqual(JSON.parse(state).pending, [], name); assert.equal(JSON.parse(state).failures, undefined, name);
+    if (seen) assert.deepEqual(seen, { argv: ['--daily'], posts, state, locked: false }, name);
+  }
+  assert.ok(cases.good.seen && cases.failing.seen); assert.equal(cases.missing.seen, null);
+  assert.match(cases.good.stdout, /one line/); assert.match(cases.hanging.stderr, /worker setup check: ETIMEDOUT/);
+
+  // The default path is the real check, which is silent in a home without its config.
+  assert.equal(run(['--scheduled'], undefined, { own: true }).stderr, '');
+  const broken = run(['--scheduled'], '', { broken: true });
+  assert.equal(broken.status, 1); assert.deepEqual(broken.seen.argv, ['--daily']); assert.equal(broken.state, broken.seen.state);
+});
+
+test('real CLI uses the selected config and persists notices before an unchanged rerun', async () => {
+  const { writeFileSync, readFileSync, rmSync } = fs;
+  const { root, bin, oldInbox, config } = cliHome();
+  const newInbox = join(root, 'new-orc.md');
   try {
-    mkdirSync(bin); mkdirSync(join(root, '.config/golems'), { recursive: true }); mkdirSync(join(root, '.golems/ratchet'), { recursive: true });
-    writeFileSync(join(root, '.config/golems/ratchet-relay.json'), JSON.stringify(config));
-    const head = 'a'.repeat(40);
-    const rows = { schema: 1, rows: [{ id: 'live', bug_sha: head, fix_sha: head, kind: 'real', runner: 'live', direction: 'pass', ceiling: true, command: 'true', metric: 'test' }] };
-    writeFileSync(join(bin, 'git'), `#!${process.execPath}\nconst a=process.argv.slice(2); if(a[0] !== 'fetch') console.log(a[0] === 'show' ? ${JSON.stringify(JSON.stringify(rows))} : ${JSON.stringify(head)});\n`, { mode: 0o700 });
-    const issue = { user: { login: 'github-actions[bot]' }, body: `<!-- golems-ratchet-schedule -->\n${JSON.stringify({ schema: 1, ...incident, active: false })}` };
-    const pull = { number: 1200, merged_at: '2026-11-01T00:00:00Z', merge_commit_sha: head, base: { ref: 'master' } };
-    writeFileSync(join(bin, 'gh'), `#!${process.execPath}\nconst p=process.argv.at(-1); console.log(JSON.stringify([p.includes('?state=all') ? [${JSON.stringify(issue)}] : p.endsWith('/pulls') ? [${JSON.stringify(pull)}] : []]));\n`, { mode: 0o700 });
     const run = () => {
       const result = spawnSync(process.execPath, [new URL('./ratchet-inbox-relay.mjs', import.meta.url).pathname],
         { env: { HOME: root, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });

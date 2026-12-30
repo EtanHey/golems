@@ -12,6 +12,7 @@
     {"name":"stalker-launchd-adoption","command":["bun","test","./scripts/tests/stalker-launchd-adoption.test.mjs"],"seconds":1},
     {"name":"t3-project-parity","command":["bun","test","./scripts/tests/t3-project-parity.test.mjs"],"seconds":1},
     {"name":"t3-provider-parity","command":["bun","test","./scripts/tests/t3-provider-parity.test.mjs"],"seconds":1},
+    {"name":"worker-setup","command":["bun","test","./scripts/tests/worker-setup.test.mjs"],"seconds":10},
     {"name":"repogolem-mcp-deny","command":["bun","--no-install","test","./scripts/tests/repogolem-mcp-deny.test.ts"],"seconds":1},
     {"name":"launch-and-release","command":["bun","test","./scripts/tests/pr-sentinel.test.mjs","./scripts/tests/claude-rules-frontmatter.test.mjs","./scripts/tests/canon-drift-lint.test.mjs","./scripts/tests/design-skill-updates.test.mjs","./scripts/tests/deploy-drift-check.test.mjs","./scripts/tests/launchd-portability.test.mjs","./scripts/tests/launchd-install.test.mjs","./scripts/tests/reconcile-to-mac.test.mjs","./scripts/tests/release-gate.test.mjs"],"seconds":32},
     {"name":"ratchet-rows","command":["bun","test","./scripts/tests/ratchet-table.test.mjs","./scripts/tests/ratchet-run-rows.test.mjs","./scripts/tests/ratchet-python-env.test.mjs","./scripts/tests/ratchet-check-comment.test.mjs","./scripts/tests/ratchet-mac.test.mjs","./scripts/tests/hc-probe.test.mjs"],"seconds":30},

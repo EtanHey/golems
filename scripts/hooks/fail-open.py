@@ -241,7 +241,11 @@ def _start_helper(root, path):
     """Start the helper for `root` (socket `path`) in the background; never wait for it.
 
     At most one start in START_EVERY seconds, so a helper that cannot start is not started
-    again on every question; the first start is never delayed."""
+    again on every question; the first start is never delayed. An ssh login starts none:
+    that helper would answer every session of this Mac without the owner's keychain, and the
+    guards that ask gh would refuse. The question is answered in this process instead."""
+    if "SSH_CONNECTION" in os.environ:
+        return
     helper = os.path.join(root, "scripts", "hooks", HELPER_NAME)
     folder = os.path.dirname(path)
     try:
