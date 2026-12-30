@@ -128,7 +128,8 @@ run_with_stalker_timeout() {
 queue_brainlayer_replay() {
     local stream_dir="$1"
     local reason="$2"
-    if ! "$CONTRACT_SCRIPT" queue-run "$stream_dir" "$reason"; then
+    if ! python3 -I -S -B "$SCRIPT_DIR/brain-delivery/deadline.py" --contract \
+        "$CONTRACT_SCRIPT" queue-run "$stream_dir" "$reason"; then
         log "WARNING: failed to queue unfinished BrainLayer payloads for replay"
         return 1
     fi
@@ -311,7 +312,7 @@ else
     fi
     log "Starting BrainLayer contract ingest (timeout: ${BRAINLAYER_INGEST_TIMEOUT})..."
     ingest_status=0
-    run_with_stalker_timeout "$BRAINLAYER_TIMEOUT_BIN" "$BRAINLAYER_INGEST_TIMEOUT" \
+    DELIVERY_SUPERVISED=1 run_with_stalker_timeout "$BRAINLAYER_TIMEOUT_BIN" "$BRAINLAYER_INGEST_TIMEOUT" \
         "$CONTRACT_SCRIPT" ingest-run "$STREAM_DIR" || ingest_status=$?
     if [ "$ingest_status" -eq 124 ] || [ "$ingest_status" -eq 137 ]; then
         log "WARNING: BrainLayer contract ingest timed out; queueing unfinished payloads for replay"
