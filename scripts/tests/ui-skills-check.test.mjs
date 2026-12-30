@@ -161,15 +161,18 @@ test('a Swift file that draws nothing on either side of a UI folder change can t
   assert.equal(background({ ...folderInput([MODEL_SOURCE, MODEL_SOURCE]), comments: [] }).status, 1);
 });
 
-test('a Swift file in a UI folder that draws on either side, is unreadable or is named View keeps the usual rules', () => {
-  const drawing = [SWIFTUI_SOURCE, TOKENS_SOURCE, 'import AppKit\n', '@preconcurrency import QuartzCore\n', 'let row: CGFloat = 8\n', null];
+test('a Swift file in a UI folder that draws on either side, lacks a side or is named View keeps the usual rules', () => {
+  const drawing = [SWIFTUI_SOURCE, TOKENS_SOURCE, 'import AppKit\n', '@preconcurrency import QuartzCore\n', 'let row: CGFloat = 8\n',
+    'import BrainKit\nlet tint = Color.red\n', 'let title: Font = .body\n', null];
   for (const mode of ['--preflight', '--ci']) {
     for (const source of drawing) {
       for (const sides of [[source, MODEL_SOURCE], [MODEL_SOURCE, source]]) {
         assert.equal(background(folderInput(sides), mode).status, 1, String(source));
       }
     }
-    assert.equal(background(folderInput(undefined), mode).status, 1);
+    for (const sides of [undefined, MODEL_SOURCE, [], [MODEL_SOURCE], [MODEL_SOURCE, MODEL_SOURCE, MODEL_SOURCE]]) {
+      assert.equal(background(folderInput(sides), mode).status, 1, JSON.stringify(sides));
+    }
     assert.equal(background(folderInput([MODEL_SOURCE, MODEL_SOURCE], 'Sources/Dashboard/StatsView.swift'), mode).status, 1);
   }
 });

@@ -42,8 +42,8 @@ const NATIVE_UI_SOURCE = new RegExp([
   String.raw`\bsome\s+View\b`,
   String.raw`\b(?:NS|UI)(?:View|ViewController|Window|WindowController|HostingView|HostingController|Panel|StatusItem|Button|TextField|Menu|Color|Font|Image|ViewRepresentable)\b`,
 ].join('|'), 'm');
-// A Swift file that counts as UI only by its folder may claim no visible change if neither side has these.
-const DRAWING_SOURCE = /^[ \t]*(?:@\w+[ \t]+)?import[ \t]+(?:AppKit|Cocoa|QuartzCore|CoreGraphics|Charts|WebKit)\b|\bCG(?:Float|Size|Rect|Point|Color)\b/m;
+// A Swift file that counts as UI only by its folder may claim no visible change if both sides exist and neither has these.
+const DRAWING_SOURCE = /^[ \t]*(?:@\w+[ \t]+)?import[ \t]+(?:AppKit|Cocoa|QuartzCore|CoreGraphics|Charts|WebKit)\b|\b(?:CG(?:Float|Size|Rect|Point|Color)|Color|Font|Animation|(?:Linear|Radial|Angular)?Gradient)\b/m;
 // Never UI: lock files, generated or vendored output, tests, fixtures and proof tooling, prose docs.
 export const LOCK_FILES = ['bun.lock', 'bun.lockb', 'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock',
   'pnpm-lock.yaml', 'Cargo.lock', 'Package.resolved', 'Podfile.lock', 'Gemfile.lock', 'poetry.lock', 'uv.lock', 'go.sum'];
@@ -83,7 +83,7 @@ export const isUiPath = path => classifyPath(path) === 'ui';
 export const isUiSource = source => NATIVE_UI_SOURCE.test(String(source));
 const folderSwift = path => path.endsWith('.swift') && isUiPath(path) && !SWIFTUI_FILE.test(path);
 function quietSwift(sides) {
-  return [sides].flat().every(source => typeof source === 'string' && !isUiSource(source) && !DRAWING_SOURCE.test(source));
+  return Array.isArray(sides) && sides.length === 2 && sides.every(source => typeof source === 'string' && !isUiSource(source) && !DRAWING_SOURCE.test(source));
 }
 const manifest = path => path.endsWith('/package.json');
 function dataPath(file) {

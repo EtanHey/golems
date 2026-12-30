@@ -320,8 +320,9 @@ Keep the same keys in `dependencies`, `devDependencies`, `optionalDependencies`,
 Each part of a range on both sides must include a digit, so a bare wildcard does not count.
 The reviewer must verify that nothing outside `scripts/` loads the script. Name each file
 (full path for duplicate names) and explain why in a sentence of at least six words.
-A Swift file in a UI folder such as `Dashboard/` draws nothing when neither side imports a drawing
-framework or names a view, colour, font or `CG` size; a `*View.swift` name never qualifies.
+A Swift file in a UI folder such as `Dashboard/` draws nothing when it exists on both sides and
+neither imports a drawing framework or names a view, `Color`, `Font`, animation, gradient or `CG` size.
+An added, removed or renamed file and a `*View.swift` name never qualify.
 Any other UI file such as `SettingsView.swift` or `.tsx` keeps the usual requirements.
 
 ```markdown
