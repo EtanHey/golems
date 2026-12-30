@@ -427,6 +427,17 @@ archive_ignored() {
   archive_dir="$repo_root/docs.local/worktree-archive/$(basename "$worktree_path")"
   if [[ -e "$archive_dir" || -L "$archive_dir" ]]; then
     archive_dir+="-${head_sha:0:12}"
+    # A late KEEP leaves a completed copy. Never reuse it as proof for this
+    # attempt. Leave incomplete destinations for the archiver to refuse.
+    local fallback="$archive_dir" attempt=2
+    while [[ ! -L "$archive_dir" && -f "$archive_dir/RECEIPT.tsv" && ! -L "$archive_dir/RECEIPT.tsv" ]]; do
+      archive_dir="$fallback-$attempt"
+      attempt=$((attempt + 1))
+    done
+    if [[ -L "$archive_dir" ]]; then
+      archive_detail="archive destination already exists: $archive_dir. Inspect the link before retrying."
+      return 1
+    fi
   fi
   archive_detail="$(python3 "$SCRIPT_DIR/lib/worktree-archive.py" archive "$worktree_path" "$archive_dir")" || return 1
   # No copy was made for cache-only trees. Never credit a previous run's copy.
@@ -661,6 +672,10 @@ sibling_path_safe() {
 report_sibling_exclusions() {
   local entry
   [[ -n "$sibling_root" && -z "$only_worktree" ]] || return 0
+  # A mid-repo cursor restored these rows. A repo-boundary cursor has no path.
+  if [[ "$publish_report" == 1 && "$repo_root" == "$cursor_repo" && -n "$cursor_path" ]]; then
+    return 0
+  fi
   if [[ -L "$sibling_root" ]]; then
     emit_row "$repo_name" "$sibling_root" - not-checked not-checked KEEP-out-of-scope "symlinked sibling root refused"
     return 0

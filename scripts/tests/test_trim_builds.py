@@ -244,6 +244,78 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(path.exists())
 
+    def timed_helper(self, arrival, duration):
+        """Advance only the cwd wait clock. The first real lock starts phase 1."""
+        self.t3_threads(('fixture', str(self.tree), 'settled', 'now', None))
+        driver = self.base / 'timed-helper.py'
+        driver.write_text(f'''import fcntl, os, runpy, sys, types
+sys.argv = sys.argv[1:]
+main = runpy.run_path(sys.argv[0])['main']
+phase = 0
+elapsed = 0
+def lock(fd, flags):
+    global phase
+    fcntl.flock(fd, flags)
+    phase += 1
+def advance(seconds):
+    global elapsed
+    elapsed += seconds
+def snapshot():
+    return {{os.getpid()}}, {{os.getpid(): 'tty1', 42: 'tty1'}}, {{42: 'helper'}}
+def users(root, mine):
+    return [42] if phase == {arrival} and elapsed < {duration} else []
+main.__globals__.update(
+    fcntl=types.SimpleNamespace(flock=lock, LOCK_EX=fcntl.LOCK_EX),
+    time=types.SimpleNamespace(monotonic=lambda: elapsed, sleep=advance),
+    process_snapshot=snapshot, cwd_users=users)
+result = main()
+print(elapsed, file=sys.stderr)
+sys.exit(result)
+''')
+        result = self.run_trim(settle=True, driver=driver)
+        lines = result.stderr.splitlines()
+        self.assertIn(result.returncode, (0, 1), result.stderr)
+        return result, lines[:-1], float(lines[-1])
+
+    def test_locked_helper_refuses_remaining_outputs(self):
+        paths = [self.output(name) for name in ('node_modules', 'pkg/dist')]
+        # Gone at the next lock. Continuing would incorrectly trim the second output.
+        result, errors, elapsed = self.timed_helper(arrival=1, duration=2)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertTrue(all((path / 'output').is_file() for path in paths),
+                        'locked refusal lost an output')
+        self.assertEqual(elapsed, 1)
+        reason = 'in use: process working directory inside worktree (pid 42) helper'
+        self.assertEqual(errors, [f'REFUSED\t{self.tree}\t{reason}'])
+        row, = self.rows()
+        self.assertEqual(row[:3], [str(self.tree), '', ''])
+        self.assertEqual(row[-1], f'REFUSED worktree: {reason}')
+
+    def test_two_second_helper_clears_at_entry(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=0, duration=2)
+        self.assertEqual(result.returncode, 0, 'entry helper should clear')
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(elapsed, 2)
+        self.assertLess(elapsed, 2.16)
+        self.assertFalse(path.exists())
+
+    def test_entry_helper_waits_ten_seconds(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=0, duration=12)
+        self.assertEqual(elapsed, 10, 'entry wait budget')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('(pid 42) helper', errors[0])
+        self.assertTrue(path.exists())
+
+    def test_two_second_helper_times_out_under_lock(self):
+        path = self.output()
+        result, errors, elapsed = self.timed_helper(arrival=1, duration=2)
+        self.assertEqual(elapsed, 1, 'locked wait budget')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('(pid 42) helper', errors[0])
+        self.assertTrue(path.exists())
+
     def terminal_trim(self, kind):
         path = self.output()
         self.t3_threads(('fixture', str(self.tree), 'settled', 'now', None))
