@@ -104,7 +104,8 @@ test('embed joins each scene\'s passed turn clips and refuses unpassed or misali
  const wordsPath=join(dir,clips[1].words);const words=JSON.parse(readFileSync(wordsPath));words[0].word='wrong';writeFileSync(wordsPath,JSON.stringify(words));
  assert.throws(()=>execFileSync(process.execPath,[embed,storyPath,dir,out],{stdio:'pipe'}),/timing\/script mismatch/);
 });
-test('joined scene audio decodes with every turn onset on its cue and the scene duration it claims',{skip:spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status!==0},async()=>{
+// The joined track decodes with every turn onset on its cue and the scene duration it claims. WAV clips keep the encoder under test out of the input.
+const checkJoinedCues=async clipRate=>{
  const {writeFileSync,mkdirSync}=await import('node:fs');
  const {join,resolve}=await import('node:path');
  const dir=mkdtempSync(work+'/onsets-');
@@ -112,14 +113,14 @@ test('joined scene audio decodes with every turn onset on its cue and the scene 
  // Decode with ffmpeg (as browsers do, honoring gapless headers) and find the first loud sample after a time.
  const decode=file=>{const rate=Number(execFileSync('ffprobe',['-v','error','-select_streams','a:0','-show_entries','stream=sample_rate','-of','csv=p=0',file],{encoding:'utf8'}));const b=execFileSync('ffmpeg',['-v','error','-i',file,'-f','f32le','-ac','1','pipe:1'],{maxBuffer:1<<30});return {rate,pcm:new Float32Array(b.buffer,b.byteOffset,b.length/4)}};
  const onset=({rate,pcm},from=0)=>{for(let k=Math.max(0,Math.floor(from*rate));k<pcm.length;k++)if(Math.abs(pcm[k])>.2)return k/rate;return NaN};
- // Real-shaped clips: 24 kHz speech-length tones after a silent lead, so an early or late cue is audible in the samples.
+ // Real-shaped clips: speech-length tones after a silent lead, so an early or late cue is audible in the samples.
  const lead=.3,len=1.123;
  const clips=story.scenes.flatMap(s=>s.turns.map((t,n)=>{
   const key=`${s.id}-${String(n+1).padStart(2,'0')}`,folder=join(dir,'clips',key);mkdirSync(folder,{recursive:true});
   const spoken=Object.values(t)[0].split(/\s+/),step=(len-lead)*1000/spoken.length;
   writeFileSync(join(folder,'words.json'),JSON.stringify(spoken.map((word,i)=>({word,startMs:Math.round(lead*1000+i*step),endMs:Math.round(lead*1000+(i+1)*step)}))));
-  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i',`aevalsrc=if(gt(t\\,${lead})\\,0.8*sin(2*PI*440*t)\\,0):s=24000:d=${len}`,'-c:a','libmp3lame',join(folder,'audio.mp3')]);
-  return {clipKey:key,check:{status:'passed'},words:`clips/${key}/words.json`,audio:`clips/${key}/audio.mp3`};
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i',`aevalsrc=if(gt(t\\,${lead})\\,0.8*sin(2*PI*440*t)\\,0):s=${clipRate}:d=${len}`,join(folder,'audio.wav')]);
+  return {clipKey:key,check:{status:'passed'},words:`clips/${key}/words.json`,audio:`clips/${key}/audio.wav`};
  }));
  writeFileSync(join(dir,'dashboard.json'),JSON.stringify({sections:[{cards:[{clips}]}]}));
  const out=join(dir,'test-only.html');execFileSync(process.execPath,[embed,storyPath,dir,out]);
@@ -135,7 +136,9 @@ test('joined scene audio decodes with every turn onset on its cue and the scene 
   }
   const firstWord=c.words[0].start;assert.ok(Math.abs(onset(joined)-firstWord)<.01,`${s.id}: first word cue ${firstWord} s vs heard ${onset(joined).toFixed(4)} s`);
  }
-});
+};
+test('joined cues hold for 24 kHz clips',{skip:spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status!==0,timeout:60_000},()=>checkJoinedCues(24000));
+test('joined cues hold for 48 kHz clips',{skip:spawnSync('ffmpeg',['-version'],{stdio:'ignore'}).status!==0,timeout:60_000},()=>checkJoinedCues(48000));
 test('generator refuses unordered scaffold cards before overwriting the author job',async()=>{
  const {writeFileSync,mkdirSync,existsSync}=await import('node:fs');
  const dir=mkdtempSync(work+'/strays-');mkdirSync(dir+'/cards');
