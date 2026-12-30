@@ -128,6 +128,9 @@ def load_findings(find_dir: str, allowed=None, violations=None):
                 except Exception:
                     malformed += 1
                     continue
+                if not isinstance(o, dict):
+                    malformed += 1
+                    continue
                 o.setdefault("track", "cross-cutting")
                 if violations is not None and "disposition" not in o:
                     violations.append(("missing-disposition", o.get("id", "?"), None))
