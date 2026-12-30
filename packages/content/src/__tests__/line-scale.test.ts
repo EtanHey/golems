@@ -6,7 +6,7 @@ function gridLabels(svg: string) {
   return [...svg.matchAll(/<line [^>]*\/><text [^>]*>([^<]+)<\/text>/g)].map(m => m[1]);
 }
 
-it("labels each line grid value exactly, including fractional K and M", () => {
+it("uses the fewest decimals within 2% of a line grid step, including K and M", () => {
   const labels = (min: number, max: number) => gridLabels(renderLineChart({
     data: [{ date: "a", value: min }, { date: "b", value: max }],
   }));
@@ -17,10 +17,13 @@ it("labels each line grid value exactly, including fractional K and M", () => {
   expect(labels(0, 0.2)).toEqual(["0.2", "0.15", "0.1", "0.05", "0"]);
   expect(labels(0, 8)).toEqual(["8", "6", "4", "2", "0"]);
   expect(labels(-1e-7, 1e-7)).toEqual(["0.0000001", "0.00000005", "0", "-0.00000005", "-0.0000001"]);
-  expect(new Set(labels(1e12, 1e12 + 0.001)).size).toBe(5);
+  expect(labels(0, 100 / 3)).toEqual(["33.3", "25", "16.7", "8.3", "0"]);
+  expect(labels(0, 0.1 + 0.2)).toEqual(["0.3", "0.225", "0.15", "0.075", "0"]);
+  expect(labels(0, 1234)).toEqual(["1.23K", "926", "617", "309", "0"]);
+  expect(labels(-0.01, 3.99)).toEqual(["4", "3", "2", "1", "0"]);
 });
 
-it("labels both bar orientations exactly and keeps thousands in full", () => {
+it("rounds both bar orientations within 2% of a step and keeps thousands in full", () => {
   for (const horizontal of [true, false]) {
     const labels = (max: number, min = 0) => gridLabels(renderBarChart({
       horizontal, data: [{ label: "a", value: min }, { label: "b", value: max }],
@@ -30,6 +33,7 @@ it("labels both bar orientations exactly and keeps thousands in full", () => {
     expect(labels(2000, 1000)).toEqual(["0", "500", "1000", "1500", "2000"]);
     expect(labels(0.2)).toEqual(["0", "0.05", "0.1", "0.15", "0.2"]);
     expect(labels(8)).toEqual(["0", "2", "4", "6", "8"]);
+    expect(labels(100 / 3)).toEqual(["0", "8.3", "16.7", "25", "33.3"]);
   }
 });
 
